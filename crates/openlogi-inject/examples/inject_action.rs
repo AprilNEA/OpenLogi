@@ -20,6 +20,9 @@
 //!
 //! # Inject a scroll sequence:
 //! sudo ./target/debug/examples/inject_action ScrollDown ScrollDown ScrollDown ScrollUp
+//!
+//! # Type text:
+//! ./target/debug/examples/inject_action 'TypeText:Hello, world!'
 //! ```
 
 use std::time::Duration;
@@ -39,6 +42,10 @@ fn parse_action(s: &str) -> Result<Action, String> {
             .parse::<KeyCombo>()
             .map(Action::CustomShortcut)
             .map_err(|error| error.to_string());
+    }
+
+    if let Some(text) = s.strip_prefix("TypeText:") {
+        return Ok(Action::TypeText(text.to_owned()));
     }
 
     // Every other variant is a serde unit variant that deserializes straight
@@ -170,11 +177,13 @@ fn print_usage() {
                   CycleDpiPresets ToggleSmartShift\n\
                   ScrollUp ScrollDown HorizontalScrollLeft HorizontalScrollRight\n\
                   CustomShortcut:<modifier>+...+<key>, such as CustomShortcut:Cmd+Shift+V\n\
+                  TypeText:<text>\n\
          \n\
          Examples:\n\
            inject_action --delay 3 Copy\n\
            inject_action --delay 2 --between 500 VolumeUp VolumeDown PlayPause\n\
            inject_action ScrollDown ScrollDown ScrollDown\n\
-           inject_action CustomShortcut:Cmd+C"
+           inject_action CustomShortcut:Cmd+C\n\
+           inject_action 'TypeText:Hello, world!'"
     );
 }
