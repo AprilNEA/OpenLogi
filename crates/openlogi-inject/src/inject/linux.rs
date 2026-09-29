@@ -20,13 +20,21 @@ use evdev::{AttributeSet, EventType, InputEvent, KeyCode, RelativeAxisCode};
 use zbus::blocking::Connection as DbusConn;
 
 use openlogi_core::binding::{
-    Action, Effect, KeyCombo, MediaKey, MouseButton, NativeAction, Shortcut,
+    Action, Effect, KeyCombo, MediaKey, MouseButton, NativeAction, Shortcut, ZoomDirection,
 };
 use openlogi_core::scroll::ScrollDelta;
 
-use super::{HeldKey, HeldOutput, KeyPhase, QuantizedScroll, ScrollQuantizer};
+use super::zoom_notch::ZoomNotchRegistry;
+use super::{
+    HeldKey, HeldOutput, KeyPhase, QuantizedScroll, ScrollQuantizer, ZOOM_PER_NOTCH, ZoomSource,
+};
 
 const HIGH_RES_UNITS_PER_TICK: f64 = 120.0;
+
+/// [`HIGH_RES_UNITS_PER_TICK`] as the whole axis value one notch carries, for
+/// the integer paths that never deal in fractions. Pinned to the float by
+/// `the_hi_res_notch_matches_the_quantizer_unit`.
+const HIGH_RES_UNITS_PER_NOTCH: i32 = 120;
 
 #[derive(Default)]
 struct ScrollOutput {
@@ -46,6 +54,15 @@ pub(super) fn execute(action: &Action) {
         Effect::Shortcut(shortcut) => press_combo(&combo(shortcut)),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
         Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
+        // A button is its own zoom source: it must not spend progress the
+        // wheel made, nor leave any behind for the wheel to trip over.
+        Effect::Zoom(direction) => post_zoom(
+            match direction {
+                ZoomDirection::In => ZOOM_PER_NOTCH,
+                ZoomDirection::Out => -ZOOM_PER_NOTCH,
+            },
+            ZoomSource::Button,
+        ),
         Effect::Media(key) => dispatch_media(key),
         Effect::Native(native) => dispatch_native(action, native),
         Effect::Script(script) => super::dispatch_script(script),
@@ -459,6 +476,45 @@ fn is_gnome() -> bool {
 /// concurrently).
 fn desktop_is_gnome(current_desktop: impl AsRef<str>) -> bool {
     current_desktop.as_ref().to_lowercase().contains("gnome")
+}
+
+static ZOOM_NOTCHES: LazyLock<Mutex<ZoomNotchRegistry>> =
+    LazyLock::new(|| Mutex::new(ZoomNotchRegistry::new()));
+
+/// A `uinput` wheel event carries no modifier flags, so `KEY_LEFTCTRL` is
+/// pressed around the notches. [`with_transient_modifiers`](super::with_transient_modifiers)
+/// keeps a Ctrl that a held shortcut already owns.
+pub(super) fn post_zoom(magnification: f64, source: ZoomSource<'_>) {
+    let notches = {
+        let Ok(mut pending) = ZOOM_NOTCHES.lock() else {
+            tracing::warn!("Linux zoom remainder mutex poisoned");
+            return;
+        };
+        pending.take(source, magnification, ZOOM_PER_NOTCH, Instant::now())
+    };
+    let count = notches.unsigned_abs();
+    let value = if notches.is_negative() { -1 } else { 1 };
+    if count == 0 {
+        return;
+    }
+    super::with_transient_modifiers(&[HeldKey::Control], || {
+        for _ in 0..count {
+            emit(&zoom_notch_events(value));
+        }
+    });
+}
+
+/// Bypasses [`post_scroll`]: its quantizers carry a fractional remainder, which
+/// would let a pending scroll turn one notch into two or none.
+fn zoom_notch_events(value: i32) -> Vec<InputEvent> {
+    vec![
+        rel_ev(
+            RelativeAxisCode::REL_WHEEL_HI_RES,
+            value * HIGH_RES_UNITS_PER_NOTCH,
+        ),
+        rel_ev(RelativeAxisCode::REL_WHEEL, value),
+        syn(),
+    ]
 }
 
 /// `dx` and `dy` are unit directions (-1/0/1).
@@ -1596,14 +1652,14 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::{
-        HELPER_PREFIXES, KEY_CAPABILITIES, Launch, MediaQueue, MprisBus, ScrollOutput, Spawn,
-        action_scroll, capture_region_mods, classify, combo, desktop_switch_mods, find_entry_in,
-        generic_linux_lock_fallback_chord, hid_usage_to_linux, hyprland_helper,
-        hyprland_lock_fallback_chord, hyprland_lock_helper, hyprland_session_from_signature,
-        is_executable, key_ev, key_phase_events, launch_entry_with, launch_program,
-        modifiers_to_keycodes, mouse_edge_events, on_path, pick_player, rel_ev,
-        resolve_allowlisted_under, scroll_events, spawn_first, syn, try_mpris_command,
-        unheld_modifiers, wait_with_retry,
+        HELPER_PREFIXES, HIGH_RES_UNITS_PER_NOTCH, HIGH_RES_UNITS_PER_TICK, KEY_CAPABILITIES,
+        Launch, MediaQueue, MprisBus, ScrollOutput, Spawn, action_scroll, capture_region_mods,
+        classify, combo, desktop_switch_mods, find_entry_in, generic_linux_lock_fallback_chord,
+        hid_usage_to_linux, hyprland_helper, hyprland_lock_fallback_chord, hyprland_lock_helper,
+        hyprland_session_from_signature, is_executable, key_ev, key_phase_events,
+        launch_entry_with, launch_program, modifiers_to_keycodes, mouse_edge_events, on_path,
+        pick_player, rel_ev, resolve_allowlisted_under, scroll_events, spawn_first, syn,
+        try_mpris_command, unheld_modifiers, wait_with_retry,
     };
     use crate::inject::{HeldChordKind, HeldOutput, KeyPhase};
 
@@ -1872,6 +1928,17 @@ mod tests {
                 "{opener} belongs to the desktop opener"
             );
         }
+    }
+
+    /// The zoom path counts whole notches in `i32` and the scroll quantizer
+    /// counts the same unit in `f64`; this catches the two drifting apart.
+    #[test]
+    fn the_hi_res_notch_matches_the_quantizer_unit() {
+        assert_eq!(
+            f64::from(HIGH_RES_UNITS_PER_NOTCH),
+            HIGH_RES_UNITS_PER_TICK,
+            "the integer notch and the quantizer unit must stay in step"
+        );
     }
 
     /// libinput reads only the hi-res axes of a device that has them, so a

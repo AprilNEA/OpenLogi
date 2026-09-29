@@ -40,6 +40,12 @@ pub enum Effect<'a> {
         /// Vertical direction: -1 down, 1 up, 0 none.
         dy: i8,
     },
+    /// One zoom step in the frontmost application.
+    ///
+    /// Not a [`Effect::Scroll`] or [`Effect::Shortcut`], because the platforms
+    /// disagree on the mechanism: macOS needs a magnification gesture, Windows and
+    /// Linux want Ctrl+wheel notches.
+    Zoom(ZoomDirection),
     /// Fire a media/volume key.
     Media(MediaKey),
     /// A window-manager or power action with no shared cross-platform chord.
@@ -247,6 +253,8 @@ impl Action {
             Action::ScrollDown => Effect::Scroll { dx: 0, dy: -1 },
             Action::HorizontalScrollLeft => Effect::Scroll { dx: -1, dy: 0 },
             Action::HorizontalScrollRight => Effect::Scroll { dx: 1, dy: 0 },
+            Action::ZoomIn => Effect::Zoom(ZoomDirection::In),
+            Action::ZoomOut => Effect::Zoom(ZoomDirection::Out),
 
             Action::CustomShortcut(combo) => Effect::Key(combo),
             Action::HoldShortcut(combo) | Action::TapKeyHoldingModifiers(combo) => {
@@ -259,4 +267,13 @@ impl Action {
             Action::Workflow(steps) => Effect::Script(Script::Workflow(steps)),
         }
     }
+}
+
+/// Which way an [`Effect::Zoom`] step goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ZoomDirection {
+    /// Magnify.
+    In,
+    /// Shrink.
+    Out,
 }

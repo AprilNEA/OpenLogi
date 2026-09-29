@@ -73,6 +73,8 @@ pub struct DispatchPlan {
     /// or the app-wide default), carried with each report of its diverted
     /// main wheel.
     pub momentum: MomentumScrolling,
+    /// Scales a wheel bound to zoom.
+    pub zoom_sensitivity: ThumbwheelSensitivity,
     /// Absent for the explicitly focused policy and keyboard input.
     pub(crate) pointer: Option<PointerSelection>,
     /// Bindings used while G-Shift is held.
@@ -425,6 +427,7 @@ pub fn plan_for_device(
             thumbwheel_sensitivity,
             invert_wheel: false,
             momentum: config.momentum_scrolling(config_key),
+            zoom_sensitivity: config.zoom_sensitivity(config_key),
             pointer: None,
             shift_bindings: shift_bindings_for(config, config_key),
         },

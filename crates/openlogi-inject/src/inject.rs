@@ -11,6 +11,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::sync::{LazyLock, Mutex, PoisonError};
+// Only the transient hold carries the guard across a body of output.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use std::sync::MutexGuard;
+use std::time::Duration;
 
 use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, MouseButton};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -39,6 +43,30 @@ use linux as platform;
 use macos as platform;
 #[cfg(target_os = "windows")]
 use windows as platform;
+
+/// Which input a zoom step came from, so two sources never share the
+/// fractional progress one of them made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoomSource<'a> {
+    /// Zoom bound to a button, one notch per press.
+    Button,
+    /// A device's wheel, named by its config key.
+    Device(&'a str),
+}
+
+/// Magnification one zoom notch is worth, as a fraction of the current zoom.
+/// Not the per-tick fraction the wheel dispatcher asks for: one tick is worth
+/// several notches.
+pub(crate) const ZOOM_PER_NOTCH: f64 = 0.05;
+
+/// Idle gap that ends one zoom gesture. Long enough to survive the pause
+/// between two wheel increments at a slow turn. macOS closes its pinch session
+/// on it, and the quantizers drop a stale remainder on it.
+pub(crate) const ZOOM_IDLE: Duration = Duration::from_millis(200);
+
+// Also compiled for tests, so every host checks the Windows/Linux quantizer.
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+mod zoom_notch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KeyPhase {
@@ -199,9 +227,23 @@ impl HeldOutput {
         let tapped = pressed.and_then(HeldChordKind::tapped_key);
         let released = released.map_or_else(Vec::new, HeldChordKind::held_keys);
         let pressed = pressed.map_or_else(Vec::new, HeldChordKind::held_keys);
+        self.transition_keys(&released, &pressed, tapped, already_down)
+    }
+
+    /// [`Self::transition_around`] for physical keys given directly, for
+    /// callers that own a modifier hold for one run of output rather than a
+    /// [`HeldChordKind`]. `tapped` carries the ordinary key a modifiers-only
+    /// hold taps once, if there is one.
+    fn transition_keys(
+        &mut self,
+        released: &[HeldKey],
+        pressed: &[HeldKey],
+        tapped: Option<HeldKey>,
+        already_down: &[HeldKey],
+    ) -> HoldTransition {
         let before = self.owners.clone();
 
-        for key in &released {
+        for key in released {
             match self.owners.get_mut(key) {
                 Some(owned) if owned.holds > 1 => owned.holds -= 1,
                 Some(_) => {
@@ -210,7 +252,7 @@ impl HeldOutput {
                 None => {}
             }
         }
-        for key in &pressed {
+        for key in pressed {
             self.owners
                 .entry(*key)
                 .and_modify(|owned| owned.holds += 1)
@@ -226,13 +268,15 @@ impl HeldOutput {
 
         HoldTransition {
             up: released
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|key| {
                     !self.owners.contains_key(key) && before.get(key).is_some_and(Owned::posted)
                 })
                 .collect(),
             down: pressed
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|key| {
                     !before.contains_key(key) && self.owners.get(key).is_some_and(Owned::posted)
                 })
@@ -825,6 +869,82 @@ fn with_held_output<R>(post: impl FnOnce(&HeldOutput) -> R) -> R {
     post(&output)
 }
 
+/// A modifier hold that lasts exactly as long as one run of output.
+///
+/// Zoom needs Ctrl down across a run of wheel notches on Linux and Windows.
+/// Pressing it, dropping the lock and posting the notches afterwards is not
+/// enough: wheel zoom runs on a different watcher thread than button
+/// shortcuts, so a one-shot can land between two notches and be typed *with*
+/// Ctrl down — `Ctrl+C` instead of `C`. [`with_held_output`] stops that
+/// one-shot from releasing Ctrl, but not from picking it up.
+///
+/// So the whole run goes under one [`HELD_OUTPUT`] guard: down edge, output,
+/// up edge. One-shots and held transitions take the same lock, so they wait
+/// until the run ends rather than interleaving with it.
+///
+/// The owners map still counts the hold, so a [`HeldChord`] that already owns
+/// Ctrl keeps it: the up edge fires only when the last owner lets go.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+struct TransientHold<'a> {
+    output: MutexGuard<'static, HeldOutput>,
+    keys: &'a [HeldKey],
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+impl Drop for TransientHold<'_> {
+    fn drop(&mut self) {
+        let transition = self.output.transition_keys(self.keys, &[], None, &[]);
+        emit_hold_transition(&transition);
+    }
+}
+
+/// Hold `keys` down for the duration of `post`, under one ownership guard.
+///
+/// `post` must not touch [`HELD_OUTPUT`] — this call owns the lock for its
+/// whole body, and that mutex is not reentrant. Emitting platform frames,
+/// which is all zoom does here, is fine.
+///
+/// A key already down outside OpenLogi gets neither edge, as in
+/// [`hold_transition`]: Windows reads those keys, and Linux has no way to.
+///
+/// [`Drop`] posts the up edge, so a panic inside `post` cannot strand the
+/// modifiers down.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn with_transient_modifiers<R>(keys: &[HeldKey], post: impl FnOnce() -> R) -> R {
+    let mut output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
+    #[cfg(target_os = "windows")]
+    let already_down = windows::held_modifiers_down(&output);
+    #[cfg(not(target_os = "windows"))]
+    let already_down = Vec::new();
+    let transition = output.transition_keys(&[], keys, None, &already_down);
+    emit_hold_transition(&transition);
+    // Own the release before running `post`, so unwinding still balances the
+    // transition that just completed.
+    let _hold = TransientHold { output, keys };
+    post()
+}
+
+/// Emit the edges of `transition`, which the caller has already ordered under
+/// [`HELD_OUTPUT`].
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn emit_hold_transition(transition: &HoldTransition) {
+    cfg_select! {
+        target_os = "linux" => {
+            linux::hold_keys(&transition.up, KeyPhase::Up);
+            linux::hold_keys(&transition.down, KeyPhase::Down);
+        }
+        target_os = "windows" => {
+            windows::hold_keys(&transition.up, KeyPhase::Up);
+            windows::hold_keys(&transition.down, KeyPhase::Down);
+        }
+        _ => {
+            tracing::warn!(
+                "held modifier output unsupported on this platform"
+            );
+        }
+    }
+}
+
 /// Let the frontmost app's menus answer shortcuts the keyboard layout
 /// remaps, such as Back and Forward on Spanish or German layouts. Call once
 /// on the main thread before its run loop starts.
@@ -929,6 +1049,33 @@ pub fn post_scroll(delta: ScrollDelta) {
         }
         _ => {
             let _ = delta;
+        }
+    }
+}
+
+/// Apply one continuous magnification step at the current focus.
+///
+/// `magnification` is a signed fraction of the current zoom, the unit a
+/// trackpad pinch reports. Successive calls belong to one gesture, because a
+/// browser's page zoom discards a gesture that begins and ends inside a single
+/// step.
+pub fn post_zoom(magnification: f64, source: ZoomSource<'_>) {
+    if !magnification.is_finite() || magnification == 0.0 {
+        return;
+    }
+    cfg_select! {
+        target_os = "macos" => {
+            macos::post_zoom(magnification, source);
+        }
+        target_os = "linux" => {
+            linux::post_zoom(magnification, source);
+        }
+        target_os = "windows" => {
+            windows::post_zoom(magnification, source);
+        }
+        _ => {
+            let _ = magnification;
+            let _ = source;
         }
     }
 }
@@ -1072,6 +1219,8 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     use openlogi_core::binding::{HeldKeys, KeyCombo};
 
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    use super::{HELD_OUTPUT, with_transient_modifiers};
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     use super::{HeldChordKind, HeldKey, HeldOutput, HoldTransition};
     use super::{MouseButton, QuantizedScroll, ScrollQuantizer};
@@ -1192,6 +1341,117 @@ mod tests {
                 down: vec![],
                 tap: None,
             }
+        );
+    }
+
+    /// Zoom (Linux and Windows) holds Ctrl as a bare modifier while a user
+    /// chord may already own it. Neither owner may emit an edge the other does
+    /// not expect: zoom must not re-press a Ctrl that is already down, and
+    /// letting go of the zoom hold must not release the chord's Ctrl.
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn zoom_hold_shares_control_with_an_active_chord() {
+        let control_a = combo("Ctrl+A");
+        let zoom = [HeldKey::Control];
+        let mut output = HeldOutput::default();
+
+        assert_eq!(
+            output.transition(None, Some(&whole(&control_a))),
+            HoldTransition {
+                up: vec![],
+                down: vec![HeldKey::Control, HeldKey::Key(control_a.key())],
+                tap: None,
+            }
+        );
+        assert_eq!(
+            output.transition_keys(&[], &zoom, None, &[]),
+            HoldTransition::default(),
+            "the chord already holds Ctrl, so zoom must not re-press it"
+        );
+        assert_eq!(
+            output.transition_keys(&zoom, &[], None, &[]),
+            HoldTransition::default(),
+            "zoom letting go must not release the chord's Ctrl"
+        );
+        assert_eq!(
+            output.transition(Some(&whole(&control_a)), None),
+            HoldTransition {
+                up: vec![HeldKey::Control, HeldKey::Key(control_a.key())],
+                down: vec![],
+                tap: None,
+            }
+        );
+    }
+
+    /// With no chord holding it, zoom's own hold still owns both edges.
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn zoom_hold_presses_control_when_nothing_else_owns_it() {
+        let zoom = [HeldKey::Control];
+        let mut output = HeldOutput::default();
+
+        assert_eq!(
+            output.transition_keys(&[], &zoom, None, &[]),
+            HoldTransition {
+                up: vec![],
+                down: vec![HeldKey::Control],
+                tap: None,
+            }
+        );
+        assert_eq!(
+            output.transition_keys(&zoom, &[], None, &[]),
+            HoldTransition {
+                up: vec![HeldKey::Control],
+                down: vec![],
+                tap: None,
+            }
+        );
+    }
+
+    /// A Ctrl already down outside OpenLogi when zoom takes it, as one the user
+    /// holds on the keyboard, gets neither edge: zoom's up edge would release
+    /// it while the user still holds it (#2417).
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn zoom_hold_leaves_a_control_already_down_alone() {
+        let zoom = [HeldKey::Control];
+        let mut output = HeldOutput::default();
+
+        assert_eq!(
+            output.transition_keys(&[], &zoom, None, &zoom),
+            HoldTransition::default(),
+            "zoom must not press a Ctrl that is already down"
+        );
+        assert_eq!(
+            output.transition_keys(&zoom, &[], None, &[]),
+            HoldTransition::default(),
+            "zoom must not release a Ctrl it never pressed"
+        );
+    }
+
+    /// The transient hold keeps the ownership lock for its whole body.
+    ///
+    /// This is the property that stops a one-shot from being typed with
+    /// zoom's Ctrl down: one-shots take the same lock, so while the notches
+    /// go out they cannot run at all. Holding no keys keeps the platform
+    /// backends out of it — the edges are empty, so nothing is emitted.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn a_transient_hold_keeps_the_lock_across_its_body() {
+        assert!(
+            HELD_OUTPUT.try_lock().is_ok(),
+            "nothing should own the lock before the hold"
+        );
+
+        let locked_inside = with_transient_modifiers(&[], || HELD_OUTPUT.try_lock().is_err());
+
+        assert!(
+            locked_inside,
+            "a one-shot taking the lock must wait for the hold to finish"
+        );
+        assert!(
+            HELD_OUTPUT.try_lock().is_ok(),
+            "the hold must release the lock when its body returns"
         );
     }
 
