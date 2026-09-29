@@ -7,6 +7,7 @@
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
 use std::sync::{LazyLock, Mutex};
+use std::time::Instant;
 
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -20,10 +21,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{XBUTTON1, XBUTTON2};
 
 use openlogi_core::binding::{
     Action, Effect, KeyCombo, KeyboardUsage, MediaKey, MouseButton, NativeAction, Shortcut,
+    ZoomDirection,
 };
 use openlogi_core::scroll::ScrollDelta;
 
-use super::{HeldKey, HeldOutput, KeyPhase, ScrollQuantizer};
+use super::zoom_notch::ZoomNotchRegistry;
+use super::{HeldKey, HeldOutput, KeyPhase, ScrollQuantizer, ZOOM_PER_NOTCH, ZoomSource};
 
 mod keyboard_layout;
 
@@ -218,6 +221,15 @@ pub(super) fn execute(action: &Action) {
         Effect::Shortcut(shortcut) => press_shortcut(shortcut),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
         Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
+        // A button is its own zoom source: it must not spend progress the
+        // wheel made, nor leave any behind for the wheel to trip over.
+        Effect::Zoom(direction) => post_zoom(
+            match direction {
+                ZoomDirection::In => ZOOM_PER_NOTCH,
+                ZoomDirection::Out => -ZOOM_PER_NOTCH,
+            },
+            ZoomSource::Button,
+        ),
         Effect::Media(key) => dispatch_media(key),
         Effect::Native(native) => dispatch_native(native),
         Effect::Script(script) => super::dispatch_script(script),
@@ -476,6 +488,47 @@ fn async_key_down(vk: u16) -> bool {
     // SAFETY: `GetAsyncKeyState` takes a virtual-key code by value and has no
     // other precondition.
     (unsafe { GetAsyncKeyState(i32::from(vk)) }) < 0
+}
+
+static ZOOM_NOTCHES: LazyLock<Mutex<ZoomNotchRegistry>> =
+    LazyLock::new(|| Mutex::new(ZoomNotchRegistry::new()));
+
+/// Apply continuous magnification as Ctrl-held wheel notches.
+///
+/// Windows has no gesture event to synthesise: applications zoom on Ctrl+wheel,
+/// where the `MK_CONTROL` bit comes from the real modifier state rather than
+/// the injected event, so Ctrl genuinely goes down around the notches. The hold
+/// goes through [`with_transient_modifiers`](super::with_transient_modifiers)
+/// rather than being sent here: a held shortcut may already own Ctrl, and
+/// releasing it after a notch would break that chord. That call also keeps the
+/// whole run under one ownership guard, so a one-shot on the buttons thread
+/// cannot land between two notches and be typed with Ctrl down.
+///
+/// Because a notch is the smallest step this platform has, fractional
+/// magnification is accumulated until it is worth one; otherwise a
+/// high-resolution wheel would round every step to zero and never zoom.
+pub(super) fn post_zoom(magnification: f64, source: ZoomSource<'_>) {
+    let notches = {
+        let Ok(mut pending) = ZOOM_NOTCHES.lock() else {
+            tracing::warn!("Windows zoom remainder mutex poisoned");
+            return;
+        };
+        pending.take(source, magnification, ZOOM_PER_NOTCH, Instant::now())
+    };
+    let count = notches.unsigned_abs();
+    let delta = if notches.is_negative() {
+        -WHEEL_DELTA
+    } else {
+        WHEEL_DELTA
+    };
+    if count == 0 {
+        return;
+    }
+    super::with_transient_modifiers(&[HeldKey::Control], || {
+        for _ in 0..count {
+            send_inputs(&[mouse_input(MOUSEEVENTF_WHEEL, delta)]);
+        }
+    });
 }
 
 /// Synthesise one scroll tick in direction `(dx, dy)`. Unit direction
