@@ -1288,6 +1288,41 @@ fn a_receiver_of_unknown_capacity_lists_only_occupied_slots() {
     );
 }
 
+/// The PRO X3's HID++ 2.0 receiver lists its slot as the device its card
+/// shows, under the Lightspeed brand and with no recorded capacity.
+#[test]
+fn a_hidpp20_receiver_names_its_slot_after_the_card() {
+    use crate::state::SlotOccupant;
+    use openlogi_core::hid::ReceiverBrand;
+
+    let mut c54f = keyboard_pairings(&[1], Some(1));
+    c54f.receiver.product_id = 0xc54f;
+    let (state, _commands) = state_with(&[c54f]);
+    let record_key = state.devices()[0].record_key();
+
+    let [receiver] = state.receivers() else {
+        panic!("one receiver: {:?}", state.receivers());
+    };
+    assert_eq!(receiver.brand, Some(ReceiverBrand::Lightspeed));
+    assert_eq!(receiver.capacity, None);
+    let occupants: Vec<_> = receiver
+        .slots
+        .iter()
+        .map(|slot| (slot.slot, slot.occupant.clone()))
+        .collect();
+    assert_eq!(
+        occupants,
+        [(
+            1,
+            SlotOccupant::Device {
+                record_key: Some(record_key),
+                reported_name: "MX MCHNCL".to_string(),
+                online: true
+            }
+        )]
+    );
+}
+
 /// A receiver plugged in with nothing paired changes no card, but its slots
 /// still have to reach the page.
 #[test]
