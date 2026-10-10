@@ -5,7 +5,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
-use hidpp::{channel::HidppChannel, receiver};
+use hidpp::{
+    channel::HidppChannel,
+    receiver::{self, Receiver},
+};
 use openlogi_core::device::ReceiverUid;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
@@ -86,6 +89,8 @@ pub(crate) async fn open_route_channel(
                 .is_some_and(|receiver| receiver.protocol == ReceiverProtocol::Bolt),
             DeviceRoute::Unifying { .. } => find_receiver(node.vendor_id, node.product_id)
                 .is_some_and(|receiver| receiver.protocol == ReceiverProtocol::Unifying),
+            DeviceRoute::Hidpp20Receiver { .. } => find_receiver(node.vendor_id, node.product_id)
+                .is_some_and(|receiver| receiver.protocol == ReceiverProtocol::Hidpp20),
             DeviceRoute::RawHid { .. } => false,
         };
         if !addressed {
@@ -106,6 +111,19 @@ pub(crate) async fn open_route_channel(
                     continue;
                 };
                 if let Ok(uid) = receiver.get_unique_id().await
+                    && ReceiverUid::from(uid).same_receiver(receiver_uid)
+                {
+                    return Ok(Some(channel));
+                }
+            }
+            DeviceRoute::Hidpp20Receiver { receiver_uid, .. } => {
+                // No HID++ 1.0 register phase to take: this receiver is only
+                // ever addressed with HID++ 2.0 requests.
+                let Some(Receiver::Hidpp20(hidpp20)) = receiver::detect(Arc::clone(&channel))
+                else {
+                    continue;
+                };
+                if let Ok(uid) = hidpp20.get_unique_id().await
                     && ReceiverUid::from(uid).same_receiver(receiver_uid)
                 {
                     return Ok(Some(channel));

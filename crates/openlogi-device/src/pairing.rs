@@ -37,9 +37,9 @@ pub use openlogi_core::hid::pairing::{Click, PairingError, PasskeyMethod, Receiv
 
 use openlogi_core::hid::DeviceRoute;
 
-use crate::ReceiverProtocol;
 use crate::backend::{HidBackend, NodeId};
 use crate::host_lock::{RECEIVER_REGISTER_TIMEOUT, ReceiverRegisterPhase, lock_receiver_registers};
+use crate::{ReceiverDescriptor, ReceiverProtocol};
 
 mod identities;
 mod notification;
@@ -62,11 +62,14 @@ enum SessionState {
     UnifyingPairing,
 }
 
-impl From<ReceiverProtocol> for SessionState {
-    fn from(family: ReceiverProtocol) -> Self {
+impl TryFrom<ReceiverProtocol> for SessionState {
+    type Error = PairingError;
+
+    fn try_from(family: ReceiverProtocol) -> Result<Self, PairingError> {
         match family {
-            ReceiverProtocol::Bolt => Self::BoltDiscovery(BoltDiscovery::default()),
-            ReceiverProtocol::Unifying => Self::UnifyingOpening,
+            ReceiverProtocol::Bolt => Ok(Self::BoltDiscovery(BoltDiscovery::default())),
+            ReceiverProtocol::Unifying => Ok(Self::UnifyingOpening),
+            ReceiverProtocol::Hidpp20 => Err(PairingError::UnsupportedCommand),
         }
     }
 }
@@ -123,6 +126,13 @@ struct BoltDiscovery {
 
 struct BoltPairing {
     authentication: u8,
+}
+
+/// The registry entry of a receiver this module can pair with. No pairing flow
+/// is known for HID++ 2.0 receivers.
+fn find_pairing_receiver(vendor_id: u16, product_id: u16) -> Option<&'static ReceiverDescriptor> {
+    crate::find_receiver(vendor_id, product_id)
+        .filter(|receiver| receiver.protocol != ReceiverProtocol::Hidpp20)
 }
 
 /// A pairing-capable receiver currently connected to the host.
@@ -208,7 +218,7 @@ pub async fn list_pairing_receivers(
 ) -> Result<Vec<PairingReceiver>, PairingError> {
     let mut out = Vec::new();
     for node in backend.enumerate_hidpp().await? {
-        let Some(receiver) = crate::find_receiver(node.vendor_id, node.product_id) else {
+        let Some(receiver) = find_pairing_receiver(node.vendor_id, node.product_id) else {
             continue;
         };
         let Some(channel) = backend.open_hidpp(&node).await? else {
@@ -293,7 +303,7 @@ async fn open_receiver_with_inventory(
     identities: Option<&ReceiverIdentityCache>,
 ) -> Result<OpenReceiver, PairingError> {
     for node in backend.enumerate_hidpp().await? {
-        if crate::find_receiver(node.vendor_id, node.product_id).is_none() {
+        if find_pairing_receiver(node.vendor_id, node.product_id).is_none() {
             continue;
         }
         // Do not open unrelated devices before reaching an explicitly chosen
@@ -335,7 +345,7 @@ async fn open_receiver_with_inventory(
             }
             Err(error) => return Err(error.into()),
         };
-        let Some(receiver) = crate::find_receiver(channel.vendor_id, channel.product_id) else {
+        let Some(receiver) = find_pairing_receiver(channel.vendor_id, channel.product_id) else {
             continue;
         };
         if !target.matches_product(channel.product_id) {
@@ -452,7 +462,7 @@ async fn run_session(
     notifications: &mut mpsc::UnboundedReceiver<HidppMessage>,
     events: &mpsc::UnboundedSender<PairingEvent>,
 ) -> Result<(), PairingError> {
-    let mut state = SessionState::from(family);
+    let mut state = SessionState::try_from(family)?;
     let result = drive(
         channel,
         &mut state,
@@ -661,6 +671,7 @@ pub async fn unpair(backend: &dyn HidBackend, route: &DeviceRoute) -> Result<(),
         DeviceRoute::Unifying { receiver_uid, slot } => {
             (ReceiverProtocol::Unifying, receiver_uid, *slot)
         }
+        DeviceRoute::Hidpp20Receiver { .. } => return Err(PairingError::UnsupportedCommand),
         DeviceRoute::Direct { .. } | DeviceRoute::RawHid { .. } => {
             return Err(PairingError::ReceiverNotFound);
         }
@@ -677,6 +688,7 @@ pub async fn unpair(backend: &dyn HidBackend, route: &DeviceRoute) -> Result<(),
         ReceiverProtocol::Unifying => {
             write_register(channel, UNIFYING_PAIRING, [0x03, slot, 0x00]).await
         }
+        ReceiverProtocol::Hidpp20 => Err(PairingError::UnsupportedCommand),
     }
 }
 

@@ -61,6 +61,7 @@ pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 enum TransportKey {
     Bolt(ReceiverUid),
     Unifying(ReceiverUid),
+    Hidpp20Receiver(ReceiverUid),
     Direct(u16, u16),
     RawHid(u16, u16, u16, u16, String),
 }
@@ -70,6 +71,9 @@ impl From<&DeviceRoute> for TransportKey {
         match route {
             DeviceRoute::Bolt { receiver_uid, .. } => Self::Bolt(receiver_uid.clone()),
             DeviceRoute::Unifying { receiver_uid, .. } => Self::Unifying(receiver_uid.clone()),
+            DeviceRoute::Hidpp20Receiver { receiver_uid, .. } => {
+                Self::Hidpp20Receiver(receiver_uid.clone())
+            }
             DeviceRoute::Direct {
                 vendor_id,
                 product_id,

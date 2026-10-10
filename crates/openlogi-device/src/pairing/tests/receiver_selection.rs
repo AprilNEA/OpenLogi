@@ -498,6 +498,8 @@ async fn listing_reports_the_unique_id_of_every_receiver_family() {
             ("unifying-a", 0xc52b, UNIFYING_A),
             ("unifying-b", 0xc52b, UNIFYING_B),
             ("bolt-a", 0xc548, BOLT_A),
+            // Speaks HID++ 2.0 itself; no pairing flow is known for it.
+            ("lightspeed", 0xc54f, "695A8298"),
         ],
     );
     let listed: Vec<_> = list_pairing_receivers(&backend)
