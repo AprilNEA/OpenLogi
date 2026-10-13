@@ -252,7 +252,17 @@ impl CaptureAccum {
         if *overlap {
             return;
         }
-        // Commit the instant a clean direction emerges (mid-swipe, repeatable per hold);
+        if swipe.is_committed() {
+            if dx != 0 || dy != 0 {
+                let _ = sink.send(CapturedInput::GestureMotion {
+                    button: *button,
+                    dx,
+                    dy,
+                });
+            }
+            return;
+        }
+        // Commit the instant a clean direction emerges (mid-swipe, once per hold);
         // the accumulator gates on hold duration internally and drops travel that
         // arrives outside a hold.
         if let Some(direction) = swipe.accumulate(i32::from(dx), i32::from(dy)) {

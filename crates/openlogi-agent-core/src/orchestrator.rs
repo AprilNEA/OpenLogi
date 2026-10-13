@@ -1635,26 +1635,31 @@ impl Orchestrator {
     /// DPI-cycle index, so running it on every steady reconciliation
     /// would snap DPI back to `preset[0]` (and burn three `RwLock` writes)
     /// for nothing.
+    ///
+    /// Returns whether the selected OS-hook source changed identity, route, or
+    /// availability. The host must cancel its old hook presses on that transition:
+    /// a disconnected mouse cannot deliver the release that ends a volume hold.
     pub fn refresh_inventory(
         &mut self,
         inventories: &[DeviceInventory],
         standalone: &[StandaloneDevice],
         hid_open_failures: bool,
-    ) {
-        self.refresh_inventory_inner(inventories, standalone, hid_open_failures, false);
+    ) -> bool {
+        self.refresh_inventory_inner(inventories, standalone, hid_open_failures, false)
     }
 
     /// Apply the inventory pass whose delayed purpose is confirming volatile
     /// settings. Only this path consumes one bounded confirmation attempt;
     /// ordinary HID and hotplug snapshots may arrive much sooner and must not
     /// exhaust the retry run while a device's feature path is still booting.
+    /// Returns the same verdict as [`Self::refresh_inventory`].
     pub fn refresh_inventory_for_settings_confirmation(
         &mut self,
         inventories: &[DeviceInventory],
         standalone: &[StandaloneDevice],
         hid_open_failures: bool,
-    ) {
-        self.refresh_inventory_inner(inventories, standalone, hid_open_failures, true);
+    ) -> bool {
+        self.refresh_inventory_inner(inventories, standalone, hid_open_failures, true)
     }
 
     fn refresh_inventory_inner(
@@ -1663,7 +1668,7 @@ impl Orchestrator {
         standalone: &[StandaloneDevice],
         hid_open_failures: bool,
         confirm_reapply: bool,
-    ) {
+    ) -> bool {
         // Even an empty snapshot is a *completed* enumeration — the watcher
         // skips failed ticks — so the device set is now known either way (and
         // a recovered backend upgrades `Unavailable` back to live data).
@@ -1702,6 +1707,14 @@ impl Orchestrator {
         // transitions are observable.
         let forced = std::mem::take(&mut self.forced_reapply);
         let next_current = pick_current(&devices, self.config.selected_device());
+        let hook_source = |devices: &[AgentDevice], current: usize| {
+            devices
+                .get(current)
+                .filter(|device| device.online)
+                .map(|device| (device.config_key.clone(), device.route.clone()))
+        };
+        let cancel_hook_presses =
+            hook_source(&self.devices, self.current) != hook_source(&devices, next_current);
         self.rearm_capture_routes(&devices, forced);
         self.repaint_panels(&devices, forced.budget().is_some());
         // Manual cancellation can happen long after the boot/reconnect ladder
@@ -1767,11 +1780,12 @@ impl Orchestrator {
             // also lands through this republish.
             self.devices = devices;
             self.publish_device_runtime();
-            return;
+            return cancel_hook_presses;
         }
         self.devices = devices;
         self.current = next_current;
         self.rebuild();
+        cancel_hook_presses
     }
 
     /// Start each planned Disable Keys recovery and announce it to clients,

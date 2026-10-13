@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use openlogi_core::binding::{
-    Action, Binding, ButtonId, GestureDirection, SwipeAccumulator, default_binding,
+    Action, Binding, ButtonId, GestureDirection, SwipeAccumulator, VolumeGesture, default_binding,
 };
 use openlogi_core::config::KeyTrigger;
 use openlogi_hid::DeviceRoute;
@@ -163,6 +163,9 @@ struct GestureHold {
     started_at: Instant,
     press: PressToken,
     swipe: SwipeAccumulator,
+    /// Set once a swipe ran a volume action. The rest of the hold's motion
+    /// then adjusts volume instead of chaining further swipes.
+    volume: Option<VolumeGesture>,
 }
 
 impl GestureHold {
@@ -174,6 +177,7 @@ impl GestureHold {
             started_at: now,
             press,
             swipe,
+            volume: None,
         }
     }
 
@@ -380,20 +384,44 @@ impl ButtonPresses {
         HoldAdmission::Replace(stale)
     }
 
+    /// The one gesture hold on this thread, with its button.
+    fn hold_mut(&mut self) -> Option<(ButtonId, &mut GestureHold)> {
+        self.phases
+            .iter_mut()
+            .find_map(|(&(button, _), phase)| match phase {
+                PressPhase::HeldAsGesture { hold } => Some((button, hold)),
+                _ => None,
+            })
+    }
+
     /// Feed a pointer-move delta into the hold, tagging a committed swipe with
     /// its exact press token and held button. Returns `None` while still too
-    /// short, already fired, or not holding.
+    /// short, not holding, or once the hold is adjusting volume.
     fn accumulate(&mut self, dx: i32, dy: i32) -> Option<(PressToken, ButtonId, GestureDirection)> {
-        let (button, hold) =
-            self.phases
-                .iter_mut()
-                .find_map(|(&(button, _), phase)| match phase {
-                    PressPhase::HeldAsGesture { hold } => Some((button, hold)),
-                    _ => None,
-                })?;
+        let (button, hold) = self.hold_mut()?;
+        if hold.volume.is_some() {
+            return None;
+        }
         hold.swipe
             .accumulate(dx, dy)
             .map(|dir| (hold.press.clone(), button, dir))
+    }
+
+    /// Feed a pointer-move delta into a hold that is adjusting volume,
+    /// returning the volume action and how many steps to run.
+    fn continue_volume(&mut self, dx: i32, dy: i32) -> Option<(PressToken, Action, u8)> {
+        let (_, hold) = self.hold_mut()?;
+        let (action, steps) = hold.volume.as_mut()?.advance(dx, dy)?;
+        Some((hold.press.clone(), action, steps))
+    }
+
+    /// Let the rest of `press`'s hold adjust volume.
+    fn start_volume(&mut self, press: &PressToken, volume: VolumeGesture) {
+        if let Some((_, hold)) = self.hold_mut()
+            && hold.press == *press
+        {
+            hold.volume = Some(volume);
+        }
     }
 }
 
@@ -650,17 +678,33 @@ fn handle_moved(
     hooks: &SharedHookMaps,
     dispatcher: &ActionDispatcher,
 ) -> EventDisposition {
+    if let Some((press, action, steps)) =
+        PRESSES.with_borrow_mut(|presses| presses.continue_volume(delta_x, delta_y))
+    {
+        for _ in 0..steps {
+            if !dispatcher.try_dispatch_while_pressed(&press, &action) {
+                break;
+            }
+        }
+        return EventDisposition::PassThrough;
+    }
     let commit = PRESSES.with_borrow_mut(|presses| presses.accumulate(delta_x, delta_y));
     if let Some((press, button, dir)) = commit {
-        let action = hooks.try_read().ok().map(|m| {
-            m.gestures
-                .get(&button)
+        let resolved = hooks.try_read().ok().map(|m| {
+            let bindings = m.gestures.get(&button);
+            let action = bindings
                 .and_then(|dirs| dirs.get(&dir).cloned())
-                .unwrap_or_else(|| resolve_gesture_click(&m.gestures, button))
+                .unwrap_or_else(|| resolve_gesture_click(&m.gestures, button));
+            let volume = bindings.and_then(|dirs| VolumeGesture::begin(dir, dirs));
+            (action, volume)
         });
-        if let Some(action) = action {
+        if let Some((action, volume)) = resolved {
             debug!(button = %button, ?dir, "gesture swipe committed");
-            dispatcher.try_dispatch_while_pressed(&press, &action);
+            if dispatcher.try_dispatch_while_pressed(&press, &action)
+                && let Some(volume) = volume
+            {
+                PRESSES.with_borrow_mut(|presses| presses.start_volume(&press, volume));
+            }
         }
     }
     EventDisposition::PassThrough

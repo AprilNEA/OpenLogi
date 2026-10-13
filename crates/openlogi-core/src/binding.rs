@@ -24,6 +24,7 @@ mod key_combo;
 mod modifiers;
 mod swipe;
 mod value;
+mod volume_gesture;
 
 #[cfg(test)]
 mod tests;
@@ -53,3 +54,4 @@ pub use swipe::{
     GESTURE_SWIPE_THRESHOLD, SwipeAccumulator, detect_swipe,
 };
 pub use value::{Binding, HeldWheel, LONG_PRESS_THRESHOLD, LongPressBinding, WheelHoldBinding};
+pub use volume_gesture::VolumeGesture;
