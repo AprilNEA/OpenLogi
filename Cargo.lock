@@ -6494,6 +6494,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "openlogi-clipboard"
+version = "0.9.1"
+dependencies = [
+ "thiserror 2.0.18",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "openlogi-core"
 version = "0.9.1"
 dependencies = [
