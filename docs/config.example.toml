@@ -1,5 +1,5 @@
 # OpenLogi configuration example. Copy only the sections you need.
-schema_version = 11
+schema_version = 12
 selected_device = "receiver:aabbccdd:slot:1"
 
 [app_settings]
@@ -36,6 +36,9 @@ glide_shape = "smooth"
 # [flow]
 # enabled = true
 # require_modifier = false
+# # Text copied here follows the pointer to the peer it crosses to (on by
+# # default; both machines must have it on).
+# clipboard = true
 #
 # [[flow.peers]]
 # name = "work-laptop"

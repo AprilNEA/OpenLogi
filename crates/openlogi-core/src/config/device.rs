@@ -562,7 +562,7 @@ fn is_default_g_key_owner(owner: &GKeyOwner) -> bool {
 }
 
 /// `serde(default)` helper for `bool` fields that default to `true`.
-fn default_true() -> bool {
+pub(super) const fn default_true() -> bool {
     true
 }
 
@@ -571,7 +571,7 @@ fn default_true() -> bool {
     clippy::trivially_copy_pass_by_ref,
     reason = "serde's skip_serializing_if requires a fn(&T) -> bool signature"
 )]
-fn is_true(b: &bool) -> bool {
+pub(super) const fn is_true(b: &bool) -> bool {
     *b
 }
 

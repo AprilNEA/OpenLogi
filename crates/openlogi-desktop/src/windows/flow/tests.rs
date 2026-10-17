@@ -43,6 +43,7 @@ fn config() -> Config {
     config.flow = FlowConfig::try_from(FlowConfigParts {
         enabled: true,
         require_modifier: false,
+        clipboard: true,
         peers: vec![
             FlowPeer {
                 name: name("Work PC"),
