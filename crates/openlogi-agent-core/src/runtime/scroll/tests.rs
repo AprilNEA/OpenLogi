@@ -452,6 +452,55 @@ fn concurrent_sources_share_one_balanced_output_stream() {
     assert!(engine.active.is_empty());
 }
 
+/// A session's wheels are separate sources, so each keeps a rate window of
+/// its own: with the thumb wheel bound to vertical scrolling, a fast
+/// thumb-wheel spin must not raise the gain on a slow main-wheel notch.
+#[test]
+fn a_thumb_wheel_spin_does_not_accelerate_the_main_wheel() {
+    let session = HidppSessionId::with_epoch("mouse-a", 1);
+    let main = ScrollSource::Hidpp(session.clone(), HidppWheel::Main);
+    let thumb = ScrollSource::Hidpp(session, HidppWheel::Thumb);
+    let accelerating = tuning(1.0, 100, 7.0);
+    // Twelve thumb-wheel ticks 2 ms apart, then, inside the same rate
+    // window, one main-wheel notch.
+    let scrolled = |with_main_notch: bool| {
+        let base = Instant::now();
+        let mut engine = ScrollEngine::default();
+        let mut frames = Vec::new();
+        for tick in 0..12 {
+            engine.impulse(
+                thumb.clone(),
+                wheel(0.0, 1.0),
+                base + Duration::from_millis(2 * tick),
+                accelerating,
+                &mut |frame| frames.push(frame),
+            );
+        }
+        if with_main_notch {
+            engine.impulse(
+                main.clone(),
+                wheel(0.0, 1.0),
+                base + Duration::from_millis(24),
+                accelerating,
+                &mut |frame| frames.push(frame),
+            );
+        }
+        engine.advance_due(base + Duration::from_millis(400), &mut |frame| {
+            frames.push(frame);
+        });
+        assert!(engine.active.is_empty());
+        cumulative(&frames).y
+    };
+    let spin = scrolled(false);
+    assert!(spin > 12.0, "the spin itself accelerates: {spin}");
+    let both = scrolled(true);
+    assert!(
+        (both - (spin + 1.0)).abs() < 1e-9,
+        "the notch after a spin scrolled {}, not 1",
+        both - spin
+    );
+}
+
 #[test]
 fn source_cancellation_does_not_interrupt_another_source() {
     let base = Instant::now();

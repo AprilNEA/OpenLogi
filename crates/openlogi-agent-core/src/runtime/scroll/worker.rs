@@ -1537,17 +1537,19 @@ mod tests {
     }
 
     /// The thumb wheel and the diverted main wheel of one session are
-    /// separate sources, so one's momentum and easing never reach the
-    /// other's motion — and both belong to the session its cancellation
-    /// ends.
+    /// separate sources, so one's momentum, easing and wheel rate never
+    /// reach the other's motion — whichever axis the thumb wheel scrolls —
+    /// and both belong to the session its cancellation ends.
     #[test]
     fn the_main_and_thumb_wheels_are_separate_sources_of_one_session() {
-        let (input, commands, _controls) = standalone_input(2, preferences(true, 14));
+        let (input, commands, _controls) = standalone_input(3, preferences(true, 14));
         let session = HidppSessionId::with_epoch("mouse-a", 7);
-        assert_eq!(
-            input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0), 1.0),
-            Ok(())
-        );
+        for thumb_tick in [
+            ScrollDelta::wheel_ticks(1.0, 0.0),
+            ScrollDelta::wheel_ticks(0.0, 1.0),
+        ] {
+            assert_eq!(input.try_hidpp_scroll(&session, thumb_tick, 1.0), Ok(()));
+        }
         input
             .try_hidpp_wheel_scroll(&session, ScrollDelta::wheel_ticks(0.0, 1.0), None)
             .expect("the main wheel's tick is queued");
@@ -1556,7 +1558,9 @@ mod tests {
             _ => panic!("expected queued input"),
         };
         let thumb = source(commands.recv());
+        let thumb_vertical = source(commands.recv());
         let main = source(commands.recv());
+        assert_eq!(thumb, thumb_vertical);
         assert_ne!(thumb, main);
         assert!(thumb.in_session(&session) && main.in_session(&session));
     }

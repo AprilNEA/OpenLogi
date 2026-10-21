@@ -315,8 +315,8 @@ impl ScrollFrame {
 /// mouse; macOS and Windows use one global callback thread. HID++ capture
 /// sessions use their epoch-bearing identity so a restarted session cannot
 /// inherit motion from the one it replaced, and within a session each wheel
-/// is its own producer, so the main wheel's momentum and easing never reach
-/// the thumb wheel's motion. Cancelling a session cancels both.
+/// is its own producer, so the main wheel's momentum, easing and wheel rate
+/// never reach the thumb wheel's motion. Cancelling a session cancels both.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum ScrollSource {
     OsHook(ThreadId),
