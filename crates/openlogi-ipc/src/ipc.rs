@@ -196,6 +196,10 @@ pub use succession::Identity;
 ///      button or an Actions Ring slot.
 /// v47: `FlowStatus::edge_off` and [`FlowEdgeOff`] appended — why moving the
 ///      pointer off a screen edge cannot switch from this computer.
+///      `BacklightEffect`, `BacklightChange::Effect` and
+///      `BacklightState::{effects, effect}` appended — the `0x1982`
+///      predefined effect a keyboard runs, which ones it lists, and picking
+///      one through `Agent::set_backlight`.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
