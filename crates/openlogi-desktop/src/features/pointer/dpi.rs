@@ -168,34 +168,7 @@ impl DpiPanel {
             return;
         }
 
-        let commit_slider = CommitSlider::previewing(
-            SliderRange::new(shape.min, shape.max).step(shape.step.into()),
-            capabilities.nearest(dpi),
-            cx,
-            // Dragging drives the in-process state so the numeric label tracks
-            // the thumb. The HID write happens once on release to keep us from
-            // spamming the device with intermediate values.
-            |_, dpi, cx| {
-                let dpi =
-                    AppState::try_read(cx).map_or(dpi, |state| state.normalize_active_dpi(dpi));
-                debug!(%dpi, "slider change → AppState.dpi");
-                AppState::apply(cx, |state| state.set_dpi_preview(dpi));
-            },
-            |_, dpi, cx| {
-                let dpi =
-                    AppState::try_read(cx).map_or(dpi, |state| state.normalize_active_dpi(dpi));
-                // `commit_dpi` resolves the target at fire-time, so
-                // gallery-driven device switches route the write to the
-                // now-current device, not whichever was active when this
-                // slider was built.
-                AppState::apply(cx, |state| state.commit_dpi(dpi));
-            },
-        );
-        *current = DpiSlider {
-            key: key.clone(),
-            shape,
-            slider: commit_slider,
-        };
+        *current = Self::fresh_dpi_slider(key, capabilities, dpi, cx);
     }
 
     /// Build (or refresh) the numeric field beside the slider. Rebuilt only
@@ -264,12 +237,15 @@ impl DpiPanel {
                 self.mode = DpiPanelMode::FixedDpi;
             }
             (DpiLoad::Ready(info), Some(key)) => {
+                // The slider spans the stops a hand can drag across; the field
+                // beside it takes any value the device supports.
+                let stops = info.capabilities.slider_stops();
                 let seeded = match std::mem::replace(&mut self.mode, DpiPanelMode::Unavailable) {
                     DpiPanelMode::AdjustableDpi { slider, numeric } if slider.key == *key => {
                         DpiPanelMode::AdjustableDpi { slider, numeric }
                     }
                     _ => DpiPanelMode::AdjustableDpi {
-                        slider: Self::fresh_dpi_slider(key, &info.capabilities, snapshot.dpi, cx),
+                        slider: Self::fresh_dpi_slider(key, &stops, snapshot.dpi, cx),
                         numeric: None,
                     },
                 };
@@ -279,7 +255,7 @@ impl DpiPanel {
                     ref mut numeric,
                 } = self.mode
                 {
-                    Self::ensure_slider(slider, key, &info.capabilities, snapshot.dpi, window, cx);
+                    Self::ensure_slider(slider, key, &stops, snapshot.dpi, window, cx);
                     Self::ensure_numeric_input(
                         numeric,
                         key,
@@ -305,19 +281,32 @@ impl DpiPanel {
             max: capabilities.max(),
             step: capabilities.step_hint(),
         };
+        // A uniform slider step can land between two stops; the value snaps
+        // to the nearest stop before the device's own list resolves it, so a
+        // drag never picks a value the slider does not offer.
+        let (preview_stops, commit_stops) = (capabilities.clone(), capabilities.clone());
         let slider = CommitSlider::previewing(
             SliderRange::new(shape.min, shape.max).step(shape.step.into()),
             capabilities.nearest(dpi),
             cx,
-            |_, dpi, cx| {
+            // Dragging drives the in-process state so the numeric label tracks
+            // the thumb. The HID write happens once on release to keep us from
+            // spamming the device with intermediate values.
+            move |_, dpi, cx| {
+                let dpi = preview_stops.nearest(dpi);
                 let dpi =
                     AppState::try_read(cx).map_or(dpi, |state| state.normalize_active_dpi(dpi));
                 debug!(%dpi, "slider change → AppState.dpi");
                 AppState::apply(cx, |state| state.set_dpi_preview(dpi));
             },
-            |_, dpi, cx| {
+            move |_, dpi, cx| {
+                let dpi = commit_stops.nearest(dpi);
                 let dpi =
                     AppState::try_read(cx).map_or(dpi, |state| state.normalize_active_dpi(dpi));
+                // `commit_dpi` resolves the target at fire-time, so
+                // gallery-driven device switches route the write to the
+                // now-current device, not whichever was active when this
+                // slider was built.
                 AppState::apply(cx, |state| state.commit_dpi(dpi));
             },
         );
