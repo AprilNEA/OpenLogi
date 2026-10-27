@@ -40,7 +40,9 @@ pub use succession::Identity;
 ///
 /// v48: `Action::MuteMicrophone` and `Agent::microphone_indicator` appended for
 ///      the default input mute action and indicator, including its display
-///      options.
+///      options. `Action::{MouseButton6, MouseButton7, MouseButton8,
+///      MouseButton9}` appended after them — extra mouse buttons 6-9 as
+///      bindable output.
 pub const PROTOCOL_VERSION: u32 = 48;
 
 /// The agent hands a supervised helper the run token it will serve, so the

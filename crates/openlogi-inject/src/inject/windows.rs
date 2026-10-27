@@ -318,15 +318,21 @@ fn shell_command(cmd: &str) -> std::process::Command {
 }
 
 /// The `SendInput` down flag, up flag, and `mouseData`.
-fn mouse_button_flags(button: MouseButton) -> (u32, u32, i32) {
-    match button {
+fn mouse_button_flags(button: MouseButton) -> Option<(u32, u32, i32)> {
+    Some(match button {
         MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0),
         MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, 0),
         MouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 0),
         // Extra buttons share the X flag pair; mouseData carries which one.
         MouseButton::Back => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, i32::from(XBUTTON1)),
         MouseButton::Forward => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, i32::from(XBUTTON2)),
-    }
+        // SendInput carries flags for buttons 1-5 only; the picker hides 6-9
+        // here, so only a hand-edited config reaches this.
+        MouseButton::Button6
+        | MouseButton::Button7
+        | MouseButton::Button8
+        | MouseButton::Button9 => return None,
+    })
 }
 
 fn post_click(button: MouseButton) {
@@ -334,7 +340,13 @@ fn post_click(button: MouseButton) {
 }
 
 pub(super) fn post_mouse_edge(button: MouseButton, phase: KeyPhase) {
-    let (down, up, data) = mouse_button_flags(button);
+    let Some((down, up, data)) = mouse_button_flags(button) else {
+        tracing::debug!(
+            ?button,
+            "mouse buttons past 5 cannot be synthesized on Windows"
+        );
+        return;
+    };
     let flags = match phase {
         KeyPhase::Down => down,
         KeyPhase::Up => up,

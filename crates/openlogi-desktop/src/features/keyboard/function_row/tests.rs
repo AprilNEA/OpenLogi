@@ -852,10 +852,13 @@ fn the_key_panel_list_scrolls_under_a_scrollbar(cx: &mut gpui::TestAppContext) {
         .debug_bounds("scrollbar-overlay")
         .expect("the key panel list has a scrollbar");
     assert_eq!(viewport.size.height, px(EDITOR_LIST_MAX_H));
-    let copy = cx
-        .debug_bounds("panel-action-Copy")
-        .expect("the panel lists Copy");
-    assert!(viewport.contains(&copy.center()), "Copy starts in view");
+    let row = cx
+        .debug_bounds("panel-action-MiddleClick")
+        .expect("the panel lists Middle Click");
+    assert!(
+        viewport.contains(&row.center()),
+        "Middle Click starts in view"
+    );
 
     cx.simulate_event(gpui::ScrollEvent {
         position: viewport.center(),
@@ -865,11 +868,11 @@ fn the_key_panel_list_scrolls_under_a_scrollbar(cx: &mut gpui::TestAppContext) {
     redraw(cx);
 
     let scrolled = cx
-        .debug_bounds("panel-action-Copy")
-        .expect("the panel still lists Copy");
+        .debug_bounds("panel-action-MiddleClick")
+        .expect("the panel still lists Middle Click");
     assert!(
-        scrolled.origin.y < copy.origin.y,
-        "the wheel scrolls the list: {copy:?} -> {scrolled:?}"
+        scrolled.origin.y < row.origin.y,
+        "the wheel scrolls the list: {row:?} -> {scrolled:?}"
     );
 }
 

@@ -1449,6 +1449,15 @@ fn pointer_speed_and_precision_mode() {
     assert_wire(&Action::TogglePrecisionMode, "36");
 }
 
+#[test]
+fn extra_mouse_button_actions() {
+    use openlogi_core::binding::Action;
+    assert_wire(&Action::MouseButton6, "42");
+    assert_wire(&Action::MouseButton7, "43");
+    assert_wire(&Action::MouseButton8, "44");
+    assert_wire(&Action::MouseButton9, "45");
+}
+
 /// Raw device values as varints, all of them past one byte.
 #[test]
 fn force_sensing_dtos_and_errors() {
