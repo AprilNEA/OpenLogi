@@ -28,8 +28,20 @@ fn redraw(cx: &mut gpui::VisualTestContext) {
 
 /// Callers hold `LOCALE_LOCK`.
 fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
-    let bounds = cx.debug_bounds(selector).expect("action row is rendered");
-    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    let list = cx
+        .debug_bounds("scrollbar-overlay")
+        .expect("the action list is rendered");
+    let row = cx.debug_bounds(selector).expect("action row is rendered");
+    if !list.contains(&row.center()) {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: list.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), list.center().y - row.center().y)),
+            ..Default::default()
+        });
+        redraw(cx);
+    }
+    let row = cx.debug_bounds(selector).expect("action row is rendered");
+    cx.simulate_click(row.center(), gpui::Modifiers::default());
     redraw(cx);
 }
 
