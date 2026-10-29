@@ -61,6 +61,9 @@ pub(crate) enum StateEvent {
     OnboardChanged(ConfigKey),
     LightingChanged(ConfigKey),
     CameraChanged,
+    /// A microphone came or went, one of its controls read differently, or a
+    /// write to it was refused.
+    HostMicrophonesChanged,
     #[cfg_attr(
         not(any(target_os = "macos", test)),
         expect(
@@ -105,6 +108,7 @@ impl StateEvent {
             | Self::DeviceRemovalFailed { .. }
             | Self::StalePairingRemovalFailed { .. }
             | Self::CameraChanged
+            | Self::HostMicrophonesChanged
             | Self::CameraPermissionChanged
             | Self::SettingsChanged
             | Self::FlowChanged
@@ -247,6 +251,7 @@ impl AppState {
             | StateEvent::OnboardChanged(_)
             | StateEvent::LightingChanged(_)
             | StateEvent::CameraChanged
+            | StateEvent::HostMicrophonesChanged
             | StateEvent::CameraPermissionChanged
             | StateEvent::DeviceConfigChanged(_)
             | StateEvent::SettingsChanged

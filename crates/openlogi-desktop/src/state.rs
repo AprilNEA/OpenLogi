@@ -92,6 +92,7 @@ mod flow;
 mod fn_lock;
 mod force_sensing;
 mod gaming_keys;
+mod host_microphone;
 mod host_switch;
 mod inventory;
 mod light;
@@ -194,6 +195,8 @@ pub struct AppState {
     pointer: PointerState,
     disable_keys_reads: DisableKeysReads,
     lights: LightSession,
+    /// USB microphones from the latest snapshot and the last refused write.
+    microphones: host_microphone::MicrophoneSession,
     duration_steps: DurationSteps,
     ipc_commands: mpsc::UnboundedSender<crate::services::ipc::Command>,
     /// The app-state entity owns the poll because permission can resolve after the
@@ -293,7 +296,8 @@ impl AppState {
             ipc_commands,
         } = sources;
         let mut config = ConfigState::new(config, persistence);
-        let device_list = build_device_list(inventories, standalone, resolver, &config, cameras);
+        let device_list =
+            build_device_list(inventories, standalone, resolver, &config, cameras, &[]);
         // Before anything writes to the config — the first frame after a schema-5
         // upgrade is the earliest moment this can happen — because identities keyed off
         // a legacy `config_key` would leave a bare canonical entry beside the un-folded
@@ -301,7 +305,7 @@ impl AppState {
         let adopted = config.edit(|config| inventory::adopt_routes(config, &device_list));
         // Adoption re-keyed entries, so rebuild before reading the list again.
         let device_list = if adopted {
-            build_device_list(inventories, standalone, resolver, &config, cameras)
+            build_device_list(inventories, standalone, resolver, &config, cameras, &[])
         } else {
             device_list
         };
@@ -325,6 +329,7 @@ impl AppState {
             action_ring_editing_apps: BTreeMap::new(),
             pointer: PointerState::default(),
             lights: LightSession::default(),
+            microphones: host_microphone::MicrophoneSession::default(),
             duration_steps: DurationSteps::Short,
             disable_keys_reads: DisableKeysReads::default(),
             ipc_commands,

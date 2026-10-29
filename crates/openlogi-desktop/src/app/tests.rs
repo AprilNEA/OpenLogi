@@ -1705,6 +1705,14 @@ fn a_microphone_opens_on_the_audio_tab() {
 }
 
 #[test]
+fn a_microphone_shows_its_controls_and_the_device_tab() {
+    assert_eq!(
+        DetailTab::tabs_for(&record(DeviceKind::Microphone, None)),
+        vec![DetailTab::Microphone, DetailTab::Device]
+    );
+}
+
+#[test]
 fn unprobed_mouse_falls_back_to_presumed_capabilities() {
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, None));
     assert!(tabs.contains(&DetailTab::Buttons));
