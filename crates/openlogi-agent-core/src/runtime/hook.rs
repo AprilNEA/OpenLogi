@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use openlogi_core::binding::{
     Action, Binding, ButtonId, GestureDirection, SwipeAccumulator, default_binding,
 };
-use openlogi_core::config::KeyTrigger;
+use openlogi_core::config::{GestureHold as HoldGate, KeyTrigger};
 use openlogi_hid::DeviceRoute;
 use openlogi_hook::{
     EventDevice, EventDisposition, Hook, HookEvent, KeyEvent, MouseEvent, source_is_remappable,
@@ -61,6 +61,9 @@ pub struct HookMaps {
     /// Devices with a G-Shift button held, set by HID++ capture. Survives map
     /// rebuilds like `diverted_buttons`.
     pub(crate) shift_held: BTreeSet<String>,
+    /// How long a gesture button must be held before its travel commits, from
+    /// the selected device's `gesture_hold` (default 160 ms).
+    pub(crate) gesture_hold: HoldGate,
 }
 
 impl HookMaps {
@@ -166,10 +169,11 @@ struct GestureHold {
 }
 
 impl GestureHold {
-    /// Hold the press the accepted lifecycle `Down` returned.
-    fn new(press: PressToken, now: Instant) -> Self {
+    /// Hold the press the accepted lifecycle `Down` returned, gating its travel
+    /// on the selected device's `gate`.
+    fn new(press: PressToken, now: Instant, gate: HoldGate) -> Self {
         let mut swipe = SwipeAccumulator::default();
-        swipe.begin();
+        swipe.begin(gate);
         Self {
             started_at: now,
             press,
@@ -444,22 +448,26 @@ fn handle_button(
     }
     // `try_read` only: a blocking read on the tap thread freezes every pointer
     // event while a config rebuild holds the write lock. Fail open if unavailable.
-    let (binding, is_gesture, pointer, diverted) =
-        hooks.try_read().map_or((None, false, None, None), |maps| {
+    let (binding, is_gesture, pointer, diverted, gesture_hold) = hooks.try_read().map_or(
+        (None, false, None, None, HoldGate::DEFAULT),
+        |maps| {
             let (binding, is_gesture) = maps.press_binding(id);
             (
                 binding,
                 is_gesture,
                 maps.pointer_press(id),
                 maps.diverted_press(id, device),
+                maps.gesture_hold,
             )
-        });
+        },
+    );
     let phase = match diverted {
         Some(diverted) => PressPhase::Diverted(diverted),
         None => start_press(
             id,
             binding,
             is_gesture,
+            gesture_hold,
             ActionDispatchTarget::for_pointer(pointer, capture_safari_pid),
             dispatcher,
         ),
@@ -485,6 +493,7 @@ fn start_press(
     id: ButtonId,
     binding: Option<Binding>,
     is_gesture: bool,
+    gate: HoldGate,
     target: ActionDispatchTarget,
     dispatcher: &ActionDispatcher,
 ) -> PressPhase {
@@ -502,7 +511,7 @@ fn start_press(
                 return dispatcher.try_hook_button_down(id, None, target).map_or(
                     PressPhase::Passthrough,
                     |press| PressPhase::HeldAsGesture {
-                        hold: GestureHold::new(press, now),
+                        hold: GestureHold::new(press, now, gate),
                     },
                 );
             }

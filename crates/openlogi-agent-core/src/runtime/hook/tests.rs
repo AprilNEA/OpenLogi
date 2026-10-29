@@ -162,6 +162,23 @@ fn accumulate_tags_a_committed_swipe_with_the_held_press() {
 }
 
 #[test]
+fn a_configured_hold_gate_reaches_the_os_hook_hold() {
+    // Past the 160 ms default and past the 320 ms a backdate of the *fixed*
+    // gate would satisfy, so this commits only when the gate the caller passed
+    // in reached the accumulator and the backdate honoured it.
+    let press = token(1, ButtonId::Back);
+    let mut hold = GestureHold::new(press.clone(), Instant::now(), HoldGate::MAX);
+    hold.swipe.backdate_hold_for_test();
+    let mut presses = ButtonPresses::default();
+    presses.press(ButtonId::Back, PressPhase::HeldAsGesture { hold });
+
+    assert_eq!(
+        presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
+        Some((press, ButtonId::Back, GestureDirection::Right))
+    );
+}
+
+#[test]
 fn a_same_button_repress_restarts_the_stale_hold() {
     let mut presses = ButtonPresses::default();
     let now = Instant::now();
