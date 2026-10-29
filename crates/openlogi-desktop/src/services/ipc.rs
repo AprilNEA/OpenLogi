@@ -48,6 +48,7 @@ use openlogi_core::hid::{
     ForceSensingInfo, HeadphoneVolume, LightCommand, MicGain, MicPattern, PointerSpeed,
     ReportRateInfo, SidetoneLevel, WriteError,
 };
+use openlogi_core::microphone::{Microphone, MicrophoneError};
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{
     AgentClient, AgentSnapshot, ClientKind, ConfigReloadError, PairingFailure, SavedConfigVerdict,
@@ -78,9 +79,9 @@ pub use request::{
     ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift, ReloadConfig,
     RenameEasySwitchHost, RequestAccessibilityPrompt, RetryConnection, SetBacklight,
     SetDisableKeys, SetDpi, SetFnLock, SetForceSensing, SetHeadphoneVolume, SetLight,
-    SetLightManualPower, SetLighting, SetMicGain, SetMicMute, SetMicPattern, SetPointerSpeed,
-    SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing, StartPairing, StopFlowPairing,
-    UnpairDevice,
+    SetLightManualPower, SetLighting, SetMicGain, SetMicMute, SetMicPattern, SetMicrophone,
+    SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing, StartPairing,
+    StopFlowPairing, UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -137,6 +138,14 @@ pub enum GuiUpdate {
         command: LightCommand,
         /// Agent acceptance or typed device failure.
         result: Result<(), WriteError>,
+    },
+    /// What a microphone read back after a control write, or why it refused
+    /// it; `None` when the agent could not be reached. Answers
+    /// [`SetMicrophone`].
+    MicrophoneWritten {
+        /// The microphone that was written.
+        id: String,
+        result: Option<Result<Microphone, MicrophoneError>>,
     },
     /// Result of a guarded Disable Keys replacement.
     DisableKeysWriteResult {

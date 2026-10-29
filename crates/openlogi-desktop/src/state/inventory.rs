@@ -65,7 +65,18 @@ impl AppState {
         resolver: &AssetResolver,
         cameras: &[openlogi_camera::Camera],
     ) -> StateEvents {
-        let new_list = build_device_list(inventories, standalone, resolver, &self.config, cameras);
+        let microphones = self.microphones().to_vec();
+        let rebuild = |config: &Config| {
+            build_device_list(
+                inventories,
+                standalone,
+                resolver,
+                config,
+                cameras,
+                &microphones,
+            )
+        };
+        let new_list = rebuild(&self.config);
         // Adoption runs before anything else touches the config, and only for
         // a record the snapshot read online (`DeviceRecord::sighting_key`).
         // The agent never writes config, so the GUI is the only adopter.
@@ -88,7 +99,7 @@ impl AppState {
         // that `persist_identities` writes only a record's `sighting_key`,
         // and a grace-kept `Presence` is never a sighting.
         let new_list = if adopted {
-            build_device_list(inventories, standalone, resolver, &self.config, cameras)
+            rebuild(&self.config)
         } else {
             new_list
         };

@@ -167,6 +167,7 @@ fn persist_identities_keeps_persisted_product_name_without_resolved_asset() {
         &resolver,
         &config,
         &[],
+        &[],
     );
     assert_eq!(records.len(), 1);
     assert!(records[0].is_online());
