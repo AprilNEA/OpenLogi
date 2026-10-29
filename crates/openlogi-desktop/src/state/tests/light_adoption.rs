@@ -390,6 +390,7 @@ fn an_agent_snapshot_keeps_the_changes_it_reports() {
         )],
         flow: openlogi_ipc::FlowStatus::default(),
         config_revision: openlogi_core::config::ConfigRevision::default(),
+        microphones: Vec::new(),
     };
 
     let changes = state.apply_agent_snapshot(&snapshot, &AssetResolver::new(), &[]);
