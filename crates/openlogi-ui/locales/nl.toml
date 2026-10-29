@@ -194,6 +194,7 @@ tablet = "Tablet"
 gamepad = "Gamepad"
 joystick = "Joystick"
 headset = "Headset"
+microphone = "Microfoon"
 quit_logi_options_hid_access = "Sluit eerst Logi Options+ af, omdat beide apps exclusieve HID++-toegang nodig hebben."
 device = "Apparaat"
 manage_this_device = "Dit apparaat beheren"
@@ -752,6 +753,18 @@ keyboard_lighting_description = "Toegepast door OpenLogi zolang het draait, niet
 light_the_device = "Turn on the lighting"
 device_lighting_description = "Applied by OpenLogi while it runs, not saved on the device."
 custom_color = "Aangepaste kleur"
+
+[microphone]
+gain = "Microfoonversterking"
+mute = "Microfoon dempen"
+mute_description = "Hetzelfde als de dempknop op de microfoon."
+headphones = "Koptelefoon"
+headphone_volume = "Koptelefoonvolume"
+mute_headphones = "Koptelefoon dempen"
+monitoring = "Microfoonmonitoring"
+monitoring_description = "Hoor je eigen stem in de koptelefoon."
+monitoring_level = "Monitoringniveau"
+write_failed = "De microfoon heeft de wijziging niet geaccepteerd: %{error}"
 
 [action_ring]
 actions_ring = "Actiering"

@@ -194,6 +194,7 @@ tablet = "Tablet"
 gamepad = "Gamepad"
 joystick = "Joystick"
 headset = "Headset"
+microphone = "Mikrofon"
 quit_logi_options_hid_access = "Beende zuerst Logi Options+, da beide Apps exklusiven HID++-Zugriff benötigen."
 device = "Gerät"
 manage_this_device = "Dieses Gerät verwalten"
@@ -752,6 +753,18 @@ keyboard_lighting_description = "Wird von OpenLogi angewendet, solange es läuft
 light_the_device = "Turn on the lighting"
 device_lighting_description = "Applied by OpenLogi while it runs, not saved on the device."
 custom_color = "Eigene Farbe"
+
+[microphone]
+gain = "Mikrofonverstärkung"
+mute = "Mikrofon stummschalten"
+mute_description = "Entspricht der Stummschalttaste am Mikrofon."
+headphones = "Kopfhörer"
+headphone_volume = "Kopfhörerlautstärke"
+mute_headphones = "Kopfhörer stummschalten"
+monitoring = "Mikrofon-Monitoring"
+monitoring_description = "Eigene Stimme in den Kopfhörern hören."
+monitoring_level = "Monitoring-Pegel"
+write_failed = "Das Mikrofon hat die Änderung nicht übernommen: %{error}"
 
 [action_ring]
 actions_ring = "Aktionsring"

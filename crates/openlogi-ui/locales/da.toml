@@ -194,6 +194,7 @@ tablet = "Tablet"
 gamepad = "Gamepad"
 joystick = "Joystick"
 headset = "Headset"
+microphone = "Mikrofon"
 quit_logi_options_hid_access = "Afslut først Logi Options+, da begge apps kræver eksklusiv HID++-adgang."
 device = "Enhed"
 manage_this_device = "Administrer denne enhed"
@@ -752,6 +753,18 @@ keyboard_lighting_description = "Anvendes af OpenLogi, mens det kører, og gemme
 light_the_device = "Turn on the lighting"
 device_lighting_description = "Applied by OpenLogi while it runs, not saved on the device."
 custom_color = "Egen farve"
+
+[microphone]
+gain = "Mikrofonforstærkning"
+mute = "Slå mikrofon fra"
+mute_description = "Samme som lydløsknappen på mikrofonen."
+headphones = "Hovedtelefoner"
+headphone_volume = "Lydstyrke for hovedtelefoner"
+mute_headphones = "Slå hovedtelefoner fra"
+monitoring = "Mikrofonovervågning"
+monitoring_description = "Hør din egen stemme i hovedtelefonerne."
+monitoring_level = "Overvågningsniveau"
+write_failed = "Mikrofonen accepterede ikke ændringen: %{error}"
 
 [action_ring]
 actions_ring = "Handlingsring"

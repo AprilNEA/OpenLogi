@@ -194,6 +194,7 @@ tablet = "タブレット"
 gamepad = "ゲームパッド"
 joystick = "ジョイスティック"
 headset = "ヘッドセット"
+microphone = "マイク"
 quit_logi_options_hid_access = "両方のアプリが HID++ を排他的に使用するため、先に Logi Options+ を終了してください。"
 device = "デバイス"
 manage_this_device = "このデバイスを管理"
@@ -752,6 +753,18 @@ keyboard_lighting_description = "OpenLogi の実行中に適用され、キー�
 light_the_device = "Turn on the lighting"
 device_lighting_description = "Applied by OpenLogi while it runs, not saved on the device."
 custom_color = "カスタムカラー"
+
+[microphone]
+gain = "マイクゲイン"
+mute = "マイクをミュート"
+mute_description = "マイク本体のミュートボタンと同じです。"
+headphones = "ヘッドホン"
+headphone_volume = "ヘッドホンの音量"
+mute_headphones = "ヘッドホンをミュート"
+monitoring = "マイクモニタリング"
+monitoring_description = "ヘッドホンで自分の声を聞くことができます。"
+monitoring_level = "モニタリングレベル"
+write_failed = "マイクが変更を受け入れませんでした: %{error}"
 
 [action_ring]
 actions_ring = "アクションリング"

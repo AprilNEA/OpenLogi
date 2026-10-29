@@ -194,6 +194,7 @@ tablet = "Tablet"
 gamepad = "Gamepad"
 joystick = "Joystick"
 headset = "Cuffie"
+microphone = "Microfono"
 quit_logi_options_hid_access = "Usi Logi Options+? Esci prima da lì, perché entrambe le app competono per l'accesso HID++."
 device = "Dispositivo"
 manage_this_device = "Gestisci questo dispositivo"
@@ -752,6 +753,18 @@ keyboard_lighting_description = "Applicata da OpenLogi mentre è in esecuzione, 
 light_the_device = "Turn on the lighting"
 device_lighting_description = "Applied by OpenLogi while it runs, not saved on the device."
 custom_color = "Colore personalizzato"
+
+[microphone]
+gain = "Guadagno microfono"
+mute = "Disattiva microfono"
+mute_description = "Corrisponde al pulsante di disattivazione sul microfono."
+headphones = "Cuffie"
+headphone_volume = "Volume cuffie"
+mute_headphones = "Disattiva cuffie"
+monitoring = "Monitoraggio microfono"
+monitoring_description = "Ascolta la tua voce nelle cuffie."
+monitoring_level = "Livello di monitoraggio"
+write_failed = "Il microfono non ha accettato la modifica: %{error}"
 
 [action_ring]
 actions_ring = "Anello azioni"

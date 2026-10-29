@@ -194,6 +194,7 @@ tablet = "Piirtopöytä"
 gamepad = "Peliohjain"
 joystick = "Peliohjain"
 headset = "Kuulokemikrofoni"
+microphone = "Mikrofoni"
 quit_logi_options_hid_access = "Käytätkö Logi Options+ -sovellusta? Sulje se ensin, sillä molemmat sovellukset kilpailevat HID++-yhteydestä."
 device = "Laite"
 manage_this_device = "Hallitse tätä laitetta"
@@ -752,6 +753,18 @@ keyboard_lighting_description = "OpenLogi käyttää sitä ollessaan käynnissä
 light_the_device = "Turn on the lighting"
 device_lighting_description = "Applied by OpenLogi while it runs, not saved on the device."
 custom_color = "Oma väri"
+
+[microphone]
+gain = "Mikrofonin vahvistus"
+mute = "Mykistä mikrofoni"
+mute_description = "Sama kuin mikrofonin mykistyspainike."
+headphones = "Kuulokkeet"
+headphone_volume = "Kuulokkeiden äänenvoimakkuus"
+mute_headphones = "Mykistä kuulokkeet"
+monitoring = "Mikrofonin kuuntelu"
+monitoring_description = "Kuule oma äänesi kuulokkeissa."
+monitoring_level = "Kuuntelun taso"
+write_failed = "Mikrofoni ei hyväksynyt muutosta: %{error}"
 
 [action_ring]
 actions_ring = "Toimintorengas"

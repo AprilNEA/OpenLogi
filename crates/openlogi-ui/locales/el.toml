@@ -194,6 +194,7 @@ tablet = "Ταμπλέτα"
 gamepad = "Χειριστήριο"
 joystick = "Μοχλός χειρισμού"
 headset = "Ακουστικά"
+microphone = "Μικρόφωνο"
 quit_logi_options_hid_access = "Χρησιμοποιείτε το Logi Options+; Κλείστε το πρώτα, καθώς και οι δύο εφαρμογές ανταγωνίζονται για πρόσβαση HID++."
 device = "Συσκευή"
 manage_this_device = "Διαχείριση αυτής της συσκευής"
@@ -752,6 +753,18 @@ keyboard_lighting_description = "Εφαρμόζεται από το OpenLogi ό�
 light_the_device = "Turn on the lighting"
 device_lighting_description = "Applied by OpenLogi while it runs, not saved on the device."
 custom_color = "Προσαρμοσμένο χρώμα"
+
+[microphone]
+gain = "Απολαβή μικροφώνου"
+mute = "Σίγαση μικροφώνου"
+mute_description = "Ίδιο με το κουμπί σίγασης στο μικρόφωνο."
+headphones = "Ακουστικά"
+headphone_volume = "Ένταση ακουστικών"
+mute_headphones = "Σίγαση ακουστικών"
+monitoring = "Παρακολούθηση μικροφώνου"
+monitoring_description = "Ακούστε τη δική σας φωνή στα ακουστικά."
+monitoring_level = "Επίπεδο παρακολούθησης"
+write_failed = "Το μικρόφωνο δεν αποδέχτηκε την αλλαγή: %{error}"
 
 [action_ring]
 actions_ring = "Δακτύλιος ενεργειών"

@@ -194,6 +194,7 @@ tablet = "Планшет"
 gamepad = "Геймпад"
 joystick = "Джойстик"
 headset = "Гарнітура"
+microphone = "Мікрофон"
 quit_logi_options_hid_access = "Користуєтесь Logi Options+? Спершу закрийте цю програму, оскільки обидві змагаються за доступ до HID++."
 device = "Пристрій"
 manage_this_device = "Керувати пристроєм"
@@ -752,6 +753,18 @@ keyboard_lighting_description = "Застосовується OpenLogi, поки
 light_the_device = "Turn on the lighting"
 device_lighting_description = "Applied by OpenLogi while it runs, not saved on the device."
 custom_color = "Власний колір"
+
+[microphone]
+gain = "Підсилення мікрофона"
+mute = "Вимкнути мікрофон"
+mute_description = "Те саме, що й кнопка вимкнення звуку на мікрофоні."
+headphones = "Навушники"
+headphone_volume = "Гучність навушників"
+mute_headphones = "Вимкнути звук у навушниках"
+monitoring = "Моніторинг мікрофона"
+monitoring_description = "Чути власний голос у навушниках."
+monitoring_level = "Рівень моніторингу"
+write_failed = "Мікрофон не прийняв зміну: %{error}"
 
 [action_ring]
 actions_ring = "Кільце дій"
