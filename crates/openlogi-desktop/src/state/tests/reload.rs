@@ -460,6 +460,7 @@ fn agent_loaded(revision: ConfigRevision) -> AgentSnapshot {
         lights: Vec::new(),
         flow: openlogi_ipc::FlowStatus::default(),
         config_revision: revision,
+        microphones: Vec::new(),
     }
 }
 

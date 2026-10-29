@@ -37,6 +37,7 @@ pub fn snapshot() -> crate::AgentSnapshot {
         lights: Vec::new(),
         flow: crate::FlowStatus::default(),
         config_revision: openlogi_core::config::ConfigRevision::default(),
+        microphones: Vec::new(),
     }
 }
 

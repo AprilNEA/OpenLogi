@@ -498,6 +498,7 @@ impl Running {
             WatcherEvent::Light(LightEvent::Changed { route, change }) => {
                 self.orchestrator.lock().await.light_changed(&route, change);
             }
+            WatcherEvent::Microphones(microphones) => self.observable.set_microphones(microphones),
             // Without a snapshot the GUI would scan forever.
             WatcherEvent::Lost(Watcher::Inventory) => {
                 warn!("inventory watcher channel closed — marking enumeration unavailable");

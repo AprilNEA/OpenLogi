@@ -21,7 +21,7 @@ use crate::support::manifest::workspace_package;
 /// CI covers the full workspace natively.
 ///
 /// A crate missing here is a crate whose Windows paths nothing checks until CI.
-const WINDOWS_LINT_CRATES: [&str; 8] = [
+const WINDOWS_LINT_CRATES: [&str; 9] = [
     "openlogi-core",
     "openlogi-hidpp",
     "openlogi-hid",
@@ -29,6 +29,7 @@ const WINDOWS_LINT_CRATES: [&str; 8] = [
     "openlogi-inject",
     "openlogi-clipboard",
     "openlogi-camera",
+    "openlogi-audio",
     "openlogi-ipc",
 ];
 
