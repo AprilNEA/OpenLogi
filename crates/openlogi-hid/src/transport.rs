@@ -220,7 +220,11 @@ use windows::WindowsHidppChannel;
 #[cfg(test)]
 use windows::normalize_collection_path;
 
-/// HID++ long-report vendor collections, as `(usage_page, usage_id, long_only)`.
+/// A HID collection, as `(usage_page, usage_id)`.
+type HidCollection = (u16, u16);
+
+/// HID++ long-report vendor collections, as
+/// `(usage_page, usage_id, short_collection)`.
 ///
 /// Logitech exposes its HID++ long-report (report id `0x11`) under a
 /// vendor-defined HID collection, but the page differs by transport:
@@ -237,20 +241,20 @@ use windows::normalize_collection_path;
 ///   Lightspeed receiver (`c54f`). Short (`0x0301`) and long collections share
 ///   one interface, so it is not long-only.
 ///
-/// `long_only` marks a transport that exposes *only* the long report — no
-/// short-report (`0x10`) collection — so short HID++ requests must be
-/// up-converted to long (handled by the `hidpp` channel). BLE-direct devices and
-/// the G733 headset's interface are long-only; USB / receiver / wired-keyboard
-/// devices carry both. On Windows a long-only collection is therefore never
-/// paired with a short sibling collection.
+/// `short_collection` names the `(usage_page, usage_id)` of the short-report
+/// (`0x10`) sibling, which Windows opens as its own handle. `None` marks a
+/// transport that exposes *only* the long report, so short HID++ requests must
+/// be up-converted to long (handled by the `hidpp` channel). BLE-direct devices
+/// and the G733 headset's interface are long-only; USB / receiver /
+/// wired-keyboard devices carry both.
 ///
 /// Filtering on these pairs gives us one HID node per physical HID++ device on
 /// every supported OS, without reading report descriptors (which `async-hid`
 /// does not expose).
-const HIDPP_LONG_COLLECTIONS: [(u16, u16, bool); 5] = [
-    (0xff00, 0x0002, false),
-    (0xff43, 0x0202, true),
-    (0xff43, 0x0602, false),
+const HIDPP_LONG_COLLECTIONS: [(u16, u16, Option<HidCollection>); 5] = [
+    (0xff00, 0x0002, Some((0xff00, 0x0001))),
+    (0xff43, 0x0202, None),
+    (0xff43, 0x0602, Some((0xff00, 0x0001))),
     // Wired MX Creative Keypad. Only this vendor pair is listed so the device
     // enumerates as one HID++ node. On macOS its five collections share one
     // registry entry and accept standard short/long framing on any handle
@@ -258,8 +262,8 @@ const HIDPP_LONG_COLLECTIONS: [(u16, u16, bool); 5] = [
     // image output 0x14 — ride this node too. Windows gives them the sibling
     // collections 0x1a08 and 0x1a10, which `windows::WindowsHidppChannel`
     // pairs by usage (#2281).
-    (0xff43, 0x1a02, false),
-    (0xff43, 0x0302, false),
+    (0xff43, 0x1a02, Some((0xff00, 0x0001))),
+    (0xff43, 0x0302, Some((0xff43, 0x0301))),
 ];
 
 fn is_hidpp_long_collection(usage_page: u16, usage_id: u16) -> bool {
@@ -268,10 +272,21 @@ fn is_hidpp_long_collection(usage_page: u16, usage_id: u16) -> bool {
         .any(|&(page, usage, _)| (page, usage) == (usage_page, usage_id))
 }
 
+#[cfg(any(not(target_os = "windows"), test))]
 fn is_long_only_collection(usage_page: u16, usage_id: u16) -> bool {
     HIDPP_LONG_COLLECTIONS
         .iter()
-        .any(|&(page, usage, long_only)| long_only && (page, usage) == (usage_page, usage_id))
+        .any(|&(page, usage, short)| short.is_none() && (page, usage) == (usage_page, usage_id))
+}
+
+/// The short-report sibling of a long-report collection. `None` for a long-only
+/// collection and for pages not in [`HIDPP_LONG_COLLECTIONS`].
+#[cfg(any(target_os = "windows", test))]
+fn short_collection(usage_page: u16, usage_id: u16) -> Option<HidCollection> {
+    HIDPP_LONG_COLLECTIONS
+        .iter()
+        .find(|&&(page, usage, _)| (page, usage) == (usage_page, usage_id))
+        .and_then(|&(_, _, short)| short)
 }
 
 /// async-hid's macOS backend wraps an `IOHIDManager`; `HidBackend::default()`
