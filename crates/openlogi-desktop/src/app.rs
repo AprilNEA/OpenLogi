@@ -68,8 +68,6 @@ enum DetailTab {
     /// Standalone light controls driven by a raw-HID device driver.
     Light,
     Audio,
-    /// USB microphone controls (gain, mute, headphones, monitoring).
-    Microphone,
     Device,
 }
 
@@ -159,18 +157,18 @@ impl DetailTab {
         if record.light_capabilities.is_some() {
             tabs.push(Self::Light);
         }
+        // A headset's sidetone and a Yeti X's settings are measured over
+        // HID++. A Blue Yeti is a USB audio device with no HID++ capabilities;
+        // its controls come from the agent's audio-stack reading. All are set
+        // on the one Audio tab.
         if caps.sidetone
             || caps.mic_gain
             || caps.mic_mute
             || caps.headphone_volume
             || caps.mic_pattern
+            || matches!(record.kind, DeviceKind::Microphone)
         {
             tabs.push(Self::Audio);
-        }
-        // A microphone is a USB audio device with no HID++ capabilities; its
-        // controls come from the agent's audio-stack reading.
-        if matches!(record.kind, DeviceKind::Microphone) {
-            tabs.push(Self::Microphone);
         }
         tabs.push(Self::Device);
         tabs
@@ -194,7 +192,6 @@ impl DetailTab {
             | Self::Camera
             | Self::Light
             | Self::Audio
-            | Self::Microphone
             | Self::Device => false,
         }
     }
@@ -208,7 +205,6 @@ impl DetailTab {
             Self::Lighting | Self::Light => tr!("device.lighting"),
             Self::Camera => tr!("camera.camera"),
             Self::Audio => tr!("device.audio"),
-            Self::Microphone => tr!("device.microphone"),
             Self::Device => tr!("device.device"),
         }
     }
