@@ -75,6 +75,35 @@ impl Profile {
         }
     }
 
+    /// The systemd user unit this profile's agent autostarts through on Linux.
+    /// The dev variant carries the same `-dev` suffix as every other dev
+    /// identifier, so enabling or removing a dev unit can never touch the one
+    /// a package or `install.sh` set up for the shipped agent. The production
+    /// name is frozen: packaging installs it and users enable it by hand.
+    #[must_use]
+    pub fn agent_systemd_unit(self) -> String {
+        format!("{}.service", self.agent_autostart_stem())
+    }
+
+    /// The XDG autostart entry (`$XDG_CONFIG_HOME/autostart/<entry>`) that
+    /// starts [`Self::agent_systemd_unit`] on desktops that never reach
+    /// `graphical-session.target`. Named after the same stem as the unit, so a
+    /// dev build's entry can neither replace nor remove the shipped agent's.
+    /// The production name is frozen like the unit's.
+    #[must_use]
+    pub fn agent_xdg_autostart_entry(self) -> String {
+        format!("{}.desktop", self.agent_autostart_stem())
+    }
+
+    /// The name both Linux autostart files share before their extension.
+    fn agent_autostart_stem(self) -> String {
+        let stem = crate::brand::Helper::Agent.executable();
+        match self {
+            Self::Production => stem.to_owned(),
+            Self::Dev => crate::brand::dev_id(stem),
+        }
+    }
+
     fn detect() -> Self {
         match std::env::var(crate::env::PROFILE) {
             Ok(value) if value == Self::Dev.env_value() => return Self::Dev,
@@ -296,6 +325,34 @@ mod tests {
             agent_socket_path_for(Profile::Production)
                 .expect("production socket")
                 .ends_with("openlogi/agent.sock")
+        );
+    }
+
+    /// The production name is what packaging installs and the install docs
+    /// tell users to enable; the dev one must differ from it.
+    #[test]
+    fn each_profile_names_its_own_systemd_unit() {
+        assert_eq!(
+            Profile::Production.agent_systemd_unit(),
+            "openlogi-agent.service"
+        );
+        assert_eq!(
+            Profile::Dev.agent_systemd_unit(),
+            "openlogi-agent-dev.service"
+        );
+    }
+
+    /// The production entry is what earlier versions wrote and must keep
+    /// recognising; the dev one must differ from it.
+    #[test]
+    fn each_profile_names_its_own_xdg_autostart_entry() {
+        assert_eq!(
+            Profile::Production.agent_xdg_autostart_entry(),
+            "openlogi-agent.desktop"
+        );
+        assert_eq!(
+            Profile::Dev.agent_xdg_autostart_entry(),
+            "openlogi-agent-dev.desktop"
         );
     }
 }
