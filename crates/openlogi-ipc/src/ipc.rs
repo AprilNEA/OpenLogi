@@ -16,7 +16,8 @@ use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot};
 use openlogi_core::config::{ConfigRevision, FlowPeerName, FlowPublicKey, Lighting};
 use openlogi_core::device::{
-    BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
+    BatteryInfo, BatteryWidgetStatus, ChangedOnLight, DeviceInventory, DeviceKind, LightState,
+    LockKey, StandaloneDevice,
 };
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
@@ -194,7 +195,9 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// v47: `AgentStatus::battery_widget` appended — the experimental macOS
+///      Batteries-widget publisher's state.
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -292,6 +295,8 @@ pub struct AgentStatus {
     pub secure_input: SecureInput,
     /// See [`VirtualKeyboardStatus`].
     pub virtual_keyboard: VirtualKeyboardStatus,
+    /// Experimental macOS battery publisher state, including partial failures.
+    pub battery_widget: BatteryWidgetStatus,
 }
 
 impl AgentStatus {
