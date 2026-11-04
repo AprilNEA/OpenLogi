@@ -178,6 +178,10 @@ pub(super) enum ButtonSender {
     Posted,
     /// The HID sender resolved to this device.
     Device { sender_id: u64, device: EventDevice },
+    /// A HID sender whose registry lookup is still out: a device back from a
+    /// power cycle under a new id. Its events are unattributed until the
+    /// answer lands.
+    Pending,
     /// A HID event with sender id zero, which macOS 27 reports for some
     /// physical button transitions.
     Unidentified,
@@ -185,18 +189,18 @@ pub(super) enum ButtonSender {
 
 impl ButtonSender {
     /// Classify `event_sender_id`'s result: `None` is a posted event, zero is
-    /// a sender-less HID event, anything else names a device via `lookup`.
+    /// a sender-less HID event, anything else names a device via `lookup`, or
+    /// is [`Self::Pending`] while `lookup` has no answer yet.
     pub(super) fn from_sender_id(
         sender_id: Option<u64>,
-        lookup: impl FnOnce(u64) -> EventDevice,
+        lookup: impl FnOnce(u64) -> Option<EventDevice>,
     ) -> Self {
         match sender_id {
             None => Self::Posted,
             Some(0) => Self::Unidentified,
-            Some(sender_id) => Self::Device {
-                sender_id,
-                device: lookup(sender_id),
-            },
+            Some(sender_id) => {
+                lookup(sender_id).map_or(Self::Pending, |device| Self::Device { sender_id, device })
+            }
         }
     }
 }
@@ -622,7 +626,7 @@ impl HoldTracker {
     ) -> Option<EventDevice> {
         let holds = self.holds.entry(button_number).or_default();
         let (device, invalidated) = match sender {
-            ButtonSender::Posted => (None, Vec::new()),
+            ButtonSender::Posted | ButtonSender::Pending => (None, Vec::new()),
             ButtonSender::Device { sender_id, device } => {
                 if pressed {
                     // The press a refused one's poll saw this device making
