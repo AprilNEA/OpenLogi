@@ -230,6 +230,7 @@ fn all_four_overlay_windows_are_named_in_the_active_language(cx: &mut gpui::Test
             name: Some("MX Master 3S".to_string()),
             kind: DeviceKind::Mouse,
             battery: BatteryInfo {
+                freshness: openlogi_core::device::BatteryFreshness::Current,
                 percentage: Some(15),
                 level: BatteryLevel::Low,
                 status: BatteryStatus::Discharging,
