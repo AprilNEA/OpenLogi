@@ -74,14 +74,15 @@ fn refresh_attribution(event: &CGEvent) {
     };
     let unchanged =
         LAST_ATTRIBUTION.with_borrow(|slot| slot.as_ref().is_some_and(|(id, _)| *id == sender));
-    if !unchanged {
-        remember_attribution(sender, &sender_device_info(sender).event_device);
+    if !unchanged && let Some(info) = sender_device_info(sender) {
+        remember_attribution(sender, &info.event_device);
     }
 }
 
 /// Build a [`MouseEvent::Button`]. A nonzero HID sender keeps master's
 /// press/release cache. Sender id 0 (macOS 27) is resolved by polling which
-/// mouse holds the button. No HID backing falls back to the last attribution.
+/// mouse holds the button. No HID backing, or a sender whose registry walk is
+/// still out, falls back to the last attribution.
 fn button_event(
     id: ButtonId,
     pressed: bool,
@@ -90,7 +91,7 @@ fn button_event(
     resolver: &mut SenderlessButtonResolver,
 ) -> MouseEvent {
     let sender = ButtonSender::from_sender_id(event_sender_id(event), |sender_id| {
-        sender_device_info(sender_id).event_device
+        Some(sender_device_info(sender_id)?.event_device)
     });
     let (device, invalidated_sources) = match sender {
         // Primary clicks are never remapped, so they are not worth a poll.
@@ -102,7 +103,9 @@ fn button_event(
             remember_attribution(sender_id, &device);
             (resolve_button_source(Some(device), id, pressed), Vec::new())
         }
-        ButtonSender::Posted => (resolve_button_source(None, id, pressed), Vec::new()),
+        ButtonSender::Posted | ButtonSender::Pending => {
+            (resolve_button_source(None, id, pressed), Vec::new())
+        }
         ButtonSender::Unidentified => (None, Vec::new()),
     };
     MouseEvent::Button {
@@ -184,11 +187,12 @@ pub(super) fn translate_key(etype: CGEventType, event: &CGEvent) -> Option<KeyEv
 /// creates their `CGEvent`s; the device's product name identifies them.
 fn from_virtual_keyboard(event: &CGEvent) -> bool {
     event_sender_id(event).is_some_and(|sender| {
-        sender_device_info(sender)
-            .event_device
-            .product_name
-            .as_deref()
-            .is_some_and(openlogi_inject::is_virtual_keyboard_product)
+        sender_device_info(sender).is_some_and(|info| {
+            info.event_device
+                .product_name
+                .as_deref()
+                .is_some_and(openlogi_inject::is_virtual_keyboard_product)
+        })
     })
 }
 
@@ -268,7 +272,7 @@ pub(super) fn translate(
                 || event.get_integer_value_field(MOMENTUM_PHASE) != 0
                 || event.get_integer_value_field(SCROLL_COUNT) != 0;
             let sender = event_sender_id(event);
-            let device_info = sender.map(sender_device_info);
+            let device_info = sender.and_then(sender_device_info);
             let from_trackpad = device_info.as_ref().map_or(phase, |info| info.is_trackpad);
             Some(MouseEvent::Scroll {
                 delta,
