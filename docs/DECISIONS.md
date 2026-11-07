@@ -4,6 +4,83 @@ Durable "why we did it this way" records that are not obvious from the code.
 Add a dated entry when a non-obvious architectural or dependency decision is
 made or revisited.
 
+## 2026-11: `0x1b04` reporting is released at arm, not remembered across runs
+
+The temporary diversion bits a capture session writes (`divert`, `rawXY`,
+`forceRawXY`) live in device RAM, survive any process that dies without
+restoring them, and cross hosts with a Bluetooth or Bolt device. A leaked
+raw-XY diversion is what #917 and #1281 report: a button — or, with raw-XY on
+a gesture source, the pointer — dead until the device power-cycles, on any
+machine it is paired with. Until now only a session's in-memory
+`ArmedReporting` knew what it had written, so every exit that skipped
+restore (crash, `kill -9`, an Apple-Event quit the agent never handled,
+shutdown while device I/O was suspended) leaked for good: the next session
+only ever wrote the controls its own spec listed, so a leak on any other
+control — a button the user had since unbound, a control a different
+OpenLogi version or another client diverted — was never touched again, and
+the host-switch session replayed the leaked bits as the key's "original".
+
+The fix reads the device and asserts the wanted state; it persists nothing:
+
+- **Arming releases the rest of the table, then writes the spec's controls.**
+  Every control the spec wants is diverted with a write whatever reporting
+  was found — a found diversion is recorded as the pre-arm state and logged,
+  never trusted as "already armed". Every other divertable control the device
+  lists is read and, if diverted, written to native (`release_change`),
+  including controls OpenLogi never models: another client's leftovers, the
+  virtual gesture control `0x00d7`. Spec writes stay fatal to arming (rollback
+  follows); release writes are best effort — a control the session does not
+  capture must not cost it the ones it does. An already-native table costs one
+  read per control and no write. The first request the device leaves
+  unanswered ends the pass; the next arm tries again.
+- **Nothing is diverted until every `0x1b04` read is done.** A session has no
+  listener for diverted input and hears no stop until it is armed, so a press
+  between a divert and the end of arming is lost, and a quit there leaks. The
+  spec's controls are therefore read first, the rest of the table is released
+  next, and the diverts follow back to back.
+- **What another owner diverts is left alone, by identity.** The release skips
+  the host-switch session's keys (`host_channel`) and a diversion the host
+  kernel made on that route (`kernel_diverts`). There is no ownership table
+  beyond these two checks: everything else divertable on a mouse is capture's
+  to release. The kernel check sits inside `release_change`, so the CLI's
+  reset keeps that diversion too; raw XY left on top of it is still cleared.
+- **Keyboards are not swept.** A keyboard has a second `0x1b04` session, which
+  diverts and hands back keys in place as apps change. A list of its keys in
+  the gesture session's spec went stale while that session armed, so a newly
+  bound key could be cleared as a leak, and it restarted the gesture session on
+  every app change that altered the list. The agent therefore sets
+  `CaptureSpec::release_leaks` only for devices outside the keyboard family. A
+  leak on a key the keyboard session does not bind waits for `--reset`; #917
+  is about mice. Healing keyboards at arm would need one live owner of each
+  control across the sessions.
+- **A release never writes the remap.** It sends `remap: None`, which the
+  device reads as "keep the current remap". The remap read beforehand may be
+  older than another client's change, most of all in `--reset`, which reads the
+  whole table before its first write.
+- **Restore lands on native, never on "original".** The pre-arm snapshot is
+  still recorded (a transport failure cannot prove the write was rejected),
+  but the restore write clears `divert` and `rawXY` in every session including
+  host switch; only the kernel's own diversion is handed back as found.
+- **No on-disk record of what was written.** A persisted ledger would be one
+  more owner that can go stale (other host, other client, older version); the
+  device is the single source of truth, and reading it works for a device that
+  arrives already broken.
+- **The same write is the recovery tool.** `openlogi diag controls` reads
+  every control's reporting back so a leak is seen, not inferred from a dead
+  pointer, and `--reset` drives `release_change` over the whole table for a
+  device no agent will arm again (uninstalled, other machine). It holds the
+  agent's instance lock (`agent::exclude`), because a live session would divert
+  its controls again behind the reset. It does not use
+  `0x1b04` v6 `resetAllCidReportSettings`: that also drops persistent remaps
+  the user set, and only some firmware has it.
+
+`forceRawXY` is cleared wherever it is found set and the control advertises
+the capability — in a spec control's divert write as much as in a release;
+nothing in OpenLogi ever sets it, so a set bit is always someone else's leak.
+Where the control lacks the capability the valid bit is never sent.
+Coexisting with Options+ on the same device is not a supported configuration —
+capture would release its diversions at arm.
+
 ## 2026-11: The virtual HID keyboard reports Apple's vendor ID
 
 The virtual keyboard first set no vendor or product ID, so both read as 0.

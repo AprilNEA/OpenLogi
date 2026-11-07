@@ -43,6 +43,11 @@ impl ReprogControlsFeature {
     }
 
     /// Returns the current reporting/remapping state for `cid`.
+    ///
+    /// A reply echoing another control yields
+    /// [`Hidpp20Error::UnsupportedResponse`]: its state is that control's. Every
+    /// `getCidReporting` shares one header, so a reply that arrives after its
+    /// request was given up on can answer the read of the next control.
     pub async fn get_cid_reporting(&self, cid: ControlId) -> Result<CidReporting, Hidpp20Error> {
         let [cid_hi, cid_lo] = cid.0.to_be_bytes();
         let payload = self
@@ -50,7 +55,11 @@ impl ReprogControlsFeature {
             .call(2, [cid_hi, cid_lo, 0])
             .await?
             .extend_payload();
-        Ok(CidReporting::from_payload(payload))
+        let reporting = CidReporting::from_payload(payload);
+        if reporting.cid != cid {
+            return Err(Hidpp20Error::UnsupportedResponse);
+        }
+        Ok(reporting)
     }
 
     /// Applies reporting/remapping changes for `cid`.
