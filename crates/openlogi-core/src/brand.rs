@@ -288,8 +288,6 @@ pub enum DeeplinkCommand {
     /// Run a manual update check and open Settings on the Updates page, where
     /// its status is rendered.
     CheckForUpdates,
-    /// Quit the GUI.
-    Quit,
     /// Open one device's detail page. A GUI launched by the link opens it once
     /// the agent's device list arrives.
     OpenDevice(DeviceLink),
@@ -353,7 +351,6 @@ impl DeeplinkCommand {
             Self::OpenSettings => ("open-settings", None),
             Self::OpenAbout => ("open-about", None),
             Self::CheckForUpdates => ("check-for-updates", None),
-            Self::Quit => ("quit", None),
             Self::OpenDevice(device) => ("open-device", Some(device.as_str())),
             Self::AddDevice => ("add-device", None),
             Self::OpenAppProfile(app) => ("open-app-profile", Some(app)),
@@ -371,7 +368,6 @@ impl DeeplinkCommand {
             ("open-settings", _) => Self::OpenSettings,
             ("open-about", _) => Self::OpenAbout,
             ("check-for-updates", _) => Self::CheckForUpdates,
-            ("quit", _) => Self::Quit,
             ("open-device", Some(key)) => {
                 Self::OpenDevice(DeviceLink::new(PhysicalDeviceKey::parse(&key)?)?)
             }
@@ -443,7 +439,6 @@ mod tests {
             DeeplinkCommand::OpenSettings,
             DeeplinkCommand::OpenAbout,
             DeeplinkCommand::CheckForUpdates,
-            DeeplinkCommand::Quit,
             DeeplinkCommand::AddDevice,
             DeeplinkCommand::OpenFlow,
             device("unit:4f4c4401"),
