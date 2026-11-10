@@ -1074,15 +1074,7 @@ impl Orchestrator {
             shift_bindings_for(&self.config, key)
         });
         HookMaps {
-            gesture_policies: gestures
-                .iter()
-                .map(|(button, actions)| {
-                    (
-                        *button,
-                        openlogi_core::binding::GesturePolicy::for_bindings(actions),
-                    )
-                })
-                .collect(),
+            gesture_policies: openlogi_core::binding::GesturePolicy::for_maps(gestures.iter()),
             bindings,
             gestures,
             pointer,

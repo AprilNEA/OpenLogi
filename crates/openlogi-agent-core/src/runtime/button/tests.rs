@@ -1530,7 +1530,7 @@ fn focused_gesture_semantics_refresh_target_without_changing_physical_token() {
     let input = owner.input();
     let original = ActionDispatchTarget::SafariProcess(417);
     let token = input
-        .try_hook_down_with_target(ButtonId::Back, None, original)
+        .try_hook_down_with_target(None, ButtonId::Back, None, original)
         .expect("down");
     let ButtonRuntimeEvent::Started(started) = recv_event(&received) else {
         panic!("started")
@@ -1554,7 +1554,7 @@ fn focused_gesture_semantics_refresh_target_without_changing_physical_token() {
             Some(fresh)
         );
     }
-    assert!(input.try_hook_up(ButtonId::Back));
+    assert!(input.try_hook_up(None, ButtonId::Back));
     let ButtonRuntimeEvent::Ended { press, .. } = recv_event(&received) else {
         panic!("ended")
     };

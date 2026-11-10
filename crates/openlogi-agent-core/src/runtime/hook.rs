@@ -205,7 +205,7 @@ enum PressPhase {
     /// button per thread holds: a gesture press is first admitted by
     /// [`ButtonPresses::admit_from`], which refuses it while another
     /// button's hold is live and ends one that went stale.
-    HeldAsGesture { hold: GestureHold },
+    HeldAsGesture { hold: Box<GestureHold> },
     /// A remapped press whose lifecycle the runtime accepted. Its release is
     /// suppressed too, even when moving the pointer restores a native binding
     /// before the physical release. The token is the press to cancel when
@@ -403,13 +403,13 @@ impl ButtonPresses {
         dx: i32,
         dy: i32,
     ) -> Option<(PressToken, ButtonId, GestureDirection)> {
-        let (button, hold) = self
-            .phases
-            .iter_mut()
-            .find_map(|(&(button, _), phase)| match phase {
-                PressPhase::HeldAsGesture { hold } => Some((button, hold)),
-                _ => None,
-            })?;
+        let (button, hold) =
+            self.phases
+                .iter_mut()
+                .find_map(|(&(button, _), phase)| match phase {
+                    PressPhase::HeldAsGesture { hold } => Some((button, hold)),
+                    _ => None,
+                })?;
         hold.swipe
             .accumulate_at(now, dx, dy)
             .map(|dir| (hold.press.clone(), button, dir))
@@ -600,7 +600,7 @@ fn start_press(
                 return dispatcher
                     .try_hook_button_down(device, id, None, target)
                     .map_or(PressPhase::Passthrough, |press| PressPhase::HeldAsGesture {
-                        hold: GestureHold::new(press, now, gesture, policy),
+                        hold: Box::new(GestureHold::new(press, now, gesture, policy)),
                     });
             }
         }
@@ -634,12 +634,10 @@ fn end_press(
         PressPhase::HeldAsGesture { hold } => {
             let (press, was_click) = hold.end();
             if was_click {
-                let action = hooks.try_read().ok().map(|m| {
-                    (
-                        resolve_gesture_click(&m.gestures, id),
-                        m.pointer_press(id),
-                    )
-                });
+                let action = hooks
+                    .try_read()
+                    .ok()
+                    .map(|m| (resolve_gesture_click(&m.gestures, id), m.pointer_press(id)));
                 if let Some((action, pointer)) = action {
                     dispatcher.try_dispatch_while_pressed(
                         &press,
@@ -691,7 +689,9 @@ fn cancel_changed_gesture(hooks: &SharedHookMaps, dispatcher: &ActionDispatcher)
                 return None;
             }
             let press = hold.press.clone();
-            *phase = PressPhase::Suppressed { press: press.clone() };
+            *phase = PressPhase::Suppressed {
+                press: press.clone(),
+            };
             Some(press)
         })
     });
