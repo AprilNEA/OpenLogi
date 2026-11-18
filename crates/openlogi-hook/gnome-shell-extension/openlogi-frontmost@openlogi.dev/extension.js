@@ -6,16 +6,18 @@
 // the focused window is otherwise not visible to ordinary clients.
 //
 // It also keeps Actions Ring surfaces out of GNOME's window animations so
-// their initial pointer coordinates stay valid, and hands keyboard focus from
-// a ring back to the window it opened over so the shortcut a slot injects
-// reaches that window. No titles, window contents, or input are read. ESM
-// module style; targets GNOME Shell 45+.
+// their initial pointer coordinates stay valid, and hands keyboard focus back
+// to the window the ring opened over. Flow reads cursor position and Control
+// state in an unlocked GNOME Wayland session. ESM modules for GNOME Shell 45+.
 
+import Clutter from 'gi://Clutter';
+import Meta from 'gi://Meta';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {FlowPointer} from './flowPointer.js';
 import {withoutRingAnimation} from './ringAnimation.js';
 import {ringFocusGuard} from './ringFocus.js';
 
@@ -54,12 +56,34 @@ export default class OpenLogiFrontmostExtension extends Extension {
                     this._emitFocusedWmClassChanged();
             });
 
+        if (Meta.is_wayland_compositor()) {
+            this._flow = new FlowPointer({
+                active: () => !Main.sessionMode.isLocked && !Main.sessionMode.isGreeter,
+                monitors: () => Main.layoutManager.monitors,
+                pointer: () => {
+                    const [x, y, mask] = global.get_pointer();
+                    return [x, y, Boolean(mask & Clutter.ModifierType.CONTROL_MASK)];
+                },
+                tracker: () => global.backend?.get_cursor_tracker?.()
+                    ?? Meta.CursorTracker.get_for_display(global.display),
+                warp: (x, y) => Clutter.get_default_backend().get_default_seat().warp_pointer(x, y),
+            });
+            this._layoutChanged = Main.layoutManager.connect('monitors-changed', () => this._flow.invalidate());
+            this._modeChanged = Main.sessionMode.connect('updated', () => this._flow.invalidate());
+        }
+
         this._ringAnimations = new InjectionManager();
         this._ringAnimations.overrideMethod(
             Main.wm, '_shouldAnimateActor', withoutRingAnimation);
     }
 
     disable() {
+        if (this._flow) {
+            Main.layoutManager.disconnect(this._layoutChanged);
+            Main.sessionMode.disconnect(this._modeChanged);
+            this._flow.destroy();
+            this._flow = null;
+        }
         this._ringAnimations?.clear();
         this._ringAnimations = null;
         if (this._focusChangedId) {
