@@ -363,7 +363,7 @@ async fn a_prepared_switch_writes_only_when_applied() {
     // preparation must not move this one.
     let (shared, handle) = shared_device(keyboard_with_an_empty_third_slot).await;
 
-    let prepared = prepare_host_switch_on(&shared, 1)
+    let prepared = prepare_host_switch_on(&shared, 1, std::time::Duration::from_secs(1))
         .await
         .expect("a paired slot must be switchable");
 
@@ -379,14 +379,14 @@ async fn a_prepared_switch_writes_only_when_applied() {
 #[tokio::test]
 async fn a_failed_preparation_tells_whether_the_device_is_here() {
     let (busy, _handle) = shared_device(keyboard_busy_with_host_info).await;
-    let error = prepare_host_switch_on(&busy, 1).await.err();
+    let error = prepare_host_switch_on(&busy, 1, std::time::Duration::from_secs(1)).await.err();
     assert!(
         matches!(error, Some(PrepareHostSwitchError::CannotSwitch(_))),
         "got {error:?}"
     );
 
     let (away, _handle) = shared_device(|_| None).await;
-    let error = prepare_host_switch_on(&away, 1).await.err();
+    let error = prepare_host_switch_on(&away, 1, std::time::Duration::from_secs(1)).await.err();
     assert!(
         matches!(error, Some(PrepareHostSwitchError::NoAnswer(_))),
         "got {error:?}"
@@ -431,7 +431,7 @@ async fn a_preparation_out_of_time_tells_whether_the_device_is_here() {
 async fn a_prepared_switch_to_the_current_host_writes_nothing() {
     let (shared, handle) = shared_device(keyboard_with_an_empty_third_slot).await;
 
-    let prepared = prepare_host_switch_on(&shared, 0)
+    let prepared = prepare_host_switch_on(&shared, 0, std::time::Duration::from_secs(1))
         .await
         .expect("staying on the current host is always fine");
 
