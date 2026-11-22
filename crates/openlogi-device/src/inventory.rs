@@ -50,13 +50,15 @@ pub enum InventoryError {
     AmbiguousRawDevice,
 }
 
-/// How long a successful feature-table probe is reused.
+/// How long a device's answer is reused before the device is asked again.
 ///
 /// [`probe_cache_is_stale`] stays false through this age and becomes true only
-/// after it. A scan at exactly this age still hits the cache.
+/// after it. A scan at exactly this age still hits the cache. A scan after it
+/// pings the device, and repeats the feature-table walk only when that is due
+/// as well.
 pub const PROBE_CACHE_FRESHNESS: Duration = cache::REFRESH_INTERVAL;
 
-/// Reports whether a probe stamped at `probed_at` must be walked again at `now`.
+/// Reports whether a device that answered at `probed_at` must be asked again at `now`.
 #[must_use]
 pub fn probe_cache_is_stale(probed_at: Instant, now: Instant) -> bool {
     now.saturating_duration_since(probed_at) > PROBE_CACHE_FRESHNESS
@@ -532,6 +534,11 @@ impl Enumerator {
                     // Inventory replay remains bounded until a probe produces
                     // a new authoritative snapshot.
                     self.ledger.reset_channel_failures_after_open(&node);
+                    // The OS can give a node id to another device, so a walk
+                    // made over an earlier channel may not be this device's.
+                    if let Some(entry) = self.cache.get_mut(&CacheKey::Direct(node.clone())) {
+                        entry.walked_at = None;
+                    }
                     // Attach before the first feature/register check. Receiver
                     // events are recognizable immediately; per-device feature
                     // indexes are registered during the ensuing table walk.
