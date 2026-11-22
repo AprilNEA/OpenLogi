@@ -12,16 +12,28 @@ use super::features::{
 use crate::backend::NodeId;
 use crate::host_lock::ReceiverRegisterPhase;
 
-/// How long a device's probe is reused before a fresh read.
-/// The expensive part of a probe (the `enumerate_features` feature-table walk)
-/// reads *immutable* data — model, capabilities, marketing type — so it never
-/// needs re-reading for a known device; the periodic full probe is kept only as
-/// a self-healing pass (e.g. a firmware update reshuffling the feature table).
+/// How long a device's probe is reused before the device is asked again.
+///
+/// A due refresh pings the device, which is what shows that its channel still
+/// delivers replies. The refresh repeats the feature-table walk only when
+/// [`REWALK_INTERVAL`] has also passed.
 /// The volatile battery does NOT ride this window: cache hits re-read it every
 /// reconciliation through the memoized feature index (see [`read_battery`]).
 /// Elapsed time rather than scan count preserves cache freshness now that
 /// event-driven scans are intentionally irregular.
 pub(super) const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How long a device's feature-table walk is reused before a due refresh
+/// repeats it.
+///
+/// The walk (`enumerate_features`) reads *immutable* data: model,
+/// capabilities, marketing type. A known device needs it re-read only as a
+/// self-healing pass, for example after a firmware update reshuffles the
+/// feature table. The walk costs one request per feature and per
+/// reprogrammable control, about 60 for an MX keyboard, and each request
+/// wakes the radio of an idle wireless device. Repeating it on every due
+/// refresh shortened a keyboard's charge from weeks to days (#2611).
+pub(super) const REWALK_INTERVAL: Duration = Duration::from_hours(1);
 
 /// How long a due refresh may re-read a known device after the device answered
 /// its ping (see [`refresh_features`]).
@@ -69,7 +81,17 @@ pub(super) struct Cached {
     pub(super) battery: Option<BatteryProbe>,
     /// Event-capable feature indexes found by the same immutable table walk.
     pub(super) events: EventFeatureIndices,
+    /// When the device last answered a probe or a due refresh's ping.
     pub(super) probed_at: Instant,
+    /// When the feature-table walk was made, while it is trusted to describe
+    /// the device the key names now. `None` makes the next due refresh repeat
+    /// it:
+    /// - the entry was restored from disk, so its walk is as old as the file;
+    /// - the walk lost a marketing read;
+    /// - the key is a Unifying slot, which another device can be paired into;
+    /// - the key is a direct node whose channel was opened after the walk,
+    ///   possibly to another device that took over the node id.
+    pub(super) walked_at: Option<Instant>,
 }
 
 /// Carry the last-known percentage through a charge for battery sources that
@@ -200,9 +222,16 @@ pub(super) struct ProbeTarget<'a> {
     pub(super) registers: Option<&'a ReceiverRegisterPhase>,
 }
 
-/// Whether `cached` is stale enough that the device should be re-probed.
+/// Whether `cached` is stale enough that the device should be asked again.
 pub(super) fn is_stale(cached: &Cached, now: Instant) -> bool {
     super::probe_cache_is_stale(cached.probed_at, now)
+}
+
+/// Whether a due refresh of `cached` should repeat the feature-table walk.
+pub(super) fn walk_is_due(cached: &Cached, now: Instant) -> bool {
+    cached
+        .walked_at
+        .is_none_or(|walked_at| now.saturating_duration_since(walked_at) > REWALK_INTERVAL)
 }
 
 /// Decide a device's probe: reuse a fresh cache, or (online + miss/stale)
@@ -211,10 +240,11 @@ pub(super) fn is_stale(cached: &Cached, now: Instant) -> bool {
 /// with no cache yields a default probe. Returns the probe plus its cache
 /// contribution (only a *successful* probe is cached).
 ///
-/// A stale entry's re-probe is a [`refresh_features`]. If the device answers
-/// its ping, the last-known data is a live answer even when the re-read does
-/// not finish. Only a device that does not answer the ping gets a stand-in
-/// marked [`Refresh::Failed`].
+/// A stale entry's re-probe is a [`refresh_features`]: a ping, followed by the
+/// feature-table re-read only when [`walk_is_due`]. If the device answers its
+/// ping, the last-known data is a live answer even when the re-read does not
+/// finish. Only a device that does not answer the ping gets a stand-in marked
+/// [`Refresh::Failed`].
 ///
 /// Also keeps the device's lock-key state for the on-screen indicator: an
 /// online device has it read once per connection, after its feature indexes
@@ -253,7 +283,19 @@ async fn probe_or_reuse_registered(
     if let (Some(cached), Some(subscriptions)) = (cached, subscriptions) {
         subscriptions.register_device(index, cached.events);
     }
-    if online && cached.is_none_or(|c| is_stale(c, now)) {
+    let due = online && cached.is_none_or(|c| is_stale(c, now));
+    // A due refresh of a device whose walk is still trusted is the ping alone.
+    // An answered ping falls through to the cache hit below, which stamps it.
+    let pinged = match cached {
+        Some(c) if due && !walk_is_due(c, now) => {
+            match refresh_features(channel, index, subscriptions, registers, None).await {
+                Refreshed::Answered(_) => true,
+                Refreshed::Unreachable => return (unreachable_stand_in(c), seen(id)),
+            }
+        }
+        _ => false,
+    };
+    if due && !pinged {
         let probed = match cached {
             None => probe_features(channel, index, subscriptions, registers).await,
             // The ping tells a re-read that did not finish apart from a
@@ -265,7 +307,7 @@ async fn probe_or_reuse_registered(
                 index,
                 subscriptions,
                 registers,
-                REFRESH_WALK_BUDGET,
+                Some(REFRESH_WALK_BUDGET),
             )
             .await
             {
@@ -292,14 +334,14 @@ async fn probe_or_reuse_registered(
             }
             // A first-sight probe whose identity reads failed is served but not
             // memoized: caching it would pin a wrong (all-zero unit or
-            // serial-less) config key for `REFRESH_INTERVAL` (#482). The next
+            // serial-less) config key for `REWALK_INTERVAL` (#482). The next
             // reconciliation re-probes instead.
             if fresh.identity_incomplete && cached.is_none() {
                 return (fresh, seen(id));
             }
             // Same reasoning for a capability read that failed part-way: the
             // walk understates the device, and memoizing that hides a panel in
-            // the GUI for `REFRESH_INTERVAL`. A previous complete walk
+            // the GUI for `REWALK_INTERVAL`. A previous complete walk
             // outranks this partial one, so defer to it and re-probe next
             // reconciliation.
             if fresh.capabilities_incomplete() {
@@ -310,11 +352,14 @@ async fn probe_or_reuse_registered(
             }
             return match id {
                 Some(key) => {
+                    let trusted = !fresh.marketing_incomplete
+                        && !matches!(key, CacheKey::UnifyingSlot { .. });
                     let value = Cached {
                         probe: fresh.clone(),
                         battery,
                         events,
                         probed_at: now,
+                        walked_at: trusted.then_some(now),
                     };
                     (fresh, CacheOutcome::Fresh(key, value))
                 }
@@ -337,13 +382,18 @@ async fn probe_or_reuse_registered(
             // index and fold the reading back into the cache. A failed read
             // (asleep, mid-host-switch) keeps the last-known value; an
             // unlinked answer clears it.
-            if online
-                && let Some(probe) = c.battery
-                && let Some(key) = id.clone()
+            let battery = c.battery.filter(|_| online);
+            if let Some(key) = id.clone()
+                && (pinged || battery.is_some())
             {
                 let mut entry = c.clone();
-                (entry.probe.battery, entry.probe.unlinked) =
-                    refresh_battery(channel, index, probe, registers, Some(&c.probe)).await;
+                if pinged {
+                    entry.probed_at = now;
+                }
+                if let Some(probe) = battery {
+                    (entry.probe.battery, entry.probe.unlinked) =
+                        refresh_battery(channel, index, probe, registers, Some(&c.probe)).await;
+                }
                 return (entry.probe.clone(), CacheOutcome::Update(key, entry));
             }
             (c.probe.clone(), seen(id))
@@ -388,7 +438,8 @@ pub(super) fn keep_known_capabilities(fresh: &mut ProbedFeatures, cached: &Probe
 /// Carry immutable identity data the fresh probe failed to read forward from
 /// the cached probe, so a transient `DeviceInformation` failure can't flip the
 /// device's config key (#482). A probe whose identity reads all succeeded is
-/// returned untouched.
+/// returned untouched. A failed marketing read stays marked only while the
+/// cache has nothing to fill it with.
 pub(super) fn backfill_identity(fresh: &mut ProbedFeatures, cached: &ProbedFeatures) {
     if fresh.kind.is_none() {
         fresh.kind = cached.kind;
@@ -396,6 +447,8 @@ pub(super) fn backfill_identity(fresh: &mut ProbedFeatures, cached: &ProbedFeatu
     if fresh.marketing_name.is_none() {
         fresh.marketing_name.clone_from(&cached.marketing_name);
     }
+    // A failed marketing read that the cache made up for lost nothing.
+    fresh.marketing_incomplete &= fresh.kind.is_none() || fresh.marketing_name.is_none();
     if !fresh.identity_incomplete {
         return;
     }
