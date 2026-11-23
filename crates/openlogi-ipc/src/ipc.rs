@@ -42,7 +42,8 @@ pub use succession::Identity;
 ///      the default input mute action and indicator, including its display
 ///      options. `Action::{MouseButton6, MouseButton7, MouseButton8,
 ///      MouseButton9}` appended after them — extra mouse buttons 6-9 as
-///      bindable output.
+///      bindable output. `Capabilities::drag_hold` appended — Back/Forward can
+///      play a trackpad swipe while held and dragged.
 pub const PROTOCOL_VERSION: u32 = 48;
 
 /// The agent hands a supervised helper the run token it will serve, so the

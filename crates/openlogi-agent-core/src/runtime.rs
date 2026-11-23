@@ -890,6 +890,10 @@ impl ActionDispatcher {
         self.buttons.try_trigger_while_pressed(press, action)
     }
 
+    pub(crate) fn press_is_current(&self, press: &PressToken) -> bool {
+        self.buttons.is_current(press)
+    }
+
     /// Keeps a hold button's release from also firing its click.
     pub(crate) fn try_hold_used_while_pressed(&self, press: &PressToken) -> bool {
         self.buttons.try_hold_used_while_pressed(press)

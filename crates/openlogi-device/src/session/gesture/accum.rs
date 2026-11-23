@@ -219,6 +219,7 @@ impl CaptureAccum {
             button: *button,
             dx,
             dy,
+            at: std::time::Instant::now(),
         });
         // The accumulator gates on hold duration internally and drops travel that
         // arrives outside a hold.
