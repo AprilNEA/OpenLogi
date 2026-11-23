@@ -609,6 +609,12 @@ impl ButtonInputHandle {
         )
     }
 
+    /// A binding, profile or capture-owner change since the press ends its
+    /// generation.
+    pub(crate) fn is_current(&self, token: &PressToken) -> bool {
+        token.generation == self.generation.load(Ordering::Acquire)
+    }
+
     pub(crate) fn try_hold_used_while_pressed(&self, token: &PressToken) -> bool {
         let generation = self.generation.load(Ordering::Acquire);
         if token.generation != generation {

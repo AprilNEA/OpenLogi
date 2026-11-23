@@ -35,8 +35,9 @@ use super::features::{BatteryProbe, ProbedFeatures};
 /// (the cache is a warm-start optimization, not data anyone must keep). The
 /// note below covers the current version only; git history has the earlier ones.
 ///
-/// v20 adds the `Capabilities::change_host` flag (`0x1814` host switching).
-const SCHEMA_VERSION: u32 = 20;
+/// v21 adds the `Capabilities::drag_hold` flag (Back/Forward raw-XY
+/// reporting).
+const SCHEMA_VERSION: u32 = 21;
 
 impl ProbeCacheError {
     /// Report why a store could not keep a snapshot.
