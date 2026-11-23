@@ -80,7 +80,7 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// v12 adds `clipboard` to the `[flow]` section. A file without it loads with
 /// clipboard sync on. It also adds the microphone indicator settings, off when
 /// absent, and `{ click = ..., drag = "TwoFingerSwipe" }` drag-hold button
-/// bindings.
+/// bindings with the app-wide `lock_pointer_during_drag` switch.
 pub const SCHEMA_VERSION: u32 = 12;
 
 /// Top-level config document.
