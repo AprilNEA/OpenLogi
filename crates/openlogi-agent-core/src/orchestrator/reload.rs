@@ -63,7 +63,6 @@ impl Orchestrator {
             self.config.app_settings.vertical_scroll_sensitivity,
         );
         openlogi_inject::set_desktop_switch(desktop_switch(&self.config.app_settings));
-        openlogi_inject::set_drag_pointer_lock(self.config.app_settings.lock_pointer_during_drag);
         self.observable
             .set_launch_at_login(self.config.app_settings.launch_at_login);
         self.forget_unlinked_manual_power();
