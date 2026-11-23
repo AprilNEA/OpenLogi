@@ -31,6 +31,7 @@ mod browser;
     reason = "the private CoreDockSendNotification SPI is only reachable via dlopen/dlsym FFI"
 )]
 mod dock;
+mod drag;
 mod event;
 mod keyboard;
 #[expect(
@@ -68,6 +69,7 @@ mod virtual_keyboard;
 use app_services::symbol as app_services_symbol;
 pub(super) use browser::ax_browser_navigate;
 use dock::{app_expose, launchpad, mission_control, show_desktop};
+pub(super) use drag::Drag;
 use event::SyntheticEvent;
 use keyboard::post_key;
 pub(super) use keyboard::{hold_keys, press_combo, type_text};
