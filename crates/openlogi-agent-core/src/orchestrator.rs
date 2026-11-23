@@ -157,6 +157,7 @@ impl Orchestrator {
         hardware: HardwareContext,
     ) -> Self {
         openlogi_inject::set_desktop_switch(desktop_switch(&config.app_settings));
+        openlogi_inject::set_drag_pointer_lock(config.app_settings.lock_pointer_during_drag);
         let publications = Publications::default();
         let shared = SharedHandles::new(&config, &observable, hardware, &publications);
         let orch = Self {

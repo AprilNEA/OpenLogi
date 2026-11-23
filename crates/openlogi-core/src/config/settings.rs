@@ -340,6 +340,12 @@ pub struct AppSettings {
     /// Placement of the microphone badge on each display.
     #[serde(default)]
     pub microphone_indicator_position: MicrophoneIndicatorPosition,
+    /// Whether the pointer stays where it is while a Back/Forward drag hold
+    /// plays its trackpad swipe. **Off by default**, as in Mac Mouse Fix: the
+    /// pointer travels with the hand while the swipe stays on the window it
+    /// began over. Only macOS reads it.
+    #[serde(default)]
+    pub lock_pointer_during_drag: bool,
 }
 
 const SENSITIVITY_MIN: u8 = 1;
@@ -555,6 +561,7 @@ impl Default for AppSettings {
             microphone_mute_indicator: false,
             microphone_indicator_show_text: true,
             microphone_indicator_position: MicrophoneIndicatorPosition::default(),
+            lock_pointer_during_drag: false,
         }
     }
 }
