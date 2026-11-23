@@ -215,6 +215,11 @@ impl CaptureAccum {
         if *overlap {
             return;
         }
+        let _ = sink.send(CapturedInput::Motion {
+            button: *button,
+            dx,
+            dy,
+        });
         // The accumulator gates on hold duration internally and drops travel that
         // arrives outside a hold.
         if let Some(direction) = swipe.accumulate(i32::from(dx), i32::from(dy)) {

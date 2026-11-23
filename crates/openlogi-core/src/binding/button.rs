@@ -205,6 +205,14 @@ impl ButtonId {
         matches!(self, ButtonId::Back | ButtonId::Forward)
     }
 
+    /// Whether holding this button may play a trackpad gesture as the mouse
+    /// moves. Devices divert the side buttons with raw XY, which keeps the
+    /// pointer still while the hand moves.
+    #[must_use]
+    pub fn supports_drag_hold(self) -> bool {
+        matches!(self, ButtonId::Back | ButtonId::Forward)
+    }
+
     /// Whether this button is captured over HID++ raw-XY diversion, never the OS
     /// hook. The capture layer checks the device's advertised raw-XY capability
     /// before arming it.
