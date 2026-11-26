@@ -330,6 +330,11 @@ impl Armed {
         let (mut watchers, inventory_refresh) = startup::spawn_state_watchers(&running.shared);
         let mut ring = running.inputs.ring.subscribe();
         let mut links = running.shared.channel_registry.subscribe_links();
+        #[cfg(target_os = "windows")]
+        let _ui_hover = crate::ui_hover_windows::spawn(
+            Arc::clone(&running.orchestrator),
+            running.ring_haptics.clone(),
+        );
 
         info!("openlogi-agent started");
         loop {
