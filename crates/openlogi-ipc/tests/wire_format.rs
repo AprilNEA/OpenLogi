@@ -476,6 +476,25 @@ fn lock_keys() {
     );
 }
 
+/// Appended after `action_ring_unhover`; the pulse is a unit variant index,
+/// append-only like every other enum on the wire.
+#[test]
+fn play_haptic() {
+    use openlogi_core::hid::HapticPulse;
+    assert_wire(
+        &AgentRequest::PlayHaptic {
+            route: DeviceRoute::Bolt {
+                receiver_uid: "F00DCAFE".into(),
+                slot: 1,
+            },
+            pulse: HapticPulse::DampStateChange,
+        },
+        "3a000846303044434146450101",
+    );
+    assert_wire(&HapticPulse::SubtleCollision, "00");
+    assert_wire(&HapticPulse::DampStateChange, "01");
+}
+
 #[test]
 fn switch_host() {
     assert_wire(
