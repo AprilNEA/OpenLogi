@@ -50,8 +50,9 @@ pub enum Effect<'a> {
     HeldKey(&'a KeyCombo),
     /// Standard Mouse Button 6, held by a lifecycle-aware runtime for
     /// [`Action::HoldMouseButton6`]. A one-shot executor posts a balanced
-    /// click so it cannot leave the button down; a backend with no Button 6
-    /// mapping logs and posts nothing.
+    /// click so it cannot leave the button down, and posts nothing while a
+    /// hold keeps the button down; a backend with no Button 6 mapping logs
+    /// and posts nothing.
     HeldMouseButton6,
     /// Synthesise one scroll tick. `dx`/`dy` are unit direction (-1/0/1);
     /// each backend applies its own tick magnitude.

@@ -4,10 +4,11 @@ use core_graphics::event::{CGEventFlags, CGEventType, EventField};
 use openlogi_core::binding::{KeyboardUsage, Shortcut};
 
 use super::{
-    BUTTON6_NUMBER, HELD_KEY_PRESSES, LOCK_SCREEN_CHORD, TYPED_TEXT_KEYS, combo, held_key_event,
-    hid_usage_to_macos, key_event, other_mouse_event_type, text_events, typed_text_key,
+    BUTTON6_NUMBER, HELD_KEY_PRESSES, LOCK_SCREEN_CHORD, TYPED_TEXT_KEYS,
+    click_button6_unless_held, combo, held_key_event, hid_usage_to_macos, key_event,
+    other_mouse_event_type, post_click_edges, text_events, typed_text_key,
 };
-use crate::inject::{HeldKey, HeldModifiers, KeyPhase, parse_shortcut};
+use crate::inject::{HeldChordKind, HeldKey, HeldModifiers, HeldOutput, KeyPhase, parse_shortcut};
 
 #[test]
 fn hid_usages_map_to_macos_virtual_keys() {
@@ -47,6 +48,64 @@ fn held_button6_has_no_key_event_and_keeps_the_modifiers() {
         None
     );
     assert_eq!(modifiers, before);
+}
+
+/// A click whose up edge cannot be built posts nothing: posting the down edge
+/// first would leave the button down with no up edge to follow it.
+#[test]
+fn a_click_whose_up_edge_fails_posts_neither_edge() {
+    let mut built = Vec::new();
+    let mut posted = Vec::new();
+
+    post_click_edges(
+        |phase| {
+            built.push(phase);
+            (phase == KeyPhase::Down).then_some(phase)
+        },
+        |phase| posted.push(phase),
+    );
+
+    assert_eq!(built, [KeyPhase::Down, KeyPhase::Up]);
+    assert_eq!(posted, []);
+}
+
+/// A click whose edges both build posts them down first, then up.
+#[test]
+fn a_built_click_posts_down_then_up() {
+    let mut posted = Vec::new();
+
+    post_click_edges(Some, |phase| posted.push(phase));
+
+    assert_eq!(posted, [KeyPhase::Down, KeyPhase::Up]);
+}
+
+/// An Actions Ring slot bound to `HoldMouseButton6` clicks Button 6 once.
+/// While another control holds the button, the click posts nothing: its up
+/// edge would end that hold early. The hold's own release still lifts the
+/// button, and a click after it posts again.
+#[test]
+fn a_ring_click_leaves_a_live_button6_hold_down() {
+    let mut output = HeldOutput::default();
+    let mut clicks = 0;
+
+    click_button6_unless_held(&output, || clicks += 1);
+    assert_eq!(clicks, 1, "no hold owns Button 6, so the ring slot clicks");
+
+    let hold = output.transition(None, Some(&HeldChordKind::MouseButton6));
+    assert_eq!(hold.down, [HeldKey::MouseButton6]);
+
+    click_button6_unless_held(&output, || clicks += 1);
+    assert_eq!(clicks, 1, "the click must not end the live hold");
+
+    let release = output.transition(Some(&HeldChordKind::MouseButton6), None);
+    assert_eq!(
+        release.up,
+        [HeldKey::MouseButton6],
+        "the hold's owner still lifts the button"
+    );
+
+    click_button6_unless_held(&output, || clicks += 1);
+    assert_eq!(clicks, 2, "with the hold over, the ring slot clicks again");
 }
 
 /// Pin a handful of representative `Shortcut -> KeyCombo` rows so an

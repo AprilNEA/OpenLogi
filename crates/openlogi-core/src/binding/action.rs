@@ -272,8 +272,9 @@ pub enum Action {
     /// terminal outcome (release, capture cancellation, invalid binding,
     /// shutdown). Two presses holding it at once share one button, which
     /// stays down until the last of them ends. A one-shot dispatcher with no
-    /// release context degrades this to a balanced click. Only macOS posts
-    /// it; Linux and Windows keep the binding and log that nothing was sent.
+    /// release context degrades this to a balanced click, or to nothing
+    /// while another press holds the button. Only macOS posts it; Linux and
+    /// Windows keep the binding and log that nothing was sent.
     /// Appended — variant order is wire format.
     HoldMouseButton6,
 }

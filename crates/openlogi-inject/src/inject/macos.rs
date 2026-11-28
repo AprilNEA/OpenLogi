@@ -118,9 +118,10 @@ pub(super) fn execute(action: &Action) {
         }
         Effect::Shortcut(shortcut) => press_combo(&combo(shortcut)),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
-        // No release context reaches a one-shot dispatch, so the held button
-        // degrades to a balanced click rather than staying down.
-        Effect::HeldMouseButton6 => post_other_button(BUTTON6_NUMBER),
+        // No release context reaches a one-shot dispatch (an Actions Ring
+        // slot), so the held button degrades to a balanced click rather than
+        // staying down.
+        Effect::HeldMouseButton6 => click_button6(),
         Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
         // Media/volume controls are NX system-defined keys, not ordinary
         // keyboard virtual-key events. Posting kVK_Volume* through
@@ -333,15 +334,53 @@ fn post_click(button: CGMouseButton) {
 /// `CGMouseButton` only names Left/Right/Center, so we create an
 /// `OtherMouse` event and override `MOUSE_EVENT_BUTTON_NUMBER` to address
 /// buttons ≥ 3. Tagged via [`tag_synthetic`] so OpenLogi's own event tap
-/// ignores it instead of re-translating it into a Back/Forward press.
+/// ignores it instead of re-translating it into a Back/Forward press. Both
+/// edges are built before either is posted (see [`post_click_edges`]).
 fn post_other_button(button_number: i64) {
-    for phase in [KeyPhase::Down, KeyPhase::Up] {
-        post_other_button_phase(button_number, phase);
-    }
+    let Some((src, location)) = event_origin() else {
+        return;
+    };
+    post_click_edges(
+        |phase| other_button_event(&src, location, button_number, phase),
+        |event| event.post(CGEventTapLocation::HID),
+    );
+}
+
+/// Post a click's down and up edges only once both are built. A click whose
+/// up edge failed after its down edge was posted would leave the button down
+/// with nothing left to release it.
+fn post_click_edges<E>(mut build: impl FnMut(KeyPhase) -> Option<E>, mut post: impl FnMut(E)) {
+    let Some(down) = build(KeyPhase::Down) else {
+        return;
+    };
+    let Some(up) = build(KeyPhase::Up) else {
+        return;
+    };
+    post(down);
+    post(up);
 }
 
 /// CoreGraphics' zero-based number for standard Mouse Button 6.
 const BUTTON6_NUMBER: i64 = 5;
+
+/// Click standard Mouse Button 6 once for a one-shot dispatch, under the lock
+/// that orders held edges.
+fn click_button6() {
+    super::with_held_output(|held| {
+        click_button6_unless_held(held, || post_other_button(BUTTON6_NUMBER));
+    });
+}
+
+/// Run `click` unless a hold keeps Mouse Button 6 down. The click's up edge
+/// would end that hold while its owner is still pressed, so the button is
+/// left to the owner, the way a held chord's key is left out of a tap.
+fn click_button6_unless_held(held: &super::HeldOutput, click: impl FnOnce()) {
+    if held.owns(HeldKey::MouseButton6) {
+        tracing::debug!("a hold keeps Mouse Button 6 down — click skipped");
+        return;
+    }
+    click();
+}
 
 /// The `OtherMouse` event kind for one edge of an extra mouse button.
 const fn other_mouse_event_type(phase: KeyPhase) -> CGEventType {
@@ -351,26 +390,49 @@ const fn other_mouse_event_type(phase: KeyPhase) -> CGEventType {
     }
 }
 
-/// Post one edge of an extra mouse button by its raw button number, at the
-/// cursor's current location. See [`post_other_button`].
-fn post_other_button_phase(button_number: i64, phase: KeyPhase) {
+/// The event source and current pointer location mouse events are built
+/// from. A fresh event reports the pointer location; mouse events need an
+/// explicit position or they land at (0, 0).
+fn event_origin() -> Option<(CGEventSource, CGPoint)> {
     let Ok(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
         tracing::warn!("CGEventSource::new failed for extra mouse button");
-        return;
+        return None;
     };
     let location =
         CGEvent::new(src.clone()).map_or_else(|()| CGPoint::new(0., 0.), |e| e.location());
-    if let Ok(ev) = CGEvent::new_mouse_event(
-        src,
+    Some((src, location))
+}
+
+/// One edge of an extra mouse button by its raw button number, tagged as
+/// OpenLogi's own. See [`post_other_button`].
+fn other_button_event(
+    src: &CGEventSource,
+    location: CGPoint,
+    button_number: i64,
+    phase: KeyPhase,
+) -> Option<CGEvent> {
+    let Ok(event) = CGEvent::new_mouse_event(
+        src.clone(),
         other_mouse_event_type(phase),
         location,
         CGMouseButton::Center,
-    ) {
-        ev.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, button_number);
-        tag_synthetic(&ev);
-        ev.post(CGEventTapLocation::HID);
-    } else {
+    ) else {
         tracing::warn!(?phase, "CGEvent::new_mouse_event failed for extra button");
+        return None;
+    };
+    event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, button_number);
+    tag_synthetic(&event);
+    Some(event)
+}
+
+/// Post one edge of an extra mouse button by its raw button number, at the
+/// cursor's current location, for a held output whose owner count decided
+/// the edge.
+fn post_other_button_phase(button_number: i64, phase: KeyPhase) {
+    if let Some(event) = event_origin()
+        .and_then(|(src, location)| other_button_event(&src, location, button_number, phase))
+    {
+        event.post(CGEventTapLocation::HID);
     }
 }
 

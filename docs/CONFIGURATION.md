@@ -645,7 +645,8 @@ GestureButton = "HoldMouseButton6"
 
 It is offered in the picker on macOS only. Linux and Windows keep the binding
 but log a warning instead of posting a substitute button. A source with no
-release, such as an Actions Ring slot, sends a single click.
+release, such as an Actions Ring slot, sends a single click, and sends nothing
+while another button holds Button 6, so the click cannot end that hold.
 
 A `{ short = ..., long = ... }` binding waits for the button's outcome instead
 of firing on press. Releasing before 500 ms fires `short`; keeping the button
