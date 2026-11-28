@@ -28,6 +28,7 @@ mod arm;
 pub(super) mod main_wheel;
 mod spy;
 
+use openlogi_core::hid::OnboardMode;
 use std::num::NonZeroU8;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -124,6 +125,11 @@ pub enum CapturedInput {
     /// onboard mode, which loads the stored profile's DPI, so the agent
     /// writes the saved one again.
     HostModeEntered,
+    /// The session moved a keyboard between onboard and host mode. Either
+    /// move drops the colour written before it: onboard mode starts the
+    /// stored effect and host mode shows nothing until the host writes
+    /// (measured on a G815), so the agent writes the saved colour again.
+    OnboardModeSet(OnboardMode),
 }
 
 /// HID++-divertable standard buttons: the `0x1b04` control ID and the

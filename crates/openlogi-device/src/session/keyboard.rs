@@ -25,7 +25,8 @@
 //! column (HID++ `0x8010`) has no per-key diversion: the session takes the
 //! whole row from its onboard actions only when [`KeyboardWanted::gaming`]
 //! asks for it — the user's explicit opt-in, never a saved binding — and
-//! hands it back on teardown. While the row is taken, the M1–M3 (`0x8020`) and
+//! hands it back on teardown. A keyboard with onboard profiles (`0x8100`) is
+//! in host mode for as long. While the row is taken, the M1–M3 (`0x8020`) and
 //! MR (`0x8030`) keys report too; the session listens to the ones the owner
 //! names and writes nothing for them.
 //!
@@ -41,8 +42,10 @@ use hidpp::feature::CreatableFeature as _;
 use hidpp::feature::gaming_g_keys::{GKeys, GamingGKeysEvent, GamingGKeysFeature};
 use hidpp::feature::gaming_m_keys::{self, GamingMKeysEvent, MKeys};
 use hidpp::feature::macro_record::{self, MacroRecordEvent};
+use hidpp::feature::onboard_profiles::OnboardProfilesFeature;
 use hidpp::protocol::v20;
 use openlogi_core::binding::{ButtonId, GKey, ModeKey};
+use openlogi_core::hid::OnboardMode;
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
@@ -55,7 +58,7 @@ use super::capture::{
     ArmedCapture, CaptureHost, Liveness, ReportingChangeStream, open_device, run_capture,
     subscribe_reporting_changes,
 };
-use super::capture_restore::{ArmedReporting, GKeysRestore, ReprogRestore, divert_keyboard_key};
+use super::capture_restore::{ArmedReporting, GKeyRow, ReprogRestore, divert_keyboard_key};
 use super::gesture::{
     CaptureError, CaptureSessionFailure, CaptureSessionOutcome, CapturedInput,
     PendingCaptureRestore, enumerate_controls,
@@ -147,6 +150,9 @@ pub async fn run_keyboard_capture_session(
 ) -> Result<CaptureSessionOutcome, CaptureSessionFailure> {
     let shared = host.channel_for(&route)?;
     let armed = arm_keyboard(&shared, wanted, host.registry).await?;
+    if armed.gaming().row.claimed().is_some() {
+        armed.report_mode(&host.sink, OnboardMode::Host);
+    }
     Ok(run_capture(shared, armed, host).await)
 }
 
@@ -389,6 +395,8 @@ impl GridKeys {
 struct GamingFeatures {
     m_keys: Option<u8>,
     macro_record: Option<u8>,
+    /// `0x8100`, whose mode the row is taken in.
+    onboard: Option<u8>,
 }
 
 /// Who owns a G-series keyboard's `0x8010` G-key row, as far as the session
@@ -711,6 +719,7 @@ impl ArmedKeys {
             let features = GamingFeatures {
                 m_keys: index(gaming_m_keys::FEATURE_ID).await?,
                 macro_record: index(macro_record::FEATURE_ID).await?,
+                onboard: index(OnboardProfilesFeature::ID).await?,
             };
             let mut gaming = self.gaming();
             gaming.features = features;
@@ -737,13 +746,17 @@ impl ArmedKeys {
             (true, _) => row.take(),
         };
         if let Some(write) = write {
-            let feature = self.g_key_feature(write.index());
+            let row = self.g_key_row(write.index());
             self.gaming().set_row(write.owed());
             match write {
-                RowWrite::Take { .. } => feature.take_row().await?,
-                RowWrite::Release { .. } => feature.release_row().await?,
+                RowWrite::Take { .. } => row.take(&self.channel, self.device_index).await?,
+                RowWrite::Release { .. } => row.release(&self.channel, self.device_index).await?,
             }
             self.gaming().set_row(write.landed());
+            self.report_mode_in_place(match write {
+                RowWrite::Take { .. } => OnboardMode::Host,
+                RowWrite::Release { .. } => OnboardMode::Onboard,
+            });
         }
         if wanted.take_g_row && row == GRow::NoGKeys {
             debug!("G-key row requested on a keyboard without 0x8010 — nothing to take");
@@ -753,6 +766,28 @@ impl ArmedKeys {
 
     fn g_key_feature(&self, index: u8) -> GamingGKeysFeature {
         GamingGKeysFeature::new(Arc::clone(&self.channel), self.device_index, index)
+    }
+
+    /// Tell the owner that the keyboard moved to `mode` with its row. One
+    /// without `0x8100` has no mode to move.
+    fn report_mode(&self, sink: &mpsc::UnboundedSender<CapturedInput>, mode: OnboardMode) {
+        if self.gaming().features.onboard.is_some() {
+            let _ = sink.send(CapturedInput::OnboardModeSet(mode));
+        }
+    }
+
+    /// [`Self::report_mode`] once the session listens. Before that, whoever
+    /// arms it reports the move.
+    fn report_mode_in_place(&self, mode: OnboardMode) {
+        let sink = self.gaming().sink.clone();
+        if let Some(sink) = sink {
+            self.report_mode(&sink, mode);
+        }
+    }
+
+    /// The row at `0x8010` index `index`, with the mode it is taken in.
+    fn g_key_row(&self, index: u8) -> GKeyRow {
+        GKeyRow::new(index, self.gaming().features.onboard)
     }
 
     /// Hand back the keys `change` drops, then divert the keys it adds.
@@ -869,15 +904,18 @@ impl ArmedCapture for ArmedKeys {
                 }
             }
         }
-        // The keyboard forgets a taken row when it power-cycles. Left onboard,
+        // The keyboard forgets a taken row and its host mode when it
+        // power-cycles. Left onboard,
         // every G-key would run its onboard action instead of its binding, so
         // a failed retake ends the session and capture arms again.
         let retake = self.gaming().row.claimed();
-        if let Some(index) = retake
-            && let Err(error) = self.g_key_feature(index).take_row().await
-        {
-            warn!(%error, "retaking the G-key row after wake failed");
-            return false;
+        if let Some(index) = retake {
+            let row = self.g_key_row(index);
+            if let Err(error) = row.take(&self.channel, self.device_index).await {
+                warn!(%error, "retaking the G-key row after wake failed");
+                return false;
+            }
+            self.report_mode_in_place(OnboardMode::Host);
         }
         true
     }
@@ -919,7 +957,8 @@ impl ArmedCapture for ArmedKeys {
     }
 
     fn into_pending(self, retired: &SharedChannel) -> Option<PendingCaptureRestore> {
-        let g_keys = self.gaming().row.owed().map(GKeysRestore::new);
+        let owed = self.gaming().row.owed();
+        let g_keys = owed.map(|index| self.g_key_row(index));
         let reprog = self
             .controls
             .as_ref()
@@ -986,6 +1025,7 @@ mod tests {
             features: GamingFeatures {
                 m_keys: Some(M),
                 macro_record: Some(MR),
+                onboard: None,
             },
             sink: Some(sink),
             ..GamingKeys::default()
@@ -1451,5 +1491,275 @@ mod tests {
         assert!(!armed.rearm().await, "a row left onboard ends the session");
         armed.gaming().set_row(GRow::ReleaseOwed { index: G });
         assert!(armed.rearm().await, "a row owed back is not retaken");
+    }
+
+    const ONBOARD: u8 = 6;
+    const HOST_MODE: (u8, u8) = (ONBOARD, 2);
+    const ONBOARD_MODE: (u8, u8) = (ONBOARD, 1);
+    const TAKE: (u8, u8) = (G, 1);
+    const RELEASE: (u8, u8) = (G, 0);
+
+    /// A scripted keyboard with a five-key `0x8010` row.
+    struct Scripted {
+        armed: ArmedKeys,
+        shared: SharedChannel,
+        want: watch::Sender<KeyboardWanted>,
+        /// Every ownership write sent, as `(feature index, value)`.
+        writes: Arc<Mutex<Vec<(u8, u8)>>>,
+        /// The write the keyboard refuses.
+        refused: Arc<Mutex<Option<(u8, u8)>>>,
+    }
+
+    impl Scripted {
+        async fn new(onboard_profiles: bool) -> Self {
+            use crate::channel::scripted::{ScriptedRawHidChannel, scripted_channel};
+            let writes = Arc::new(Mutex::new(Vec::new()));
+            let refused = Arc::new(Mutex::new(None));
+            let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder({
+                let (writes, refused) = (Arc::clone(&writes), Arc::clone(&refused));
+                move |request| {
+                    let mut response = vec![0; 20];
+                    response[..4].copy_from_slice(&request[..4]);
+                    response[0] = 0x11;
+                    match (request[2], request[3] >> 4) {
+                        (0, 0) => {
+                            response[4] = match u16::from_be_bytes([request[4], request[5]]) {
+                                0x8010 => G,
+                                0x8100 if onboard_profiles => ONBOARD,
+                                _ => 0,
+                            }
+                        }
+                        (0, 1) => response[4] = 4,
+                        (G, 0) => response[4] = 5,
+                        (feature @ G, 2) | (feature @ ONBOARD, 1) => {
+                            let write = (feature, request[4]);
+                            writes.lock().unwrap().push(write);
+                            if *refused.lock().unwrap() == Some(write) {
+                                response[2] = 0xff;
+                                response[3] = feature;
+                                response[4] = request[3];
+                                response[5] = 2;
+                            }
+                        }
+                        _ => panic!("unexpected request: {request:02x?}"),
+                    }
+                    Some(response)
+                }
+            });
+            let channel = scripted_channel(raw).await;
+            let device = hidpp::device::Device::new(Arc::clone(&channel), 0xff)
+                .await
+                .expect("the scripted keyboard answers");
+            let (want, wanted) = watch::channel(KeyboardWanted::default());
+            let route = DeviceRoute::Direct {
+                vendor_id: 0x046d,
+                product_id: 0xc33f,
+            };
+            Self {
+                armed: ArmedKeys {
+                    controls: None,
+                    table: Vec::new(),
+                    reporting: Vec::new(),
+                    keys: Arc::default(),
+                    grid: Arc::default(),
+                    root: device.root(),
+                    channel: Arc::clone(&channel),
+                    device_index: 0xff,
+                    gaming: Arc::default(),
+                    reporting_changes: None,
+                    wanted,
+                },
+                shared: SharedChannel::new(channel, route),
+                want,
+                writes,
+                refused,
+            }
+        }
+
+        async fn take_row(&mut self, take_g_row: bool) -> Result<(), CaptureError> {
+            self.want.send_modify(|wanted| {
+                wanted.gaming = GamingWanted {
+                    take_g_row,
+                    mode_keys: BTreeSet::new(),
+                };
+            });
+            self.armed.retarget().await
+        }
+
+        fn refuse(&self, write: (u8, u8)) {
+            *self.refused.lock().unwrap() = Some(write);
+        }
+
+        /// A registry publishing this keyboard.
+        fn published(&self) -> ChannelRegistry {
+            let registry = ChannelRegistry::default();
+            registry.replace_node(
+                crate::backend::NodeId::from("keyboard-node".to_owned()),
+                [self.shared.route().clone()],
+                Arc::clone(self.shared.channel()),
+            );
+            registry
+        }
+
+        fn written(&self) -> Vec<(u8, u8)> {
+            std::mem::take(&mut *self.writes.lock().unwrap())
+        }
+    }
+
+    /// Measured on a G815: in onboard mode a taken row still sends its onboard
+    /// F1–F5 beside each report, and the M keys and MR report nothing.
+    #[tokio::test]
+    async fn a_row_is_taken_in_host_mode_and_handed_back_in_onboard_mode() {
+        let mut keyboard = Scripted::new(true).await;
+        keyboard.take_row(true).await.expect("the row is taken");
+        assert_eq!(keyboard.written(), [HOST_MODE, TAKE]);
+        keyboard.take_row(false).await.expect("the row goes back");
+        assert_eq!(keyboard.written(), [RELEASE, ONBOARD_MODE]);
+    }
+
+    #[tokio::test]
+    async fn a_row_without_onboard_profiles_is_taken_as_it_is() {
+        let mut keyboard = Scripted::new(false).await;
+        keyboard.take_row(true).await.expect("the row is taken");
+        keyboard.take_row(false).await.expect("the row goes back");
+        assert_eq!(keyboard.written(), [TAKE, RELEASE]);
+    }
+
+    /// A power cycle puts the keyboard back in onboard mode with its row.
+    #[tokio::test]
+    async fn a_wake_enters_host_mode_again_before_it_retakes_the_row() {
+        let mut keyboard = Scripted::new(true).await;
+        keyboard.take_row(true).await.expect("the row is taken");
+        keyboard.written();
+        assert!(keyboard.armed.rearm().await);
+        assert_eq!(keyboard.written(), [HOST_MODE, TAKE]);
+        keyboard.refuse(HOST_MODE);
+        assert!(
+            !keyboard.armed.rearm().await,
+            "in onboard mode the row would run its onboard actions too"
+        );
+    }
+
+    /// Teardown writes both, so a failed one does not strand the keyboard in
+    /// the other, and any failure leaves the whole owed.
+    #[tokio::test]
+    async fn teardown_hands_back_the_row_and_the_mode() {
+        for refused in [None, Some(RELEASE), Some(ONBOARD_MODE)] {
+            let mut keyboard = Scripted::new(true).await;
+            keyboard.take_row(true).await.expect("the row is taken");
+            keyboard.written();
+            if let Some(write) = refused {
+                keyboard.refuse(write);
+            }
+            let registry = keyboard.published();
+            let Scripted {
+                armed,
+                shared,
+                writes,
+                ..
+            } = keyboard;
+            let pending = armed
+                .into_pending(&shared)
+                .expect("a taken row is owed back");
+            assert!(pending.returns_keyboard_to_onboard_mode());
+            let outcome = pending.allow_current_channel().retry(&registry).await;
+            assert_eq!(
+                matches!(outcome, CaptureSessionOutcome::Restored),
+                refused.is_none(),
+                "{refused:?}"
+            );
+            assert_eq!(
+                *writes.lock().unwrap(),
+                [RELEASE, ONBOARD_MODE],
+                "{refused:?}"
+            );
+        }
+    }
+
+    /// Each landed move is reported in place, so the owner can write the
+    /// colour the keyboard lost with it.
+    #[tokio::test]
+    async fn every_mode_move_of_a_running_session_is_reported() {
+        let host = CapturedInput::OnboardModeSet(OnboardMode::Host);
+        let onboard = CapturedInput::OnboardModeSet(OnboardMode::Onboard);
+        for (onboard_profiles, expected) in [(true, vec![host, host, onboard]), (false, Vec::new())]
+        {
+            let mut keyboard = Scripted::new(onboard_profiles).await;
+            let (sink, mut inputs) = mpsc::unbounded_channel();
+            keyboard.armed.gaming().sink = Some(sink);
+            keyboard.take_row(true).await.expect("the row is taken");
+            assert!(keyboard.armed.rearm().await);
+            keyboard.take_row(false).await.expect("the row goes back");
+            assert_eq!(drain(&mut inputs), expected);
+            keyboard.refuse(HOST_MODE);
+            keyboard.take_row(true).await.ok();
+            assert_eq!(drain(&mut inputs), [], "a refused move is no move");
+        }
+    }
+
+    /// The move arming makes and the one teardown makes are reported too, and
+    /// teardown's only once it landed.
+    #[tokio::test]
+    async fn a_session_reports_the_mode_moves_of_its_arming_and_teardown() {
+        for (refused, expected) in [
+            (
+                None,
+                vec![
+                    CapturedInput::OnboardModeSet(OnboardMode::Host),
+                    CapturedInput::OnboardModeSet(OnboardMode::Onboard),
+                ],
+            ),
+            (
+                Some(ONBOARD_MODE),
+                vec![CapturedInput::OnboardModeSet(OnboardMode::Host)],
+            ),
+        ] {
+            let keyboard = Scripted::new(true).await;
+            *keyboard.refused.lock().unwrap() = refused;
+            let registry = keyboard.published();
+            let wanted = watch::channel(KeyboardWanted {
+                gaming: GamingWanted {
+                    take_g_row: true,
+                    mode_keys: BTreeSet::new(),
+                },
+                ..KeyboardWanted::default()
+            });
+            let (sink, mut inputs) = mpsc::unbounded_channel();
+            let (stop, shutdown) = tokio::sync::oneshot::channel();
+            let (_signal, device_io) = crate::device_io_channel();
+            stop.send(crate::CaptureSessionStop::Shutdown).unwrap();
+            let outcome = run_keyboard_capture_session(
+                keyboard.shared.route().clone(),
+                wanted.1,
+                CaptureHost {
+                    sink,
+                    shutdown,
+                    channel_slot: crate::CaptureChannelSlot::default(),
+                    registry: &registry,
+                    device_io,
+                },
+            )
+            .await
+            .expect("the session arms");
+            assert_eq!(drain(&mut inputs), expected);
+            assert_eq!(
+                matches!(outcome, CaptureSessionOutcome::Restored),
+                refused.is_none()
+            );
+        }
+    }
+
+    /// A refused host mode leaves the row untaken but owed back: a transport
+    /// failure does not prove the firmware stayed in onboard mode.
+    #[tokio::test]
+    async fn a_refused_host_mode_leaves_the_row_untaken_and_owed_back() {
+        let mut keyboard = Scripted::new(true).await;
+        keyboard.refuse(HOST_MODE);
+        keyboard
+            .take_row(true)
+            .await
+            .expect_err("the keyboard refused host mode");
+        assert_eq!(keyboard.written(), [HOST_MODE]);
+        assert_eq!(keyboard.armed.gaming().row.owed(), Some(G));
     }
 }

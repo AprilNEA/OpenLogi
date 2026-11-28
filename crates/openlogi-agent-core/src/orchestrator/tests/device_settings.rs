@@ -1067,6 +1067,60 @@ fn a_taken_over_g_key_row_captures_without_bindings() {
     );
 }
 
+/// Moving between onboard and host mode drops a keyboard's colour. A saved
+/// one is written after either move. Without one, onboard mode shows the
+/// stored effect, but host mode would leave the keys dark, so they get what
+/// the Lighting tab shows.
+#[test]
+fn a_mode_move_owes_the_keyboard_its_colour() {
+    use openlogi_core::config::Lighting;
+    use openlogi_core::hid::OnboardMode;
+
+    let lit = |lighting| {
+        let mut device = keyboard("g815", 1, true);
+        device.capabilities = Some(Capabilities {
+            g_keys: true,
+            lighting,
+            ..Capabilities::default()
+        });
+        device
+    };
+    let route = lit(true).route.expect("a routed keyboard");
+    let owed = |config: &Config, device: AgentDevice, mode| {
+        let mut orch = orchestrator(config.clone());
+        orch.devices = vec![device];
+        orch.lighting_after_mode(&route, mode)
+    };
+
+    let saved = Lighting {
+        brightness: 40,
+        ..Lighting::default()
+    };
+    let mut config = Config::default();
+    config.set_lighting("g815", saved.clone());
+    for mode in [OnboardMode::Host, OnboardMode::Onboard] {
+        assert_eq!(owed(&config, lit(true), mode), Some(saved.clone()));
+    }
+    let mut offline = lit(true);
+    offline.online = false;
+    assert_eq!(owed(&config, offline, OnboardMode::Host), None);
+
+    let unset = Config::default();
+    assert_eq!(
+        owed(&unset, lit(true), OnboardMode::Host),
+        Some(Lighting::default())
+    );
+    assert_eq!(owed(&unset, lit(true), OnboardMode::Onboard), None);
+    assert_eq!(owed(&unset, lit(false), OnboardMode::Host), None);
+
+    config.set_device_enabled("g815", false);
+    assert_eq!(
+        owed(&config, lit(true), OnboardMode::Onboard),
+        None,
+        "a disabled device is left native"
+    );
+}
+
 /// Every bound keyboard-family device captures at once, each on its own
 /// route with its own keys and bindings — asleep or not — so a keyboard and
 /// a keypad never compete for one session.

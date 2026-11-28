@@ -19,6 +19,7 @@ use openlogi_core::binding::{
     ActionRingIcon, Binding, ButtonId, GamingButtons, GamingLayout, GridKey, KeypadPage, ModeKey,
 };
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for, oshook_gestures_for};
+use openlogi_core::config::Lighting;
 use openlogi_core::config::{
     AppSettings, Config, ConfigRevision, GKeyOwner, GamingKeyMode, LightSettings,
     MouseProfileTarget, canonical_device_key,
@@ -28,6 +29,7 @@ use openlogi_core::device::{
     LightState, StandaloneDevice, prettify_codename,
 };
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
+use openlogi_core::hid::OnboardMode;
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
@@ -1907,6 +1909,35 @@ impl Orchestrator {
     /// short link-race one, not the boot ladder.
     pub fn reapply_reconnected_on_next_refresh(&mut self) {
         self.forced_reapply = self.forced_reapply.device_reconnected();
+    }
+
+    /// The keyboard at `route` moved to `mode`: write the colour it lost.
+    pub fn onboard_mode_set(&self, route: &DeviceRoute, mode: OnboardMode) {
+        if let Some(lighting) = self.lighting_after_mode(route, mode) {
+            crate::hardware::set_lighting_in_background(self.shared.device(route), &lighting);
+        }
+    }
+
+    /// The colour the keyboard at `route` is owed once it is in `mode`. One
+    /// with no saved colour shows its stored effect in onboard mode; in host
+    /// mode it would stay dark, so it gets what the Lighting tab shows.
+    fn lighting_after_mode(&self, route: &DeviceRoute, mode: OnboardMode) -> Option<Lighting> {
+        let dev = self
+            .devices
+            .iter()
+            .find(|dev| dev.online && dev.route.as_ref() == Some(route))
+            .filter(|dev| self.config.device_enabled(&dev.config_key))
+            .filter(|dev| dev.capabilities.is_some_and(|c| c.lighting))?;
+        let saved = self
+            .config
+            .devices
+            .get(dev.config_key.as_str())
+            .and_then(|device| device.effective_lighting(&stable_id(dev).route_key()));
+        match (saved, mode) {
+            (Some(lighting), _) => Some(lighting.clone()),
+            (None, OnboardMode::Host) => Some(Lighting::default()),
+            (None, OnboardMode::Onboard) => None,
+        }
     }
 
     /// Push the persisted volatile settings (lighting, sensor DPI, SmartShift,

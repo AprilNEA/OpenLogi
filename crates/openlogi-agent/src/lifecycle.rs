@@ -376,6 +376,13 @@ impl Armed {
                             .await
                             .announce_settings_changed(&route);
                     }
+                    ActionRequest::OnboardModeSet { route, mode } => {
+                        running
+                            .orchestrator
+                            .lock()
+                            .await
+                            .onboard_mode_set(&route, mode);
+                    }
                 },
                 Ok(()) = ring.changed() => {
                     running.apply_held_pointer().await;

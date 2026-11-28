@@ -19,6 +19,7 @@ use std::sync::{Arc, Weak};
 use openlogi_core::binding::{Binding, ButtonId, GKeyProfile};
 use openlogi_core::bindings::{GamingPress, gaming_press};
 use openlogi_core::config::GamingKeyMode;
+use openlogi_core::hid::OnboardMode;
 use openlogi_hid::{
     CaptureHost, CaptureSessionOutcome, CaptureSessionStop, CapturedInput, DeviceRoute,
     GamingWanted, KeyboardWanted, PendingCaptureRestore, run_keyboard_capture_session,
@@ -217,7 +218,8 @@ fn dispatch_input(
         | CapturedInput::ButtonDiverted(_)
         | CapturedInput::HeldWheel { .. }
         | CapturedInput::MainWheel { .. }
-        | CapturedInput::HostModeEntered => {}
+        | CapturedInput::HostModeEntered
+        | CapturedInput::OnboardModeSet(_) => {}
     }
 }
 
@@ -390,10 +392,12 @@ fn acquire_session_lease(
     Some(fresh)
 }
 
-/// Retry every restore owed and due by `now`, each on its own route.
+/// Retry every restore owed and due by `now`, each on its own route. No
+/// session is left to report the mode move a late one completes.
 async fn retry_pending_restores(
     slots: &mut HashMap<DeviceRoute, KeyboardSlot>,
     registry: &openlogi_hid::ChannelRegistry,
+    dispatcher: &ActionDispatcher,
     now: tokio::time::Instant,
 ) {
     let due: Vec<_> = slots
@@ -413,11 +417,18 @@ async fn retry_pending_restores(
             slots.insert(route, KeyboardSlot::Recovering(recovery));
             continue;
         };
-        if let CaptureSessionOutcome::RestorePending(token) = pending.token.retry(registry).await {
-            recovery.pending_restore = Some(PendingRestore {
-                token,
-                retry_at: tokio::time::Instant::now() + RETRY_DELAY,
-            });
+        let leaves_host_mode = pending.token.returns_keyboard_to_onboard_mode();
+        match pending.token.retry(registry).await {
+            CaptureSessionOutcome::RestorePending(token) => {
+                recovery.pending_restore = Some(PendingRestore {
+                    token,
+                    retry_at: tokio::time::Instant::now() + RETRY_DELAY,
+                });
+            }
+            CaptureSessionOutcome::Restored if leaves_host_mode => {
+                dispatcher.onboard_mode_set(&route, OnboardMode::Onboard);
+            }
+            CaptureSessionOutcome::Restored => {}
         }
         if !recovery.is_empty() {
             slots.insert(route, KeyboardSlot::Recovering(recovery));
@@ -546,7 +557,13 @@ impl KeyboardManagerState {
         };
         if restore_lease.is_some() {
             // A keyboard's restore stays on its own route.
-            retry_pending_restores(&mut self.slots, &channels.access.registry, now).await;
+            retry_pending_restores(
+                &mut self.slots,
+                &channels.access.registry,
+                &self.dispatcher,
+                now,
+            )
+            .await;
         }
 
         for (target, dispatch) in wanted {
@@ -614,6 +631,10 @@ impl KeyboardManagerState {
                     );
                     return false;
                 };
+                if let CapturedInput::OnboardModeSet(mode) = input.input {
+                    self.dispatcher.onboard_mode_set(route, mode);
+                    return false;
+                }
                 let dispatch = running.dispatch();
                 match self.profiles.resolve(
                     route,

@@ -100,9 +100,13 @@ impl OnboardProfilesFeature {
     }
 
     /// Sets the mode until the next power cycle.
+    ///
+    /// The write finishes on the wire before this returns, so leaving a mode
+    /// can never overtake a stalled write that enters it. The caller must
+    /// drive it to completion.
     pub async fn set_mode(&self, mode: OnboardMode) -> Result<(), Hidpp20Error> {
         self.endpoint
-            .call(FN_SET_MODE, [u8::from(mode), 0, 0])
+            .call_write_through(FN_SET_MODE, [u8::from(mode), 0, 0])
             .await?;
         Ok(())
     }

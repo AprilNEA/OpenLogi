@@ -26,6 +26,7 @@ use hidpp::{
     },
     protocol::v20,
 };
+use openlogi_core::hid::OnboardMode;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
@@ -323,11 +324,17 @@ pub(super) async fn run_capture<A: ArmedCapture>(
     // while its controls could still be diverted. The raw listener follows the
     // same contract — dropped after restoration, never mid-way.
     let pending = armed.into_pending(&shared);
+    let leaves_host_mode = pending
+        .as_ref()
+        .is_some_and(PendingCaptureRestore::returns_keyboard_to_onboard_mode);
     let outcome = drop_listener_after(
         raw_listener,
         drop_listener_after(listener, restore_after_stop(stop, pending, registry)),
     )
     .await;
+    if leaves_host_mode && matches!(outcome, CaptureSessionOutcome::Restored) {
+        let _ = sink.send(CapturedInput::OnboardModeSet(OnboardMode::Onboard));
+    }
     debug!(index = device_index, capture = A::NAME, "capture stopped");
     outcome
 }

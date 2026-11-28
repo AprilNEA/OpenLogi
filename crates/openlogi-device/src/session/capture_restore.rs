@@ -12,6 +12,7 @@ use hidpp::feature::CreatableFeature as _;
 use hidpp::feature::gaming_g_keys::GamingGKeysFeature;
 use hidpp::feature::gestures2::Gestures2Feature;
 use hidpp::feature::hires_wheel::{HiResWheelFeature, WheelResolution};
+use hidpp::feature::onboard_profiles::{OnboardMode, OnboardProfilesFeature};
 use hidpp::feature::root::RootFeature;
 use hidpp::protocol::v20::Hidpp20Error;
 use thiserror::Error;
@@ -317,17 +318,71 @@ impl HiResWheelRestore {
     }
 }
 
-/// The G-key row a keyboard session took from its onboard actions over
-/// `0x8010`. Teardown hands the whole row back: the feature has no per-key
+/// A keyboard's `0x8010` G-key row, and the `0x8100` mode it is taken in. A
+/// session takes and hands back the whole row: the feature has no per-key
 /// state to restore.
+///
+/// A row taken in onboard mode reports its keys and still runs their onboard
+/// actions, and the M keys and MR report nothing (measured on a G815). So on
+/// a keyboard with `0x8100` the row is taken in host mode, and handed back in
+/// onboard mode: host mode a session finds is another program's or a crashed
+/// session's, and left there the G-keys would run nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct GKeysRestore {
+pub(crate) struct GKeyRow {
     feature_index: u8,
+    onboard_index: Option<u8>,
 }
 
-impl GKeysRestore {
-    pub(crate) fn new(feature_index: u8) -> Self {
-        Self { feature_index }
+impl GKeyRow {
+    pub(crate) fn new(feature_index: u8, onboard_index: Option<u8>) -> Self {
+        Self {
+            feature_index,
+            onboard_index,
+        }
+    }
+
+    /// Take the row, entering host mode first so no key runs both ways.
+    pub(crate) async fn take(
+        self,
+        channel: &Arc<HidppChannel>,
+        device_index: u8,
+    ) -> Result<(), Hidpp20Error> {
+        self.set_mode(channel, device_index, OnboardMode::Host)
+            .await?;
+        GamingGKeysFeature::new(Arc::clone(channel), device_index, self.feature_index)
+            .take_row()
+            .await
+    }
+
+    /// Hand the row back and return to onboard mode. The two writes are
+    /// independent, because a failed one must not strand the other.
+    pub(crate) async fn release(
+        self,
+        channel: &Arc<HidppChannel>,
+        device_index: u8,
+    ) -> Result<(), Hidpp20Error> {
+        let released =
+            GamingGKeysFeature::new(Arc::clone(channel), device_index, self.feature_index)
+                .release_row()
+                .await;
+        let left = self
+            .set_mode(channel, device_index, OnboardMode::Onboard)
+            .await;
+        released.and(left)
+    }
+
+    async fn set_mode(
+        self,
+        channel: &Arc<HidppChannel>,
+        device_index: u8,
+        mode: OnboardMode,
+    ) -> Result<(), Hidpp20Error> {
+        let Some(index) = self.onboard_index else {
+            return Ok(());
+        };
+        OnboardProfilesFeature::new(Arc::clone(channel), device_index, index)
+            .set_mode(mode)
+            .await
     }
 }
 
@@ -346,7 +401,7 @@ pub(crate) enum CaptureStop {
 
 /// What a capture session writes to hand its controls back: every diverted
 /// `0x1b04` control's reporting, the thumb wheel's, the main wheel's, host
-/// mode, and a keyboard's G-key row.
+/// mode, and a keyboard's G-key row with the mode it was taken in.
 ///
 /// One untimed attempt per control; a failed one leaves the whole plan owed.
 pub struct CaptureRestorePlan {
@@ -354,7 +409,7 @@ pub struct CaptureRestorePlan {
     thumb: Option<ThumbwheelRestore>,
     main_wheel: Option<HiResWheelRestore>,
     spy: Option<SpyRestore>,
-    g_keys: Option<GKeysRestore>,
+    g_keys: Option<GKeyRow>,
 }
 
 impl fmt::Debug for CaptureRestorePlan {
@@ -416,8 +471,7 @@ impl RestorePlan for CaptureRestorePlan {
             restored &= spy.restore_on(&channel, device_index).await;
         }
         if let Some(g_keys) = self.g_keys {
-            let feature = GamingGKeysFeature::new(channel, device_index, g_keys.feature_index);
-            restored &= restore_result(feature.release_row().await, "G-key row");
+            restored &= restore_result(g_keys.release(&channel, device_index).await, "G-key row");
         }
         restored
     }
@@ -450,6 +504,16 @@ impl PendingCaptureRestore {
         )
     }
 
+    /// Whether completing this restore moves a keyboard back to onboard mode,
+    /// which drops the colour written to it
+    /// ([`CapturedInput::OnboardModeSet`](super::gesture::CapturedInput::OnboardModeSet)).
+    #[must_use]
+    pub fn returns_keyboard_to_onboard_mode(&self) -> bool {
+        self.plan()
+            .g_keys
+            .is_some_and(|row| row.onboard_index.is_some())
+    }
+
     /// The restore owed for `reprog`, the two wheels, host mode and the
     /// G-key row, or `None` when the session diverted nothing.
     pub(crate) fn new(
@@ -458,7 +522,7 @@ impl PendingCaptureRestore {
         thumb: Option<ThumbwheelRestore>,
         main_wheel: Option<HiResWheelRestore>,
         spy: Option<SpyRestore>,
-        g_keys: Option<GKeysRestore>,
+        g_keys: Option<GKeyRow>,
     ) -> Option<Self> {
         if reprog.is_none()
             && thumb.is_none()

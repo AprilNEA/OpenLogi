@@ -10,6 +10,7 @@ pub mod hook;
 mod pointer;
 pub mod scroll;
 
+use openlogi_core::hid::OnboardMode;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
@@ -97,6 +98,14 @@ pub enum ActionRequest {
     SettingsWritten {
         /// The mouse written.
         route: DeviceRoute,
+    },
+    /// The keyboard at `route` moved between onboard and host mode, which
+    /// drops the colour written to it before.
+    OnboardModeSet {
+        /// The keyboard moved.
+        route: DeviceRoute,
+        /// The mode it is in now.
+        mode: OnboardMode,
     },
 }
 
@@ -827,6 +836,18 @@ impl ActionDispatcher {
     /// mode.
     pub(crate) fn host_mode_entered(&self, device_key: &str) {
         self.executor.host_mode_entered(device_key);
+    }
+
+    /// Tell the agent that the keyboard at `route` moved to `mode`, which
+    /// drops the colour written to it before.
+    pub(crate) fn onboard_mode_set(&self, route: &DeviceRoute, mode: OnboardMode) {
+        let request = ActionRequest::OnboardModeSet {
+            route: route.clone(),
+            mode,
+        };
+        if self.executor.requests.send(request).is_err() {
+            debug!("agent runtime unavailable — keyboard mode move not announced");
+        }
     }
 
     /// Route one action without blocking the input callback.

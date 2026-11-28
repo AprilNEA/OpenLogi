@@ -421,6 +421,59 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
     }
 }
 
+/// A session reports its mode moves as input, also while it drains: the last
+/// one is the teardown's.
+#[tokio::test]
+async fn a_mode_move_is_handed_to_the_agent() {
+    use crate::runtime::ActionRequest;
+    use openlogi_core::hid::OnboardMode;
+
+    let access = ReceiverAccess::default();
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (requests, mut received) = mpsc::unbounded_channel();
+    let mut actions = crate::runtime::ActionRuntime::new(
+        Arc::default(),
+        Arc::default(),
+        DeviceAccess {
+            channel: CaptureChannelSlot::default(),
+            registry: ChannelRegistry::default(),
+            receiver_access: access.clone(),
+            device_io,
+            transport_turns: crate::hardware::TransportTurns::default(),
+        },
+        requests,
+    )
+    .unwrap();
+    let (_specs_tx, specs) = watch::channel(Arc::new(Vec::new()));
+    for (session, mode) in [
+        (live_session(7), OnboardMode::Host),
+        (draining_session(7), OnboardMode::Onboard),
+    ] {
+        let mut state = KeyboardManagerState::new(actions.dispatcher());
+        state
+            .slots
+            .insert(target().route, KeyboardSlot::running(session));
+        state.handle_session_event(
+            KeyboardSessionEvent::Input(KeyboardInput {
+                route: target().route,
+                session: session_id(7),
+                input: CapturedInput::OnboardModeSet(mode),
+            }),
+            true,
+            &access.subscribe_requests(),
+            &specs,
+        );
+        assert_eq!(
+            received.try_recv(),
+            Ok(ActionRequest::OnboardModeSet {
+                route: target().route,
+                mode,
+            })
+        );
+    }
+    actions.shutdown();
+}
+
 /// Two published keyboards get two concurrent sessions, one per route, and
 /// withdrawing one retires only its own.
 #[tokio::test(start_paused = true)]
