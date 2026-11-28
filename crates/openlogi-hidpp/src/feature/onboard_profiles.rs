@@ -242,6 +242,35 @@ fn name_from_bytes(bytes: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
 
+    use std::{sync::Arc, time::Duration};
+
+    use futures::future::Either;
+    use futures_timer::Delay;
+
+    use crate::channel::SEND_RESPONSE_TIMEOUT;
+    use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
+    use crate::feature::CreatableFeature as _;
+
+    /// A mode write whose native write stalls past the response timeout is
+    /// still owned: the write that leaves the mode could otherwise reach the
+    /// device before it.
+    #[test]
+    fn a_stalled_mode_write_is_not_abandoned() {
+        futures::executor::block_on(async {
+            let (raw, handle) = MockRawHidChannel::new();
+            handle.park_writes();
+            let channel = Arc::new(channel_with_reader(raw).await);
+            let feature = OnboardProfilesFeature::new(channel, 0xff, 6);
+            let mut write = Box::pin(feature.set_mode(OnboardMode::Host));
+            let past_timeout = SEND_RESPONSE_TIMEOUT + Duration::from_millis(200);
+            let stalled = futures::future::select(write.as_mut(), Delay::new(past_timeout)).await;
+            assert!(
+                matches!(stalled, Either::Right(_)),
+                "the write was abandoned while it was still on its way"
+            );
+        });
+    }
+
     #[test]
     fn decodes_g502_lightspeed_info() {
         let mut payload = [0; 16];

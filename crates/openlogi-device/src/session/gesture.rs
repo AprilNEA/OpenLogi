@@ -54,7 +54,7 @@ pub use spy::{HostMode, OnboardTarget, SlotRoute};
 use super::capture_restore::ArmedReporting;
 pub use super::capture_restore::{
     CaptureChannelSlot, CaptureError, CaptureSessionFailure, CaptureSessionOutcome,
-    CaptureSessionStop, PendingCaptureRestore,
+    CaptureSessionStop, ModeMoves, PendingCaptureRestore,
 };
 use crate::reprog_controls::{self, ReprogControlsV4};
 use crate::thumbwheel::{self, RotationStatus, WheelResolution};

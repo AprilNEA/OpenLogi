@@ -305,17 +305,18 @@ Common device fields are:
   binding and an unbound one does nothing; absent or `"keyboard"` leaves the
   keyboard's onboard actions. A keyboard with onboard profiles (HID++
   `0x8100`) is in host mode while it is on, and returns to onboard mode when
-  OpenLogi hands the row back. Both moves rewrite the keyboard's colour,
-  which is white in host mode until one is saved. While it is on,
-  `gaming_key_mode` says what the keys above the row do. `"profiles"` (the
-  default) makes M1–M3 switch G1–G5 between three sets of bindings, starting
-  on M1 whenever capture starts, and leaves MR recording macros on the
-  keyboard. `"nine_buttons"` makes G1–G5, M1–M3 and MR nine keys with a
-  binding each, where G1–G5 use their M1 bindings. G-key bindings live in the
-  device's `bindings` as `KeyG1` … `KeyG5` for M1 and `M2:KeyG1` … `M3:KeyG5`
-  for the later profiles; M1–M3 and MR are `KeyM1` … `KeyM3` and `KeyMR`.
-  Changing the mode keeps them all. `g_key_profile_names` optionally names the
-  profiles (`M2 = "Work"`); the names only label them in the desktop app
+  OpenLogi hands the row back. Either way the keyboard keeps its saved colour.
+  With none saved, the keys are white in host mode and run the keyboard's own
+  effect in onboard mode. While it is on, `gaming_key_mode` says what the keys
+  above the row do. `"profiles"` (the default) makes M1–M3 switch G1–G5
+  between three sets of bindings, starting on M1 whenever capture starts, and
+  leaves MR recording macros on the keyboard. `"nine_buttons"` makes G1–G5,
+  M1–M3 and MR nine keys with a binding each, where G1–G5 use their M1
+  bindings. G-key bindings live in the device's `bindings` as `KeyG1` …
+  `KeyG5` for M1 and `M2:KeyG1` … `M3:KeyG5` for the later profiles; M1–M3 and
+  MR are `KeyM1` … `KeyM3` and `KeyMR`. Changing the mode keeps them all.
+  `g_key_profile_names` optionally names the profiles (`M2 = "Work"`); the
+  names only label them in the desktop app
 - `identity` and `disabled_gestures`, which are application-managed metadata
 
 `[keyboard.bindings]` contains global key triggers such as `f1` or

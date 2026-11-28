@@ -19,7 +19,6 @@ use std::sync::{Arc, Weak};
 use openlogi_core::binding::{Binding, ButtonId, GKeyProfile};
 use openlogi_core::bindings::{GamingPress, gaming_press};
 use openlogi_core::config::GamingKeyMode;
-use openlogi_core::hid::OnboardMode;
 use openlogi_hid::{
     CaptureHost, CaptureSessionOutcome, CaptureSessionStop, CapturedInput, DeviceRoute,
     GamingWanted, KeyboardWanted, PendingCaptureRestore, run_keyboard_capture_session,
@@ -393,7 +392,8 @@ fn acquire_session_lease(
 }
 
 /// Retry every restore owed and due by `now`, each on its own route. No
-/// session is left to report the mode move a late one completes.
+/// session is left to report the mode a retry moves the keyboard to, which it
+/// may do while another of its writes keeps failing.
 async fn retry_pending_restores(
     slots: &mut HashMap<DeviceRoute, KeyboardSlot>,
     registry: &openlogi_hid::ChannelRegistry,
@@ -417,18 +417,15 @@ async fn retry_pending_restores(
             slots.insert(route, KeyboardSlot::Recovering(recovery));
             continue;
         };
-        let leaves_host_mode = pending.token.returns_keyboard_to_onboard_mode();
-        match pending.token.retry(registry).await {
-            CaptureSessionOutcome::RestorePending(token) => {
-                recovery.pending_restore = Some(PendingRestore {
-                    token,
-                    retry_at: tokio::time::Instant::now() + RETRY_DELAY,
-                });
-            }
-            CaptureSessionOutcome::Restored if leaves_host_mode => {
-                dispatcher.onboard_mode_set(&route, OnboardMode::Onboard);
-            }
-            CaptureSessionOutcome::Restored => {}
+        let moves = pending.token.mode_moves();
+        if let CaptureSessionOutcome::RestorePending(token) = pending.token.retry(registry).await {
+            recovery.pending_restore = Some(PendingRestore {
+                token,
+                retry_at: tokio::time::Instant::now() + RETRY_DELAY,
+            });
+        }
+        if let Some(mode) = moves.and_then(|moves| moves.take()) {
+            dispatcher.onboard_mode_set(&route, mode);
         }
         if !recovery.is_empty() {
             slots.insert(route, KeyboardSlot::Recovering(recovery));

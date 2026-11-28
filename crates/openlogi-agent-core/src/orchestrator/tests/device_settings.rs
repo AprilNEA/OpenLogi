@@ -1068,11 +1068,12 @@ fn a_taken_over_g_key_row_captures_without_bindings() {
 }
 
 /// Moving between onboard and host mode drops a keyboard's colour. A saved
-/// one is written after either move. Without one, onboard mode shows the
-/// stored effect, but host mode would leave the keys dark, so they get what
-/// the Lighting tab shows.
+/// one is written after either move. Without one, host mode would leave the
+/// keys dark, so they get what the Lighting tab shows, and onboard mode takes
+/// that back so the stored effect runs.
 #[test]
 fn a_mode_move_owes_the_keyboard_its_colour() {
+    use crate::orchestrator::AfterMode;
     use openlogi_core::config::Lighting;
     use openlogi_core::hid::OnboardMode;
 
@@ -1099,7 +1100,10 @@ fn a_mode_move_owes_the_keyboard_its_colour() {
     let mut config = Config::default();
     config.set_lighting("g815", saved.clone());
     for mode in [OnboardMode::Host, OnboardMode::Onboard] {
-        assert_eq!(owed(&config, lit(true), mode), Some(saved.clone()));
+        assert_eq!(
+            owed(&config, lit(true), mode),
+            Some(AfterMode::Paint(saved.clone()))
+        );
     }
     let mut offline = lit(true);
     offline.online = false;
@@ -1108,15 +1112,21 @@ fn a_mode_move_owes_the_keyboard_its_colour() {
     let unset = Config::default();
     assert_eq!(
         owed(&unset, lit(true), OnboardMode::Host),
-        Some(Lighting::default())
+        Some(AfterMode::Paint(Lighting::default()))
     );
-    assert_eq!(owed(&unset, lit(true), OnboardMode::Onboard), None);
-    assert_eq!(owed(&unset, lit(false), OnboardMode::Host), None);
+    assert_eq!(
+        owed(&unset, lit(true), OnboardMode::Onboard),
+        Some(AfterMode::HandBack)
+    );
+    for mode in [OnboardMode::Host, OnboardMode::Onboard] {
+        assert_eq!(owed(&unset, lit(false), mode), None);
+    }
 
     config.set_device_enabled("g815", false);
+    assert_eq!(owed(&config, lit(true), OnboardMode::Host), None);
     assert_eq!(
         owed(&config, lit(true), OnboardMode::Onboard),
-        None,
+        Some(AfterMode::HandBack),
         "a disabled device is left native"
     );
 }
