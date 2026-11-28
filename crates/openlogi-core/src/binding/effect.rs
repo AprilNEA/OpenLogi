@@ -48,6 +48,12 @@ pub enum Effect<'a> {
     /// degrade to the same balanced chord tap here, so the split lives in
     /// [`Action::held_chord`] rather than in this IR.
     HeldKey(&'a KeyCombo),
+    /// Standard Mouse Button 6, held by a lifecycle-aware runtime for
+    /// [`Action::HoldMouseButton6`]. A one-shot executor posts a balanced
+    /// click so it cannot leave the button down, and posts nothing while a
+    /// hold keeps the button down; a backend with no Button 6 mapping logs
+    /// and posts nothing.
+    HeldMouseButton6,
     /// Synthesise one scroll tick. `dx`/`dy` are unit direction (-1/0/1);
     /// each backend applies its own tick magnitude.
     Scroll {
@@ -299,6 +305,7 @@ impl Action {
             Action::HoldShortcut(combo) | Action::TapKeyHoldingModifiers(combo) => {
                 Effect::HeldKey(combo)
             }
+            Action::HoldMouseButton6 => Effect::HeldMouseButton6,
 
             Action::TypeText(text) => Effect::Text(text),
             Action::RunAppleScript(src) => Effect::Script(Script::AppleScript(src)),

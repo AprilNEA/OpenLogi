@@ -39,14 +39,16 @@ use macos as platform;
 #[cfg(target_os = "windows")]
 use windows as platform;
 
-/// Which isolated edge of a held keyboard chord to synthesize.
+/// Which isolated edge of a held output (a chord key or Mouse Button 6) to
+/// synthesize.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KeyPhase {
     Down,
     Up,
 }
 
-/// One physical keyboard output shared by held chords.
+/// One physical output shared by held chords: a keyboard key, or on macOS
+/// standard Mouse Button 6.
 ///
 /// Logical Cmd and Ctrl are distinct on macOS. Cmd aliases Ctrl on Linux and
 /// Windows, so ownership is counted after that platform mapping is resolved.
@@ -65,10 +67,16 @@ enum HeldKey {
     Shift,
     Alt,
     Key(KeyboardUsage),
+    /// Standard Mouse Button 6 (raw button number 5), which
+    /// [`press_hold_mouse_button6`] holds. Counted like a key, so overlapping
+    /// holds share one button and only the last release lifts it.
+    #[cfg(target_os = "macos")]
+    MouseButton6,
 }
 
-/// Owned shape of one hold: a chord or a bare-modifier set, as [`press_hold`]
-/// and [`press_hold_modifier`] start it inside a [`HeldChord`].
+/// Owned shape of one hold: a chord, a bare-modifier set, or Mouse Button 6,
+/// as [`press_hold`], [`press_hold_modifier`] and
+/// [`press_hold_mouse_button6`] start it inside a [`HeldChord`].
 ///
 /// Ungated even though [`HeldKey`] is not: `hold_transition` and
 /// [`HeldChord`] name this type on every target, and a platform without a
@@ -81,6 +89,7 @@ enum HeldKey {
 enum HeldChordKind {
     Chord(KeyCombo, HeldKeys),
     Modifiers(BareModifiers),
+    MouseButton6,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -89,6 +98,7 @@ impl HeldChordKind {
         match self {
             Self::Chord(combo, keys) => held_keys(combo, *keys),
             Self::Modifiers(mods) => held_keys_for_modifiers(mods.modifiers()),
+            Self::MouseButton6 => held_mouse_button6(),
         }
     }
 
@@ -96,7 +106,7 @@ impl HeldChordKind {
     fn tapped_key(&self) -> Option<HeldKey> {
         match self {
             Self::Chord(combo, HeldKeys::ModifiersOnly) => Some(HeldKey::key(combo.key())),
-            Self::Chord(_, HeldKeys::WholeChord) | Self::Modifiers(_) => None,
+            Self::Chord(_, HeldKeys::WholeChord) | Self::Modifiers(_) | Self::MouseButton6 => None,
         }
     }
 }
@@ -152,7 +162,7 @@ impl HeldModifiers {
             HeldKey::Control => Some(1 << 1),
             HeldKey::Shift => Some(1 << 2),
             HeldKey::Alt => Some(1 << 3),
-            HeldKey::Key(_) => None,
+            HeldKey::Key(_) | HeldKey::MouseButton6 => None,
         }
     }
 }
@@ -264,7 +274,7 @@ impl HeldOutput {
     }
 
     /// Whether a held chord keeps `key` down.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn owns(&self, key: HeldKey) -> bool {
         self.owners.contains_key(&key)
     }
@@ -329,6 +339,21 @@ fn held_keys_for_modifiers(mods: Modifiers) -> Vec<HeldKey> {
         keys.push(HeldKey::Super);
     }
     keys
+}
+
+/// The output a Mouse Button 6 hold owns. Only macOS has a verified Button 6
+/// mapping; elsewhere the hold owns nothing, so it posts nothing and cannot
+/// release an output another hold keeps down.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn held_mouse_button6() -> Vec<HeldKey> {
+    cfg_select! {
+        target_os = "macos" => {
+            vec![HeldKey::MouseButton6]
+        }
+        _ => {
+            Vec::new()
+        }
+    }
 }
 
 /// A shortcut-table entry, parsed once into the chord it names. The tables are
@@ -545,6 +570,13 @@ impl HeldChord {
         let old = std::mem::replace(&mut self.kind, HeldChordKind::Modifiers(mods));
         hold_transition(Some(&old), Some(&self.kind));
     }
+
+    /// Replace this hold with Mouse Button 6. Replacing a Button 6 hold with
+    /// itself posts nothing.
+    pub fn replace_mouse_button6(&mut self) {
+        let old = std::mem::replace(&mut self.kind, HeldChordKind::MouseButton6);
+        hold_transition(Some(&old), Some(&self.kind));
+    }
 }
 
 impl Drop for HeldChord {
@@ -587,6 +619,27 @@ pub fn press_hold(combo: &KeyCombo, keys: HeldKeys) -> HeldChord {
 pub fn press_hold_modifier(mods: BareModifiers) -> HeldChord {
     let held = HeldChord {
         kind: HeldChordKind::Modifiers(mods),
+    };
+    hold_transition(None, Some(&held.kind));
+    held
+}
+
+/// Synthesise the down edge of standard Mouse Button 6 and return its release
+/// owner.
+///
+/// The button shares the reference-counted ownership held chords use: while
+/// two presses hold it, the first to end leaves it down and only the last
+/// posts the up edge. Keep the returned [`HeldChord`] until the physical
+/// press ends; cancellation, shutdown and unwinding release it through
+/// [`Drop`].
+///
+/// Only macOS posts Button 6 (an `OtherMouseDown`/`OtherMouseUp` pair at raw
+/// button number 5). Elsewhere this logs a warning and posts no substitute.
+pub fn press_hold_mouse_button6() -> HeldChord {
+    #[cfg(not(target_os = "macos"))]
+    tracing::warn!("held Mouse Button 6 output is unsupported on this platform");
+    let held = HeldChord {
+        kind: HeldChordKind::MouseButton6,
     };
     hold_transition(None, Some(&held.kind));
     held
@@ -662,7 +715,7 @@ fn with_held_modifiers<R>(post: impl FnOnce(HeldModifiers) -> R) -> R {
 ///
 /// A one-shot keystroke posted through this sees exactly which keys held
 /// chords own and never interleaves with a held transition.
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn with_held_output<R>(post: impl FnOnce(&HeldOutput) -> R) -> R {
     let output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
     post(&output)
@@ -1020,6 +1073,109 @@ mod tests {
             output.transition(Some(&whole(&control_b)), None),
             HoldTransition {
                 up: vec![HeldKey::Control, HeldKey::Key(control_b.key())],
+                down: vec![],
+                tap: None,
+            }
+        );
+    }
+
+    /// Two controls holding Mouse Button 6 share one button: the first
+    /// release leaves it down for the other, and only the last release lifts
+    /// it, the way two chords share a held modifier.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn overlapping_button6_holds_release_the_button_once() {
+        let mut output = HeldOutput::default();
+
+        assert_eq!(
+            output.transition(None, Some(&HeldChordKind::MouseButton6)),
+            HoldTransition {
+                up: vec![],
+                down: vec![HeldKey::MouseButton6],
+                tap: None,
+            }
+        );
+        assert_eq!(
+            output.transition(None, Some(&HeldChordKind::MouseButton6)),
+            HoldTransition::default(),
+            "a second owner must not post a second down edge"
+        );
+        assert_eq!(
+            output.transition(Some(&HeldChordKind::MouseButton6), None),
+            HoldTransition::default(),
+            "releasing one owner must leave the button down for the other"
+        );
+        assert_eq!(
+            output.transition(Some(&HeldChordKind::MouseButton6), None),
+            HoldTransition {
+                up: vec![HeldKey::MouseButton6],
+                down: vec![],
+                tap: None,
+            }
+        );
+        assert_eq!(
+            output.transition(Some(&HeldChordKind::MouseButton6), None),
+            HoldTransition::default(),
+            "a release with no owner left posts nothing"
+        );
+    }
+
+    /// A press that changes its hold between Button 6 and a chord releases
+    /// the old output and holds the new one in one transition, and leaves
+    /// Button 6 alone while another control still owns it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn replacing_a_button6_hold_balances_its_edges() {
+        let control_space = combo("Ctrl+Space");
+        let mut output = HeldOutput::default();
+
+        assert_eq!(
+            output.transition(None, Some(&HeldChordKind::MouseButton6)),
+            HoldTransition {
+                up: vec![],
+                down: vec![HeldKey::MouseButton6],
+                tap: None,
+            }
+        );
+        assert_eq!(
+            output.transition(
+                Some(&HeldChordKind::MouseButton6),
+                Some(&whole(&control_space))
+            ),
+            HoldTransition {
+                up: vec![HeldKey::MouseButton6],
+                down: vec![HeldKey::Control, HeldKey::Key(control_space.key())],
+                tap: None,
+            }
+        );
+        assert_eq!(
+            output.transition(None, Some(&HeldChordKind::MouseButton6)),
+            HoldTransition {
+                up: vec![],
+                down: vec![HeldKey::MouseButton6],
+                tap: None,
+            }
+        );
+        assert_eq!(
+            output.transition(
+                Some(&whole(&control_space)),
+                Some(&HeldChordKind::MouseButton6)
+            ),
+            HoldTransition {
+                up: vec![HeldKey::Control, HeldKey::Key(control_space.key())],
+                down: vec![],
+                tap: None,
+            },
+            "the button is already down for the other owner"
+        );
+        assert_eq!(
+            output.transition(Some(&HeldChordKind::MouseButton6), None),
+            HoldTransition::default()
+        );
+        assert_eq!(
+            output.transition(Some(&HeldChordKind::MouseButton6), None),
+            HoldTransition {
+                up: vec![HeldKey::MouseButton6],
                 down: vec![],
                 tap: None,
             }

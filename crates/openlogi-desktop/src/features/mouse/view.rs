@@ -60,13 +60,18 @@ const HOTSPOT_DOT: f32 = 12.;
 /// Left out for a device without an Actions Ring tab.
 const NO_ACTIONS_RING: &[Action] = &[Action::ShowActionsRing];
 
-/// The held actions, which only a button press can run.
+/// The held actions, which only a button press can run. G-Shift comes last
+/// so leaving it out is one shorter slice. Mouse Button 6 is offered only on
+/// macOS, the one platform that posts it.
 fn held_actions(offer_gshift: bool) -> &'static [Action] {
+    #[cfg(target_os = "macos")]
+    const ACTIONS: [Action; 3] = [Action::DpiShift, Action::HoldMouseButton6, Action::GShift];
+    #[cfg(not(target_os = "macos"))]
     const ACTIONS: [Action; 2] = [Action::DpiShift, Action::GShift];
     if offer_gshift {
         &ACTIONS
     } else {
-        &ACTIONS[..1]
+        &ACTIONS[..ACTIONS.len() - 1]
     }
 }
 

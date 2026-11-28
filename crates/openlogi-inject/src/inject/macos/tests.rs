@@ -4,10 +4,11 @@ use core_graphics::event::{CGEventFlags, CGEventType, EventField};
 use openlogi_core::binding::{KeyboardUsage, Shortcut};
 
 use super::{
-    HELD_KEY_PRESSES, LOCK_SCREEN_CHORD, TYPED_TEXT_KEYS, combo, held_key_event,
-    hid_usage_to_macos, key_event, text_events, typed_text_key,
+    BUTTON6_NUMBER, HELD_KEY_PRESSES, LOCK_SCREEN_CHORD, TYPED_TEXT_KEYS,
+    click_button6_unless_held, combo, held_key_event, hid_usage_to_macos, key_event,
+    other_mouse_event_type, post_click_edges, text_events, typed_text_key,
 };
-use crate::inject::{HeldKey, HeldModifiers, KeyPhase, parse_shortcut};
+use crate::inject::{HeldChordKind, HeldKey, HeldModifiers, HeldOutput, KeyPhase, parse_shortcut};
 
 #[test]
 fn hid_usages_map_to_macos_virtual_keys() {
@@ -17,6 +18,94 @@ fn hid_usages_map_to_macos_virtual_keys() {
     assert_eq!(hid_usage_to_macos(0x3a), Some(0x7a));
     assert_eq!(hid_usage_to_macos(0x6f), Some(0x5a));
     assert_eq!(hid_usage_to_macos(0xff), None);
+}
+
+/// Standard Mouse Button 6 is CoreGraphics' raw button number 5, posted as
+/// `OtherMouse` edges.
+#[test]
+fn button6_uses_other_mouse_edges_and_raw_number_five() {
+    assert_eq!(BUTTON6_NUMBER, 5);
+    assert_eq!(
+        other_mouse_event_type(KeyPhase::Down) as u32,
+        CGEventType::OtherMouseDown as u32
+    );
+    assert_eq!(
+        other_mouse_event_type(KeyPhase::Up) as u32,
+        CGEventType::OtherMouseUp as u32
+    );
+}
+
+/// A held mouse button is no key: it has no key event and leaves the
+/// modifier cursor untouched.
+#[test]
+fn held_button6_has_no_key_event_and_keeps_the_modifiers() {
+    let mut modifiers = HeldModifiers::default();
+    modifiers.set(HeldKey::Shift, true);
+    let before = modifiers;
+
+    assert_eq!(
+        held_key_event(HeldKey::MouseButton6, KeyPhase::Down, &mut modifiers),
+        None
+    );
+    assert_eq!(modifiers, before);
+}
+
+/// A click whose up edge cannot be built posts nothing: posting the down edge
+/// first would leave the button down with no up edge to follow it.
+#[test]
+fn a_click_whose_up_edge_fails_posts_neither_edge() {
+    let mut built = Vec::new();
+    let mut posted = Vec::new();
+
+    post_click_edges(
+        |phase| {
+            built.push(phase);
+            (phase == KeyPhase::Down).then_some(phase)
+        },
+        |phase| posted.push(phase),
+    );
+
+    assert_eq!(built, [KeyPhase::Down, KeyPhase::Up]);
+    assert_eq!(posted, []);
+}
+
+/// A click whose edges both build posts them down first, then up.
+#[test]
+fn a_built_click_posts_down_then_up() {
+    let mut posted = Vec::new();
+
+    post_click_edges(Some, |phase| posted.push(phase));
+
+    assert_eq!(posted, [KeyPhase::Down, KeyPhase::Up]);
+}
+
+/// An Actions Ring slot bound to `HoldMouseButton6` clicks Button 6 once.
+/// While another control holds the button, the click posts nothing: its up
+/// edge would end that hold early. The hold's own release still lifts the
+/// button, and a click after it posts again.
+#[test]
+fn a_ring_click_leaves_a_live_button6_hold_down() {
+    let mut output = HeldOutput::default();
+    let mut clicks = 0;
+
+    click_button6_unless_held(&output, || clicks += 1);
+    assert_eq!(clicks, 1, "no hold owns Button 6, so the ring slot clicks");
+
+    let hold = output.transition(None, Some(&HeldChordKind::MouseButton6));
+    assert_eq!(hold.down, [HeldKey::MouseButton6]);
+
+    click_button6_unless_held(&output, || clicks += 1);
+    assert_eq!(clicks, 1, "the click must not end the live hold");
+
+    let release = output.transition(Some(&HeldChordKind::MouseButton6), None);
+    assert_eq!(
+        release.up,
+        [HeldKey::MouseButton6],
+        "the hold's owner still lifts the button"
+    );
+
+    click_button6_unless_held(&output, || clicks += 1);
+    assert_eq!(clicks, 2, "with the hold over, the ring slot clicks again");
 }
 
 /// Pin a handful of representative `Shortcut -> KeyCombo` rows so an
