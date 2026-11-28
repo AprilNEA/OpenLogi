@@ -118,6 +118,9 @@ pub(super) fn execute(action: &Action) {
         }
         Effect::Shortcut(shortcut) => press_combo(&combo(shortcut)),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
+        // No release context reaches a one-shot dispatch, so the held button
+        // degrades to a balanced click rather than staying down.
+        Effect::HeldMouseButton6 => post_other_button(BUTTON6_NUMBER),
         Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
         // Media/volume controls are NX system-defined keys, not ordinary
         // keyboard virtual-key events. Posting kVK_Volume* through
@@ -332,24 +335,42 @@ fn post_click(button: CGMouseButton) {
 /// buttons ≥ 3. Tagged via [`tag_synthetic`] so OpenLogi's own event tap
 /// ignores it instead of re-translating it into a Back/Forward press.
 fn post_other_button(button_number: i64) {
+    for phase in [KeyPhase::Down, KeyPhase::Up] {
+        post_other_button_phase(button_number, phase);
+    }
+}
+
+/// CoreGraphics' zero-based number for standard Mouse Button 6.
+const BUTTON6_NUMBER: i64 = 5;
+
+/// The `OtherMouse` event kind for one edge of an extra mouse button.
+const fn other_mouse_event_type(phase: KeyPhase) -> CGEventType {
+    match phase {
+        KeyPhase::Down => CGEventType::OtherMouseDown,
+        KeyPhase::Up => CGEventType::OtherMouseUp,
+    }
+}
+
+/// Post one edge of an extra mouse button by its raw button number, at the
+/// cursor's current location. See [`post_other_button`].
+fn post_other_button_phase(button_number: i64, phase: KeyPhase) {
     let Ok(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
         tracing::warn!("CGEventSource::new failed for extra mouse button");
         return;
     };
     let location =
         CGEvent::new(src.clone()).map_or_else(|()| CGPoint::new(0., 0.), |e| e.location());
-    for (kind, phase) in [
-        (CGEventType::OtherMouseDown, "down"),
-        (CGEventType::OtherMouseUp, "up"),
-    ] {
-        if let Ok(ev) = CGEvent::new_mouse_event(src.clone(), kind, location, CGMouseButton::Center)
-        {
-            ev.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, button_number);
-            tag_synthetic(&ev);
-            ev.post(CGEventTapLocation::HID);
-        } else {
-            tracing::warn!(phase, "CGEvent::new_mouse_event failed for extra button");
-        }
+    if let Ok(ev) = CGEvent::new_mouse_event(
+        src,
+        other_mouse_event_type(phase),
+        location,
+        CGMouseButton::Center,
+    ) {
+        ev.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, button_number);
+        tag_synthetic(&ev);
+        ev.post(CGEventTapLocation::HID);
+    } else {
+        tracing::warn!(?phase, "CGEvent::new_mouse_event failed for extra button");
     }
 }
 
@@ -509,6 +530,12 @@ pub(super) fn hold_keys(
 }
 
 fn post_held_key(key: HeldKey, phase: KeyPhase, modifiers: &mut HeldModifiers) {
+    // A mouse button is no key: it carries no modifier flags and leaves the
+    // modifier cursor where it is.
+    if key == HeldKey::MouseButton6 {
+        post_other_button_phase(BUTTON6_NUMBER, phase);
+        return;
+    }
     let Some((vk, flags)) = held_key_event(key, phase, modifiers) else {
         if let HeldKey::Key(usage) = key {
             tracing::warn!(
@@ -538,6 +565,7 @@ fn held_key_event(
         HeldKey::Alt => 0x3a,
         HeldKey::Control => 0x3b,
         HeldKey::Key(usage) => held_key(usage, phase, *modifiers)?,
+        HeldKey::MouseButton6 => return None,
     };
     Some((vk, held_modifier_flags(*modifiers)))
 }

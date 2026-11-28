@@ -4,8 +4,8 @@ use core_graphics::event::{CGEventFlags, CGEventType, EventField};
 use openlogi_core::binding::{KeyboardUsage, Shortcut};
 
 use super::{
-    HELD_KEY_PRESSES, LOCK_SCREEN_CHORD, TYPED_TEXT_KEYS, combo, held_key_event,
-    hid_usage_to_macos, key_event, text_events, typed_text_key,
+    BUTTON6_NUMBER, HELD_KEY_PRESSES, LOCK_SCREEN_CHORD, TYPED_TEXT_KEYS, combo, held_key_event,
+    hid_usage_to_macos, key_event, other_mouse_event_type, text_events, typed_text_key,
 };
 use crate::inject::{HeldKey, HeldModifiers, KeyPhase, parse_shortcut};
 
@@ -17,6 +17,36 @@ fn hid_usages_map_to_macos_virtual_keys() {
     assert_eq!(hid_usage_to_macos(0x3a), Some(0x7a));
     assert_eq!(hid_usage_to_macos(0x6f), Some(0x5a));
     assert_eq!(hid_usage_to_macos(0xff), None);
+}
+
+/// Standard Mouse Button 6 is CoreGraphics' raw button number 5, posted as
+/// `OtherMouse` edges.
+#[test]
+fn button6_uses_other_mouse_edges_and_raw_number_five() {
+    assert_eq!(BUTTON6_NUMBER, 5);
+    assert_eq!(
+        other_mouse_event_type(KeyPhase::Down) as u32,
+        CGEventType::OtherMouseDown as u32
+    );
+    assert_eq!(
+        other_mouse_event_type(KeyPhase::Up) as u32,
+        CGEventType::OtherMouseUp as u32
+    );
+}
+
+/// A held mouse button is no key: it has no key event and leaves the
+/// modifier cursor untouched.
+#[test]
+fn held_button6_has_no_key_event_and_keeps_the_modifiers() {
+    let mut modifiers = HeldModifiers::default();
+    modifiers.set(HeldKey::Shift, true);
+    let before = modifiers;
+
+    assert_eq!(
+        held_key_event(HeldKey::MouseButton6, KeyPhase::Down, &mut modifiers),
+        None
+    );
+    assert_eq!(modifiers, before);
 }
 
 /// Pin a handful of representative `Shortcut -> KeyCombo` rows so an

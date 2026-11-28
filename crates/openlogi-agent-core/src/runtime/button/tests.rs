@@ -1497,3 +1497,124 @@ fn a_press_says_whether_the_os_hook_captured_it() {
     assert!(!hidpp.captured_by_os_hook());
     assert!(owner.shutdown());
 }
+
+/// Two controls holding Mouse Button 6 at once each own their press: letting
+/// go of one ends only that press, so its owner is the only one dropped and
+/// the injector's shared count keeps the button down for the other.
+#[test]
+fn overlapping_button6_holds_end_only_the_released_press() {
+    let (sent, received) = mpsc::channel();
+    let mut owner = ButtonRuntimeOwner::spawn(move |event| {
+        sent.send(event)
+            .expect("test receiver should stay connected");
+    })
+    .expect("button worker should start");
+    let input = owner.input();
+    let hold = Binding::Single(Action::HoldMouseButton6);
+
+    let back = input
+        .try_hook_down(ButtonId::Back, Some(&hold))
+        .expect("back down should be queued");
+    let forward = input
+        .try_hook_down(ButtonId::Forward, Some(&hold))
+        .expect("forward down should be queued");
+    for token in [&back, &forward] {
+        let ButtonRuntimeEvent::Started(started) = recv_event(&received) else {
+            panic!("each held press must start its own lifecycle");
+        };
+        assert_eq!(&started.token, token);
+    }
+
+    assert!(input.try_hook_up(ButtonId::Back));
+    let ButtonRuntimeEvent::Ended { press, reason } = recv_event(&received) else {
+        panic!("releasing back must end its press");
+    };
+    assert_eq!(press.token, back);
+    assert_eq!(reason, EndReason::Released);
+    assert!(
+        received.recv_timeout(Duration::from_millis(30)).is_err(),
+        "the forward press must stay held"
+    );
+
+    assert!(input.try_hook_up(ButtonId::Forward));
+    let ButtonRuntimeEvent::Ended { press, reason } = recv_event(&received) else {
+        panic!("releasing forward must end its press");
+    };
+    assert_eq!(press.token, forward);
+    assert_eq!(reason, EndReason::Released);
+    assert!(owner.shutdown());
+    assert!(
+        received.recv_timeout(Duration::from_millis(30)).is_err(),
+        "a press ends exactly once"
+    );
+}
+
+/// Shutdown ends a held Button 6 press once, so its owner drops and the
+/// button goes up exactly once.
+#[test]
+fn shutdown_releases_a_held_button6_press_once() {
+    let (sent, received) = mpsc::channel();
+    let mut owner = ButtonRuntimeOwner::spawn(move |event| {
+        sent.send(event)
+            .expect("test receiver should stay connected");
+    })
+    .expect("button worker should start");
+    let input = owner.input();
+    let hold = Binding::Single(Action::HoldMouseButton6);
+    let token = input
+        .try_hook_down(ButtonId::Back, Some(&hold))
+        .expect("down should be queued");
+    assert!(matches!(
+        recv_event(&received),
+        ButtonRuntimeEvent::Started(_)
+    ));
+
+    assert!(owner.shutdown_with_timeout(WAKE_SLACK));
+    let ButtonRuntimeEvent::Ended { press, reason } = recv_event(&received) else {
+        panic!("shutdown must end the held press");
+    };
+    assert_eq!(press.token, token);
+    assert_eq!(reason, EndReason::Canceled(CancelReason::Shutdown));
+    assert!(
+        received.recv_timeout(Duration::from_millis(30)).is_err(),
+        "a press ends exactly once"
+    );
+}
+
+/// Invalidating capture cancels a held Button 6 press once, and the button
+/// it held is not released again when the physical button comes up later.
+#[test]
+fn invalidation_cancels_a_held_button6_press_once() {
+    let (sent, received) = mpsc::channel();
+    let mut owner = ButtonRuntimeOwner::spawn(move |event| {
+        sent.send(event)
+            .expect("test receiver should stay connected");
+    })
+    .expect("button worker should start");
+    let input = owner.input();
+    let hold = Binding::Single(Action::HoldMouseButton6);
+    let token = input
+        .try_hook_down(ButtonId::Back, Some(&hold))
+        .expect("down should be queued");
+    assert!(matches!(
+        recv_event(&received),
+        ButtonRuntimeEvent::Started(_)
+    ));
+
+    input.invalidate_after_dropped_command();
+    let ButtonRuntimeEvent::Ended { press, reason } = received
+        .recv_timeout(WAKE_SLACK)
+        .expect("the invalidation must end the held press")
+    else {
+        panic!("the invalidation must end the held press");
+    };
+    assert_eq!(press.token, token);
+    assert_eq!(reason, EndReason::Canceled(CancelReason::Invalidated));
+
+    let _ = input.try_hook_up(ButtonId::Back);
+    assert!(
+        received.recv_timeout(Duration::from_millis(30)).is_err(),
+        "a canceled press does not end again on its late release"
+    );
+    assert!(owner.shutdown());
+}

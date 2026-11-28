@@ -160,6 +160,20 @@ struct HeldShortcuts {
 
 impl HeldShortcuts {
     fn start(&mut self, press: &PressToken, action: &Action) -> bool {
+        // Overlapping Button 6 holds share one button through the injector's
+        // ownership count, as overlapping chords share a modifier, so each
+        // press keeps its own owner and only the last one to end lifts it.
+        if action.holds_mouse_button6() {
+            match self.by_press.entry(press.clone()) {
+                std::collections::hash_map::Entry::Occupied(mut held) => {
+                    held.get_mut().replace_mouse_button6();
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(openlogi_inject::press_hold_mouse_button6());
+                }
+            }
+            return true;
+        }
         if let Some(mods) = action.held_modifier() {
             match self.by_press.entry(press.clone()) {
                 std::collections::hash_map::Entry::Occupied(mut held) => {
@@ -752,7 +766,9 @@ impl ButtonEventHandler {
         device_key: Option<&str>,
         target: ActionDispatchTarget,
     ) {
-        if (action.held_chord().is_some() || action.held_modifier().is_some())
+        if (action.held_chord().is_some()
+            || action.held_modifier().is_some()
+            || action.holds_mouse_button6())
             && target.resolve(action).is_none()
         {
             return;
