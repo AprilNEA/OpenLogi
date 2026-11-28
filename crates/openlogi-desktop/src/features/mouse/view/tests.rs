@@ -954,6 +954,12 @@ fn an_inherited_gesture_button_offers_the_held_actions(cx: &mut TestAppContext) 
         cx.debug_bounds("inspector-gesture-override-DpiShift")
             .is_some()
     );
+    assert_eq!(
+        cx.debug_bounds("inspector-gesture-override-HoldMouseButton6")
+            .is_some(),
+        cfg!(target_os = "macos"),
+        "Button 6 (Hold) is offered only where it is posted"
+    );
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
