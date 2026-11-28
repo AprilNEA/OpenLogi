@@ -23,11 +23,11 @@
 //! number pad that is not that keypad has none of them, and is drawn from
 //! its own markers like a keyboard.
 //!
-//! The G913 and G915 depot marks only its G-keys, on a canvas other than the
-//! render it ships, so for that render OpenLogi carries the Esc, F-row, M-key
-//! and G-key centres measured off it ([`g913_slots`]). Its G1–G5 and M keys
-//! show once the user lets OpenLogi run them ([`GamingKeys`]): until then the
-//! keyboard's onboard actions own them and there is nothing here to bind.
+//! The G913 / G915 and G815 depots mark only their G-keys, so for those
+//! renders OpenLogi carries the Esc, F-row, M-key and G-key centres
+//! ([`G_KEY_RENDERS`]). Their G1–G5 and M keys show once the user lets
+//! OpenLogi run them ([`GamingKeys`]): until then the keyboard's onboard
+//! actions own them and there is nothing here to bind.
 
 use std::collections::HashSet;
 
@@ -212,8 +212,8 @@ pub(super) fn key_surface(
     keypad: Option<&KeypadDescriptor>,
     gaming: Option<GamingKeys>,
 ) -> KeySurface {
-    if asset.is_some_and(shows_g_keys) {
-        return KeySurface::Photo(g913_slots(gaming));
+    if let Some(render) = asset.and_then(g_key_render) {
+        return KeySurface::Photo(render.slots(gaming));
     }
     if let Some(asset) = asset {
         let marked = marker_slots(asset, keypad);
@@ -253,97 +253,150 @@ pub(super) fn key_slots(
     key_surface(asset, keypad, None).slots()
 }
 
-/// The depots that ship the render [`g913_slots`] was measured on: the
-/// G913's, and the G915's copy of it.
-const G913_DEPOTS: [&str; 2] = ["g913", "g915"];
-/// Size of the G913 render the F-row and M-key centres were measured on.
-const G913_RENDER: (f32, f32) = (3600., 1125.);
-/// Size of the canvas the depot's own G-key markers were authored on — the
-/// same render, scaled.
-const G913_MARKER_CANVAS: (f32, f32) = (3850., 1202.);
-
-/// Whether `asset` shows the G913 render: one of [`G913_DEPOTS`], or a G913
-/// or G915 that resolved to another depot of the same render. The G915 X has
-/// a depot and render of its own and is not this one. Only this render
-/// places G-keys, so only on it does the tab offer to run them.
-pub(super) fn shows_g_keys(asset: &ResolvedAsset) -> bool {
-    G913_DEPOTS
-        .iter()
-        .any(|depot| asset.depot.eq_ignore_ascii_case(depot))
-        || ["G913", "G915"]
-            .iter()
-            .any(|name| asset.display_name.eq_ignore_ascii_case(name))
+/// A G-series keyboard render whose Esc, F-row, M-key and G-key centres
+/// OpenLogi carries, in pixels of the canvas each was taken from.
+struct GKeyRender {
+    /// The depots that ship the render.
+    depots: &'static [&'static str],
+    /// The models drawn on it, for one that resolved to another depot of the
+    /// same render.
+    names: &'static [&'static str],
+    /// Size of the render the F-row and M-key centres are in.
+    size: (f32, f32),
+    /// Esc, then F1–F12.
+    f_row_x: [f32; 13],
+    f_row_y: f32,
+    /// M1–M3, then MR.
+    mode_key_x: [f32; 4],
+    mode_key_y: f32,
+    /// Size of the canvas the G-key centres are in.
+    marker_canvas: (f32, f32),
+    g_key_x: f32,
+    /// G1–G5.
+    g_key_y: [f32; 5],
 }
 
-/// The G913 render's keys: Esc and F1–F12 always, plus the gaming cluster
-/// while OpenLogi runs it — M1–M3 when the keyboard reports them, MR only as
-/// a key of its own in nine-key mode (otherwise it keeps recording macros on
-/// the keyboard), and G1–G5 down the left edge. Centres were measured on the
-/// render ([`G913_RENDER`]) and, for the G-keys, taken from the depot's own
-/// markers ([`G913_MARKER_CANVAS`]).
-fn g913_slots(gaming: Option<GamingKeys>) -> Vec<KeySlotLayout> {
-    const F_ROW_X: [f32; 13] = [
-        320., 567., 715., 864., 1013., 1240., 1388., 1535., 1683., 1914., 2063., 2211., 2359.,
-    ];
-    const F_ROW_Y: f32 = 270.;
-    const MODE_KEY_X: [f32; 4] = [576., 714., 853., 992.];
-    const MODE_KEY_Y: f32 = 97.;
-    const G_KEY_X: f32 = 154.;
-    const G_KEY_Y: [f32; 5] = [483., 637., 791., 945., 1099.];
+const G_KEY_RENDERS: [GKeyRender; 2] = [
+    // The G913's and the G915's copy of it. The centres were measured on the
+    // render, except the G-keys': those are the depot's own markers, authored
+    // on a canvas that is the same render, scaled.
+    GKeyRender {
+        depots: &["g913", "g915"],
+        names: &["G913", "G915"],
+        size: (3600., 1125.),
+        f_row_x: [
+            320., 567., 715., 864., 1013., 1240., 1388., 1535., 1683., 1914., 2063., 2211., 2359.,
+        ],
+        f_row_y: 270.,
+        mode_key_x: [576., 714., 853., 992.],
+        mode_key_y: 97.,
+        marker_canvas: (3850., 1202.),
+        g_key_x: 154.,
+        g_key_y: [483., 637., 791., 945., 1099.],
+    },
+    // Both depots list the G815's model ID and place its keys alike. The F-row
+    // centres are their lighting zones' and the G-keys' their markers, both
+    // authored on the render; the M keys, which neither names, were measured.
+    GKeyRender {
+        depots: &["g815", "g813"],
+        names: &["G815"],
+        size: (3600., 1374.),
+        f_row_x: [
+            326., 566., 710., 854., 999., 1239., 1384., 1528., 1672., 1913., 2058., 2203., 2346.,
+        ],
+        f_row_y: 523.,
+        mode_key_x: [577., 714., 850., 987.],
+        mode_key_y: 348.,
+        marker_canvas: (3600., 1374.),
+        g_key_x: 145.,
+        g_key_y: [708., 853., 996., 1140., 1283.],
+    },
+];
 
-    let (w, h) = G913_RENDER;
-    let mut slots = function_key_slots(
-        F_ROW_X
+/// The entry of [`G_KEY_RENDERS`] that `asset` shows. The G915 X has a depot
+/// and render of its own and is none of them.
+fn g_key_render(asset: &ResolvedAsset) -> Option<&'static GKeyRender> {
+    G_KEY_RENDERS.iter().find(|render| {
+        render
+            .depots
+            .iter()
+            .any(|depot| asset.depot.eq_ignore_ascii_case(depot))
+            || render
+                .names
+                .iter()
+                .any(|name| asset.display_name.eq_ignore_ascii_case(name))
+    })
+}
+
+/// Whether `asset` shows one of [`G_KEY_RENDERS`]. Only those place G-keys, so
+/// only on them does the tab offer to run them.
+pub(super) fn shows_g_keys(asset: &ResolvedAsset) -> bool {
+    g_key_render(asset).is_some()
+}
+
+impl GKeyRender {
+    /// The render's keys: Esc and F1–F12 always, plus the gaming cluster while
+    /// OpenLogi runs it — M1–M3 when the keyboard reports them, MR only as a
+    /// key of its own in nine-key mode (otherwise it keeps recording macros on
+    /// the keyboard), and G1–G5 down the left edge.
+    fn slots(&self, gaming: Option<GamingKeys>) -> Vec<KeySlotLayout> {
+        let (w, h) = self.size;
+        let mut slots = function_key_slots(
+            self.f_row_x
+                .into_iter()
+                .map(|x| KeyPoint {
+                    x_frac: x / w,
+                    y_frac: self.f_row_y / h,
+                })
+                .collect(),
+        );
+        let Some(gaming) = gaming.filter(|gaming| gaming.software_control) else {
+            return slots;
+        };
+        let nine_keys = gaming.mode == GamingKeyMode::NineButtons;
+        let mode_keys = ModeKey::ALL
             .into_iter()
-            .map(|x| KeyPoint {
-                x_frac: x / w,
-                y_frac: F_ROW_Y / h,
+            .zip(self.mode_key_x)
+            .filter(|(key, _)| {
+                if key.profile().is_some() {
+                    gaming.m_keys
+                } else {
+                    gaming.macro_record && nine_keys
+                }
             })
-            .collect(),
-    );
-    let Some(gaming) = gaming.filter(|gaming| gaming.software_control) else {
-        return slots;
-    };
-    let nine_keys = gaming.mode == GamingKeyMode::NineButtons;
-    let mode_keys = ModeKey::ALL.into_iter().zip(MODE_KEY_X).filter(|(key, _)| {
-        if key.profile().is_some() {
-            gaming.m_keys
-        } else {
-            gaming.macro_record && nine_keys
-        }
-    });
-    let (marker_w, marker_h) = G913_MARKER_CANVAS;
-    let g_keys = GKey::ALL.into_iter().zip(G_KEY_Y).map(|(key, y)| {
-        (
-            KeyTarget::GKey(GKeySlot {
-                profile: GKeyProfile::M1,
-                key,
-            }),
-            KeyPoint {
-                x_frac: G_KEY_X / marker_w,
-                y_frac: y / marker_h,
-            },
-        )
-    });
-    slots.extend(
-        mode_keys
             .map(|(key, x)| {
                 (
                     KeyTarget::ModeKey(key),
                     KeyPoint {
                         x_frac: x / w,
-                        y_frac: MODE_KEY_Y / h,
+                        y_frac: self.mode_key_y / h,
                     },
                 )
-            })
-            .chain(g_keys)
-            .map(|(target, point)| KeySlotLayout {
-                legend: target.label(),
-                target,
-                point,
-            }),
-    );
-    slots
+            });
+        let (marker_w, marker_h) = self.marker_canvas;
+        let g_keys = GKey::ALL.into_iter().zip(self.g_key_y).map(|(key, y)| {
+            (
+                KeyTarget::GKey(GKeySlot {
+                    profile: GKeyProfile::M1,
+                    key,
+                }),
+                KeyPoint {
+                    x_frac: self.g_key_x / marker_w,
+                    y_frac: y / marker_h,
+                },
+            )
+        });
+        slots.extend(
+            mode_keys
+                .chain(g_keys)
+                .map(|(target, point)| KeySlotLayout {
+                    legend: target.label(),
+                    target,
+                    point,
+                }),
+        );
+        slots
+    }
 }
 
 /// Schematic keycap geometry, in CSS px. `function_row`'s `KeypadPane`

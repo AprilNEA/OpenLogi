@@ -1,4 +1,4 @@
-//! The G913 / G915 render's measured keys and the gaming cluster on it.
+//! The G913 / G915 and G815 renders' keys and the gaming cluster on them.
 
 use super::*;
 use crate::state::GamingKeys;
@@ -19,6 +19,15 @@ fn g913_asset(depot: &str, display_name: &str) -> ResolvedAsset {
     }
 }
 
+/// The G815's render, under either depot its model ID is listed in.
+fn g815_asset(depot: &str) -> ResolvedAsset {
+    ResolvedAsset {
+        image_path: PathBuf::from("/tmp/g815.png"),
+        png_height: 1374,
+        ..g913_asset(depot, "G815")
+    }
+}
+
 fn run_by_openlogi(mode: GamingKeyMode) -> GamingKeys {
     GamingKeys {
         m_keys: true,
@@ -28,9 +37,8 @@ fn run_by_openlogi(mode: GamingKeyMode) -> GamingKeys {
     }
 }
 
-fn targets(gaming: Option<GamingKeys>) -> Vec<KeyTarget> {
-    let asset = g913_asset("g913", "G913");
-    key_surface(Some(&asset), None, gaming)
+fn targets(asset: &ResolvedAsset, gaming: Option<GamingKeys>) -> Vec<KeyTarget> {
+    key_surface(Some(asset), None, gaming)
         .slots()
         .into_iter()
         .map(|slot| slot.target)
@@ -45,7 +53,14 @@ fn g_key(key: GKey) -> KeyTarget {
 }
 
 #[test]
-fn the_g913_render_shows_its_f_row_and_the_gaming_cluster_only_once_taken_over() {
+fn a_render_shows_its_f_row_and_the_gaming_cluster_only_once_taken_over() {
+    for asset in [g913_asset("g913", "G913"), g815_asset("g815")] {
+        shows_its_f_row_and_the_gaming_cluster_only_once_taken_over(&asset);
+    }
+}
+
+fn shows_its_f_row_and_the_gaming_cluster_only_once_taken_over(asset: &ResolvedAsset) {
+    let targets = |gaming| targets(asset, gaming);
     let f_row: Vec<KeyTarget> = FunctionKey::ALL[..13]
         .iter()
         .map(|key| {
@@ -82,8 +97,39 @@ fn the_g913_render_shows_its_f_row_and_the_gaming_cluster_only_once_taken_over()
     assert_eq!(nine.len(), 13 + 9);
 }
 
+/// The depots mark G1–G5 and light Esc and F1–F12 as zones on the render
+/// they ship, so the keys land on those centres; M1–M3 and MR are measured.
 #[test]
-fn only_the_g913_render_is_measured() {
+fn the_g815_keys_sit_where_its_depot_draws_them() {
+    let gaming = Some(run_by_openlogi(GamingKeyMode::NineButtons));
+    for depot in ["g815", "g813"] {
+        let centres: Vec<(f32, f32)> = key_surface(Some(&g815_asset(depot)), None, gaming)
+            .slots()
+            .iter()
+            .map(|slot| {
+                (
+                    (slot.point.x_frac * 3600.).round(),
+                    (slot.point.y_frac * 1374.).round(),
+                )
+            })
+            .collect();
+        let f_row = [
+            326., 566., 710., 854., 999., 1239., 1384., 1528., 1672., 1913., 2058., 2203., 2346.,
+        ];
+        let m_keys = [577., 714., 850., 987.];
+        let g_keys = [708., 853., 996., 1140., 1283.];
+        let expected: Vec<(f32, f32)> = f_row
+            .map(|x| (x, 523.))
+            .into_iter()
+            .chain(m_keys.map(|x| (x, 348.)))
+            .chain(g_keys.map(|y| (145., y)))
+            .collect();
+        assert_eq!(centres, expected, "{depot}");
+    }
+}
+
+#[test]
+fn only_the_g913_and_g815_renders_are_measured() {
     let gaming = Some(run_by_openlogi(GamingKeyMode::Profiles));
     for (depot, name) in [("g915", "G915"), ("g915_lightspeed", "G915")] {
         let g915 = g913_asset(depot, name);
@@ -107,9 +153,24 @@ fn only_the_g913_render_is_measured() {
 
 #[test]
 fn g_key_cards_sit_beside_the_board_and_the_top_rows_above_it() {
-    let asset = g913_asset("g913", "G913");
+    for asset in [g913_asset("g913", "G913"), g815_asset("g815")] {
+        g_key_cards_sit_beside_the_board(&asset);
+    }
+}
+
+/// The size the board draws `asset`'s render at.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "render dimensions are a few thousand pixels at most"
+)]
+fn drawn_size(asset: &ResolvedAsset) -> (f32, f32) {
+    let (w, h) = (asset.png_width as f32, asset.png_height as f32);
+    (KEYBOARD_W, KEYBOARD_W * h / w)
+}
+
+fn g_key_cards_sit_beside_the_board(asset: &ResolvedAsset) {
     let slots = key_surface(
-        Some(&asset),
+        Some(asset),
         None,
         Some(run_by_openlogi(GamingKeyMode::NineButtons)),
     )
@@ -118,7 +179,7 @@ fn g_key_cards_sit_beside_the_board_and_the_top_rows_above_it() {
         .iter()
         .map(|slot| (slot.point.x_frac, slot.point.y_frac))
         .collect();
-    let (img_w, img_h) = (KEYBOARD_W, KEYBOARD_W * 1125. / 3600.);
+    let (img_w, img_h) = drawn_size(asset);
     let layout = callout_layout(&markers, img_w, img_h);
     for (slot, card) in slots.iter().zip(&layout.cards) {
         let beside = card.top >= CALLOUT_BAND_H;
@@ -140,19 +201,20 @@ fn g_key_cards_sit_beside_the_board_and_the_top_rows_above_it() {
 /// lane, so neither row's cards interleave with the other's.
 #[test]
 fn the_m_key_row_takes_a_lane_of_its_own_above_the_f_keys() {
-    for mode in [GamingKeyMode::Profiles, GamingKeyMode::NineButtons] {
-        m_key_row_takes_a_lane_of_its_own(mode);
+    for asset in [g913_asset("g913", "G913"), g815_asset("g815")] {
+        for mode in [GamingKeyMode::Profiles, GamingKeyMode::NineButtons] {
+            m_key_row_takes_a_lane_of_its_own(&asset, mode);
+        }
     }
 }
 
-fn m_key_row_takes_a_lane_of_its_own(mode: GamingKeyMode) {
-    let asset = g913_asset("g913", "G913");
-    let slots = key_surface(Some(&asset), None, Some(run_by_openlogi(mode))).slots();
+fn m_key_row_takes_a_lane_of_its_own(asset: &ResolvedAsset, mode: GamingKeyMode) {
+    let slots = key_surface(Some(asset), None, Some(run_by_openlogi(mode))).slots();
     let markers: Vec<(f32, f32)> = slots
         .iter()
         .map(|slot| (slot.point.x_frac, slot.point.y_frac))
         .collect();
-    let (img_w, img_h) = (KEYBOARD_W, KEYBOARD_W * 1125. / 3600.);
+    let (img_w, img_h) = drawn_size(asset);
     let layout = callout_layout(&markers, img_w, img_h);
     let card = |target: &KeyTarget| {
         let index = slots
