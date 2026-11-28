@@ -632,6 +632,21 @@ without that keyboard, such as local and development builds, post keys as
 alternate items, but keys typed on another keyboard do not pick it up, as with
 every other synthesized key.
 
+`HoldMouseButton6` holds standard Mouse Button 6 under the same lifetime and
+release rules, for applications that bind the extra button: `OtherMouseDown`
+when the press starts and the matching `OtherMouseUp` when it ends, at raw
+button number 5. Two buttons holding it at once share one Button 6, which
+stays down until the last of them is released, the way two held chords share
+a modifier. Bind it to a button with both edges, for example:
+
+```toml
+GestureButton = "HoldMouseButton6"
+```
+
+It is offered in the picker on macOS only. Linux and Windows keep the binding
+but log a warning instead of posting a substitute button. A source with no
+release, such as an Actions Ring slot, sends a single click.
+
 A `{ short = ..., long = ... }` binding waits for the button's outcome instead
 of firing on press. Releasing before 500 ms fires `short`; keeping the button
 down for 500 ms fires `long` exactly once, and the later release does not also

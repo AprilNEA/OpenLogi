@@ -264,6 +264,18 @@ pub enum Action {
     EasySwitchChannel2,
     /// Move the device to its third Easy-Switch channel.
     EasySwitchChannel3,
+    /// Hold standard Mouse Button 6 for the lifetime of the physical press,
+    /// for applications that bind the extra button (raw button number 5 on
+    /// macOS).
+    ///
+    /// Lifecycle: the button's down edge on press start, its up edge on every
+    /// terminal outcome (release, capture cancellation, invalid binding,
+    /// shutdown). Two presses holding it at once share one button, which
+    /// stays down until the last of them ends. A one-shot dispatcher with no
+    /// release context degrades this to a balanced click. Only macOS posts
+    /// it; Linux and Windows keep the binding and log that nothing was sent.
+    /// Appended — variant order is wire format.
+    HoldMouseButton6,
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -330,6 +342,7 @@ macro_rules! for_each_unit_action {
             MiddleClick "Middle Click" "actions.middle_click" Mouse Mouse,
             MouseBack "Back (Button 4)" "actions.back_button_4" Mouse MouseBack,
             MouseForward "Forward (Button 5)" "actions.forward_button_5" Mouse MouseForward,
+            HoldMouseButton6 "Button 6 (Hold)" "actions.button_6_hold" Mouse Mouse not_pickable,
             GShift "G-Shift (Hold)" "actions.g_shift_hold" Mouse Layers not_pickable,
             // Editing
             Copy "Copy" "common.copy" Editing Copy,
@@ -556,12 +569,20 @@ impl Action {
         }
     }
 
+    /// Whether this action holds Mouse Button 6 down until the originating
+    /// press ends ([`Action::HoldMouseButton6`]).
+    #[must_use]
+    pub fn holds_mouse_button6(&self) -> bool {
+        matches!(self, Self::HoldMouseButton6)
+    }
+
     /// Whether the action lasts as long as its press. Only a source that
     /// delivers both edges can run it, so the catalog leaves these out.
     #[must_use]
     pub fn is_held(&self) -> bool {
         self.held_chord().is_some()
             || self.held_modifier().is_some()
+            || self.holds_mouse_button6()
             || matches!(self, Self::DpiShift | Self::GShift)
     }
 }

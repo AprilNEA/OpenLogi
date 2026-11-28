@@ -50,6 +50,22 @@ fn catalog_excludes_custom_shortcut() {
 fn catalog_excludes_actions_that_last_as_long_as_their_press() {
     assert!(Action::catalog().iter().all(|action| !action.is_held()));
     assert!(Action::DpiShift.is_held() && Action::GShift.is_held());
+    assert!(Action::HoldMouseButton6.is_held());
+}
+
+#[test]
+fn hold_mouse_button6_has_lifecycle_semantics() {
+    let action = Action::HoldMouseButton6;
+
+    assert_eq!(action.label(), "Button 6 (Hold)");
+    assert_eq!(action.translation_key(), Some("actions.button_6_hold"));
+    assert_eq!(action.category(), Category::Mouse);
+    assert!(action.holds_mouse_button6());
+    assert_eq!(action.held_chord(), None);
+    assert_eq!(action.held_modifier(), None);
+    assert_matches!(action.effect(), Effect::HeldMouseButton6);
+    assert!(!Action::MouseForward.holds_mouse_button6());
+    assert_eq!(roundtrip(&action), action);
 }
 
 #[test]
@@ -430,6 +446,7 @@ fn persisted_action_variant_names_are_stable() {
                 .unwrap_or_else(|error| panic!("valid shortcut failed: {error}")),
         ),
         Action::HoldModifier("Ctrl".parse().expect("valid modifier")),
+        Action::HoldMouseButton6,
     ]);
     let mut actual: Vec<String> = actions.into_iter().map(persisted_name).collect();
     actual.sort();
@@ -451,6 +468,7 @@ fn persisted_action_variant_names_are_stable() {
         "HorizontalScrollLeft",
         "HorizontalScrollRight",
         "HoldModifier",
+        "HoldMouseButton6",
         "HoldShortcut",
         "LaunchpadShow",
         "LeftClick",
