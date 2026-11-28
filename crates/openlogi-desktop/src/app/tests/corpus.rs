@@ -147,7 +147,10 @@ fn reviewed_detail_tabs(id: &str) -> Vec<DetailTab> {
         // The PRO keyboard has the G512's 0x8070/0x8080 lighting pair but no
         // 0x1b04, so it has no HID++ controls for a Keys tab. Once its asset
         // depot is downloaded, Keys (the OS-hook F-row) and the ring follow.
-        "pro-gaming-keyboard-001" => vec![DetailTab::Lighting, DetailTab::Device],
+        // The G815 is the same with the G915's 0x8071/0x8081 pair.
+        "pro-gaming-keyboard-001" | "g815-001" => {
+            vec![DetailTab::Lighting, DetailTab::Device]
+        }
         id => panic!("{id}: add reviewed desktop panel expectations"),
     }
 }
