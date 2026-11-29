@@ -21,7 +21,7 @@ const DEVICE_GONE: SendError = SendError(-536_870_208);
 /// A sink that records every report it is asked to send, and rejects every
 /// send from the `fail_from`th on, as a device that went away does.
 #[derive(Clone, Default)]
-struct Recorder {
+pub(super) struct Recorder {
     sent: Rc<RefCell<Vec<Report>>>,
     attempts: Rc<Cell<usize>>,
     fail_from: Option<usize>,
@@ -35,8 +35,12 @@ impl Recorder {
         }
     }
 
-    fn reports(&self) -> Vec<Report> {
+    pub(super) fn reports(&self) -> Vec<Report> {
         self.sent.borrow().clone()
+    }
+
+    pub(super) fn report_count(&self) -> usize {
+        self.sent.borrow().len()
     }
 }
 

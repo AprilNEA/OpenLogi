@@ -109,7 +109,7 @@ impl SpaceShortcut {
                 // A virtual keyboard report cannot carry the arrow's Fn and
                 // numeric-pad flags that WindowServer matches for ⌃←/⌃→.
                 if needs_flags || !super::virtual_keyboard::edge(edge.virtual_key, edge.phase) {
-                    edge.event.post(CGEventTapLocation::HID);
+                    super::post_synthetic_keyboard_cg_event(&edge.event);
                 }
             }
             true
@@ -136,7 +136,7 @@ pub(super) fn post_keystroke(virtual_key: u16, flags: CGEventFlags) {
             return;
         };
         for edge in edges {
-            edge.event.post(CGEventTapLocation::HID);
+            super::post_synthetic_keyboard_cg_event(&edge.event);
         }
     });
 }
@@ -354,8 +354,12 @@ mod tests {
 
     use core_graphics::event::{CGEventFlags, CGEventType, EventField};
 
+    use super::super::{
+        clear_posted_cg_events, take_posted_cg_events, virtual_keyboard::FakeVirtualKeyboard,
+    };
     use super::{
-        HeldKey, HeldModifiers, HotkeyRestore, KeyEdge, KeyPhase, keystroke, needs_arrow_flags,
+        HeldKey, HeldModifiers, HotkeyRestore, KeyEdge, KeyPhase, SpaceShortcut, keystroke,
+        needs_arrow_flags,
     };
 
     const NONE: CGEventFlags = CGEventFlags::CGEventFlagNull;
@@ -365,6 +369,43 @@ mod tests {
     const OPTION: CGEventFlags = CGEventFlags::CGEventFlagAlternate;
     const FN: CGEventFlags = CGEventFlags::CGEventFlagSecondaryFn;
     const PAD: CGEventFlags = CGEventFlags::CGEventFlagNumericPad;
+
+    /// Reverting `symbolic_hotkey.rs` `SpaceShortcut::post`'s `needs_flags ||`
+    /// guard routes arrow edges through the virtual HID keyboard again.
+    #[test]
+    fn space_shortcut_control_arrows_use_cg_events_without_virtual_hid() {
+        clear_posted_cg_events();
+        let fake_vk = FakeVirtualKeyboard::install();
+        for &(vk, flags) in &[(0x7b, CONTROL), (0x7c, CONTROL | FN)] {
+            clear_posted_cg_events();
+            let shortcut = SpaceShortcut {
+                virtual_key: vk,
+                flags,
+            };
+            assert!(shortcut.post());
+            assert_eq!(
+                fake_vk.hid_report_count(),
+                0,
+                "virtual HID must not carry Space-shortcut arrows (reverts at \
+                 `symbolic_hotkey.rs` `SpaceShortcut::post` guard)"
+            );
+            let posted = take_posted_cg_events();
+            let arrows: Vec<_> = posted
+                .iter()
+                .filter(|edge| edge.keycode == i64::from(vk))
+                .collect();
+            assert_eq!(
+                arrows.len(),
+                2,
+                "balanced arrow key-down and key-up CGEvents"
+            );
+            assert!(arrows.iter().any(|edge| edge.down));
+            assert!(arrows.iter().any(|edge| !edge.down));
+            for edge in arrows {
+                assert!(edge.flags.contains(CONTROL | FN | PAD));
+            }
+        }
+    }
 
     #[test]
     fn only_control_left_and_right_require_the_cg_event_path() {
