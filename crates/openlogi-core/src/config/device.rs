@@ -2,18 +2,70 @@
 //! [`RawDeviceConfig`] migration shim that folds pre-v2 files into the
 //! unified `bindings` map.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use super::button_map::{deserialize_button_map, deserialize_button_maps_by_app};
 use super::settings::{
-    CameraControls, GestureOwner, LightSettings, Lighting, ScrollResolution, SmartShift,
+    CameraControls, CameraStreamMode, GKeyOwner, GamingKeyMode, GestureOwner, LightSettings,
+    Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift,
     ThumbwheelSensitivity, deserialize_gesture_owner,
 };
-use crate::binding::{Action, ActionRingConfig, Binding, ButtonId, GestureDirection};
+use crate::binding::{
+    Action, ActionRingConfig, Binding, ButtonId, GKeyProfile, GestureDirection, KeypadPage,
+};
 use crate::device::{Capabilities, DeviceKind, DeviceModelInfo, LightCapabilities};
-use crate::hid::{Dpi, ReportRate};
+use crate::hid::{DisableKeysMask, Dpi, PointerSpeed, ReportRate};
+
+/// A known key controlled by HID++ `0x4521 DisableKeys`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DisableKey {
+    /// Caps Lock.
+    CapsLock,
+    /// Num Lock.
+    NumLock,
+    /// Scroll Lock.
+    ScrollLock,
+    /// Insert.
+    Insert,
+    /// Windows on non-macOS hosts and Command on macOS.
+    WindowsCommand,
+}
+
+impl DisableKey {
+    /// Known keys in stable display order.
+    pub const ALL: [Self; 5] = [
+        Self::CapsLock,
+        Self::NumLock,
+        Self::ScrollLock,
+        Self::Insert,
+        Self::WindowsCommand,
+    ];
+
+    /// Raw `DisableKeys` bit for this key.
+    #[must_use]
+    pub const fn mask(self) -> DisableKeysMask {
+        match self {
+            Self::CapsLock => DisableKeysMask::CAPS_LOCK,
+            Self::NumLock => DisableKeysMask::NUM_LOCK,
+            Self::ScrollLock => DisableKeysMask::SCROLL_LOCK,
+            Self::Insert => DisableKeysMask::INSERT,
+            Self::WindowsCommand => DisableKeysMask::WINDOWS_COMMAND,
+        }
+    }
+
+    /// The known keys `mask` disables, as `config.toml` saves them. Bits for
+    /// keys this version does not know are left out.
+    #[must_use]
+    pub fn disabled_in(mask: DisableKeysMask) -> BTreeSet<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|key| mask.contains(key.mask()))
+            .collect()
+    }
+}
 
 /// Last-known identity of a device, captured while it was online so the UI can
 /// render its card and the *correct* config panels before any live HID++ probe
@@ -252,6 +304,11 @@ pub struct DeviceConfig {
     /// The camera profile last applied from the GUI, highlighted on reopen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_profile: Option<String>,
+    /// The frame size and rate the webcam's live preview opens at, picked in
+    /// the Camera tab. `None` until the user picks one: the preview then opens
+    /// at the camera's default, and the field stays out of `config.toml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_stream_mode: Option<CameraStreamMode>,
     /// Per-device thumb-wheel sensitivity override. `None` falls back to the
     /// app-wide
     /// [`AppSettings::thumbwheel_sensitivity`](crate::config::AppSettings::thumbwheel_sensitivity).
@@ -277,6 +334,12 @@ pub struct DeviceConfig {
     /// native, and is omitted from `config.toml`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub smooth_wheel: bool,
+    /// Per-device momentum-scrolling override for the smoothed main wheel.
+    /// `None` falls back to the app-wide
+    /// [`AppSettings::momentum_scrolling`](crate::config::AppSettings::momentum_scrolling).
+    /// The GUI clears it when the device is set back to the app-wide value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub momentum_scrolling: Option<MomentumScrolling>,
     /// Physical config keys of pointing devices that follow this keyboard's
     /// host switch channel. The relationship is keyboard-initiated: pressing
     /// one of this device's host keys switches every listed target first, then
@@ -305,6 +368,51 @@ pub struct DeviceConfig {
     /// leave the device's rate alone".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_rate: Option<ReportRate>,
+    /// Pointer speed of a mouse that scales its own motion (HID++ `0x2205`;
+    /// see [`PointerSpeed`]). The agent writes it when the mouse reconnects
+    /// and when a reload changes it, like [`Self::fn_lock`]. While precision
+    /// mode is on, the mouse moves at [`PointerSpeed::MIN`] instead, and this
+    /// is the speed precision mode returns to. `None` means "never set —
+    /// leave the mouse's speed alone".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer_speed: Option<PointerSpeed>,
+    /// Press force of a force-sensing button — the MX Master 4's Haptic
+    /// Sense Panel (reverse-engineered HID++ `0x19c0`) — as a raw device
+    /// value: lower is a lighter press. The range differs from unit to unit,
+    /// so the agent clamps it into the one the device reports before writing.
+    /// The agent writes it when the device reconnects and when a reload
+    /// changes it, like [`Self::fn_lock`]. `None` means "never set — leave the
+    /// device's force alone".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force_sensing: Option<u16>,
+    /// Known keys OpenLogi should disable on reconnect. `None` leaves the
+    /// firmware unmanaged; an explicit empty set re-enables every known key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_keys: Option<BTreeSet<DisableKey>>,
+    /// Gaming-mouse onboard memory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onboard_memory: Option<OnboardMemory>,
+    /// Bindings used while G-Shift is held.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gshift_bindings: BTreeMap<ButtonId, Action>,
+    /// The last of a keypad's binding pages — its page count. Grid bindings
+    /// on later pages are dropped when it shrinks (see
+    /// [`Config::set_keypad_pages`](crate::config::Config::set_keypad_pages)).
+    /// One page is the default and is omitted from `config.toml`.
+    #[serde(default, skip_serializing_if = "is_first_page")]
+    pub keypad_pages: KeypadPage,
+    /// Who runs a G-series keyboard's G1–G5. The keyboard's onboard actions
+    /// are the default and are omitted from `config.toml`.
+    #[serde(default, skip_serializing_if = "is_default_g_key_owner")]
+    pub g_key_owner: GKeyOwner,
+    /// What M1–M3 and MR do while OpenLogi owns the gaming cluster.
+    #[serde(default, skip_serializing_if = "is_default_gaming_key_mode")]
+    pub gaming_key_mode: GamingKeyMode,
+    /// The names the user gave the M1–M3 G-key profiles, shown in place of
+    /// the profile's key. Local to this device's config; nothing reaches the
+    /// keyboard.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub g_key_profile_names: BTreeMap<GKeyProfile, String>,
 }
 
 impl DeviceConfig {
@@ -400,16 +508,57 @@ impl Default for DeviceConfig {
             camera_controls: None,
             camera_profiles: BTreeMap::new(),
             camera_profile: None,
+            camera_stream_mode: None,
             thumbwheel_sensitivity: None,
             invert_scroll: false,
             scroll_resolution: None,
             smooth_wheel: false,
+            momentum_scrolling: None,
             host_switch_targets: Vec::new(),
             fn_lock: None,
             keep_os_layout: None,
             report_rate: None,
+            pointer_speed: None,
+            force_sensing: None,
+            disabled_keys: None,
+            onboard_memory: None,
+            gshift_bindings: BTreeMap::new(),
+            keypad_pages: KeypadPage::FIRST,
+            g_key_owner: GKeyOwner::Keyboard,
+            gaming_key_mode: GamingKeyMode::Profiles,
+            g_key_profile_names: BTreeMap::new(),
         }
     }
+}
+
+/// `skip_serializing_if` helper: a single-page keypad (or any other device)
+/// keeps `keypad_pages` out of `config.toml`.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if requires a fn(&T) -> bool signature"
+)]
+fn is_first_page(page: &KeypadPage) -> bool {
+    *page == KeypadPage::FIRST
+}
+
+/// `skip_serializing_if` helper: the default gaming-key mode stays out of
+/// `config.toml`.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if requires a fn(&T) -> bool signature"
+)]
+fn is_default_gaming_key_mode(mode: &GamingKeyMode) -> bool {
+    *mode == GamingKeyMode::default()
+}
+
+/// `skip_serializing_if` helper: the keyboard's own G-keys stay out of
+/// `config.toml`.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if requires a fn(&T) -> bool signature"
+)]
+fn is_default_g_key_owner(owner: &GKeyOwner) -> bool {
+    *owner == GKeyOwner::default()
 }
 
 /// `serde(default)` helper for `bool` fields that default to `true`.
@@ -519,6 +668,8 @@ struct RawDeviceConfig {
     #[serde(default)]
     camera_profile: Option<String>,
     #[serde(default)]
+    camera_stream_mode: Option<CameraStreamMode>,
+    #[serde(default)]
     thumbwheel_sensitivity: Option<ThumbwheelSensitivity>,
     #[serde(default)]
     invert_scroll: bool,
@@ -527,6 +678,8 @@ struct RawDeviceConfig {
     #[serde(default)]
     smooth_wheel: bool,
     #[serde(default)]
+    momentum_scrolling: Option<MomentumScrolling>,
+    #[serde(default)]
     host_switch_targets: Vec<String>,
     #[serde(default)]
     fn_lock: Option<bool>,
@@ -534,6 +687,22 @@ struct RawDeviceConfig {
     keep_os_layout: Option<bool>,
     #[serde(default)]
     report_rate: Option<ReportRate>,
+    #[serde(default)]
+    pointer_speed: Option<PointerSpeed>,
+    #[serde(default)]
+    force_sensing: Option<u16>,
+    disabled_keys: Option<BTreeSet<DisableKey>>,
+    onboard_memory: Option<OnboardMemory>,
+    #[serde(default, deserialize_with = "deserialize_button_map")]
+    gshift_bindings: BTreeMap<ButtonId, Action>,
+    #[serde(default)]
+    keypad_pages: KeypadPage,
+    #[serde(default)]
+    g_key_owner: GKeyOwner,
+    #[serde(default)]
+    gaming_key_mode: GamingKeyMode,
+    #[serde(default)]
+    g_key_profile_names: BTreeMap<GKeyProfile, String>,
     #[serde(default = "default_true")]
     enabled: bool,
     #[serde(default)]
@@ -589,21 +758,34 @@ impl From<RawDeviceConfig> for DeviceConfig {
             camera_controls: raw.camera_controls,
             camera_profiles: raw.camera_profiles,
             camera_profile: raw.camera_profile,
+            camera_stream_mode: raw.camera_stream_mode,
             thumbwheel_sensitivity: raw.thumbwheel_sensitivity,
             invert_scroll: raw.invert_scroll,
             scroll_resolution: raw.scroll_resolution,
             smooth_wheel: raw.smooth_wheel,
+            momentum_scrolling: raw.momentum_scrolling,
             host_switch_targets: raw.host_switch_targets,
             fn_lock: raw.fn_lock,
             keep_os_layout: raw.keep_os_layout,
             report_rate: raw.report_rate,
+            pointer_speed: raw.pointer_speed,
+            force_sensing: raw.force_sensing,
+            disabled_keys: raw.disabled_keys,
+            onboard_memory: raw.onboard_memory,
+            gshift_bindings: raw.gshift_bindings,
+            keypad_pages: raw.keypad_pages,
+            g_key_owner: raw.g_key_owner,
+            gaming_key_mode: raw.gaming_key_mode,
+            g_key_profile_names: raw.g_key_profile_names,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::DeviceConfig;
+    use std::collections::BTreeSet;
+
+    use super::{DeviceConfig, DisableKey, KeypadPage};
 
     #[test]
     fn host_switch_targets_round_trip_as_physical_keys() -> Result<(), Box<dyn std::error::Error>> {
@@ -620,6 +802,41 @@ mod tests {
         );
         let serialized = toml::to_string(&config)?;
         assert!(serialized.contains("host_switch_targets"));
+        Ok(())
+    }
+
+    #[test]
+    fn disabled_keys_preserves_unmanaged_empty_and_non_empty_states()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let missing: DeviceConfig = toml::from_str("")?;
+        assert_eq!(missing.disabled_keys, None);
+
+        let empty: DeviceConfig = toml::from_str("disabled_keys = []")?;
+        assert_eq!(empty.disabled_keys, Some(BTreeSet::new()));
+        assert!(toml::to_string(&empty)?.contains("disabled_keys = []"));
+
+        let configured: DeviceConfig =
+            toml::from_str("disabled_keys = [\"caps_lock\", \"windows_command\"]")?;
+        assert_eq!(
+            configured.disabled_keys,
+            Some(BTreeSet::from([
+                DisableKey::CapsLock,
+                DisableKey::WindowsCommand,
+            ]))
+        );
+        let round_trip: DeviceConfig = toml::from_str(&toml::to_string(&configured)?)?;
+        assert_eq!(round_trip.disabled_keys, configured.disabled_keys);
+        Ok(())
+    }
+
+    /// Every device entry written before binding pages existed omits
+    /// `keypad_pages`, and must still load — as one page.
+    #[test]
+    fn a_device_without_keypad_pages_loads_with_one_page() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let device: DeviceConfig = toml::from_str("dpi = 1200")?;
+        assert_eq!(device.keypad_pages, KeypadPage::FIRST);
+        assert!(!toml::to_string(&device)?.contains("keypad_pages"));
         Ok(())
     }
 }

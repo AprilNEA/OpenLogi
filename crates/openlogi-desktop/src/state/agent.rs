@@ -2,7 +2,7 @@
 
 use openlogi_camera::Camera;
 use openlogi_core::device::DeviceInventory;
-use openlogi_ipc::{AgentSnapshot, ForegroundApps, InventoryHealth};
+use openlogi_ipc::{AgentSnapshot, FlowStatus, ForegroundApps, InventoryHealth};
 
 use super::events::StateEvents;
 use super::{AgentLink, AppState, StateEvent};
@@ -25,6 +25,11 @@ impl SnapshotChanges {
 pub(super) struct AgentSession {
     link: AgentLink,
     foreground: ForegroundApps,
+    /// Whether Flow runs and the link state of each configured peer.
+    pub(super) flow: FlowStatus,
+    /// Why the agent did not take the last Flow pairing command, until the
+    /// pairing phase moves on or another command is sent.
+    pub(super) flow_pairing_refusal: Option<super::FlowPairingRefusal>,
     last_ready_inventory: Vec<DeviceInventory>,
     #[cfg(all(target_os = "macos", debug_assertions))]
     monitor_events: std::collections::VecDeque<openlogi_ipc::MonitorEvent>,
@@ -37,6 +42,8 @@ impl Default for AgentSession {
         Self {
             link: AgentLink::Connecting,
             foreground: ForegroundApps::default(),
+            flow: FlowStatus::default(),
+            flow_pairing_refusal: None,
             last_ready_inventory: Vec::new(),
             #[cfg(all(target_os = "macos", debug_assertions))]
             monitor_events: std::collections::VecDeque::new(),
@@ -60,15 +67,23 @@ impl AppState {
         cameras: &[Camera],
     ) -> SnapshotChanges {
         let inventory_ready = snapshot.status.inventory == InventoryHealth::Ready;
+        // Before anything below saves: a save on top of a file another
+        // writer changed would conflict with it.
+        let config = self.adopt_saved_elsewhere(snapshot.config_revision);
         // Merge only completed enumerations. A scanning agent serves an empty
         // pre-enumeration list, which must not burn the GUI's miss grace or
         // replace the last known device set.
-        let inventory = if inventory_ready {
+        let mut inventory = if inventory_ready {
             self.refresh_inventories(&snapshot.inventory, &snapshot.standalone, resolver, cameras)
         } else {
             StateEvents::none()
         };
         if inventory_ready {
+            // An empty receiver still matters to Add Device even when the
+            // merged paired-device list has not changed.
+            if self.last_inventory() != snapshot.inventory {
+                inventory = inventory.and(StateEvent::InventoryChanged);
+            }
             self.store_inventory_snapshot(&snapshot.inventory);
         }
 
@@ -76,10 +91,17 @@ impl AppState {
         let camera = self.set_camera_active(snapshot.camera_active);
         let foreground = self.set_foreground(snapshot.foreground.clone());
         let lights = self.adopt_changes_on_lights(&snapshot.lights);
+        let flow = self.set_flow_status(&snapshot.flow);
 
         SnapshotChanges {
             inventory_ready,
-            events: inventory.and(agent).and(camera).and(foreground).and(lights),
+            events: config
+                .and(inventory)
+                .and(agent)
+                .and(camera)
+                .and(foreground)
+                .and(lights)
+                .and(flow),
         }
     }
 
@@ -146,6 +168,27 @@ impl AppState {
             AgentLink::Ready(status) => Some(status),
             _ => None,
         }
+    }
+    /// The IPC client lost its connection to the agent. A window showing a
+    /// live agent keeps its last status but marks it as reconnecting; any
+    /// other link has no live state to mark.
+    pub fn agent_link_lost(&mut self) -> StateEvents {
+        match &self.agent.link {
+            AgentLink::Ready(status) => {
+                let status = status.clone();
+                self.set_agent_link(AgentLink::Reconnecting(status))
+            }
+            _ => StateEvents::none(),
+        }
+    }
+    /// Ask the IPC client to try the agent now — connecting, and launching it
+    /// if needed — and show the attempt until a snapshot or a fresh
+    /// unreachable verdict answers it.
+    pub fn retry_agent_connection(&mut self) -> StateEvents {
+        if !self.send_ipc(crate::services::ipc::RetryConnection) {
+            return StateEvents::none();
+        }
+        self.set_agent_link(AgentLink::Unreachable { retrying: true })
     }
     /// Replace the link, reporting it only when it actually changed — most
     /// observed snapshots leave the link as it was, and those must not refresh

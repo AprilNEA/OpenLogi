@@ -32,6 +32,28 @@ use crate::{app, windows};
 /// one thing here that still has to be asked on a timer.
 const CAMERA_SCAN_PERIOD: Duration = Duration::from_secs(2);
 
+/// Deliver a saved-reload verdict only to the transaction that requested it.
+fn apply_saved_config_reload(
+    context: ipc::ConfigReloadContext,
+    result: Result<openlogi_ipc::SavedConfigVerdict, openlogi_ipc::ConfigReloadError>,
+    cx: &mut gpui::App,
+) {
+    AppState::apply(cx, |state| match context {
+        ipc::ConfigReloadContext::General => state.apply_saved_config_reload_result(result),
+        ipc::ConfigReloadContext::DisableKeys(context) => {
+            state.apply_disable_keys_reload_result(context, result)
+        }
+        ipc::ConfigReloadContext::Reconciled(request_id) => {
+            state.apply_reconciled_config_reload_result(request_id, result)
+        }
+    });
+}
+
+/// Deliver a plain config-load result to the general configuration state.
+fn apply_config_load(result: Result<(), openlogi_ipc::ConfigReloadError>, cx: &mut gpui::App) {
+    AppState::apply(cx, |state| state.apply_config_reload_result(result));
+}
+
 /// What process startup hands the event loop.
 pub(crate) struct Startup {
     pub(crate) config: Config,
@@ -135,11 +157,16 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
                 update = updates.recv(), if ipc_open => {
                     // `None` means the IPC client thread is gone (runtime /
                     // thread spawn failure) — without this the window would
-                    // show its connecting spinner forever.
+                    // show its connecting spinner forever. Every answer it sent
+                    // has been drained, so the commands it still held will never
+                    // be answered.
                     let Some(update) = update else {
                         ipc_open = false;
                         warn!("IPC update channel closed — agent state unavailable");
-                        cx.update(|cx| set_agent_link(state::AgentLink::Unreachable, cx));
+                        cx.update(|cx| {
+                            set_agent_link(state::AgentLink::Unreachable { retrying: false }, cx);
+                            AppState::apply(cx, AppState::abandon_light_writes);
+                        });
                         continue;
                     };
                     rt.on_agent_update(update, cx);
@@ -165,7 +192,7 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
                 // per-key in-flight state makes the exclusion the cache's job.
                 Some(()) = sync_done.recv() => rt.on_sync_finished(cx),
                 Some(cmd) = deeplinks.recv() => {
-                    cx.update(|cx| app::deeplink::dispatch(cmd, cx));
+                    cx.update(|cx| rt.deeplinks.dispatch(cmd, cx));
                 }
                 else => break,
             }
@@ -232,6 +259,9 @@ struct Runtime {
     /// sync the current devices without waiting for the next snapshot.
     inventories: Vec<DeviceInventory>,
     standalone: Vec<StandaloneDevice>,
+    /// `openlogi://` commands, including a link waiting for the device list
+    /// each snapshot refreshes.
+    deeplinks: app::deeplink::Deeplinks,
 }
 
 impl Runtime {
@@ -253,18 +283,28 @@ impl Runtime {
             sync_tx,
             inventories: Vec::new(),
             standalone: Vec::new(),
+            deeplinks: app::deeplink::Deeplinks::default(),
         }
     }
 
     /// One update from the agent.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per agent update, each handing it to its AppState owner"
+    )]
     fn on_agent_update(&mut self, update: ipc::GuiUpdate, cx: &AsyncApp) {
         match update {
             ipc::GuiUpdate::Snapshot(snapshot) => {
                 self.apply_snapshot(&snapshot, cx);
-                self.snapshot = Some(snapshot);
+                self.snapshot = Some(*snapshot);
+            }
+            ipc::GuiUpdate::Reconnecting => {
+                cx.update(|cx| AppState::apply(cx, AppState::agent_link_lost));
             }
             ipc::GuiUpdate::Unreachable => {
-                cx.update(|cx| set_agent_link(state::AgentLink::Unreachable, cx));
+                cx.update(|cx| {
+                    set_agent_link(state::AgentLink::Unreachable { retrying: false }, cx);
+                });
             }
             ipc::GuiUpdate::OutdatedGui => {
                 cx.update(|cx| set_agent_link(state::AgentLink::OutdatedGui, cx));
@@ -281,12 +321,36 @@ impl Runtime {
                     });
                 });
             }
+            ipc::GuiUpdate::DisableKeysWriteResult { context, result } => cx.update(|cx| {
+                AppState::apply(cx, |state| {
+                    state.apply_disable_keys_write_result(context, result)
+                });
+            }),
             ipc::GuiUpdate::PairingUndeliverable(failure) => {
                 cx.update(|cx| windows::add_device::apply_undeliverable(cx, failure));
             }
-            ipc::GuiUpdate::ConfigReloadResult(result) => {
+            ipc::GuiUpdate::PairingCancelled => {
+                cx.update(windows::add_device::apply_cancelled);
+            }
+            ipc::GuiUpdate::FlowPairingRefused(refusal) => cx.update(|cx| {
+                AppState::apply(cx, |state| state.apply_flow_pairing_refusal(refusal));
+            }),
+            ipc::GuiUpdate::ConfigLoadResult { result } => {
+                cx.update(|cx| apply_config_load(result, cx));
+            }
+            ipc::GuiUpdate::ConfigReloadResult { context, result } => {
+                cx.update(|cx| apply_saved_config_reload(context, result, cx));
+            }
+            ipc::GuiUpdate::DpiWritten {
+                key,
+                write,
+                dpi,
+                result,
+            } => {
                 cx.update(|cx| {
-                    AppState::apply(cx, |state| state.apply_config_reload_result(result));
+                    AppState::apply(cx, |state| {
+                        state.apply_dpi_written(&key, write, dpi, result)
+                    });
                 });
             }
             ipc::GuiUpdate::FnLockWritten { key, result } => {
@@ -298,6 +362,28 @@ impl Runtime {
                 cx.update(|cx| {
                     AppState::apply(cx, |state| {
                         state.apply_report_rate_written(&key, &route, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::PointerSpeedWritten { key, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| state.apply_pointer_speed_written(&key, result));
+                });
+            }
+            ipc::GuiUpdate::SidetoneWritten { key, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| state.apply_sidetone_written(&key, result));
+                });
+            }
+            ipc::GuiUpdate::ForceSensingWritten {
+                key,
+                write,
+                force,
+                result,
+            } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_force_sensing_written(&key, write, force, result)
                     });
                 });
             }
@@ -370,6 +456,8 @@ impl Runtime {
                         state.asset_models(),
                     )
                 });
+            #[cfg(target_os = "macos")]
+            crate::platform::permission_guide::dismiss_once_granted(&snapshot.status, cx);
             // A reconnect can drop an in-flight reply without changing the
             // inventory. Retry any cache entry that the reply lifecycle reset
             // to Unknown on every completed snapshot; resolved entries no-op.
@@ -379,6 +467,7 @@ impl Runtime {
             if changes.inventory_changed() {
                 app::menu::rebuild(cx);
             }
+            self.deeplinks.retry(cx);
             (auto_download, asset_source, models)
         });
         // Offer the merged set to the cache on every snapshot and let it decide:

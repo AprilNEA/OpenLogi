@@ -81,35 +81,40 @@ pub enum RotationStatus {
     Active,
     /// The roll ended: released, no touch.
     Stop,
+    /// A value the spec does not define, carrying the raw byte. It says
+    /// nothing about a roll: it neither delivers a tap nor ends a roll.
+    Other(u8),
 }
 
 impl RotationStatus {
-    /// Decode `thumbwheelEvent` byte 4. Values outside the four the spec
-    /// defines decode as [`RotationStatus::Inactive`] — a firmware that
-    /// reports something else has said nothing about a roll, and the caller
-    /// still has the report's own `rotation` to go on. Claiming a roll here
-    /// instead would let one unrecognised value make the tap permanently
-    /// undeliverable. Logi Options+ maps an unrecognised value to the same
-    /// state as `Inactive` too (`devio_feature_2150::convert`).
+    /// Decode `thumbwheelEvent` byte 4. A value outside the four the spec
+    /// defines stays [`RotationStatus::Other`], as in the typed `hidpp`
+    /// wrapper: reading it as `Inactive` would claim a settled wheel and let
+    /// the report's tap bit fire a bound action.
     #[must_use]
     fn from_byte(byte: u8) -> Self {
         match byte {
+            0 => Self::Inactive,
             1 => Self::Start,
             2 => Self::Active,
             3 => Self::Stop,
-            _ => Self::Inactive,
+            other => Self::Other(other),
         }
     }
 
-    /// Whether this report belongs to a roll — including its `Stop`, which
-    /// carries no rotation of its own but is still the roll's own contact.
+    /// Whether this report says the wheel is at rest, the only status on
+    /// which a tap bit is the user's own. A roll's reports, its `Stop`
+    /// included, carry the tap bit of the contact that rolled the wheel, and
+    /// an unrecognised status does not say the wheel is settled.
     #[must_use]
-    pub fn is_rolling(self) -> bool {
-        !matches!(self, Self::Inactive)
+    pub fn is_at_rest(self) -> bool {
+        matches!(self, Self::Inactive)
     }
 
     /// Whether the roll this report belongs to is still under way after it:
     /// the roll began or continued here, and its `Stop` is still to come.
+    /// An unrecognised status leaves no roll open, so one such report cannot
+    /// hold back the next tap on a settled wheel.
     #[must_use]
     pub fn leaves_roll_open(self) -> bool {
         matches!(self, Self::Start | Self::Active)
@@ -141,9 +146,9 @@ impl WheelResolution {
 
     /// Native scroll units one diverted increment is worth.
     ///
-    /// `1.0` when either resolution is missing — a wheel that did not answer
-    /// `getThumbwheelInfo` keeps the raw increment-per-unit behavior rather
-    /// than having its scroll silently scaled by a guess.
+    /// `1.0` when either resolution is zero — a wheel that reports no
+    /// resolution keeps the raw increment-per-unit behavior rather than
+    /// having its scroll silently scaled by a guess.
     #[must_use]
     pub fn native_per_increment(self) -> f64 {
         if self.native_res == 0 || self.diverted_res == 0 {
@@ -189,6 +194,16 @@ pub enum ReportingMode {
     Diverted,
 }
 
+impl ReportingMode {
+    /// The `setThumbwheelReporting` byte 0 value for this mode.
+    fn to_byte(self) -> u8 {
+        match self {
+            Self::Native => MODE_NATIVE,
+            Self::Diverted => MODE_DIVERTED,
+        }
+    }
+}
+
 /// The reporting state returned by `getThumbwheelStatus`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThumbwheelStatus {
@@ -212,27 +227,23 @@ impl ThumbwheelStatus {
     }
 }
 
-/// The native rotation sign to hand back when undiverting a wheel whose
-/// status before diversion was `original`.
+/// The reporting state to hand back when undiverting a wheel whose status
+/// before diversion was `original`.
 ///
-/// A diverter owns only the reporting mode, so it keeps the native inversion
-/// found before diverting. A wheel already diverted then is left over from an
-/// owner that never tore down: its sign is that owner's diverted
-/// normalisation, not the user's native preference. With no readable status
-/// there is no evidence of native inversion either; both get the default sign.
+/// A diverter borrows the reporting state, so it returns the mode and the
+/// rotation sign it found. That includes a wheel found diverted: another
+/// HID++ client that diverted it keeps receiving its reports. Nothing on the
+/// wire tells such a client apart from a session that never tore down, so a
+/// diversion left over that way is handed back too, until the device
+/// reconnects and its firmware drops it. With no readable status there is
+/// nothing to return, and the wheel gets native reporting with the default
+/// sign.
 #[must_use]
-pub fn native_direction_to_restore(original: Option<ThumbwheelStatus>) -> WheelDirection {
-    match original {
-        Some(ThumbwheelStatus {
-            mode: ReportingMode::Native,
-            direction,
-        }) => direction,
-        Some(ThumbwheelStatus {
-            mode: ReportingMode::Diverted,
-            ..
-        })
-        | None => WheelDirection::Default,
-    }
+pub fn status_to_restore(original: Option<ThumbwheelStatus>) -> ThumbwheelStatus {
+    original.unwrap_or(ThumbwheelStatus {
+        mode: ReportingMode::Native,
+        direction: WheelDirection::Default,
+    })
 }
 
 /// A decoded `thumbwheelEvent`.
@@ -279,6 +290,39 @@ pub fn decode_event(
         touch: p[5] & EV_TOUCH != 0,
         proxy: p[5] & EV_PROXY != 0,
     })
+}
+
+/// Byte 0 of a diverted Gestures2 thumb-wheel (gesture 46) step report.
+const GESTURE46_STEP_MARK: u8 = 0x23;
+
+/// The signed step a diverted Gestures2 thumb-wheel (gesture 46) report
+/// carries, or `None` for any other report on that feature.
+///
+/// Reverse-engineered from an MX Master (`wpid` `0x4041`), since there is no
+/// public spec for `0x6501` event layouts: a step report is
+/// `0x23 0x00 0x03 <step>`, the step is a signed byte, and positive is a roll
+/// to the right. Reports `0x11` and `0x31` mark the start and end of a roll and
+/// carry no step.
+#[must_use]
+pub fn decode_gesture46_step(
+    msg: &v20::Message,
+    device_index: u8,
+    feature_index: u8,
+) -> Option<i16> {
+    let header = msg.header();
+    if header.device_index != device_index
+        || header.feature_index != feature_index
+        || header.software_id.to_lo() != 0
+        || header.function_id.to_lo() != 0
+    {
+        return None;
+    }
+    let p = msg.extend_payload();
+    if p[0] != GESTURE46_STEP_MARK || p[2] != 0x03 {
+        return None;
+    }
+    let step = i16::from(i8::from_be_bytes([p[3]]));
+    (step != 0).then_some(step)
 }
 
 /// `Thumbwheel` accessor bound to one device + resolved feature index.
@@ -348,19 +392,24 @@ impl Thumbwheel {
     /// Enter diverted reporting; wheel events then arrive on this feature
     /// index instead of moving the native scroll.
     pub async fn divert(&self, direction: WheelDirection) -> Result<(), Hidpp20Error> {
-        self.set_reporting(MODE_DIVERTED, direction).await
+        self.set_reporting(ReportingMode::Diverted, direction).await
     }
 
-    /// Hand native scrolling back to the firmware with `direction` as the
-    /// native rotation sign. `setThumbwheelReporting` always writes both, so
-    /// the caller supplies the native inversion it means to keep.
-    pub async fn undivert(&self, direction: WheelDirection) -> Result<(), Hidpp20Error> {
-        self.set_reporting(MODE_NATIVE, direction).await
+    /// Hand the wheel's reporting state back: write `status`, normally
+    /// [`status_to_restore`] of the status read before diverting.
+    /// `setThumbwheelReporting` always writes the mode and the rotation sign
+    /// together, so both come from `status`.
+    pub async fn restore(&self, status: ThumbwheelStatus) -> Result<(), Hidpp20Error> {
+        self.set_reporting(status.mode, status.direction).await
     }
 
-    async fn set_reporting(&self, mode: u8, direction: WheelDirection) -> Result<(), Hidpp20Error> {
+    async fn set_reporting(
+        &self,
+        mode: ReportingMode,
+        direction: WheelDirection,
+    ) -> Result<(), Hidpp20Error> {
         let mut params = [0u8; 16];
-        params[0] = mode;
+        params[0] = mode.to_byte();
         params[1] = u8::from(direction == WheelDirection::Inverted);
         self.call(FN_SET_REPORTING, params).await?;
         Ok(())
@@ -434,10 +483,11 @@ mod tests {
         assert_eq!(status(1), RotationStatus::Start);
         assert_eq!(status(2), RotationStatus::Active);
         assert_eq!(status(3), RotationStatus::Stop);
+        assert_eq!(status(4), RotationStatus::Other(4));
         assert_eq!(
             status(0xff),
-            RotationStatus::Inactive,
-            "an unrecognised value must not make the tap permanently undeliverable"
+            RotationStatus::Other(0xff),
+            "an unrecognised value must not read as a settled wheel"
         );
     }
 
@@ -454,12 +504,15 @@ mod tests {
 
     /// The roll's own `Stop` reports no rotation — it is the release — so
     /// rotation alone cannot tell a settled wheel from one that just stopped.
+    /// An unrecognised status says neither.
     #[test]
-    fn a_stop_report_is_still_part_of_the_roll() {
-        assert!(RotationStatus::Stop.is_rolling());
-        assert!(RotationStatus::Start.is_rolling());
-        assert!(RotationStatus::Active.is_rolling());
-        assert!(!RotationStatus::Inactive.is_rolling());
+    fn only_an_inactive_report_is_at_rest() {
+        assert!(RotationStatus::Inactive.is_at_rest());
+        assert!(!RotationStatus::Start.is_at_rest());
+        assert!(!RotationStatus::Active.is_at_rest());
+        assert!(!RotationStatus::Stop.is_at_rest());
+        assert!(!RotationStatus::Other(4).is_at_rest());
+        assert!(!RotationStatus::Other(4).leaves_roll_open());
     }
 
     #[test]
@@ -498,5 +551,90 @@ mod tests {
             status(2, 0),
             Err(Hidpp20Error::UnsupportedResponse)
         ));
+    }
+
+    #[test]
+    fn restore_returns_the_status_found_before_diverting() {
+        for mode in [ReportingMode::Native, ReportingMode::Diverted] {
+            for direction in [WheelDirection::Default, WheelDirection::Inverted] {
+                let original = ThumbwheelStatus { mode, direction };
+                assert_eq!(status_to_restore(Some(original)), original);
+            }
+        }
+        // Nothing was read, so nothing claims the wheel: native, default sign.
+        assert_eq!(
+            status_to_restore(None),
+            ThumbwheelStatus {
+                mode: ReportingMode::Native,
+                direction: WheelDirection::Default,
+            }
+        );
+    }
+
+    fn gesture46_report(function_id: u8, software_id: u8, payload: [u8; 16]) -> v20::Message {
+        v20::Message::Long(
+            v20::MessageHeader {
+                device_index: 2,
+                feature_index: 13,
+                function_id: U4::from_lo(function_id),
+                software_id: U4::from_lo(software_id),
+            },
+            payload,
+        )
+    }
+
+    fn step_payload(step: u8) -> [u8; 16] {
+        let mut payload = [0; 16];
+        payload[..4].copy_from_slice(&[GESTURE46_STEP_MARK, 0x00, 0x03, step]);
+        payload
+    }
+
+    #[test]
+    fn a_gesture46_step_keeps_its_sign() {
+        let right = gesture46_report(0, 0, step_payload(0x02));
+        let left = gesture46_report(0, 0, step_payload(0xfe));
+        assert_eq!(decode_gesture46_step(&right, 2, 13), Some(2));
+        assert_eq!(decode_gesture46_step(&left, 2, 13), Some(-2));
+    }
+
+    #[test]
+    fn roll_markers_and_empty_steps_carry_no_step() {
+        let mut start = [0; 16];
+        start[0] = 0x11;
+        let mut end = [0; 16];
+        end[0] = 0x31;
+        assert_eq!(
+            decode_gesture46_step(&gesture46_report(0, 0, start), 2, 13),
+            None
+        );
+        assert_eq!(
+            decode_gesture46_step(&gesture46_report(0, 0, end), 2, 13),
+            None
+        );
+        assert_eq!(
+            decode_gesture46_step(&gesture46_report(0, 0, step_payload(0)), 2, 13),
+            None
+        );
+    }
+
+    #[test]
+    fn a_gesture46_step_must_come_from_the_wheel_feature_as_an_event() {
+        let payload = step_payload(0x02);
+        assert_eq!(
+            decode_gesture46_step(&gesture46_report(0, 1, payload), 2, 13),
+            None
+        );
+        assert_eq!(
+            decode_gesture46_step(&gesture46_report(1, 0, payload), 2, 13),
+            None
+        );
+        assert_eq!(
+            decode_gesture46_step(&gesture46_report(0, 0, payload), 3, 13),
+            None
+        );
+        assert_eq!(
+            decode_gesture46_step(&gesture46_report(0, 0, payload), 2, 14),
+            None
+        );
     }
 }

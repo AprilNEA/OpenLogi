@@ -13,15 +13,16 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use openlogi_core::app::ForegroundApp;
-use openlogi_core::binding::{ActionRingIcon, ActionRingSlot};
-use openlogi_core::config::{ConfigRevision, Lighting};
+use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot};
+use openlogi_core::config::{ConfigRevision, FlowPeerName, FlowPublicKey, Lighting};
 use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
 };
 use openlogi_core::hid::{
-    BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    LightCommand, PairingError, PasskeyMethod, ReceiverSelector, ReportRate, ReportRateInfo,
-    ScrollWheelMode, SmartShiftStatus, WriteError,
+    BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PairingError,
+    PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
+    SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use serde::{Deserialize, Serialize};
 pub use succession::Identity;
@@ -120,7 +121,80 @@ pub use succession::Identity;
 ///      battery. `Agent::observe_lock_keys`, [`LockKeyObservation`] and
 ///      [`LockKeyChange`] appended — the lock key a keyboard turned on or
 ///      off over HID++ `0x4220`, for the overlay's transient indicator.
-pub const PROTOCOL_VERSION: u32 = 37;
+/// v38: `AgentStatus::secure_input` and [`SecureInput`] appended — whether
+///      macOS Secure Event Input is hiding key presses from the hook, and
+///      the app macOS attributes it to. `Capabilities::pointer_scaling`
+///      appended — a mouse without adjustable DPI whose speed HID++ `0x2205`
+///      scales; `Agent::{read_pointer_speed, set_pointer_speed}` appended —
+///      that speed read and set from the settings app;
+///      `Action::TogglePrecisionMode` appended — precision mode bound to a
+///      button; `HidppOperation::WriteLed` appended — the `0x1300` DPI LED
+///      that precision mode lights. `ReceiverSelector::ReceiverUid`
+///      appended — a pairing target matched by receiver product ID and
+///      unique ID, never falling back to another receiver.
+/// v39: `AgentStatus::virtual_keyboard` and [`VirtualKeyboardStatus`]
+///      appended — whether the agent types synthesized keys on its macOS
+///      virtual HID keyboard.
+/// v40: `Capabilities::force_sensing` appended — a force-sensing button,
+///      the MX Master 4's Haptic Sense Panel, whose press force HID++
+///      `0x19c0` lets software change; `Agent::{read_force_sensing,
+///      set_force_sensing}` appended — that force read and set from the
+///      settings app, with [`ForceSensingInfo`];
+///      `HidppOperation::{ReadForceSensing, WriteForceSensing}` and
+///      `WriteError::{ForceSensingUnchangeable, ForceSensingNotApplied}`
+///      appended.
+/// v41: Disable Keys capability and read/write methods appended after the
+///      v40 press-force methods, together with raw-preserving masks and
+///      guarded-write/superseded errors; `Agent::reload_saved_config_with_verdict`
+///      and [`SavedConfigVerdict`] appended, so a GUI distinguishes its accepted
+///      saved revision from an external edit that replaced it before reload.
+///      `BacklightControls` became the bit set of the changes the keyboard
+///      offers, and `BacklightState::duration` and
+///      `BacklightChange::Duration` appended — the `0x1982` backlight
+///      timer, five-second steps up to two hours.
+/// v42: `KeyboardUsage` accepts Insert (`0x49`) and Print Screen (`0x46`),
+///      so a `KeyCombo` can carry a usage a v41 agent rejects.
+/// v43: `Capabilities::{onboard_profiles, button_spy}`, the `NextDpiPreset`,
+///      `PreviousDpiPreset`, `DpiShift` and `GShift` actions,
+///      `Agent::read_onboard`, `HidppOperation::ReadOnboard` and
+///      `PairingFailure::ReceiverFull` appended — G-series onboard memory,
+///      host mode and G-Shift. `HidppOperation::WriteKeyImage` appended after
+///      them — an image written to one of the MX Creative Keypad's LCD keys;
+///      `Action::{PreviousKeypadPage, NextKeypadPage}` appended after the
+///      G-series actions, and `ButtonId` grid keys gain page-qualified names
+///      (`page2:gridMiddle`) — the keypad's binding pages. `PairedDevice::hidpp10`
+///      appended, so the GUI can tell a HID++ 1.0 device from one it never
+///      probed.
+/// v44: `Agent::switch_host`, `WriteError::HostOutOfRange` and
+///      `HidppOperation::ChangeHost` appended — software-initiated `0x1814`
+///      host switching of one device. `AgentSnapshot::flow` appended —
+///      whether Flow is enabled, and the coarse link state of each
+///      configured peer. `Capabilities::sidetone`,
+///      `HidppOperation::{ReadSidetone, WriteSidetone}` and
+///      `Agent::{read_sidetone, set_sidetone}` appended after them — a
+///      headset's HID++ `0x8300` sidetone level, as a [`SidetoneLevel`].
+///      `FlowStatus::pairing` with [`FlowPairingPhase`], and
+///      `Agent::{read_flow_identity, start_flow_pairing, pair_flow_peer,
+///      confirm_flow_pairing, cancel_flow_pairing, stop_flow_pairing}`
+///      appended after those — pairing another computer for Flow.
+/// v45: `Agent::action_ring_unhover` appended — the ring's held trigger
+///      chooses on release, so the overlay reports the pointer leaving every
+///      slot as well as entering one. `ActionRingInvocation::size` appended,
+///      the size the overlay draws the ring at.
+/// v46: `Capabilities::{g_keys, m_keys, macro_record}` appended — a G-series
+///      keyboard's HID++ `0x8010` G-keys, `0x8020` M-keys and `0x8030` MR
+///      key. `ButtonId::{GKey, ModeKey}` appended — the G1–G5 slot of an M
+///      profile and M1–M3/MR. `Capabilities::change_host` appended after
+///      them — `0x1814` ChangeHost without `0x1815` HostsInfo.
+///      `Action::HoldModifier` appended for bare-modifier holds.
+///      `AgentSnapshot::config_revision` appended — the revision of
+///      `config.toml` the agent last loaded, so the settings app learns of
+///      a save another writer made.
+///      `Action::{EasySwitchChannel1, EasySwitchChannel2, EasySwitchChannel3}`
+///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
+///      them — a device's move to another Easy-Switch channel, bound to a
+///      button or an Actions Ring slot.
+pub const PROTOCOL_VERSION: u32 = 46;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -156,6 +230,43 @@ pub enum InventoryHealth {
     Unavailable,
 }
 
+/// macOS Secure Event Input, as the agent last read it. While it is on,
+/// macOS delivers no key presses to any event tap, so key bindings made
+/// through the OS hook do not fire; mouse buttons, scrolling, gestures and
+/// HID++-diverted controls keep working. Always [`Self::Off`] on Linux and
+/// Windows.
+///
+/// The agent reports `On` only once it has stayed on for two consecutive
+/// reads (about 2 s), so focusing a password field for a moment does not
+/// flash a notice. Variants are append-only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SecureInput {
+    #[default]
+    Off,
+    /// On, attributed to this app — or `None` when macOS names no running
+    /// app. The attribution is the window server's: a background process
+    /// that turns it on is attributed to the frontmost app.
+    On(Option<ForegroundApp>),
+}
+
+/// Whether the agent types synthesized keys on its virtual HID keyboard,
+/// "OpenLogi Virtual Keyboard". macOS handles keys from that device as keys
+/// from a USB keyboard; keys the agent posts as `CGEvent`s instead are
+/// ignored by some apps and system shortcuts. Variants are append-only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VirtualKeyboardStatus {
+    /// Linux and Windows, which inject keys through their own interfaces.
+    #[default]
+    Unsupported,
+    /// macOS without the device: the agent may not create one (a build
+    /// without the `com.apple.developer.hid.virtual.device` entitlement), is
+    /// not armed yet, or removed it after it rejected a report. Keys are
+    /// posted as `CGEvent`s.
+    Unavailable,
+    /// macOS, and synthesized keys type on the device.
+    Active,
+}
+
 /// Agent health the GUI surfaces: the Accessibility gate, whether the hook is
 /// live, the autostart toggle state, and enumeration progress.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +288,31 @@ pub struct AgentStatus {
     /// node. Paired with [`Self::input_monitoring_granted`] it distinguishes
     /// a missing grant from an exclusive open or a stale permission session.
     pub hid_open_failures: bool,
+    /// See [`SecureInput`].
+    pub secure_input: SecureInput,
+    /// See [`VirtualKeyboardStatus`].
+    pub virtual_keyboard: VirtualKeyboardStatus,
+}
+
+impl AgentStatus {
+    /// Whether Secure Event Input is pausing key bindings right now, and if
+    /// so the app macOS attributes it to (`None` inside when it names none).
+    /// `has_key_bindings` is whether the user bound any key through the OS
+    /// hook.
+    ///
+    /// Mouse buttons, scrolling, gestures and HID++-diverted controls keep
+    /// working under Secure Event Input, so it pauses something only when
+    /// such a binding exists and the hook that would run it is installed.
+    #[must_use]
+    pub fn secure_input_pausing_keys(
+        &self,
+        has_key_bindings: bool,
+    ) -> Option<Option<&ForegroundApp>> {
+        match &self.secure_input {
+            SecureInput::On(app) if has_key_bindings && self.hook_installed => Some(app.as_ref()),
+            SecureInput::On(_) | SecureInput::Off => None,
+        }
+    }
 }
 
 /// Status and inventory as one poll result. Kept together so the GUI never
@@ -201,6 +337,16 @@ pub struct AgentSnapshot {
     /// light reached only through its raw report reads nothing back and is
     /// not listed.
     pub lights: Vec<ObservedLight>,
+    /// Whether cross-machine Flow is enabled, and the coarse link state of
+    /// each configured peer. See [`FlowStatus`].
+    pub flow: FlowStatus,
+    /// The revision of the `config.toml` the agent last loaded: it moves
+    /// when the agent reloads any writer's save — the settings app's,
+    /// `openlogi api --save`, Flow pairing, or the agent's own. The default
+    /// revision until the agent first reloads the file. A client holding the
+    /// file at another revision reads the file to tell whether it is the one
+    /// behind.
+    pub config_revision: ConfigRevision,
 }
 
 /// A standalone light as it reported itself to the agent.
@@ -214,6 +360,187 @@ pub struct ObservedLight {
     /// Settings changed on the light itself that the saved settings do not
     /// hold yet. The agent already uses them; the GUI saves them.
     pub changed_on_light: ChangedOnLight,
+}
+
+/// Cross-machine Flow state at the snapshot's low update rate.
+///
+/// Ping sequence numbers, round-trip times, and last-seen timestamps stay out
+/// of IPC. They change every few seconds without changing what the UI shows,
+/// and each change would publish a new observation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowStatus {
+    /// The loaded config enables Flow.
+    pub enabled: bool,
+    /// The configured peers, in config order.
+    pub peers: Vec<FlowPeerStatus>,
+    /// Where pairing stands while it is open, whether or not Flow is
+    /// enabled. `None` while pairing is closed: never started, stopped,
+    /// expired, or lost with an agent restart. See [`FlowPairingPhase`].
+    pub pairing: Option<FlowPairingPhase>,
+}
+
+/// One configured Flow peer and the state of its session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowPeerStatus {
+    /// The peer's name in `[[flow.peers]]`.
+    pub name: FlowPeerName,
+    /// The peer's pinned identity key.
+    pub public_key: FlowPublicKey,
+    /// The state of the application session with the peer.
+    pub state: FlowLinkState,
+}
+
+/// The state of the application session with one Flow peer.
+///
+/// Append new variants only: the enum crosses the bincode IPC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FlowLinkState {
+    /// QUIC and the Flow `Hello` exchange are complete, and the peer answers
+    /// pings.
+    Connected,
+    /// The QUIC connection stays open, but the peer's pongs are late.
+    Degraded,
+    /// No Flow connection to the peer exists.
+    Lost,
+}
+
+/// This computer's Flow identity: what another computer shows and pins for
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowIdentity {
+    /// The name other computers show for this one: its host name.
+    pub machine_name: String,
+    /// The key other computers pin for this one.
+    pub public_key: FlowPublicKey,
+}
+
+/// Another computer in a Flow pairing session.
+///
+/// `name` and `platform` are what the computer says about itself, for
+/// display. Once connected, `public_key` is the key the connection proved; in
+/// [`FlowPairingPhase::Found`] it is the key the computer advertises.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowPairingPeer {
+    /// The computer's own name for itself, possibly empty.
+    pub name: String,
+    /// The computer's Flow identity key.
+    pub public_key: FlowPublicKey,
+    /// The operating system the computer runs.
+    pub platform: FlowPlatform,
+}
+
+/// The operating system a Flow computer runs, as it reports it.
+///
+/// Append new variants only: the enum crosses the bincode IPC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FlowPlatform {
+    /// The computer did not say, or named a platform this build does not know.
+    Unknown,
+    /// macOS.
+    Macos,
+    /// Windows.
+    Windows,
+    /// Linux, on X11 or Wayland.
+    Linux,
+}
+
+/// The computer [`Agent::pair_flow_peer`] pairs with.
+///
+/// Append new variants only: the enum crosses the bincode IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FlowPairTarget {
+    /// A computer that [`FlowPairingPhase::Found`] lists, by its key.
+    Nearby(FlowPublicKey),
+    /// A host name or IP address, optionally with a port, for a computer
+    /// that the local network cannot find, such as one across a VPN. The
+    /// agent saves the host as the peer's address once pairing succeeds.
+    Address(String),
+}
+
+/// Where Flow pairing stands, while it is open.
+///
+/// State, not a stream of steps, as [`PairingPhase`] is. Both computers open
+/// pairing; either one picks the other, and then both show the same code.
+/// The agent saves the peer only after both users confirm the code.
+///
+/// Append new variants only: the enum crosses the bincode IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FlowPairingPhase {
+    /// Pairing is open and no other computer with pairing open is found.
+    Searching,
+    /// The computers found with pairing open, in the order they appeared.
+    Found(Vec<FlowPairingPeer>),
+    /// Connecting to the picked computer, or another computer is connecting
+    /// to this one. `peer` is `None` until an address answers.
+    Connecting { peer: Option<FlowPairingPeer> },
+    /// Both computers show `code`, six ASCII digits. This computer's user
+    /// has not answered yet.
+    ShowingCode { peer: FlowPairingPeer, code: String },
+    /// This computer's user confirmed `code`; the other computer's user has
+    /// not yet.
+    WaitingForPeer { peer: FlowPairingPeer, code: String },
+    /// Both users confirmed. The agent saved the computer in `config.toml`
+    /// as the `[[flow.peers]]` entry `name`, with no screen edge, and it
+    /// appears in [`FlowStatus::peers`].
+    Paired {
+        peer: FlowPairingPeer,
+        name: FlowPeerName,
+    },
+    /// The attempt ended, and this computer saved nothing. `peer` is `None`
+    /// when no computer answered. When the connection ends just after the
+    /// other user confirmed second, the other computer may have saved this
+    /// one already.
+    Failed {
+        peer: Option<FlowPairingPeer>,
+        reason: FlowPairingFailure,
+    },
+}
+
+/// Why a Flow pairing attempt failed.
+///
+/// Append new variants only: the enum crosses the bincode IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FlowPairingFailure {
+    /// The other computer's user cancelled or declined.
+    PeerCancelled,
+    /// The other computer reported that the codes differ, or its reply did
+    /// not match what it had committed to.
+    CodeMismatch,
+    /// The users did not both confirm within the two minutes the code is
+    /// valid, or the other computer stopped answering before a code showed.
+    TimedOut,
+    /// No computer answered at the picked computer's addresses, or the
+    /// address did not resolve.
+    Unreachable,
+    /// The other computer is pairing with another computer.
+    PeerBusy,
+    /// The two computers share no Flow protocol version; one of them needs
+    /// an update.
+    IncompatibleVersion,
+    /// The connection closed, or the other computer broke the pairing
+    /// protocol, before both users confirmed.
+    ConnectionLost,
+    /// Both users confirmed, but this computer could not save the other in
+    /// `config.toml`.
+    SaveFailed { message: String },
+}
+
+/// Why a Flow pairing command was refused. Progress after an accepted
+/// command shows in [`FlowStatus::pairing`].
+///
+/// Append new variants only: the enum crosses the bincode IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FlowPairingCommandError {
+    /// Pairing is not open.
+    NotStarted,
+    /// A pairing attempt is already in progress.
+    Busy,
+    /// The key is not among the computers [`FlowPairingPhase::Found`] lists.
+    UnknownPeer,
+    /// No code is waiting for this computer's answer.
+    NothingToConfirm,
+    /// The Flow identity or the pairing endpoint is unavailable.
+    Unavailable { message: String },
 }
 
 /// The controls of a standalone light that the user set in the GUI without
@@ -241,6 +568,18 @@ pub struct SavedConfig {
     pub revision: ConfigRevision,
     /// The controls of lights the user set in the save without a write.
     pub chosen: Vec<ChosenLight>,
+}
+
+/// How the agent treated a GUI save when it re-read `config.toml`.
+///
+/// Variants are append-only because this type crosses the IPC boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SavedConfigVerdict {
+    /// The agent read the exact revision the GUI saved.
+    Accepted,
+    /// Another writer changed the file after the GUI saved it. The agent
+    /// applied that external revision without restoring the GUI's older save.
+    FileChangedAfterSave,
 }
 
 /// The application the agent currently resolves per-app profiles against, and
@@ -374,6 +713,8 @@ pub enum PairingFailure {
     UnknownDevice,
     /// There is no pairing session to receive this command.
     NoActiveSession,
+    /// The receiver has no free slot.
+    ReceiverFull,
 }
 
 /// Immediate command-acceptance failure for pairing RPCs.
@@ -429,6 +770,7 @@ impl From<PairingError> for PairingFailure {
             PairingError::MalformedNotification(what) => Self::Hid {
                 message: format!("malformed pairing notification ({what})"),
             },
+            PairingError::ReceiverFull => Self::ReceiverFull,
         }
     }
 }
@@ -491,6 +833,8 @@ pub struct ActionRingInvocation {
     pub slots: BTreeMap<ActionRingSlot, ActionRingPresentation>,
     /// Configured UI locale, or `None` to follow the overlay host's system locale.
     pub language: Option<String>,
+    /// How large the overlay draws this ring.
+    pub size: ActionRingSize,
 }
 
 /// The ring the overlay should be showing, stamped with its generation.
@@ -827,4 +1171,96 @@ pub trait Agent {
     /// generation `since`, or with the unchanged indicator after
     /// [`OBSERVE_HOLD`]. Pass `0` to read the current indicator at once.
     async fn observe_lock_keys(since: Generation) -> LockKeyObservation;
+
+    /// Read the pointer speed of the mouse on `route` (HID++ `0x2205`). A
+    /// reading outside [`PointerSpeed`]'s range comes back clamped into it.
+    async fn read_pointer_speed(route: DeviceRoute) -> Result<PointerSpeed, WriteError>;
+    /// Write the pointer speed of the mouse on `route` now and answer with
+    /// what it reads back. The write ends precision mode on that mouse, so
+    /// the pointer moves at the speed the settings app shows.
+    async fn set_pointer_speed(
+        route: DeviceRoute,
+        speed: PointerSpeed,
+    ) -> Result<PointerSpeed, WriteError>;
+
+    /// Read the press force of the force-sensing button on `route` (HID++
+    /// `0x19c0`), with the range the device accepts and whether software may
+    /// change it.
+    async fn read_force_sensing(route: DeviceRoute) -> Result<ForceSensingInfo, WriteError>;
+    /// Write the press force of the force-sensing button on `route` now and
+    /// answer with what it reads back. A force outside the device's range is
+    /// clamped into it. A button that does not let software change its force
+    /// is refused with [`WriteError::ForceSensingUnchangeable`] before
+    /// anything is written; a force the device acknowledges but does not keep
+    /// with [`WriteError::ForceSensingNotApplied`].
+    async fn set_force_sensing(
+        route: DeviceRoute,
+        force: u16,
+    ) -> Result<ForceSensingInfo, WriteError>;
+    /// Read raw Disable Keys capabilities and current state for `route`.
+    async fn read_disable_keys(route: DeviceRoute) -> Result<DisableKeysState, WriteError>;
+    /// Replace the desired known disabled-key set for `route`.
+    async fn set_disable_keys(
+        route: DeviceRoute,
+        desired: DisableKeysMask,
+    ) -> Result<DisableKeysState, WriteError>;
+    /// Re-read a GUI save and report whether its exact revision was still on
+    /// disk. Unlike [`Self::reload_saved_config`], callers use this to
+    /// reconcile presentation after another writer replaced the saved file.
+    ///
+    /// This method is appended to preserve the existing service-method order.
+    async fn reload_saved_config_with_verdict(
+        saved: SavedConfig,
+    ) -> Result<SavedConfigVerdict, ConfigReloadError>;
+
+    /// Read a G-series mouse's onboard memory.
+    async fn read_onboard(route: DeviceRoute) -> Result<OnboardState, WriteError>;
+
+    /// Switch the device on `route` to the zero-based Easy-Switch slot `host`
+    /// through HID++ `0x1814 ChangeHost`.
+    ///
+    /// The agent refuses a slot beyond the device's channel count with
+    /// [`WriteError::HostOutOfRange`], and a slot `0x1815 HostsInfo` reports
+    /// as unpaired with [`WriteError::HostSlotEmpty`]; nothing is written
+    /// then. `Ok` means the device already used `host` or the fire-and-forget
+    /// write was issued. It does not mean the device arrived: once the write
+    /// takes effect, its radio link has left this computer.
+    async fn switch_host(route: DeviceRoute, host: u8) -> Result<(), WriteError>;
+
+    /// Read the sidetone level of the headset on `route` (HID++ `0x8300`).
+    async fn read_sidetone(route: DeviceRoute) -> Result<SidetoneLevel, WriteError>;
+    /// Write the sidetone level of the headset on `route` now and answer with
+    /// the level the headset confirms. The headset keeps it across power
+    /// cycles, so nothing is saved to the config.
+    async fn set_sidetone(
+        route: DeviceRoute,
+        level: SidetoneLevel,
+    ) -> Result<SidetoneLevel, WriteError>;
+
+    /// This computer's Flow identity. The agent creates the machine key on
+    /// first use, so this works before pairing is opened or Flow enabled.
+    async fn read_flow_identity() -> Result<FlowIdentity, FlowPairingCommandError>;
+    /// Open Flow pairing: this computer appears in the nearby list of other
+    /// computers with pairing open, lists them in [`FlowStatus::pairing`],
+    /// and accepts one of them pairing with it. Pairing closes itself after
+    /// ten minutes without an attempt; calling this again while it is open
+    /// keeps it open and changes nothing else.
+    async fn start_flow_pairing() -> Result<(), FlowPairingCommandError>;
+    /// Start pairing with `target`. Refused while another attempt runs; after
+    /// [`FlowPairingPhase::Paired`] or [`FlowPairingPhase::Failed`] it starts
+    /// a new attempt.
+    async fn pair_flow_peer(target: FlowPairTarget) -> Result<(), FlowPairingCommandError>;
+    /// The user confirmed that both computers show the same code, in
+    /// [`FlowPairingPhase::ShowingCode`].
+    async fn confirm_flow_pairing() -> Result<(), FlowPairingCommandError>;
+    /// End the current attempt, telling the other computer the user
+    /// cancelled, or dismiss its result. Pairing stays open and shows the
+    /// nearby computers again.
+    async fn cancel_flow_pairing() -> Result<(), FlowPairingCommandError>;
+    /// Close pairing, cancelling an attempt in progress.
+    async fn stop_flow_pairing();
+    /// Report that the pointer left every slot of the ring, so releasing the
+    /// held trigger cancels instead of choosing the slot last reported by
+    /// [`Agent::action_ring_hover`].
+    async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
 }

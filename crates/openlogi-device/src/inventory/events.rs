@@ -22,6 +22,8 @@
 //!
 //! [`PairedDevice::settings_revision`]: openlogi_core::device::PairedDevice::settings_revision
 
+mod lock_keys;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -33,11 +35,13 @@ use hidpp::feature::backlight::{
 };
 use hidpp::feature::battery_status::BatteryStatusFeature;
 use hidpp::feature::battery_voltage::BatteryVoltageFeature;
+use hidpp::feature::disable_keys::DisableKeysFeature;
 use hidpp::feature::extended_dpi::ExtendedDpiFeature;
 use hidpp::feature::extended_report_rate::ExtendedReportRateFeature;
 use hidpp::feature::fn_inversion::{
     FnInversionMultiHostFeature, FnInversionWithDefaultStateFeature,
 };
+use hidpp::feature::hires_wheel::{self, HiResWheelEvent};
 use hidpp::feature::lock_key_state::{LockKeyStateFeature, LockKeys};
 use hidpp::feature::multi_platform::PlatformChange;
 use hidpp::feature::unified_battery::BatteryEvent;
@@ -51,6 +55,7 @@ use tokio::sync::Notify;
 use tokio::sync::{mpsc, watch};
 use tracing::debug;
 
+use self::lock_keys::{LockKeyState, ReadConnection};
 use crate::ReceiverProtocol;
 
 /// A HID++ lifecycle source that requested authoritative inventory
@@ -76,12 +81,17 @@ pub enum HidppEventSource {
     /// Fn lock changing on the device, as Fn+Esc does.
     FnInversion,
     /// A mouse's `ExtendedAdjustableDpi` (`0x2202`) feature reported its
-    /// sensor DPI changing on the device, as a DPI button does.
+    /// sensor DPI changing on the device, as a DPI button does, or a sensor
+    /// calibration finishing.
     ExtendedDpi,
     /// A keyboard's `MultiPlatform` (`0x4531`) feature reported its key
     /// layout platform changing on the device, as a platform key combination
     /// does.
     MultiPlatform,
+    /// A keyboard's `DisableKeys` (`0x4521`) feature reported its disabled-key
+    /// set changing without a request from this host, as software on another
+    /// host does.
+    DisableKeys,
     /// A mouse's `ExtendedAdjustableReportRate` (`0x8061`) feature reported
     /// its report rate changing on the device.
     ExtendedReportRate,
@@ -89,6 +99,10 @@ pub enum HidppEventSource {
     /// changing on the device — the backlight keys, the ambient-light
     /// sensor, or the battery.
     Backlight,
+    /// A mouse's `HiResWheel` (`0x2121`) feature reported its wheel switching
+    /// between ratchet and free-spin on the device. The wheel mode a client
+    /// shows is the SmartShift one, which the client re-reads.
+    HiResWheelRatchet,
 }
 
 impl HidppEventSource {
@@ -100,8 +114,10 @@ impl HidppEventSource {
             Self::FnInversion
                 | Self::ExtendedDpi
                 | Self::MultiPlatform
+                | Self::DisableKeys
                 | Self::ExtendedReportRate
                 | Self::Backlight
+                | Self::HiResWheelRatchet
         )
     }
 }
@@ -335,9 +351,9 @@ pub(crate) fn observed_event_channel() -> (EventNotifier, EventReceiver, EventOb
 /// measurement — broadcasts its changes, so each has an index here. So do the
 /// settings a user can change on the device itself: Fn lock (`0x40a2`,
 /// `0x40a3`), extended DPI (`0x2202`), the keyboard platform (`0x4531`), the
-/// extended report rate (`0x8061`) and the keyboard backlight (`0x1982`).
-/// So do the keyboard's lock keys (`0x4220`), for the on-screen indicator
-/// only.
+/// keyboard's disabled keys (`0x4521`), the extended report rate (`0x8061`),
+/// the keyboard backlight (`0x1982`) and the wheel's ratchet (`0x2121`). So
+/// do the keyboard's lock keys (`0x4220`), for the on-screen indicator only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct EventFeatureIndices {
     pub(super) wireless_status: Option<u8>,
@@ -349,9 +365,11 @@ pub(super) struct EventFeatureIndices {
     pub(super) fn_inversion_multi_host: Option<u8>,
     pub(super) extended_dpi: Option<u8>,
     pub(super) multi_platform: Option<u8>,
+    pub(super) disable_keys: Option<u8>,
     pub(super) extended_report_rate: Option<u8>,
     pub(super) backlight: Option<u8>,
     pub(super) lock_key_state: Option<u8>,
+    pub(super) hires_wheel: Option<u8>,
 }
 
 impl EventFeatureIndices {
@@ -371,9 +389,11 @@ impl EventFeatureIndices {
                 0x40a3 => indices.fn_inversion_multi_host = Some(index),
                 0x2202 => indices.extended_dpi = Some(index),
                 0x4531 => indices.multi_platform = Some(index),
+                0x4521 => indices.disable_keys = Some(index),
                 0x8061 => indices.extended_report_rate = Some(index),
                 0x1982 => indices.backlight = Some(index),
                 0x4220 => indices.lock_key_state = Some(index),
+                0x2121 => indices.hires_wheel = Some(index),
                 _ => {}
             }
         }
@@ -426,8 +446,11 @@ impl EventFeatureIndices {
         {
             return Some(HidppEventSource::FnInversion);
         }
+        // A calibration result can leave the sensor different from its last
+        // read just as a DPI button can.
         if self.extended_dpi == Some(header.feature_index)
-            && ExtendedDpiFeature::is_parameters_broadcast(function_id)
+            && (ExtendedDpiFeature::is_parameters_broadcast(function_id)
+                || ExtendedDpiFeature::is_calibration_broadcast(function_id))
         {
             return Some(HidppEventSource::ExtendedDpi);
         }
@@ -438,6 +461,14 @@ impl EventFeatureIndices {
         {
             return Some(HidppEventSource::MultiPlatform);
         }
+        // Only the report's function is trusted. Options+ reads byte 0 as the
+        // new mask, but that layout is unconfirmed, so the report only says
+        // a re-read is due.
+        if self.disable_keys == Some(header.feature_index)
+            && DisableKeysFeature::is_state_broadcast(function_id)
+        {
+            return Some(HidppEventSource::DisableKeys);
+        }
         if self.extended_report_rate == Some(header.feature_index)
             && ExtendedReportRateFeature::is_rate_broadcast(function_id)
         {
@@ -447,6 +478,15 @@ impl EventFeatureIndices {
             && BacklightFeature::is_info_broadcast(function_id)
         {
             return Some(HidppEventSource::Backlight);
+        }
+        // Only the ratchet switch: a movement report is input, not a setting.
+        if self.hires_wheel == Some(header.feature_index)
+            && matches!(
+                hires_wheel::decode_event(message, header.device_index, header.feature_index),
+                Some(HiResWheelEvent::RatchetSwitch(_))
+            )
+        {
+            return Some(HidppEventSource::HiResWheelRatchet);
         }
         None
     }
@@ -460,28 +500,9 @@ struct DeviceEvents {
     /// channel. Owned here, never reset by [`EventSubscriptionHandle::register_device`]:
     /// a re-probe does not undo a change the user made on the device.
     settings_revision: u64,
-    /// The device's last lock-key state, to tell which key a `0x4220`
-    /// broadcast changed. `None` while unknown: then a broadcast only records
-    /// its state, because no key can be named as changed.
-    lock_keys: Option<LockKeys>,
-    /// Whether the lock state was read since the device came online. One
-    /// attempt per connection: a failed read is not retried on every
-    /// reconciliation, and the next broadcast records the state instead.
-    lock_keys_read: bool,
-    /// How often the device came back since it was registered, so a
-    /// lock-state read started before a comeback does not record its answer
-    /// after it.
-    lock_keys_connection: u64,
-}
-
-impl DeviceEvents {
-    /// Forget the lock state: the device was away, and its keys may have
-    /// changed meanwhile, so the next scan reads them again.
-    fn forget_lock_keys(&mut self) {
-        self.lock_keys = None;
-        self.lock_keys_read = false;
-        self.lock_keys_connection = self.lock_keys_connection.wrapping_add(1);
-    }
+    /// The device's lock-key state, to tell which key a `0x4220` broadcast
+    /// changed.
+    lock_keys: LockKeyState,
 }
 
 /// A lock-state read in flight: which device it asks, and on which of its
@@ -490,7 +511,7 @@ impl DeviceEvents {
 struct LockKeyRead {
     device_index: u8,
     feature_index: u8,
-    connection: u64,
+    connection: ReadConnection,
 }
 
 struct SubscriptionState {
@@ -523,7 +544,10 @@ impl SubscriptionState {
             }
             // The slot connected or dropped between scans, which may never
             // see it offline.
-            self.forget_lock_keys(v10::Message::from(raw).header().device_index);
+            self.update_lock_keys(
+                v10::Message::from(raw).header().device_index,
+                LockKeyState::forget,
+            );
             return Some(HidppEventSource::ReceiverConnection);
         }
 
@@ -541,7 +565,7 @@ impl SubscriptionState {
             .and_then(|device| device.features.recognizes(&message))?;
         if source == HidppEventSource::WirelessDeviceStatus {
             // A reconnection, which the scans may never see as offline.
-            self.forget_lock_keys(device_index);
+            self.update_lock_keys(device_index, LockKeyState::forget);
         }
         if source.changes_settings() {
             // Bumped before the reconciliation request is sent, so the
@@ -599,7 +623,7 @@ impl SubscriptionState {
             .unwrap_or_else(PoisonError::into_inner)
             .iter_mut()
             .find(|device| is_lock_broadcast(device))
-            .and_then(|device| device.lock_keys.replace(new));
+            .and_then(|device| device.lock_keys.record_broadcast(new));
         if let Some(old) = old {
             for update in LockKeyUpdate::changes(header.device_index, old, new) {
                 self.notifier.notify_lock_key(update);
@@ -608,8 +632,9 @@ impl SubscriptionState {
         true
     }
 
-    /// [`DeviceEvents::forget_lock_keys`] for `device_index`, if registered.
-    fn forget_lock_keys(&self, device_index: u8) {
+    /// Apply `transition` to the lock-key state of `device_index`, if
+    /// registered.
+    fn update_lock_keys(&self, device_index: u8, transition: impl FnOnce(&mut LockKeyState)) {
         if let Some(device) = self
             .devices
             .write()
@@ -617,7 +642,7 @@ impl SubscriptionState {
             .iter_mut()
             .find(|device| device.device_index == device_index)
         {
-            device.forget_lock_keys();
+            transition(&mut device.lock_keys);
         }
     }
 }
@@ -649,15 +674,13 @@ impl EventSubscriptionHandle {
                 device_index,
                 features,
                 settings_revision: 0,
-                lock_keys: None,
-                lock_keys_read: false,
-                lock_keys_connection: 0,
+                lock_keys: LockKeyState::default(),
             });
         }
     }
 
-    /// The read to start for an `online` `device_index` whose lock state has
-    /// not been read since it came online: the cue to read it once.
+    /// The read to start for an `online` `device_index` whose lock state is
+    /// still unread on this connection: the cue to read it once.
     /// An offline device has its state forgotten instead: its keys may change
     /// before it comes back, so the next connection reads them again.
     fn lock_keys_to_read(&self, device_index: u8, online: bool) -> Option<LockKeyRead> {
@@ -670,36 +693,24 @@ impl EventSubscriptionHandle {
             .iter_mut()
             .find(|device| device.device_index == device_index)?;
         if !online {
-            device.forget_lock_keys();
+            device.lock_keys.forget();
             return None;
         }
         let feature_index = device.features.lock_key_state?;
-        if device.lock_keys_read {
-            return None;
-        }
-        device.lock_keys_read = true;
+        let connection = device.lock_keys.start_read()?;
         Some(LockKeyRead {
             device_index,
             feature_index,
-            connection: device.lock_keys_connection,
+            connection,
         })
     }
 
-    /// Record the lock state `read` answered, unless a broadcast recorded a
-    /// state while the read was in flight, or the device came back meanwhile:
-    /// then the answer is from the connection before.
+    /// Record the lock state `read` answered, as
+    /// [`LockKeyState::record_read_answer`] allows.
     fn record_lock_keys(&self, read: LockKeyRead, keys: LockKeys) {
-        if let Some(device) = self
-            .state
-            .devices
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter_mut()
-            .find(|device| device.device_index == read.device_index)
-            && device.lock_keys_connection == read.connection
-        {
-            device.lock_keys.get_or_insert(keys);
-        }
+        self.state.update_lock_keys(read.device_index, |state| {
+            state.record_read_answer(read.connection, keys);
+        });
     }
 
     /// Read the lock state of an `online` `device_index` once per connection,
@@ -718,7 +729,12 @@ impl EventSubscriptionHandle {
             LockKeyStateFeature::new(Arc::clone(channel), device_index, read.feature_index);
         match feature.get_lock_state().await {
             Ok(keys) => self.record_lock_keys(read, keys),
-            Err(error) => debug!(device_index, ?error, "lock-key state read failed"),
+            Err(error) => {
+                debug!(device_index, ?error, "lock-key state read failed");
+                self.state.update_lock_keys(device_index, |state| {
+                    state.record_read_failure(read.connection);
+                });
+            }
         }
     }
 
@@ -828,9 +844,11 @@ mod tests {
                 fn_inversion_multi_host: None,
                 extended_dpi: None,
                 multi_platform: None,
+                disable_keys: None,
                 extended_report_rate: None,
                 backlight: None,
                 lock_key_state: None,
+                hires_wheel: None,
             }
         );
     }
@@ -861,9 +879,7 @@ mod tests {
         state.devices.write().unwrap().push(DeviceEvents {
             device_index: 2,
             settings_revision: 0,
-            lock_keys: None,
-            lock_keys_read: false,
-            lock_keys_connection: 0,
+            lock_keys: LockKeyState::default(),
             features: EventFeatureIndices {
                 wireless_status: Some(5),
                 unified_battery: None,
@@ -874,9 +890,11 @@ mod tests {
                 fn_inversion_multi_host: None,
                 extended_dpi: None,
                 multi_platform: None,
+                disable_keys: None,
                 extended_report_rate: None,
                 backlight: None,
                 lock_key_state: None,
+                hires_wheel: None,
             },
         });
         state.receiver_snapshot_depth.store(1, Ordering::Release);
@@ -903,9 +921,7 @@ mod tests {
         state.devices.write().unwrap().push(DeviceEvents {
             device_index: 3,
             settings_revision: 0,
-            lock_keys: None,
-            lock_keys_read: false,
-            lock_keys_connection: 0,
+            lock_keys: LockKeyState::default(),
             features: EventFeatureIndices {
                 wireless_status: Some(5),
                 unified_battery: Some(7),
@@ -916,9 +932,11 @@ mod tests {
                 fn_inversion_multi_host: None,
                 extended_dpi: None,
                 multi_platform: None,
+                disable_keys: None,
                 extended_report_rate: None,
                 backlight: None,
                 lock_key_state: None,
+                hires_wheel: None,
             },
         });
 
@@ -974,9 +992,7 @@ mod tests {
         state.devices.write().unwrap().push(DeviceEvents {
             device_index: 0xff,
             settings_revision: 0,
-            lock_keys: None,
-            lock_keys_read: false,
-            lock_keys_connection: 0,
+            lock_keys: LockKeyState::default(),
             features: EventFeatureIndices {
                 wireless_status: None,
                 unified_battery: None,
@@ -987,9 +1003,11 @@ mod tests {
                 fn_inversion_multi_host: None,
                 extended_dpi: None,
                 multi_platform: None,
+                disable_keys: None,
                 extended_report_rate: None,
                 backlight: None,
                 lock_key_state: None,
+                hires_wheel: None,
             },
         });
         let event = |function_id: u8, software_id: u8, bytes: [u8; 3]| {
@@ -1049,9 +1067,7 @@ mod tests {
         state.devices.write().unwrap().push(DeviceEvents {
             device_index: 1,
             settings_revision: 0,
-            lock_keys: None,
-            lock_keys_read: false,
-            lock_keys_connection: 0,
+            lock_keys: LockKeyState::default(),
             features: EventFeatureIndices {
                 battery_status: Some(4),
                 battery_voltage: Some(6),
@@ -1178,13 +1194,19 @@ mod tests {
         .into();
         assert_eq!(state.decode(short, false), None);
         assert_eq!(handle.settings_revision(1), 2);
-        // 0x2202: the parameters broadcast, not a calibration result.
-        assert_eq!(
-            state.decode(long(1, 6, 0, 0), false),
-            Some(HidppEventSource::ExtendedDpi)
-        );
-        assert_eq!(state.decode(long(1, 6, 1, 0), false), None);
-        assert_eq!(handle.settings_revision(1), 3);
+        // 0x2202: the parameters broadcast and the calibration result, no
+        // other function.
+        for (function_id, revision) in [(0, 3), (1, 4)] {
+            assert_eq!(
+                state.decode(long(1, 6, function_id, 0), false),
+                Some(HidppEventSource::ExtendedDpi)
+            );
+            assert_eq!(handle.settings_revision(1), revision);
+        }
+        assert_eq!(state.decode(long(1, 6, 2, 0), false), None);
+        // A reply to our own calibration request is not a result.
+        assert_eq!(state.decode(long(1, 6, 1, 0xd), false), None);
+        assert_eq!(handle.settings_revision(1), 4);
 
         // Our own traffic is not a device-side change: a matched reply, or a
         // message carrying a software id.
@@ -1195,16 +1217,66 @@ mod tests {
             state.decode(long(1, 7, 0, 0), false),
             Some(HidppEventSource::BatteryStatus)
         );
-        assert_eq!(handle.settings_revision(1), 3);
+        assert_eq!(handle.settings_revision(1), 4);
 
         // A re-probe re-registers the device; the change it already made
         // stands.
         handle.register_device(1, features);
-        assert_eq!(handle.settings_revision(1), 3);
+        assert_eq!(handle.settings_revision(1), 4);
         // The revision is per device index, and an unknown index has none.
         assert_eq!(handle.settings_revision(2), 0);
         assert_eq!(state.decode(long(3, 5, 0, 0), false), None);
         assert_eq!(handle.settings_revision(3), 0);
+    }
+
+    /// The mode-shift button switching the wheel between ratchet and
+    /// free-spin sends a `0x2121` ratchet-switch broadcast. It bumps the
+    /// revision, so a client re-reads SmartShift. A movement report on the
+    /// same index is input, not a setting.
+    #[test]
+    fn a_wheel_ratchet_switch_bumps_the_revision() {
+        let mouse = EventFeatureIndices::from_feature_ids(&[0x0001, 0x0003, 0x2121]);
+        assert_eq!(mouse.hires_wheel, Some(3));
+        let state = state(Some(ReceiverProtocol::Bolt));
+        let handle = EventSubscriptionHandle {
+            state: Arc::clone(&state),
+        };
+        handle.register_device(1, mouse);
+        let header = |function_id: u8, software_id: u8| v20::MessageHeader {
+            device_index: 1,
+            feature_index: 3,
+            function_id: U4::from_lo(function_id),
+            software_id: U4::from_lo(software_id),
+        };
+        let mut payload = [0; 16];
+        payload[0] = 1;
+        let ratchet = v20::Message::Long(header(1, 0), payload).into();
+        let freespin = v20::Message::Short(header(1, 0), [0, 0, 0]).into();
+
+        assert_eq!(
+            state.decode(freespin, false),
+            Some(HidppEventSource::HiResWheelRatchet)
+        );
+        assert_eq!(
+            state.decode(ratchet, false),
+            Some(HidppEventSource::HiResWheelRatchet)
+        );
+        assert_eq!(handle.settings_revision(1), 2);
+
+        // Low resolution, 1 period, deltaV = -1.
+        let mut movement = [0; 16];
+        movement[..3].copy_from_slice(&[1, 0xff, 0xff]);
+        assert_eq!(
+            state.decode(v20::Message::Long(header(0, 0), movement).into(), false),
+            None
+        );
+        // Our own traffic: a matched reply, or a message with a software id.
+        assert_eq!(state.decode(ratchet, true), None);
+        assert_eq!(
+            state.decode(v20::Message::Long(header(1, 0xd), payload).into(), false),
+            None
+        );
+        assert_eq!(handle.settings_revision(1), 2);
     }
 
     #[test]
@@ -1242,6 +1314,90 @@ mod tests {
         assert_eq!(state.decode(report(2, 0), true), None);
         assert_eq!(state.decode(report(2, 0xd), false), None);
         assert_eq!(handle.settings_revision(1), 2);
+    }
+
+    #[test]
+    fn disabled_key_reports_are_change_hints_that_bump_the_revision() {
+        let keyboard = EventFeatureIndices::from_feature_ids(&[0x0001, 0x0003, 0x4531, 0x4521]);
+        assert_eq!(keyboard.disable_keys, Some(4));
+        assert_eq!(keyboard.multi_platform, Some(3));
+
+        let state = state(Some(ReceiverProtocol::Bolt));
+        let handle = EventSubscriptionHandle {
+            state: Arc::clone(&state),
+        };
+        handle.register_device(1, keyboard);
+        let report = |function_id: u8, software_id: u8, payload: [u8; 3]| {
+            v20::Message::Short(
+                v20::MessageHeader {
+                    device_index: 1,
+                    feature_index: 4,
+                    function_id: U4::from_lo(function_id),
+                    software_id: U4::from_lo(software_id),
+                },
+                payload,
+            )
+            .into()
+        };
+
+        // Options+ takes an unsolicited function-2 report as a change. Its
+        // bytes are unconfirmed, so none of them decides anything: an empty
+        // mask, a known one and unknown bits are all the same hint.
+        for (payload, revision) in [
+            ([0x00, 0x00, 0x00], 1),
+            ([0x11, 0x00, 0x00], 2),
+            ([0xe0, 0xff, 0xff], 3),
+        ] {
+            assert_eq!(
+                state.decode(report(2, 0, payload), false),
+                Some(HidppEventSource::DisableKeys),
+                "{payload:02x?}"
+            );
+            assert_eq!(handle.settings_revision(1), revision);
+        }
+        // A long report is the same hint.
+        let long = v20::Message::Long(
+            v20::MessageHeader {
+                device_index: 1,
+                feature_index: 4,
+                function_id: U4::from_lo(2),
+                software_id: U4::from_lo(0),
+            },
+            [0x01; 16],
+        )
+        .into();
+        assert_eq!(
+            state.decode(long, false),
+            Some(HidppEventSource::DisableKeys)
+        );
+        assert_eq!(handle.settings_revision(1), 4);
+
+        // Only function 2 is the change: not the capability and mask reads
+        // (functions 0 and 1), and not a function the feature does not have.
+        for function_id in [0, 1, 3] {
+            assert_eq!(
+                state.decode(report(function_id, 0, [0x01, 0, 0]), false),
+                None,
+                "function {function_id}"
+            );
+        }
+        // Our own write's reply is not a change made elsewhere: it is matched
+        // to its request, and it carries our software id.
+        assert_eq!(state.decode(report(2, 0, [0x01, 0, 0]), true), None);
+        assert_eq!(state.decode(report(2, 0xd, [0x01, 0, 0]), false), None);
+        // A feature index the table does not hold is not this feature.
+        let unknown_index = v20::Message::Short(
+            v20::MessageHeader {
+                device_index: 1,
+                feature_index: 5,
+                function_id: U4::from_lo(2),
+                software_id: U4::from_lo(0),
+            },
+            [0x01, 0, 0],
+        )
+        .into();
+        assert_eq!(state.decode(unknown_index, false), None);
+        assert_eq!(handle.settings_revision(1), 4);
     }
 
     #[test]
@@ -1489,15 +1645,22 @@ mod tests {
             None,
             "nothing is read offline"
         );
-        assert_eq!(state.decode(lock_report(0, 0x02), false), None);
-        assert_eq!(drain(&mut updates), []);
         let read = handle.lock_keys_to_read(1, true).expect("read again");
 
-        // That broadcast already recorded Caps Lock on, so a read answering
-        // later with the older state does not replace it.
+        // A broadcast while the read is in flight records Caps Lock on, and
+        // names nothing: the old state is gone. The read answering later
+        // with the older state does not replace it.
+        assert_eq!(state.decode(lock_report(0, 0x02), false), None);
+        assert_eq!(drain(&mut updates), []);
         handle.record_lock_keys(read, LockKeys::empty());
         assert_eq!(state.decode(lock_report(0, 0x00), false), None);
         assert_eq!(drain(&mut updates), [(LockKey::CapsLock, false)]);
+
+        // A broadcast before the read already tells the whole state, so that
+        // connection reads nothing.
+        assert_eq!(handle.lock_keys_to_read(1, false), None);
+        assert_eq!(state.decode(lock_report(0, 0x02), false), None);
+        assert_eq!(handle.lock_keys_to_read(1, true), None);
     }
 
     #[test]
@@ -1562,18 +1725,19 @@ mod tests {
             state.decode(connection, false),
             Some(HidppEventSource::ReceiverConnection)
         );
-        // The old state is gone: a broadcast names no key, it only records.
+        // The old state is gone: the next scan reads it again, and a
+        // broadcast meanwhile names no key, it only records.
+        assert!(handle.lock_keys_to_read(1, true).is_some(), "read again");
         assert_eq!(state.decode(lock_report(0, 0x00), false), None);
         assert_eq!(drain(&mut updates), []);
-        assert!(handle.lock_keys_to_read(1, true).is_some(), "read again");
 
         assert_eq!(
             state.decode(reconnection(1, 4), false),
             Some(HidppEventSource::WirelessDeviceStatus)
         );
+        assert!(handle.lock_keys_to_read(1, true).is_some(), "read again");
         assert_eq!(state.decode(lock_report(0, 0x02), false), None);
         assert_eq!(drain(&mut updates), []);
-        assert!(handle.lock_keys_to_read(1, true).is_some(), "read again");
     }
 
     /// A read can answer after its device came back. That answer is from the
