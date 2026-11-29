@@ -614,10 +614,36 @@ fn reconcile_xdg_autostart(enabled: bool) -> io::Result<()> {
     reconcile_xdg_autostart_at(&path, enabled)
 }
 
+/// `path` with `.tmp` appended. Appended, not swapped for the extension: two
+/// attempts must not share a staged file.
+fn staged_xdg_autostart_path(path: &Path) -> PathBuf {
+    let mut staged = path.as_os_str().to_owned();
+    staged.push(".tmp");
+    PathBuf::from(staged)
+}
+
+/// Written beside `path`, synced, and renamed into place, so a reader never
+/// sees a partial entry and a failed publish leaves the final path absent or
+/// unchanged.
+fn publish_xdg_autostart_at(path: &Path, contents: &str) -> io::Result<()> {
+    let staged = staged_xdg_autostart_path(path);
+    {
+        use std::io::Write as _;
+        let mut file = std::fs::File::create(&staged)?;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&staged, path)
+}
+
 /// [`reconcile_xdg_autostart`] over an injectable path so every state
 /// transition can be unit-tested without touching the user's home directory.
 fn reconcile_xdg_autostart_at(path: &Path, enabled: bool) -> io::Result<()> {
-    let current = std::fs::read_to_string(path).ok();
+    let current = match std::fs::read_to_string(path) {
+        Ok(contents) => Some(contents),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
 
     if current
         .as_deref()
@@ -639,7 +665,7 @@ fn reconcile_xdg_autostart_at(path: &Path, enabled: bool) -> io::Result<()> {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(path, want)?;
+            publish_xdg_autostart_at(path, want)?;
             info!(path = %path.display(), "XDG autostart entry written");
         }
         (None, Some(_)) => {

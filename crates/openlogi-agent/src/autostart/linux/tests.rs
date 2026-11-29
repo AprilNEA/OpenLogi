@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
+
 #[test]
 fn rendered_unit_targets_agent_and_restarts_on_failure() {
     let body = render_unit("/usr/bin/openlogi-agent");
@@ -629,6 +632,111 @@ fn xdg_autostart_reconcile_writes_and_removes_generated_entry() {
     // Disabling again when already absent is a no-op.
     reconcile_xdg_autostart_at(&entry, false).expect("disable when absent");
     assert!(!entry.exists());
+}
+
+#[test]
+fn xdg_autostart_failed_publication() {
+    let dir = TempDir::new("xdg-failed-publication");
+
+    // A parent that cannot be a directory must not leave a torn file behind.
+    let blocked_parent = dir.path("blocked-parent");
+    std::fs::write(&blocked_parent, b"not a directory").expect("write blocker");
+    let absent_target = dir.path("blocked-parent/openlogi-agent.desktop");
+    assert!(!absent_target.exists());
+    assert!(reconcile_xdg_autostart_at(&absent_target, true).is_err());
+    assert!(!absent_target.exists());
+    assert!(
+        !staged_xdg_autostart_path(&absent_target).exists(),
+        "a failed publish must not leave a staged file behind"
+    );
+
+    // A present generated entry must survive a failed disable attempt.
+    let keep_dir = dir.path("keep");
+    std::fs::create_dir_all(&keep_dir).expect("keep dir");
+    let existing = keep_dir.join(AUTOSTART_ENTRY_NAME);
+    let generated = render_xdg_autostart();
+    std::fs::write(&existing, &generated).expect("write generated entry");
+    let before = std::fs::read_to_string(&existing).expect("read generated entry");
+    #[cfg(unix)]
+    {
+        let mut perms = std::fs::metadata(&keep_dir)
+            .expect("keep dir metadata")
+            .permissions();
+        perms.set_mode(0o555);
+        std::fs::set_permissions(&keep_dir, perms).expect("seal keep dir");
+    }
+    #[cfg(not(unix))]
+    return;
+    assert!(reconcile_xdg_autostart_at(&existing, false).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&existing).expect("entry preserved"),
+        before,
+        "a failed publish must not change the final file"
+    );
+    assert_eq!(std::fs::read_to_string(&existing).unwrap(), generated);
+}
+
+#[cfg(unix)]
+#[test]
+fn xdg_autostart_unreadable_entry_preserved() {
+    let dir = TempDir::new("xdg-unreadable");
+    let entry = dir.path(AUTOSTART_ENTRY_NAME);
+    let custom = "[Desktop Entry]\nType=Application\nExec=/usr/local/bin/openlogi-agent\n";
+    std::fs::write(&entry, custom).expect("write custom entry");
+
+    let mut perms = std::fs::metadata(&entry)
+        .expect("entry metadata")
+        .permissions();
+    perms.set_mode(0o000);
+    std::fs::set_permissions(&entry, perms).expect("make entry unreadable");
+
+    let error = reconcile_xdg_autostart_at(&entry, true).expect_err("unreadable entry");
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+
+    let mut restore = std::fs::metadata(&entry)
+        .expect("entry metadata")
+        .permissions();
+    restore.set_mode(0o600);
+    std::fs::set_permissions(&entry, restore).expect("restore entry permissions");
+    assert_eq!(
+        std::fs::read_to_string(&entry).expect("custom entry preserved"),
+        custom
+    );
+}
+
+/// Production path: `linux::reconcile` must install the XDG autostart entry.
+/// Counter-proof: removing the `reconcile_xdg_autostart` call in
+/// [`super::reconcile`] leaves this test failing while the direct
+/// `reconcile_xdg_autostart_at` tests still pass.
+#[test]
+fn linux_reconcile_manages_xdg_autostart() {
+    const TEST: &str = "autostart::linux::tests::linux_reconcile_manages_xdg_autostart";
+    const CHILD: &str = "OPENLOGI_LINUX_RECONCILE_XDG_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let config = tempfile::tempdir().expect("isolated config home");
+        let data = tempfile::tempdir().expect("isolated data home");
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", TEST, "--nocapture"])
+            .env(CHILD, "1")
+            .env("XDG_CONFIG_HOME", config.path())
+            .env("XDG_DATA_HOME", data.path())
+            .output()
+            .expect("isolated reconcile subprocess");
+        assert!(
+            output.status.success(),
+            "reconcile subprocess failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let entry = config.path().join("autostart").join(AUTOSTART_ENTRY_NAME);
+        assert_eq!(
+            std::fs::read_to_string(&entry).expect("XDG autostart entry exists"),
+            render_xdg_autostart()
+        );
+        return;
+    }
+
+    reconcile(true);
 }
 
 #[test]
