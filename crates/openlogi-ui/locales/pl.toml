@@ -750,6 +750,7 @@ keyboard_lighting_description = "Stosowane przez OpenLogi, gdy działa; nie jest
 [action_ring]
 actions_ring = "Pierścień akcji"
 action_ring_description = "Skonfiguruj osiem akcji wyświetlanych wokół wskaźnika."
+arrange_hint = "Drag an action onto another to swap them, or between two to move it there."
 enable_ring = "Show ring on button press"
 open_at_the_current_cursor_position = "Otwórz w bieżącym położeniu wskaźnika."
 haptic_feedback = "Reakcja haptyczna"

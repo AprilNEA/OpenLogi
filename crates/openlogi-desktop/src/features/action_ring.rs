@@ -142,6 +142,12 @@ impl Render for ActionRingPanel {
                             .text_caption()
                             .text_color(pal.text_muted)
                             .child(tr!("action_ring.action_ring_description")),
+                    )
+                    .child(
+                        div()
+                            .text_caption()
+                            .text_color(pal.text_muted)
+                            .child(tr!("action_ring.arrange_hint")),
                     ),
             )
             .child(

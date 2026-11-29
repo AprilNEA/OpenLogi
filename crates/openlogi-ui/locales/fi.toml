@@ -750,6 +750,7 @@ keyboard_lighting_description = "OpenLogi käyttää sitä ollessaan käynnissä
 [action_ring]
 actions_ring = "Toimintorengas"
 action_ring_description = "Määritä osoittimen ympärillä näkyvät kahdeksan toimintoa."
+arrange_hint = "Drag an action onto another to swap them, or between two to move it there."
 enable_ring = "Show ring on button press"
 open_at_the_current_cursor_position = "Avaa osoittimen nykyiseen sijaintiin."
 haptic_feedback = "Haptinen palaute"

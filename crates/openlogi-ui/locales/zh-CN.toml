@@ -750,6 +750,7 @@ keyboard_lighting_description = "由 OpenLogi 在运行时应用，不保存在�
 [action_ring]
 actions_ring = "操作环"
 action_ring_description = "配置显示在指针周围的八个操作。"
+arrange_hint = "Drag an action onto another to swap them, or between two to move it there."
 enable_ring = "Show ring on button press"
 open_at_the_current_cursor_position = "在指针当前位置打开。"
 haptic_feedback = "触觉反馈"

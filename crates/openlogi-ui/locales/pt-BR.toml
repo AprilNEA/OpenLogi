@@ -750,6 +750,7 @@ keyboard_lighting_description = "Aplicada pelo OpenLogi enquanto ele está em ex
 [action_ring]
 actions_ring = "Anel de ações"
 action_ring_description = "Configure as oito ações exibidas ao redor do ponteiro."
+arrange_hint = "Drag an action onto another to swap them, or between two to move it there."
 enable_ring = "Show ring on button press"
 open_at_the_current_cursor_position = "Abrir na posição atual do ponteiro."
 haptic_feedback = "Resposta tátil"

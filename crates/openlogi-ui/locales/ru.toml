@@ -750,6 +750,7 @@ keyboard_lighting_description = "Применяется OpenLogi, пока он 
 [action_ring]
 actions_ring = "Кольцо действий"
 action_ring_description = "Настройте восемь действий, отображаемых вокруг указателя."
+arrange_hint = "Drag an action onto another to swap them, or between two to move it there."
 enable_ring = "Show ring on button press"
 open_at_the_current_cursor_position = "Открывать в текущем положении указателя."
 haptic_feedback = "Тактильная отдача"

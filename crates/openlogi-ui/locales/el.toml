@@ -750,6 +750,7 @@ keyboard_lighting_description = "Εφαρμόζεται από το OpenLogi ό�
 [action_ring]
 actions_ring = "Δακτύλιος ενεργειών"
 action_ring_description = "Ρυθμίστε τις οκτώ ενέργειες που εμφανίζονται γύρω από τον δείκτη."
+arrange_hint = "Drag an action onto another to swap them, or between two to move it there."
 enable_ring = "Show ring on button press"
 open_at_the_current_cursor_position = "Άνοιγμα στην τρέχουσα θέση του δείκτη."
 haptic_feedback = "Απτική ανάδραση"

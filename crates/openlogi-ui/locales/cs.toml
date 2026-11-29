@@ -750,6 +750,7 @@ keyboard_lighting_description = "Platí, dokud běží OpenLogi; do klávesnice 
 [action_ring]
 actions_ring = "Kruh akcí"
 action_ring_description = "Nastavte osm akcí zobrazených kolem ukazatele."
+arrange_hint = "Drag an action onto another to swap them, or between two to move it there."
 enable_ring = "Show ring on button press"
 open_at_the_current_cursor_position = "Otevřít na aktuální pozici ukazatele."
 haptic_feedback = "Haptická odezva"

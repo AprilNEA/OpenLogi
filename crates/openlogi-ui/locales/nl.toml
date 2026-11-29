@@ -750,6 +750,7 @@ keyboard_lighting_description = "Toegepast door OpenLogi zolang het draait, niet
 [action_ring]
 actions_ring = "Actiering"
 action_ring_description = "Configureer de acht acties die rond de aanwijzer worden weergegeven."
+arrange_hint = "Drag an action onto another to swap them, or between two to move it there."
 enable_ring = "Show ring on button press"
 open_at_the_current_cursor_position = "Openen op de huidige positie van de aanwijzer."
 haptic_feedback = "Haptische feedback"

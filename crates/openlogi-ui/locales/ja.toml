@@ -750,6 +750,7 @@ keyboard_lighting_description = "OpenLogi の実行中に適用され、キー�
 [action_ring]
 actions_ring = "アクションリング"
 action_ring_description = "ポインタの周囲に表示する8つのアクションを設定します。"
+arrange_hint = "Drag an action onto another to swap them, or between two to move it there."
 enable_ring = "Show ring on button press"
 open_at_the_current_cursor_position = "現在のポインタ位置に開きます。"
 haptic_feedback = "触覚フィードバック"
