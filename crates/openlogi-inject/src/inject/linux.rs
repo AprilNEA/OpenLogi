@@ -1205,23 +1205,70 @@ const MPRIS_STATUS_DEADLINE: Duration = Duration::from_millis(250);
 /// The bus calls run on their own thread, in press order, so a slow player
 /// never holds up the button worker that dispatched the action.
 fn mpris_command(command: &'static str) {
-    static WORKER: LazyLock<Option<Mutex<mpsc::Sender<&'static str>>>> = LazyLock::new(|| {
-        let (tx, rx) = mpsc::channel::<&'static str>();
+    if !MEDIA_QUEUE
+        .as_ref()
+        .is_some_and(|queue| queue.push(command))
+    {
+        run_mpris_command(command);
+    }
+}
+
+static MEDIA_QUEUE: LazyLock<Option<MediaQueue>> =
+    LazyLock::new(|| MediaQueue::spawn(run_mpris_command));
+
+/// Wait up to `timeout` for every media command queued so far to finish, for
+/// short-lived callers such as the `inject_action` example that would
+/// otherwise exit before the command reaches the player.
+pub(super) fn flush_media(timeout: Duration) {
+    if let Some(queue) = MEDIA_QUEUE.as_ref()
+        && !queue.flush(timeout)
+    {
+        tracing::warn!("media commands still running after {timeout:?}");
+    }
+}
+
+enum MediaJob {
+    Command(&'static str),
+    Flush(mpsc::SyncSender<()>),
+}
+
+/// A worker thread that runs media commands one at a time, in order.
+struct MediaQueue(Mutex<mpsc::Sender<MediaJob>>);
+
+impl MediaQueue {
+    fn spawn(run: impl Fn(&'static str) + Send + 'static) -> Option<Self> {
+        let (tx, rx) = mpsc::channel::<MediaJob>();
         std::thread::Builder::new()
             .name("openlogi-mpris".into())
-            .spawn(move || rx.into_iter().for_each(run_mpris_command))
+            .spawn(move || {
+                for job in rx {
+                    match job {
+                        MediaJob::Command(command) => run(command),
+                        MediaJob::Flush(done) => drop(done.send(())),
+                    }
+                }
+            })
             .map_err(|e| tracing::warn!("MPRIS worker failed to start: {e}"))
             .ok()?;
-        Some(Mutex::new(tx))
-    });
-    let queued = WORKER.as_ref().is_some_and(|tx| {
-        tx.lock()
+        Some(Self(Mutex::new(tx)))
+    }
+
+    fn send(&self, job: MediaJob) -> bool {
+        self.0
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .send(command)
+            .send(job)
             .is_ok()
-    });
-    if !queued {
-        run_mpris_command(command);
+    }
+
+    fn push(&self, command: &'static str) -> bool {
+        self.send(MediaJob::Command(command))
+    }
+
+    /// Whether every command queued before this call finished within `timeout`.
+    fn flush(&self, timeout: Duration) -> bool {
+        let (done, finished) = mpsc::sync_channel(1);
+        self.send(MediaJob::Flush(done)) && finished.recv_timeout(timeout).is_ok()
     }
 }
 
@@ -1389,7 +1436,7 @@ mod tests {
     use openlogi_core::binding::{HeldKeys, KeyCombo, KeyboardUsage, NativeAction, Shortcut};
 
     use super::{
-        HELPER_PREFIXES, KEY_CAPABILITIES, MprisBus, ScrollOutput, action_scroll,
+        HELPER_PREFIXES, KEY_CAPABILITIES, MediaQueue, MprisBus, ScrollOutput, action_scroll,
         capture_region_mods, combo, desktop_switch_mods, generic_linux_lock_fallback_chord,
         hid_usage_to_linux, hyprland_helper, hyprland_lock_fallback_chord, hyprland_lock_helper,
         hyprland_session_from_signature, key_ev, key_phase_events, modifiers_to_keycodes,
@@ -1477,6 +1524,27 @@ mod tests {
         let unclear = FakeBus::new(&[("chromium.instance1", None, 0), ("spotify", None, 0)]);
         assert_eq!(try_mpris_command(&unclear, "Next", deadline), None);
         assert!(unclear.sent().is_empty());
+    }
+
+    #[test]
+    fn a_flush_waits_for_the_media_commands_queued_before_it() {
+        // A short-lived caller (inject_action) must not exit before a slow
+        // command has reached the player.
+        let ran = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = std::sync::Arc::clone(&ran);
+        let queue = MediaQueue::spawn(move |command| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            log.lock().unwrap().push(command);
+        })
+        .expect("worker starts");
+        assert!(queue.push("PlayPause"));
+        assert!(queue.push("Next"));
+        assert!(queue.flush(std::time::Duration::from_secs(5)));
+        assert_eq!(*ran.lock().unwrap(), ["PlayPause", "Next"]);
+
+        // A command that outlives the timeout is reported, not waited for.
+        assert!(queue.push("Previous"));
+        assert!(!queue.flush(std::time::Duration::from_millis(10)));
     }
 
     #[test]
