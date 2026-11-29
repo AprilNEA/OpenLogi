@@ -1,6 +1,7 @@
 //! Eight-slot Actions Ring editor for the active device.
 
 mod action_icons;
+mod arrange;
 mod editor;
 
 use crate::ui::theme::FocusRingStyle as _;
@@ -25,6 +26,7 @@ use openlogi_core::binding::{
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 
 use self::action_icons::action_icon_path;
+use self::arrange::{DraggedRingSlot, drop_targets};
 use self::editor::{PowerUserInputs, action_library};
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::state::{AppState, StateEvent};
@@ -120,6 +122,7 @@ impl Render for ActionRingPanel {
         );
         let power_user = self.power_user_inputs(window, cx);
         let view = cx.entity();
+        let dragging = cx.has_active_drag();
 
         v_flex()
             .w_full()
@@ -157,7 +160,13 @@ impl Render for ActionRingPanel {
                             .flex_none()
                             .w(px(PREVIEW_SIZE))
                             .gap_4()
-                            .child(ring_preview(&layout, self.selected_slot, &view, pal))
+                            .child(ring_preview(
+                                &layout,
+                                self.selected_slot,
+                                dragging,
+                                &view,
+                                pal,
+                            ))
                             .child(ring_switches(&ring, haptics_supported, pal, cx)),
                     )
                     .child(action_library(
@@ -288,6 +297,7 @@ const PREVIEW_SLOT_SIZE: f32 = 50.0;
 fn ring_preview(
     layout: &ActionRingLayout,
     selected_slot: ActionRingSlot,
+    dragging: bool,
     view: &Entity<ActionRingPanel>,
     pal: Palette,
 ) -> impl IntoElement {
@@ -335,6 +345,7 @@ fn ring_preview(
                 pal,
             )
         }))
+        .when(dragging, |ring| ring.children(drop_targets(view)))
 }
 
 fn slot_button(
@@ -358,9 +369,18 @@ fn slot_button(
     });
     let accessible_label = label.clone();
     let selected_view = view.clone();
+    let dragged = icon_path.map(|icon_path| DraggedRingSlot {
+        slot,
+        icon_path,
+        pal,
+    });
 
     BaseButton::new(("action-ring-slot", index))
         .selected(selected)
+        .debug_selector(move || format!("ring-slot-{slot:?}"))
+        .when_some(dragged, |button, dragged| {
+            button.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+        })
         .absolute()
         .left(px(left))
         .top(px(top))

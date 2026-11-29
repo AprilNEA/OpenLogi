@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use gpui::{TestAppContext, VisualTestContext, size};
+use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, size};
 use openlogi_core::binding::{Action, KeyCombo, RingAction};
 use openlogi_core::config::Config;
 
@@ -115,4 +115,108 @@ fn the_ring_size_segment_sits_under_its_caption(cx: &mut TestAppContext) {
         segment.right() <= row.right(),
         "the segment {segment:?} stays inside the row {row:?}"
     );
+}
+
+/// The panel at full width for a known mouse, so ring edits are saved
+/// under its key. Callers hold `LOCALE_LOCK`: the header's wrapping, and so
+/// the ring's position, depends on the locale a parallel test may set.
+fn draw_panel_for_a_mouse(
+    cx: &mut TestAppContext,
+) -> (Entity<ActionRingPanel>, &mut VisualTestContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        let (commands, _) = tokio::sync::mpsc::unbounded_channel();
+        let resolver = AssetResolver::new();
+        let mice = [crate::state::tests::direct_inventory([
+            0xa3, 0x93, 0xca, 0xe0,
+        ])];
+        let state = cx.new(|_| {
+            AppState::new(Sources {
+                inventories: &mice,
+                ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+            })
+        });
+        AppState::set_global(state, cx);
+    });
+    let (panel, cx) = cx.add_window_view(|_, cx| ActionRingPanel::new(cx));
+    cx.simulate_resize(size(px(1200.), px(1200.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    (panel, cx)
+}
+
+/// Press on `from`, move past the drag threshold, then release over `to`,
+/// which a drag reveals.
+fn drag(cx: &mut VisualTestContext, from: &'static str, to: &'static str) {
+    let start = cx
+        .debug_bounds(from)
+        .expect("the dragged slot renders")
+        .center();
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        start + point(px(12.), px(12.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let end = cx
+        .debug_bounds(to)
+        .expect("a drag shows where the slot can land")
+        .center();
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn ring_actions(cx: &mut VisualTestContext) -> [Option<Action>; 8] {
+    cx.update(|_, cx| {
+        let layout = AppState::try_read(cx)
+            .expect("the state is installed")
+            .current_action_ring_layout();
+        ActionRingSlot::ALL.map(|slot| layout.slots.get(&slot).map(|entry| entry.action().clone()))
+    })
+}
+
+#[gpui::test]
+fn dropping_a_slot_on_another_swaps_them(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (panel, cx) = draw_panel_for_a_mouse(cx);
+    assert!(
+        cx.debug_bounds("ring-drop-onto-Bottom").is_none(),
+        "drop targets appear only while dragging"
+    );
+
+    drag(cx, "ring-slot-Top", "ring-drop-onto-Bottom");
+
+    let actions = ring_actions(cx);
+    assert_eq!(actions[0], Some(Action::PlayPause));
+    assert_eq!(actions[4], Some(Action::Cut));
+    assert_eq!(
+        cx.update(|_, cx| panel.read(cx).selected_slot),
+        ActionRingSlot::Bottom,
+        "the editor follows the dragged action"
+    );
+    assert!(cx.debug_bounds("ring-drop-onto-Bottom").is_none());
+}
+
+#[gpui::test]
+fn dropping_a_slot_between_two_shifts_the_ones_in_between(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (panel, cx) = draw_panel_for_a_mouse(cx);
+
+    drag(cx, "ring-slot-Top", "ring-drop-after-Right");
+
+    assert_eq!(
+        ring_actions(cx)[..4],
+        [
+            Some(Action::Copy),
+            Some(Action::Paste),
+            Some(Action::Cut),
+            Some(Action::BrowserForward),
+        ]
+    );
+    assert_eq!(
+        cx.update(|_, cx| panel.read(cx).selected_slot),
+        ActionRingSlot::Right
+    );
+    assert!(cx.debug_bounds("ring-drop-after-Right").is_none());
 }

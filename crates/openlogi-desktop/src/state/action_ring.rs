@@ -83,7 +83,6 @@ impl AppState {
     /// another slot to swap with it, or into a gap to shift the slots between.
     /// A drop that changes nothing saves nothing, so it cannot create an
     /// application's layout either.
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired to the UI in Task 4"))]
     pub fn commit_action_ring_move(
         &mut self,
         from: ActionRingSlot,
