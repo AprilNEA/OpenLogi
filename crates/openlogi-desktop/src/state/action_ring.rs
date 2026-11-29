@@ -1,7 +1,8 @@
 //! Actions Ring settings and editor scope for the selected device.
 
 use openlogi_core::binding::{
-    ActionRingConfig, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot, RingAction,
+    ActionRingConfig, ActionRingDrop, ActionRingIcon, ActionRingLayout, ActionRingSize,
+    ActionRingSlot, RingAction,
 };
 
 use super::events::StateEvents;
@@ -76,6 +77,22 @@ impl AppState {
         self.edit_action_ring_layout("Actions Ring icon", |layout| {
             layout.set_icon(slot, icon);
         })
+    }
+
+    /// Rearrange the open layout as a drag-and-drop in the editor does: onto
+    /// another slot to swap with it, or into a gap to shift the slots between.
+    /// A drop that changes nothing saves nothing, so it cannot create an
+    /// application's layout either.
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired to the UI in Task 4"))]
+    pub fn commit_action_ring_move(
+        &mut self,
+        from: ActionRingSlot,
+        target: ActionRingDrop,
+    ) -> StateEvents {
+        let Some(moved) = self.current_action_ring_layout().moved(from, target) else {
+            return StateEvents::none();
+        };
+        self.edit_action_ring_layout("Actions Ring arrangement", |layout| *layout = moved)
     }
 
     fn edit_action_ring_layout(
