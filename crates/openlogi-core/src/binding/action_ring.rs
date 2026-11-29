@@ -14,8 +14,10 @@ use thiserror::Error;
 use super::Action;
 use crate::app::{AppAliases, overlay_for, profile_key_for};
 
+mod arrange;
 mod icon;
 
+pub use arrange::ActionRingDrop;
 pub use icon::ActionRingIcon;
 
 /// One of the eight fixed positions in an Actions Ring, clockwise from the top.
@@ -104,11 +106,33 @@ impl ActionRingSlot {
     /// what they pass.
     #[must_use]
     pub fn placement(self, canvas: f32, radius: f32, slot_size: f32) -> (f32, f32) {
+        box_corner(self.unit_offset(), canvas, radius, slot_size)
+    }
+
+    /// Top-left corner at which to place a `size` box centred on the gap
+    /// clockwise after this slot, halfway to its neighbour: the counterpart
+    /// of [`Self::placement`] for what sits between two slots.
+    #[must_use]
+    pub fn gap_placement(self, canvas: f32, radius: f32, size: f32) -> (f32, f32) {
+        box_corner(self.gap_offset(), canvas, radius, size)
+    }
+
+    /// Unit vector to the gap clockwise after this slot: this slot's own
+    /// direction turned an eighth of a half-turn clockwise on screen.
+    fn gap_offset(self) -> (f32, f32) {
         let (x, y) = self.unit_offset();
-        (
-            canvas / 2.0 + x * radius - slot_size / 2.0,
-            canvas / 2.0 + y * radius - slot_size / 2.0,
-        )
+        let (sin, cos) = std::f32::consts::FRAC_PI_8.sin_cos();
+        (x * cos - y * sin, x * sin + y * cos)
+    }
+
+    /// The slot `steps` positions clockwise from this one.
+    fn clockwise(self, steps: usize) -> Self {
+        Self::ALL[(self.index() + steps) % Self::ALL.len()]
+    }
+
+    /// Clockwise steps from this slot to `other`, in `0..8`.
+    fn clockwise_steps_to(self, other: Self) -> usize {
+        (other.index() + Self::ALL.len() - self.index()) % Self::ALL.len()
     }
 
     /// Stable display index matching [`Self::ALL`].
@@ -125,6 +149,15 @@ impl ActionRingSlot {
             Self::TopLeft => 7,
         }
     }
+}
+
+/// Top-left corner of a `size` box centred `radius` along the unit vector
+/// `(x, y)` from the middle of a square `canvas`.
+fn box_corner((x, y): (f32, f32), canvas: f32, radius: f32, size: f32) -> (f32, f32) {
+    (
+        canvas / 2.0 + x * radius - size / 2.0,
+        canvas / 2.0 + y * radius - size / 2.0,
+    )
 }
 
 /// Why an [`Action`] cannot be placed in an Actions Ring slot.
@@ -682,5 +715,55 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
         assert_eq!(config.profile_layout(Some("exe:sharex.exe")), copy);
         assert_eq!(config.profile_layout(Some("app:sharex")), paste);
         assert_eq!(config.profile_layout(None), config.default);
+    }
+
+    #[test]
+    fn stepping_clockwise_wraps_around_the_ring() {
+        assert_eq!(ActionRingSlot::Top.clockwise(1), ActionRingSlot::TopRight);
+        assert_eq!(ActionRingSlot::TopLeft.clockwise(1), ActionRingSlot::Top);
+        assert_eq!(ActionRingSlot::Top.clockwise(7), ActionRingSlot::TopLeft);
+        assert_eq!(ActionRingSlot::Top.clockwise(8), ActionRingSlot::Top);
+        assert_eq!(
+            ActionRingSlot::Top.clockwise_steps_to(ActionRingSlot::Right),
+            2
+        );
+        assert_eq!(
+            ActionRingSlot::Right.clockwise_steps_to(ActionRingSlot::Top),
+            6
+        );
+        assert_eq!(
+            ActionRingSlot::Left.clockwise_steps_to(ActionRingSlot::Left),
+            0
+        );
+    }
+
+    #[test]
+    fn each_gap_sits_halfway_to_the_clockwise_neighbour() {
+        for slot in ActionRingSlot::ALL {
+            let (gx, gy) = slot.gap_offset();
+            let distance = |(x, y): (f32, f32)| (gx - x).hypot(gy - y);
+            let to_slot = distance(slot.unit_offset());
+            let to_next = distance(slot.clockwise(1).unit_offset());
+            assert!(
+                (gx.hypot(gy) - 1.0).abs() < 1e-5,
+                "{slot:?}'s gap sits on the ring"
+            );
+            assert!(
+                (to_slot - to_next).abs() < 1e-5,
+                "{slot:?}'s gap is as far from it as from its clockwise neighbour"
+            );
+            assert!(
+                to_slot < 0.5,
+                "{slot:?}'s gap is the one beside it, not the opposite side"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gap_box_is_centred_on_the_gap() {
+        let (left, top) = ActionRingSlot::Top.gap_placement(320.0, 100.0, 20.0);
+        let (gx, gy) = ActionRingSlot::Top.gap_offset();
+        assert!((left + 10.0 - (160.0 + gx * 100.0)).abs() < 1e-4);
+        assert!((top + 10.0 - (160.0 + gy * 100.0)).abs() < 1e-4);
     }
 }
