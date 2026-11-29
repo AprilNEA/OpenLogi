@@ -26,7 +26,7 @@ impl DpiNotice {
     /// A notification should never appear long after the change, or after
     /// a newer write has been requested for this mouse.
     #[must_use]
-    pub fn is_current(&self, now: Instant) -> bool {
+    pub(crate) fn is_current(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.created) < Duration::from_secs(2)
             && self.ticket.is_current()
             && self
@@ -36,11 +36,32 @@ impl DpiNotice {
     }
 }
 
+#[derive(Default)]
+enum NoticeClock {
+    #[default]
+    System,
+    #[cfg(test)]
+    Manual(std::sync::Mutex<Instant>),
+}
+
+impl NoticeClock {
+    fn now(&self) -> Instant {
+        match self {
+            Self::System => Instant::now(),
+            #[cfg(test)]
+            Self::Manual(now) => *now
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        }
+    }
+}
+
 /// Publishes native DPI feedback independently of the existing overlay.
 #[derive(Default)]
 pub struct DpiNotifications {
     enabled: AtomicBool,
     changes: OnceLock<broadcast::Sender<DpiNotice>>,
+    clock: NoticeClock,
 }
 
 impl DpiNotifications {
@@ -53,6 +74,12 @@ impl DpiNotifications {
     #[must_use]
     pub fn enabled(&self) -> bool {
         self.active_sender().is_some()
+    }
+
+    /// Whether the notice is still eligible for delivery at the current time.
+    #[must_use]
+    pub fn should_show(&self, notice: &DpiNotice) -> bool {
+        self.enabled() && notice.is_current(self.clock.now())
     }
 
     fn active_sender(&self) -> Option<&broadcast::Sender<DpiNotice>> {
@@ -88,7 +115,7 @@ impl DpiNotifications {
                 ticket: ticket.clone(),
                 registry: registry.clone(),
                 connection: channel.downgrade(),
-                created: Instant::now(),
+                created: self.clock.now(),
             });
         }
     }
@@ -96,6 +123,8 @@ impl DpiNotifications {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
     use crate::hardware::WriteOrder;
     use crate::test_support::publish_dpi_mouse;
@@ -110,15 +139,30 @@ mod tests {
         publish_dpi_mouse(&registry, route.clone(), || true).await;
         let channel = registry.lookup(&route).unwrap();
         let ticket = WriteOrder::default().request(&route);
-        let notifications = DpiNotifications::default();
+        // Offset the fake clock so either use of the system clock would fail.
+        let published_at = Instant::now() + Duration::from_secs(60);
+        let notifications = DpiNotifications {
+            clock: NoticeClock::Manual(Mutex::new(published_at)),
+            ..DpiNotifications::default()
+        };
+        let NoticeClock::Manual(now) = &notifications.clock else {
+            panic!("expected the manual clock");
+        };
         notifications.set_enabled(true);
         let mut notices = notifications.subscribe();
         notifications.publish(&channel, &registry, Dpi::new(1600), &ticket);
 
         let notice = notices.try_recv().unwrap();
-        let deadline = notice.created + Duration::from_secs(2);
-        let just_before = deadline.checked_sub(Duration::from_nanos(1)).unwrap();
-        assert!(notice.is_current(just_before));
-        assert!(!notice.is_current(deadline));
+        let deadline = published_at + Duration::from_secs(2);
+        *now.lock().unwrap() = deadline.checked_sub(Duration::from_nanos(1)).unwrap();
+        assert!(
+            notifications.should_show(&notice),
+            "fresh just before two seconds"
+        );
+        *now.lock().unwrap() = deadline;
+        assert!(
+            !notifications.should_show(&notice),
+            "expired at two seconds"
+        );
     }
 }

@@ -2,7 +2,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use openlogi_agent_core::dpi_notifications::{DpiNotice, DpiNotifications};
 use openlogi_agent_core::orchestrator::Orchestrator;
@@ -37,7 +37,7 @@ pub(super) fn start(
                     let Some(source) = notifications.upgrade() else {
                         return;
                     };
-                    if should_show(&source, &change) {
+                    if source.should_show(&change) {
                         break change;
                     }
                 }
@@ -74,7 +74,7 @@ fn run_worker(
         let Some(notifications) = notifications.upgrade() else {
             break;
         };
-        if !should_show(&notifications, &change) {
+        if !notifications.should_show(&change) {
             continue;
         }
         let Some(orchestrator) = orchestrator.upgrade() else {
@@ -164,10 +164,6 @@ impl<A, N> ToastState<A, N> {
     }
 }
 
-fn should_show(notifications: &DpiNotifications, change: &DpiNotice) -> bool {
-    notifications.enabled() && change.is_current(Instant::now())
-}
-
 fn show(
     notifier: &ToastNotifier,
     notifications: &DpiNotifications,
@@ -175,7 +171,7 @@ fn show(
     name: &str,
 ) -> WinResult<()> {
     let toast = build_toast(&change.route, name, change.dpi)?;
-    if should_show(notifications, change) {
+    if notifications.should_show(change) {
         // Setting() can return ERROR_NOT_FOUND before the first Show().
         // Windows applies its notification and Do Not Disturb settings.
         notifier.Show(&toast)?;
