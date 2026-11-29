@@ -14,7 +14,7 @@ use crate::channel::route::DIRECT_DEVICE_INDEX;
 use crate::inventory::cache::{CacheKey, CacheOutcome, ProbeTarget, probe_or_reuse, seen};
 use crate::inventory::features::Refresh;
 use crate::inventory::mappings::{
-    direct_identity_kind, normalize_serial_number, resolve_device_kind,
+    direct_identity_kind, normalize_serial_number, resolve_device_kind, unit_id_is_physical,
 };
 
 /// Prefer the device's own HID++ marketing name over the host HID collection
@@ -44,6 +44,7 @@ pub(in crate::inventory) fn backfill_direct_serial(
     };
     if let Some(model) = model_info.as_mut()
         && model.serial_number.is_none()
+        && !unit_id_is_physical(model.unit_id)
     {
         model.serial_number = Some(direct_serial.clone());
     }
@@ -51,6 +52,7 @@ pub(in crate::inventory) fn backfill_direct_serial(
         CacheOutcome::Fresh(_, cached) | CacheOutcome::Update(_, cached) => {
             if let Some(model) = &mut cached.probe.model_info
                 && model.serial_number.is_none()
+                && !unit_id_is_physical(model.unit_id)
             {
                 model.serial_number = Some(direct_serial);
             }
@@ -248,11 +250,11 @@ mod tests {
     use crate::inventory::events::EventFeatureIndices;
     use crate::inventory::features::ProbedFeatures;
 
-    fn sample_model(serial: Option<&str>) -> DeviceModelInfo {
+    fn sample_model(serial: Option<&str>, unit_id: [u8; 4]) -> DeviceModelInfo {
         DeviceModelInfo {
             entity_count: 2,
             serial_number: serial.map(str::to_string),
-            unit_id: [0xfc, 0, 0, 0],
+            unit_id,
             transports: DeviceTransports::default(),
             model_ids: [0xb342, 0, 0],
             extended_model_id: 0,
@@ -273,7 +275,7 @@ mod tests {
 
     #[test]
     fn direct_device_without_hidpp_serial_inherits_os_serial() {
-        let mut model = Some(sample_model(None));
+        let mut model = Some(sample_model(None, [0; 4]));
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));
 
@@ -300,7 +302,7 @@ mod tests {
 
     #[test]
     fn direct_device_in_update_outcome_inherits_os_serial() {
-        let mut model = Some(sample_model(None));
+        let mut model = Some(sample_model(None, [0; 4]));
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Update(key, sample_cached(model.clone()));
 
@@ -327,7 +329,7 @@ mod tests {
 
     #[test]
     fn direct_device_with_existing_hidpp_serial_is_not_overwritten() {
-        let mut model = Some(sample_model(Some("1945LZ04A8")));
+        let mut model = Some(sample_model(Some("1945LZ04A8"), [0xfc, 0, 0, 0]));
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));
 
@@ -354,7 +356,7 @@ mod tests {
 
     #[test]
     fn direct_device_with_empty_or_whitespace_os_serial_remains_none() {
-        let mut model = Some(sample_model(None));
+        let mut model = Some(sample_model(None, [0; 4]));
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));
 
@@ -365,6 +367,56 @@ mod tests {
                 .as_ref()
                 .and_then(|m| m.serial_number.as_deref())
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn direct_device_with_physical_unit_id_does_not_inherit_os_serial() {
+        let mut model = Some(sample_model(None, [0xfc, 0, 0, 0]));
+        let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
+        let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));
+
+        backfill_direct_serial(&mut model, &mut outcome, Some("f4:73:35:43:c8:12"));
+
+        assert!(
+            model
+                .as_ref()
+                .and_then(|m| m.serial_number.as_deref())
+                .is_none(),
+            "a physical unit id must keep the unit-keyed config identity"
+        );
+    }
+
+    #[test]
+    fn direct_transport_serial_backfill_preserves_unit_keyed_settings() {
+        use openlogi_core::config::Config;
+        use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
+        use openlogi_core::hid::DeviceRoute;
+
+        let unit_id = [0xfc, 0, 0, 0];
+        let mut model = Some(sample_model(None, unit_id));
+        let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
+        let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));
+        backfill_direct_serial(&mut model, &mut outcome, Some("f4:73:35:43:c8:12"));
+
+        let route = DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb342,
+        };
+        let serial = model.as_ref().and_then(|m| m.serial_number.as_deref());
+        let stable = DeviceStableId::from_parts(Some(&route), 0xff, serial, unit_id);
+        let identity = DeviceIdentity::from_parts(serial, unit_id);
+
+        let mut config = Config::default();
+        config.set_invert_scroll("unit:fc000000", true);
+
+        let resolved = config
+            .resolve_device_key(&stable, Some(&identity))
+            .expect("physical unit identity resolves");
+        assert_eq!(resolved.as_str(), "unit:fc000000");
+        assert!(
+            config.invert_scroll(resolved.as_str()),
+            "unit-keyed settings must survive transport-serial backfill"
         );
     }
 }
