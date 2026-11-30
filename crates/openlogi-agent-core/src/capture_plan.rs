@@ -14,7 +14,9 @@ use std::sync::Arc;
 use openlogi_core::binding::{
     Action, Binding, ButtonId, GamingLayout, GestureDirection, default_binding,
 };
-use openlogi_core::bindings::{button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for};
+use openlogi_core::bindings::{
+    button_bindings_for_mode, hidpp_gesture_maps_for_mode, oshook_gestures_for_mode,
+};
 use openlogi_core::config::{Config, MomentumScrolling, OnboardMemory, ThumbwheelSensitivity};
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::DeviceRoute;
@@ -242,9 +244,10 @@ pub type SharedCapturePlans = watch::Receiver<Arc<CapturePublication>>;
 /// CGEvents may carry no sender identity. Windows requests the same raw-XY
 /// capture opportunistically while retaining its native hook map as fallback.
 #[must_use]
-pub(crate) fn hidpp_side_gesture_maps_for(
+pub(crate) fn hidpp_side_gesture_maps_for_mode(
     config: &Config,
     config_key: &str,
+    active_mode: Option<&str>,
     app: Option<&str>,
 ) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
     if !cfg!(any(target_os = "macos", target_os = "windows"))
@@ -252,7 +255,7 @@ pub(crate) fn hidpp_side_gesture_maps_for(
     {
         return BTreeMap::new();
     }
-    oshook_gestures_for(config, Some(config_key), app)
+    oshook_gestures_for_mode(config, Some(config_key), active_mode, app)
         .into_iter()
         .filter(|(button, _)| {
             matches!(
@@ -271,17 +274,18 @@ pub(crate) fn hidpp_side_gesture_maps_for(
 /// resolves to, whether tap, hold, or swipe, is therefore the one that the
 /// focused application gets.
 #[must_use]
-pub(crate) fn buttons_unlike_focus(
+pub(crate) fn buttons_unlike_focus_for_mode(
     config: &Config,
     config_key: Option<&str>,
+    active_mode: Option<&str>,
     hovered: Option<&str>,
     focused: Option<&str>,
 ) -> BTreeSet<ButtonId> {
     let Some(key) = config_key.filter(|_| hovered != focused) else {
         return BTreeSet::new();
     };
-    let here = config.effective_bindings(key, hovered);
-    let there = config.effective_bindings(key, focused);
+    let here = config.effective_bindings_for_mode(key, active_mode, hovered);
+    let there = config.effective_bindings_for_mode(key, active_mode, focused);
     here.keys()
         .chain(there.keys())
         .filter(|button| here.get(button) != there.get(button))
@@ -316,26 +320,47 @@ pub struct PlanDevice<'a> {
 #[must_use]
 pub fn plan_for_device(
     config: &Config,
+    device: PlanDevice<'_>,
+    app: Option<&str>,
+    rearm_generation: u64,
+    os_mouse_hook_available: bool,
+) -> DeviceCapturePlan {
+    plan_for_device_in_mode(
+        config,
+        device,
+        None,
+        app,
+        rearm_generation,
+        os_mouse_hook_available,
+    )
+}
+
+/// Build one device's plan under an active manual `mode` and foreground `app`.
+#[must_use]
+pub fn plan_for_device_in_mode(
+    config: &Config,
     PlanDevice {
         physical_key,
         config_key,
         route,
         layout,
     }: PlanDevice<'_>,
+    active_mode: Option<&str>,
     app: Option<&str>,
     rearm_generation: u64,
     os_mouse_hook_available: bool,
 ) -> DeviceCapturePlan {
-    let bindings = button_bindings_for(config, Some(config_key), app, layout);
+    let bindings = button_bindings_for_mode(config, Some(config_key), active_mode, app, layout);
     // Gesture-mode OS-hook controls normally stay native so the hook sees the
     // press. Back/Forward may additionally request device-owned HID++ raw XY:
     // macOS uses it exclusively, while Windows keeps the hook as fallback.
-    let oshook = oshook_gestures_for(config, Some(config_key), app);
-    let side_gesture_bindings = hidpp_side_gesture_maps_for(config, config_key, app);
+    let oshook = oshook_gestures_for_mode(config, Some(config_key), active_mode, app);
+    let side_gesture_bindings =
+        hidpp_side_gesture_maps_for_mode(config, config_key, active_mode, app);
     // One direction map per HID++ source in gesture mode — several may
     // gesture at once, each armed with its own raw-XY divert (the capture
     // target below derives the CIDs to divert from this map's keys).
-    let gesture_bindings = hidpp_gesture_maps_for(config, Some(config_key), app);
+    let gesture_bindings = hidpp_gesture_maps_for_mode(config, Some(config_key), active_mode, app);
     let mut divert_gesture_buttons = Vec::new();
     if os_mouse_hook_available {
         divert_gesture_buttons.extend(

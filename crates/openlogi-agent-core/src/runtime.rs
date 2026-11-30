@@ -61,6 +61,22 @@ pub enum PageTurn {
     Next,
 }
 
+/// Which manual mode transition an action requested.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModeSwitch {
+    /// [`Action::SetMode`].
+    Set(String),
+    /// [`Action::CycleModes`].
+    Cycle(Vec<String>),
+    /// [`Action::ToggleMode`].
+    Toggle {
+        /// Primary/base mode name.
+        from: String,
+        /// Alternate mode name.
+        to: String,
+    },
+}
+
 /// An action the agent itself carries out rather than the OS injector,
 /// or the outcome of a device write an action made, handed from the
 /// dispatcher to the agent's lifecycle loop, which owns the state it
@@ -97,6 +113,13 @@ pub enum ActionRequest {
     SettingsWritten {
         /// The mouse written.
         route: DeviceRoute,
+    },
+    /// Switch the firing (or selected) device's manual binding mode.
+    SwitchMode {
+        /// The firing device, or `None` for global keyboard triggers / OS hook.
+        device_key: Option<String>,
+        /// The requested mode transition.
+        switch: ModeSwitch,
     },
 }
 
@@ -218,6 +241,21 @@ fn agent_request(action: &Action, device_key: Option<&str>) -> Option<ActionRequ
         Action::NextKeypadPage => Some(ActionRequest::TurnKeypadPage {
             device_key,
             turn: PageTurn::Next,
+        }),
+        Action::SetMode(mode) => Some(ActionRequest::SwitchMode {
+            device_key,
+            switch: ModeSwitch::Set(mode.clone()),
+        }),
+        Action::CycleModes(modes) => Some(ActionRequest::SwitchMode {
+            device_key,
+            switch: ModeSwitch::Cycle(modes.clone()),
+        }),
+        Action::ToggleMode { from, to } => Some(ActionRequest::SwitchMode {
+            device_key,
+            switch: ModeSwitch::Toggle {
+                from: from.clone(),
+                to: to.clone(),
+            },
         }),
         _ => action
             .easy_switch_host()

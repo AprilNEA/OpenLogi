@@ -21,6 +21,9 @@ use tokio::time::Instant;
 /// How long a notice shows.
 pub const NOTICE_LIFETIME: Duration = Duration::from_secs(8);
 
+/// How long a transient manual-mode switch indicator shows.
+pub const MODE_NOTICE_LIFETIME: Duration = Duration::from_millis(1500);
+
 /// A charge at or above which a battery that was low counts as charged again.
 const RECHARGED_PERCENT: u8 = 30;
 
@@ -64,15 +67,36 @@ impl NoticeBoard {
     /// Show `kind` for [`NOTICE_LIFETIME`], in the UI locale `language`
     /// (`None` follows the overlay host's system locale).
     pub fn post(&self, kind: NoticeKind, language: Option<String>) {
+        self.post_for(kind, language, NOTICE_LIFETIME, false);
+    }
+
+    /// Show a mode-switch indicator for [`MODE_NOTICE_LIFETIME`], replacing any
+    /// previous mode-switch notice in place so rapid cycling updates cleanly
+    /// instead of stacking multiple cards.
+    pub fn post_mode_changed(&self, kind: NoticeKind, language: Option<String>) {
+        self.post_for(kind, language, MODE_NOTICE_LIFETIME, true);
+    }
+
+    fn post_for(
+        &self,
+        kind: NoticeKind,
+        language: Option<String>,
+        lifetime: Duration,
+        replace_mode_notice: bool,
+    ) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let now = Instant::now();
         let mut posted = self.posted();
         // No overlay may be observing to end them, so a post drops what has
         // ended too: the list never grows past the notices still current.
-        posted.retain(|posted| posted.ends > now);
+        posted.retain(|entry| {
+            entry.ends > now
+                && (!replace_mode_notice
+                    || !matches!(entry.notice.kind, NoticeKind::ModeChanged { .. }))
+        });
         posted.push(Posted {
             notice: Notice { id, kind },
-            ends: now + NOTICE_LIFETIME,
+            ends: now + lifetime,
         });
         self.publish(&posted, Locale::Set(language));
     }

@@ -44,6 +44,7 @@ fn snapshot() -> AgentSnapshot {
         lights: Vec::new(),
         flow: FlowStatus::default(),
         config_revision: ConfigRevision::default(),
+        active_modes: std::collections::BTreeMap::new(),
     }
 }
 

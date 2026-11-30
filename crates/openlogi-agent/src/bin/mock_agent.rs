@@ -990,6 +990,7 @@ fn snapshot_of(state: &State) -> AgentSnapshot {
         lights: Vec::new(),
         flow: state.flow.status(),
         config_revision: openlogi_core::config::ConfigRevision::default(),
+        active_modes: std::collections::BTreeMap::new(),
     }
 }
 
@@ -1602,6 +1603,40 @@ impl Agent for MockAgent {
         _session_id: u64,
     ) -> Result<(), ActionRingCommandError> {
         Err(ActionRingCommandError::SessionNotFound)
+    }
+
+    async fn get_device_mode(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_ipc::DeviceModeState, openlogi_ipc::ModeCommandError> {
+        Ok(openlogi_ipc::DeviceModeState {
+            active: openlogi_core::config::BASE_MODE_NAME.to_owned(),
+            default_mode: openlogi_core::config::BASE_MODE_NAME.to_owned(),
+            available: vec![openlogi_core::config::BASE_MODE_NAME.to_owned()],
+        })
+    }
+
+    async fn set_device_mode(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        mode: String,
+    ) -> Result<openlogi_ipc::DeviceModeState, openlogi_ipc::ModeCommandError> {
+        Ok(openlogi_ipc::DeviceModeState {
+            active: mode.clone(),
+            default_mode: openlogi_core::config::BASE_MODE_NAME.to_owned(),
+            available: vec![openlogi_core::config::BASE_MODE_NAME.to_owned(), mode],
+        })
+    }
+
+    async fn cycle_device_mode(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _modes: Vec<String>,
+    ) -> Result<openlogi_ipc::DeviceModeState, openlogi_ipc::ModeCommandError> {
+        Err(openlogi_ipc::ModeCommandError::NoModesConfigured)
     }
 }
 

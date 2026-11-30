@@ -18,7 +18,9 @@ use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{
     ActionRingIcon, Binding, ButtonId, GamingButtons, GamingLayout, GridKey, KeypadPage, ModeKey,
 };
-use openlogi_core::bindings::{bindings_on_page, button_bindings_for, oshook_gestures_for};
+use openlogi_core::bindings::{
+    bindings_on_page, button_bindings_for_mode, oshook_gestures_for_mode,
+};
 use openlogi_core::config::{
     AppSettings, Config, ConfigRevision, GKeyOwner, GamingKeyMode, LightSettings,
     MouseProfileTarget, canonical_device_key,
@@ -37,14 +39,16 @@ use openlogi_hid::{
 };
 #[cfg(test)]
 use openlogi_ipc::ChosenLight;
-use openlogi_ipc::{InventoryHealth, LockKeyChange, NoticeKind, SavedConfig};
+use openlogi_ipc::{
+    DeviceModeState, InventoryHealth, LockKeyChange, ModeCommandError, NoticeKind, SavedConfig,
+};
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
 use crate::action_ring::ActionRingSessionSpec;
 use crate::capture_plan::{
-    CapturePublication, PlanDevice, SharedCapturePlans, buttons_unlike_focus,
-    hidpp_side_gesture_maps_for, plan_for_device, shift_bindings_for,
+    CapturePublication, PlanDevice, SharedCapturePlans, buttons_unlike_focus_for_mode,
+    hidpp_side_gesture_maps_for_mode, plan_for_device_in_mode, shift_bindings_for,
 };
 use crate::flow::{FlowController, InventoryDevice};
 use crate::hardware::{
@@ -57,7 +61,7 @@ use crate::pointer_speed::{AppWrite, ReloadChange, SavedSpeed, SpeedMouse, Speed
 use crate::receiver_access::ReceiverAccess;
 use crate::runtime::hook::{HookMaps, SharedHookMaps};
 use crate::runtime::scroll::ScrollPreferences;
-use crate::runtime::{PageTurn, PointerSelection};
+use crate::runtime::{ModeSwitch, PageTurn, PointerSelection};
 use crate::watchers::host_switch::{HostSwitchLink, HostSwitchLinks, LinkedHostSwitch};
 use crate::watchers::inventory::InventoryRefresh;
 use crate::watchers::key_display::{KeyDisplaySpec, KeyFace, SharedKeyDisplaySpecs};
@@ -739,6 +743,11 @@ pub struct Orchestrator {
     /// keypad on page 1. Read through [`Self::keypad_page`], which clamps a
     /// page the config has since removed.
     keypad_pages: BTreeMap<String, KeypadPage>,
+    /// Each device's active manual binding mode, by config key — runtime state
+    /// moved by mode actions or mode RPCs. Read through [`Self::active_mode`],
+    /// which validates against the current config and falls back to the
+    /// device's configured `default_mode`.
+    active_modes: BTreeMap<String, String>,
     /// Whether the OS mouse hook is currently installed. Back/Forward gesture
     /// motion comes from HID++, but diversion is published only while the
     /// broader mouse-remapping path is available so losing the hook leaves the
@@ -956,6 +965,7 @@ impl Orchestrator {
             kept_os_layouts: Arc::default(),
             follower_cookies: Arc::default(),
             keypad_pages: BTreeMap::new(),
+            active_modes: BTreeMap::new(),
             os_mouse_hook_available: false,
             capture_plans_tx,
             keyboard_specs_tx,
@@ -967,6 +977,7 @@ impl Orchestrator {
             low_battery: LowBatteryWatch::default(),
         };
         orch.rebuild();
+        orch.publish_active_modes();
         orch.observable
             .set_launch_at_login(orch.config.app_settings.launch_at_login);
         crate::watchers::pointer::set_profile_target(orch.config.app_settings.mouse_profile_target);
@@ -1024,9 +1035,15 @@ impl Orchestrator {
         app: Option<&str>,
         target: Option<openlogi_hook::PointerTarget>,
     ) -> Option<PointerSelection> {
+        let mode = key.and_then(|k| self.active_mode(k));
         target.map(|target| {
-            let unlike_focus =
-                buttons_unlike_focus(&self.config, key, app, self.current_app.as_deref());
+            let unlike_focus = buttons_unlike_focus_for_mode(
+                &self.config,
+                key,
+                mode,
+                app,
+                self.current_app.as_deref(),
+            );
             PointerSelection::new(target, unlike_focus)
         })
     }
@@ -1044,17 +1061,18 @@ impl Orchestrator {
         if key.is_some_and(|k| !self.config.device_enabled(k)) {
             return HookMaps::default();
         }
+        let mode = key.and_then(|k| self.active_mode(k));
         let (app, pointer_target) = self.mouse_context();
         let pointer = self.pointer_selection(key, app, pointer_target);
         // The OS hook only sees standard HID buttons, whose defaults no
         // G-series layout changes, so this map needs no layout.
-        let mut bindings = button_bindings_for(&self.config, key, app, None);
-        let mut gestures = oshook_gestures_for(&self.config, key, app);
+        let mut bindings = button_bindings_for_mode(&self.config, key, mode, app, None);
+        let mut gestures = oshook_gestures_for_mode(&self.config, key, mode, app);
         if cfg!(target_os = "macos")
             && let Some(key) = key
             && !self.is_spy_only(key)
         {
-            for button in hidpp_side_gesture_maps_for(&self.config, key, app)
+            for button in hidpp_side_gesture_maps_for_mode(&self.config, key, mode, app)
                 .keys()
                 .filter(|&&button| button != ButtonId::MiddleClick)
             {
@@ -1212,12 +1230,13 @@ impl Orchestrator {
         specs
     }
 
-    /// `config_key`'s stored bindings for the foreground app, across every
-    /// keypad page.
+    /// `config_key`'s stored bindings for the active manual mode and foreground
+    /// app, across every keypad page.
     fn foreground_key_bindings(&self, config_key: &str) -> BTreeMap<ButtonId, Binding> {
-        button_bindings_for(
+        button_bindings_for_mode(
             &self.config,
             Some(config_key),
+            self.active_mode(config_key),
             self.current_app.as_deref(),
             None,
         )
@@ -1264,6 +1283,216 @@ impl Orchestrator {
         info!(key, page = %next, of = %last, "keypad page turned");
         self.keypad_pages.insert(key.to_owned(), next);
         self.publish_device_runtime();
+    }
+
+    /// The active manual binding mode name for `config_key`, or `None` when
+    /// using the device's base `default_mode` (or implicit default).
+    ///
+    /// Ignores any stored runtime mode that a config reload has since removed.
+    #[must_use]
+    pub fn active_mode(&self, config_key: &str) -> Option<&str> {
+        let stored = self.active_modes.get(config_key).map(String::as_str);
+        if let Some(mode) = stored
+            && self
+                .config
+                .devices
+                .get(config_key)
+                .is_some_and(|device| device.has_mode(mode))
+        {
+            return Some(mode);
+        }
+        self.config.default_mode(config_key)
+    }
+
+    /// Effective mode name for `config_key` (always populated — falls back to
+    /// [`DeviceConfig::base_mode_name`](openlogi_core::config::DeviceConfig::base_mode_name)).
+    #[must_use]
+    pub fn effective_mode_name(&self, config_key: &str) -> String {
+        self.active_mode(config_key)
+            .unwrap_or_else(|| self.config.base_mode_name(config_key))
+            .to_owned()
+    }
+
+    /// Current manual mode state for `config_key`.
+    #[must_use]
+    pub fn device_mode_state(&self, config_key: &str) -> DeviceModeState {
+        DeviceModeState {
+            active: self.effective_mode_name(config_key),
+            default_mode: self.config.base_mode_name(config_key).to_owned(),
+            available: self.config.available_modes(config_key),
+        }
+    }
+
+    /// Read the manual mode state of the device reached at `route`.
+    pub fn device_mode_for_route(
+        &self,
+        route: &DeviceRoute,
+    ) -> Result<DeviceModeState, ModeCommandError> {
+        let config_key = self
+            .devices
+            .iter()
+            .find(|device| device.route.as_ref() == Some(route))
+            .map(|device| device.config_key.as_str())
+            .ok_or(ModeCommandError::DeviceNotFound)?;
+        Ok(self.device_mode_state(config_key))
+    }
+
+    /// Switch the device reached at `route` to manual mode `mode`.
+    pub fn set_device_mode_for_route(
+        &mut self,
+        route: &DeviceRoute,
+        mode: &str,
+    ) -> Result<DeviceModeState, ModeCommandError> {
+        let config_key = self
+            .devices
+            .iter()
+            .find(|device| device.route.as_ref() == Some(route))
+            .map(|device| device.config_key.clone())
+            .ok_or(ModeCommandError::DeviceNotFound)?;
+        let resolved = self
+            .config
+            .devices
+            .get(&config_key)
+            .and_then(|device| device.resolve_set_mode(mode))
+            .or_else(|| {
+                (openlogi_core::config::normalize_mode_name(mode)
+                    == Some(self.config.base_mode_name(&config_key)))
+                .then(|| self.config.base_mode_name(&config_key).to_owned())
+            })
+            .ok_or_else(|| ModeCommandError::UnknownMode {
+                mode: mode.to_owned(),
+            })?;
+        self.apply_mode_change(&config_key, resolved);
+        Ok(self.device_mode_state(&config_key))
+    }
+
+    /// Cycle the device reached at `route` through `modes` (or all configured
+    /// modes when `modes` is empty).
+    pub fn cycle_device_mode_for_route(
+        &mut self,
+        route: &DeviceRoute,
+        modes: &[String],
+    ) -> Result<DeviceModeState, ModeCommandError> {
+        let config_key = self
+            .devices
+            .iter()
+            .find(|device| device.route.as_ref() == Some(route))
+            .map(|device| device.config_key.clone())
+            .ok_or(ModeCommandError::DeviceNotFound)?;
+        let Some(device_cfg) = self.config.devices.get(&config_key) else {
+            return Err(ModeCommandError::NoModesConfigured);
+        };
+        if !device_cfg.has_modes() && modes.is_empty() {
+            return Err(ModeCommandError::NoModesConfigured);
+        }
+        let current = self.active_mode(&config_key).map(str::to_owned);
+        let Some(next) = device_cfg.resolve_cycle_modes(current.as_deref(), modes) else {
+            return Err(ModeCommandError::NoModesConfigured);
+        };
+        self.apply_mode_change(&config_key, next);
+        Ok(self.device_mode_state(&config_key))
+    }
+
+    /// Handle a mode-switching action fired from a mouse button, gesture,
+    /// Actions Ring slot, or global `[keyboard.bindings]` trigger.
+    ///
+    /// When `device_key` is `None` (OS mouse hook or global keyboard trigger),
+    /// targets the currently selected device.
+    pub fn switch_mode_for_action(&mut self, device_key: Option<&str>, switch: &ModeSwitch) {
+        let Some(key) = device_key.or_else(|| self.current_key()).map(str::to_owned) else {
+            debug!(?switch, "mode switch without a device — ignored");
+            return;
+        };
+        let Some(device_cfg) = self.config.devices.get(&key) else {
+            debug!(
+                key,
+                ?switch,
+                "mode switch for unconfigured device — ignored"
+            );
+            return;
+        };
+        let current = self.active_mode(&key).map(str::to_owned);
+        let next = match switch {
+            ModeSwitch::Set(target) => device_cfg.resolve_set_mode(target),
+            ModeSwitch::Cycle(modes) => device_cfg.resolve_cycle_modes(current.as_deref(), modes),
+            ModeSwitch::Toggle { from, to } => {
+                device_cfg.resolve_toggle_mode(current.as_deref(), from, to)
+            }
+        };
+        let Some(next) = next else {
+            debug!(key, ?switch, "mode switch produced no target — ignored");
+            return;
+        };
+        self.apply_mode_change(&key, next);
+    }
+
+    fn apply_mode_change(&mut self, config_key: &str, next: String) {
+        let previous = self.effective_mode_name(config_key);
+        if previous == next {
+            debug!(key = config_key, mode = %next, "device already in target mode");
+            return;
+        }
+        info!(key = config_key, from = %previous, to = %next, "manual device mode switched");
+        self.active_modes
+            .insert(config_key.to_owned(), next.clone());
+        self.rebuild();
+        if self.config.app_settings.mode_notifications {
+            let (name, kind) = self.device_notice_label(config_key);
+            self.observable.notices().post_mode_changed(
+                NoticeKind::ModeChanged {
+                    name,
+                    kind,
+                    mode: next,
+                },
+                self.config.app_settings.language.clone(),
+            );
+        }
+    }
+
+    /// Resolve display name and kind for a device notice (low battery or mode
+    /// switch), matching the precedence used by low-battery notices.
+    fn device_notice_label(&self, config_key: &str) -> (Option<String>, DeviceKind) {
+        let live = self
+            .devices
+            .iter()
+            .find(|device| device.config_key == config_key);
+        let name = self
+            .config
+            .device_custom_name(config_key)
+            .map(str::to_owned)
+            .or_else(|| {
+                self.config
+                    .device_identity(config_key)
+                    .map(|identity| identity.display_name.trim().to_owned())
+                    .filter(|name| !name.is_empty())
+            })
+            .or_else(|| live.and_then(|device| device.codename.as_deref().map(prettify_codename)));
+        let kind = live
+            .map(|device| device.kind)
+            .or_else(|| self.config.device_identity(config_key).map(|id| id.kind))
+            .unwrap_or(DeviceKind::Mouse);
+        (name, kind)
+    }
+
+    /// Publish every configured/known device's active mode to
+    /// [`ObservableState`].
+    fn publish_active_modes(&self) {
+        let mut active = BTreeMap::new();
+        for (key, device) in &self.config.devices {
+            if device.has_modes() || self.active_modes.contains_key(key) {
+                active.insert(key.clone(), self.effective_mode_name(key));
+            }
+        }
+        for device in &self.devices {
+            if self.config.device_has_modes(&device.config_key)
+                || self.active_modes.contains_key(&device.config_key)
+            {
+                active
+                    .entry(device.config_key.clone())
+                    .or_insert_with(|| self.effective_mode_name(&device.config_key));
+            }
+        }
+        self.observable.set_active_modes(active);
     }
 
     /// Move the device that fired an Easy-Switch action to `slot`, as its own
@@ -1365,6 +1594,7 @@ impl Orchestrator {
         publish_arc_if_changed(&self.watched_lights_tx, self.watched_lights());
         self.publish_lights();
         publish_arc_if_changed(&self.key_display_specs_tx, self.key_display_specs_for());
+        self.publish_active_modes();
         self.publish_flow();
     }
 
@@ -1550,7 +1780,7 @@ impl Orchestrator {
                 self.mouse_context()
             };
             let layout = GamingLayout::for_model_key(&dev.model_key);
-            let mut plan = plan_for_device(
+            let mut plan = plan_for_device_in_mode(
                 &self.config,
                 PlanDevice {
                     physical_key,
@@ -1558,6 +1788,7 @@ impl Orchestrator {
                     route,
                     layout,
                 },
+                self.active_mode(&dev.config_key),
                 app,
                 rearm_generation,
                 self.os_mouse_hook_available,
@@ -2409,6 +2640,12 @@ impl Orchestrator {
             .collect();
         self.manual_light_overrides
             .retain(|key, _| retained_overrides.contains(key));
+        self.active_modes.retain(|key, mode| {
+            self.config
+                .devices
+                .get(key)
+                .is_some_and(|device| device.has_mode(mode))
+        });
         self.current = pick_current(&self.devices, self.config.selected_device());
         self.rebuild();
         self.apply_native_wheel_modes();
@@ -2749,8 +2986,12 @@ fn gaming_wanted(config: &Config, dev: &AgentDevice) -> GamingWanted {
 /// single action, so its presence captures the key exactly as the same
 /// device-wide binding does.
 fn binds_keys_in_some_profile(config: &Config, config_key: &str) -> bool {
-    let device_wide = button_bindings_for(config, Some(config_key), None, None);
+    let device_wide = button_bindings_for_mode(config, Some(config_key), None, None, None);
     !keyboard_divert_set(&device_wide).captures_nothing()
+        || config
+            .device_modes(config_key)
+            .filter_map(|mode| config.mode_bindings(config_key, mode))
+            .any(|bindings| !keyboard_divert_set(bindings).captures_nothing())
         || config
             .app_profiles(config_key)
             .filter_map(|app| config.per_app_overrides(config_key, app))

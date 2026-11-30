@@ -285,3 +285,47 @@ async fn an_unchanged_board_answers_after_the_hold() {
     assert_eq!(unchanged.generation, since);
     assert_eq!(started.elapsed(), OBSERVE_HOLD);
 }
+
+#[tokio::test(start_paused = true)]
+async fn mode_changed_notice_replaces_previous_and_expires_after_mode_lifetime() {
+    let board = NoticeBoard::default();
+    board.post(low_battery("MX"), None);
+    board.post_mode_changed(
+        NoticeKind::ModeChanged {
+            name: Some("MX Master 3S".to_owned()),
+            kind: DeviceKind::Mouse,
+            mode: "media".to_owned(),
+        },
+        None,
+    );
+    tokio::time::advance(Duration::from_millis(500)).await;
+    board.post_mode_changed(
+        NoticeKind::ModeChanged {
+            name: Some("MX Master 3S".to_owned()),
+            kind: DeviceKind::Mouse,
+            mode: "editing".to_owned(),
+        },
+        Some("en".to_owned()),
+    );
+
+    let shown = board.observe(0).await;
+    assert_eq!(
+        shown.notices.len(),
+        2,
+        "battery notice stays while prior mode notice is replaced in place"
+    );
+    assert_eq!(
+        shown.notices[1].kind,
+        NoticeKind::ModeChanged {
+            name: Some("MX Master 3S".to_owned()),
+            kind: DeviceKind::Mouse,
+            mode: "editing".to_owned(),
+        }
+    );
+
+    let started = tokio::time::Instant::now();
+    let after_mode_end = board.observe(shown.generation).await;
+    assert_eq!(after_mode_end.notices.len(), 1);
+    assert_eq!(after_mode_end.notices[0].kind, low_battery("MX"));
+    assert_eq!(started.elapsed(), super::MODE_NOTICE_LIFETIME);
+}

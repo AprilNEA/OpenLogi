@@ -19,6 +19,8 @@
 //! generation. The lock-key indicator has its own cell for the same reason,
 //! [`LockKeyIndicator`].
 
+use std::collections::BTreeMap;
+
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::brand::is_openlogi_foreground_id;
 use openlogi_core::config::ConfigRevision;
@@ -82,6 +84,7 @@ impl ObservableState {
                 lights: Vec::new(),
                 flow: FlowStatus::default(),
                 config_revision: ConfigRevision::default(),
+                active_modes: BTreeMap::new(),
             },
         });
         Self {
@@ -237,6 +240,18 @@ impl ObservableState {
                 return false;
             }
             snapshot.config_revision = revision;
+            true
+        });
+    }
+
+    /// Publish the active manual binding mode per device config key. Unchanged
+    /// maps notify nobody.
+    pub fn set_active_modes(&self, active_modes: BTreeMap<String, String>) {
+        self.update(|snapshot| {
+            if snapshot.active_modes == active_modes {
+                return false;
+            }
+            snapshot.active_modes = active_modes;
             true
         });
     }

@@ -31,10 +31,11 @@ use openlogi_hid::{
 use openlogi_ipc::transport;
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot, AgentStatus,
-    BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
-    FlowPairingCommandError, Generation, Identity, LockKeyObservation, MonitorEvent,
-    NoticeObservation, Observation, PROTOCOL_VERSION, PairingCommandError, PairingFailure,
-    PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
+    BacklightObservation, ClientKind, ConfigReloadError, DeviceModeState, FlowIdentity,
+    FlowPairTarget, FlowPairingCommandError, Generation, Identity, LockKeyObservation,
+    ModeCommandError, MonitorEvent, NoticeObservation, Observation, PROTOCOL_VERSION,
+    PairingCommandError, PairingFailure, PairingUpdate, RingObservation, SavedConfig,
+    SavedConfigVerdict,
 };
 use succession::Compat;
 
@@ -598,6 +599,38 @@ impl Agent for AgentServer {
         session_id: u64,
     ) -> Result<(), ActionRingCommandError> {
         self.action_ring.unhover(session_id)
+    }
+
+    async fn get_device_mode(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<DeviceModeState, ModeCommandError> {
+        self.orchestrator.lock().await.device_mode_for_route(&route)
+    }
+
+    async fn set_device_mode(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        mode: String,
+    ) -> Result<DeviceModeState, ModeCommandError> {
+        self.orchestrator
+            .lock()
+            .await
+            .set_device_mode_for_route(&route, &mode)
+    }
+
+    async fn cycle_device_mode(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        modes: Vec<String>,
+    ) -> Result<DeviceModeState, ModeCommandError> {
+        self.orchestrator
+            .lock()
+            .await
+            .cycle_device_mode_for_route(&route, &modes)
     }
 }
 

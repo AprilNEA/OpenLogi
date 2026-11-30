@@ -376,6 +376,13 @@ impl Armed {
                             .await
                             .announce_settings_changed(&route);
                     }
+                    ActionRequest::SwitchMode { device_key, switch } => {
+                        running
+                            .orchestrator
+                            .lock()
+                            .await
+                            .switch_mode_for_action(device_key.as_deref(), &switch);
+                    }
                 },
                 Ok(()) = ring.changed() => {
                     running.apply_held_pointer().await;
