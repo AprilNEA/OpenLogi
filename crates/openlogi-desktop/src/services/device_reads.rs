@@ -1553,7 +1553,8 @@ impl DeviceReads {
     /// Re-read `key`'s settings after the device or agent announced a change,
     /// keeping the shown values while it answers. Covers the settings
     /// such a report can concern — DPI, Fn lock, report rate, backlight,
-    /// sidetone and the SmartShift wheel mode (see
+    /// sidetone, the SmartShift wheel mode and a flash mouse's profiles and
+    /// buttons (see
     /// [`PairedDevice::settings_revision`]); a read nothing subscribed to
     /// stays unsubscribed.
     ///
@@ -1572,6 +1573,9 @@ impl DeviceReads {
         }
         self.refresh_fn_lock(key);
         self.refresh_sidetone(key);
+        // A flash mouse that switched profile plays that profile's buttons.
+        self.refresh_flash_profiles(key);
+        self.refresh_flash_bindings(key);
         if let Some(read) = self.report_rate.get_mut(key) {
             read.query.revalidate();
         }

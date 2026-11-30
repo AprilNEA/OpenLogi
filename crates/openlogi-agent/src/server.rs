@@ -322,7 +322,7 @@ impl Agent for AgentServer {
                     .orchestrator
                     .lock()
                     .await
-                    .note_played_profile(&route, played),
+                    .follow_played_profile(&route, played),
                 Err(error) => debug!(%error, "the G700's played profile did not read"),
             }
         }
@@ -345,7 +345,7 @@ impl Agent for AgentServer {
         self.orchestrator
             .lock()
             .await
-            .note_played_profile(&route, played);
+            .follow_played_profile(&route, played);
         Ok(profiles)
     }
 
@@ -367,7 +367,7 @@ impl Agent for AgentServer {
             self.orchestrator
                 .lock()
                 .await
-                .note_played_profile(&route, Some(selected));
+                .follow_played_profile(&route, Some(selected));
         }
         Ok(())
     }

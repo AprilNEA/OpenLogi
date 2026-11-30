@@ -277,6 +277,7 @@ impl Wanted {
                 capture_mouse_events,
                 held_pointer: None,
                 virtual_keyboard,
+                flash_profile_watch: None,
             },
         }
     }
@@ -314,6 +315,8 @@ struct Running {
     /// `CGEvent`s. The exit path releases it only after the action workers
     /// that press keys stopped.
     virtual_keyboard: VirtualKeyboard,
+    /// The task following the profile each flash mouse plays, once armed.
+    flash_profile_watch: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Armed {
@@ -342,6 +345,12 @@ impl Armed {
             .shared
             .flash_writes
             .start(running.shared.flash_executor());
+        running.flash_profile_watch = Some(tokio::spawn(
+            openlogi_agent_core::orchestrator::watch_played_flash_profiles(
+                running.orchestrator.clone(),
+                running.shared.clone(),
+            ),
+        ));
         // HID++ watchers need no Accessibility — start them up front.
         running.restart_hidpp_watchers();
         running.shared.flow.arm();
@@ -849,6 +858,9 @@ impl Running {
         // Flow holds receiver leases and device I/O, so it stops first.
         self.shared.flow.shutdown().await;
         self.ring_haptics.finish().await;
+        if let Some(watch) = self.flash_profile_watch.take() {
+            watch.abort();
+        }
         // Before the channels close: a flash page rewrite cut short leaves
         // the mouse on its factory profile.
         self.shared.flash_writes.shutdown().await;
