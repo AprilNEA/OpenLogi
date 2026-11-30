@@ -106,18 +106,21 @@ fn reviewed_detail_tabs(id: &str) -> Vec<DetailTab> {
         "mx-ergo-001" if openlogi_hook::SOFTWARE_SCROLL_INVERSION => vec![
             DetailTab::Buttons,
             DetailTab::ActionsRing,
+            DetailTab::Modes,
             DetailTab::Pointer,
             DetailTab::Device,
         ],
         "mx-ergo-001" => vec![
             DetailTab::Buttons,
             DetailTab::ActionsRing,
+            DetailTab::Modes,
             DetailTab::Device,
         ],
         "mx-master-4-001" | "mx-master-3s-001" | "mx-master-3-001" | "mx-master-2s-001"
         | "mx-anywhere-3s-001" => vec![
             DetailTab::Buttons,
             DetailTab::ActionsRing,
+            DetailTab::Modes,
             DetailTab::Pointer,
             DetailTab::Device,
         ],
@@ -135,7 +138,12 @@ fn reviewed_detail_tabs(id: &str) -> Vec<DetailTab> {
         | "mx-keys-mac-001"
         | "pop-icon-keys-001"
         | "mx-creative-keypad-001" => {
-            vec![DetailTab::Keys, DetailTab::ActionsRing, DetailTab::Device]
+            vec![
+                DetailTab::Keys,
+                DetailTab::ActionsRing,
+                DetailTab::Modes,
+                DetailTab::Device,
+            ]
         }
         // The G305 has no ReprogControls, so it is a gaming mouse with the
         // standard buttons: the OS hook remaps them, and it gets no Actions
@@ -143,6 +151,7 @@ fn reviewed_detail_tabs(id: &str) -> Vec<DetailTab> {
         // Lighting.
         "g305-001" => vec![
             DetailTab::Buttons,
+            DetailTab::Modes,
             DetailTab::Pointer,
             DetailTab::Lighting,
             DetailTab::Device,
@@ -154,13 +163,19 @@ fn reviewed_detail_tabs(id: &str) -> Vec<DetailTab> {
         "g512-001" | "g915-001" | "g915-tkl-001" => vec![
             DetailTab::Keys,
             DetailTab::ActionsRing,
+            DetailTab::Modes,
             DetailTab::Lighting,
             DetailTab::Device,
         ],
         // The G502 X has no 0x1b04, but its 0x8100/0x8110 gaming tables give
         // it the Buttons panel (the OS hook remaps middle, back and forward)
         // and, being a gaming mouse, no ring. Its DPI feature adds Pointer.
-        "g502-x-lightspeed-001" => vec![DetailTab::Buttons, DetailTab::Pointer, DetailTab::Device],
+        "g502-x-lightspeed-001" => vec![
+            DetailTab::Buttons,
+            DetailTab::Modes,
+            DetailTab::Pointer,
+            DetailTab::Device,
+        ],
         // The PRO keyboard has the G512's 0x8070/0x8080 lighting pair but no
         // 0x1b04, so it has no HID++ controls for a Keys tab. Once its asset
         // depot is downloaded, Keys (the OS-hook F-row) and the ring follow.

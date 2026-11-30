@@ -100,6 +100,7 @@ mod inventory;
 mod light;
 mod lighting;
 mod load;
+mod modes;
 mod onboard;
 mod os_layout;
 mod pointer;

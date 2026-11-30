@@ -38,6 +38,17 @@ pub(crate) fn localized_action_label(action: &Action) -> SharedString {
         Action::OpenApplication(target) => {
             tr!("actions.open_named_target", name => target.display_name())
         }
+        Action::CycleModes(modes) => {
+            if modes.is_empty() {
+                tr!("modes.cycle_all_modes")
+            } else {
+                format!("{} ({})", tr!("modes.cycle_all_modes"), modes.join(" / ")).into()
+            }
+        }
+        Action::SetMode(mode) => tr!("modes.switch_to_mode", mode => mode.clone()),
+        Action::ToggleMode { from, to } => {
+            tr!("modes.toggle_mode", from => from.clone(), to => to.clone())
+        }
         _ => tr!(action
             .translation_key()
             .expect("every payload-free action has a translation key")),

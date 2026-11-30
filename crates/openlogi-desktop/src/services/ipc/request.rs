@@ -1178,8 +1178,33 @@ commands! {
     ConfirmFlowPairing,
     CancelFlowPairing,
     StopFlowPairing,
+    SetDeviceMode,
     #[cfg(all(target_os = "macos", debug_assertions))]
     PollEventMonitor,
+}
+
+/// Switch the manual binding mode of the device at `route`. The agent's next
+/// snapshot publishes the updated `active_modes` map.
+pub struct SetDeviceMode {
+    pub route: DeviceRoute,
+    pub mode: String,
+}
+
+impl Request for SetDeviceMode {
+    type Answer = Result<openlogi_ipc::DeviceModeState, openlogi_ipc::ModeCommandError>;
+
+    fn call(
+        &self,
+        client: &AgentClient,
+    ) -> impl Future<Output = Result<Self::Answer, RpcError>> + Send {
+        client.set_device_mode(context::current(), self.route.clone(), self.mode.clone())
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _updates: &UpdateSender) {
+        if let Ok(Err(error)) = outcome {
+            warn!(%error, mode = %self.mode, "agent rejected manual mode switch");
+        }
+    }
 }
 
 #[cfg(test)]

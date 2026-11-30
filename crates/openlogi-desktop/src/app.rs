@@ -24,6 +24,7 @@ use crate::features::keyboard::disable_keys::DisableKeysPanel;
 use crate::features::keyboard::function_row::FunctionRowView;
 use crate::features::lighting::keyboard_rgb::LightingPanel;
 use crate::features::lighting::standalone::LightPanel;
+use crate::features::modes::ModesPanel;
 use crate::features::mouse::view::MouseModelView;
 use crate::features::pointer::dpi::DpiPanel;
 use crate::features::pointer::momentum::{MomentumPanel, MomentumScope};
@@ -79,6 +80,8 @@ enum DetailTab {
     Buttons,
     /// Cursor-centred eight-slot action launcher.
     ActionsRing,
+    /// User-defined manual binding layers (modes) toggled on demand.
+    Modes,
     /// The keyboard function-row remapper with clickable F-key bubbles.
     Keys,
     /// Pointer tuning — DPI and presets.
@@ -172,6 +175,11 @@ impl DetailTab {
         if caps.haptic_panel || (buttons && can_show_mouse_model && !gaming) || shows_keys_tab {
             tabs.push(Self::ActionsRing);
         }
+        // Any device with remappable buttons or keys can host manual modes
+        // (software-level binding layers) toggled on demand.
+        if (buttons && can_show_mouse_model) || shows_keys_tab {
+            tabs.push(Self::Modes);
+        }
         let has_software_scroll = openlogi_hook::SOFTWARE_SCROLL_INVERSION
             && record.capabilities.is_some()
             && matches!(record.kind, DeviceKind::Mouse | DeviceKind::Trackball);
@@ -212,7 +220,8 @@ impl DetailTab {
             // A keypad's keys all bind per app profile; a keyboard's F-row
             // binds globally, and a profile selector there would mislead.
             Self::Keys => state.current_keypad().is_some(),
-            Self::Pointer
+            Self::Modes
+            | Self::Pointer
             | Self::Lighting
             | Self::Camera
             | Self::Light
@@ -225,6 +234,7 @@ impl DetailTab {
         match self {
             Self::Buttons => tr!("device.buttons"),
             Self::ActionsRing => tr!("action_ring.actions_ring"),
+            Self::Modes => tr!("device.modes"),
             Self::Keys => tr!("device.keys"),
             Self::Pointer => tr!("device.pointer"),
             Self::Lighting | Self::Light => tr!("device.lighting"),
@@ -241,6 +251,7 @@ pub struct AppView {
     route: Route,
     mouse_model: Entity<MouseModelView>,
     action_ring_panel: Entity<ActionRingPanel>,
+    modes_panel: Entity<ModesPanel>,
     keyboard_model: Entity<FunctionRowView>,
     disable_keys_panel: Entity<DisableKeysPanel>,
     dpi_panel: Entity<DpiPanel>,
@@ -328,6 +339,7 @@ impl AppView {
 
         let mouse_model = cx.new(|cx| MouseModelView::new(window, cx));
         let action_ring_panel = cx.new(ActionRingPanel::new);
+        let modes_panel = cx.new(|cx| ModesPanel::new(window, cx));
         let keyboard_model = cx.new(FunctionRowView::new);
         let disable_keys_panel = cx.new(DisableKeysPanel::new);
         let dpi_panel = cx.new(DpiPanel::new);
@@ -354,6 +366,7 @@ impl AppView {
             route: Route::Home,
             mouse_model,
             action_ring_panel,
+            modes_panel,
             keyboard_model,
             disable_keys_panel,
             dpi_panel,
@@ -776,6 +789,7 @@ impl AppView {
                     &detail::DetailPanels {
                         mouse_model: &self.mouse_model,
                         action_ring: &self.action_ring_panel,
+                        modes_panel: &self.modes_panel,
                         keyboard_model: &self.keyboard_model,
                         disable_keys_panel: &self.disable_keys_panel,
                         dpi_panel: &self.dpi_panel,

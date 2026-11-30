@@ -34,6 +34,7 @@ use crate::features::keyboard::function_row::FunctionRowView;
 use crate::features::lighting::keyboard_rgb::LightingPanel;
 use crate::features::lighting::standalone::LightPanel;
 use crate::features::lighting::visual as light_visual;
+use crate::features::modes::ModesPanel;
 use crate::features::mouse::view::MouseModelView;
 use crate::features::pointer::dpi::DpiPanel;
 use crate::features::pointer::momentum::{MomentumPanel, confirm_turning_off_with_smooth_wheel};
@@ -106,6 +107,7 @@ pub(super) fn detail_header(
 pub(super) struct DetailPanels<'a> {
     pub mouse_model: &'a gpui::Entity<MouseModelView>,
     pub action_ring: &'a gpui::Entity<ActionRingPanel>,
+    pub modes_panel: &'a gpui::Entity<ModesPanel>,
     pub keyboard_model: &'a gpui::Entity<FunctionRowView>,
     pub disable_keys_panel: &'a gpui::Entity<DisableKeysPanel>,
     pub dpi_panel: &'a gpui::Entity<DpiPanel>,
@@ -142,6 +144,7 @@ pub(super) fn detail_content(
         DetailTab::ActionsRing => {
             action_ring_tab(panels.action_ring, profile_icons, app_catalog, cx).into_any_element()
         }
+        DetailTab::Modes => modes_tab(panels.modes_panel).into_any_element(),
         DetailTab::Keys => {
             keys_tab(panels.keyboard_model, profile_icons, app_catalog, cx).into_any_element()
         }
@@ -273,6 +276,7 @@ fn detail_tab_icon(tab: DetailTab) -> &'static str {
     match tab {
         DetailTab::Buttons => "action-icons/mouse-pointer-click.svg",
         DetailTab::ActionsRing => "action-icons/layout-grid.svg",
+        DetailTab::Modes => openlogi_ui::action_icons::MODE_SWITCH_ICON,
         DetailTab::Keys => "action-icons/keyboard.svg",
         DetailTab::Pointer => "action-icons/gauge.svg",
         DetailTab::Lighting | DetailTab::Light => "action-icons/palette.svg",
@@ -280,6 +284,11 @@ fn detail_tab_icon(tab: DetailTab) -> &'static str {
         DetailTab::Audio => AUDIO_ICON,
         DetailTab::Device => "action-icons/settings.svg",
     }
+}
+
+/// Modes tab: manual binding layers and per-mode button overrides.
+fn modes_tab(modes_panel: &gpui::Entity<ModesPanel>) -> impl IntoElement {
+    tab_body(DetailTab::Modes, ContentWidth::Medium, modes_panel.clone())
 }
 
 /// Buttons tab: profile context above the selectable device canvas and fixed

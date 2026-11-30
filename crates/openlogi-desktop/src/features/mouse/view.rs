@@ -106,57 +106,64 @@ struct MouseWorkspaceData<'a> {
     editing_app: Option<String>,
     overridden: Option<&'a BTreeMap<ButtonId, Action>>,
     /// Actions the picker offers beyond the catalog.
-    extra_actions: &'static [Action],
+    extra_actions: Vec<Action>,
     /// Catalog actions the picker leaves out.
     hidden_actions: &'static [Action],
 }
 
 impl<'a> MouseWorkspaceData<'a> {
     fn read(cx: &'a App) -> Option<Self> {
-        AppState::try_read(cx).map(|state| Self {
-            asset: state
-                .current_record()
-                .and_then(|record| record.asset.as_ref()),
-            layout: state.current_button_layout(),
-            active: state
-                .active_button()
-                .map(MouseControlId::from_active_button),
-            bindings: state.button_bindings(),
-            gesture_maps: state.gesture_bindings(),
-            glow: state
-                .current_record()
-                .and_then(|record| keyboard_glow(state, record)),
-            thumbwheel: state
-                .current_record()
-                .and_then(|record| record.capabilities)
-                .is_some_and(|capabilities| capabilities.thumbwheel),
-            dpi_gestures: state
-                .current_record()
-                .and_then(|record| record.capabilities)
-                .is_some_and(|capabilities| capabilities.dpi_gestures),
-            virtual_thumbwheel: state
-                .current_record()
-                .and_then(|record| record.capabilities)
-                .is_some_and(|capabilities| capabilities.virtual_thumbwheel),
-            wheel_hold: state.wheel_hold_buttons(),
-            editing_app: if state.binding_layer() == BindingLayer::GShift {
-                Some(tr!("actions.g_shift").to_string())
-            } else {
-                state.editing_app().map(|app| profile_name(state, app))
-            },
-            overridden: state.editing_app_overrides(),
-            extra_actions: held_actions(
+        AppState::try_read(cx).map(|state| {
+            let mut extra_actions = held_actions(
                 state.current_gaming_layout().is_some()
                     && state.binding_layer() == BindingLayer::Normal,
-            ),
-            hidden_actions: if state
-                .current_record()
-                .is_none_or(crate::app::offers_actions_ring)
-            {
-                &[]
-            } else {
-                NO_ACTIONS_RING
-            },
+            )
+            .to_vec();
+            if let Some(record) = state.current_record() {
+                extra_actions.extend(state.mode_actions_for(&record.config_key));
+            }
+            Self {
+                asset: state
+                    .current_record()
+                    .and_then(|record| record.asset.as_ref()),
+                layout: state.current_button_layout(),
+                active: state
+                    .active_button()
+                    .map(MouseControlId::from_active_button),
+                bindings: state.button_bindings(),
+                gesture_maps: state.gesture_bindings(),
+                glow: state
+                    .current_record()
+                    .and_then(|record| keyboard_glow(state, record)),
+                thumbwheel: state
+                    .current_record()
+                    .and_then(|record| record.capabilities)
+                    .is_some_and(|capabilities| capabilities.thumbwheel),
+                dpi_gestures: state
+                    .current_record()
+                    .and_then(|record| record.capabilities)
+                    .is_some_and(|capabilities| capabilities.dpi_gestures),
+                virtual_thumbwheel: state
+                    .current_record()
+                    .and_then(|record| record.capabilities)
+                    .is_some_and(|capabilities| capabilities.virtual_thumbwheel),
+                wheel_hold: state.wheel_hold_buttons(),
+                editing_app: if state.binding_layer() == BindingLayer::GShift {
+                    Some(tr!("actions.g_shift").to_string())
+                } else {
+                    state.editing_app().map(|app| profile_name(state, app))
+                },
+                overridden: state.editing_app_overrides(),
+                extra_actions,
+                hidden_actions: if state
+                    .current_record()
+                    .is_none_or(crate::app::offers_actions_ring)
+                {
+                    &[]
+                } else {
+                    NO_ACTIONS_RING
+                },
+            }
         })
     }
 
@@ -178,7 +185,7 @@ impl<'a> MouseWorkspaceData<'a> {
             wheel_hold: &NO_WHEEL_HOLD,
             editing_app: None,
             overridden: None,
-            extra_actions: &[],
+            extra_actions: Vec::new(),
             hidden_actions: &[],
         }
     }
@@ -635,7 +642,7 @@ impl Render for MouseModelView {
                 editing_app: editing_app.as_deref(),
                 overridden,
                 press_force: PressForce::of(force_sensing.as_ref(), self.press_force()),
-                extra_actions,
+                extra_actions: &extra_actions,
                 hidden_actions,
             },
             self.action_picker_context(&view),

@@ -32,6 +32,7 @@ fn snapshot(cx: &mut gpui::TestAppContext, inventory: Vec<DeviceInventory>) {
         lights: Vec::new(),
         flow: openlogi_ipc::FlowStatus::default(),
         config_revision: openlogi_core::config::ConfigRevision::default(),
+        active_modes: std::collections::BTreeMap::new(),
     };
     cx.update(|cx| {
         AppState::update(cx, |state, _| {

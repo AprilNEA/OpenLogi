@@ -163,9 +163,18 @@ impl Render for ActionRingPanel {
                     .child(action_library(
                         self.selected_slot,
                         layout.slots.get(&self.selected_slot),
-                        &application_input,
-                        &shortcut_input,
-                        &power_user,
+                        &AppState::try_read(cx)
+                            .and_then(|state| {
+                                state
+                                    .current_record()
+                                    .map(|record| state.mode_actions_for(&record.config_key))
+                            })
+                            .unwrap_or_default(),
+                        &editor::SlotInputs {
+                            application: &application_input,
+                            shortcut: &shortcut_input,
+                            power_user: &power_user,
+                        },
                         &self.library_scroll,
                         pal,
                     )),

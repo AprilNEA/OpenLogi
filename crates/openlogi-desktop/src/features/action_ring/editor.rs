@@ -35,12 +35,19 @@ pub(super) struct PowerUserInputs {
     pub(super) shell_command: Entity<InputState>,
 }
 
+/// The text inputs owned by [`ActionRingPanel`](super::ActionRingPanel) and
+/// rendered inside the slot editor.
+pub(super) struct SlotInputs<'a> {
+    pub(super) application: &'a Entity<InputState>,
+    pub(super) shortcut: &'a Entity<InputState>,
+    pub(super) power_user: &'a PowerUserInputs,
+}
+
 pub(super) fn action_library(
     slot: ActionRingSlot,
     current: Option<&ActionRingEntry>,
-    application_input: &Entity<InputState>,
-    shortcut_input: &Entity<InputState>,
-    power_user: &PowerUserInputs,
+    extra_actions: &[Action],
+    inputs: &SlotInputs<'_>,
     library_scroll: &ScrollHandle,
     pal: Palette,
 ) -> impl IntoElement {
@@ -98,11 +105,11 @@ pub(super) fn action_library(
                         pal,
                     ))
                 })
-                .child(path_editor(slot, application_input, pal))
+                .child(path_editor(slot, inputs.application, pal))
                 .child(text_action_editor(
                     slot,
                     PowerUserKind::TypeText,
-                    &power_user.type_text,
+                    &inputs.power_user.type_text,
                     pal,
                 ))
                 // RunAppleScript has no execution path outside macOS
@@ -113,17 +120,22 @@ pub(super) fn action_library(
                     library.child(text_action_editor(
                         slot,
                         PowerUserKind::RunAppleScript,
-                        &power_user.applescript,
+                        &inputs.power_user.applescript,
                         pal,
                     ))
                 })
                 .child(text_action_editor(
                     slot,
                     PowerUserKind::RunShellCommand,
-                    &power_user.shell_command,
+                    &inputs.power_user.shell_command,
                     pal,
                 ))
-                .children(action_sections(slot, current_action.as_ref(), pal)),
+                .children(action_sections(
+                    slot,
+                    current_action.as_ref(),
+                    extra_actions,
+                    pal,
+                )),
             library_scroll,
             pal,
         ))
@@ -136,7 +148,7 @@ pub(super) fn action_library(
                 .border_color(pal.border)
                 .px_1p5()
                 .pb_2()
-                .child(shortcut_editor(slot, shortcut_input, pal)),
+                .child(shortcut_editor(slot, inputs.shortcut, pal)),
         )
 }
 
@@ -361,56 +373,62 @@ fn power_user_action(kind: PowerUserKind, text: String) -> Option<Action> {
 fn action_sections(
     slot: ActionRingSlot,
     current: Option<&Action>,
+    extra_actions: &[Action],
     pal: Palette,
 ) -> impl Iterator<Item = impl IntoElement> {
     let mut index = 0usize;
-    ring_catalog().into_iter().map(move |(category, actions)| {
-        v_flex()
-            .child(editor_section(
-                rust_i18n::t!(category.translation_key()),
-                pal,
-            ))
-            .children(actions.into_iter().map(|action| {
-                let selected = current == Some(&action);
-                let action_to_commit = action.clone();
-                let label = localized_action_label(&action);
-                let icon_path = action_icon_path(&action);
-                let row_index = index;
-                index += 1;
-                MenuRow::new(("ring-action", row_index))
-                    .role(Role::MenuItem)
-                    .aria_label(label.clone())
-                    .selected(selected)
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                svg()
-                                    .path(icon_path)
-                                    .size_4()
-                                    .flex_none()
-                                    .text_color(pal.text_muted),
-                            )
-                            .child(label),
-                    )
-                    .when(selected, |row| {
-                        row.child(
-                            Icon::new(IconName::Check)
-                                .size_3()
-                                .text_color(rgb(theme::ACCENT_BLUE)),
+    ring_catalog(extra_actions)
+        .into_iter()
+        .map(move |(category, actions)| {
+            v_flex()
+                .child(editor_section(
+                    rust_i18n::t!(category.translation_key()),
+                    pal,
+                ))
+                .children(actions.into_iter().map(|action| {
+                    let selected = current == Some(&action);
+                    let action_to_commit = action.clone();
+                    let label = localized_action_label(&action);
+                    let icon_path = action_icon_path(&action);
+                    let row_index = index;
+                    index += 1;
+                    MenuRow::new(("ring-action", row_index))
+                        .role(Role::MenuItem)
+                        .aria_label(label.clone())
+                        .selected(selected)
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    svg()
+                                        .path(icon_path)
+                                        .size_4()
+                                        .flex_none()
+                                        .text_color(pal.text_muted),
+                                )
+                                .child(label),
                         )
-                    })
-                    .on_click(move |_, _, cx| {
-                        commit_action(slot, action_to_commit.clone(), cx);
-                    })
-            }))
-    })
+                        .when(selected, |row| {
+                            row.child(
+                                Icon::new(IconName::Check)
+                                    .size_3()
+                                    .text_color(rgb(theme::ACCENT_BLUE)),
+                            )
+                        })
+                        .on_click(move |_, _, cx| {
+                            commit_action(slot, action_to_commit.clone(), cx);
+                        })
+                }))
+        })
 }
 
-fn ring_catalog() -> Vec<(Category, Vec<Action>)> {
+fn ring_catalog(extra_actions: &[Action]) -> Vec<(Category, Vec<Action>)> {
     let mut sections: Vec<(Category, Vec<Action>)> = Vec::new();
-    for action in Action::catalog() {
+    for action in Action::catalog()
+        .into_iter()
+        .chain(extra_actions.iter().cloned())
+    {
         if RingAction::new(action.clone()).is_err() {
             continue;
         }
@@ -466,9 +484,12 @@ mod tests {
             h_flex().w(px(640.0)).items_start().child(action_library(
                 ActionRingSlot::Top,
                 Some(&ActionRingEntry::new(cut)),
-                &self.application,
-                &self.shortcut,
-                &self.power_user,
+                &[],
+                &SlotInputs {
+                    application: &self.application,
+                    shortcut: &self.shortcut,
+                    power_user: &self.power_user,
+                },
                 &self.library_scroll,
                 theme::palette(cx),
             ))
@@ -626,7 +647,7 @@ mod tests {
 
     #[test]
     fn ring_catalog_is_categorized_and_excludes_invalid_actions() {
-        let sections = ring_catalog();
+        let sections = ring_catalog(&[]);
         assert!(
             sections
                 .iter()

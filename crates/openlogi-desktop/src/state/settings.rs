@@ -414,6 +414,16 @@ impl AppState {
         self.persist_and_reload("lock-key notifications setting");
         StateEvent::SettingsChanged.into()
     }
+    /// Toggle the overlay's manual-mode switch indicator and persist it.
+    pub fn commit_mode_notifications(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.mode_notifications == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.mode_notifications = enabled);
+        self.persist_and_reload("mode notifications setting");
+        StateEvent::SettingsChanged.into()
+    }
     /// Toggle the Previous/Next Desktop slide and persist it. The agent
     /// switches desktops, so it reads the new value on config reload; the
     /// next switch uses it. An already-set value writes nothing and is still

@@ -1599,6 +1599,7 @@ impl FunctionRowView {
         rows.extend(panel_action_rows(
             &target,
             current.as_ref(),
+            &mode_actions_for_state(state),
             &on_pick,
             view,
             &pal,
@@ -1610,6 +1611,16 @@ impl FunctionRowView {
             .child(divider(pal))
             .child(editor_scroll_list("key-panel-scroll", rows))
     }
+}
+
+fn mode_actions_for_state(state: Option<&AppState>) -> Vec<Action> {
+    state
+        .and_then(|state| {
+            state
+                .current_record()
+                .map(|record| state.mode_actions_for(&record.config_key))
+        })
+        .unwrap_or_default()
 }
 
 /// The app profile `target` binds in: the open one for a per-device key,
@@ -1693,6 +1704,7 @@ fn inspector_title(title: SharedString, pal: &Palette) -> impl IntoElement {
 fn panel_action_rows(
     target: &KeyTarget,
     current: Option<&Action>,
+    extra: &[Action],
     on_pick: &PickFn,
     view: &Entity<FunctionRowView>,
     pal: &Palette,
@@ -1707,10 +1719,7 @@ fn panel_action_rows(
         "panel-action",
         current,
         "",
-        ActionOffer {
-            hidden,
-            ..ActionOffer::default()
-        },
+        ActionOffer { extra, hidden },
         on_pick,
         *pal,
     );

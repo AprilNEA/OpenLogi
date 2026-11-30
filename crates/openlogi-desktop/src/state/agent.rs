@@ -1,5 +1,7 @@
 //! Agent connection status, snapshot projection, and debug monitor state.
 
+use std::collections::BTreeMap;
+
 use openlogi_camera::Camera;
 use openlogi_core::device::DeviceInventory;
 use openlogi_ipc::{AgentSnapshot, FlowStatus, ForegroundApps, InventoryHealth};
@@ -30,6 +32,9 @@ pub(super) struct AgentSession {
     /// Why the agent did not take the last Flow pairing command, until the
     /// pairing phase moves on or another command is sent.
     pub(super) flow_pairing_refusal: Option<super::FlowPairingRefusal>,
+    /// Active manual binding mode per device config key from the latest agent
+    /// snapshot.
+    pub(super) active_modes: BTreeMap<String, String>,
     last_ready_inventory: Vec<DeviceInventory>,
     #[cfg(all(target_os = "macos", debug_assertions))]
     monitor_events: std::collections::VecDeque<openlogi_ipc::MonitorEvent>,
@@ -44,6 +49,7 @@ impl Default for AgentSession {
             foreground: ForegroundApps::default(),
             flow: FlowStatus::default(),
             flow_pairing_refusal: None,
+            active_modes: BTreeMap::new(),
             last_ready_inventory: Vec::new(),
             #[cfg(all(target_os = "macos", debug_assertions))]
             monitor_events: std::collections::VecDeque::new(),
@@ -92,6 +98,12 @@ impl AppState {
         let foreground = self.set_foreground(snapshot.foreground.clone());
         let lights = self.adopt_changes_on_lights(&snapshot.lights);
         let flow = self.set_flow_status(&snapshot.flow);
+        let modes = if self.agent.active_modes == snapshot.active_modes {
+            StateEvents::none()
+        } else {
+            self.agent.active_modes = snapshot.active_modes.clone();
+            StateEvent::AgentChanged.into()
+        };
 
         SnapshotChanges {
             inventory_ready,
@@ -101,7 +113,8 @@ impl AppState {
                 .and(camera)
                 .and(foreground)
                 .and(lights)
-                .and(flow),
+                .and(flow)
+                .and(modes),
         }
     }
 
