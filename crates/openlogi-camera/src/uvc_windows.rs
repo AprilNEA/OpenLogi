@@ -234,13 +234,13 @@ pub fn apply_settings(
 
 /// Planned value writes for [`apply_settings`]: each control, value, and the
 /// DirectShow auto/manual flag the batch must send with it.
-fn batched_value_writes(
-    autos: &[(AutoToggle, bool)],
-    values: &[(CameraControl, i32)],
-) -> impl Iterator<Item = (CameraControl, i32, i32)> + '_ {
+fn batched_value_writes<'a>(
+    autos: &'a [(AutoToggle, bool)],
+    values: &'a [(CameraControl, i32)],
+) -> impl Iterator<Item = (CameraControl, i32, i32)> + 'a {
     values
         .iter()
-        .map(|&(control, value)| (control, value, value_flags(control, autos)))
+        .map(move |&(control, value)| (control, value, value_flags(control, autos)))
 }
 
 /// The mode to write a batched value under. DirectShow carries auto/manual on
@@ -509,8 +509,8 @@ mod tests {
     };
     use crate::controls::{AutoToggle, CameraControl};
 
-    /// Counter-proof: restoring `FLAG_MANUAL` in [`apply_settings`]'s value loop
-    /// leaves this passing only for non-gated controls while auto focus breaks.
+    /// The flags [`apply_settings`] sends with each value: a control whose auto
+    /// mode the batch engages is written as auto, every other one as manual.
     #[test]
     fn batch_write_preserves_auto_flags() {
         let autos = [(AutoToggle::Focus, true), (AutoToggle::Exposure, false)];
