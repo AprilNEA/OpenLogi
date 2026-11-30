@@ -61,6 +61,19 @@ impl FlashProfileBindings {
 }
 
 impl DeviceConfig {
+    /// Give every flash page one owner, as a file read back may not: the
+    /// entry's own maps when [`DeviceConfig::flash_page`] names the page,
+    /// else the first parked entry for it. A parked entry for the held page,
+    /// or a repeat of a parked page, is dropped — selecting another profile
+    /// would otherwise replace it unseen, or one copy would shadow the
+    /// other. Run on every load, so every reader sees the settled shape.
+    pub(super) fn settle_flash_profiles(&mut self) {
+        let mut owned: BTreeSet<u8> = self.flash_page.into_iter().collect();
+        self.flash_profiles
+            .retain(|profile| owned.insert(profile.page));
+        self.flash_profiles.sort_by_key(|profile| profile.page);
+    }
+
     /// Move the device entry's own maps out, as the bindings of `page`.
     fn take_profile(&mut self, page: u8) -> FlashProfileBindings {
         FlashProfileBindings {
