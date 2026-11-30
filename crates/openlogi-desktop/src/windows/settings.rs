@@ -620,4 +620,115 @@ mod tests {
             "Settings must explain an unpair it sent"
         );
     }
+
+    fn bolt_keyboard_leftovers_inventory() -> openlogi_core::device::DeviceInventory {
+        use openlogi_core::device::{
+            Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports,
+            PairedDevice, ReceiverInfo,
+        };
+        DeviceInventory {
+            receiver: ReceiverInfo {
+                name: "Bolt Receiver".to_string(),
+                vendor_id: 0x046d,
+                product_id: 0xc548,
+                unique_id: Some("OL-BOLT-UID-0002".to_string()),
+            },
+            paired: [2u8, 3, 4]
+                .into_iter()
+                .map(|slot| PairedDevice {
+                    slot,
+                    codename: Some("MX MCHNCL".to_string()),
+                    wpid: Some(0xb366),
+                    kind: DeviceKind::Keyboard,
+                    online: slot == 4,
+                    battery: None,
+                    model_info: Some(DeviceModelInfo {
+                        entity_count: 1,
+                        serial_number: Some("OLKB00000001".to_string()),
+                        unit_id: [0x4f, 0x4c, 0x4b, 0x01],
+                        transports: DeviceTransports::default(),
+                        model_ids: [0xb366, 0, 0],
+                        extended_model_id: 0,
+                    }),
+                    capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Keyboard)),
+                    settings_revision: 0,
+                    hidpp10: false,
+                })
+                .collect(),
+        }
+    }
+
+    #[gpui::test]
+    fn receivers_page_unpair_controls_fit_at_125_percent(cx: &mut TestAppContext) {
+        use gpui::{AppContext as _, Bounds, Modifiers, point, px, size};
+        use gpui_kit::component::setting::Settings;
+        use openlogi_core::config::UiScale;
+
+        struct ReceiversHarness;
+
+        impl gpui::Render for ReceiversHarness {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                let receivers =
+                    AppState::try_read(cx).map_or_default(|state| state.receivers().to_vec());
+                Settings::new("settings-receivers-test")
+                    .with_group_variant(GroupBoxVariant::Fill)
+                    .page(receivers::receivers_page(&receivers))
+            }
+        }
+
+        let inventory = bolt_keyboard_leftovers_inventory();
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        let (commands, mut ipc) = tokio::sync::mpsc::unbounded_channel();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::register_builtin_themes(cx);
+            let mut config = Config::ephemeral();
+            config.app_settings.ui_scale = UiScale::ExtraLarge;
+            AppState::set_global(
+                cx.new(|_| {
+                    AppState::new(Sources {
+                        inventories: std::slice::from_ref(&inventory),
+                        ..Sources::in_memory(config, &AssetResolver::new(), commands)
+                    })
+                }),
+                cx,
+            );
+        });
+        let handle = cx.open_window(size(px(920.), px(640.)), |window, cx| {
+            let harness = cx.new(|_| ReceiversHarness);
+            gpui_kit::component::Root::new(harness, window, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        cx.run_until_parked();
+        visual.update(|window, cx| {
+            crate::ui::theme::apply_scale(window, UiScale::ExtraLarge);
+            window.draw(cx).clear(cx);
+        });
+        for _ in 0..2 {
+            visual.simulate_event(gpui::ScrollEvent {
+                position: point(px(700.), px(500.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-1000.))),
+                ..Default::default()
+            });
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let viewport = Bounds::new(point(px(0.), px(0.)), size(px(920.), px(640.)));
+        let button = visual
+            .debug_bounds("receiver-0-unpair-3")
+            .expect("slot 3's Unpair button renders in Settings");
+        assert!(
+            viewport.contains(&button.origin) && viewport.contains(&button.bottom_right()),
+            "the last leftover Unpair control fits the Settings window at 125%"
+        );
+        visual.simulate_click(button.center(), Modifiers::default());
+        assert!(
+            ipc.try_recv().is_ok(),
+            "the page wires the button to the agent"
+        );
+    }
 }

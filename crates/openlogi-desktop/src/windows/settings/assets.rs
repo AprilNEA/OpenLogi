@@ -197,12 +197,15 @@ pub(super) fn cache_size_description() -> SharedString {
 
 /// A small bordered text button matching the permission rows' "Open" control.
 pub(super) fn action_button(
-    id: impl Into<gpui::ElementId>,
+    id: impl Into<SharedString>,
     label: SharedString,
     pal: Palette,
     on_click: impl Fn(&mut App) + 'static,
 ) -> impl IntoElement {
-    BaseButton::new(id)
+    let id = id.into();
+    let selector = id.clone();
+    BaseButton::new(id.clone())
+        .debug_selector(move || selector.to_string())
         .accessibility_label(label.clone())
         .flex_shrink_0()
         .px_2()
