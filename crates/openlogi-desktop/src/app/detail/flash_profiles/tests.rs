@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
 use gpui::{
-    Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div, px,
-    size,
+    Context, IntoElement, ParentElement as _, Render, ScrollDelta, ScrollEvent, Styled as _,
+    TestAppContext, Window, div, point, px, size,
 };
 use openlogi_core::binding::FlashWrite;
+use openlogi_core::config::UiScale;
 use openlogi_core::hid::{
     DisabledProfile, FlashProfiles, OnboardMode, OnboardProfile, OnboardState, ProfileIndex,
 };
@@ -194,5 +195,99 @@ fn a_name_is_measured_in_utf16_units() {
         NameCheck::TooLong {
             used: NAME_UNITS + 1
         }
+    );
+}
+
+/// Five listed profiles with the longest names a profile holds, and four
+/// stored ones: the most the card ever shows.
+fn crowded() -> FlashProfiles {
+    let long = |n: u8| format!("Long profile name {n:05}");
+    FlashProfiles {
+        onboard: OnboardState {
+            mode: OnboardMode::Onboard,
+            active_profile: Some(index(1)),
+            profiles: (1..=5).map(|n| slot(n, Some(&long(n)), true)).collect(),
+        },
+        active: None,
+        disabled: (8..=11)
+            .map(|page| DisabledProfile {
+                page,
+                name: Some(long(page)),
+            })
+            .collect(),
+        can_create: true,
+        write: FlashWrite::Idle,
+        pages: vec![2, 3, 4, 8, 12],
+    }
+}
+
+/// The card inside the Pointer tab's own scrolling body, beside the rail,
+/// as the main window lays it out.
+struct PointerTabHost;
+
+impl Render for PointerTabHost {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let facts = FlashProfilesFacts {
+            key: DeviceKey::from("receiver:046d:c531:slot:1"),
+            load: Load::Ready(Arc::new(crowded())),
+            reachable: true,
+            refusal: None,
+        };
+        gpui_kit::component::h_flex()
+            .size_full()
+            .child(div().w(px(super::super::DETAIL_RAIL_W)).flex_shrink_0())
+            .child(super::super::tab_body(
+                super::super::DetailTab::Pointer,
+                super::super::ContentWidth::Large,
+                gpui_kit::component::h_flex().w_full().flex_wrap().children(
+                    flash_profiles_card(Some(facts), theme::palette(cx))
+                        .map(super::super::pointer_grid_card),
+                ),
+            ))
+    }
+}
+
+/// At 125% in the main window's minimum size the crowded card runs past the
+/// fold; scrolling the tab reaches its last control, every row inside the
+/// card's width.
+#[gpui::test]
+fn the_last_profile_control_scrolls_into_reach_at_125_percent(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::component::init);
+    let (_view, cx) = cx.add_window_view(|_, _| PointerTabHost);
+    let window = size(px(720.), px(680.));
+    cx.update(|window, _| theme::apply_scale(window, UiScale::ExtraLarge));
+    cx.simulate_resize(window);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let last = "flash-unlisted-3-enable";
+    let before = cx.debug_bounds(last).expect("the last control renders");
+    assert!(
+        before.bottom() > window.height,
+        "the last control starts on screen, so scrolling proves nothing: {before:?}"
+    );
+    for row in ["flash-profile-5", "flash-unlisted-3"] {
+        let bounds = cx.debug_bounds(row).expect("row renders");
+        assert!(
+            bounds.right() <= window.width,
+            "{row} {bounds:?} runs out of the window"
+        );
+    }
+    for _ in 0..2 {
+        let body = cx.debug_bounds("detail-tab-body").expect("the tab scrolls");
+        cx.simulate_event(ScrollEvent {
+            position: point(body.left() + px(8.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let after = cx
+        .debug_bounds(last)
+        .expect("the last control stays rendered");
+    assert!(
+        after.top() >= px(0.) && after.bottom() <= window.height + px(1.),
+        "scrolling did not reach the last control: {after:?} from {before:?}"
     );
 }
