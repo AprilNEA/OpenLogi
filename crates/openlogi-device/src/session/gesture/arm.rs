@@ -15,9 +15,9 @@ use hidpp::{channel::HidppChannel, device::Device};
 use openlogi_core::binding::ButtonId;
 use tracing::{debug, info, warn};
 
-use super::{CaptureSpec, DIVERTABLE_STANDARD_BUTTONS, GESTURE_SOURCE_BUTTONS};
 use super::main_wheel::{self, ArmedMainWheel, MainWheelDivert};
 use super::spy::{self, ArmedOnboard};
+use super::{CaptureSpec, DIVERTABLE_STANDARD_BUTTONS, GESTURE_SOURCE_BUTTONS};
 use crate::reprog_controls::{self, ReprogControlsV4};
 use crate::session::capture::{ReportingChangeStream, open_device, subscribe_reporting_changes};
 use crate::session::capture_restore::{
@@ -657,14 +657,9 @@ async fn release_one_unowned_diversion(rc: &ReprogControlsV4, cid: u16) {
                     .set_cid_reporting_full(cid, undivert_change(reporting))
                     .await
                 {
-                    Ok(()) => return,
+                    Ok(_) => return,
                     Err(error) if attempt < MAX_ATTEMPTS => {
-                        debug!(
-                            cid,
-                            ?error,
-                            attempt,
-                            "retrying unowned diversion release"
-                        );
+                        debug!(cid, ?error, attempt, "retrying unowned diversion release");
                     }
                     Err(error) => {
                         restore_result(Err(error), "unowned diversion");
