@@ -352,6 +352,8 @@ struct Gate {
     /// Whether a failing job fails at its first profile edit, leaving it in
     /// the job.
     fail_at_edit: bool,
+    /// What the next successful jobs find, before [`outcome`]`(1)`.
+    found: Arc<Mutex<VecDeque<FlashOutcome>>>,
 }
 
 impl Gate {
@@ -364,6 +366,7 @@ impl Gate {
             jobs: Arc::default(),
             failures: Arc::default(),
             fail_at_edit: false,
+            found: Arc::default(),
         }
     }
 
@@ -410,7 +413,12 @@ impl FlashExecutor for Gate {
             Err("the mouse stopped answering".into())
         } else {
             job.edits.clear();
-            Ok(outcome(1))
+            Ok(self
+                .found
+                .lock()
+                .expect("found")
+                .pop_front()
+                .unwrap_or_else(|| outcome(1)))
         }
     }
 }
@@ -733,4 +741,33 @@ async fn hold_and_shutdown_give_up_after_the_budget() {
         "shutdown waited the budget, not {waited:?}"
     );
     assert_eq!(gate.finished.load(Ordering::SeqCst), 0);
+}
+
+/// A write that failed after its erase leaves the mouse on its factory
+/// profile. The retry finds nothing there to write, and the first error
+/// stays reported instead of passing for a success.
+#[tokio::test(start_paused = true)]
+async fn a_retry_that_finds_the_factory_profile_keeps_the_failure() {
+    let writes = FlashWrites::default();
+    let gate = Gate::failing(1);
+    gate.found
+        .lock()
+        .expect("found")
+        .push_back(FlashOutcome::default());
+    writes.start(gate.clone());
+    writes.request(route(1), job(&[SlotIntent::Agent]));
+    tokio::time::sleep(DEBOUNCE).await;
+    settle().await;
+    gate.permits.add_permits(2);
+    settle().await;
+    tokio::time::sleep(RETRY_DELAY).await;
+    settle().await;
+
+    assert_eq!(gate.started.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        writes.state(&route(1)).write,
+        FlashWrite::Failed("the mouse stopped answering".into())
+    );
+    assert!(writes.failed(&route(1)), "the next request writes again");
+    writes.shutdown().await;
 }
