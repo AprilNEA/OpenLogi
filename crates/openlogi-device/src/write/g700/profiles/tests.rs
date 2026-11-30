@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use hidpp::register::onboard_memory::{
     PAGE_SIZE, Page,
-    g700::{Binding, G700Profile, KeyModifiers, parse_directory, raw_from_dpi},
+    g700::{Binding, G700Profile, KeyModifiers, dpi_from_raw, parse_directory, raw_from_dpi},
 };
 use openlogi_core::binding::{
     ButtonId, FlashBinding, FlashSync, G700, MouseButtonNumber, ProfileRequest, SlotIntent,
@@ -739,6 +739,35 @@ async fn a_dpi_save_finds_a_mode_stored_at_another_step_of_the_same_dpi() {
 
     assert!(synced.written);
     assert_eq!(page(&flash, 4).dpi_modes[0].x, raw_from_dpi(1000));
+}
+
+/// A preset click switches the mouse to a DPI one of its modes holds. That
+/// is a selection: no mode takes the DPI, the one it left keeps its own.
+#[tokio::test]
+async fn g700_preset_selection_preserves_modes_boundary() {
+    let (shared, _handle, flash) = g700(dumped()).await;
+    let before = page(&flash, 4).dpi_modes;
+    let dpi_of = |mode: usize| dpi(dpi_from_raw(before[mode].x).expect("an enabled mode").get());
+    assert_ne!(dpi_of(0), dpi_of(1), "two modes of different DPI");
+
+    let synced = sync_g700_on(
+        &shared,
+        &mut G700Job {
+            dpi: BTreeMap::from([(
+                PLAYED_PAGE,
+                DpiSave {
+                    from: dpi_of(0),
+                    to: dpi_of(1),
+                },
+            )]),
+            ..G700Job::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(!synced.written, "nothing to save");
+    assert_eq!(page(&flash, 4).dpi_modes, before);
 }
 
 /// An edit asked of a slot keeps its profile when an earlier queued edit
