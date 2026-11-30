@@ -317,6 +317,75 @@ async fn a_caller_that_stops_waiting_does_not_cut_the_commit_short() {
     );
 }
 
+/// An agent about to exit or replace itself closes G600 operations: the
+/// close waits for a profile write the mouse is still storing, and nothing
+/// reaches the mouse afterwards until the agent reopens them.
+#[tokio::test(start_paused = true)]
+async fn closing_waits_out_a_profile_write_and_refuses_what_follows() {
+    let (g600, hardware) = context("closing");
+    let route = g600.route();
+    let profile = OnboardProfile::from_number(3).expect("a profile");
+
+    let writing = tokio::spawn({
+        let hardware = hardware.clone();
+        let route = route.clone();
+        async move {
+            hardware
+                .set_g600_profile_dpi(&route, profile, new_settings(), StageAfterStore::Keep)
+                .await
+        }
+    });
+    within("the profile report write", g600.profile_written.notified()).await;
+    // A read queued behind the write when the close comes.
+    let queued = tokio::spawn({
+        let hardware = hardware.clone();
+        let route = route.clone();
+        async move { hardware.read_g600_dpi(&route).await }
+    });
+    tokio::task::yield_now().await;
+    within("the close", hardware.close_g600()).await;
+    let closed_at = Instant::now();
+
+    let (written_at, _) = g600.after_profile_write();
+    assert!(
+        closed_at >= written_at + COMMIT,
+        "the close returned while the mouse stored the profile"
+    );
+    assert!(
+        writing.is_finished(),
+        "the close returned before the write did"
+    );
+    within("the write task", writing)
+        .await
+        .expect("the write task ran")
+        .expect("the write landed");
+    // Refused before its driver call, so it sent nothing.
+    assert_eq!(
+        within("the queued read", queued)
+            .await
+            .expect("the read task ran"),
+        Err(WriteError::DeviceNotFound),
+        "the read queued behind the write went out after the close"
+    );
+
+    let before = g600.requests().len();
+    let error = hardware
+        .read_g600_dpi(&route)
+        .await
+        .expect_err("G600 operations are closed");
+    assert_eq!(error, WriteError::DeviceNotFound);
+    assert_eq!(
+        g600.requests().len(),
+        before,
+        "a closed request reached the mouse"
+    );
+
+    hardware.reopen_g600();
+    within("the read after reopening", hardware.read_g600_dpi(&route))
+        .await
+        .expect("G600 operations are open again");
+}
+
 /// The stage a write of the profile in use names is selected inside the
 /// same locked operation: a request queued behind the write sees the mouse
 /// on it, with no stage selection of its own in between.

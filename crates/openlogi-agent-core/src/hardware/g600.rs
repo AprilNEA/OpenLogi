@@ -10,9 +10,15 @@
 //! Each operation runs as its own task, so a client that stops waiting (its
 //! deadline passed, its connection dropped) cancels nothing: the task keeps
 //! the lock until the driver call, commit wait included, has finished.
+//!
+//! The process outliving those tasks is the agent's job: before it exits or
+//! replaces itself it closes [`G600Operations`], which refuses new
+//! operations and waits for the started ones, so its successor, or a
+//! diagnostic that takes over the mouse, never lands inside a commit wait.
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use openlogi_core::hid::g600::{DpiSettings, DpiStage, DpiState, OnboardProfile, StageAfterStore};
@@ -22,6 +28,40 @@ use tracing::warn;
 use super::HardwareContext;
 
 type G600Lock = Arc<tokio::sync::Mutex<()>>;
+
+/// Whether G600 operations may start, and the ones that have.
+///
+/// Every operation holds a read guard of `started` for its whole task and
+/// starts only while `open` is set, so [`Self::close`] takes the write guard
+/// once no operation is running and none can start.
+#[derive(Clone, Debug)]
+pub(super) struct G600Operations {
+    open: Arc<AtomicBool>,
+    started: Arc<tokio::sync::RwLock<()>>,
+}
+
+impl Default for G600Operations {
+    fn default() -> Self {
+        Self {
+            open: Arc::new(AtomicBool::new(true)),
+            started: Arc::default(),
+        }
+    }
+}
+
+impl G600Operations {
+    /// Refuse new operations and wait for every started one, a profile
+    /// write's commit wait included.
+    pub(super) async fn close(&self) {
+        self.open.store(false, Ordering::SeqCst);
+        let _drained = self.started.write().await;
+    }
+
+    /// Accept operations again: the agent stays after all.
+    pub(super) fn reopen(&self) {
+        self.open.store(true, Ordering::SeqCst);
+    }
+}
 
 /// One lock per G600 route, shared by every operation on it.
 static G600_LOCKS: LazyLock<Mutex<HashMap<String, G600Lock>>> =
@@ -74,7 +114,8 @@ pub(super) async fn set_active_stage(
 }
 
 /// Run `operation` on its own task under `route`'s G600 lock, once the
-/// host lets device I/O through.
+/// host lets device I/O through, unless the agent has closed G600
+/// operations.
 async fn serialized<T, F, Fut>(
     hardware: &HardwareContext,
     route: &DeviceRoute,
@@ -88,12 +129,21 @@ where
     if !hardware.device_io().allows_io() {
         return Err(WriteError::DeviceNotFound);
     }
+    let operations = hardware.g600_operations();
     let lock = g600_lock(route);
     let hardware = hardware.clone();
     let route = route.clone();
     let task = tokio::spawn(async move {
+        // Checked under the guard, so `close` waits for every operation
+        // that saw it open.
+        let _started = operations.started.read_owned().await;
+        if !operations.open.load(Ordering::SeqCst) {
+            return Err(WriteError::DeviceNotFound);
+        }
         let _guard = lock.lock().await;
-        if !hardware.device_io().allows_io() {
+        // A close that came while this waited for the route refuses it too,
+        // so the agent does not send it on its way out.
+        if !operations.open.load(Ordering::SeqCst) || !hardware.device_io().allows_io() {
             return Err(WriteError::DeviceNotFound);
         }
         operation(hardware, route).await

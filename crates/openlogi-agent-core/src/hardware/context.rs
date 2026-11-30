@@ -26,6 +26,7 @@ pub struct HardwareContext {
     channel_pool: ChannelPool,
     probe_cache: Option<Arc<dyn ProbeCacheStore>>,
     receiver_identities: ReceiverIdentityCache,
+    g600_operations: super::g600::G600Operations,
 }
 
 impl HardwareContext {
@@ -174,6 +175,23 @@ impl HardwareContext {
         super::g600::set_active_stage(self, route, stage).await
     }
 
+    /// Refuse new G600 operations and wait for the started ones, so the
+    /// process can exit or replace itself without cutting a profile write's
+    /// commit wait short. [`Self::reopen_g600`] undoes it.
+    pub async fn close_g600(&self) {
+        self.g600_operations.close().await;
+    }
+
+    /// Accept G600 operations again after [`Self::close_g600`], when the
+    /// process stays after all.
+    pub fn reopen_g600(&self) {
+        self.g600_operations.reopen();
+    }
+
+    pub(super) fn g600_operations(&self) -> super::g600::G600Operations {
+        self.g600_operations.clone()
+    }
+
     /// The backend every G600 driver call goes through.
     pub(super) fn backend(&self) -> &dyn HidBackend {
         &*self.backend
@@ -201,6 +219,7 @@ impl HardwareContext {
             channel_pool,
             probe_cache,
             receiver_identities: ReceiverIdentityCache::default(),
+            g600_operations: super::g600::G600Operations::default(),
         }
     }
 }
