@@ -1,0 +1,174 @@
+//! Where the profile edits the settings app asks of one flash mouse (the
+//! G700) stand: one at a time, from the click to the agent's answer and, for
+//! a copy, until the copy's page shows on the mouse. One state and one
+//! transition per event, so an answer or a reading that arrives late cannot
+//! undo a later edit.
+
+use openlogi_core::binding::FlashWrite;
+use openlogi_core::hid::{FlashProfiles, ProfileIndex};
+
+/// A copy of a flash profile asked of the mouse, until its new page shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingCopy {
+    /// The page of the profile copied.
+    from: u8,
+    /// The pages listed and stored unlisted when the copy was asked: the
+    /// copy lands on none of them, but on an erased page.
+    known: Vec<u8>,
+}
+
+impl PendingCopy {
+    /// The copy asked of `profile` on the mouse whose profiles read `profiles`.
+    pub(crate) fn of(profiles: &FlashProfiles, profile: ProfileIndex) -> Option<Self> {
+        Some(Self {
+            from: profiles.page_of(profile)?,
+            known: profiles
+                .pages
+                .iter()
+                .copied()
+                .chain(profiles.disabled.iter().map(|disabled| disabled.page))
+                .collect(),
+        })
+    }
+
+    /// The page the copy landed on, as `profiles` lists it: a page listed
+    /// now that was neither listed nor stored before.
+    fn landed(&self, profiles: &FlashProfiles) -> Option<u8> {
+        let mut new = profiles
+            .pages
+            .iter()
+            .filter(|page| !self.known.contains(page));
+        match (new.next(), new.next()) {
+            (Some(&page), None) => Some(page),
+            _ => None,
+        }
+    }
+}
+
+/// The identity of one edit sent to the agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Attempt(u64);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum State {
+    /// No edit in flight.
+    #[default]
+    Idle,
+    /// An edit was sent and its answer has not come.
+    Submitting {
+        attempt: Attempt,
+        copy: Option<PendingCopy>,
+    },
+    /// The agent queued a copy; it waits for the copy's page to show.
+    AwaitingCopy {
+        copy: PendingCopy,
+        /// Whether a reading has shown the copy's write queued or running,
+        /// so an idle reading after it means the write ended.
+        seen_write: bool,
+    },
+    /// The agent refused the last edit, and why.
+    Refused(String),
+}
+
+/// A copy that landed: the page it copied and the page it landed on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LandedCopy {
+    pub(crate) from: u8,
+    pub(crate) to: u8,
+}
+
+/// The profile edits of one flash mouse.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FlashEdits {
+    last: u64,
+    state: State,
+}
+
+impl FlashEdits {
+    /// Start an edit — a copy carries what it copies — and return its
+    /// identity, or `None` while another edit is in flight: the settings app
+    /// offers none then.
+    pub(crate) fn begin(&mut self, copy: Option<PendingCopy>) -> Option<Attempt> {
+        if self.busy() {
+            return None;
+        }
+        self.last += 1;
+        let attempt = Attempt(self.last);
+        self.state = State::Submitting { attempt, copy };
+        Some(attempt)
+    }
+
+    /// The agent answered `attempt`, or it could not be sent (`Err`). An
+    /// answer to any other attempt is stale and changes nothing.
+    pub(crate) fn answered(&mut self, attempt: Attempt, result: Result<(), String>) {
+        let State::Submitting {
+            attempt: current,
+            copy,
+        } = &self.state
+        else {
+            return;
+        };
+        if *current != attempt {
+            return;
+        }
+        self.state = match (result, copy.clone()) {
+            (Err(error), _) => State::Refused(error),
+            (Ok(()), Some(copy)) => State::AwaitingCopy {
+                copy,
+                seen_write: false,
+            },
+            (Ok(()), None) => State::Idle,
+        };
+    }
+
+    /// A reading of the mouse's profiles. Returns the copy it shows landed,
+    /// whose page takes its source's OpenLogi bindings. A copy whose write
+    /// failed, or ended without a page to show for it, is given up.
+    pub(crate) fn reading(&mut self, profiles: &FlashProfiles) -> Option<LandedCopy> {
+        let State::AwaitingCopy { copy, seen_write } = &mut self.state else {
+            return None;
+        };
+        match &profiles.write {
+            FlashWrite::Pending | FlashWrite::Writing => {
+                *seen_write = true;
+                None
+            }
+            FlashWrite::Failed(_) => {
+                self.state = State::Idle;
+                None
+            }
+            FlashWrite::Idle => {
+                let landed = copy.landed(profiles).map(|to| LandedCopy {
+                    from: copy.from,
+                    to,
+                });
+                if landed.is_some() || *seen_write {
+                    self.state = State::Idle;
+                }
+                landed
+            }
+        }
+    }
+
+    /// Whether an edit is in flight: sent and unanswered, or a copy that has
+    /// not shown yet.
+    #[must_use]
+    pub(crate) fn busy(&self) -> bool {
+        matches!(
+            self.state,
+            State::Submitting { .. } | State::AwaitingCopy { .. }
+        )
+    }
+
+    /// Why the agent refused the last edit.
+    #[must_use]
+    pub(crate) fn refusal(&self) -> Option<&str> {
+        match &self.state {
+            State::Refused(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
