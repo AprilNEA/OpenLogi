@@ -746,6 +746,7 @@ applying_light_setting = "Taikomas apšvietimo nustatymas…"
 auto_on_with_camera = "Automatiškai įjungti su kamera"
 camera_light_auto_description = "Įjungti šviesą, kai naudojama bet kuri kamera, ir išjungti, kai visos kameros neaktyvios."
 keyboard_lighting_description = "Taiko OpenLogi, kol veikia; neįrašoma klaviatūroje."
+custom_color = "Pasirinktinė spalva"
 
 [action_ring]
 actions_ring = "Veiksmų žiedas"
@@ -1060,3 +1061,9 @@ change_not_reloaded = "Įrašyta, bet OpenLogi to dar nepritaikė."
 camera_in_use = "Naudojama"
 camera_idle = "Nenaudojama"
 open_camera_preview = "Atverti peržiūrą…"
+
+[overlay]
+actions_ring_window_title = "OpenLogi Veiksmų žiedas"
+backlight_window_title = "OpenLogi Foninis apšvietimas"
+lock_keys_window_title = "OpenLogi Fiksavimo klavišai"
+notice_window_title = "OpenLogi Pranešimas"
