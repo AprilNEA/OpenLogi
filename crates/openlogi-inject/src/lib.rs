@@ -12,5 +12,7 @@ pub use inject::{
 
 #[cfg(target_os = "linux")]
 pub use inject::action_device_path;
+#[doc(hidden)]
+pub use inject::{MouseEdge, record_mouse_edges};
 #[cfg(target_os = "macos")]
 pub use inject::{VirtualKeyboard, is_virtual_keyboard_product, prepare_menu_shortcuts};

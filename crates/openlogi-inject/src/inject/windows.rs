@@ -354,8 +354,7 @@ fn mouse_button_flags(button: MouseButton) -> (u32, u32, i32) {
 }
 
 fn post_click(button: MouseButton) {
-    let (down, up, data) = mouse_button_flags(button);
-    send_inputs(&[mouse_input(down, data), mouse_input(up, data)]);
+    super::click_mouse(button);
 }
 
 /// Post one isolated edge of `button`, for a held mouse button.

@@ -1113,6 +1113,8 @@ fn dispatch_browser_navigation(
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use openlogi_core::binding::MouseButton;
+
     use super::*;
 
     static BROWSER_NAV_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -1383,6 +1385,102 @@ mod tests {
         let mut held = HeldShortcuts::default();
 
         assert!(!held.start(&press, &Action::Copy));
+        held.end(&press);
+    }
+
+    #[test]
+    fn overlapping_mouse_holds_release_with_their_last_owner() {
+        let recorder = openlogi_inject::record_mouse_edges();
+        let mut held = HeldShortcuts::default();
+        let forward = PressToken::hook_for_test(1, ButtonId::Forward);
+        let wheel = PressToken::hook_for_test(2, ButtonId::MiddleClick);
+
+        assert!(held.start(&forward, &Action::MiddleClick));
+        assert!(held.start(&wheel, &Action::MiddleClick));
+        assert_eq!(
+            recorder.edges(),
+            vec![openlogi_inject::MouseEdge::Down(MouseButton::Middle)]
+        );
+
+        held.end(&forward);
+        assert_eq!(
+            recorder.edges(),
+            vec![openlogi_inject::MouseEdge::Down(MouseButton::Middle)]
+        );
+        held.end(&wheel);
+        assert_eq!(
+            recorder.edges(),
+            vec![
+                openlogi_inject::MouseEdge::Down(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Up(MouseButton::Middle),
+            ]
+        );
+    }
+
+    #[test]
+    fn replacing_a_held_mouse_click_releases_the_button_it_replaces() {
+        let recorder = openlogi_inject::record_mouse_edges();
+        let mut held = HeldShortcuts::default();
+        let press = PressToken::hook_for_test(1, ButtonId::Forward);
+
+        assert!(held.start(&press, &Action::MiddleClick));
+        assert!(held.start(&press, &Action::LeftClick));
+
+        assert_eq!(
+            recorder.edges(),
+            vec![
+                openlogi_inject::MouseEdge::Down(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Down(MouseButton::Left),
+                openlogi_inject::MouseEdge::Up(MouseButton::Middle),
+            ]
+        );
+        held.end(&press);
+        assert_eq!(
+            recorder.edges(),
+            vec![
+                openlogi_inject::MouseEdge::Down(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Down(MouseButton::Left),
+                openlogi_inject::MouseEdge::Up(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Up(MouseButton::Left),
+            ]
+        );
+    }
+
+    /// Release and cancellation both drop the owner. Dropping the map does
+    /// too, which is the path shutdown and unwinding take.
+    #[test]
+    fn releasing_or_dropping_a_held_mouse_click_posts_the_up_edge() {
+        let recorder = openlogi_inject::record_mouse_edges();
+        let press = PressToken::hook_for_test(1, ButtonId::Forward);
+        let mut held = HeldShortcuts::default();
+
+        assert!(held.start(&press, &Action::MiddleClick));
+        held.end(&press);
+        {
+            let mut canceled = HeldShortcuts::default();
+            assert!(canceled.start(&press, &Action::MiddleClick));
+        }
+
+        assert_eq!(
+            recorder.edges(),
+            vec![
+                openlogi_inject::MouseEdge::Down(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Up(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Down(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Up(MouseButton::Middle),
+            ]
+        );
+    }
+
+    /// Hosts without held mouse output keep the one-shot click: the press
+    /// does not take an owner.
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn mouse_clicks_stay_one_shot_where_held_output_is_absent() {
+        let press = PressToken::hook_for_test(1, ButtonId::Forward);
+        let mut held = HeldShortcuts::default();
+
+        assert!(!held.start(&press, &Action::MiddleClick));
         held.end(&press);
     }
 
