@@ -78,11 +78,7 @@ fn replace_stale() -> Option<InstanceGuard> {
     system.refresh_processes(ProcessesToUpdate::All, true);
     let own_pid = Pid::from_u32(std::process::id());
     // sysinfo names a Windows process by its image file, `.exe` included.
-    let agent_name = format!(
-        "{}{}",
-        openlogi_core::brand::Helper::Agent.executable(),
-        std::env::consts::EXE_SUFFIX
-    );
+    let agent_name = agent_process_image_name();
     let stale_agents = system
         .processes_by_exact_name(std::ffi::OsStr::new(&agent_name))
         .filter(|process| process.pid() != own_pid);
@@ -128,10 +124,109 @@ fn replace_stale() -> Option<InstanceGuard> {
 /// Ask `process` to exit: SIGTERM on Unix, so a holder new enough to handle
 /// it shuts down cleanly; `TerminateProcess` on Windows, which has no signals
 /// (sysinfo answers `kill_with(Signal::Term)` with `None` there).
+fn agent_process_image_name() -> String {
+    format!(
+        "{}{}",
+        openlogi_core::brand::Helper::Agent.executable(),
+        std::env::consts::EXE_SUFFIX
+    )
+}
+
 fn terminate(process: &sysinfo::Process) -> bool {
-    if cfg!(windows) {
+    if termination_is_forced() {
         process.kill()
     } else {
         process.kill_with(sysinfo::Signal::Term) == Some(true)
+    }
+}
+
+/// Whether the stale holder is ended outright rather than via a signal.
+const fn termination_is_forced() -> bool {
+    cfg!(windows)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+    use std::time::Duration;
+
+    use super::*;
+    use sysinfo::{Pid, ProcessesToUpdate, System};
+
+    /// Counter-proof: the Windows-only stub returned `None` without probing,
+    /// terminating, or retrying the lock. Re-introducing it must fail this test.
+    #[test]
+    fn replace_stale_is_not_a_windows_noop() {
+        let src = include_str!("takeover.rs");
+        assert!(
+            !src.contains(
+                "#[cfg(windows)]\nfn replace_stale() -> Option<InstanceGuard> {\n    None"
+            ),
+            "Windows must share replace_stale; a no-op stub returns None immediately"
+        );
+    }
+
+    #[test]
+    fn agent_process_image_name_matches_sysinfo_rules() {
+        let name = agent_process_image_name();
+        let base = openlogi_core::brand::Helper::Agent.executable();
+        assert!(name.starts_with(base));
+        assert_eq!(name, format!("{base}{}", std::env::consts::EXE_SUFFIX));
+        #[cfg(windows)]
+        assert!(
+            name.ends_with(".exe"),
+            "sysinfo names Windows processes with .exe"
+        );
+    }
+
+    #[test]
+    fn windows_takeover_uses_forced_termination() {
+        assert_eq!(termination_is_forced(), cfg!(windows));
+    }
+
+    #[test]
+    fn windows_takeover_retries_the_singleton_lock() {
+        assert_eq!(LOCK_RETRY, (20, Duration::from_millis(200)));
+    }
+
+    /// Counter-proof: `terminate` must end a stale holder on every platform so the
+    /// lock retry below can succeed. Without it, a Windows stub never terminates.
+    #[test]
+    fn terminate_ends_a_stale_holder_process() {
+        #[cfg(unix)]
+        let mut child = Command::new("sleep")
+            .arg("120")
+            .spawn()
+            .expect("spawn sleep");
+        #[cfg(windows)]
+        let mut child = Command::new("cmd")
+            .args(["/C", "ping", "-n", "120", "127.0.0.1"])
+            .spawn()
+            .expect("spawn ping");
+        let pid = child.id();
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+
+        std::thread::sleep(Duration::from_millis(300));
+
+        let mut system = System::new();
+        system.refresh_processes(ProcessesToUpdate::All, true);
+        let process = system
+            .process(Pid::from_u32(pid))
+            .expect("stale holder child should be running");
+        assert!(
+            terminate(process),
+            "counter-proof: terminate must not be a no-op"
+        );
+
+        for _ in 0..LOCK_RETRY.0 {
+            system.refresh_processes(ProcessesToUpdate::All, true);
+            if system.process(Pid::from_u32(pid)).is_none() {
+                return;
+            }
+            std::thread::sleep(LOCK_RETRY.1);
+        }
+        panic!("stale holder did not exit after termination");
     }
 }
