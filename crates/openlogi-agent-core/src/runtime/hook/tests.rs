@@ -93,7 +93,12 @@ fn press_transition_truth_table() {
     let phases = || {
         [
             (held(token(1, ButtonId::Back)), Suppress),
-            (PressPhase::Suppressed, Suppress),
+            (
+                PressPhase::Suppressed {
+                    press: token(2, ButtonId::Forward),
+                },
+                Suppress,
+            ),
             (PressPhase::Diverted(DivertedPress::Echo), Suppress),
             (
                 PressPhase::Diverted(DivertedPress::OtherDevice),
@@ -238,7 +243,12 @@ fn begin_is_first_wins_while_a_hold_is_active() {
         "a second press must not hijack the active hold"
     );
     // The refused press takes the single-action path instead.
-    presses.press(ButtonId::Forward, PressPhase::Suppressed);
+    presses.press(
+        ButtonId::Forward,
+        PressPhase::Suppressed {
+            press: token(2, ButtonId::Forward),
+        },
+    );
 
     assert_eq!(
         presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
@@ -246,7 +256,7 @@ fn begin_is_first_wins_while_a_hold_is_active() {
     );
     assert!(matches!(
         presses.release(ButtonId::Forward),
-        Some(PressPhase::Suppressed)
+        Some(PressPhase::Suppressed { .. })
     ));
     assert_eq!(
         ended_hold(presses.release(ButtonId::Back)),
@@ -273,7 +283,12 @@ fn end_matches_the_held_button_and_returns_its_token() {
 fn an_interrupt_ends_the_hold_before_it_commits_a_phantom_swipe() {
     let mut presses = ButtonPresses::default();
     presses.press(ButtonId::Back, held_for_swipe(token(1, ButtonId::Back)));
-    presses.press(ButtonId::Forward, PressPhase::Suppressed);
+    presses.press(
+        ButtonId::Forward,
+        PressPhase::Suppressed {
+            press: token(2, ButtonId::Forward),
+        },
+    );
     presses.interrupt();
 
     assert_eq!(presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0), None);
@@ -283,8 +298,48 @@ fn an_interrupt_ends_the_hold_before_it_commits_a_phantom_swipe() {
     );
     assert!(matches!(
         presses.release(ButtonId::Forward),
-        Some(PressPhase::Suppressed)
+        Some(PressPhase::Suppressed { .. })
     ));
+}
+
+/// A repeated down replaces the suppressed phase, and losing the attribution
+/// returns that replacement's token rather than an earlier press.
+#[test]
+fn invalidating_a_suppressed_press_returns_its_token() {
+    let mut presses = ButtonPresses::default();
+    let device = EventDevice {
+        vendor_id: Some(0x046d),
+        ..EventDevice::default()
+    };
+    let first = token(4, ButtonId::Back);
+    presses.press_at(
+        ButtonId::Back,
+        Some(&device),
+        PressPhase::Suppressed {
+            press: first.clone(),
+        },
+    );
+    let replacement = token(5, ButtonId::Back);
+    let displaced = presses.press_at(
+        ButtonId::Back,
+        Some(&device),
+        PressPhase::Suppressed {
+            press: replacement.clone(),
+        },
+    );
+    assert!(
+        matches!(displaced, Some(PressPhase::Suppressed { press }) if press == first),
+        "a repeated down displaces the previous suppressed press"
+    );
+    presses.interrupt();
+    assert!(
+        matches!(
+            presses.take_source(ButtonId::Back, &device),
+            Some(PressPhase::Suppressed { press }) if press == replacement
+        ),
+        "an interrupt keeps a suppressed press, and invalidation still returns its token"
+    );
+    assert!(presses.take_source(ButtonId::Back, &device).is_none());
 }
 
 #[test]
@@ -313,7 +368,12 @@ fn fail_open_press_pairs_release() {
             .map_or(EventDisposition::PassThrough, |press| press.disposition())
     };
     let mut presses = ButtonPresses::default();
-    presses.press(ButtonId::Back, PressPhase::Suppressed);
+    presses.press(
+        ButtonId::Back,
+        PressPhase::Suppressed {
+            press: token(2, ButtonId::Back),
+        },
+    );
     assert_eq!(
         release(&mut presses, ButtonId::Back),
         EventDisposition::Suppress

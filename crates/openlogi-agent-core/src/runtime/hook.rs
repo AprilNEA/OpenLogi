@@ -194,13 +194,14 @@ impl GestureHold {
 enum PressPhase {
     /// A gesture press whose lifecycle the runtime accepted. At most one
     /// button per thread holds: a gesture press is first admitted by
-    /// [`ButtonPresses::admit_gesture`], which refuses it while another
+    /// [`ButtonPresses::admit_from`], which refuses it while another
     /// button's hold is live and ends one that went stale.
     HeldAsGesture { hold: GestureHold },
     /// A remapped press whose lifecycle the runtime accepted. Its release is
     /// suppressed too, even when moving the pointer restores a native binding
-    /// before the physical release.
-    Suppressed,
+    /// before the physical release. The token is the press to cancel when
+    /// attribution is lost before that release.
+    Suppressed { press: PressToken },
     /// A press judged against a HID++ diversion. Its release follows the
     /// press, even if the capture session ends in between.
     Diverted(DivertedPress),
@@ -212,7 +213,7 @@ enum PressPhase {
 impl PressPhase {
     fn disposition(&self) -> EventDisposition {
         match self {
-            Self::HeldAsGesture { .. } | Self::Suppressed => EventDisposition::Suppress,
+            Self::HeldAsGesture { .. } | Self::Suppressed { .. } => EventDisposition::Suppress,
             Self::Diverted(diverted) => diverted.disposition(),
             Self::Passthrough => EventDisposition::PassThrough,
         }
@@ -277,9 +278,6 @@ type PressKey = (ButtonId, Option<EventDevice>);
 #[derive(Default)]
 struct ButtonPresses {
     phases: HashMap<PressKey, PressPhase>,
-    /// Tokens of accepted single-action presses, so a lost attribution can
-    /// cancel that device's lifecycle without ending another mouse's.
-    suppressed: HashMap<PressKey, PressToken>,
 }
 
 impl ButtonPresses {
@@ -306,29 +304,13 @@ impl ButtonPresses {
     }
 
     fn release_at(&mut self, id: ButtonId, source: Option<&EventDevice>) -> Option<PressPhase> {
-        let key = (id, source.cloned());
-        self.suppressed.remove(&key);
-        self.apply(key, PressEvent::Released)
+        self.apply((id, source.cloned()), PressEvent::Released)
     }
 
-    /// Drop `source`'s press of `id`, returning the phase and any suppressed
-    /// token. Used when that device's release can no longer be recognized.
-    fn take_source(
-        &mut self,
-        id: ButtonId,
-        source: &EventDevice,
-    ) -> (Option<PressPhase>, Option<PressToken>) {
-        let key = (id, Some(source.clone()));
-        (self.phases.remove(&key), self.suppressed.remove(&key))
-    }
-
-    fn remember_suppressed(
-        &mut self,
-        id: ButtonId,
-        source: Option<&EventDevice>,
-        press: PressToken,
-    ) {
-        self.suppressed.insert((id, source.cloned()), press);
+    /// Drop `source`'s press of `id`. Used when that device's release can no
+    /// longer be recognized. A suppressed press carries its token in the phase.
+    fn take_source(&mut self, id: ButtonId, source: &EventDevice) -> Option<PressPhase> {
+        self.phases.remove(&(id, Some(source.clone())))
     }
 
     /// The OS interrupted capture: a hold ends without firing anything.
@@ -346,7 +328,6 @@ impl ButtonPresses {
             .collect();
         for key in ended {
             self.phases.remove(&key);
-            self.suppressed.remove(&key);
         }
     }
 
@@ -395,9 +376,7 @@ impl ButtonPresses {
         if now.saturating_duration_since(started_at) < HOLD_STALE_AFTER {
             return HoldAdmission::Refuse;
         }
-        let key = (button, held);
-        self.phases.remove(&key);
-        self.suppressed.remove(&key);
+        self.phases.remove(&(button, held));
         HoldAdmission::Replace(stale)
     }
 
@@ -512,16 +491,13 @@ fn handle_button(
     // would end that press never arrives as that device's, so cancel only that
     // device's hold or binding.
     for source in invalidated_sources {
-        let (phase, suppressed) =
-            PRESSES.with_borrow_mut(|presses| presses.take_source(id, source));
+        let phase = PRESSES.with_borrow_mut(|presses| presses.take_source(id, source));
         match phase {
             Some(PressPhase::HeldAsGesture { hold }) => {
                 dispatcher.cancel_stale_hook_press(&hold.press);
             }
-            Some(PressPhase::Suppressed) => {
-                if let Some(press) = suppressed {
-                    dispatcher.cancel_stale_hook_press(&press);
-                }
+            Some(PressPhase::Suppressed { press }) => {
+                dispatcher.cancel_stale_hook_press(&press);
             }
             _ => {}
         }
@@ -563,14 +539,9 @@ fn handle_button(
     // displaced hold's lifecycle itself, or a shortcut it holds stays down.
     let restarted = matches!(
         phase,
-        PressPhase::HeldAsGesture { .. } | PressPhase::Suppressed
+        PressPhase::HeldAsGesture { .. } | PressPhase::Suppressed { .. }
     );
-    let displaced = PRESSES.with_borrow_mut(|presses| {
-        if !matches!(phase, PressPhase::Suppressed) {
-            presses.suppressed.remove(&(id, device.cloned()));
-        }
-        presses.press_at(id, device, phase)
-    });
+    let displaced = PRESSES.with_borrow_mut(|presses| presses.press_at(id, device, phase));
     if !restarted && let Some(PressPhase::HeldAsGesture { hold }) = displaced {
         dispatcher.cancel_stale_hook_press(&hold.press);
     }
@@ -613,8 +584,7 @@ fn start_press(
             .flatten()
     });
     if let Some(press) = accepted {
-        PRESSES.with_borrow_mut(|presses| presses.remember_suppressed(id, device, press));
-        PressPhase::Suppressed
+        PressPhase::Suppressed { press }
     } else {
         PressPhase::Passthrough
     }
@@ -647,7 +617,7 @@ fn end_press(
             }
             dispatcher.try_hook_button_up(device, id);
         }
-        PressPhase::Suppressed => {
+        PressPhase::Suppressed { .. } => {
             dispatcher.try_hook_button_up(device, id);
         }
         PressPhase::Diverted(_) | PressPhase::Passthrough => {}
