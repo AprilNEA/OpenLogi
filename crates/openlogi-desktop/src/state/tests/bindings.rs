@@ -271,6 +271,7 @@ fn a_ring_move_saves_the_rearranged_layout() {
     let mut state = state_with_a_known_mouse();
 
     let _ = state.commit_action_ring_move(
+        &state.action_ring_source().unwrap(),
         ActionRingSlot::Top,
         ActionRingDrop::Onto(ActionRingSlot::Bottom),
     );
@@ -292,6 +293,7 @@ fn a_ring_move_that_changes_nothing_does_not_create_an_application_layout() {
     let _ = state.set_editing_action_ring_app(Some("com.apple.Safari".into()));
 
     let events = state.commit_action_ring_move(
+        &state.action_ring_source().unwrap(),
         ActionRingSlot::Top,
         ActionRingDrop::After(ActionRingSlot::TopLeft),
     );
@@ -306,6 +308,7 @@ fn a_ring_move_that_changes_nothing_does_not_create_an_application_layout() {
     );
 
     let _ = state.commit_action_ring_move(
+        &state.action_ring_source().unwrap(),
         ActionRingSlot::Top,
         ActionRingDrop::After(ActionRingSlot::Right),
     );

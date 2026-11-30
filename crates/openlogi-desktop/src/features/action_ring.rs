@@ -29,7 +29,7 @@ use openlogi_core::binding::{
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 
 use self::action_icons::action_icon_path;
-use self::arrange::{DraggedRingSlot, DropPreview, RingDrag, drop_hint, drop_zone};
+use self::arrange::{DraggedRingSlot, DropPreview, LiftedRing, RingDrag, drop_hint, drop_zone};
 use self::editor::{PowerUserInputs, action_library};
 use self::motion::RingMotion;
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
@@ -43,9 +43,10 @@ use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _,
 pub struct ActionRingPanel {
     focus_handle: FocusHandle,
     selected_slot: ActionRingSlot,
-    /// The drag that last started here. Read only while GPUI reports a drag
-    /// in flight, so one released outside every target goes stale harmlessly.
-    drag: Option<RingDrag>,
+    /// The drag that last started here and the layout it lifted. Read only
+    /// while GPUI reports a drag in flight, so one released outside every
+    /// target goes stale harmlessly.
+    drag: Option<LiftedRing>,
     /// Where each slot's drawing is on its way to, keyed by the slot whose
     /// saved entry it draws.
     motion: RingMotion,
@@ -117,7 +118,11 @@ impl ActionRingPanel {
         window: &mut Window,
         cx: &App,
     ) -> RingFrame {
-        let drag = self.drag.filter(|_| cx.has_active_drag());
+        let drag = self
+            .drag
+            .as_ref()
+            .filter(|_| cx.has_active_drag())
+            .map(|lifted| lifted.drag);
         let preview = drag.and_then(|drag| DropPreview::new(layout, drag));
         let target = |slot| {
             preview
@@ -498,8 +503,12 @@ fn slot_button(
         .debug_selector(move || format!("ring-slot-{slot:?}"))
         .when_some(dragged, |button, dragged| {
             button.on_drag(dragged, move |dragged, _, _, cx| {
+                let source = AppState::try_read(cx).and_then(AppState::action_ring_source);
                 drag_view.update(cx, |panel, _| {
-                    panel.drag = Some(RingDrag::lifted(dragged.slot));
+                    panel.drag = source.map(|source| LiftedRing {
+                        source,
+                        drag: RingDrag::lifted(dragged.slot),
+                    });
                 });
                 cx.new(|_| dragged.clone())
             })

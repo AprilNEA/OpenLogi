@@ -8,6 +8,18 @@ use openlogi_core::binding::{
 use super::events::StateEvents;
 use super::{AppState, DeviceKey, DeviceRecord, StateEvent};
 
+/// The open Actions Ring layout as a drag found it when it lifted a slot:
+/// the device, the application layout open in the editor, and its slots.
+/// Only [`AppState::action_ring_source`] builds one, and a drop lands only
+/// while [`AppState::action_ring_source_holds`] says it still describes the
+/// open layout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ActionRingSource {
+    device: DeviceKey,
+    app: Option<String>,
+    layout: ActionRingLayout,
+}
+
 impl AppState {
     /// Actions Ring settings for the active device, including its implicit
     /// default layout when nothing has been persisted yet.
@@ -57,6 +69,25 @@ impl AppState {
             .profile_layout(self.editing_action_ring_app())
     }
 
+    /// The open layout's identity, captured when a drag lifts a slot.
+    #[must_use]
+    pub(crate) fn action_ring_source(&self) -> Option<ActionRingSource> {
+        let device = self.current_record()?.device_key();
+        Some(ActionRingSource {
+            device,
+            app: self.editing_action_ring_app().map(str::to_string),
+            layout: self.current_action_ring_layout(),
+        })
+    }
+
+    /// Whether `source` still describes the open layout. False once the
+    /// device or application changes, or once the slots were saved
+    /// elsewhere mid-drag.
+    #[must_use]
+    pub(crate) fn action_ring_source_holds(&self, source: &ActionRingSource) -> bool {
+        self.action_ring_source().as_ref() == Some(source)
+    }
+
     /// Replace or clear one slot in the open Actions Ring layout.
     pub fn commit_action_ring_slot(
         &mut self,
@@ -82,13 +113,18 @@ impl AppState {
     /// Rearrange the open layout as a drag-and-drop in the editor does: onto
     /// another slot to swap with it, or into a gap to shift the slots between.
     /// A drop that changes nothing saves nothing, so it cannot create an
-    /// application's layout either.
-    pub fn commit_action_ring_move(
+    /// application's layout either. A drop whose `source` no longer holds is
+    /// cancelled, so it cannot move an entry another writer put in its slot.
+    pub(crate) fn commit_action_ring_move(
         &mut self,
+        source: &ActionRingSource,
         from: ActionRingSlot,
         target: ActionRingDrop,
     ) -> StateEvents {
-        let Some(moved) = self.current_action_ring_layout().moved(from, target) else {
+        if !self.action_ring_source_holds(source) {
+            return StateEvents::none();
+        }
+        let Some(moved) = source.layout.moved(from, target) else {
             return StateEvents::none();
         };
         self.edit_action_ring_layout("Actions Ring arrangement", |layout| *layout = moved)

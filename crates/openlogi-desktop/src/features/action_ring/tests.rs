@@ -330,7 +330,7 @@ fn releasing_in_the_hub_leaves_the_ring_as_it_was(cx: &mut TestAppContext) {
     release(cx, hub);
 
     assert_eq!(ring_actions(cx), before);
-    assert_eq!(cx.update(|_, cx| panel.read(cx).drag), None);
+    assert_eq!(cx.update(|_, cx| panel.read(cx).drag.clone()), None);
 }
 
 #[gpui::test]
@@ -367,7 +367,7 @@ fn the_drop_hint_appears_in_the_ring_hub_only_over_a_target_that_moves_something
 
     release(cx, end);
     assert!(cx.debug_bounds("ring-drop-hint").is_none());
-    assert_eq!(cx.update(|_, cx| panel.read(cx).drag), None);
+    assert_eq!(cx.update(|_, cx| panel.read(cx).drag.clone()), None);
 }
 
 /// With motion reduced, a previewed insert draws each shifted slot straight

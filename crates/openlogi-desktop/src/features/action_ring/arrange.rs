@@ -10,7 +10,7 @@ use gpui_kit::component::ActiveTheme as _;
 use openlogi_core::binding::{ActionRingDrop, ActionRingLayout, ActionRingSlot};
 
 use super::{ActionRingPanel, HALF_TURN, PREVIEW_SIZE, PREVIEW_SLOT_SIZE, entry_caption};
-use crate::state::AppState;
+use crate::state::{ActionRingSource, AppState};
 use crate::ui::theme::{self, Palette, Typography as _};
 
 /// Radius of the hub where nothing lands. Releasing there leaves the ring as
@@ -75,16 +75,26 @@ impl RingDrag {
     }
 }
 
+/// A drag in flight: where it is, and the layout it lifted from, so a
+/// drop cannot land on a layout saved elsewhere since.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LiftedRing {
+    pub(super) source: ActionRingSource,
+    pub(super) drag: RingDrag,
+}
+
 impl ActionRingPanel {
     /// Follow the cursor at `offset` from the ring's centre, or outside the
     /// ring preview altogether.
     fn track_drop(&mut self, offset: Option<(f32, f32)>, cx: &mut Context<Self>) {
-        let Some(drag) = self.drag else { return };
-        let over = offset.and_then(|(x, y)| drop_at(x, y, drag.over));
-        if over == drag.over {
+        let Some(lifted) = self.drag.as_mut() else {
+            return;
+        };
+        let over = offset.and_then(|(x, y)| drop_at(x, y, lifted.drag.over));
+        if over == lifted.drag.over {
             return;
         }
-        self.drag = Some(RingDrag { over, ..drag });
+        lifted.drag.over = over;
         cx.notify();
     }
 }
@@ -202,21 +212,28 @@ pub(super) fn drop_zone(view: &Entity<ActionRingPanel>) -> Stateful<Div> {
             });
             hover_view.update(cx, |panel, cx| panel.track_drop(offset, cx));
         })
-        .on_drop(move |dragged: &DraggedRingSlot, _, cx| {
-            let from = dragged.slot;
-            let target = drop_view.read(cx).drag.and_then(|drag| drag.over);
-            if let Some(target) = target {
-                AppState::apply(cx, |state| state.commit_action_ring_move(from, target));
-            }
-            drop_view.update(cx, |panel, cx| {
-                if let Some(target) = target {
-                    panel
-                        .motion
-                        .rearranged(|slot| target.destination(from, slot));
-                    panel.selected_slot = target.landing(from);
-                }
-                panel.drag = None;
+        .on_drop(move |_: &DraggedRingSlot, _, cx| {
+            let lifted = drop_view.update(cx, |panel, cx| {
                 cx.notify();
+                panel.drag.take()
+            });
+            let Some(LiftedRing { source, drag }) = lifted else {
+                return;
+            };
+            let Some(target) = drag.over else { return };
+            let holds =
+                AppState::try_read(cx).is_some_and(|state| state.action_ring_source_holds(&source));
+            if !holds {
+                return;
+            }
+            AppState::apply(cx, |state| {
+                state.commit_action_ring_move(&source, drag.from, target)
+            });
+            drop_view.update(cx, |panel, _| {
+                panel
+                    .motion
+                    .rearranged(|slot| target.destination(drag.from, slot));
+                panel.selected_slot = target.landing(drag.from);
             });
         })
 }

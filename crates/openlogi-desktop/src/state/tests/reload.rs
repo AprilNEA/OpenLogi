@@ -599,3 +599,56 @@ fn adopting_another_writers_save_keeps_a_dpi_the_mouse_has_not_answered() {
     assert_eq!(saved.dpi(KNOWN_MOUSE_KEY), Some(requested));
     assert!(saved.invert_scroll(KNOWN_MOUSE_KEY));
 }
+
+/// A drag lifted from one layout must not land on the layout another
+/// writer saved while it was in flight: the drop is cancelled, so the
+/// action that took the dragged slot's place stays where that writer put it.
+#[test]
+fn ring_drop_rejects_replaced_source_layout() {
+    use openlogi_core::binding::{Action, ActionRingDrop, ActionRingSlot, RingAction};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    Config::default().save_to_path(&path).unwrap();
+    let resolver = AssetResolver::new();
+    let (mut state, _receiver) = file_backed_mouse(&path, &resolver);
+    let lifted = state.action_ring_source().expect("the mouse is selected");
+    let before = state.current_action_ring_layout();
+
+    let mut edit = ConfigEdit::load(&path).unwrap();
+    edit.config_mut()
+        .devices
+        .entry(KNOWN_MOUSE_KEY.to_string())
+        .or_default()
+        .action_ring
+        .default
+        .set_action(
+            ActionRingSlot::Top,
+            Some(RingAction::new(Action::Paste).unwrap()),
+        );
+    let elsewhere = edit.commit().unwrap();
+    let _ = state.apply_agent_snapshot(&agent_loaded(elsewhere), &resolver, &[]);
+    let adopted = state.current_action_ring_layout();
+    assert_ne!(adopted, before, "the other writer's layout is adopted");
+    assert!(!state.action_ring_source_holds(&lifted));
+
+    let _ = state.commit_action_ring_move(
+        &lifted,
+        ActionRingSlot::Top,
+        ActionRingDrop::Onto(ActionRingSlot::Bottom),
+    );
+
+    assert_eq!(
+        state.current_action_ring_layout(),
+        adopted,
+        "the replacement stays where the other writer put it"
+    );
+    assert_eq!(
+        Config::load_from_path(&path)
+            .unwrap()
+            .action_ring(KNOWN_MOUSE_KEY)
+            .default,
+        adopted,
+        "nothing is saved over the other writer's file"
+    );
+}
