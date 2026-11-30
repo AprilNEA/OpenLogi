@@ -433,8 +433,11 @@ mod tests {
     use std::cell::Cell;
     use std::{
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+        thread,
         time::{Duration, Instant},
     };
+
+    use tokio::sync::watch;
 
     use openlogi_hook::CursorPosition;
 
