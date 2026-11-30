@@ -571,8 +571,10 @@ In the desktop app, `CustomShortcut` can also be bound directly without editing
 User → Custom Shortcut** in the inspector, or select an **Actions Ring** slot
 and choose **Custom Shortcut**. Both editors accept the `Modifier+Key` (or
 single-key) chord syntax below — such as `Cmd+Shift+P`, `Ctrl+Alt+T`,
-`Super+End`, or `PageUp` — and reject bare modifiers (such as `Ctrl+Shift`) or
-unrecognised key names inline on Save while keeping the draft open for editing.
+`Super+End`, or `PageUp`. The keyboard editor shows an inline error on Save
+for bare modifiers (such as `Ctrl+Shift`) or unrecognised key names and keeps
+the draft open. The Actions Ring editor uses **Add** and leaves invalid input
+unchanged without showing an error.
 
 Chord modifiers are `Cmd`, `Ctrl`, `Alt`, `Shift`, and `Super`. `Cmd` is the
 cross-platform primary modifier: Command on macOS, Control on Linux and Windows,
