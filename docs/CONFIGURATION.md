@@ -725,4 +725,7 @@ Top = { action = { CustomShortcut = "Cmd+Shift+P" }, icon = "Keyboard", label = 
 
 The ring chooses a slot by direction. A slot lights up as soon as the pointer
 leaves the centre circle. Inside the circle nothing is chosen: a click there,
-or a held trigger released there, closes the ring.
+or a held trigger released there, closes the ring. While the ring is open, aim
+at a slot and click the primary button to run that action, or click the centre
+cancel mark to close it without an action. A right click anywhere on the ring
+also closes it without running the slot it is aimed at.
