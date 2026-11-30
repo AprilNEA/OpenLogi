@@ -35,6 +35,13 @@ impl DeviceStore {
         self.selected.and_then(|index| self.records.get(index))
     }
 
+    /// Look up a device independently of the active UI selection.
+    pub(super) fn record(&self, key: &DeviceKey) -> Option<&DeviceRecord> {
+        self.records
+            .iter()
+            .find(|record| record.device_key() == *key)
+    }
+
     pub(super) fn select(&mut self, index: usize) -> bool {
         if index >= self.records.len() || self.selected == Some(index) {
             return false;
@@ -50,8 +57,8 @@ impl DeviceStore {
     }
 
     fn observe_connections(&mut self) {
-        for record in self.records.iter().filter(|record| record.online) {
-            let transport = match record.route.as_ref() {
+        for record in &self.records {
+            let transport = match record.addressable_route() {
                 Some(DeviceRoute::Direct { product_id, .. }) => record
                     .model_info
                     .as_ref()

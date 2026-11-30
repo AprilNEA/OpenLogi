@@ -49,8 +49,20 @@ use super::features::{BatteryProbe, ProbedFeatures};
 /// v11 adds the `Capabilities::easy_switch` flag (`0x1815` host slots).
 /// v12 adds the `Capabilities::virtual_thumbwheel` flag (Back/Forward
 /// raw-wheel reporting).
-/// v13 adds serial-keyed direct devices, which no longer re-walk on reconnect.
-const SCHEMA_VERSION: u32 = 13;
+/// v13 adds the `0x4220` lock-key event index.
+/// v14 adds the `Capabilities::pointer_scaling` flag (`0x2205` pointer
+/// motion scaling on a mouse without adjustable DPI).
+/// v15 adds the `0x4521` disable-keys event index.
+/// v16 adds the `0x2121` hi-res wheel event index.
+/// v17 records whether a legacy `0x1000` battery reports mileage.
+/// v18 adds the `Capabilities::force_sensing` flag (`0x19c0` press force
+/// software can change).
+/// v19 folds `capabilities` and `capabilities_incomplete` into `protocol`,
+/// which also records HID++ 1.0, and adds the HID++ 1.0 battery registers to
+/// `BatteryProbe`.
+/// v20 adds the `Capabilities::change_host` flag (`0x1814` host switching).
+/// v21 persists serial-keyed direct devices across restarts.
+const SCHEMA_VERSION: u32 = 21;
 
 impl ProbeCacheError {
     /// Report why a store could not keep a snapshot.
@@ -207,6 +219,7 @@ impl ProbeCacheSnapshot {
                         // self-healing re-walk decides when it is due for a
                         // fresh read.
                         probed_at: Instant::now(),
+                        reconnect_grace: false,
                     },
                 )
             })
@@ -251,8 +264,11 @@ mod tests {
             fn_inversion_multi_host: None,
             extended_dpi: None,
             multi_platform: Some(14),
+            disable_keys: Some(18),
             extended_report_rate: Some(15),
             backlight: Some(16),
+            lock_key_state: Some(17),
+            hires_wheel: Some(19),
         };
         let mut cache = HashMap::new();
         cache.insert(
@@ -276,6 +292,7 @@ mod tests {
                 }),
                 events,
                 probed_at: Instant::now(),
+                reconnect_grace: false,
             },
         );
         cache.insert(
@@ -288,6 +305,7 @@ mod tests {
                 battery: None,
                 events: EventFeatureIndices::default(),
                 probed_at: Instant::now(),
+                reconnect_grace: false,
             },
         );
 

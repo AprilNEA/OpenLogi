@@ -12,7 +12,6 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use openlogi_core::binding::{
     Action, Effect, KeyCombo, KeyboardUsage, MediaKey, MouseButton, NativeAction, Shortcut,
 };
-use openlogi_core::config::FunctionKey;
 
 use super::{HeldKey, HeldModifiers, KeyPhase};
 
@@ -50,6 +49,7 @@ mod dock;
     reason = "Text Input Source Services and UCKeyTranslate have no objc2 bindings"
 )]
 mod keyboard_layout;
+mod keycode;
 mod main_thread;
 #[expect(
     unsafe_code,
@@ -57,17 +57,21 @@ mod main_thread;
 )]
 mod menu_shortcut;
 mod scroll;
-/// DockSwipe events with read-only, per-display Space confirmation.
+/// Space switches — DockSwipe events, instant or a timed slide, or the user's
+/// Space shortcut for a slide — with read-only, per-display Space
+/// confirmation.
 #[expect(
     unsafe_code,
     reason = "read-only SkyLight SPI and AppKit notification registration require FFI"
 )]
 mod spaces;
-/// Screenshots, posted through their system symbolic hotkey records.
+/// Screenshots and Space switches, posted through their system symbolic
+/// hotkey records.
 ///
-/// That respects the user's configured shortcut instead of assuming one, is
-/// independent of the keyboard layout because each record names a physical
-/// key, and temporarily enables a hotkey the user has disabled.
+/// That respects the user's configured shortcut instead of assuming one, and
+/// is independent of the keyboard layout because each record names a
+/// physical key. Screenshots temporarily enable a hotkey the user has
+/// disabled; Space switches only read theirs.
 #[expect(
     unsafe_code,
     reason = "CGS symbolic hotkey SPI is only reachable via dlopen/dlsym FFI"
@@ -75,17 +79,21 @@ mod spaces;
 mod symbolic_hotkey;
 #[cfg(test)]
 mod tests;
+mod virtual_keyboard;
 
 use app_services::symbol as app_services_symbol;
 pub(super) use browser::ax_browser_navigate;
 use dock::{app_expose, launchpad, mission_control, show_desktop};
 use keyboard_layout::layout_key;
+use keycode::hid_usage_to_macos;
+pub(super) use keycode::pressed_usage;
 use menu_shortcut::{MenuPress, MenuShortcut};
 use scroll::dispatch_scroll;
 pub(super) use scroll::{post_phased_scroll, post_scroll, post_smooth_scroll};
-pub(super) use spaces::natural_scrolling;
+pub(super) use spaces::{natural_scrolling, set_desktop_switch};
 use spaces::{next_desktop, previous_desktop};
 use symbolic_hotkey::{capture_region, screenshot};
+pub use virtual_keyboard::{VirtualKeyboard, is_virtual_keyboard_product};
 
 // NX_KEYTYPE_* constants from <IOKit/hidsystem/ev_keymap.h>.
 const NX_KEYTYPE_SOUND_UP: i32 = 0;
@@ -245,6 +253,10 @@ fn combo(shortcut: Shortcut) -> KeyCombo {
     super::parse_shortcut(text)
 }
 
+/// The Apple menu's Lock Screen chord. The menu item matches the character Q,
+/// so the chord goes through the layout like any shortcut.
+const LOCK_SCREEN_CHORD: &str = "Cmd+Ctrl+Q";
+
 /// Dispatch a window-manager or power [`NativeAction`].
 ///
 /// Window-manager actions and screenshots go straight to the Dock or
@@ -259,9 +271,7 @@ fn dispatch_native(native: NativeAction) {
         NativeAction::NextDesktop => next_desktop(),
         NativeAction::ShowDesktop => show_desktop(),
         NativeAction::LaunchpadShow => launchpad(),
-        // The Apple menu's Lock Screen item matches the character Q, so the
-        // chord goes through the layout like any shortcut.
-        NativeAction::LockScreen => press_combo(&super::parse_shortcut("Cmd+Ctrl+Q")),
+        NativeAction::LockScreen => press_combo(&super::parse_shortcut(LOCK_SCREEN_CHORD)),
         NativeAction::Screenshot => screenshot(),
         NativeAction::CaptureRegion => capture_region(),
         // Sleep has no CGEvent equivalent (the WindowServer ignores a
@@ -356,16 +366,83 @@ fn tag_synthetic(ev: &CGEvent) {
     );
 }
 
-/// Post one keyboard edge for `vk` with `flags` set.
+/// Post one keyboard edge for `vk`: through the virtual HID keyboard when it
+/// carries the edge, otherwise as a `CGEvent` with `flags` set. The virtual
+/// keyboard ignores `flags`, because it already holds the modifier keys
+/// whose edges preceded this one.
 fn post_key_phase(vk: u16, flags: CGEventFlags, phase: KeyPhase) {
-    if let Some(event) = key_event(vk, flags, phase) {
-        event.post(CGEventTapLocation::HID);
+    if !virtual_keyboard::edge(vk, phase) {
+        post_cg_key_phase(vk, flags, phase);
     }
+}
+
+/// Post one keyboard edge for `vk` with `flags` set as a `CGEvent`.
+fn post_cg_key_phase(vk: u16, flags: CGEventFlags, phase: KeyPhase) {
+    if let Some(event) = key_event(vk, flags, phase) {
+        post_synthetic_keyboard_cg_event(&event);
+    }
+}
+
+/// Post a synthesized keyboard `CGEvent` at the HID tap location. In tests
+/// the event is recorded instead of posted, so routing tests can tell CGEvents
+/// from virtual-HID output apart.
+pub(super) fn post_synthetic_keyboard_cg_event(event: &CGEvent) {
+    #[cfg(test)]
+    record_posted_cg_event(event);
+    #[cfg(not(test))]
+    event.post(CGEventTapLocation::HID);
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PostedCgEvent {
+    pub(super) keycode: i64,
+    pub(super) down: bool,
+    pub(super) flags: CGEventFlags,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static POSTED_CG_EVENTS: std::cell::RefCell<Vec<PostedCgEvent>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(super) fn clear_posted_cg_events() {
+    POSTED_CG_EVENTS.with(|events| events.borrow_mut().clear());
+}
+
+#[cfg(test)]
+pub(super) fn take_posted_cg_events() -> Vec<PostedCgEvent> {
+    POSTED_CG_EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))
+}
+
+#[cfg(test)]
+fn record_posted_cg_event(event: &CGEvent) {
+    let keycode = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
+    let down = match event.get_type() {
+        CGEventType::KeyDown => true,
+        CGEventType::FlagsChanged => event.get_flags().contains(match keycode {
+            0x37 => CGEventFlags::CGEventFlagCommand,
+            0x38 => CGEventFlags::CGEventFlagShift,
+            0x3a => CGEventFlags::CGEventFlagAlternate,
+            0x3b => CGEventFlags::CGEventFlagControl,
+            _ => CGEventFlags::empty(),
+        }),
+        _ => false,
+    };
+    POSTED_CG_EVENTS.with(|events| {
+        events.borrow_mut().push(PostedCgEvent {
+            keycode,
+            down,
+            flags: event.get_flags(),
+        });
+    });
 }
 
 /// One keyboard edge for `vk` with `flags` set, tagged as OpenLogi's own so
 /// the hook lets it through.
-fn key_event(vk: u16, flags: CGEventFlags, phase: KeyPhase) -> Option<CGEvent> {
+fn key_event(vk: u16, mut flags: CGEventFlags, phase: KeyPhase) -> Option<CGEvent> {
     let Ok(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
         tracing::warn!("CGEventSource::new failed");
         return None;
@@ -375,36 +452,72 @@ fn key_event(vk: u16, flags: CGEventFlags, phase: KeyPhase) -> Option<CGEvent> {
         tracing::warn!(?phase, "CGEvent::new_keyboard_event failed");
         return None;
     };
+    // Include keypad identity in the explicit flag mask for taps, held
+    // edges, and virtual-HID failure recovery alike.
+    if matches!(keycode::macos_to_hid_usage(vk), Some(0x54..=0x63 | 0x67)) {
+        flags |= CGEventFlags::CGEventFlagNumericPad;
+    }
     event.set_flags(flags);
     tag_synthetic(&event);
     Some(event)
 }
 
-/// Post a key-down + key-up pair for `vk` with `flags` set.
+/// Post a key-down + key-up pair for `vk` with `flags` set. ⌃←/⌃→ use
+/// CGEvents to retain Fn and numeric-pad flags; other keys use the virtual
+/// HID keyboard when it carries the pair. The CGEvent path presses and
+/// releases each modifier as a key of its own (see
+/// [`symbolic_hotkey::post_keystroke`]).
 fn post_key(vk: u16, flags: CGEventFlags) {
-    post_key_phase(vk, flags, KeyPhase::Down);
-    post_key_phase(vk, flags, KeyPhase::Up);
+    if symbolic_hotkey::needs_arrow_flags(vk, flags) || !virtual_keyboard::tap(vk, flags) {
+        symbolic_hotkey::post_keystroke(vk, flags);
+    }
 }
 
-/// Type an arbitrary unicode string by emitting one key event per character,
-/// each carrying its unicode payload via `CGEventKeyboardSetUnicodeString`.
+/// The keys a typed character can go down on: A, S, D. The unicode payload
+/// decides the inserted character, so the key is only a placeholder.
+const TYPED_TEXT_KEYS: [u16; 3] = [0x00, 0x01, 0x02];
+
+/// Type an arbitrary unicode string, one key press per character, each
+/// carrying its unicode payload via `CGEventKeyboardSetUnicodeString`.
+///
+/// The events are built and posted under the held-chord lock, on a key no
+/// held chord keeps down: a key-up on a held key would end that hold early.
+/// Every event is built before the first is posted.
 pub(super) fn type_text(text: &str) {
-    let Ok(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
-        tracing::warn!("CGEventSource::new failed for type_text");
-        return;
-    };
-    for ch in text.chars() {
-        // Keycode 0 (A) is a placeholder; the unicode payload determines the
-        // actual inserted character.
-        let Ok(ev) = CGEvent::new_keyboard_event(src.clone(), 0, true) else {
-            tracing::warn!("CGEvent::new_keyboard_event failed in type_text");
-            continue;
+    super::with_held_modifiers(|_| {
+        let Some(vk) = typed_text_key() else {
+            tracing::warn!("held chords keep every TypeText key down");
+            return;
         };
+        let Some(events) = text_events(text, vk) else {
+            return;
+        };
+        for event in events {
+            event.post(CGEventTapLocation::HID);
+        }
+    });
+}
+
+/// The first of [`TYPED_TEXT_KEYS`] no held chord keeps down. Only meaningful
+/// under the held-chord lock, as [`held_key_down`] is.
+fn typed_text_key() -> Option<u16> {
+    TYPED_TEXT_KEYS.into_iter().find(|&vk| !held_key_down(vk))
+}
+
+/// A key-down and a key-up on `vk` for each character of `text`, as a
+/// keyboard types it. The flags are cleared, so a modifier the user or a held
+/// chord holds cannot turn a character into a shortcut.
+fn text_events(text: &str, vk: u16) -> Option<Vec<CGEvent>> {
+    let mut events = Vec::new();
+    for ch in text.chars() {
         let s = ch.to_string();
-        ev.set_string(&s);
-        tag_synthetic(&ev);
-        ev.post(CGEventTapLocation::HID);
+        for phase in [KeyPhase::Down, KeyPhase::Up] {
+            let event = key_event(vk, CGEventFlags::empty(), phase)?;
+            event.set_string(&s);
+            events.push(event);
+        }
     }
+    Some(events)
 }
 
 /// Press a key chord described by a `KeyCombo` modifier bitmask + virtual
@@ -503,6 +616,16 @@ fn held_key(usage: KeyboardUsage, phase: KeyPhase, modifiers: HeldModifiers) -> 
     }
 }
 
+/// Whether a held chord keeps the ordinary key `vk` down. Only meaningful
+/// under the held-chord lock, which orders every held-key edge.
+fn held_key_down(vk: u16) -> bool {
+    HELD_KEY_PRESSES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .values()
+        .any(|&held| held == vk)
+}
+
 fn held_modifier_flags(modifiers: HeldModifiers) -> CGEventFlags {
     let mut flags = CGEventFlags::CGEventFlagNull;
     if modifiers.contains(HeldKey::Command) {
@@ -537,61 +660,16 @@ fn combo_flags(combo: &KeyCombo) -> CGEventFlags {
     flags
 }
 
-/// Map a platform-neutral USB HID keyboard usage to a macOS virtual key.
-fn hid_usage_to_macos(usage: u8) -> Option<u16> {
-    const LETTERS: [u16; 26] = [
-        0x00, 0x0b, 0x08, 0x02, 0x0e, 0x03, 0x05, 0x04, 0x22, 0x26, 0x28, 0x25, 0x2e, 0x2d, 0x1f,
-        0x23, 0x0c, 0x0f, 0x01, 0x11, 0x20, 0x09, 0x0d, 0x07, 0x10, 0x06,
-    ];
-    const DIGITS: [u16; 10] = [0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1a, 0x1c, 0x19, 0x1d];
-    /// `kVK_F20`, one past the programmable row [`FunctionKey`] covers.
-    const F20: u16 = 0x5a;
-    let function = |n: u8| FunctionKey::nth_f(u16::from(n)).map(FunctionKey::keycode);
-    match usage {
-        0x04..=0x1d => LETTERS.get(usize::from(usage - 0x04)).copied(),
-        0x1e..=0x27 => DIGITS.get(usize::from(usage - 0x1e)).copied(),
-        0x3a..=0x45 => function(usage - 0x3a + 1),
-        0x68..=0x6e => function(usage - 0x68 + 13),
-        0x6f => Some(F20),
-        0x28 => Some(0x24),
-        0x29 => Some(FunctionKey::Esc.keycode()),
-        0x2a => Some(0x33),
-        0x2b => Some(0x30),
-        0x2c => Some(0x31),
-        0x2d => Some(0x1b),
-        0x2e => Some(0x18),
-        0x2f => Some(0x21),
-        0x30 => Some(0x1e),
-        0x31 => Some(0x2a),
-        0x33 => Some(0x29),
-        0x34 => Some(0x27),
-        0x35 => Some(0x32),
-        0x36 => Some(0x2b),
-        0x37 => Some(0x2f),
-        0x38 => Some(0x2c),
-        0x4a => Some(0x73),
-        0x4b => Some(0x74),
-        0x4c => Some(0x75),
-        0x4d => Some(0x77),
-        0x4e => Some(0x79),
-        0x4f => Some(0x7c),
-        0x50 => Some(0x7b),
-        0x51 => Some(0x7d),
-        0x52 => Some(0x7e),
-        _ => None,
-    }
-}
-
 pub(super) fn run_apple_script(src: &str) {
-    let _ = std::process::Command::new("osascript")
-        .args(["-e", src])
-        .output();
+    let mut command = std::process::Command::new("/usr/bin/osascript");
+    command.args(["-e", src]);
+    super::run_to_end(command, "AppleScript");
 }
 
 pub(super) fn run_shell_command(cmd: &str) {
-    let _ = std::process::Command::new("/bin/sh")
-        .args(["-c", cmd])
-        .output();
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", cmd]);
+    super::run_to_end(command, "shell command");
 }
 
 /// Post a media/system key event (play/pause, track navigation, volume).
@@ -611,6 +689,11 @@ fn post_media_key(nx_key: i32) {
     const NX_KEY_UP: i32 = 0x0B;
 
     autoreleasepool(|_| {
+        // Carry the modifiers the user is holding, as the real key would: apps
+        // like Volume Control and macOS's own Option+Shift fine-step volume
+        // read them off the media key event.
+        let modifiers =
+            NSEvent::modifierFlags_class() & NSEventModifierFlags::DeviceIndependentFlagsMask;
         for (state, phase) in [(NX_KEY_DOWN, "down"), (NX_KEY_UP, "up")] {
             // data1 layout for subtype 8: high word is NX_KEYTYPE_*, next byte
             // is key state (0x0A down, 0x0B up), low bit is repeat (0 here).
@@ -618,7 +701,7 @@ fn post_media_key(nx_key: i32) {
             let Some(ns_event) = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
                 NSEventType::SystemDefined,
                 NSPoint::new(0.0, 0.0),
-                NSEventModifierFlags::empty(),
+                modifiers,
                 0.0,
                 0,
                 None,

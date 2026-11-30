@@ -10,7 +10,9 @@ use openlogi_core::hid::{
 };
 use openlogi_ipc::client::{ConnectError, ProtocolSkew};
 use openlogi_ipc::testing::in_memory_agent;
-use openlogi_ipc::{AgentRequest, AgentResponse, AgentStatus, ForegroundApps, InventoryHealth};
+use openlogi_ipc::{
+    AgentRequest, AgentResponse, AgentStatus, FlowStatus, ForegroundApps, InventoryHealth,
+};
 
 use super::*;
 
@@ -31,6 +33,8 @@ fn snapshot() -> AgentSnapshot {
             agent_version: "test-agent".into(),
             input_monitoring_granted: true,
             hid_open_failures: false,
+            secure_input: openlogi_ipc::SecureInput::Off,
+            virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
         },
         inventory: vec![DeviceInventory {
             receiver: ReceiverInfo {
@@ -49,6 +53,7 @@ fn snapshot() -> AgentSnapshot {
                 model_info: None,
                 capabilities: None,
                 settings_revision: 0,
+                hidpp10: false,
             }],
         }],
         standalone: Vec::new(),
@@ -59,6 +64,8 @@ fn snapshot() -> AgentSnapshot {
             recent: Vec::new(),
         },
         lights: Vec::new(),
+        flow: FlowStatus::default(),
+        config_revision: openlogi_core::config::ConfigRevision::default(),
     }
 }
 
@@ -203,6 +210,7 @@ async fn status_has_a_separate_explicit_json_contract() {
             "agent_version": "test-agent", "inventory": "ready",
             "accessibility_granted": false, "input_monitoring_granted": true,
             "hook_installed": false, "hid_open_failures": false, "launch_at_login": true,
+            "virtual_keyboard": "unsupported",
         })
     );
 }
@@ -577,6 +585,24 @@ async fn unsupported_device_error_survives_the_json_boundary_without_a_write() {
     .await;
     assert_eq!(result["ok"], false);
     assert_eq!(result["error"]["code"], "unsupported_feature");
+}
+
+#[test]
+fn press_force_refusals_share_the_existing_codes() {
+    for (error, code) in [
+        (WriteError::ForceSensingUnchangeable, "unsupported_feature"),
+        (
+            WriteError::ForceSensingNotApplied {
+                requested: 4500,
+                actual: 5089,
+            },
+            "readback_mismatch",
+        ),
+    ] {
+        let result = envelope(Err(error.into()));
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["error"]["code"], code);
+    }
 }
 
 #[test]

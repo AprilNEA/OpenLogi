@@ -1,6 +1,6 @@
 //! The probe cache: what it keys, when an entry ages out, and when a cached answer is reused.
-
 use super::*;
+use crate::channel::scripted::{feature_error, ping_reply, register_error};
 
 #[test]
 fn direct_codename_prefers_hidpp_marketing_name_over_generic_os_name() {
@@ -127,20 +127,35 @@ fn a_serial_keyed_direct_entry_is_kept_however_long_the_device_is_away() {
 }
 
 #[test]
-fn a_serial_keyed_direct_entry_is_fresh_when_its_device_returns_from_a_long_absence() {
+fn a_serial_keyed_direct_entry_serves_on_return_without_resetting_refresh_clock() {
     let mut e = Enumerator::with_backend(ScriptedBackend::new(Vec::new()));
     let direct = CacheKey::DirectSerial("d9:d2:69:b2:4b:96".to_string());
     let mut entry = cache_entry();
-    entry.probed_at = Instant::now()
+    let aged = Instant::now()
         .checked_sub(REFRESH_INTERVAL * 10)
         .expect("the monotonic clock reaches back past the refresh interval");
+    entry.probed_at = aged;
     e.cache.insert(direct.clone(), entry);
 
     e.evict_unseen(&HashSet::new(), &HashSet::new());
 
-    // Served from cache on return; the regular refresh re-walks it later.
     let kept = e.cache.get(&direct).expect("serial-keyed entry kept");
-    assert!(!is_stale(kept, Instant::now()));
+    assert!(
+        kept.reconnect_grace,
+        "absence arms reconnect grace so the return is not blocked"
+    );
+    assert_eq!(
+        kept.probed_at, aged,
+        "the refresh clock must not be reset by absence"
+    );
+    assert!(
+        is_stale(kept, Instant::now()),
+        "probed_at still governs when self-healing is due"
+    );
+    assert!(
+        !needs_blocking_refresh(kept, Instant::now()),
+        "reconnect grace defers the blocking refresh on the first return"
+    );
 }
 
 #[test]
@@ -169,6 +184,7 @@ fn cached_probe_is_reused_until_refresh_interval() {
         battery: None,
         events: EventFeatureIndices::default(),
         probed_at,
+        reconnect_grace: false,
     };
     assert!(!is_stale(&cached, probed_at), "same instant is fresh");
     assert!(
@@ -351,5 +367,192 @@ async fn a_duplicate_candidate_opens_only_one_channel() {
         prepared.active.len(),
         1,
         "a duplicate candidate must only ever open one live channel"
+    );
+}
+
+/// A backend whose single node opens into the channel that `open` builds. The
+/// channel always reports itself connected, whatever it does with requests.
+struct DirectChannelBackend {
+    node: NodeInfo,
+    open: fn() -> ScriptedRawHidChannel,
+}
+
+#[hidpp::async_trait]
+impl crate::backend::HidBackend for DirectChannelBackend {
+    async fn enumerate(&self) -> Result<Vec<NodeInfo>, crate::backend::BackendError> {
+        Ok(vec![self.node.clone()])
+    }
+
+    async fn enumerate_hidpp(&self) -> Result<Vec<NodeInfo>, crate::backend::BackendError> {
+        self.enumerate().await
+    }
+
+    async fn open_hidpp(
+        &self,
+        _node: &NodeInfo,
+    ) -> Result<Option<Arc<hidpp::channel::HidppChannel>>, crate::backend::BackendError> {
+        Ok(Some(scripted_channel((self.open)()).await))
+    }
+
+    async fn open_raw_writer(
+        &self,
+        _node: &NodeInfo,
+    ) -> Result<Box<dyn crate::backend::RawWriter>, crate::backend::BackendError> {
+        Err(crate::backend::BackendError::Backend(
+            "direct-channel test backend has no raw writer".into(),
+        ))
+    }
+
+    fn watch(&self) -> Result<crate::backend::HotplugStream, crate::backend::BackendError> {
+        Ok(Box::new(futures_lite::stream::empty()))
+    }
+}
+
+/// A handle that looks alive yet can no longer reach the device: it rejects
+/// every write.
+fn rejecting_writes() -> ScriptedRawHidChannel {
+    ScriptedRawHidChannel::with_failing_writes(|_| None, |_| true).0
+}
+
+/// A device that answers the protocol ping and fails every other request, as
+/// a lossy link presents a walk whose replies go missing.
+fn answering_only_its_ping() -> ScriptedRawHidChannel {
+    ScriptedRawHidChannel::with_responder(|request| {
+        ping_reply(request).or_else(|| Some(feature_error(request, 0x01)))
+    })
+    .0
+}
+
+/// A wired HID++ 1.0 mouse (the G700s of #757): it reads HID++ 2.0's protocol
+/// ping as sub id `0x00` and answers with HID++ 1.0's invalid-sub-id error.
+fn answering_as_hidpp10() -> ScriptedRawHidChannel {
+    ScriptedRawHidChannel::with_responder(|request| Some(register_error(request, 0x01))).0
+}
+
+/// A due cache entry for a pointer device whose last walk completed.
+fn stale_pointer_entry() -> Cached {
+    let mut last_good = cache_entry();
+    last_good.probe.protocol = ProbedProtocol::Hidpp20 {
+        capabilities: Capabilities {
+            pointer: true,
+            ..Capabilities::default()
+        },
+        incomplete: false,
+    };
+    last_good.probed_at = Instant::now()
+        .checked_sub(REFRESH_INTERVAL + Duration::from_nanos(1))
+        .expect("the refresh interval fits the monotonic clock");
+    last_good
+}
+
+/// A stale direct-device probe whose refresh fails is a failed probe, not a
+/// cache hit. Serving the cached answer in its place reports an unreachable
+/// channel healthy, so the ledger never retires it and the device stays dead
+/// until the agent restarts. A silent device takes the same branch once its
+/// request times out; rejected writes reach it without waiting.
+#[tokio::test]
+async fn a_failed_direct_reprobe_retires_the_channel() {
+    let info = scripted_node_info("unreachable-direct");
+    let node = info.id.clone();
+    let backend = Arc::new(DirectChannelBackend {
+        node: info,
+        open: rejecting_writes,
+    });
+    let mut enumerator = Enumerator::with_backend(backend);
+    enumerator
+        .cache
+        .insert(CacheKey::Direct(node.clone()), stale_pointer_entry());
+
+    enumerator
+        .enumerate()
+        .await
+        .expect("a failed reprobe still settles");
+    assert!(
+        !enumerator.channels.is_retiring(&node),
+        "one failed reprobe is not yet evidence of a dead channel"
+    );
+    enumerator
+        .enumerate()
+        .await
+        .expect("a failed reprobe still settles");
+    assert!(
+        enumerator.channels.is_retiring(&node),
+        "a second failed reprobe must retire the channel so it reopens"
+    );
+}
+
+/// A stale direct-device probe whose device answers the ping but not the
+/// re-read keeps its channel and stays published. The ping shows that the
+/// channel delivers replies. Retiring it for a re-read that a lossy Bluetooth
+/// link cut short ends control capture on a working device (#2107).
+#[tokio::test]
+async fn a_direct_reprobe_answered_by_its_ping_keeps_the_channel() {
+    let info = scripted_node_info("lossy-direct");
+    let node = info.id.clone();
+    let backend = Arc::new(DirectChannelBackend {
+        node: info,
+        open: answering_only_its_ping,
+    });
+    let mut enumerator = Enumerator::with_backend(backend);
+    enumerator
+        .cache
+        .insert(CacheKey::Direct(node.clone()), stale_pointer_entry());
+
+    // Past the ledger's retirement threshold and its replay grace both.
+    for pass in 1..=4 {
+        let inventories = enumerator
+            .enumerate()
+            .await
+            .expect("a reprobe the device answered settles");
+        assert!(
+            !enumerator.channels.is_retiring(&node),
+            "pass {pass}: a channel that answers its ping is not dead"
+        );
+        assert_eq!(
+            inventories.len(),
+            1,
+            "pass {pass}: the device stays published from its last complete walk"
+        );
+    }
+    assert!(
+        enumerator
+            .cache
+            .get(&CacheKey::Direct(node))
+            .is_some_and(|entry| entry.probe.capabilities().is_some()),
+        "the unfinished re-read must not replace the complete walk"
+    );
+}
+
+/// A direct node that answers as HID++ 1.0 is settled, not failed. The answer
+/// is definitive; counting it as a failure retired and reopened the channel
+/// every few passes for as long as the device stayed plugged in (#2432).
+#[tokio::test]
+async fn a_direct_hidpp10_answer_keeps_the_channel() {
+    let info = scripted_node_info("hidpp10-direct");
+    let node = info.id.clone();
+    let backend = Arc::new(DirectChannelBackend {
+        node: info,
+        open: answering_as_hidpp10,
+    });
+    let mut enumerator = Enumerator::with_backend(backend);
+
+    // Past the ledger's retirement threshold and its replay grace both.
+    for pass in 1..=4 {
+        let inventories = enumerator
+            .enumerate()
+            .await
+            .expect("a HID++ 1.0 answer settles");
+        assert!(
+            !enumerator.channels.is_retiring(&node),
+            "pass {pass}: a channel whose device answered is not dead"
+        );
+        assert!(
+            inventories.is_empty(),
+            "pass {pass}: a direct HID++ 1.0 device is not listed yet (#2161)"
+        );
+    }
+    assert!(
+        !enumerator.cache.contains_key(&CacheKey::Direct(node)),
+        "a rejected node is not cached"
     );
 }
