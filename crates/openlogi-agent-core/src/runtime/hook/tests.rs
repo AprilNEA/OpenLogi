@@ -12,11 +12,7 @@ fn token(id: u64, button: ButtonId) -> PressToken {
 #[test]
 #[cfg(target_os = "macos")]
 fn an_unattributed_auxiliary_button_is_still_remappable() {
-    for id in [
-        ButtonId::MiddleClick,
-        ButtonId::Forward,
-        ButtonId::Back,
-    ] {
+    for id in [ButtonId::MiddleClick, ButtonId::Forward, ButtonId::Back] {
         assert!(
             button_source_may_remap(id, None),
             "{id:?} must stay remappable without attribution, or its bindings can never fire"
@@ -44,7 +40,10 @@ fn attributed_sources_still_follow_the_device_policy() {
         ..EventDevice::default()
     };
 
-    assert!(!button_source_may_remap(ButtonId::MiddleClick, Some(&trackpad)));
+    assert!(!button_source_may_remap(
+        ButtonId::MiddleClick,
+        Some(&trackpad)
+    ));
     assert!(button_source_may_remap(
         ButtonId::MiddleClick,
         Some(&logitech_mouse)
