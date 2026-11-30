@@ -745,6 +745,7 @@ applying_light_setting = "Otetaan valaistusasetusta käyttöön…"
 auto_on_with_camera = "Sytytä automaattisesti kameran kanssa"
 camera_light_auto_description = "Sytyttää valon, kun jokin kamera on käytössä, ja sammuttaa sen, kun kameroita ei käytetä."
 keyboard_lighting_description = "OpenLogi käyttää sitä ollessaan käynnissä; sitä ei tallenneta näppäimistöön."
+custom_color = "Oma väri"
 
 [action_ring]
 actions_ring = "Toimintorengas"
@@ -1059,3 +1060,9 @@ change_not_reloaded = "Tallennettu, mutta OpenLogi ei ole vielä ottanut sitä k
 camera_in_use = "Käytössä"
 camera_idle = "Ei käytössä"
 open_camera_preview = "Avaa esikatselu…"
+
+[overlay]
+actions_ring_window_title = "OpenLogi Toimintorengas"
+backlight_window_title = "OpenLogi Taustavalo"
+lock_keys_window_title = "OpenLogi Lukitusnäppäimet"
+notice_window_title = "OpenLogi Ilmoitus"

@@ -745,6 +745,7 @@ applying_light_setting = "正在套用燈光設定…"
 auto_on_with_camera = "隨攝影機自動開啟"
 camera_light_auto_description = "任何攝影機使用時開燈，所有攝影機均未使用時關燈。"
 keyboard_lighting_description = "由 OpenLogi 在執行時套用，不會儲存在鍵盤中。"
+custom_color = "自訂顏色"
 
 [action_ring]
 actions_ring = "動作環"
@@ -1059,3 +1060,9 @@ change_not_reloaded = "已儲存，但 OpenLogi 尚未套用。"
 camera_in_use = "使用中"
 camera_idle = "未使用"
 open_camera_preview = "打開預覽…"
+
+[overlay]
+actions_ring_window_title = "OpenLogi 動作環"
+backlight_window_title = "OpenLogi 背光"
+lock_keys_window_title = "OpenLogi 鎖定鍵"
+notice_window_title = "OpenLogi 提示"

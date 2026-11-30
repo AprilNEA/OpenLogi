@@ -40,7 +40,9 @@ then reloads the file, and an open GUI picks up the change without a relaunch.
 A sleeping mouse's DPI preset and wheel mode, and whether OpenLogi manages a
 device, are saved and applied when the device reconnects; the other menu
 controls need the device online. The backlight and sidetone stay on the device
-and are not saved.
+and are not saved. The sidetone submenu offers fixed steps; a level the app set
+between them, such as 40%, shows checked in its place but greyed out, because
+choosing the level the headset already holds would change nothing.
 
 Schema versions newer than the running build are rejected before their fields
 are parsed. v1 binding maps and the v2–v3 gesture-owner layout migrate on load.
@@ -149,6 +151,16 @@ optional physical device key.
 `receiver:<receiver-id>:slot:<number>`; direct, raw-HID, and camera devices use
 other generated keys. Do not substitute a model id such as `2b042`.
 
+Direct peripherals keyed as `unit:<hex>` or `serial:<s>` follow the usual
+schema-5 rule: the HID++ serial from `0x0003` wins when present. When it does
+not, a non-zero HID++ unit id keeps the `unit:` entry you already have.
+OpenLogi only copies the host transport's stable serial (Bluetooth address,
+USB descriptor serial, and similar) into the inventory identity when the unit
+id is all zero, so reconnects that used to mint a new `unit:` key each time can
+settle on one `serial:` key instead. Moving settings between machines still
+requires the same identity the file already uses; hand-editing route-only keys
+does not rename an existing `unit:` block to `serial:`.
+
 A camera without a USB serial has no unique port-stable identity. Its
 `custom_name` key therefore follows the OS capture id so two same-model cameras
 remain distinguishable; moving it to another USB port may require naming it
@@ -184,6 +196,16 @@ Common device fields are:
   `Thumbwheel` is the thumb wheel's capacitive tap — it has no GUI control and
   stays inert unless bound here, because the wheel reports taps from incidental
   thumb contact as well as from deliberate ones.
+  `ThumbwheelScrollUp` and `ThumbwheelScrollDown` are the thumb wheel's two
+  directions and take any one-shot action each, e.g.
+  `ThumbwheelScrollUp = { CustomShortcut = "Tab" }`; a turn past the
+  sensitivity threshold fires it once. In the desktop's Buttons tab, the thumb
+  wheel's picker offers the pairs as presets, and its **Custom** section binds
+  one direction at a time: pick **Thumb Wheel Up** or **Thumb Wheel Down**,
+  then an action. In an app profile the pick is that app's override of that
+  direction only; the other direction keeps inheriting the default profile.
+  Actions that last as long as a press (**DPI Shift**, **G-Shift**, a held
+  shortcut) are not offered there, because a wheel turn has no release.
   Keyboard keys are named by their HID++ `0x1b04` control: a catalog name such
   as `KeyScreenCapture`, `KeyCalculator` or `KeyLock`, or `control:0x<cid>` for
   any control `openlogi diag controls` reports as divertable. A bound key is
@@ -227,7 +249,13 @@ Common device fields are:
 - `action_ring`: default and complete per-application eight-slot layouts;
   `action_ring.per_app` takes the same selectors as `per_app_bindings`,
   including the Windows `exe:<filename>` fallback and `app:<alias>` keys
-- `lighting`, `smartshift`, and camera controls / profiles
+- `lighting`: `enabled`, `color` as `"RRGGBB"`, and `brightness` from 0 to 100.
+  The Lighting tab sets `color` from its nine presets or from the custom-color
+  control after them, which opens a color picker with a palette, sliders and a
+  hex field. A palette pick applies at once, a slider drag when you let go of
+  the slider, and a typed hex value on Enter, when the picker closes, or when
+  you leave the hex field
+- `smartshift` and camera controls / profiles
 - `camera_stream_mode`: the live preview's mode, a table of `width`, `height`
   (pixels) and `fps`. All three are required and must be positive, or the file
   does not load. Without the table, or when the camera no longer offers that
@@ -505,6 +533,14 @@ device has no `self` slot, or two machines share one slot.
 Action names are the serialized Rust variant names, including `Copy`,
 `BrowserBack`, `PlayPause`, `CycleDpiPresets`, and `ShowActionsRing`.
 
+On Linux, `PlayPause`, `NextTrack`, and `PrevTrack` go over D-Bus MPRIS to
+the player in use: the first one playing, else the only paused one, else the
+only player on the bus. When several players are paused or stopped, the bus
+cannot tell which one was used last, so OpenLogi presses the media key instead
+and the desktop's media-key daemon picks the player. A player that does not
+report its status within 250 ms counts as unknown, and the D-Bus calls run on
+their own thread, so a hung player never delays other buttons.
+
 `TogglePrecisionMode` switches a mouse between its saved speed and its
 slowest speed, as in Logi Options+:
 
@@ -688,3 +724,10 @@ Top = { action = { CustomShortcut = "Cmd+Shift+P" }, icon = "Keyboard", label = 
 ```
 
 `ShowActionsRing` is rejected inside a ring slot to prevent recursive rings.
+
+The ring chooses a slot by direction. A slot lights up as soon as the pointer
+leaves the centre circle. Inside the circle nothing is chosen: a click there,
+or a held trigger released there, closes the ring. While the ring is open, aim
+at a slot and click the primary button to run that action, or click the centre
+cancel mark to close it without an action. A right click anywhere on the ring
+also closes it without running the slot it is aimed at.

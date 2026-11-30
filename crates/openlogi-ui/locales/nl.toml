@@ -745,6 +745,7 @@ applying_light_setting = "Verlichtingsinstelling toepassen…"
 auto_on_with_camera = "Automatisch aan met camera"
 camera_light_auto_description = "Schakel de verlichting in zodra een camera wordt gebruikt en uit wanneer geen camera actief is."
 keyboard_lighting_description = "Toegepast door OpenLogi zolang het draait, niet opgeslagen op het toetsenbord."
+custom_color = "Aangepaste kleur"
 
 [action_ring]
 actions_ring = "Actiering"
@@ -1059,3 +1060,9 @@ change_not_reloaded = "Opgeslagen, maar OpenLogi heeft het nog niet toegepast."
 camera_in_use = "In gebruik"
 camera_idle = "Niet in gebruik"
 open_camera_preview = "Voorbeeld openen…"
+
+[overlay]
+actions_ring_window_title = "OpenLogi Actiering"
+backlight_window_title = "OpenLogi Achtergrondverlichting"
+lock_keys_window_title = "OpenLogi Vergrendeltoetsen"
+notice_window_title = "OpenLogi Melding"
