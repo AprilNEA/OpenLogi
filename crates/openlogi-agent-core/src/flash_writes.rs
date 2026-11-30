@@ -171,12 +171,60 @@ pub trait FlashExecutor: Send + Sync + 'static {
     /// it holds now, or why that failed.
     /// Profile edits are removed from `job` as they complete, so a job that
     /// failed holds the edit that failed first.
+    ///
+    /// Nothing may reach the mouse before `admission` admits the job, which
+    /// it asks once it holds whatever it waited for; a job refused there
+    /// returns an error and changes nothing.
     fn execute(
         &self,
         route: &DeviceRoute,
         job: &mut G700Job,
+        admission: &Admission<'_>,
     ) -> impl Future<Output = Result<FlashOutcome, String>> + Send;
 }
+
+/// Where the job the task runs stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// No job runs.
+    Idle,
+    /// A job waits for the receiver and the transport; it may still be
+    /// called off.
+    Waiting,
+    /// A job writes the mouse; it runs to its end.
+    Writing,
+    /// A waiting job was called off: it will not be admitted.
+    Refused,
+}
+
+/// The one moment a job turns from waiting into writing. See
+/// [`FlashExecutor::execute`].
+pub struct Admission<'a>(&'a watch::Sender<Phase>);
+
+impl Admission<'_> {
+    /// Admit the job to write, unless it was called off meanwhile. Returns
+    /// whether it may write.
+    #[must_use]
+    pub fn admit(&self) -> bool {
+        let mut admitted = false;
+        self.0.send_if_modified(|phase| match phase {
+            Phase::Waiting => {
+                *phase = Phase::Writing;
+                admitted = true;
+                true
+            }
+            Phase::Writing => {
+                admitted = true;
+                false
+            }
+            Phase::Idle | Phase::Refused => false,
+        });
+        admitted
+    }
+}
+
+/// What a job that was called off before it was admitted answers.
+const NOT_ADMITTED: &str = "called off before it reached the mouse";
 
 /// The production executor: syncs a G700's bindings over the agent's own
 /// channels, under the receiver lease and the transport's turn but no
@@ -198,6 +246,7 @@ impl FlashExecutor for G700FlashExecutor {
         &self,
         route: &DeviceRoute,
         job: &mut G700Job,
+        admission: &Admission<'_>,
     ) -> Result<FlashOutcome, String> {
         let requests = job.bindings.clone();
         // Boxed: a sync reads and writes several pages, and its state
@@ -205,11 +254,13 @@ impl FlashExecutor for G700FlashExecutor {
         let synced = self
             .device
             .op(route)
-            .run_to_completion(|shared| async move {
-                Box::pin(openlogi_hid::sync_g700_on(&shared, job)).await
-            })
+            .run_to_completion(
+                || admission.admit(),
+                |shared| async move { Box::pin(openlogi_hid::sync_g700_on(&shared, job)).await },
+            )
             .await
             .map_err(|error| error.to_string())?
+            .ok_or_else(|| NOT_ADMITTED.to_owned())?
             .map_err(|error| error.to_string())?;
         if synced.written {
             info!(profile = ?synced.profile, page = ?synced.page, "the G700's flash is written");
@@ -366,6 +417,31 @@ impl FlashQueue {
         self.running = None;
     }
 
+    /// Put back `job`, started for `route` but called off before it reached
+    /// the mouse, ahead of whatever was asked of the device since: its edits
+    /// first, the bindings as last asked.
+    pub fn requeue(&mut self, route: DeviceRoute, job: G700Job, now: Instant) {
+        let G700Job {
+            edits, dpi, rate, ..
+        } = job;
+        let mut first = FlashJob {
+            bindings: None,
+            edits,
+            dpi,
+            rate,
+        };
+        if let Some(later) = self.queued.remove(&route) {
+            first.merge(later.job);
+        }
+        self.queued.insert(
+            route,
+            Queued {
+                job: first,
+                due: now,
+            },
+        );
+    }
+
     /// Record what `job`, run for `route`, applied: the played profile it
     /// found (`outcome`) holds what its configuration asked, if the job was
     /// to write it. Returns whether the record changed.
@@ -445,8 +521,9 @@ struct Book {
 struct Shared {
     book: Mutex<Book>,
     wake: Notify,
-    /// Whether a job runs, for [`FlashWrites::hold`] to wait on.
-    running: watch::Sender<bool>,
+    /// Where the job the task runs stands, for [`FlashWrites::hold`] and
+    /// [`FlashWrites::shutdown`] to wait on.
+    phase: watch::Sender<Phase>,
 }
 
 impl Default for Shared {
@@ -454,7 +531,7 @@ impl Default for Shared {
         Self {
             book: Mutex::default(),
             wake: Notify::new(),
-            running: watch::Sender::new(false),
+            phase: watch::Sender::new(Phase::Idle),
         }
     }
 }
@@ -462,6 +539,56 @@ impl Default for Shared {
 impl Shared {
     fn book(&self) -> MutexGuard<'_, Book> {
         self.book.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Put the job back to waiting for its turn, unless it was called off.
+    /// Returns whether it may go on.
+    fn wait_turn(&self) -> bool {
+        self.phase.send_if_modified(|phase| {
+            if *phase == Phase::Refused {
+                false
+            } else {
+                *phase = Phase::Waiting;
+                true
+            }
+        });
+        *self.phase.borrow() != Phase::Refused
+    }
+
+    /// Wait for the job in progress to end. A job still waiting for its turn
+    /// after [`SETTLE_BUDGET`] is called off; a job writing is never cut
+    /// short, so its end is waited for however long it takes — every request
+    /// it makes times out on its own. Returns the phase it settled in.
+    async fn settle(&self, purpose: &str) -> Phase {
+        let mut phase = self.phase.subscribe();
+        let idle = matches!(
+            tokio::time::timeout(SETTLE_BUDGET, phase.wait_for(|phase| *phase == Phase::Idle))
+                .await,
+            Ok(Ok(_))
+        );
+        if idle {
+            return Phase::Idle;
+        }
+        let refused = self.phase.send_if_modified(|phase| {
+            if *phase == Phase::Waiting {
+                *phase = Phase::Refused;
+                true
+            } else {
+                false
+            }
+        });
+        if refused {
+            warn!(budget = ?SETTLE_BUDGET, purpose, "a flash write still waiting for the receiver is called off");
+        } else {
+            info!(purpose, "waiting for the flash write in progress to end");
+        }
+        match phase
+            .wait_for(|phase| matches!(phase, Phase::Idle | Phase::Refused))
+            .await
+        {
+            Ok(phase) => *phase,
+            Err(_) => Phase::Idle,
+        }
     }
 }
 
@@ -567,20 +694,14 @@ impl FlashWrites {
     }
 
     /// Start no job until [`Self::resume`], and wait for the one in
-    /// progress to end, for up to [`SETTLE_BUDGET`]. Requests keep queueing
-    /// meanwhile. For a replacement of the agent, which drains the device
-    /// channels a job writes through but may yet be called off.
+    /// progress: one still waiting for the receiver
+    /// after [`SETTLE_BUDGET`] goes back to the queue, one writing ends
+    /// first. Requests keep queueing meanwhile. For a replacement of the
+    /// agent, which drains the device channels a job writes through but may
+    /// yet be called off.
     pub async fn hold(&self) {
         self.shared.book().held = true;
-        let mut running = self.shared.running.subscribe();
-        match tokio::time::timeout(SETTLE_BUDGET, running.wait_for(|running| !*running)).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(_)) => warn!("flash-write task gone while holding it"),
-            Err(_) => warn!(
-                budget = ?SETTLE_BUDGET,
-                "the flash write in progress outlived the replacement's wait"
-            ),
-        }
+        self.shared.settle("the agent's replacement").await;
     }
 
     /// Let jobs start again after [`Self::hold`].
@@ -590,8 +711,9 @@ impl FlashWrites {
     }
 
     /// Refuse new requests, drop the ones not started, and wait for the job
-    /// in progress to end, for up to [`SETTLE_BUDGET`]. Call while the device
-    /// channels are still open.
+    /// in progress: one still waiting for the
+    /// receiver after [`SETTLE_BUDGET`] is dropped too, one writing ends
+    /// first. Call while the device channels are still open.
     pub async fn shutdown(&self) {
         let dropped = {
             let mut book = self.shared.book();
@@ -613,13 +735,14 @@ impl FlashWrites {
         let Some(task) = task else {
             return;
         };
-        match tokio::time::timeout(SETTLE_BUDGET, task).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => warn!(%error, "flash-write task ended abnormally"),
-            Err(_) => warn!(
-                budget = ?SETTLE_BUDGET,
-                "the flash write in progress outlived the agent's exit wait"
-            ),
+        if self.shared.settle("the agent's exit").await == Phase::Refused {
+            // Called off before it reached the mouse, and still waiting for
+            // the receiver: stopping it cuts nothing short.
+            task.abort();
+            return;
+        }
+        if let Err(error) = task.await {
+            warn!(%error, "flash-write task ended abnormally");
         }
     }
 }
@@ -633,14 +756,19 @@ impl FlashWrites {
 ///
 /// The record is [`Settled`]: a failure keeps what the last attempt found,
 /// if it got that far.
+///
+/// `None` when the job was called off before its first attempt reached the
+/// mouse: it did nothing, and is still to be done.
 async fn run_with_retry<E: FlashExecutor>(
     shared: &Shared,
     executor: &E,
     route: &DeviceRoute,
     job: &mut G700Job,
-) -> Settled {
-    let error = match executor.execute(route, job).await {
-        Ok(outcome) => return Settled::Done(outcome),
+) -> Option<Settled> {
+    let admission = Admission(&shared.phase);
+    let error = match executor.execute(route, job, &admission).await {
+        Ok(outcome) => return Some(Settled::Done(outcome)),
+        Err(_) if *shared.phase.borrow() == Phase::Refused => return None,
         Err(error) => error,
     };
     let failed_edit = !job.edits.is_empty();
@@ -650,11 +778,20 @@ async fn run_with_retry<E: FlashExecutor>(
     } else {
         warn!(%error, "flash write failed — retrying once");
     }
-    tokio::time::sleep(RETRY_DELAY).await;
-    if shared.book().closing {
-        return Settled::Failed { error, last: None };
+    let failed = || {
+        Some(Settled::Failed {
+            error: error.clone(),
+            last: None,
+        })
+    };
+    if !shared.wait_turn() {
+        return failed();
     }
-    match executor.execute(route, job).await {
+    tokio::time::sleep(RETRY_DELAY).await;
+    if shared.book().closing || *shared.phase.borrow() == Phase::Refused {
+        return failed();
+    }
+    Some(match executor.execute(route, job, &admission).await {
         // A write that failed after its erase leaves the mouse on its
         // factory profile, where the retry finds nothing to write and would
         // pass for a success; the page may still be half-written, so the
@@ -664,8 +801,11 @@ async fn run_with_retry<E: FlashExecutor>(
             last: Some(outcome),
         },
         Ok(outcome) => Settled::Done(outcome),
+        Err(_) if *shared.phase.borrow() == Phase::Refused => {
+            return failed();
+        }
         Err(error) => Settled::Failed { error, last: None },
-    }
+    })
 }
 
 /// The task: wait for a due job, run it to its end, publish, repeat.
@@ -679,7 +819,7 @@ async fn run<E: FlashExecutor>(shared: Arc<Shared>, executor: E) {
             if book.held {
                 Err(None)
             } else if let Some(job) = book.queue.start_due(Instant::now()) {
-                shared.running.send_replace(true);
+                shared.phase.send_replace(Phase::Waiting);
                 Ok(job)
             } else {
                 Err(book.queue.next_due())
@@ -692,6 +832,14 @@ async fn run<E: FlashExecutor>(shared: Arc<Shared>, executor: E) {
                 let attempt = run_with_retry(&shared, &executor, &route, &mut job).await;
                 let mut book = shared.book();
                 book.queue.finish();
+                let Some(attempt) = attempt else {
+                    // Called off before it reached the mouse: still to do.
+                    if !book.closing {
+                        book.queue.requeue(route, job, Instant::now());
+                    }
+                    shared.phase.send_replace(Phase::Idle);
+                    continue;
+                };
                 let recorded = match &attempt {
                     Settled::Done(outcome) => book.queue.record(&route, &job, outcome),
                     Settled::Failed { .. } => false,
@@ -718,7 +866,7 @@ async fn run<E: FlashExecutor>(shared: Arc<Shared>, executor: E) {
                     done @ Settled::Done(_) => done,
                 };
                 book.settled.insert(route, settled);
-                shared.running.send_replace(false);
+                shared.phase.send_replace(Phase::Idle);
             }
             Err(Some(due)) => {
                 tokio::select! {

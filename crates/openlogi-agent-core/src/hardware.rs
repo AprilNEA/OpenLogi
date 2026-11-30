@@ -406,9 +406,17 @@ impl DeviceOp {
     /// Its only caller is [`crate::flash_writes`]'s task, which never cancels
     /// it; anything a requester awaits uses [`Self::run`] instead.
     ///
+    /// The operation starts only once the receiver lease and the
+    /// transport's turn are held and `admit` agrees: waiting for them may be
+    /// called off, writing may not. `Ok(None)` when `admit` refused.
+    ///
     /// [`WriteError::DeviceNotFound`] when device I/O is suspended or no
     /// channel serves `route`.
-    pub(crate) async fn run_to_completion<F, Fut, T>(self, f: F) -> Result<T, WriteError>
+    pub(crate) async fn run_to_completion<F, Fut, T>(
+        self,
+        admit: impl FnOnce() -> bool,
+        f: F,
+    ) -> Result<Option<T>, WriteError>
     where
         F: FnOnce(SharedChannel) -> Fut,
         Fut: Future<Output = T>,
@@ -420,7 +428,10 @@ impl DeviceOp {
         let _lease = self.access.receiver_access.acquire_for_io().await;
         after_transport_turn(&turn, async {
             let shared = self.resolve()?;
-            Ok(f(shared).await)
+            if !admit() {
+                return Ok(None);
+            }
+            Ok(Some(f(shared).await))
         })
         .await
     }

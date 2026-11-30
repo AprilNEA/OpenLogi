@@ -418,6 +418,11 @@ struct Gate {
     fail_at_edit: bool,
     /// What the next successful jobs find, before [`outcome`]`(1)`.
     found: Arc<Mutex<VecDeque<FlashOutcome>>>,
+    /// The receiver's turn a job waits for before it is admitted, when the
+    /// test holds it; `None` admits every job at once.
+    turn: Option<Arc<Semaphore>>,
+    /// How many jobs were admitted to write.
+    admitted: Arc<AtomicUsize>,
 }
 
 impl Gate {
@@ -431,6 +436,16 @@ impl Gate {
             failures: Arc::default(),
             fail_at_edit: false,
             found: Arc::default(),
+            turn: None,
+            admitted: Arc::default(),
+        }
+    }
+
+    /// A gate whose jobs wait for a turn the test gives.
+    fn turn_held() -> Self {
+        Self {
+            turn: Some(Arc::new(Semaphore::new(0))),
+            ..Self::new()
         }
     }
 
@@ -450,8 +465,16 @@ impl FlashExecutor for Gate {
         &self,
         route: &DeviceRoute,
         job: &mut G700Job,
+        admission: &Admission<'_>,
     ) -> Result<FlashOutcome, String> {
         self.started.fetch_add(1, Ordering::SeqCst);
+        if let Some(turn) = &self.turn {
+            turn.acquire().await.expect("turn").forget();
+        }
+        if !admission.admit() {
+            return Err(NOT_ADMITTED.into());
+        }
+        self.admitted.fetch_add(1, Ordering::SeqCst);
         assert_eq!(
             self.running.fetch_add(1, Ordering::SeqCst),
             0,
@@ -772,17 +795,20 @@ async fn hold_waits_for_the_running_write_and_starts_none_until_resumed() {
     writes.shutdown().await;
 }
 
-/// A job that never ends — stuck waiting for the receiver, say — keeps
-/// neither the agent's exit nor its replacement waiting past the budget.
+/// A job stuck waiting for the receiver keeps neither the agent's
+/// replacement nor its exit waiting past the budget: it is called off before
+/// it reaches the mouse, and goes back to the queue for the replacement that
+/// is called off.
 #[tokio::test(start_paused = true)]
-async fn hold_and_shutdown_give_up_after_the_budget() {
+async fn a_job_still_waiting_for_its_turn_is_called_off_after_the_budget() {
     let writes = FlashWrites::default();
-    let gate = Gate::new();
+    let gate = Gate::turn_held();
     writes.start(gate.clone());
     writes.request(route(1), job(&[SlotIntent::Agent]));
     tokio::time::sleep(DEBOUNCE).await;
     settle().await;
     assert_eq!(gate.started.load(Ordering::SeqCst), 1);
+
     let started = Instant::now();
     writes.hold().await;
     let waited = started.elapsed();
@@ -790,6 +816,19 @@ async fn hold_and_shutdown_give_up_after_the_budget() {
         (SETTLE_BUDGET..SETTLE_BUDGET + DEBOUNCE).contains(&waited),
         "hold waited the budget, not {waited:?}"
     );
+    // The turn comes after all: the job, called off, does not write.
+    gate.turn.as_ref().expect("turn").add_permits(1);
+    settle().await;
+    assert_eq!(gate.admitted.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        writes.state(&route(1)).write,
+        FlashWrite::Pending,
+        "back in the queue"
+    );
+
+    writes.resume();
+    settle().await;
+    assert_eq!(gate.started.load(Ordering::SeqCst), 2, "tried again");
     let started = Instant::now();
     writes.shutdown().await;
     let waited = started.elapsed();
@@ -797,7 +836,41 @@ async fn hold_and_shutdown_give_up_after_the_budget() {
         (SETTLE_BUDGET..SETTLE_BUDGET + DEBOUNCE).contains(&waited),
         "shutdown waited the budget, not {waited:?}"
     );
-    assert_eq!(gate.finished.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        gate.admitted.load(Ordering::SeqCst),
+        0,
+        "nothing was written"
+    );
+}
+
+/// A job admitted just before the budget runs out is writing: the exit
+/// waits for it to end rather than cutting a page short.
+#[tokio::test(start_paused = true)]
+async fn the_exit_waits_for_a_write_admitted_late() {
+    let writes = FlashWrites::default();
+    let gate = Gate::turn_held();
+    writes.start(gate.clone());
+    writes.request(route(1), job(&[SlotIntent::Agent]));
+    tokio::time::sleep(DEBOUNCE).await;
+    settle().await;
+    let shutdown = tokio::spawn({
+        let writes = writes.clone();
+        async move { writes.shutdown().await }
+    });
+    tokio::time::sleep(SETTLE_BUDGET.saturating_sub(Duration::from_secs(1))).await;
+    gate.turn.as_ref().expect("turn").add_permits(1);
+    settle().await;
+    assert_eq!(gate.admitted.load(Ordering::SeqCst), 1, "admitted in time");
+
+    tokio::time::sleep(SETTLE_BUDGET).await;
+    settle().await;
+    assert!(
+        !shutdown.is_finished(),
+        "the exit left while the page was being written"
+    );
+    gate.permits.add_permits(1);
+    shutdown.await.expect("shutdown");
+    assert_eq!(gate.finished.load(Ordering::SeqCst), 1);
 }
 
 /// A write that failed after its erase leaves the mouse on its factory
