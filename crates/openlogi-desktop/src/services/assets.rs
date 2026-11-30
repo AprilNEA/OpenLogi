@@ -119,6 +119,44 @@ fn open_in_file_manager(path: &Path) {
 
 pub const SIDE_VIEW_KEY: &str = "device_side";
 
+/// Which render the home gallery draws and where its inter-key holes live.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GalleryHero {
+    /// Depot ships no front render for the gallery.
+    Missing,
+    /// Gallery draws [`ResolvedAsset::image_path`]; holes live in [`ResolvedAsset::glow`].
+    SameAsDetail,
+    /// Gallery draws another file with its own measured holes.
+    Distinct {
+        path: PathBuf,
+        glow: Option<Arc<GlowGeometry>>,
+    },
+}
+
+impl GalleryHero {
+    /// Single transition into a gallery mode from the resolved paths.
+    pub(crate) fn from_hero(
+        image_path: &Path,
+        hero_path: Option<PathBuf>,
+        hero_glow: Option<Arc<GlowGeometry>>,
+    ) -> Self {
+        match hero_path {
+            None => Self::Missing,
+            Some(path) if path == image_path => {
+                debug_assert!(
+                    hero_glow.is_none(),
+                    "hero-only glow on a shared image belongs in glow"
+                );
+                Self::SameAsDetail
+            }
+            Some(path) => Self::Distinct {
+                path,
+                glow: hero_glow,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedAsset {
     pub depot: String,
@@ -130,21 +168,11 @@ pub struct ResolvedAsset {
     /// `None` when the registry type was missing/unmodelled: no asset opinion.
     pub kind: Option<DeviceKind>,
     pub image_path: PathBuf,
-    /// The front/hero render (`device_image`, typically `front_*.png`) used for
-    /// the device gallery cards — distinct from [`Self::image_path`], which is
-    /// the side/buttons view the mouse model aligns hotspots against. `None`
-    /// when the depot ships no front render.
-    pub hero_image_path: Option<PathBuf>,
+    /// Gallery render choice and the glow measured on the file the gallery draws.
+    pub gallery_hero: GalleryHero,
     /// Inter-key holes measured on [`Self::image_path`]. The device-detail
     /// model draws that file. `None` when it has no enclosed holes.
     pub glow: Option<Arc<GlowGeometry>>,
-    /// Holes measured on [`Self::hero_image_path`] when that file is not
-    /// [`Self::image_path`]. The home grid, list, and carousel draw the hero.
-    /// `None` when the gallery shows `image_path` (use [`Self::glow`]) or when
-    /// that distinct hero has no enclosed holes. A missing hero measurement
-    /// must not fall back to [`Self::glow`]: that geometry belongs to the
-    /// other file.
-    pub hero_glow: Option<Arc<GlowGeometry>>,
     pub metadata: Metadata,
     /// Actual pixel dimensions of `image_path`. Logi's
     /// `core_metadata.json` `origin` field tracks the *bbox of the mouse
@@ -156,6 +184,25 @@ pub struct ResolvedAsset {
     pub png_height: u32,
     /// G-series side render, drawn beside the main one.
     pub side_view: Option<SideView>,
+}
+
+impl ResolvedAsset {
+    /// The front/hero render for gallery cards, when one exists.
+    pub fn hero_image_path(&self) -> Option<&Path> {
+        match &self.gallery_hero {
+            GalleryHero::Missing => None,
+            GalleryHero::SameAsDetail => Some(&self.image_path),
+            GalleryHero::Distinct { path, .. } => Some(path),
+        }
+    }
+
+    pub(crate) fn gallery_glow(&self) -> Option<&Arc<GlowGeometry>> {
+        match &self.gallery_hero {
+            GalleryHero::Missing => None,
+            GalleryHero::SameAsDetail => self.glow.as_ref(),
+            GalleryHero::Distinct { glow, .. } => glow.as_ref(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -511,14 +558,14 @@ impl AssetResolver {
                 .as_ref()
                 .filter(|hero| *hero != &image_path)
                 .and_then(|hero| glow_for(hero));
+            let gallery_hero = GalleryHero::from_hero(&image_path, hero_image_path, hero_glow);
             return Some(ResolvedAsset {
                 depot: depot.to_string(),
                 display_name: entry.display_name.clone(),
                 kind,
                 image_path,
-                hero_image_path,
+                gallery_hero,
                 glow,
-                hero_glow,
                 metadata,
                 png_width,
                 png_height,
@@ -567,9 +614,8 @@ impl AssetResolver {
                 display_name: entry.display_name.clone(),
                 kind: DeviceKind::from_registry_type(&entry.kind),
                 image_path: image_path.clone(),
-                hero_image_path: Some(image_path),
+                gallery_hero: GalleryHero::SameAsDetail,
                 glow: None,
-                hero_glow: None,
                 // Standalone-light rendering intentionally consumes only the
                 // verified front image; shared metadata remains for HID++
                 // button hotspots in `load_files`.

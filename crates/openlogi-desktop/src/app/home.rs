@@ -9,6 +9,7 @@ pub(super) use views::device_gallery;
 pub(super) use views::ordered_device_indices;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
@@ -146,16 +147,8 @@ pub(crate) fn keyboard_glow(
 }
 
 /// Gallery geometry for the file the card actually draws.
-///
-/// `hero_glow` is empty both when the hero is `image_path` and when a
-/// different hero has no enclosed holes. Only the first case may reuse
-/// `glow`. The second would paint the detail file's holes on the hero.
 fn gallery_geometry(asset: &ResolvedAsset) -> Option<&Arc<GlowGeometry>> {
-    match asset.hero_image_path.as_deref() {
-        Some(hero) if hero == asset.image_path => asset.glow.as_ref(),
-        Some(_) => asset.hero_glow.as_ref(),
-        None => None,
-    }
+    asset.gallery_glow()
 }
 
 /// Paint a keyboard's baked inter-key holes in its lighting colour, scaled with
@@ -727,7 +720,7 @@ fn device_image(
     if let Some(path) = record
         .asset
         .as_ref()
-        .and_then(|a| a.hero_image_path.clone())
+        .and_then(|a| a.hero_image_path().map(PathBuf::from))
     {
         return crate::services::assets::ScaledImage::fill_stage(path).into_any_element();
     }
@@ -1082,6 +1075,7 @@ mod glow_paint_tests {
         Arc, DeviceKind, GlowGeometry, GlowPlacement, ResolvedAsset, cached_glow_coverage,
         fitted_frame, gallery_geometry, glow_coverage,
     };
+    use crate::services::assets::GalleryHero;
 
     fn place(rw: f32, rh: f32, scale: f32) -> GlowPlacement {
         GlowPlacement {
@@ -1159,14 +1153,17 @@ mod glow_paint_tests {
     fn gallery_does_not_reuse_a_different_renders_holes() {
         let detail = Arc::new(GlowGeometry::new(1., Vec::new(), 10, 10, vec![1]));
         let hero = Arc::new(GlowGeometry::new(2., Vec::new(), 20, 10, vec![2]));
+        let hero_path = std::path::PathBuf::from("/tmp/front_ext5.png");
         let mut asset = ResolvedAsset {
             depot: "g513".to_string(),
             display_name: "G513".to_string(),
             kind: Some(DeviceKind::Keyboard),
             image_path: std::path::PathBuf::from("/tmp/front.png"),
-            hero_image_path: Some(std::path::PathBuf::from("/tmp/front_ext5.png")),
+            gallery_hero: GalleryHero::Distinct {
+                path: hero_path.clone(),
+                glow: Some(hero.clone()),
+            },
             glow: Some(detail.clone()),
-            hero_glow: Some(hero.clone()),
             metadata: openlogi_assets::Metadata::default(),
             png_width: 10,
             png_height: 10,
@@ -1176,14 +1173,17 @@ mod glow_paint_tests {
             gallery_geometry(&asset).unwrap().as_ref(),
             hero.as_ref()
         ));
-        asset.hero_glow = None;
+        asset.gallery_hero = GalleryHero::Distinct {
+            path: hero_path,
+            glow: None,
+        };
         assert!(gallery_geometry(&asset).is_none());
-        asset.hero_image_path = Some(asset.image_path.clone());
+        asset.gallery_hero = GalleryHero::SameAsDetail;
         assert!(std::ptr::eq(
             gallery_geometry(&asset).unwrap().as_ref(),
             detail.as_ref()
         ));
-        asset.hero_image_path = None;
+        asset.gallery_hero = GalleryHero::Missing;
         assert!(gallery_geometry(&asset).is_none());
     }
 
