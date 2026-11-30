@@ -8,7 +8,7 @@ use super::theme::FocusRingStyle as _;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, InteractiveElement, Interactivity,
     IntoElement, ParentElement, RenderOnce, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -24,7 +24,7 @@ use gpui_kit::component::{
     v_flex,
 };
 
-use super::theme::{self, ACCENT_BLUE, PressableStyle as _, SelectableStyle as _, Typography as _};
+use super::theme::{self, PressableStyle as _, SelectableStyle as _, Typography as _};
 
 /// A gpui-component button at the house control height.
 ///
@@ -446,7 +446,44 @@ impl RenderOnce for MenuRow {
     }
 }
 
-/// A selectable camera-profile chip.
+/// The inset track behind a row of [`segment`]s.
+pub(crate) fn segment_track(pal: theme::Palette) -> gpui::Div {
+    h_flex()
+        .flex_shrink_0()
+        .gap_0p5()
+        .p_0p5()
+        .rounded(pal.control_radius)
+        .bg(pal.muted)
+}
+
+/// One choice inside a [`segment_track`]. Selection is a neutral lift, so the
+/// accent stays reserved for what is switched on.
+pub(crate) fn segment(id: impl Into<ElementId>, selected: bool, pal: theme::Palette) -> BaseButton {
+    segment_style(BaseButton::new(id), selected, pal)
+}
+
+fn segment_style(base: BaseButton, selected: bool, pal: theme::Palette) -> BaseButton {
+    base.selected(selected)
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .h(rems(1.5))
+        .px_2()
+        .rounded(pal.control_radius * 0.75)
+        .text_caption()
+        .text_color(if selected {
+            pal.text_primary
+        } else {
+            pal.text_muted
+        })
+        // A neutral lift, so the accent stays reserved for what is switched on.
+        .when(selected, |tab| tab.bg(pal.control))
+        .pressable_fill(false, pal)
+        .focus_visible(move |style| style.focus_ring(pal))
+}
+
+/// A selectable camera-profile segment.
 #[derive(IntoElement)]
 pub(crate) struct ProfileTab {
     base: BaseButton,
@@ -527,39 +564,17 @@ impl StatefulInteractiveElement for ProfileTab {}
 impl RenderOnce for ProfileTab {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = theme::palette(cx);
-        let accent = rgb(ACCENT_BLUE);
         let has_delete = self.delete.is_some();
         let label = self.label;
-        self.base
-            .selected(self.selected)
+        // The same tab as the device profile bar, on the shared segment states.
+        segment_style(self.base, self.selected, pal)
+            .h(px(theme::CONTROL_H))
+            .px_2p5()
+            .text_body()
+            .text_color(pal.text_primary)
             .aria_selected(self.selected)
             .accessibility_label(label.clone())
-            .when(!has_delete, gpui::Styled::px_2)
-            .when(has_delete, |tab| tab.pl_2().pr_1())
-            .flex()
-            .py_0p5()
-            .gap_1()
-            .items_center()
-            .rounded_full()
-            .border_1()
-            .border_color(if self.selected {
-                accent.into()
-            } else {
-                pal.border
-            })
-            .text_caption()
-            .text_color(if self.selected {
-                pal.text_primary
-            } else {
-                pal.text_muted
-            })
-            .bg(if self.selected {
-                theme::accent_tint()
-            } else {
-                pal.control
-            })
-            .pressable_fill(self.selected, pal)
-            .focus_visible(move |style| style.focus_ring(pal))
+            .when(has_delete, gpui::Styled::pr_1)
             .when_some(self.icon, |tab, icon| tab.child(icon.size_3()))
             .child(label.clone())
             .children(self.children)
