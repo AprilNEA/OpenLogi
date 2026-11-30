@@ -580,11 +580,18 @@ fn only_g700_input_is_flash_input() {
 
 #[test]
 fn a_numbered_button_round_trips_through_its_config_name() {
-    let numbered = ButtonId::Numbered(button(12));
+    let numbered = ButtonId::Numbered(AgentButton::new(button(12)).unwrap());
     assert_eq!(numbered.config_name(), "Button12");
     assert_eq!("Button12".parse::<ButtonId>(), Ok(numbered));
     "Button17".parse::<ButtonId>().expect_err("past sixteen");
     "Button0".parse::<ButtonId>().expect_err("before one");
+    // Buttons 1 to 8 have named ids; no hook reports them by number.
+    for number in 1..=8 {
+        format!("Button{number}")
+            .parse::<ButtonId>()
+            .expect_err("a named button is not a numbered one");
+        assert_eq!(AgentButton::new(button(number)), None);
+    }
     assert_eq!(numbered.to_string(), "Button 12");
     assert!(!numbered.is_os_hook_button(), "the hook passes it through");
 }

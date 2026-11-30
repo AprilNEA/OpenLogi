@@ -50,7 +50,7 @@ use evdev::{
     AbsoluteAxisCode, AttributeSetRef, Device, EventSummary, EventType, InputEvent, KeyCode,
     PropType, RelativeAxisCode,
 };
-use openlogi_core::binding::MouseButtonNumber;
+use openlogi_core::binding::AgentButton;
 use openlogi_inject::uinput;
 use tracing::{debug, error, warn};
 use x11rb::protocol::xproto::ConnectionExt as _;
@@ -507,7 +507,7 @@ fn key_to_button(key: KeyCode) -> Option<ButtonId> {
             let number = key.code() - NUMBERED_BUTTON_CODES.start() + 9;
             u8::try_from(number)
                 .ok()
-                .and_then(|number| MouseButtonNumber::try_new(number).ok())
+                .and_then(AgentButton::from_number)
                 .map(ButtonId::Numbered)
         }
         _ => None,
@@ -739,7 +739,7 @@ mod tests {
 
     #[test]
     fn key_to_button_numbers_buttons_nine_to_sixteen() {
-        let numbered = |n| ButtonId::Numbered(MouseButtonNumber::try_new(n).unwrap());
+        let numbered = |n| ButtonId::Numbered(AgentButton::from_number(n).unwrap());
         assert_eq!(key_to_button(KeyCode::new(0x118)), Some(numbered(9)));
         assert_eq!(key_to_button(KeyCode::new(0x11f)), Some(numbered(16)));
         assert_eq!(

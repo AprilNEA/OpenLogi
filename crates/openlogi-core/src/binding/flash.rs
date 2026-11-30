@@ -102,6 +102,38 @@ pub fn is_agent_button(button: MouseButtonNumber) -> bool {
     AGENT_BUTTONS.contains(&button.get())
 }
 
+/// A mouse button [`AGENT_BUTTONS`] holds: one the OS hook reports by number
+/// ([`ButtonId::Numbered`]). Buttons 1 to 8 have named [`ButtonId`]s, so
+/// none of them is one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AgentButton(MouseButtonNumber);
+
+impl AgentButton {
+    /// `button`, when [`AGENT_BUTTONS`] holds it.
+    #[must_use]
+    pub fn new(button: MouseButtonNumber) -> Option<Self> {
+        is_agent_button(button).then_some(Self(button))
+    }
+
+    /// Button `number`, when [`AGENT_BUTTONS`] holds it.
+    #[must_use]
+    pub fn from_number(number: u8) -> Option<Self> {
+        Self::new(MouseButtonNumber::try_new(number).ok()?)
+    }
+
+    /// The button's number in the HID report.
+    #[must_use]
+    pub const fn number(self) -> MouseButtonNumber {
+        self.0
+    }
+}
+
+impl std::fmt::Display for AgentButton {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// Whether OS input from `vendor_id:product_id` comes from a mouse whose
 /// onboard flash holds its bindings, so the hook leaves its buttons as the
 /// flash makes them and catches only the [`AGENT_BUTTONS`] the agent gave

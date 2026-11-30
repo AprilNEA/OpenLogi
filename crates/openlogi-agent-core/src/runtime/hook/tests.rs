@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::runtime::FocusBinding;
-use openlogi_core::binding::{GESTURE_SWIPE_THRESHOLD, LongPressBinding};
+use openlogi_core::binding::{AgentButton, GESTURE_SWIPE_THRESHOLD, LongPressBinding};
 use openlogi_core::config::KeyModifiers;
 
 fn token(id: u64, button: ButtonId) -> PressToken {
@@ -1345,7 +1345,7 @@ fn g700_receiver() -> EventDevice {
 }
 
 fn agent_button(number: u8) -> ButtonId {
-    ButtonId::Numbered(MouseButtonNumber::try_new(number).expect("a mouse button number"))
+    ButtonId::Numbered(AgentButton::from_number(number).expect("an agent button"))
 }
 
 /// A G700 whose played profile (page 4) routes G6 to agent button 16 and

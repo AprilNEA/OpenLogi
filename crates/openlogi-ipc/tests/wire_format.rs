@@ -1060,7 +1060,10 @@ fn flash_bindings_state() {
     assert_wire(&Action::CycleOnboardProfiles, "44");
     assert_wire(&Action::MouseButton(sixteen), "4510");
     assert_wire(&ButtonId::G10, "03473130");
-    assert_wire(&ButtonId::Numbered(sixteen), "08427574746f6e3136");
+    assert_wire(
+        &ButtonId::Numbered(openlogi_core::binding::AgentButton::new(sixteen).unwrap()),
+        "08427574746f6e3136",
+    );
 }
 
 #[test]

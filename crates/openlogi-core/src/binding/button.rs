@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use thiserror::Error;
 
 use super::control::Cid;
-use super::flash::MouseButtonNumber;
+use super::flash::AgentButton;
 use super::g_keys::{GKey, GKeyProfile, GKeySlot, ModeKey};
 
 /// One of the user-rebindable controls on a Logi device: a mouse hotspot,
@@ -98,7 +98,7 @@ pub enum ButtonId {
     /// buttons a flash-bindings mouse presses for an action it cannot run
     /// (see [`crate::binding::flash`]) are caught. Persisted as `Button9` …
     /// `Button16`.
-    Numbered(MouseButtonNumber),
+    Numbered(AgentButton),
     /// A key on a keypad's 3×3 LCD grid, on one of the keypad's binding pages.
     /// These keys report through a vendor report rather than `0x1b04`, so they
     /// have no control ID and no divertable state: bound or not, they emit
@@ -732,7 +732,7 @@ impl FromStr for ButtonId {
             .or_else(|| {
                 name.strip_prefix(NUMBERED_PREFIX)
                     .and_then(|number| number.parse::<u8>().ok())
-                    .and_then(|number| MouseButtonNumber::try_new(number).ok())
+                    .and_then(AgentButton::from_number)
                     .map(ButtonId::Numbered)
             })
             .or_else(|| Cid::from_config_name(name).map(ButtonId::Control))

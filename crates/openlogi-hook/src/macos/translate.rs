@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 
 use core_graphics::event::{CGEvent, CGEventField, CGEventFlags, CGEventType, EventField};
-use openlogi_core::binding::MouseButtonNumber;
+use openlogi_core::binding::AgentButton;
 use tracing::debug;
 
 use super::sender::{event_sender_id, sender_device_info};
@@ -30,7 +30,7 @@ fn button_number_to_id(n: i64) -> Option<ButtonId> {
         4 => Some(ButtonId::Forward),
         8..=15 => u8::try_from(n + 1)
             .ok()
-            .and_then(|number| MouseButtonNumber::try_new(number).ok())
+            .and_then(AgentButton::from_number)
             .map(ButtonId::Numbered),
         _ => None,
     }
@@ -402,7 +402,7 @@ mod tests {
     use core_graphics::event::{CGEvent, CGEventType, EventField};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
-    use openlogi_core::binding::MouseButtonNumber;
+    use openlogi_core::binding::AgentButton;
 
     use super::{
         LAST_ATTRIBUTION, button_number_to_id, last_attribution, remember_attribution,
@@ -412,7 +412,7 @@ mod tests {
 
     #[test]
     fn buttons_nine_to_sixteen_are_numbered() {
-        let numbered = |n| ButtonId::Numbered(MouseButtonNumber::try_new(n).unwrap());
+        let numbered = |n| ButtonId::Numbered(AgentButton::from_number(n).unwrap());
         assert_eq!(button_number_to_id(3), Some(ButtonId::Back));
         assert_eq!(button_number_to_id(5), None);
         assert_eq!(button_number_to_id(8), Some(numbered(9)));
