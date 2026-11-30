@@ -32,7 +32,7 @@ use crate::app::{glow_canvas, keyboard_glow};
 use crate::features::binding_editor::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::features::profiles::{profile_canvas_status, profile_name};
-use crate::services::assets::{GlowGeometry, ResolvedAsset, device_image};
+use crate::services::assets::{GlowGeometry, ResolvedAsset};
 use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord, StateEvent};
 use crate::ui::theme::{self, ACCENT_BLUE};
 
@@ -887,19 +887,20 @@ fn breathing_art(
     let device_art: AnyElement = match asset {
         Some(a) => {
             let side_w = side_view_width(a, mouse_h);
+            let main_w = (mouse_w - side_w).max(1.);
             h_flex()
                 .when_some(a.side_view.as_ref(), |this, side| {
-                    this.child(
-                        device_image(side.image_path.clone(), px(mouse_h))
-                            .w(px(side_w))
-                            .h(px(mouse_h)),
-                    )
+                    this.child(crate::services::assets::ScaledImage::exact(
+                        side.image_path.clone(),
+                        side_w,
+                        mouse_h,
+                    ))
                 })
-                .child(
-                    device_image(a.image_path.clone(), px(mouse_h))
-                        .w(px(mouse_w - side_w))
-                        .h(px(mouse_h)),
-                )
+                .child(crate::services::assets::ScaledImage::exact(
+                    a.image_path.clone(),
+                    main_w,
+                    mouse_h,
+                ))
                 .into_any_element()
         }
         None => Silhouette {
