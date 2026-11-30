@@ -10,6 +10,7 @@ use openlogi_core::config::Config;
 use openlogi_core::device::{
     Capabilities, DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo,
 };
+use openlogi_core::hid::{FlashProfileEdit, ProfileIndex};
 
 use super::super::Orchestrator;
 use super::flash_devices;
@@ -215,5 +216,43 @@ fn a_disabled_g700_is_left_alone() {
             .expect("maps")
             .flash_slot_bindings
             .is_empty()
+    );
+}
+
+/// A profile selection asked while a flash write of the same mouse is queued
+/// ahead of it waits for that write: both take the mouse's flash write order,
+/// so neither lands on a profile the other was about to change.
+#[tokio::test]
+async fn a_profile_selection_waits_for_the_flash_write_asked_before_it() {
+    let mut orch = orchestrator(Config::default());
+    orch.refresh_inventory(&[g700_inventory(true)], &[], false);
+    let route = route(&orch);
+    let shared = orch.shared.clone();
+    let earlier = shared.flash_order.request(&route);
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let write = tokio::spawn(earlier.in_order(|| async move {
+        released.await.ok();
+    }));
+    let select = tokio::spawn({
+        let shared = shared.clone();
+        let route = route.clone();
+        async move {
+            let first = ProfileIndex::new(1).expect("profile 1");
+            shared
+                .edit_flash_profiles(&route, FlashProfileEdit::Activate(first))
+                .await
+        }
+    });
+    for _ in 0..32 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!select.is_finished(), "the selection waits its turn");
+
+    release.send(()).expect("the write waits for its release");
+    write.await.expect("write");
+    let result = select.await.expect("select");
+    assert!(
+        matches!(result, Err(openlogi_hid::WriteError::DeviceNotFound)),
+        "then it runs, and finds no mouse here: {result:?}"
     );
 }

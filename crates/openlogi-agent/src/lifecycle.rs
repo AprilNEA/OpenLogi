@@ -341,10 +341,7 @@ impl Armed {
         running
             .shared
             .flash_writes
-            .start(openlogi_agent_core::flash_writes::G700FlashExecutor {
-                device: running.shared.device_access(),
-                hook_maps: running.shared.hook_maps.clone(),
-            });
+            .start(running.shared.flash_executor());
         // HID++ watchers need no Accessibility — start them up front.
         running.restart_hidpp_watchers();
         running.shared.flow.arm();
