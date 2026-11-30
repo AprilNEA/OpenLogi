@@ -98,9 +98,14 @@ fn configured_wheel_mode_gates_resolution_and_inversion_independently() {
     });
     // The selected device's invert bit is cleared when the hook can reverse the
     // wheel in software, so a zooming wheel keeps its own direction.
+    let selected_inversion = if openlogi_hook::SOFTWARE_SCROLL_INVERSION {
+        WheelModeChange::Inversion(false)
+    } else {
+        WheelModeChange::Inversion(true)
+    };
     assert_eq!(
         configured_wheel_mode(&config, &device, true, Some("a")),
-        Some(WheelModeChange::Inversion(false))
+        Some(selected_inversion)
     );
 
     device.capabilities = None;
@@ -264,11 +269,62 @@ fn native_wheel_inversion_stays_on_unselected_devices() {
         Some(WheelModeChange::Inversion(true)),
         "firmware carries inversion when this mouse is not selected"
     );
+    let selected_inverted = if openlogi_hook::SOFTWARE_SCROLL_INVERSION {
+        WheelModeChange::Inversion(false)
+    } else {
+        WheelModeChange::Inversion(true)
+    };
     assert_eq!(
         configured_wheel_mode(&config, &inverted_mouse(), true, Some("inverted")),
-        Some(WheelModeChange::Inversion(false)),
-        "the selected mouse clears the bit for software reversal"
+        Some(selected_inverted),
+        "the selected mouse clears the bit for software reversal when the hook can replace it"
     );
+}
+
+/// Toggling Accessibility must swap firmware and software inversion without
+/// leaving both on or neither on.
+#[test]
+fn native_wheel_hook_handoff() {
+    let mut config = Config::default();
+    config.set_invert_scroll("a", true);
+    config.set_selected_device(Some("a".into()));
+    let mut device = dev("a", 1, true);
+    device.capabilities = Some(Capabilities {
+        scroll_inversion: true,
+        ..Capabilities::default()
+    });
+    let mut orch = orchestrator(config);
+    orch.devices = vec![device];
+    orch.current = 0;
+
+    orch.set_os_mouse_hook_available(true);
+    let hook_on = orch.wheel_mode_change(&orch.devices[0]);
+    assert_eq!(
+        openlogi_hook::scroll_inversion(),
+        openlogi_hook::SOFTWARE_SCROLL_INVERSION,
+        "software inversion follows the hook only where it can replace firmware"
+    );
+
+    orch.set_os_mouse_hook_available(false);
+    assert_eq!(
+        orch.wheel_mode_change(&orch.devices[0]),
+        Some(WheelModeChange::Inversion(true)),
+        "firmware carries inversion when the hook is gone"
+    );
+    assert!(
+        !openlogi_hook::scroll_inversion(),
+        "software inversion stands down without the hook"
+    );
+
+    orch.set_os_mouse_hook_available(true);
+    let hook_on_again = orch.wheel_mode_change(&orch.devices[0]);
+    if openlogi_hook::SOFTWARE_SCROLL_INVERSION {
+        assert_eq!(hook_on, Some(WheelModeChange::Inversion(false)));
+        assert_eq!(hook_on_again, Some(WheelModeChange::Inversion(false)));
+    } else {
+        assert_eq!(hook_on, Some(WheelModeChange::Inversion(true)));
+        assert_eq!(hook_on_again, Some(WheelModeChange::Inversion(true)));
+    }
 }
 
 /// The hook's scroll-inversion flag follows the active link's override, not

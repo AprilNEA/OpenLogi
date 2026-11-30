@@ -1324,19 +1324,21 @@ impl Orchestrator {
     /// that is disabled, unselected or not asking for inversion turns the flag
     /// off, so the hook stops transforming as soon as the setting is withdrawn.
     fn publish_scroll_inversion(&self, key: Option<&str>) {
-        let wanted = key.is_some_and(|key| {
-            if !self.config.device_enabled(key) {
-                return false;
-            }
-            self.devices
-                .iter()
-                .find(|device| device.config_key == key)
-                .is_some_and(|dev| {
-                    self.config.devices.get(key).is_some_and(|device| {
-                        device.effective_invert_scroll(&stable_id(dev).route_key())
+        let wanted = self.os_mouse_hook_available
+            && openlogi_hook::SOFTWARE_SCROLL_INVERSION
+            && key.is_some_and(|key| {
+                if !self.config.device_enabled(key) {
+                    return false;
+                }
+                self.devices
+                    .iter()
+                    .find(|device| device.config_key == key)
+                    .is_some_and(|dev| {
+                        self.config.devices.get(key).is_some_and(|device| {
+                            device.effective_invert_scroll(&stable_id(dev).route_key())
+                        })
                     })
-                })
-        });
+            });
         openlogi_hook::set_scroll_inversion(wanted);
     }
 
@@ -1603,6 +1605,14 @@ impl Orchestrator {
         }
         self.os_mouse_hook_available = available;
         self.publish_capture_plans();
+        let key = self.current_key();
+        if available {
+            self.apply_native_wheel_modes();
+            self.publish_scroll_inversion(key);
+        } else {
+            self.publish_scroll_inversion(key);
+            self.apply_native_wheel_modes();
+        }
     }
 
     /// Apply a fresh inventory snapshot. Always refreshes the snapshot the IPC
