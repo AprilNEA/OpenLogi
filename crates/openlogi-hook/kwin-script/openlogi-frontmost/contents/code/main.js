@@ -26,20 +26,26 @@ function push(window) {
 // without another activation (#2078). The X11 backend watches that property;
 // here we listen for KWin's windowClassChanged on whichever window is active.
 let watched = null;
+let classHandler = null;
 
 function watchActive(window) {
     if (watched === window) {
         return;
     }
+    if (watched !== null && classHandler !== null) {
+        watched.windowClassChanged.disconnect(classHandler);
+        classHandler = null;
+    }
     watched = window;
     if (!window) {
         return;
     }
-    window.windowClassChanged.connect(function () {
+    classHandler = function () {
         if (workspace.activeWindow === window) {
             push(window);
         }
-    });
+    };
+    window.windowClassChanged.connect(classHandler);
 }
 
 function onActivate(window) {

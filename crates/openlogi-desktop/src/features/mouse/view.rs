@@ -28,6 +28,7 @@ use super::inspector::{
     ActionPickerContext, BindingInspectorData, ShortcutError, binding_inspector,
 };
 use super::leader_lines::{Geometry as LeaderGeometry, Label, paint as paint_leader_lines};
+use super::thumbwheel::ThumbwheelDirection;
 use crate::app::{glow_canvas, keyboard_glow};
 use crate::features::binding_editor::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
@@ -305,6 +306,42 @@ impl MouseModelView {
         self.mode = mem::take(&mut self.mode).close_picker();
     }
 
+    /// Open or close the selection's action picker. On the thumb wheel that
+    /// picker is the capacitive tap, not the rotation preset.
+    pub(super) fn toggle_action_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        opening: bool,
+    ) {
+        if opening {
+            self.open_action_picker(window, cx);
+        } else {
+            self.close_action_picker();
+        }
+    }
+
+    /// Open or close the thumb wheel's rotation-preset list without touching
+    /// the tap's action picker or its drafts. Idle and a selected button
+    /// ignore it.
+    pub(super) fn toggle_thumbwheel_preset_picker(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+        opening: bool,
+    ) {
+        self.mode = mem::take(&mut self.mode).set_thumbwheel_presets(opening);
+    }
+
+    pub(super) fn set_thumbwheel_custom_direction(&mut self, direction: ThumbwheelDirection) {
+        self.mode = mem::take(&mut self.mode).set_thumbwheel_custom_direction(direction);
+    }
+
+    /// Close the thumb wheel's rotation-preset list. Callers must `cx.notify()`.
+    pub(super) fn close_thumbwheel_preset_picker(&mut self) {
+        self.mode = mem::take(&mut self.mode).set_thumbwheel_presets(false);
+    }
+
     /// Start recording the custom shortcut, or stop the recording in
     /// progress.
     pub(super) fn toggle_shortcut_recording(
@@ -340,7 +377,7 @@ impl MouseModelView {
             invalid,
         } = drafts.unwrap_or_default();
         ActionPickerContext {
-            open: drafts.is_some(),
+            open: self.mode.tap_disclosed(),
             search: &self.action_search,
             shortcut_input: &self.custom_shortcut_input,
             application_input: &self.custom_application_input,
@@ -351,6 +388,7 @@ impl MouseModelView {
             shortcut_record_focus: &self.shortcut_record_focus,
             invalid,
             view,
+            toggle: Self::toggle_action_picker,
         }
     }
 

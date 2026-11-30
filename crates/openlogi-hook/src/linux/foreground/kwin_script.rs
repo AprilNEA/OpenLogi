@@ -763,6 +763,29 @@ mod tests {
         assert_eq!(frontmost(&cached), Some("libreoffice-calc".to_owned()));
     }
 
+    /// Reactivating the same window must not stack class watchers in the
+    /// companion script: A → B → A should still deliver a single push when A's
+    /// class changes while focused.
+    #[test]
+    fn class_watch_reactivation() {
+        let (receiver, cached) = receiver();
+        let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        cached.lock().publish = Some(Arc::new(move |app| sink.lock().unwrap().push(app)));
+
+        receiver.set_focused_window_class("app.a");
+        receiver.set_focused_window_class("app.b");
+        receiver.set_focused_window_class("app.a");
+        seen.lock().unwrap().clear();
+        receiver.set_focused_window_class("app.a.renamed");
+
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &[Some("app.a.renamed".to_owned())]
+        );
+        assert_eq!(frontmost(&cached), Some("app.a.renamed".to_owned()));
+    }
+
     /// Activations overwrite rather than accumulate — the cache is the *last*
     /// focused window, so switching back and forth stays correct.
     #[test]
