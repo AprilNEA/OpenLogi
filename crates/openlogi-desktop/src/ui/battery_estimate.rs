@@ -1432,7 +1432,7 @@ mod tests {
 
     use super::{
         BatteryPhase, BatteryTelemetry, ChargingProgress, EstimatePhase, MAX_LEARN_WINDOW_SECS,
-        MIN_HEALTH_DROP_PCT, MIN_HEALTH_SAMPLES, MIN_LEARN_WINDOW_SECS, Ordering,
+        MIN_HEALTH_DROP_PCT, MIN_HEALTH_SAMPLES, MIN_LEARN_WINDOW_SECS,
         estimate_for_device, nominal_profile_for_device, observe_state_telemetry_at,
         peek_staged_telemetry_path, staged_telemetry_path,
     };
