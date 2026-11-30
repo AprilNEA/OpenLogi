@@ -41,8 +41,7 @@ use crate::services::assets::GlowGeometry;
 use crate::state::{AppState, DeviceRecord, ObservedConnection};
 use crate::ui::battery::{BatteryIndicator, glance_hint};
 use crate::ui::components::{control_input, save_cancel_footer};
-use crate::ui::theme::{self, ContentWidth, HEADER_H, Palette, Typography as _};
-use crate::windows::add_device::pairing_failure_text;
+use crate::ui::theme::{self, ContentWidth, Palette, Typography as _};
 
 /// What sets the device count on the title's baseline: the distance by which
 /// the title's line box runs further below its text than the caption's does.
