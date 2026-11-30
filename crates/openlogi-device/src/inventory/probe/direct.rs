@@ -33,7 +33,9 @@ pub(in crate::inventory) fn preferred_direct_codename(
 /// A direct device (such as the K380) may lack a HID++ 0x0003 serial number,
 /// leaving `model_info.serial_number` as `None` and yielding an ephemeral
 /// unit id across reconnects. Backfill with the host transport's stable serial
-/// (e.g. Bluetooth MAC address or USB descriptor serial).
+/// (e.g. Bluetooth MAC address or USB descriptor serial) only while the unit id
+/// is all zero; see `docs/CONFIGURATION.md` for how that maps to `serial:` vs
+/// `unit:` configuration keys.
 pub(in crate::inventory) fn backfill_direct_serial(
     model_info: &mut Option<DeviceModelInfo>,
     outcome: &mut CacheOutcome,
@@ -273,6 +275,10 @@ mod tests {
         }
     }
 
+    // Regression: direct peripherals with no HID++ serial and an all-zero unit id
+    // need a stable `serial:` config key across Bluetooth reconnects.
+    // Counter-proof: dropping the `model.serial_number = Some(...)` assignments
+    // in `backfill_direct_serial` leaves `serial_number` as `None` here.
     #[test]
     fn direct_device_without_hidpp_serial_inherits_os_serial() {
         let mut model = Some(sample_model(None, [0; 4]));
@@ -370,6 +376,9 @@ mod tests {
         );
     }
 
+    // Regression: a stable non-zero unit id must not be displaced by host serial.
+    // Counter-proof: removing the `!unit_id_is_physical(model.unit_id)` gate in
+    // `backfill_direct_serial` sets `serial_number` and breaks the assertion below.
     #[test]
     fn direct_device_with_physical_unit_id_does_not_inherit_os_serial() {
         let mut model = Some(sample_model(None, [0xfc, 0, 0, 0]));
@@ -387,6 +396,11 @@ mod tests {
         );
     }
 
+    // Regression: settings under `unit:<hex>` must keep resolving after the PR's
+    // transport-serial backfill runs on the same probe result.
+    // Counter-proof: the same `!unit_id_is_physical` gate — when removed,
+    // `resolve_device_key` answers `serial:…` with no saved entry and
+    // `invert_scroll` is false even though `unit:fc000000` is set.
     #[test]
     fn direct_transport_serial_backfill_preserves_unit_keyed_settings() {
         use openlogi_core::config::Config;

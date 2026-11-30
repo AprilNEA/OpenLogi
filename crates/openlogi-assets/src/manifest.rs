@@ -166,6 +166,10 @@ mod tests {
         assert_eq!(manifest.device_image_for("unknown"), None);
     }
 
+    // Regression: single-depot manifests list `resources` at the root, with no
+    // `devices` array (for example the K380 asset depot).
+    // Counter-proof: removing `DepotManifest::resource_for`'s top-level
+    // `resources` fallback makes `device_image_for` return `None` here.
     #[test]
     fn parses_flat_resources_manifest() {
         let json = r#"{
