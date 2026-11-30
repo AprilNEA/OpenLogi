@@ -139,16 +139,12 @@ pub(crate) fn present(cx: &mut App, observation: &BacklightObservation) {
         .all(|handle| handle.downcast::<BacklightView>().is_none())
     {
         let options = window_options(cx);
-        let opened = open_window(
-            options,
-            IndicatorBackend::current(),
-            |options| {
-                cx.open_window(options, |window, cx| {
-                    window.set_window_title(&title);
-                    cx.new(|_| BacklightView::new(observation.clone()))
-                })
-            },
-        );
+        let opened = open_window(options, IndicatorBackend::current(), |options| {
+            cx.open_window(options, |window, cx| {
+                window.set_window_title(&title);
+                cx.new(|_| BacklightView::new(observation.clone()))
+            })
+        });
         debug!(success = opened.is_some(), "backlight window opened");
     }
 }
