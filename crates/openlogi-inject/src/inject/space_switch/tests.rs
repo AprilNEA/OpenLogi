@@ -231,6 +231,20 @@ fn opposite_presses_cancel_out() {
 }
 
 #[test]
+fn an_ended_run_takes_no_more_steps_and_drop_is_inert() {
+    let queue = Queue::new();
+    let mut run = start(&queue, DISPLAY);
+    assert_eq!(press(&queue, DISPLAY, Direction::Next), Some(Busy::Queued));
+    assert_eq!(run.next(), Some(Direction::Next));
+    assert_eq!(run.next(), None);
+    assert_eq!(run.next(), None);
+    let mut successor = start(&queue, DISPLAY);
+    assert_eq!(press(&queue, DISPLAY, Direction::Next), Some(Busy::Queued));
+    drop(run);
+    assert_eq!(successor.next(), Some(Direction::Next));
+}
+
+#[test]
 fn an_ended_run_leaves_the_next_run_alone() {
     let queue = Queue::new();
     let mut ended = start(&queue, DISPLAY);

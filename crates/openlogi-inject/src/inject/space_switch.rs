@@ -404,20 +404,45 @@ impl Queue {
     /// A [`Run`] for `display` when no switch is under way. The caller
     /// switches first and hands the run to the worker that takes its steps.
     pub(super) fn admit(&self, display: u32, direction: Direction) -> Result<Run<'_>, Busy> {
+        let op = Transition::Admit { display, direction };
+        match self.transition(&op) {
+            TransitionResult::Started(run) => Ok(run),
+            TransitionResult::Busy(busy) => Err(busy),
+            TransitionResult::Step(..) | TransitionResult::Released => unreachable!(),
+        }
+    }
+
+    /// Admission, taking steps, and early release share one lock and one
+    /// transition surface so ownership cannot disagree with pending steps.
+    fn transition(&self, op: &Transition) -> TransitionResult<'_> {
         let mut pending = self.lock();
-        match pending.as_mut() {
-            None => {
-                *pending = Some(Pending { display, steps: 0 });
-                Ok(Run {
-                    queue: self,
-                    ended: false,
-                })
+        match op {
+            Transition::Admit { display, direction } => match pending.as_mut() {
+                None => {
+                    *pending = Some(Pending {
+                        display: *display,
+                        steps: 0,
+                    });
+                    TransitionResult::Started(Run::Active(self))
+                }
+                Some(under_way) if under_way.display == *display => {
+                    under_way.steps += direction.step();
+                    TransitionResult::Busy(Busy::Queued)
+                }
+                Some(_) => TransitionResult::Busy(Busy::Skipped),
+            },
+            Transition::TakeStep => {
+                let step = pending.as_mut().and_then(Pending::take);
+                let end = step.is_none();
+                if end {
+                    *pending = None;
+                }
+                TransitionResult::Step(step, end)
             }
-            Some(under_way) if under_way.display == display => {
-                under_way.steps += direction.step();
-                Err(Busy::Queued)
+            Transition::Release => {
+                *pending = None;
+                TransitionResult::Released
             }
-            Some(_) => Err(Busy::Skipped),
         }
     }
 
@@ -426,13 +451,26 @@ impl Queue {
     }
 }
 
+enum Transition {
+    Admit { display: u32, direction: Direction },
+    TakeStep,
+    Release,
+}
+
+enum TransitionResult<'a> {
+    Started(Run<'a>),
+    Busy(Busy),
+    Step(Option<Direction>, bool),
+    Released,
+}
+
 /// The right to switch the queue's display. It ends when a switch misses its
 /// Space or no step is left, and when dropped by a failed spawn or an
 /// unwinding worker. Steps not taken by then are discarded.
 #[must_use]
-pub(super) struct Run<'a> {
-    queue: &'a Queue,
-    ended: bool,
+pub(super) enum Run<'a> {
+    Active(&'a Queue),
+    Ended,
 }
 
 impl Run<'_> {
@@ -457,20 +495,27 @@ impl Run<'_> {
     /// The next step, or `None` after ending the run under the same lock, so
     /// a press cannot slip in between the last step and the end.
     fn next(&mut self) -> Option<Direction> {
-        let mut pending = self.queue.lock();
-        let step = pending.as_mut().and_then(Pending::take);
-        if step.is_none() {
-            *pending = None;
-            self.ended = true;
+        let Run::Active(queue) = self else {
+            return None;
+        };
+        let TransitionResult::Step(step, end) = queue.transition(&Transition::TakeStep) else {
+            return None;
+        };
+        if end {
+            *self = Self::Ended;
         }
         step
+    }
+
+    fn release_active(queue: &Queue) {
+        let _ = queue.transition(&Transition::Release);
     }
 }
 
 impl Drop for Run<'_> {
     fn drop(&mut self) {
-        if !self.ended {
-            *self.queue.lock() = None;
+        if let Self::Active(queue) = self {
+            Self::release_active(queue);
         }
     }
 }
