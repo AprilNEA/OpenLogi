@@ -416,13 +416,40 @@ enum ReloadError {
 /// Unloading first is what forces that push: `start` alone does nothing for a
 /// script KWin already started, so a script enabled through System Settings
 /// would otherwise stay silent until the next window activation.
+/// Retry while `loadScript` returns `-1` until [`RELOAD_TIMEOUT`] elapses.
+fn wait_for_script_load(
+    mut load: impl FnMut() -> zbus::Result<i32>,
+    pace: &impl Pace,
+) -> Result<(), ReloadError> {
+    let deadline = pace.now() + RELOAD_TIMEOUT;
+    while load()? < 0 {
+        if pace.now() >= deadline {
+            return Err(ReloadError::Refused);
+        }
+        pace.wait(FIRST_PUSH_POLL);
+    }
+    Ok(())
+}
+
 fn reload_script(
     connection: &zbus::blocking::Connection,
     path: &Path,
     cached: &Cached,
 ) -> Result<(), ReloadError> {
-    let scripting = KWinScriptingProxy::new(connection)?;
+    reload_script_with(
+        &KWinScriptingProxy::new(connection)?,
+        path,
+        cached,
+        &LivePace,
+    )
+}
 
+fn reload_script_with(
+    scripting: &KWinScriptingProxy<'_>,
+    path: &Path,
+    cached: &Cached,
+    pace: &impl Pace,
+) -> Result<(), ReloadError> {
     // The first call doubles as the "is this KWin at all?" probe: on a session
     // without it, this fails and the whole candidate declines.
     if scripting.is_script_loaded(SCRIPT_PLUGIN_ID)? {
@@ -431,15 +458,9 @@ fn reload_script(
     // KWin defers the unloaded script's deletion, so `loadScript` keeps
     // refusing the plugin id until that lands; retry rather than decline.
     let path = path.to_string_lossy();
-    let deadline = Instant::now() + RELOAD_TIMEOUT;
-    while scripting.load_script(&path, SCRIPT_PLUGIN_ID)? < 0 {
-        if Instant::now() >= deadline {
-            return Err(ReloadError::Refused);
-        }
-        thread::sleep(FIRST_PUSH_POLL);
-    }
+    wait_for_script_load(|| scripting.load_script(&path, SCRIPT_PLUGIN_ID), pace)?;
     scripting.start()?;
-    await_first_push(cached, &LivePace)
+    await_first_push(cached, pace)
 }
 
 /// Clock and wait used while a companion is loading. Production sleeps; tests
@@ -854,6 +875,38 @@ mod tests {
         assert_eq!(
             find_script(&dirs, |_| true),
             Some(PathBuf::from("/home/user/.local/share").join(SCRIPT_SUBPATH))
+        );
+    }
+
+    /// `loadScript` keeps returning `-1` until KWin finishes deferred deletion.
+    /// Retries must stop at [`RELOAD_TIMEOUT`] and succeed once the slot opens.
+    #[test]
+    fn reload_retry_deadline() {
+        let start = Instant::now();
+        let pace = ManualPace::new(start);
+        let loads = Cell::new(0_i32);
+        wait_for_script_load(
+            || {
+                let slot = loads.get();
+                loads.set(slot + 1);
+                Ok(if slot == 0 { -1 } else { 0 })
+            },
+            &pace,
+        )
+        .expect("one refusal then success");
+        assert_eq!(loads.get(), 2);
+        assert!(
+            pace.now() - start < RELOAD_TIMEOUT,
+            "a successful retry must finish before the reload deadline"
+        );
+
+        let pace = ManualPace::new(start);
+        let error = wait_for_script_load(|| Ok(-1), &pace).expect_err("must expire");
+        assert!(matches!(error, ReloadError::Refused));
+        assert_eq!(
+            pace.now() - start,
+            RELOAD_TIMEOUT,
+            "the fake clock must reach the reload deadline"
         );
     }
 }

@@ -56,6 +56,16 @@ report land.
 The script still appears under *System Settings → Window Management → KWin
 Scripts* once the files are in place, and enabling it there is harmless.
 
+## Test
+
+```sh
+node --test crates/openlogi-hook/kwin-script/tests/*.test.mjs
+```
+
+These load the production `main.js` in a mocked KWin workspace and record
+`callDBus` so class-watch and activation behaviour stay tied to the script that
+ships, not only to the Rust receiver.
+
 ## Verify
 
 Run the hook's frontmost smoke test — it loads the script for you — and watch
