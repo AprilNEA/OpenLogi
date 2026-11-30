@@ -634,37 +634,45 @@ fn thumbwheel_tap_picker_toggles_independently_of_the_rotation_picker(cx: &mut T
     cx.update(gpui_kit::init);
     install_app_state(cx);
     let (view, cx) = cx.add_window_view(MouseModelView::new);
-    cx.run_until_parked();
+    cx.simulate_resize(size(px(1200.), px(1000.)));
+    view.update(cx, |view, _| view.select(MouseControlId::ThumbwheelRotation));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
 
-    view.update_in(cx, |view, window, cx| {
-        view.select(MouseControlId::ThumbwheelRotation);
-        view.toggle_thumbwheel_preset_picker(window, cx, true);
+    click_picker_control(cx, "inspector-current-thumbwheel-preset");
+    view.read_with(cx, |view, _| {
         assert!(thumbwheel_presets_open(view));
         assert!(!picker_open(view));
+    });
 
-        view.toggle_action_picker(window, cx, true);
+    click_picker_control(cx, "inspector-current-action");
+    view.read_with(cx, |view, _| {
         assert!(
             thumbwheel_presets_open(view),
             "opening the tap picker must not close the rotation preset picker"
         );
         assert!(picker_open(view));
+    });
 
-        view.custom_shortcut_input.update(cx, |input, cx| {
-            input.set_value("Cmd+K", window, cx);
-        });
-        view.toggle_thumbwheel_preset_picker(window, cx, false);
-        view.toggle_thumbwheel_preset_picker(window, cx, true);
+    click_picker_control(cx, "inspector-thumbwheel-tap-custom-shortcut-input");
+    cx.simulate_input("Cmd+K");
+    click_picker_control(cx, "inspector-current-thumbwheel-preset");
+    click_picker_control(cx, "inspector-current-thumbwheel-preset");
+    view.read_with(cx, |view, cx| {
         assert_eq!(view.custom_shortcut_input.read(cx).value(), "Cmd+K");
         assert!(picker_open(view));
+    });
 
-        view.toggle_action_picker(window, cx, false);
+    click_picker_control(cx, "inspector-current-action");
+    view.read_with(cx, |view, _| {
         assert!(
             thumbwheel_presets_open(view),
             "closing the tap picker must not close the rotation preset picker"
         );
         assert!(!picker_open(view));
+    });
 
-        view.select(MouseControlId::Button(ButtonId::Forward));
+    click_picker_control(cx, "label-card-Button(Forward)");
+    view.read_with(cx, |view, _| {
         assert!(!thumbwheel_presets_open(view));
         assert!(!picker_open(view));
     });
@@ -685,13 +693,10 @@ fn thumbwheel_inspector_renders_a_tap_action_picker_alongside_the_preset_picker(
     cx.simulate_resize(size(px(1200.), px(1000.)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
-    view.update_in(cx, |view, window, cx| {
-        view.select(MouseControlId::ThumbwheelRotation);
-        view.toggle_thumbwheel_preset_picker(window, cx, true);
-        view.open_action_picker(window, cx);
-        cx.notify();
-    });
+    view.update(cx, |view, _| view.select(MouseControlId::ThumbwheelRotation));
     cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "inspector-current-thumbwheel-preset");
+    click_picker_control(cx, "inspector-current-action");
     assert!(
         cx.debug_bounds("inspector-current-thumbwheel-preset")
             .is_some()
