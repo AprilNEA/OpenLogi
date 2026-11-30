@@ -515,6 +515,21 @@ pub fn set_desktop_switch(switch: DesktopSwitch) {
     }
 }
 
+/// Wait up to `timeout` for media actions that [`execute`] handed to a
+/// background thread (Linux sends MPRIS commands off the caller's thread).
+/// A short-lived process calls this before it exits; elsewhere it returns at
+/// once.
+pub fn flush_media(timeout: std::time::Duration) {
+    cfg_select! {
+        target_os = "linux" => {
+            linux::flush_media(timeout);
+        }
+        _ => {
+            let _ = timeout;
+        }
+    }
+}
+
 /// One synthetic held chord, released exactly once when dropped.
 ///
 /// Keep this value with the physical press lifecycle. Replacing its chord
@@ -826,16 +841,12 @@ pub(super) fn click_mouse(button: MouseButton) {
 fn with_mouse_owners<R>(
     body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>),
 ) -> Option<R> {
-    let recorded = MOUSE_SESSION.with(|cell| {
-        let cell = cell.borrow();
-        let session = cell.as_ref()?;
+    let session = MOUSE_SESSION.with(|cell| cell.borrow().clone());
+    if let Some(session) = session {
         let mut session = session.borrow_mut();
         let (result, edges) = body(&mut session.owners);
         session.edges.extend(edges);
-        Some(result)
-    });
-    if recorded.is_some() {
-        return recorded;
+        return Some(result);
     }
     #[cfg(target_os = "windows")]
     {
