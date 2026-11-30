@@ -1242,12 +1242,40 @@ mod tests {
         ring_cx.simulate_mouse_move(top, None, Modifiers::default());
         ring_cx.simulate_mouse_down(top, MouseButton::Right, Modifiers::default());
         ring_cx.simulate_mouse_up(top, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
 
-        let mut last = None;
+        assert!(
+            cx.windows().is_empty(),
+            "a right click must dismiss the ring window"
+        );
+
+        let mut commands = Vec::new();
         while let Ok(command) = sent.try_recv() {
-            last = Some(command);
+            commands.push(command);
         }
-        assert_eq!(last, Some(OverlayCommand::Cancel { session_id: 7 }));
+        assert!(
+            !commands
+                .iter()
+                .any(|command| matches!(command, OverlayCommand::Activate { .. })),
+            "a right click must not activate a slot: {commands:?}"
+        );
+        assert!(
+            commands.iter().any(|command| {
+                matches!(
+                    command,
+                    OverlayCommand::Hover {
+                        session_id: 7,
+                        slot: Some(ActionRingSlot::Top),
+                    }
+                )
+            }),
+            "the move onto the top slot should still hover: {commands:?}"
+        );
+        assert_eq!(
+            commands.last(),
+            Some(&OverlayCommand::Cancel { session_id: 7 }),
+            "commands: {commands:?}"
+        );
     }
 
     /// At every ring size, a hovered slot's label, at its longest and tallest,

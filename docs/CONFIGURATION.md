@@ -686,3 +686,8 @@ Top = { action = { CustomShortcut = "Cmd+Shift+P" }, icon = "Keyboard", label = 
 ```
 
 `ShowActionsRing` is rejected inside a ring slot to prevent recursive rings.
+
+While the ring is open, aim at a slot and click the primary button to run that
+action, or click the centre cancel mark to close it without an action. A
+right click anywhere on the ring also closes it without running the slot it is
+aimed at.
