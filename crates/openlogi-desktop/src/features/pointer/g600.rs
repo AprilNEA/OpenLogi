@@ -70,6 +70,17 @@ struct Stashed {
     draft: G600Draft,
 }
 
+/// A stage of one profile's draft, named by its DPI, which no other stage
+/// of the draft shares, for a callback that runs after the frame it was
+/// made in: by then the card may edit another profile, or a draft started
+/// over from a new reading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StageRef {
+    key: DeviceKey,
+    profile: OnboardProfile,
+    dpi: DpiValue,
+}
+
 /// One profile under edit, with the reading it started from.
 struct Editor {
     key: DeviceKey,
@@ -146,6 +157,24 @@ impl Editor {
 
     fn changed(&self) -> bool {
         !self.draft.matches(&self.base)
+    }
+
+    /// Stage `index` of the draft, to act on later.
+    fn stage_ref(&self, index: usize) -> Option<StageRef> {
+        Some(StageRef {
+            key: self.key.clone(),
+            profile: self.profile,
+            dpi: *self.draft.stages().get(index)?,
+        })
+    }
+
+    /// Where `stage` sits in this draft, unless it belongs to another
+    /// mouse or profile, or the draft no longer holds it.
+    fn index_of(&self, stage: &StageRef) -> Option<usize> {
+        if stage.key != self.key || stage.profile != self.profile {
+            return None;
+        }
+        self.draft.stages().iter().position(|dpi| *dpi == stage.dpi)
     }
 
     /// Where the selected stage sits on the track, if the profile has one.
@@ -244,6 +273,22 @@ impl G600Panel {
     /// the nearest DPI the mouse can store, short of its neighbours. That
     /// stage stays selected unless another one was selected meanwhile. A
     /// field that holds no number goes back to the stage's DPI.
+    /// Select stage `index`, putting a DPI typed into the field on its
+    /// stage first. The press that selects a dot may also open its menu,
+    /// which names the stage by the DPI it holds then, before the field loses
+    /// focus and commits. Committing keeps the stages in order, so `index`
+    /// still names the dot pressed.
+    fn select_stage(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.dpi_typed(cx))
+        {
+            self.commit_typed_dpi(window, cx);
+        }
+        self.edit(|editor| editor.select(index), cx);
+    }
+
     fn commit_typed_dpi(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = &mut self.editor else {
             return;
@@ -721,7 +766,12 @@ fn stages_track(
     })
     .on_select({
         let panel = panel.clone();
-        move |index, _, cx| edit_panel(&panel, cx, |editor| editor.select(index))
+        move |index, window, cx| {
+            // A panel that is gone has nothing to select.
+            panel
+                .update(cx, |panel, cx| panel.select_stage(index, window, cx))
+                .ok();
+        }
     })
     .on_nudge({
         let panel = panel.clone();
@@ -758,30 +808,63 @@ impl StageCommands {
 }
 
 /// The menu of stage `index`: make it the default, or remove it.
+///
+/// The menu outlives the frame that built it, and the card may take a new
+/// reading while it is open, so its items act on the stage it was opened
+/// on, and on nothing once the draft no longer holds that stage.
 fn stage_menu(panel: &WeakEntity<G600Panel>, menu: PopupMenu, index: usize, cx: &App) -> PopupMenu {
-    let commands = panel
+    let (commands, stage) = panel
         .upgrade()
         .and_then(|panel| {
             let editor = panel.read(cx).editor.as_ref()?;
-            Some(StageCommands::of(&editor.draft, index))
+            Some((
+                StageCommands::of(&editor.draft, index),
+                editor.stage_ref(index),
+            ))
         })
         .unwrap_or_default();
     let default_panel = panel.clone();
+    let default_stage = stage.clone();
     let remove_panel = panel.clone();
     menu.item(
         PopupMenuItem::new(tr!("pointer.g600_set_default_stage"))
             .disabled(!commands.can_default)
             .on_click(move |_, _, cx| {
-                edit_panel(&default_panel, cx, |editor| editor.draft.set_default(index));
+                edit_stage(
+                    &default_panel,
+                    default_stage.as_ref(),
+                    cx,
+                    |editor, index| {
+                        editor.draft.set_default(index);
+                    },
+                );
             }),
     )
     .item(
         PopupMenuItem::new(tr!("pointer.g600_remove_stage"))
             .disabled(!commands.removable)
             .on_click(move |_, _, cx| {
-                edit_panel(&remove_panel, cx, |editor| editor.remove(index));
+                edit_stage(&remove_panel, stage.as_ref(), cx, Editor::remove);
             }),
     )
+}
+
+/// Apply `change` to `stage` where the panel's editor holds it now, or do
+/// nothing if it no longer does.
+fn edit_stage(
+    panel: &WeakEntity<G600Panel>,
+    stage: Option<&StageRef>,
+    cx: &mut App,
+    change: impl FnOnce(&mut Editor, usize),
+) {
+    let Some(stage) = stage else {
+        return;
+    };
+    edit_panel(panel, cx, |editor| {
+        if let Some(index) = editor.index_of(stage) {
+            change(editor, index);
+        }
+    });
 }
 
 /// What a legend entry shows beside its text.

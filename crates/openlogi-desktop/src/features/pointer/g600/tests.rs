@@ -185,10 +185,20 @@ fn click_dot(cx: &mut VisualTestContext, index: usize) {
 /// Right-click dot `index` and pick item `item` of its menu, counting from 1:
 /// 1 sets it as the default stage, 2 removes it.
 fn dot_menu(cx: &mut VisualTestContext, index: usize, item: usize) {
+    open_dot_menu(cx, index);
+    pick_menu_item(cx, item);
+}
+
+/// Right-click dot `index`, leaving its menu open.
+fn open_dot_menu(cx: &mut VisualTestContext, index: usize) {
     let at = dot(cx, index);
     cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
     redraw(cx);
+}
+
+/// Pick item `item` of the open menu, counting from 1.
+fn pick_menu_item(cx: &mut VisualTestContext, item: usize) {
     let keys = vec!["down"; item].join(" ");
     cx.simulate_keystrokes(&format!("{keys} enter"));
     redraw(cx);
@@ -658,6 +668,32 @@ fn a_typed_dpi_lands_on_its_stage_when_focus_moves_on(cx: &mut gpui::TestAppCont
     );
 }
 
+/// A right-click on the dot whose DPI is typed but not yet put on it lands
+/// that DPI first, and the menu then acts on the stage holding it.
+#[gpui::test]
+fn a_dot_menu_acts_on_the_stage_its_typed_dpi_landed_on(cx: &mut gpui::TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let (mut receiver, cx) = open_card(cx);
+    // Focus listeners, the field's commit on blur among them, run only in
+    // the active window.
+    cx.update(|window, _| window.activate_window());
+    redraw(cx);
+
+    click_dot(cx, 1);
+    click(cx, "g600-selected-dpi");
+    cx.simulate_keystrokes("cmd-a");
+    // Close enough to 1600 that the dot stays under the pointer.
+    cx.simulate_input("1650");
+    dot_menu(cx, 1, 1);
+    click(cx, "g600-save");
+
+    assert_eq!(
+        profile_write(&mut receiver).1,
+        settings(&[800, 1650], 2),
+        "Set as default went to the stage the typed DPI landed on"
+    );
+}
+
 #[gpui::test]
 fn a_press_on_a_dots_label_selects_it_and_adds_nothing(cx: &mut gpui::TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -772,6 +808,70 @@ fn a_stage_switched_on_the_mouse_shows_while_the_card_stays_open(cx: &mut gpui::
     redraw(cx);
     wait_for_reconcile(cx);
     assert_eq!(answer_reads(&mut receiver, &Ok(reading())), 1);
+}
+
+/// Open the menu of profile 1's 1600 DPI dot, let the card take `changed`
+/// while it is open, then pick Remove and save: what the save sends.
+fn remove_after_a_new_reading(cx: &mut gpui::TestAppContext, changed: DpiState) -> Vec<Command> {
+    let (mut receiver, cx) = open_card(cx);
+    open_dot_menu(cx, 1);
+    wait_for_reconcile(cx);
+    assert_eq!(answer_reads(&mut receiver, &Ok(changed)), 1);
+    redraw(cx);
+    pick_menu_item(cx, 2);
+    click(cx, "g600-save");
+    writes(&mut receiver)
+}
+
+/// A dot menu acts on the stage it was opened on. The card follows the
+/// mouse to profile 3, whose dots sit where profile 1's did, so the menu
+/// stays on screen: its Remove must not edit profile 3.
+#[gpui::test]
+fn a_dot_menu_left_open_across_a_profile_switch_edits_nothing(cx: &mut gpui::TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    // The profile button moves the mouse to profile 3 and tells nobody.
+    let mut switched = reading();
+    switched.active.profile = OnboardProfile::ALL[2];
+
+    let commands = remove_after_a_new_reading(cx, switched);
+    assert!(
+        commands.is_empty(),
+        "the menu of profile 1's dot edited profile 3: {} writes",
+        commands.len()
+    );
+}
+
+/// The stage a menu was opened on is gone once another computer moves it:
+/// Remove must not take the stage that now sits where it was.
+#[gpui::test]
+fn a_dot_menu_does_not_act_on_the_stage_that_replaced_its_own(cx: &mut gpui::TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let mut restaged = reading();
+    restaged.profiles[0].stages = [Some(800), Some(1650), None, None];
+
+    let commands = remove_after_a_new_reading(cx, restaged);
+    assert!(
+        commands.is_empty(),
+        "the menu of the 1600 DPI dot removed 1650 DPI: {} writes",
+        commands.len()
+    );
+}
+
+/// With nothing new read, the same pick lands, so the two tests above
+/// prove the menu refuses, not that the pick missed it.
+#[gpui::test]
+fn a_dot_menu_open_across_an_unchanged_reading_still_edits(cx: &mut gpui::TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let commands = remove_after_a_new_reading(cx, reading());
+    assert!(
+        matches!(
+            commands.as_slice(),
+            [Command::SetG600ProfileDpi(SetG600ProfileDpi { profile, settings, .. })]
+                if *profile == OnboardProfile::ALL[0] && *settings == without_stage_2()
+        ),
+        "expected profile 1 saved without 1600 DPI, got {} writes",
+        commands.len()
+    );
 }
 
 #[gpui::test]
