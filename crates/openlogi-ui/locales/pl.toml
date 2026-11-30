@@ -746,6 +746,7 @@ applying_light_setting = "Stosowanie ustawienia oświetlenia…"
 auto_on_with_camera = "Automatycznie z kamerą"
 camera_light_auto_description = "Włączaj światło, gdy używana jest dowolna kamera, i wyłączaj, gdy żadna nie jest aktywna."
 keyboard_lighting_description = "Stosowane przez OpenLogi, gdy działa; nie jest zapisywane w klawiaturze."
+custom_color = "Własny kolor"
 
 [action_ring]
 actions_ring = "Pierścień akcji"
@@ -1071,3 +1072,9 @@ change_not_reloaded = "Zapisano, ale zmiana nie została jeszcze zastosowana w O
 camera_in_use = "W użyciu"
 camera_idle = "Nieużywana"
 open_camera_preview = "Otwórz podgląd…"
+
+[overlay]
+actions_ring_window_title = "OpenLogi Pierścień akcji"
+backlight_window_title = "OpenLogi Podświetlenie"
+lock_keys_window_title = "OpenLogi Klawisze blokady"
+notice_window_title = "OpenLogi Powiadomienie"
