@@ -379,13 +379,70 @@ fn post_key_phase(vk: u16, flags: CGEventFlags, phase: KeyPhase) {
 /// Post one keyboard edge for `vk` with `flags` set as a `CGEvent`.
 fn post_cg_key_phase(vk: u16, flags: CGEventFlags, phase: KeyPhase) {
     if let Some(event) = key_event(vk, flags, phase) {
-        event.post(CGEventTapLocation::HID);
+        post_synthetic_keyboard_cg_event(&event);
     }
+}
+
+/// Post a synthesized keyboard `CGEvent` at the HID tap location. In tests
+/// the event is recorded instead of posted, so routing tests can tell CGEvents
+/// from virtual-HID output apart.
+pub(super) fn post_synthetic_keyboard_cg_event(event: &CGEvent) {
+    #[cfg(test)]
+    record_posted_cg_event(event);
+    #[cfg(not(test))]
+    event.post(CGEventTapLocation::HID);
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PostedCgEvent {
+    pub(super) keycode: i64,
+    pub(super) down: bool,
+    pub(super) flags: CGEventFlags,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static POSTED_CG_EVENTS: std::cell::RefCell<Vec<PostedCgEvent>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(super) fn clear_posted_cg_events() {
+    POSTED_CG_EVENTS.with(|events| events.borrow_mut().clear());
+}
+
+#[cfg(test)]
+pub(super) fn take_posted_cg_events() -> Vec<PostedCgEvent> {
+    POSTED_CG_EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))
+}
+
+#[cfg(test)]
+fn record_posted_cg_event(event: &CGEvent) {
+    let keycode = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
+    let down = match event.get_type() {
+        CGEventType::KeyDown => true,
+        CGEventType::FlagsChanged => event.get_flags().contains(match keycode {
+            0x37 => CGEventFlags::CGEventFlagCommand,
+            0x38 => CGEventFlags::CGEventFlagShift,
+            0x3a => CGEventFlags::CGEventFlagAlternate,
+            0x3b => CGEventFlags::CGEventFlagControl,
+            _ => CGEventFlags::empty(),
+        }),
+        _ => false,
+    };
+    POSTED_CG_EVENTS.with(|events| {
+        events.borrow_mut().push(PostedCgEvent {
+            keycode,
+            down,
+            flags: event.get_flags(),
+        });
+    });
 }
 
 /// One keyboard edge for `vk` with `flags` set, tagged as OpenLogi's own so
 /// the hook lets it through.
-fn key_event(vk: u16, flags: CGEventFlags, phase: KeyPhase) -> Option<CGEvent> {
+fn key_event(vk: u16, mut flags: CGEventFlags, phase: KeyPhase) -> Option<CGEvent> {
     let Ok(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
         tracing::warn!("CGEventSource::new failed");
         return None;
@@ -395,39 +452,72 @@ fn key_event(vk: u16, flags: CGEventFlags, phase: KeyPhase) -> Option<CGEvent> {
         tracing::warn!(?phase, "CGEvent::new_keyboard_event failed");
         return None;
     };
+    // Include keypad identity in the explicit flag mask for taps, held
+    // edges, and virtual-HID failure recovery alike.
+    if matches!(keycode::macos_to_hid_usage(vk), Some(0x54..=0x63 | 0x67)) {
+        flags |= CGEventFlags::CGEventFlagNumericPad;
+    }
     event.set_flags(flags);
     tag_synthetic(&event);
     Some(event)
 }
 
-/// Post a key-down + key-up pair for `vk` with `flags` set: through the
-/// virtual HID keyboard when it carries the pair, otherwise as `CGEvent`s.
+/// Post a key-down + key-up pair for `vk` with `flags` set. ⌃←/⌃→ use
+/// CGEvents to retain Fn and numeric-pad flags; other keys use the virtual
+/// HID keyboard when it carries the pair. The CGEvent path presses and
+/// releases each modifier as a key of its own (see
+/// [`symbolic_hotkey::post_keystroke`]).
 fn post_key(vk: u16, flags: CGEventFlags) {
-    if !virtual_keyboard::tap(vk, flags) {
-        post_cg_key_phase(vk, flags, KeyPhase::Down);
-        post_cg_key_phase(vk, flags, KeyPhase::Up);
+    if symbolic_hotkey::needs_arrow_flags(vk, flags) || !virtual_keyboard::tap(vk, flags) {
+        symbolic_hotkey::post_keystroke(vk, flags);
     }
 }
 
-/// Type an arbitrary unicode string by emitting one key event per character,
-/// each carrying its unicode payload via `CGEventKeyboardSetUnicodeString`.
+/// The keys a typed character can go down on: A, S, D. The unicode payload
+/// decides the inserted character, so the key is only a placeholder.
+const TYPED_TEXT_KEYS: [u16; 3] = [0x00, 0x01, 0x02];
+
+/// Type an arbitrary unicode string, one key press per character, each
+/// carrying its unicode payload via `CGEventKeyboardSetUnicodeString`.
+///
+/// The events are built and posted under the held-chord lock, on a key no
+/// held chord keeps down: a key-up on a held key would end that hold early.
+/// Every event is built before the first is posted.
 pub(super) fn type_text(text: &str) {
-    let Ok(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
-        tracing::warn!("CGEventSource::new failed for type_text");
-        return;
-    };
-    for ch in text.chars() {
-        // Keycode 0 (A) is a placeholder; the unicode payload determines the
-        // actual inserted character.
-        let Ok(ev) = CGEvent::new_keyboard_event(src.clone(), 0, true) else {
-            tracing::warn!("CGEvent::new_keyboard_event failed in type_text");
-            continue;
+    super::with_held_modifiers(|_| {
+        let Some(vk) = typed_text_key() else {
+            tracing::warn!("held chords keep every TypeText key down");
+            return;
         };
+        let Some(events) = text_events(text, vk) else {
+            return;
+        };
+        for event in events {
+            event.post(CGEventTapLocation::HID);
+        }
+    });
+}
+
+/// The first of [`TYPED_TEXT_KEYS`] no held chord keeps down. Only meaningful
+/// under the held-chord lock, as [`held_key_down`] is.
+fn typed_text_key() -> Option<u16> {
+    TYPED_TEXT_KEYS.into_iter().find(|&vk| !held_key_down(vk))
+}
+
+/// A key-down and a key-up on `vk` for each character of `text`, as a
+/// keyboard types it. The flags are cleared, so a modifier the user or a held
+/// chord holds cannot turn a character into a shortcut.
+fn text_events(text: &str, vk: u16) -> Option<Vec<CGEvent>> {
+    let mut events = Vec::new();
+    for ch in text.chars() {
         let s = ch.to_string();
-        ev.set_string(&s);
-        tag_synthetic(&ev);
-        ev.post(CGEventTapLocation::HID);
+        for phase in [KeyPhase::Down, KeyPhase::Up] {
+            let event = key_event(vk, CGEventFlags::empty(), phase)?;
+            event.set_string(&s);
+            events.push(event);
+        }
     }
+    Some(events)
 }
 
 /// Press a key chord described by a `KeyCombo` modifier bitmask + virtual
@@ -571,15 +661,15 @@ fn combo_flags(combo: &KeyCombo) -> CGEventFlags {
 }
 
 pub(super) fn run_apple_script(src: &str) {
-    let _ = std::process::Command::new("osascript")
-        .args(["-e", src])
-        .output();
+    let mut command = std::process::Command::new("/usr/bin/osascript");
+    command.args(["-e", src]);
+    super::run_to_end(command, "AppleScript");
 }
 
 pub(super) fn run_shell_command(cmd: &str) {
-    let _ = std::process::Command::new("/bin/sh")
-        .args(["-c", cmd])
-        .output();
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", cmd]);
+    super::run_to_end(command, "shell command");
 }
 
 /// Post a media/system key event (play/pause, track navigation, volume).

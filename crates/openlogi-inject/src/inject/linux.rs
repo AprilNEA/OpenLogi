@@ -11,6 +11,7 @@ use std::process::{Child, Command};
 use std::sync::{
     LazyLock, Mutex,
     atomic::{AtomicBool, Ordering},
+    mpsc,
 };
 use std::time::{Duration, Instant};
 
@@ -23,7 +24,7 @@ use openlogi_core::binding::{
 };
 use openlogi_core::scroll::ScrollDelta;
 
-use super::{HeldKey, KeyPhase, QuantizedScroll, ScrollQuantizer};
+use super::{HeldKey, HeldOutput, KeyPhase, QuantizedScroll, ScrollQuantizer};
 
 const HIGH_RES_UNITS_PER_TICK: f64 = 120.0;
 
@@ -152,8 +153,6 @@ fn dispatch_native(action: &Action, native: NativeAction) {
 }
 
 fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
-    let ctrl = KeyCode::KEY_LEFTCTRL;
-    let alt = KeyCode::KEY_LEFTALT;
     match native {
         // On KDE, KWin's Overview effect via its global-shortcut component.
         // GNOME's overlay key toggles the Activities overview on a bare tap;
@@ -196,15 +195,24 @@ fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
         NativeAction::LaunchpadShow => {
             gnome_key_or_skip(action, &[KeyCode::KEY_LEFTMETA], KeyCode::KEY_A);
         }
-        // Ctrl+Alt+←/→ is the default in GNOME and KDE; on KDE, drive KWin's
-        // D-Bus API directly and fall back to the key combo elsewhere.
+        // On KDE, drive KWin's D-Bus API directly; elsewhere press the
+        // desktop's own workspace chord (see `desktop_switch_mods`), which is
+        // also what KDE falls back to when the KWin call is not handled.
         NativeAction::PreviousDesktop => {
-            kwin_switch_desktop("previousDesktop")
-                .unwrap_or_else(|| press_key(&[ctrl, alt], KeyCode::KEY_LEFT));
+            kwin_switch_desktop("previousDesktop").unwrap_or_else(|| {
+                press_key(
+                    desktop_switch_mods(current_desktop().as_deref()),
+                    KeyCode::KEY_LEFT,
+                );
+            });
         }
         NativeAction::NextDesktop => {
-            kwin_switch_desktop("nextDesktop")
-                .unwrap_or_else(|| press_key(&[ctrl, alt], KeyCode::KEY_RIGHT));
+            kwin_switch_desktop("nextDesktop").unwrap_or_else(|| {
+                press_key(
+                    desktop_switch_mods(current_desktop().as_deref()),
+                    KeyCode::KEY_RIGHT,
+                );
+            });
         }
         // logind LockSession() via the system bus; falls back to Super+L.
         NativeAction::LockScreen => lock_screen(),
@@ -502,9 +510,9 @@ pub(super) fn run_apple_script(_src: &str) {
 }
 
 pub(super) fn run_shell_command(cmd: &str) {
-    let _ = std::process::Command::new("/bin/sh")
-        .args(["-c", cmd])
-        .output();
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", cmd]);
+    super::run_to_end(command, "shell command");
 }
 
 /// Settle time after creating the uinput device, before its first emit.
@@ -549,6 +557,12 @@ const KEY_CAPABILITIES: &[KeyCode] = &[
     KeyCode::KEY_HOME,  KeyCode::KEY_END,   KeyCode::KEY_PAGEUP,   KeyCode::KEY_PAGEDOWN,
     KeyCode::KEY_TAB,   KeyCode::KEY_ENTER, KeyCode::KEY_BACKSPACE, KeyCode::KEY_DELETE,
     KeyCode::KEY_ESC,   KeyCode::KEY_SPACE, KeyCode::KEY_INSERT,
+    // Keypad
+    KeyCode::KEY_KP0, KeyCode::KEY_KP1, KeyCode::KEY_KP2, KeyCode::KEY_KP3,
+    KeyCode::KEY_KP4, KeyCode::KEY_KP5, KeyCode::KEY_KP6, KeyCode::KEY_KP7,
+    KeyCode::KEY_KP8, KeyCode::KEY_KP9,
+    KeyCode::KEY_KPSLASH, KeyCode::KEY_KPASTERISK, KeyCode::KEY_KPMINUS, KeyCode::KEY_KPPLUS,
+    KeyCode::KEY_KPENTER, KeyCode::KEY_KPDOT,      KeyCode::KEY_KPEQUAL,
     // Modifiers (KEY_LEFTMETA used by LockScreen Super+L and Hyprland Super+Ctrl+L)
     KeyCode::KEY_LEFTCTRL, KeyCode::KEY_LEFTSHIFT, KeyCode::KEY_LEFTALT, KeyCode::KEY_LEFTMETA,
     // Function keys
@@ -627,9 +641,34 @@ fn rel_ev(axis: RelativeAxisCode, value: i32) -> InputEvent {
 /// Two separate frames give the kernel distinct timestamps for press and
 /// release, which matches what the kernel `uinput` docs show and avoids
 /// toolkits treating a zero-duration event as invalid.
+///
+/// A modifier a held chord keeps down on the device gets neither edge. The
+/// kernel drops the repeated press, but the release would lift the held
+/// chord's modifier while that chord is still held (#2413).
 fn press_key(mods: &[KeyCode], key: KeyCode) {
-    emit(&key_phase_events(mods, key, KeyPhase::Down));
-    emit(&key_phase_events(mods, key, KeyPhase::Up));
+    super::with_held_output(|held| {
+        let mods = unheld_modifiers(mods, held);
+        emit(&key_phase_events(&mods, key, KeyPhase::Down));
+        emit(&key_phase_events(&mods, key, KeyPhase::Up));
+    });
+}
+
+/// The keys of `mods` no held chord keeps down on the device.
+fn unheld_modifiers(mods: &[KeyCode], held: &HeldOutput) -> Vec<KeyCode> {
+    let held: Vec<KeyCode> = [
+        HeldKey::Control,
+        HeldKey::Shift,
+        HeldKey::Alt,
+        HeldKey::Super,
+    ]
+    .into_iter()
+    .filter(|&key| held.owns(key))
+    .filter_map(held_keycode)
+    .collect();
+    mods.iter()
+        .copied()
+        .filter(|code| !held.contains(code))
+        .collect()
 }
 
 /// Build one `SYN_REPORT` frame. Down order is modifiers then key; up order
@@ -876,6 +915,33 @@ fn hid_usage_to_linux(usage: u8) -> Option<KeyCode> {
         0x50 => Some(KeyCode::KEY_LEFT),
         0x51 => Some(KeyCode::KEY_DOWN),
         0x52 => Some(KeyCode::KEY_UP),
+        _ => hid_keypad_usage_to_linux(usage),
+    }
+}
+
+/// Map a keypad USB HID usage to evdev.
+fn hid_keypad_usage_to_linux(usage: u8) -> Option<KeyCode> {
+    const KEYPAD_DIGITS: [KeyCode; 10] = [
+        KeyCode::KEY_KP1,
+        KeyCode::KEY_KP2,
+        KeyCode::KEY_KP3,
+        KeyCode::KEY_KP4,
+        KeyCode::KEY_KP5,
+        KeyCode::KEY_KP6,
+        KeyCode::KEY_KP7,
+        KeyCode::KEY_KP8,
+        KeyCode::KEY_KP9,
+        KeyCode::KEY_KP0,
+    ];
+    match usage {
+        0x54 => Some(KeyCode::KEY_KPSLASH),
+        0x55 => Some(KeyCode::KEY_KPASTERISK),
+        0x56 => Some(KeyCode::KEY_KPMINUS),
+        0x57 => Some(KeyCode::KEY_KPPLUS),
+        0x58 => Some(KeyCode::KEY_KPENTER),
+        0x59..=0x62 => KEYPAD_DIGITS.get(usize::from(usage - 0x59)).copied(),
+        0x63 => Some(KeyCode::KEY_KPDOT),
+        0x67 => Some(KeyCode::KEY_KPEQUAL),
         _ => None,
     }
 }
@@ -970,6 +1036,20 @@ fn capture_region_mods(desktop: Option<&str>) -> Vec<KeyCode> {
         vec![KeyCode::KEY_LEFTSHIFT]
     } else {
         Vec::new()
+    }
+}
+
+/// The modifiers that turn ←/→ into the previous/next-workspace chord, chosen
+/// from the (colon-separated) `$XDG_CURRENT_DESKTOP` value.
+///
+/// Ctrl+Alt is GNOME's stock binding, and what an unset or unrecognised
+/// desktop keeps. COSMIC and KDE Plasma (KWin's "Switch One Desktop to the
+/// Left/Right") bind Super+Ctrl+←/→ instead and leave Ctrl+Alt+←/→ unbound.
+fn desktop_switch_mods(desktop: Option<&str>) -> &'static [KeyCode] {
+    if desktop.is_some_and(|desktop| desktop.split(':').any(|d| matches!(d, "cosmic" | "kde"))) {
+        &[KeyCode::KEY_LEFTMETA, KeyCode::KEY_LEFTCTRL]
+    } else {
+        &[KeyCode::KEY_LEFTCTRL, KeyCode::KEY_LEFTALT]
     }
 }
 
@@ -1111,13 +1191,92 @@ fn kwin_switch_desktop(method: &str) -> Option<()> {
     }
 }
 
-/// Send `command` to the first MPRIS-capable media player on the session bus,
-/// falling back to the corresponding XF86 multimedia key only if no MPRIS
-/// player is found. When a player is found but the call fails, the fallback
-/// is suppressed to avoid double-toggling (the player likely handles the
-/// XF86 key too).
-fn mpris_command(command: &str) {
-    if try_mpris_command(command).is_none() {
+/// How long a media key waits for the players to report their
+/// `PlaybackStatus`. A player that has not answered by then counts as unknown,
+/// so one hung idle app cannot hold the command up.
+const MPRIS_STATUS_DEADLINE: Duration = Duration::from_millis(250);
+
+/// Send `command` to the MPRIS player in use (see [`pick_player`]), falling
+/// back to the corresponding XF86 multimedia key when no player is clearly the
+/// one in use, so the desktop's media-key daemon picks it. When a player is
+/// chosen but the call fails, the fallback is suppressed to avoid
+/// double-toggling (the player likely handles the XF86 key too).
+///
+/// The bus calls run on their own thread, in press order, so a slow player
+/// never holds up the button worker that dispatched the action.
+fn mpris_command(command: &'static str) {
+    if !MEDIA_QUEUE
+        .as_ref()
+        .is_some_and(|queue| queue.push(command))
+    {
+        run_mpris_command(command);
+    }
+}
+
+static MEDIA_QUEUE: LazyLock<Option<MediaQueue>> =
+    LazyLock::new(|| MediaQueue::spawn(run_mpris_command));
+
+/// Wait up to `timeout` for every media command queued so far to finish, for
+/// short-lived callers such as the `inject_action` example that would
+/// otherwise exit before the command reaches the player.
+pub(super) fn flush_media(timeout: Duration) {
+    if let Some(queue) = MEDIA_QUEUE.as_ref()
+        && !queue.flush(timeout)
+    {
+        tracing::warn!("media commands still running after {timeout:?}");
+    }
+}
+
+enum MediaJob {
+    Command(&'static str),
+    Flush(mpsc::SyncSender<()>),
+}
+
+/// A worker thread that runs media commands one at a time, in order.
+struct MediaQueue(Mutex<mpsc::Sender<MediaJob>>);
+
+impl MediaQueue {
+    fn spawn(run: impl Fn(&'static str) + Send + 'static) -> Option<Self> {
+        let (tx, rx) = mpsc::channel::<MediaJob>();
+        std::thread::Builder::new()
+            .name("openlogi-mpris".into())
+            .spawn(move || {
+                for job in rx {
+                    match job {
+                        MediaJob::Command(command) => run(command),
+                        MediaJob::Flush(done) => drop(done.send(())),
+                    }
+                }
+            })
+            .map_err(|e| tracing::warn!("MPRIS worker failed to start: {e}"))
+            .ok()?;
+        Some(Self(Mutex::new(tx)))
+    }
+
+    fn send(&self, job: MediaJob) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .send(job)
+            .is_ok()
+    }
+
+    fn push(&self, command: &'static str) -> bool {
+        self.send(MediaJob::Command(command))
+    }
+
+    /// Whether every command queued before this call finished within `timeout`.
+    fn flush(&self, timeout: Duration) -> bool {
+        let (done, finished) = mpsc::sync_channel(1);
+        self.send(MediaJob::Flush(done)) && finished.recv_timeout(timeout).is_ok()
+    }
+}
+
+fn run_mpris_command(command: &'static str) {
+    let sent = SESSION_BUS.as_ref().and_then(|conn| {
+        try_mpris_command(&SessionMpris(conn.clone()), command, MPRIS_STATUS_DEADLINE)
+    });
+    if sent.is_none() {
         let fallback = match command {
             "PlayPause" => KeyCode::KEY_PLAYPAUSE,
             "Next" => KeyCode::KEY_NEXTSONG,
@@ -1128,42 +1287,143 @@ fn mpris_command(command: &str) {
     }
 }
 
-fn try_mpris_command(command: &str) -> Option<()> {
-    let conn = SESSION_BUS.as_ref()?;
-    let reply = conn
-        .call_method(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            Some("org.freedesktop.DBus"),
-            "ListNames",
-            &(),
-        )
-        .ok()?;
-    let names = reply.body().deserialize::<Vec<String>>().ok()?;
-    let Some(player) = names
-        .iter()
-        .find(|n| n.starts_with("org.mpris.MediaPlayer2."))
-    else {
-        tracing::debug!("no MPRIS player found — {command} via XF86 key fallback");
+/// The session-bus calls a media key makes, so tests can stand in for the bus.
+trait MprisBus: Clone + Send + 'static {
+    /// Every name on the bus, or `None` when the bus does not answer.
+    fn names(&self) -> Option<Vec<String>>;
+    /// A player's `PlaybackStatus` (`Playing`, `Paused` or `Stopped`), or
+    /// `None` when it does not answer.
+    fn playback_status(&self, player: &str) -> Option<String>;
+    /// Call `command` on `player`'s `org.mpris.MediaPlayer2.Player`.
+    fn send(&self, player: &str, command: &str) -> Result<(), String>;
+}
+
+#[derive(Clone)]
+struct SessionMpris(DbusConn);
+
+impl MprisBus for SessionMpris {
+    fn names(&self) -> Option<Vec<String>> {
+        let reply = self
+            .0
+            .call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus"),
+                "ListNames",
+                &(),
+            )
+            .ok()?;
+        reply.body().deserialize::<Vec<String>>().ok()
+    }
+
+    fn playback_status(&self, player: &str) -> Option<String> {
+        let reply = self
+            .0
+            .call_method(
+                Some(player),
+                "/org/mpris/MediaPlayer2",
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &("org.mpris.MediaPlayer2.Player", "PlaybackStatus"),
+            )
+            .ok()?;
+        let body = reply.body();
+        let value = body.deserialize::<zbus::zvariant::Value<'_>>().ok()?;
+        value.downcast::<String>().ok()
+    }
+
+    fn send(&self, player: &str, command: &str) -> Result<(), String> {
+        self.0
+            .call_method(
+                Some(player),
+                "/org/mpris/MediaPlayer2",
+                Some("org.mpris.MediaPlayer2.Player"),
+                command,
+                &(),
+            )
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Send `command` to the player [`pick_player`] chooses. `None` means no
+/// player was chosen and the caller should press the XF86 key instead.
+fn try_mpris_command(bus: &impl MprisBus, command: &str, deadline: Duration) -> Option<()> {
+    let names: Vec<String> = bus
+        .names()?
+        .into_iter()
+        .filter(|n| n.starts_with("org.mpris.MediaPlayer2."))
+        .collect();
+    let players = playback_statuses(bus, names, deadline);
+    let Some(player) = pick_player(&players) else {
+        tracing::debug!(
+            players = players.len(),
+            "no MPRIS player clearly in use — {command} via XF86 key fallback"
+        );
         return None;
     };
-    match conn.call_method(
-        Some(player.as_str()),
-        "/org/mpris/MediaPlayer2",
-        Some("org.mpris.MediaPlayer2.Player"),
-        command,
-        &(),
-    ) {
-        Ok(_) => {
-            tracing::debug!("MPRIS {command} via {player}");
-            Some(())
+    match bus.send(player, command) {
+        Ok(()) => tracing::debug!("MPRIS {command} via {player}"),
+        // Player was identified — suppress XF86 fallback to avoid
+        // double-toggling if the player also handles multimedia keys.
+        Err(e) => tracing::warn!("MPRIS {command} on {player} failed: {e}"),
+    }
+    Some(())
+}
+
+/// Ask every player for its `PlaybackStatus` at once and wait at most
+/// `deadline` for the answers; a player that has not answered counts as
+/// unknown. A late answer is dropped by its own thread.
+fn playback_statuses<B: MprisBus>(
+    bus: &B,
+    names: Vec<String>,
+    deadline: Duration,
+) -> Vec<(String, Option<String>)> {
+    let (tx, rx) = mpsc::channel();
+    for (index, name) in names.iter().enumerate() {
+        let (bus, name, tx) = (bus.clone(), name.clone(), tx.clone());
+        let spawned = std::thread::Builder::new()
+            .name("openlogi-mpris-status".into())
+            .spawn(move || drop(tx.send((index, bus.playback_status(&name)))));
+        if let Err(e) = spawned {
+            tracing::debug!("MPRIS status query not started: {e}");
         }
-        Err(e) => {
-            // Player was identified — suppress XF86 fallback to avoid
-            // double-toggling if the player also handles multimedia keys.
-            tracing::warn!("MPRIS {command} on {player} failed: {e}");
-            Some(())
+    }
+    drop(tx);
+    let mut statuses = vec![None; names.len()];
+    let until = Instant::now() + deadline;
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok((index, status)) => statuses[index] = status,
+            // Timeout, or every query has answered.
+            Err(_) => break,
         }
+    }
+    names.into_iter().zip(statuses).collect()
+}
+
+/// The player a media key should reach, from `(bus name, PlaybackStatus)`:
+/// the first one playing, else the only paused one, else the only player.
+/// `ListNames` order is arbitrary, so with several paused or stopped players
+/// there is no telling which one is in use: `None` hands the key to the
+/// desktop, which tracks the last-used player.
+fn pick_player(players: &[(String, Option<String>)]) -> Option<&str> {
+    let named = |status: &str| {
+        players
+            .iter()
+            .filter(|(_, s)| s.as_deref() == Some(status))
+            .map(|(n, _)| n.as_str())
+            .collect::<Vec<_>>()
+    };
+    if let Some(playing) = named("Playing").first() {
+        return Some(playing);
+    }
+    if let [only] = named("Paused")[..] {
+        return Some(only);
+    }
+    match players {
+        [(only, _)] => Some(only.as_str()),
+        _ => None,
     }
 }
 
@@ -1173,16 +1433,181 @@ mod tests {
     use std::process::Command;
 
     use evdev::{KeyCode, RelativeAxisCode};
-    use openlogi_core::binding::{KeyCombo, KeyboardUsage, NativeAction, Shortcut};
+    use openlogi_core::binding::{HeldKeys, KeyCombo, KeyboardUsage, NativeAction, Shortcut};
 
     use super::{
-        HELPER_PREFIXES, KEY_CAPABILITIES, ScrollOutput, action_scroll, capture_region_mods, combo,
-        generic_linux_lock_fallback_chord, hid_usage_to_linux, hyprland_helper,
-        hyprland_lock_fallback_chord, hyprland_lock_helper, hyprland_session_from_signature,
-        key_ev, key_phase_events, modifiers_to_keycodes, rel_ev, resolve_allowlisted_under,
-        scroll_events, syn, wait_with_retry,
+        HELPER_PREFIXES, KEY_CAPABILITIES, MediaQueue, MprisBus, ScrollOutput, action_scroll,
+        capture_region_mods, combo, desktop_switch_mods, generic_linux_lock_fallback_chord,
+        hid_usage_to_linux, hyprland_helper, hyprland_lock_fallback_chord, hyprland_lock_helper,
+        hyprland_session_from_signature, key_ev, key_phase_events, modifiers_to_keycodes,
+        pick_player, rel_ev, resolve_allowlisted_under, scroll_events, syn, try_mpris_command,
+        unheld_modifiers, wait_with_retry,
     };
-    use crate::inject::KeyPhase;
+    use crate::inject::{HeldChordKind, HeldOutput, KeyPhase};
+
+    fn players(list: &[(&str, Option<&str>)]) -> Vec<(String, Option<String>)> {
+        list.iter()
+            .map(|(n, s)| (format!("org.mpris.MediaPlayer2.{n}"), s.map(str::to_owned)))
+            .collect()
+    }
+
+    /// A session bus with scripted players: name, `PlaybackStatus` (`None`
+    /// fails the property read) and how long the status query takes.
+    #[derive(Clone)]
+    struct FakeBus {
+        players: std::sync::Arc<Vec<(&'static str, Option<&'static str>, std::time::Duration)>>,
+        sent: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    }
+
+    impl FakeBus {
+        fn new(players: &[(&'static str, Option<&'static str>, u64)]) -> Self {
+            Self {
+                players: std::sync::Arc::new(
+                    players
+                        .iter()
+                        .map(|&(n, s, ms)| (n, s, std::time::Duration::from_millis(ms)))
+                        .collect(),
+                ),
+                sent: std::sync::Arc::default(),
+            }
+        }
+
+        fn sent(&self) -> Vec<(String, String)> {
+            self.sent.lock().unwrap().clone()
+        }
+    }
+
+    impl MprisBus for FakeBus {
+        fn names(&self) -> Option<Vec<String>> {
+            let mut names = vec!["org.freedesktop.Notifications".to_owned()];
+            names.extend(
+                self.players
+                    .iter()
+                    .map(|(n, ..)| format!("org.mpris.MediaPlayer2.{n}")),
+            );
+            Some(names)
+        }
+
+        fn playback_status(&self, player: &str) -> Option<String> {
+            let (_, status, delay) = self.players.iter().find(|(n, ..)| player.ends_with(n))?;
+            std::thread::sleep(*delay);
+            status.map(str::to_owned)
+        }
+
+        fn send(&self, player: &str, command: &str) -> Result<(), String> {
+            self.sent
+                .lock()
+                .unwrap()
+                .push((player.to_owned(), command.to_owned()));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_command_reaches_the_playing_player_through_the_bus() {
+        let bus = FakeBus::new(&[
+            ("chromium.instance1", Some("Stopped"), 0),
+            ("firefox.instance_1_2", Some("Playing"), 0),
+            ("spotify", None, 0),
+        ]);
+        let deadline = std::time::Duration::from_secs(5);
+        assert_eq!(try_mpris_command(&bus, "PlayPause", deadline), Some(()));
+        assert_eq!(
+            bus.sent(),
+            [(
+                "org.mpris.MediaPlayer2.firefox.instance_1_2".to_owned(),
+                "PlayPause".to_owned()
+            )]
+        );
+
+        // Nothing clearly in use: no call, the caller presses the XF86 key.
+        let unclear = FakeBus::new(&[("chromium.instance1", None, 0), ("spotify", None, 0)]);
+        assert_eq!(try_mpris_command(&unclear, "Next", deadline), None);
+        assert!(unclear.sent().is_empty());
+    }
+
+    #[test]
+    fn a_flush_waits_for_the_media_commands_queued_before_it() {
+        // A short-lived caller (inject_action) must not exit before a slow
+        // command has reached the player.
+        let ran = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = std::sync::Arc::clone(&ran);
+        let queue = MediaQueue::spawn(move |command| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            log.lock().unwrap().push(command);
+        })
+        .expect("worker starts");
+        assert!(queue.push("PlayPause"));
+        assert!(queue.push("Next"));
+        assert!(queue.flush(std::time::Duration::from_secs(5)));
+        assert_eq!(*ran.lock().unwrap(), ["PlayPause", "Next"]);
+
+        // A command that outlives the timeout is reported, not waited for.
+        assert!(queue.push("Previous"));
+        assert!(!queue.flush(std::time::Duration::from_millis(10)));
+    }
+
+    #[test]
+    fn a_slow_idle_player_does_not_delay_the_command() {
+        // A hung idle app must not hold the press for its D-Bus timeout.
+        let bus = FakeBus::new(&[
+            ("chromium.instance1", Some("Stopped"), 3_000),
+            ("spotify", Some("Playing"), 0),
+        ]);
+        let started = std::time::Instant::now();
+        assert_eq!(
+            try_mpris_command(&bus, "PlayPause", std::time::Duration::from_millis(200)),
+            Some(())
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            bus.sent(),
+            [(
+                "org.mpris.MediaPlayer2.spotify".to_owned(),
+                "PlayPause".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_media_key_goes_to_the_player_in_use_not_the_first_name_on_the_bus() {
+        // #2636: an idle Electron app listed first must not swallow the key.
+        let bus = players(&[
+            ("chromium.instance1", Some("Stopped")),
+            ("firefox.instance_1_2", Some("Playing")),
+            ("spotify", Some("Paused")),
+        ]);
+        assert_eq!(
+            pick_player(&bus),
+            Some("org.mpris.MediaPlayer2.firefox.instance_1_2")
+        );
+
+        let one_paused = players(&[
+            ("chromium.instance1", Some("Stopped")),
+            ("spotify", Some("Paused")),
+        ]);
+        assert_eq!(
+            pick_player(&one_paused),
+            Some("org.mpris.MediaPlayer2.spotify")
+        );
+
+        // Several paused players: the bus cannot tell which was last used, the desktop can.
+        let two_paused = players(&[
+            ("chromium.instance1", Some("Stopped")),
+            ("firefox.instance_1_2", Some("Paused")),
+            ("spotify", Some("Paused")),
+        ]);
+        assert_eq!(pick_player(&two_paused), None);
+
+        // A lone player is still driven directly, whatever it reports.
+        let alone = players(&[("spotify", None)]);
+        assert_eq!(pick_player(&alone), Some("org.mpris.MediaPlayer2.spotify"));
+        assert_eq!(pick_player(&[]), None);
+    }
 
     #[test]
     fn held_chord_edges_use_inverse_key_order() {
@@ -1204,6 +1629,33 @@ mod tests {
                 key_ev(KeyCode::KEY_LEFTCTRL, 0),
                 syn(),
             ]
+        );
+    }
+
+    /// A one-shot chord leaves out a modifier a held chord keeps down on the
+    /// shared device: its release would lift that modifier while the chord is
+    /// still held (#2413). Cmd shares Control's key, so a held Cmd chord
+    /// keeps the tapped chord's Ctrl out too.
+    #[test]
+    fn one_shot_chord_leaves_held_chord_modifiers_alone() {
+        let mods = [KeyCode::KEY_LEFTCTRL, KeyCode::KEY_LEFTSHIFT];
+        assert_eq!(unheld_modifiers(&mods, &HeldOutput::default()), mods);
+
+        let mut output = HeldOutput::default();
+        let chord: KeyCombo = "Cmd+X".parse().expect("test chord must be valid");
+        let chord = HeldChordKind::Chord(chord, HeldKeys::ModifiersOnly);
+        let _ = output.transition(None, Some(&chord));
+        assert_eq!(
+            unheld_modifiers(&mods, &output),
+            [KeyCode::KEY_LEFTSHIFT],
+            "the held chord's Ctrl must get neither edge"
+        );
+
+        let _ = output.transition(Some(&chord), None);
+        assert_eq!(
+            unheld_modifiers(&mods, &output),
+            mods,
+            "a released chord no longer keeps its Ctrl out"
         );
     }
 
@@ -1256,12 +1708,17 @@ mod tests {
         assert_eq!(hid_usage_to_linux(0x6f), Some(KeyCode::KEY_F20));
         assert_eq!(hid_usage_to_linux(0x46), Some(KeyCode::KEY_SYSRQ));
         assert_eq!(hid_usage_to_linux(0x49), Some(KeyCode::KEY_INSERT));
+        assert_eq!(hid_usage_to_linux(0x56), Some(KeyCode::KEY_KPMINUS));
+        assert_eq!(hid_usage_to_linux(0x57), Some(KeyCode::KEY_KPPLUS));
+        assert_eq!(hid_usage_to_linux(0x58), Some(KeyCode::KEY_KPENTER));
+        assert_eq!(hid_usage_to_linux(0x59), Some(KeyCode::KEY_KP1));
+        assert_eq!(hid_usage_to_linux(0x62), Some(KeyCode::KEY_KP0));
+        assert_eq!(hid_usage_to_linux(0x67), Some(KeyCode::KEY_KPEQUAL));
         assert_eq!(hid_usage_to_linux(0xff), None);
     }
 
-    /// Every key a custom shortcut can name maps to an evdev code the uinput
-    /// device declares; the kernel drops a key event the device never
-    /// registered, so a gap in either table makes the binding a silent no-op.
+    /// Every shortcut usage must map to a key the uinput device registered,
+    /// or the kernel drops the event and the shortcut silently does nothing.
     #[test]
     fn every_shortcut_usage_maps_to_a_registered_key() {
         for code in 0..=u8::MAX {
@@ -1471,5 +1928,31 @@ mod tests {
         // GNOME-on-Ubuntu reports "ubuntu:gnome" — the compound string must
         // still resolve to the GNOME (no-op) branch, not fall through.
         assert_eq!(capture_region_mods(Some("ubuntu:gnome")), vec![]);
+    }
+
+    #[test]
+    fn desktop_switch_mods_picks_the_desktops_chord() {
+        let ctrl_alt: &[KeyCode] = &[KeyCode::KEY_LEFTCTRL, KeyCode::KEY_LEFTALT];
+        let super_ctrl: &[KeyCode] = &[KeyCode::KEY_LEFTMETA, KeyCode::KEY_LEFTCTRL];
+        for (desktop, expected) in [
+            (None, ctrl_alt),
+            (Some("gnome"), ctrl_alt),
+            (Some("ubuntu:gnome"), ctrl_alt),
+            (Some("cosmic"), super_ctrl),
+            // Any entry of the colon-separated list selects COSMIC's chord...
+            (Some("pop:cosmic"), super_ctrl),
+            // ...but only a whole entry, not a substring of another name.
+            (Some("cosmic-like"), ctrl_alt),
+            // KWin binds Ctrl+Meta+←/→, not GNOME's Ctrl+Alt (#2487). This is
+            // the chord KDE presses when the KWin D-Bus call is not handled.
+            (Some("kde"), super_ctrl),
+            (Some("kde-like"), ctrl_alt),
+        ] {
+            assert_eq!(
+                desktop_switch_mods(desktop),
+                expected,
+                "XDG_CURRENT_DESKTOP={desktop:?}"
+            );
+        }
     }
 }

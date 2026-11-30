@@ -23,22 +23,23 @@ mod notice;
 mod platform;
 mod ring;
 mod session;
+#[cfg(target_os = "macos")]
+mod warm_up;
+mod windowing;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::Result;
-use gpui::AppContext as _;
 use tracing::{debug, warn};
 
 use openlogi_core::action_ring::DISPLAY_LIFETIME;
 
-use crate::backlight::BacklightView;
 use crate::ipc::OverlayCommand;
 use crate::notice::NoticeShelf;
 use crate::platform::RingPlacement;
-use crate::ring::{RingPointer, RingView};
+use crate::ring::Geometry;
 use crate::session::{
     ClickAwaySession, claim_the_role, close_all_ring_windows, close_ring_windows,
     spawn_click_away_dismissal,
@@ -74,17 +75,31 @@ fn main() -> Result<()> {
     // GPUI owns the singleton, but `app.run` has not finished launching yet.
     platform::configure_application();
     app = app.with_quit_mode(gpui::QuitMode::Explicit);
+    if let Some(mode) = windowing::initial() {
+        app = app.with_windowing(mode);
+    }
     app.run(move |cx| {
         // GPUI's didFinishLaunching callback resets the policy to Regular.
         // Reapply the helper policy after that reset, without constructing
         // NSApplication before GPUI has installed its subclass.
         platform::configure_application();
+        windowing::install(cx);
+        #[cfg(target_os = "macos")]
+        warm_up::warm_up(cx);
         let live_session = Arc::new(ClickAwaySession::new());
         spawn_click_away_dismissal(cx, Arc::clone(&live_session));
         let shelf = Rc::new(RefCell::new(NoticeShelf::default()));
         cx.spawn(async move |cx| {
             while let Some(observed) = notices.recv().await {
                 openlogi_core::locale::activate(observed.language.as_deref());
+                // Connect before the shelf records the list as shown, so a
+                // list that could not be shown is still new the next time.
+                if !observed.notices.is_empty()
+                    && let Err(error) = cx.update(windowing::connect).await
+                {
+                    warn!(%error, "could not connect to the display for a notice");
+                    continue;
+                }
                 let Some(cards) = shelf.borrow_mut().observe(observed.notices) else {
                     continue;
                 };
@@ -97,6 +112,12 @@ fn main() -> Result<()> {
             // nothing showing when the time is up, or when it is gone.
             while let Some(observed) = lock_keys.recv().await {
                 openlogi_core::locale::activate(observed.language.as_deref());
+                if observed.shown.is_some()
+                    && let Err(error) = cx.update(windowing::connect).await
+                {
+                    warn!(%error, "could not connect to the display for a lock-key indicator");
+                    continue;
+                }
                 cx.update(|cx| lock_key::present(cx, observed.shown));
             }
         })
@@ -111,8 +132,16 @@ fn main() -> Result<()> {
                     continue;
                 };
                 openlogi_core::locale::activate(invocation.language.as_deref());
+                if let Err(error) = cx.update(windowing::connect).await {
+                    warn!(%error, "could not connect to the display for the Actions Ring");
+                    let _ = commands.send(OverlayCommand::Cancel {
+                        session_id: invocation.session_id,
+                    });
+                    continue;
+                }
                 cx.update(|cx| {
                     close_all_ring_windows(cx);
+                    let edge = gpui::px(Geometry::of(invocation.size).window);
                     #[cfg_attr(
                         windows,
                         expect(
@@ -120,7 +149,7 @@ fn main() -> Result<()> {
                             reason = "only the Wayland placement drains its openings"
                         )
                     )]
-                    let mut placement = match RingPlacement::capture(cx) {
+                    let mut placement = match RingPlacement::capture(cx, edge) {
                         Ok(placement) => placement,
                         Err(error) => {
                             warn!(%error, "could not locate Actions Ring display");
@@ -133,28 +162,13 @@ fn main() -> Result<()> {
                     let commands = commands.clone();
                     let timeout_commands = commands.clone();
                     let session_id = invocation.session_id;
-                    // Wayland opens one window per display; they share where
-                    // the pointer was heard, so only one of them draws the ring.
-                    let pointer = cx.new(|_| RingPointer::default());
-                    let primary = platform::open_first(placement.openings(), |(options, panel)| {
-                        let invocation = invocation.clone();
-                        let commands = commands.clone();
-                        let pointer = pointer.clone();
-                        cx.open_window(options, |window, cx| {
-                            cx.new(|cx| {
-                                RingView::new(
-                                    invocation,
-                                    commands,
-                                    &live_session,
-                                    panel,
-                                    pointer,
-                                    window,
-                                    cx,
-                                )
-                            })
-                        })
-                    });
-                    let Some(primary) = primary else {
+                    let Some(primary) = ring::open_windows(
+                        cx,
+                        placement.openings(),
+                        &invocation,
+                        &commands,
+                        &live_session,
+                    ) else {
                         return;
                     };
                     if let Err(error) = primary
@@ -190,35 +204,13 @@ fn main() -> Result<()> {
                     visible = observation.visible,
                     "backlight observation received"
                 );
-                cx.update(|cx| {
-                    for handle in cx.windows() {
-                        if let Some(view) = handle.downcast::<BacklightView>() {
-                            let _ = view.update(cx, |view, _, cx| {
-                                view.observation = observation.clone();
-                                cx.notify();
-                            });
-                        }
-                    }
-                    if !observation.visible {
-                        for handle in cx.windows() {
-                            if handle.downcast::<BacklightView>().is_some() {
-                                let _ = handle.update(cx, |_, window, _| window.remove_window());
-                            }
-                        }
-                        return;
-                    }
-                    if cx
-                        .windows()
-                        .iter()
-                        .all(|handle| handle.downcast::<BacklightView>().is_none())
-                    {
-                        let options = backlight::window_options(cx);
-                        let opened = cx.open_window(options, |_, cx| {
-                            cx.new(|_| BacklightView::new(observation.clone()))
-                        });
-                        debug!(success = opened.is_ok(), "backlight window opened");
-                    }
-                });
+                if observation.visible
+                    && let Err(error) = cx.update(windowing::connect).await
+                {
+                    warn!(%error, "could not connect to the display for the backlight indicator");
+                    continue;
+                }
+                cx.update(|cx| backlight::present(cx, &observation));
             }
         })
         .detach();

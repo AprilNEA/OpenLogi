@@ -44,7 +44,7 @@ pub use super::capture::CaptureHost;
 use super::capture::{ArmedCapture, Liveness, ReportingChangeStream, run_capture};
 use accum::CaptureAccum;
 pub(crate) use arm::enumerate_controls;
-use arm::{ArmedControls, ArmedThumbwheel, arm_controls};
+use arm::{ArmedControls, ArmedThumb, ArmedThumbwheel, arm_controls};
 pub use main_wheel::MainWheelDivert;
 pub(crate) use spy::SpyRestore;
 use spy::{ArmedOnboard, SpyEdges};
@@ -81,21 +81,12 @@ pub enum CapturedInput {
         /// report.
         resolution: WheelResolution,
     },
-    /// The un-inverted polarity learned while arming a thumb wheel. This is a
-    /// one-time session fact rather than user input; the agent records it for
-    /// native horizontal-wheel events that the Windows hook cannot attribute
-    /// to a device.
-    ThumbwheelDirection {
-        /// Whether a positive native delta is physical forward/up.
-        positive_is_forward: bool,
-    },
     /// A button this session diverted while arming, reported once per button
-    /// before any of its presses. Like [`Self::ThumbwheelDirection`] this is a
-    /// session fact rather than user input: once a control is diverted, its
-    /// presses belong to this session, so an OS hook that still sees the
-    /// control on the same device is seeing an echo. Linux 7.3's
-    /// `hid-logitech-hidpp` re-reports a diverted Back/Forward on a Bluetooth
-    /// Signature M650 as evdev buttons (#2158).
+    /// before any of its presses. This is a session fact rather than user
+    /// input: once a control is diverted, its presses belong to this session,
+    /// so an OS hook that still sees the control on the same device is seeing
+    /// an echo. Linux 7.3's `hid-logitech-hidpp` re-reports a diverted
+    /// Back/Forward on a Bluetooth Signature M650 as evdev buttons (#2158).
     ButtonDiverted(ButtonId),
     /// A diverted button's physical up edge.
     ButtonUp(ButtonId),
@@ -124,8 +115,10 @@ pub enum CapturedInput {
         /// the wheel's `0x2121` multiplier for a high-resolution one.
         per_notch: NonZeroU8,
     },
-    /// The device power-cycled with buttons held. Their presses are over, but
-    /// nobody let go: they end without the action a release would run.
+    /// The device power-cycled. Presses still held are over, but nobody let
+    /// go: they end without the action a release would run. State the device
+    /// forgot with the power cycle, such as a keyboard's G-key profile, starts
+    /// over.
     Interrupted,
     /// The session put the mouse in host mode. A session it replaced left
     /// onboard mode, which loads the stored profile's DPI, so the agent
@@ -186,8 +179,8 @@ pub const GESTURE_SOURCE_BUTTONS: [(u16, ButtonId); 3] = [
 /// Which of one device's controls a capture session should divert.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CaptureSpec {
-    /// Divert the thumb wheel over `0x2150` (rotation rebind / sensitivity /
-    /// click bound).
+    /// Divert the thumb wheel over `0x2150`, or Gestures2 gesture 46 on a
+    /// device without it (rotation rebind / sensitivity / click bound).
     pub capture_thumbwheel: bool,
     /// Gesture-source CIDs ([`GESTURE_SOURCE_BUTTONS`] members) to divert
     /// with raw-XY — one per source in gesture mode; empty when no HID++
@@ -243,9 +236,6 @@ pub async fn run_capture_session(
 ) -> Result<CaptureSessionOutcome, CaptureSessionFailure> {
     let shared = host.channel_for(&route)?;
     let armed = arm_controls(&shared, &spec, host.registry).await?;
-    if let Some(direction) = armed.thumbwheel_direction() {
-        let _ = host.sink.send(direction);
-    }
     for button in armed.diverted_buttons() {
         let _ = host.sink.send(CapturedInput::ButtonDiverted(button));
     }
@@ -297,6 +287,7 @@ impl ArmedCapture for GestureCapture {
             buttons = armed.button_cids.len(),
             wheel_buttons = armed.wheel_button_cids.len(),
             thumbwheel = armed.thumb.is_some(),
+            gesture_thumbwheel = matches!(armed.thumb, Some(ArmedThumb::Gesture46(_))),
             main_wheel = armed.main_wheel.is_some(),
             spy_buttons = armed
                 .onboard
@@ -318,14 +309,11 @@ impl ArmedCapture for GestureCapture {
         let reprog_index = armed.reprog.as_ref().map(ReprogControlsV4::feature_index);
         let gesture_cids = armed.gesture_cids.clone();
         let gesture_button_set = armed.gesture_button_cids.clone();
-        let thumb_index = armed
-            .thumb
-            .as_ref()
-            .map(|thumb| thumb.wheel.feature_index());
-        let thumb_resolution = armed
-            .thumb
-            .as_ref()
-            .map_or(WheelResolution::UNKNOWN, ArmedThumbwheel::resolution);
+        let thumbwheel = armed.thumb.as_ref().and_then(ArmedThumb::as_thumbwheel);
+        let thumb_index = thumbwheel.map(|thumb| thumb.wheel.feature_index());
+        let thumb_resolution =
+            thumbwheel.map_or(WheelResolution::UNKNOWN, ArmedThumbwheel::resolution);
+        let gesture_thumb_index = armed.thumb.as_ref().and_then(ArmedThumb::gesture46_index);
         let dpi_set = armed.dpi_cids.clone();
         // A wheel-hold button's press and release are ordinary button edges;
         // only the raw wheel it unlocks needs its own attribution.
@@ -392,6 +380,17 @@ impl ArmedCapture for GestureCapture {
                 if let Some(input) = thumbwheel_input(event, previous, thumb_resolution) {
                     let _ = sink.send(input);
                 }
+                return;
+            }
+            if let Some(idx) = gesture_thumb_index
+                && let Some(step) = thumbwheel::decode_gesture46_step(msg, device_index, idx)
+            {
+                // Gesture 46 reports no resolution, so its steps pass through
+                // as increments; the sign already reads positive-is-up.
+                let _ = sink.send(CapturedInput::Scroll {
+                    increments: step,
+                    resolution: WheelResolution::UNKNOWN,
+                });
                 return;
             }
             if let Some((idx, per_notch)) = main_wheel

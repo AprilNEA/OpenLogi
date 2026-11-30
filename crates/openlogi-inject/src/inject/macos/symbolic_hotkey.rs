@@ -28,6 +28,18 @@ const MODIFIER_KEYS: [(CGEventFlags, HeldKey); 4] = [
 /// `kVK_LeftArrow`…`kVK_UpArrow`.
 const ARROW_KEYS: std::ops::RangeInclusive<u16> = 0x7b..=0x7e;
 
+/// The macOS Space shortcuts ⌃←/⌃→ need arrow flags the virtual HID keyboard
+/// cannot encode. Other arrow chords retain their usual virtual-HID path.
+pub(super) fn needs_arrow_flags(virtual_key: u16, flags: CGEventFlags) -> bool {
+    matches!(virtual_key, 0x7b | 0x7c)
+        && flags.contains(CGEventFlags::CGEventFlagControl)
+        && !flags.intersects(
+            CGEventFlags::CGEventFlagCommand
+                | CGEventFlags::CGEventFlagShift
+                | CGEventFlags::CGEventFlagAlternate,
+        )
+}
+
 /// Save a picture of the screen to the screenshot folder.
 pub(super) fn screenshot() {
     post_symbolic_hotkey(SCREENSHOT_TO_FILE);
@@ -77,9 +89,8 @@ impl SpaceShortcut {
     /// restored before the lock is released, and every event is built before
     /// the first is posted.
     ///
-    /// Each edge goes through the virtual HID keyboard when it carries the
-    /// edge, as a held chord's edges do, so the shortcut reaches WindowServer
-    /// as keyboard input. An edge it does not carry goes out as its `CGEvent`.
+    /// ⌃←/⌃→ use CGEvents so their Fn and numeric-pad flags reach
+    /// WindowServer. Other shortcuts use the virtual HID keyboard when available.
     ///
     /// Returns `false`, posting nothing, when a held chord keeps the
     /// shortcut's own key down: its key-up would end that hold early.
@@ -93,14 +104,41 @@ impl SpaceShortcut {
                 tracing::warn!("could not build the Space shortcut's key events");
                 return false;
             };
+            let needs_flags = needs_arrow_flags(self.virtual_key, self.flags);
             for edge in edges {
-                if !super::virtual_keyboard::edge(edge.virtual_key, edge.phase) {
-                    edge.event.post(CGEventTapLocation::HID);
+                // A virtual keyboard report cannot carry the arrow's Fn and
+                // numeric-pad flags that WindowServer matches for ⌃←/⌃→.
+                if needs_flags || !super::virtual_keyboard::edge(edge.virtual_key, edge.phase) {
+                    super::post_synthetic_keyboard_cg_event(&edge.event);
                 }
             }
             true
         })
     }
+}
+
+/// Type `virtual_key` under `flags` as `CGEvent`s, around whatever modifiers
+/// held chords keep down, in the shape a physical keyboard sends (see
+/// [`keystroke`]).
+///
+/// This is the fallback for a key press the virtual HID keyboard declined.
+/// A key event that only carries the modifier flags can leave those
+/// modifiers down: Command stays held, and an App Switcher that Command-Tab
+/// opened never closes (#2178).
+///
+/// No edge is offered to the virtual keyboard again. It declines a press of
+/// a key a held chord keeps down on it, but would accept that key's up edge
+/// and release the key under the chord.
+pub(super) fn post_keystroke(virtual_key: u16, flags: CGEventFlags) {
+    super::super::with_held_modifiers(|held| {
+        let Some(edges) = keystroke(virtual_key, flags, held) else {
+            tracing::warn!(virtual_key, "could not build the shortcut's key events");
+            return;
+        };
+        for edge in edges {
+            super::post_synthetic_keyboard_cg_event(&edge.event);
+        }
+    });
 }
 
 /// One key edge of a keystroke, with the `CGEvent` that posts it when the
@@ -130,7 +168,10 @@ impl KeyEdge {
 /// WindowServer matches a synthesized symbolic hotkey only in this shape: a
 /// key event that merely carries the modifier flags is ignored, as is an
 /// arrow key without the numeric-pad flag every Apple keyboard sets on it
-/// (#1653).
+/// (#1653). Apple keyboards also set the Fn flag on an arrow key, and the
+/// default Mission Control and Spaces records include it, so an arrow key
+/// gets both flags. A custom shortcut carries no Fn bit of its own, and
+/// without it ⌃← does not move a Space (#2178).
 fn keystroke(virtual_key: u16, flags: CGEventFlags, held: HeldModifiers) -> Option<Vec<KeyEdge>> {
     let pressed: Vec<HeldKey> = MODIFIER_KEYS
         .iter()
@@ -146,7 +187,7 @@ fn keystroke(virtual_key: u16, flags: CGEventFlags, held: HeldModifiers) -> Opti
         .iter()
         .fold(flags, |rest, &(flag, _)| rest.difference(flag));
     if ARROW_KEYS.contains(&virtual_key) {
-        key_flags |= CGEventFlags::CGEventFlagNumericPad;
+        key_flags |= CGEventFlags::CGEventFlagNumericPad | CGEventFlags::CGEventFlagSecondaryFn;
     }
 
     let mut modifiers = held;
@@ -313,7 +354,13 @@ mod tests {
 
     use core_graphics::event::{CGEventFlags, CGEventType, EventField};
 
-    use super::{HeldKey, HeldModifiers, HotkeyRestore, KeyEdge, KeyPhase, keystroke};
+    use super::super::{
+        clear_posted_cg_events, take_posted_cg_events, virtual_keyboard::FakeVirtualKeyboard,
+    };
+    use super::{
+        HeldKey, HeldModifiers, HotkeyRestore, KeyEdge, KeyPhase, SpaceShortcut, keystroke,
+        needs_arrow_flags,
+    };
 
     const NONE: CGEventFlags = CGEventFlags::CGEventFlagNull;
     const COMMAND: CGEventFlags = CGEventFlags::CGEventFlagCommand;
@@ -322,6 +369,58 @@ mod tests {
     const OPTION: CGEventFlags = CGEventFlags::CGEventFlagAlternate;
     const FN: CGEventFlags = CGEventFlags::CGEventFlagSecondaryFn;
     const PAD: CGEventFlags = CGEventFlags::CGEventFlagNumericPad;
+
+    /// Reverting `symbolic_hotkey.rs` `SpaceShortcut::post`'s `needs_flags ||`
+    /// guard routes arrow edges through the virtual HID keyboard again.
+    #[test]
+    fn space_shortcut_control_arrows_use_cg_events_without_virtual_hid() {
+        clear_posted_cg_events();
+        let fake_vk = FakeVirtualKeyboard::install();
+        for &(vk, flags) in &[(0x7b, CONTROL), (0x7c, CONTROL | FN)] {
+            clear_posted_cg_events();
+            let shortcut = SpaceShortcut {
+                virtual_key: vk,
+                flags,
+            };
+            assert!(shortcut.post());
+            assert_eq!(
+                fake_vk.hid_report_count(),
+                0,
+                "virtual HID must not carry Space-shortcut arrows (reverts at \
+                 `symbolic_hotkey.rs` `SpaceShortcut::post` guard)"
+            );
+            let posted = take_posted_cg_events();
+            let arrows: Vec<_> = posted
+                .iter()
+                .filter(|edge| edge.keycode == i64::from(vk))
+                .collect();
+            assert_eq!(
+                arrows.len(),
+                2,
+                "balanced arrow key-down and key-up CGEvents"
+            );
+            assert!(arrows.iter().any(|edge| edge.down));
+            assert!(arrows.iter().any(|edge| !edge.down));
+            for edge in arrows {
+                assert!(edge.flags.contains(CONTROL | FN | PAD));
+            }
+        }
+    }
+
+    #[test]
+    fn only_control_left_and_right_require_the_cg_event_path() {
+        for arrow in [0x7b, 0x7c] {
+            assert!(needs_arrow_flags(arrow, CONTROL));
+            assert!(needs_arrow_flags(arrow, CONTROL | FN));
+            assert!(!needs_arrow_flags(arrow, NONE));
+            assert!(!needs_arrow_flags(arrow, COMMAND | CONTROL));
+            assert!(!needs_arrow_flags(arrow, CONTROL | SHIFT));
+            assert!(!needs_arrow_flags(arrow, CONTROL | OPTION));
+        }
+        assert!(!needs_arrow_flags(0x7d, CONTROL));
+        assert!(!needs_arrow_flags(0x7e, CONTROL));
+        assert!(!needs_arrow_flags(0x14, CONTROL));
+    }
 
     /// How an event reads back: a modifier key's edges become
     /// `FlagsChanged`, as a physical keyboard's do, so only the flags tell
@@ -372,6 +471,7 @@ mod tests {
     /// is how Apple keyboards report arrow keys.
     #[test]
     fn space_shortcut_presses_control_as_a_key_and_flags_the_arrow_like_a_keyboard() {
+        assert!(needs_arrow_flags(0x7c, CONTROL | FN));
         let events =
             keystroke(0x7c, CONTROL | FN, HeldModifiers::default()).expect("keyboard events");
         assert_eq!(
@@ -385,10 +485,28 @@ mod tests {
         );
     }
 
+    /// A custom ⌃← shortcut carries no Fn bit, but its arrow must be flagged
+    /// as the Spaces record expects, or the Space does not move (#2178).
+    #[test]
+    fn a_custom_arrow_shortcut_flags_the_arrow_like_a_keyboard() {
+        assert!(needs_arrow_flags(0x7b, CONTROL));
+        let events = keystroke(0x7b, CONTROL, HeldModifiers::default()).expect("keyboard events");
+        assert_eq!(
+            edges(&events),
+            [
+                (0x3b, Flags, CONTROL),
+                (0x7b, Down, CONTROL | FN | PAD),
+                (0x7b, Up, CONTROL | FN | PAD),
+                (0x3b, Flags, NONE),
+            ]
+        );
+    }
+
     /// A customized shortcut on a non-arrow key gets no numeric-pad flag, and
     /// its modifiers are released in the reverse of their press order.
     #[test]
     fn keystroke_nests_several_modifiers_and_flags_only_arrows_as_numeric_pad() {
+        assert!(!needs_arrow_flags(0x14, COMMAND | SHIFT));
         let events =
             keystroke(0x14, COMMAND | SHIFT, HeldModifiers::default()).expect("keyboard events");
         assert_eq!(
@@ -400,6 +518,36 @@ mod tests {
                 (0x14, Up, COMMAND | SHIFT),
                 (0x38, Flags, COMMAND),
                 (0x37, Flags, NONE),
+            ]
+        );
+    }
+
+    /// The `CGEvent` fallback for a shortcut press releases each modifier it
+    /// presses as a key of its own: a Tab that only carries Command's flag
+    /// left Command down and the App Switcher open (#2178).
+    #[test]
+    fn a_shortcut_releases_every_modifier_it_presses() {
+        let events = keystroke(0x30, COMMAND, HeldModifiers::default()).expect("keyboard events");
+        assert_eq!(
+            edges(&events),
+            [
+                (0x37, Flags, COMMAND),
+                (0x30, Down, COMMAND),
+                (0x30, Up, COMMAND),
+                (0x37, Flags, NONE),
+            ]
+        );
+        let events =
+            keystroke(0x30, CONTROL | SHIFT, HeldModifiers::default()).expect("keyboard events");
+        assert_eq!(
+            edges(&events),
+            [
+                (0x3b, Flags, CONTROL),
+                (0x38, Flags, CONTROL | SHIFT),
+                (0x30, Down, CONTROL | SHIFT),
+                (0x30, Up, CONTROL | SHIFT),
+                (0x38, Flags, CONTROL),
+                (0x3b, Flags, NONE),
             ]
         );
     }
