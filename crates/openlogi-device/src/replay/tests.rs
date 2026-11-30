@@ -266,6 +266,7 @@ fn profile_validator_rejects_route_and_setting_inconsistencies() {
         current_level: 4,
         nb_levels: 4,
         power_save: false,
+        duration: None,
         controls: BacklightControls::default(),
     });
     let error = invalid_backlight
@@ -764,6 +765,7 @@ fn direct_probe_fixture() -> SyntheticFixture {
                     ..Capabilities::default()
                 }),
                 settings_revision: 0,
+                hidpp10: false,
             }],
         }],
         standalone: Vec::new(),
@@ -840,6 +842,7 @@ fn receiver_dpi_fixture() -> SyntheticFixture {
                     ..Capabilities::default()
                 }),
                 settings_revision: 0,
+                hidpp10: false,
             }],
         }],
         standalone: Vec::new(),
@@ -896,6 +899,10 @@ fn dpi_settings(route: DeviceRoute, current: u16, supported: Vec<u16>) -> Profil
         fn_lock: ProfileSetting::Unsupported,
         easy_switch: ProfileSetting::Unsupported,
         report_rate: ProfileSetting::Unsupported,
+        pointer_speed: ProfileSetting::Unsupported,
+        force_sensing: ProfileSetting::Unsupported,
+        disable_keys: ProfileSetting::Unsupported,
+        sidetone: ProfileSetting::Unsupported,
         lighting: ProfileSupport::Unsupported,
         light: ProfileSupport::Unsupported,
     }

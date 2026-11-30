@@ -6,19 +6,28 @@ devenv.local.yaml
 # direnv
 .direnv
 
+# The root flake.nix is a deprecated alias for packaging/. Nix writes a lock for
+# it on local use; packaging/flake.lock is the one that pins the inputs.
+/flake.lock
+
 # Added by cargo
 
 /target
+
+# Bytecode Python writes when the i18n scripts import each other.
+__pycache__/
 
 # Local reference clone of external-reference — studied for architecture,
 # never copied or vendored. Cloned at the project root for convenience.
 /local-reference/
 
-# Track the orb lifecycle, shared rules, and curated project skills. Other agent state
-# and skills stay local. Keep parent directories visible for these exceptions.
+# Track the orb lifecycle and scripts, shared rules, and curated project skills.
+# Other agent state and skills stay local. Keep parent directories visible for
+# these exceptions.
 /.agents/*
 !/.agents/resume
 !/.agents/setup
+!/.agents/scripts/
 !/.agents/rules/
 !/.agents/skills/
 /.agents/skills/*
@@ -40,8 +49,10 @@ devenv.local.yaml
 .worktrees/
 
 # Claude Code worktrees, transcripts, local settings — per-developer state.
-# Track only the rules symlink here; shared rule files live in .agents/rules/.
+# Track only CLAUDE.md (it imports AGENTS.md) and the rules symlink here; shared
+# rule files live in .agents/rules/.
 /.claude/*
+!/.claude/CLAUDE.md
 !/.claude/rules
 # Project skills are named explicitly and tracked; everything else under
 # .claude/skills/ is the per-developer symlink farm into .agents/skills/.
@@ -56,7 +67,8 @@ devenv.local.yaml
 !/.claude/skills/contributing-device-fixtures
 !/.claude/skills/ast-grep
 
-# Node dependencies for the JS helper scripts under .github/scripts/.
+# No Node project is tracked. This keeps an old install of the removed
+# release-notes script out of `git status`.
 node_modules/
 
 # macOS finder metadata
@@ -73,3 +85,8 @@ node_modules/
 
 # Packaging output.
 *.dmg
+
+# flatpak-builder output and scratch state.
+/.flatpak-builder/
+/build/
+/repo/

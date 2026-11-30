@@ -120,7 +120,9 @@ impl CaptureAccum {
     ) {
         match event {
             RawControlEvent::DivertedButtons(cids) => {
-                // The swipe accumulator belongs to the raw-XY gesture diverts.
+                // The swipe accumulator belongs to the gesture-mode diverts:
+                // raw-XY, or plain for a source without raw XY, whose holds
+                // never move and so always end as a click.
                 // When a gesture-source control is instead diverted as a plain
                 // button (a single binding, not gesture mode), its press must flow
                 // through the `button_cids` loop only — not also emit a click.
@@ -250,7 +252,7 @@ impl CaptureAccum {
         if *overlap {
             return;
         }
-        // Commit the instant a clean direction emerges (mid-swipe, once per hold);
+        // Commit the instant a clean direction emerges (mid-swipe, repeatable per hold);
         // the accumulator gates on hold duration internally and drops travel that
         // arrives outside a hold.
         if let Some(direction) = swipe.accumulate(i32::from(dx), i32::from(dy)) {
@@ -265,6 +267,45 @@ impl CaptureAccum {
     /// release that crossed it in flight) is dropped, as is a high-resolution
     /// report from a wheel whose multiplier is unknown, which cannot be
     /// scaled to notches.
+    /// Drop input state for controls whose capture changed while leaving
+    /// controls that stayed captured in the same role.
+    pub(super) fn reconcile_after_reload(
+        &mut self,
+        unchanged: impl Fn(u16) -> bool,
+        button_for: impl Fn(u16) -> Option<ButtonId>,
+        dpi_still_captured: bool,
+        sink: &mpsc::UnboundedSender<CapturedInput>,
+    ) {
+        for cid in self.gestures_down.clone() {
+            if !unchanged(cid)
+                && let Some(button) = button_for(cid)
+            {
+                let _ = sink.send(CapturedInput::ButtonUp(button));
+            }
+        }
+        self.gestures_down.retain(|cid| unchanged(*cid));
+
+        if let HoldState::Holding { cid, .. } = self.hold
+            && !unchanged(cid)
+        {
+            self.hold = HoldState::Idle;
+        }
+
+        for cid in self.buttons_down.clone() {
+            if !unchanged(cid)
+                && let Some(button) = button_for(cid)
+            {
+                let _ = sink.send(CapturedInput::ButtonUp(button));
+            }
+        }
+        self.buttons_down.retain(|cid| unchanged(*cid));
+
+        if self.dpi_down && !dpi_still_captured {
+            let _ = sink.send(CapturedInput::ButtonUp(ButtonId::DpiToggle));
+            self.dpi_down = false;
+        }
+    }
+
     pub(super) fn on_raw_wheel(
         &self,
         event: RawWheelEvent,

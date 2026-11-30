@@ -27,11 +27,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt as _;
+use openlogi_agent_core::action_ring::ActionRingRelease;
+use openlogi_agent_core::backlight_overlay::BacklightOverlayManager;
 use openlogi_agent_core::event_monitor::EventMonitor;
 use openlogi_agent_core::observable::ObservableState;
 use openlogi_agent_core::orchestrator::{Orchestrator, SharedHandles};
-use openlogi_agent_core::runtime::hook;
+use openlogi_agent_core::runtime::{ActionRequest, hook};
 use openlogi_agent_core::watchers::foreground_app::ForegroundUpdate;
+use openlogi_agent_core::watchers::input_monitoring::InputMonitoring;
 use openlogi_agent_core::watchers::inventory::{InventoryEvent, InventoryRefresh};
 use openlogi_agent_core::watchers::light::LightEvent;
 use openlogi_core::config::Config;
@@ -45,6 +48,7 @@ use openlogi_ipc::ClientKind;
 use self::transition::{Replacement, WatcherFleet};
 use crate::shutdown::{self, ShutdownRequest, ShutdownRequests, ShutdownSignals};
 use crate::startup::{self, Core, InputServices};
+use crate::virtual_keyboard::VirtualKeyboard;
 use crate::{autostart, overlay, server};
 
 /// How long a dormant agent waits before leaving — generous next to the
@@ -58,7 +62,7 @@ const DORMANT_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) async fn run(
     config: Config,
     shutdown_requests: ShutdownRequests,
-    #[cfg(target_os = "macos")] armed_tx: std::sync::mpsc::Sender<()>,
+    #[cfg(target_os = "macos")] armed_tx: std::sync::mpsc::Sender<crate::tray::Backend>,
 ) {
     // Reconcile the agent's launch-at-login autostart and clear the legacy GUI
     // LaunchAgent, before `config` moves into the orchestrator.
@@ -97,16 +101,18 @@ struct Booted {
     capture_mouse_events: bool,
     #[cfg(target_os = "macos")]
     launch_at_login: bool,
-    /// Releases the main thread's tray loop once the agent arms.
+    /// Releases the main thread's tray loop once the agent arms, handing it
+    /// the state its menu is built from and the core its device reads and
+    /// writes run on.
     #[cfg(target_os = "macos")]
-    armed_tx: std::sync::mpsc::Sender<()>,
+    armed_tx: std::sync::mpsc::Sender<crate::tray::Backend>,
 }
 
 impl Booted {
     async fn bootstrap(
         config: Config,
         shutdown_requests: ShutdownRequests,
-        #[cfg(target_os = "macos")] armed_tx: std::sync::mpsc::Sender<()>,
+        #[cfg(target_os = "macos")] armed_tx: std::sync::mpsc::Sender<crate::tray::Backend>,
     ) -> Option<Self> {
         // Read before `config` moves into the orchestrator.
         let capture_mouse_events = config.app_settings.capture_mouse_events;
@@ -220,11 +226,19 @@ impl Wanted {
             ..
         } = self.0;
         #[cfg(target_os = "macos")]
-        let _ = armed_tx.send(());
+        {
+            let _ = armed_tx.send(crate::tray::Backend {
+                observable: Arc::clone(&core.observable),
+                runtime: tokio::runtime::Handle::current(),
+                server: core.server.clone(),
+            });
+            tokio::spawn(crate::tray::watch_attention(core.observable.subscribe()));
+        }
         #[cfg(target_os = "macos")]
         armed_session::record();
         overlay::spawn();
         prompt_missing_accessibility(capture_mouse_events);
+        let virtual_keyboard = VirtualKeyboard::install();
 
         let Core {
             orchestrator,
@@ -232,9 +246,13 @@ impl Wanted {
             observable,
             event_monitor,
             inputs,
+            backlight_overlay,
             ring_haptics,
+            #[cfg(target_os = "macos")]
+                server: _,
             demand,
         } = core;
+        observable.set_virtual_keyboard(virtual_keyboard.status());
         // Closing the channel turns post-arming declarations into no-ops in
         // the server's `declare_client` handler.
         drop(demand);
@@ -245,6 +263,7 @@ impl Wanted {
                 observable,
                 event_monitor,
                 inputs,
+                backlight_overlay,
                 ring_haptics,
                 signals,
                 shutdown_requests,
@@ -252,6 +271,7 @@ impl Wanted {
                 hook: None,
                 capture_mouse_events,
                 held_pointer: None,
+                virtual_keyboard,
             },
         }
     }
@@ -271,6 +291,7 @@ struct Running {
     observable: Arc<ObservableState>,
     event_monitor: Arc<EventMonitor>,
     inputs: InputServices,
+    backlight_overlay: BacklightOverlayManager,
     ring_haptics: server::RingHapticPlayer,
     signals: ShutdownSignals,
     shutdown_requests: ShutdownRequests,
@@ -283,6 +304,11 @@ struct Running {
     /// it closes. The watcher publishes only transitions, so a pointer that
     /// left the ring for another unidentifiable surface sends nothing more.
     held_pointer: Option<openlogi_hook::PointerContext>,
+    /// The virtual HID keyboard synthesized keys type through, when this
+    /// platform and build have one; without it macOS posts them as
+    /// `CGEvent`s. The exit path releases it only after the action workers
+    /// that press keys stopped.
+    virtual_keyboard: VirtualKeyboard,
 }
 
 impl Armed {
@@ -299,6 +325,7 @@ impl Armed {
 
         // HID++ watchers need no Accessibility — start them up front.
         running.restart_hidpp_watchers();
+        running.shared.flow.arm();
         let (mut watchers, inventory_refresh) = startup::spawn_state_watchers(&running.shared);
         let mut ring = running.inputs.ring.subscribe();
 
@@ -323,11 +350,43 @@ impl Armed {
                 Some(event) = watchers.next() => {
                     running.apply_watcher(event, &inventory_refresh).await;
                 }
-                Some(device_key) = running.inputs.triggers.recv() => {
-                    running.begin_action_ring(device_key.as_deref()).await;
-                }
+                Some(request) = running.inputs.triggers.recv() => match request {
+                    ActionRequest::ShowActionsRing { device_key } => {
+                        running.begin_action_ring(device_key.as_deref()).await;
+                    }
+                    ActionRequest::ActionsRingTriggerReleased => running.release_action_ring(),
+                    ActionRequest::TurnKeypadPage { device_key, turn } => {
+                        running
+                            .orchestrator
+                            .lock()
+                            .await
+                            .turn_keypad_page(device_key.as_deref(), turn);
+                    }
+                    ActionRequest::SwitchHost { device_key, slot } => {
+                        running
+                            .orchestrator
+                            .lock()
+                            .await
+                            .switch_host_for_action(device_key.as_deref(), slot);
+                    }
+                    ActionRequest::SettingsWritten { route } => {
+                        running
+                            .orchestrator
+                            .lock()
+                            .await
+                            .announce_settings_changed(&route);
+                    }
+                },
                 Ok(()) = ring.changed() => {
                     running.apply_held_pointer().await;
+                }
+                () = running.virtual_keyboard.lost() => {
+                    info!("virtual HID keyboard is gone — reporting it unavailable");
+                    // Already removed: dropping the handle removes nothing.
+                    running.virtual_keyboard = VirtualKeyboard::default();
+                    running
+                        .observable
+                        .set_virtual_keyboard(running.virtual_keyboard.status());
                 }
                 else => break,
             }
@@ -412,9 +471,8 @@ impl Running {
             }
             WatcherEvent::Pointer(context) => self.apply_pointer_context(context).await,
             WatcherEvent::Accessibility(granted) => self.apply_accessibility(granted).await,
-            WatcherEvent::InputMonitoring(granted) => {
-                self.observable.set_input_monitoring_granted(granted);
-            }
+            WatcherEvent::InputMonitoring(state) => self.apply_input_monitoring(state).await,
+            WatcherEvent::SecureInput(state) => self.observable.set_secure_input(state),
             WatcherEvent::Light(LightEvent::Read { route, state }) => {
                 self.orchestrator.lock().await.light_read(&route, state);
             }
@@ -430,6 +488,14 @@ impl Running {
             WatcherEvent::Lost(Watcher::Camera) => {
                 #[cfg(target_os = "macos")]
                 warn!("camera watcher channel closed — disabling camera automation updates");
+            }
+            // Off macOS the channel closes at once and this changes nothing. On
+            // macOS a dead watcher must not leave a stale notice up.
+            WatcherEvent::Lost(Watcher::SecureInput) => {
+                #[cfg(target_os = "macos")]
+                warn!("secure-input watcher channel closed — reporting Secure Event Input as off");
+                self.observable
+                    .set_secure_input(openlogi_ipc::SecureInput::Off);
             }
             WatcherEvent::Lost(Watcher::Pointer) if openlogi_hook::pointer_context_supported() => {
                 warn!("pointer watcher channel closed — using an unidentified pointer context");
@@ -450,9 +516,18 @@ impl Running {
                 inventories,
                 standalone,
                 hid_open_failures,
+                confirms_volatile_settings,
             } => {
                 let mut orchestrator = self.orchestrator.lock().await;
-                orchestrator.refresh_inventory(&inventories, &standalone, hid_open_failures);
+                if confirms_volatile_settings {
+                    orchestrator.refresh_inventory_for_settings_confirmation(
+                        &inventories,
+                        &standalone,
+                        hid_open_failures,
+                    );
+                } else {
+                    orchestrator.refresh_inventory(&inventories, &standalone, hid_open_failures);
+                }
                 let confirm_settings = orchestrator.needs_reapply_confirmation();
                 drop(orchestrator);
                 if confirm_settings {
@@ -465,10 +540,18 @@ impl Running {
             // Devices likely power-cycled during the sleep; the next snapshot
             // re-applies their volatile settings (#189).
             InventoryEvent::SystemWake => {
-                self.orchestrator
-                    .lock()
-                    .await
-                    .reapply_volatile_on_next_refresh();
+                self.orchestrator.lock().await.reapply_after_system_resume();
+            }
+            InventoryEvent::BacklightChanged {
+                device_index: _,
+                current_level,
+                levels,
+                visible,
+            } => {
+                self.backlight_overlay.show(current_level, levels, visible);
+            }
+            InventoryEvent::LockKeyChanged(change) => {
+                self.orchestrator.lock().await.announce_lock_key(change);
             }
             // A device broadcast its own reconnection (`0x1d4b`): reconfigure
             // it on the next snapshot even if no reconciliation ever saw it
@@ -527,7 +610,8 @@ impl Running {
 
     async fn begin_action_ring(&self, device_key: Option<&str>) {
         // A second trigger press while the ring is showing closes it.
-        if self.inputs.ring.dismiss_active() {
+        if let Some(dismissed) = self.inputs.ring.dismiss_active() {
+            self.ring_haptics.end_session(dismissed);
             return;
         }
         if let Some(session) = self
@@ -536,10 +620,34 @@ impl Running {
             .await
             .action_ring_session(device_key)
         {
-            // Re-arm the firmware haptic engine first: power transitions can
-            // clear it, after which plays are accepted without feedback.
-            self.ring_haptics.arm(session.haptic_route.clone());
-            self.inputs.ring.begin(session);
+            let haptic_route = session.haptic_route.clone();
+            let invocation = self.inputs.ring.begin(session);
+            // Re-arm the firmware haptic engine before the first buzz: power
+            // transitions can clear it, after which plays are accepted
+            // without feedback. This still precedes every hover, because the
+            // overlay can only hover once it has observed the invocation.
+            self.ring_haptics
+                .begin_session(invocation.session_id, haptic_route);
+        }
+    }
+
+    /// The trigger that opened the ring was let go: a held release chooses
+    /// the highlighted slot, or closes the ring over none.
+    fn release_action_ring(&self) {
+        match self.inputs.ring.release() {
+            ActionRingRelease::Kept => {}
+            ActionRingRelease::Cancelled { session_id } => {
+                self.ring_haptics.end_session(session_id);
+            }
+            ActionRingRelease::Activated {
+                session_id,
+                activation,
+            } => server::run_ring_activation(
+                &self.inputs.dispatcher,
+                &self.ring_haptics,
+                session_id,
+                activation,
+            ),
         }
     }
 
@@ -562,6 +670,27 @@ impl Running {
             .set_accessibility_and_hook(granted, self.hook.is_some());
     }
 
+    /// Publish whether this process holds Input Monitoring, and relaunch when
+    /// the grant arrived after this process asked for it: macOS applies it
+    /// only to a process started after it.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(
+            clippy::unused_async,
+            reason = "only the macOS relaunch awaits the handover"
+        )
+    )]
+    async fn apply_input_monitoring(&mut self, state: InputMonitoring) {
+        self.observable.set_input_monitoring_granted(state.held());
+        #[cfg(target_os = "macos")]
+        if state == InputMonitoring::NeedsRelaunch
+            && crate::input_monitoring::schedule_relaunch_for_late_grant()
+        {
+            self.hand_over("Input Monitoring granted after launch")
+                .await;
+        }
+    }
+
     /// Install the OS mouse hook, or say why it stays off.
     fn start_hook(&self) -> Option<Hook> {
         if !self.capture_mouse_events {
@@ -578,6 +707,7 @@ impl Running {
             self.inputs.dispatcher.clone(),
             self.inputs.scroll_input.clone(),
             Arc::clone(&self.event_monitor),
+            self.shared.flow.input(),
         )
     }
 
@@ -600,6 +730,12 @@ impl Running {
                 self.shut_down("the app was uninstalled", None).await;
             }
             ShutdownRequest::Restart { path, retry } => {
+                // A replacement ends the ring session as an exit does, and
+                // the successor knows nothing of an enable this agent owes:
+                // hand it back while inventory still publishes the channels.
+                // No session arms until the agent stays, see
+                // `restart_hidpp_watchers`.
+                self.ring_haptics.finish().await;
                 self.hidpp_watchers
                     .begin_replacement(Replacement { path, retry });
             }
@@ -619,6 +755,9 @@ impl Running {
     }
 
     fn restart_hidpp_watchers(&mut self) {
+        // The agent stays — at startup, or after a replacement that did not
+        // happen — so ring sessions arm the haptic engine again.
+        self.ring_haptics.resume();
         self.hidpp_watchers =
             WatcherFleet::Running(startup::spawn_hidpp_watchers(&self.shared, &self.inputs));
     }
@@ -671,16 +810,24 @@ impl Running {
         self.leave(reason, None).await
     }
 
-    /// Drain the HID++ fleet, release the hook, and end the process.
+    /// Hand back the haptic enable an open Actions Ring session may owe,
+    /// drain the HID++ fleet, release the hook, and end the process.
+    ///
+    /// Leaving ends the ring session whether or not a successor follows, and
+    /// a successor knows nothing of the enable. The restore runs first, while
+    /// inventory still publishes the channels it needs.
     async fn leave(
         &mut self,
         reason: &str,
         tray_guard: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> ! {
+        // Flow holds receiver leases and device I/O, so it stops first.
+        self.shared.flow.shutdown().await;
+        self.ring_haptics.finish().await;
         std::mem::replace(&mut self.hidpp_watchers, WatcherFleet::Inactive)
             .stop_for_exit()
             .await;
-        shutdown::release_hook_and_exit(self.hook.take(), &mut self.inputs, reason, tray_guard)
+        self.release_and_exit(reason, tray_guard)
     }
 
     /// End after [`Self::complete_replacement`] resolved firmware
@@ -688,7 +835,23 @@ impl Running {
     /// like [`Self::hand_over`]: the successor finds the armed session.
     #[cfg(any(target_os = "macos", not(unix)))]
     fn exit_after_replacement_teardown(&mut self, reason: &str) -> ! {
-        shutdown::release_hook_and_exit(self.hook.take(), &mut self.inputs, reason, None)
+        self.release_and_exit(reason, None)
+    }
+
+    /// Release the hook, the input workers and the virtual keyboard, then
+    /// end the process.
+    fn release_and_exit(
+        &mut self,
+        reason: &str,
+        tray_guard: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> ! {
+        shutdown::release_hook_and_exit(
+            self.hook.take(),
+            &mut self.inputs,
+            std::mem::take(&mut self.virtual_keyboard),
+            reason,
+            tray_guard,
+        )
     }
 }
 

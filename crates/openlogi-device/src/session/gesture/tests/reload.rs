@@ -141,7 +141,13 @@ async fn reload_writes_only_controls_whose_diversion_changes() {
 async fn a_new_spec_reroutes_the_live_report_handler() {
     let (armed, shared, _handle) = armed_gesture_button(&plain()).await;
     let (spec_tx, spec_rx) = watch::channel(plain());
-    let mut capture = GestureCapture::new(armed, plain(), spec_rx, mpsc::unbounded_channel().0);
+    let mut capture = GestureCapture::new(
+        armed,
+        plain(),
+        spec_rx,
+        mpsc::unbounded_channel().0,
+        shared.clone(),
+    );
     let (sink, mut inputs) = mpsc::unbounded_channel();
     let handler = capture.report_handler(0xff, sink);
 
@@ -152,10 +158,10 @@ async fn a_new_spec_reroutes_the_live_report_handler() {
     );
 
     spec_tx.send(gesture()).unwrap();
-    tokio::time::timeout(Duration::from_secs(1), capture.reconfigure_requested())
+    tokio::time::timeout(Duration::from_secs(1), capture.retarget_requested())
         .await
         .expect("a changed spec must wake the live session");
-    assert!(capture.reconfigure(&shared).await);
+    capture.retarget().await.unwrap();
 
     // The press began under the old routing; the reload forgets it rather
     // than reporting a release for a control that is now a gesture source.
@@ -173,7 +179,7 @@ async fn a_new_spec_reroutes_the_live_report_handler() {
     );
 
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), capture.reconfigure_requested())
+        tokio::time::timeout(Duration::from_millis(50), capture.retarget_requested())
             .await
             .is_err(),
         "an applied spec must not wake the session again"

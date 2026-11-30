@@ -4,27 +4,34 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashSet};
 
 use openlogi_camera::Camera;
-use openlogi_core::config::{Config, DeviceIdentity, canonical_device_key};
+use openlogi_core::config::{Config, DeviceConfig, DeviceIdentity, canonical_device_key};
 use openlogi_core::device::{
     BatteryInfo, Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports,
-    LightCapabilities, StandaloneDevice,
+    LightCapabilities, PairedDevice, StandaloneDevice, prettify_codename,
 };
 use openlogi_core::device_order::{
     DeviceIdentity as RouteIdentity, DeviceStableId, PhysicalDeviceKey,
 };
-use openlogi_core::hid::{DeviceRoute, LOGITECH_VENDOR_ID};
+use openlogi_core::hid::{
+    DeviceRoute, KeypadDescriptor, LOGITECH_VENDOR_ID, ReceiverBrand, find_receiver,
+};
 use tracing::debug;
 
 use super::device_key::DeviceKey;
 use super::device_session::ObservedConnection;
 use crate::services::assets::{AssetResolver, ResolvedAsset};
 
+pub(super) mod presence;
+
+pub(crate) use presence::{Link, Presence};
+
 /// One paired device with everything the UI needs to switch to it in O(1):
 /// its settings and runtime identities, display name, resolved asset (PNG +
 /// metadata, or `None` for the synthetic fallback), and the [`DeviceRoute`]
 /// HID++ writes / capture target.
 ///
-/// The `kind` / `slot` / `online` / `battery` fields mirror the source
+/// The `kind` / `slot` / `battery` fields and the listed link of
+/// [`Self::presence`] mirror the source
 /// [`PairedDevice`](openlogi_core::device::PairedDevice) so the gallery can
 /// render straight from the device list — the list is the single source of
 /// truth for "which devices exist", keeping gallery order aligned with the
@@ -63,6 +70,12 @@ pub struct DeviceRecord {
     pub asset: Option<ResolvedAsset>,
     pub model_info: Option<DeviceModelInfo>,
     pub codename: Option<String>,
+    /// The agent's [`PairedDevice::wpid`]. `None` when the agent read none,
+    /// and for a record with no paired device behind it: a camera, a
+    /// standalone device, an offline placeholder, the dev-only demo keyboard.
+    ///
+    /// [`PairedDevice::wpid`]: openlogi_core::device::PairedDevice::wpid
+    pub wpid: Option<u16>,
     pub serial_number: Option<String>,
     pub unit_id: [u8; 4],
     /// Standalone driver family, if this is a non-HID++ record.
@@ -70,6 +83,9 @@ pub struct DeviceRecord {
     /// Model-level asset registry identity for standalone devices.
     pub registry_model_id: Option<String>,
     pub route: Option<DeviceRoute>,
+    /// Marketed family of the receiver behind `route`, kept separate from the
+    /// Unifying-compatible protocol used to address Nano and Lightspeed slots.
+    pub receiver_brand: Option<ReceiverBrand>,
     /// OS capture id for cameras (AVFoundation uniqueID / DirectShow path).
     /// Distinct from [`Self::config_key`], which prefers the port-stable USB
     /// serial. `None` for HID++ devices (those open via [`Self::route`]).
@@ -79,12 +95,21 @@ pub struct DeviceRecord {
     /// Continuity across sleep lives in the hid layer: its probe cache keeps
     /// serving the last-known capabilities for a known-but-offline device, so
     /// this is `None` only for a device never probed since the agent started —
-    /// and the UI then falls back to [`Capabilities::presumed_from_kind`].
+    /// and the UI then falls back to [`Self::capabilities_or_presumed`].
     pub capabilities: Option<Capabilities>,
+    /// The agent's [`PairedDevice::hidpp10`]: the device answered as HID++
+    /// 1.0, so [`Self::capabilities`] is `None` although it was probed.
+    /// `false` for a record with no HID++ device behind it.
+    ///
+    /// [`PairedDevice::hidpp10`]: openlogi_core::device::PairedDevice::hidpp10
+    pub hidpp10: bool,
     /// Capabilities for standalone non-HID++ controls such as Litra lights.
     pub light_capabilities: Option<LightCapabilities>,
     pub slot: u8,
-    pub online: bool,
+    /// Where the device stands against the latest inventory merge: listed
+    /// online or offline, or grace-kept after the snapshot left it out.
+    /// Read it through [`Self::is_online`] and [`Self::addressable_route`].
+    pub(crate) presence: Presence,
     pub battery: Option<BatteryInfo>,
     /// The agent's [`PairedDevice::settings_revision`]: a move between two
     /// snapshots of one route means the device changed a setting itself.
@@ -92,11 +117,30 @@ pub struct DeviceRecord {
     ///
     /// [`PairedDevice::settings_revision`]: openlogi_core::device::PairedDevice::settings_revision
     pub settings_revision: u64,
+    /// Other slots on this record's receiver that pair the same physical
+    /// device and are offline: leftovers from pairing it again, folded into
+    /// this card by [`collapse_duplicate_pairings`] and offered for removal.
+    /// Ordered by slot. Empty for everything else.
+    pub(crate) stale_pairings: Vec<DeviceRoute>,
 }
 
 impl DeviceRecord {
+    /// [`Self::capabilities`], or the set presumed when none is measured:
+    /// from the kind, or only the host-side set for a HID++ 1.0 device, whose
+    /// DPI or lighting control would have no effect (#2161).
+    #[must_use]
+    pub fn capabilities_or_presumed(&self) -> Capabilities {
+        self.capabilities.unwrap_or_else(|| {
+            if self.hidpp10 {
+                Capabilities::presumed_for_hidpp10(self.kind)
+            } else {
+                Capabilities::presumed_from_kind(self.kind)
+            }
+        })
+    }
+
     /// Typed key for `AppState`'s per-device UI caches (DPI/SmartShift load
-    /// state, standalone-light overrides, inventory-miss counters). Wraps
+    /// state, standalone-light overrides, write lifecycles). Wraps
     /// [`Self::config_key`] — see [`DeviceKey`].
     pub(crate) fn device_key(&self) -> DeviceKey {
         DeviceKey::of_record(&self.config_key)
@@ -146,6 +190,28 @@ impl DeviceRecord {
 }
 
 impl super::AppState {
+    /// The known keypad the selected device is ([`DeviceRoute::keypad`]), or
+    /// `None` for any other device — a number pad among them: the keypad's
+    /// grid and paging keys are its identity fact, not every number pad's.
+    ///
+    /// Online, the live route answers. Offline there is none, so the routes
+    /// the saved entry's `links` record answer instead, and an unplugged
+    /// keypad keeps its keys and app profiles.
+    #[must_use]
+    pub fn current_keypad(&self) -> Option<&'static KeypadDescriptor> {
+        let record = self.current_record()?;
+        if let Some(route) = &record.route {
+            return route.keypad();
+        }
+        self.config
+            .devices
+            .get(&record.config_key)?
+            .links
+            .keys()
+            .filter_map(|key| DeviceStableId::direct_route_of_key(key))
+            .find_map(|route| route.keypad())
+    }
+
     /// Presentation-only connection mode last observed for an offline device.
     /// After restart, only a sole recorded link is unambiguous: the saved link
     /// index has no chronology. Never restore a hardware-write route from history.
@@ -166,15 +232,147 @@ impl super::AppState {
         if links.next().is_some() {
             return None;
         }
-        let (vendor, product) = link.strip_prefix("direct:")?.split_once(':')?;
-        if u16::from_str_radix(vendor, 16).ok()? != LOGITECH_VENDOR_ID {
+        let DeviceRoute::Direct {
+            vendor_id,
+            product_id,
+        } = DeviceStableId::direct_route_of_key(link)?
+        else {
+            return None;
+        };
+        if vendor_id != LOGITECH_VENDOR_ID {
             return None;
         }
         record
             .model_info
             .as_ref()?
-            .transport_for_product_id(u16::from_str_radix(product, 16).ok()?)
+            .transport_for_product_id(product_id)
             .map(ObservedConnection::Direct)
+    }
+}
+
+/// Persisted non-empty product name for a device, checking `config_key`
+/// first and falling back to `canonical_key` while route adoption is pending.
+pub(super) fn persisted_display_name(
+    config: &Config,
+    config_key: &str,
+    canonical_key: Option<&str>,
+) -> Option<String> {
+    let lookup = |key| {
+        config
+            .device_identity(key)
+            .map(|identity| identity.display_name.trim())
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+    };
+    lookup(config_key).or_else(|| canonical_key.and_then(lookup))
+}
+
+/// Resolve the name a receiver-paired device should show.
+///
+/// The asset catalog can lag the first inventory refresh. Until it answers,
+/// prefer the product name a previous pass persisted over the firmware
+/// codename, so the gallery never downgrades a known device.
+fn paired_display_name(
+    asset: Option<&ResolvedAsset>,
+    config: &Config,
+    config_key: &str,
+    canonical_key: Option<&str>,
+    paired: &PairedDevice,
+) -> String {
+    asset
+        .map(|a| a.display_name.clone())
+        .or_else(|| persisted_display_name(config, config_key, canonical_key))
+        .or_else(|| paired.codename.as_deref().map(prettify_codename))
+        .unwrap_or_else(|| {
+            tr!("device.receiver_slot_number", number => paired.slot.to_string()).to_string()
+        })
+}
+
+/// Build a [`DeviceRecord`] for one receiver-paired slot.
+fn paired_record(
+    inv: &DeviceInventory,
+    paired: &PairedDevice,
+    resolver: &AssetResolver,
+    config: &Config,
+) -> DeviceRecord {
+    let route = DeviceRoute::for_slot(inv, paired.slot);
+    let receiver_brand =
+        find_receiver(inv.receiver.vendor_id, inv.receiver.product_id).map(|r| r.brand);
+    let (model_key, asset, model_info, codename, serial_number, unit_id) =
+        if let Some(model) = paired.model_info.as_ref() {
+            let asset = resolver.resolve(model, paired.codename.as_deref());
+            (
+                model.model_key(),
+                asset,
+                Some(model.clone()),
+                paired.codename.clone(),
+                model.serial_number.clone(),
+                model.unit_id,
+            )
+        } else {
+            // No HID++ 2.0 model info — HID++ 1.0 device or feature walk
+            // timed out. Surface the device anyway using the wpid (or slot
+            // as a last-resort model key) so it appears in the gallery
+            // with a stable display fallback.
+            let key = paired.wpid.map_or_else(
+                || format!("slot{}", paired.slot),
+                |w| format!("wpid{w:04x}"),
+            );
+            (key, None, None, paired.codename.clone(), None, [0u8; 4])
+        };
+    let stable_id = DeviceStableId::from_parts(
+        route.as_ref(),
+        paired.slot,
+        serial_number.as_deref(),
+        unit_id,
+    );
+    let identity = RouteIdentity::from_parts(serial_number.as_deref(), unit_id);
+    let (config_key, persistent) = config
+        .resolve_device_key(&stable_id, paired.online.then_some(&identity))
+        .map_or_else(
+            || (stable_id.runtime_key(), false),
+            |key| (key.into_string(), true),
+        );
+    let canonical_key = canonical_device_key(&stable_id, paired.online.then_some(&identity))
+        .map(PhysicalDeviceKey::into_string);
+    let route_key = stable_id.route_key();
+
+    let display_name = paired_display_name(
+        asset.as_ref(),
+        config,
+        &config_key,
+        canonical_key.as_deref(),
+        paired,
+    );
+    let kind = effective_kind(paired.kind, asset.as_ref().and_then(|a| a.kind));
+    DeviceRecord {
+        config_key,
+        canonical_key,
+        persistent,
+        route_key,
+        model_key,
+        model_name: display_name.clone(),
+        display_name,
+        asset,
+        model_info,
+        codename,
+        wpid: paired.wpid,
+        serial_number,
+        unit_id,
+        driver_id: None,
+        registry_model_id: None,
+        route,
+        receiver_brand,
+        capture_id: None,
+        kind,
+        capabilities: paired.capabilities,
+        hidpp10: paired.hidpp10,
+        light_capabilities: None,
+        slot: paired.slot,
+        presence: Presence::listed(paired.online),
+        battery: paired.battery.clone(),
+        settings_revision: paired.settings_revision,
+        stale_pairings: Vec::new(),
     }
 }
 
@@ -202,83 +400,10 @@ pub(super) fn build_device_list(
     let mut list = Vec::new();
     for inv in inventories {
         for paired in &inv.paired {
-            let route = DeviceRoute::for_slot(inv, paired.slot);
-            let (model_key, asset, model_info, codename, serial_number, unit_id) =
-                if let Some(model) = paired.model_info.as_ref() {
-                    let asset = resolver.resolve(model, paired.codename.as_deref());
-                    (
-                        model.model_key(),
-                        asset,
-                        Some(model.clone()),
-                        paired.codename.clone(),
-                        model.serial_number.clone(),
-                        model.unit_id,
-                    )
-                } else {
-                    // No HID++ 2.0 model info — HID++ 1.0 device or feature walk
-                    // timed out. Surface the device anyway using the wpid (or slot
-                    // as a last-resort model key) so it appears in the gallery
-                    // with a stable display fallback.
-                    let key = paired.wpid.map_or_else(
-                        || format!("slot{}", paired.slot),
-                        |w| format!("wpid{w:04x}"),
-                    );
-                    (key, None, None, paired.codename.clone(), None, [0u8; 4])
-                };
-            let stable_id = DeviceStableId::from_parts(
-                route.as_ref(),
-                paired.slot,
-                serial_number.as_deref(),
-                unit_id,
-            );
-            let identity = RouteIdentity::from_parts(serial_number.as_deref(), unit_id);
-            let (config_key, persistent) = config
-                .resolve_device_key(&stable_id, paired.online.then_some(&identity))
-                .map_or_else(
-                    || (stable_id.runtime_key(), false),
-                    |key| (key.into_string(), true),
-                );
-            let canonical_key =
-                canonical_device_key(&stable_id, paired.online.then_some(&identity))
-                    .map(PhysicalDeviceKey::into_string);
-            let route_key = stable_id.route_key();
-
-            let display_name = asset
-                .as_ref()
-                .map(|a| a.display_name.clone())
-                .or_else(|| paired.codename.as_deref().map(prettify_codename))
-                .unwrap_or_else(|| {
-                    tr!("device.receiver_slot_number", number => paired.slot.to_string())
-                        .to_string()
-                });
-            let kind = effective_kind(paired.kind, asset.as_ref().and_then(|a| a.kind));
-            list.push(DeviceRecord {
-                config_key,
-                canonical_key,
-                persistent,
-                route_key,
-                model_key,
-                model_name: display_name.clone(),
-                display_name,
-                asset,
-                model_info,
-                codename,
-                serial_number,
-                unit_id,
-                driver_id: None,
-                registry_model_id: None,
-                route,
-                capture_id: None,
-                kind,
-                capabilities: paired.capabilities,
-                light_capabilities: None,
-                slot: paired.slot,
-                online: paired.online,
-                battery: paired.battery.clone(),
-                settings_revision: paired.settings_revision,
-            });
+            list.push(paired_record(inv, paired, resolver, config));
         }
     }
+    let folded_keys = collapse_duplicate_pairings(&mut list, config);
     append_standalone(&mut list, standalone, resolver, config);
     #[cfg(debug_assertions)]
     if std::env::var_os("OPENLOGI_DEMO_KEYBOARD").is_some() {
@@ -289,13 +414,10 @@ pub(super) fn build_device_list(
         .filter_map(|inv| inv.receiver.unique_id.as_deref())
         .map(str::to_ascii_lowercase)
         .collect();
-    append_offline_known(
-        &mut list,
-        config.known_identities(),
-        resolver,
-        &present_receivers,
-        config,
-    );
+    let known = config
+        .known_identities()
+        .filter(|(key, _)| !folded_keys.contains(*key));
+    append_offline_known(&mut list, known, resolver, &present_receivers, config);
     // Cameras are UVC, not HID++, so they come from a parallel discovery path
     // (AVFoundation on macOS) rather than the receiver inventory. The caller
     // enumerates them off the UI thread — discovery is too slow for the render
@@ -307,6 +429,84 @@ pub(super) fn build_device_list(
     apply_custom_names(&mut list, config);
     sort_device_list(&mut list);
     list
+}
+
+/// Fold the offline slots that pair one physical device to the same receiver
+/// into a single card.
+///
+/// A receiver keeps a pairing until it is told to drop it, so pairing a
+/// device to it again leaves the old slot behind — answering with the same
+/// unit id, and with the same serial from the probe cache. Shown as is, one
+/// keyboard becomes three cards. The card that stays is the online slot, else
+/// the slot whose key is the device's own identity (the one that owns its
+/// settings), else a slot whose key holds saved settings, else the lowest
+/// slot; the other offline slots become its
+/// [`DeviceRecord::stale_pairings`]. An online duplicate is never folded: a
+/// live link is not a leftover. Slots on different receivers stay separate
+/// cards, since a second receiver can be a deliberate Easy-Switch host.
+///
+/// Returns the config keys of the folded slots, so a saved identity under one
+/// of them does not come back as an offline placeholder.
+fn collapse_duplicate_pairings(list: &mut Vec<DeviceRecord>, config: &Config) -> HashSet<String> {
+    let mut groups: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+    for (index, record) in list.iter().enumerate() {
+        let Some(
+            DeviceRoute::Bolt { receiver_uid, .. } | DeviceRoute::Unifying { receiver_uid, .. },
+        ) = &record.route
+        else {
+            continue;
+        };
+        let Some(identity) =
+            RouteIdentity::from_parts(record.serial_number.as_deref(), record.unit_id).config_key()
+        else {
+            continue;
+        };
+        groups
+            .entry((receiver_uid.to_ascii_lowercase(), identity))
+            .or_default()
+            .push(index);
+    }
+    let mut folded = HashSet::new();
+    for ((_, identity), members) in groups {
+        let Some(&keeper) = members.iter().max_by_key(|&&index| {
+            let record = &list[index];
+            (
+                record.is_online(),
+                record.config_key == identity,
+                config
+                    .devices
+                    .get(&record.config_key)
+                    .is_some_and(DeviceConfig::holds_settings),
+                std::cmp::Reverse(record.slot),
+            )
+        }) else {
+            continue;
+        };
+        let mut stale: Vec<usize> = members
+            .into_iter()
+            .filter(|&index| index != keeper && !list[index].is_online())
+            .collect();
+        if stale.is_empty() {
+            continue;
+        }
+        stale.sort_by_key(|&index| list[index].slot);
+        list[keeper].stale_pairings = stale
+            .iter()
+            .filter_map(|&index| list[index].route.clone())
+            .collect();
+        folded.extend(stale);
+    }
+    let folded_keys = folded
+        .iter()
+        .map(|&index| list[index].config_key.clone())
+        .collect();
+    let mut index = 0;
+    list.retain(|_| {
+        let keep = !folded.contains(&index);
+        index += 1;
+        keep
+    });
+    folded_keys
 }
 
 fn apply_custom_names(list: &mut [DeviceRecord], config: &Config) {
@@ -353,19 +553,23 @@ fn camera_record(camera: &Camera, resolver: &AssetResolver) -> DeviceRecord {
         asset,
         model_info: None,
         codename: None,
+        wpid: None,
         serial_number: camera.serial_number.clone(),
         unit_id: [0; 4],
         driver_id: None,
         registry_model_id: None,
         route: None,
+        receiver_brand: None,
         capture_id: Some(camera.unique_id.clone()),
         kind: DeviceKind::Camera,
         capabilities: None,
+        hidpp10: false,
         light_capabilities: None,
         slot: 0,
-        online: true,
+        presence: Presence::Listed(Link::Online),
         battery: None,
         settings_revision: 0,
+        stale_pairings: Vec::new(),
     }
 }
 
@@ -431,19 +635,23 @@ fn append_standalone(
             asset,
             model_info: None,
             codename: None,
+            wpid: None,
             serial_number: device.serial_number.clone(),
             unit_id: device.unit_id,
             driver_id: Some(device.driver_id.clone()),
             registry_model_id: device.registry_model_id.clone(),
             route,
+            receiver_brand: None,
             capture_id: None,
             kind: device.kind,
             capabilities: device.capabilities,
+            hidpp10: false,
             light_capabilities: device.light_capabilities,
             slot: openlogi_core::hid::DIRECT_DEVICE_INDEX,
-            online: device.online,
+            presence: Presence::listed(device.online),
             battery: None,
             settings_revision: 0,
+            stale_pairings: Vec::new(),
         });
     }
 }
@@ -630,19 +838,23 @@ fn offline_record(
         asset,
         model_info,
         codename: identity.codename.clone(),
+        wpid: None,
         serial_number: None,
         unit_id: [0; 4],
         driver_id: identity.driver_id.clone(),
         registry_model_id: identity.registry_model_id.clone(),
         route: None,
+        receiver_brand: None,
         capture_id: None,
         kind: identity.kind,
         capabilities: Some(identity.capabilities),
+        hidpp10: false,
         light_capabilities: identity.light_capabilities,
         slot: 0,
-        online: false,
+        presence: Presence::Listed(Link::Offline),
         battery: None,
         settings_revision: 0,
+        stale_pairings: Vec::new(),
     }
 }
 
@@ -687,6 +899,7 @@ pub(super) fn adopt_transient_record(known: &DeviceRecord, live: DeviceRecord) -
         asset: known.asset.clone().or(live.asset),
         model_info: known.model_info.clone().or(live.model_info),
         codename: known.codename.clone().or(live.codename),
+        wpid: live.wpid.or(known.wpid),
         serial_number: known.serial_number.clone().or(live.serial_number),
         unit_id: known.unit_id,
         driver_id: live.driver_id.or_else(|| known.driver_id.clone()),
@@ -694,6 +907,8 @@ pub(super) fn adopt_transient_record(known: &DeviceRecord, live: DeviceRecord) -
             .registry_model_id
             .or_else(|| known.registry_model_id.clone()),
         route: live.route,
+        // The family names the receiver behind `route`, so it travels with it.
+        receiver_brand: live.receiver_brand,
         capture_id: live.capture_id.or_else(|| known.capture_id.clone()),
         kind: if known.kind == DeviceKind::Unknown {
             live.kind
@@ -701,11 +916,13 @@ pub(super) fn adopt_transient_record(known: &DeviceRecord, live: DeviceRecord) -
             known.kind
         },
         capabilities: live.capabilities.or(known.capabilities),
+        hidpp10: live.hidpp10,
         light_capabilities: live.light_capabilities.or(known.light_capabilities),
         slot: live.slot,
-        online: live.online,
+        presence: live.presence,
         battery: live.battery.or_else(|| known.battery.clone()),
         settings_revision: live.settings_revision,
+        stale_pairings: live.stale_pairings,
     }
 }
 
@@ -734,8 +951,16 @@ pub(super) fn fold_by_inventory_key(
                 slot.insert(record);
             }
             Entry::Occupied(mut slot) => {
-                if record.online || !slot.get().online {
+                let mut record = record;
+                if record.is_online() || !slot.get().is_online() {
+                    let mut stale = std::mem::take(&mut slot.get_mut().stale_pairings);
+                    stale.append(&mut record.stale_pairings);
+                    record.stale_pairings = stale;
                     slot.insert(record);
+                } else {
+                    slot.get_mut()
+                        .stale_pairings
+                        .append(&mut record.stale_pairings);
                 }
             }
         }
@@ -782,34 +1007,40 @@ fn demo_keyboard() -> DeviceRecord {
         asset: None,
         model_info: None,
         codename: None,
+        wpid: None,
         serial_number: None,
         unit_id: [0; 4],
         driver_id: None,
         registry_model_id: None,
         route: None,
+        receiver_brand: None,
         capture_id: None,
         kind: DeviceKind::Keyboard,
         capabilities: Some(Capabilities {
             lighting: true,
             ..Capabilities::default()
         }),
+        hidpp10: false,
         light_capabilities: None,
         slot: 0,
-        online: true,
+        presence: Presence::Listed(Link::Online),
         battery: None,
         settings_revision: 0,
+        stale_pairings: Vec::new(),
     }
 }
 
 /// Last step of the device-kind precedence chain:
 ///
-/// > **asset registry** > HID++ `0x0005` > Bolt pairing register
+/// > **asset registry** > HID++ `0x0005` > register
 ///
-/// The two HID++ sources are already folded into `hid_kind` by
-/// `resolve_device_kind` (`crates/openlogi-hid/src/inventory/mappings.rs`); this applies
-/// the final override. Adding a kind source means slotting it into this one
-/// chain — here if it should beat the HID++ sources, in `resolve_device_kind`
-/// otherwise — and updating both docs.
+/// where *register* is the Bolt pairing register for receiver-attached
+/// devices and the curated identity registry (`direct_identity_kind`) on the
+/// direct path. The two HID++ sources are already folded into `hid_kind` by
+/// `resolve_device_kind` (`crates/openlogi-device/src/inventory/mappings.rs`);
+/// this applies the final override. Adding a kind source means slotting it
+/// into this one chain — here if it should beat the HID++ sources, in
+/// `resolve_device_kind` otherwise — and updating both docs.
 ///
 /// The registry type wins because it is per-model and human-maintained, so a
 /// device that matched a known depot is classified by what that model *is* —
@@ -842,31 +1073,6 @@ pub(super) fn pick_initial_device(list: &[DeviceRecord], saved: Option<&str>) ->
                 .position(|record| record.is_persistent() && record.config_key == key)
         })
         .unwrap_or(0)
-}
-
-/// Tidy a raw HID++ codename for display when no curated asset name exists.
-/// Logitech reports gaming codenames in ALL CAPS (e.g. `"G513 RGB MECHANICAL
-/// GAMING KEYBOARD"`); title-case each word so it reads like the asset names
-/// (`"MX Master 3S"`) instead of shouting, while keeping model numbers (tokens
-/// with a digit, e.g. `G513`) and short acronyms (`RGB`, `TKL`, `SE`) as-is.
-/// Codenames already in mixed case are returned unchanged.
-fn prettify_codename(raw: &str) -> String {
-    if raw.chars().any(char::is_lowercase) {
-        return raw.to_string();
-    }
-    raw.split_whitespace()
-        .map(|word| {
-            if word.len() <= 3 || word.bytes().any(|b| b.is_ascii_digit()) {
-                word.to_string()
-            } else {
-                let mut chars = word.chars();
-                chars.next().map_or_else(String::new, |first| {
-                    first.to_uppercase().collect::<String>() + &chars.as_str().to_lowercase()
-                })
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 #[cfg(test)]

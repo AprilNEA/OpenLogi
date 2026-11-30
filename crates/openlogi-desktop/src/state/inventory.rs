@@ -10,17 +10,16 @@ use tracing::debug;
 
 use crate::services::assets::AssetResolver;
 use crate::services::assets::sync::{AssetTarget, model_key};
-use crate::services::ipc::{UnpairDevice, UnpairFailure};
+use crate::services::ipc::{UnpairDevice, UnpairFailure, UnpairIntent};
 use crate::state::devices::{
     DeviceRecord, adopt_transient_record, build_device_list, direct_key_prefix,
-    fold_by_inventory_key, record_wire_pid, sort_device_list,
+    fold_by_inventory_key, persisted_display_name, record_wire_pid, sort_device_list,
 };
 
 use super::device_key::DeviceKey;
-use super::device_session::DeviceSession;
 use super::events::StateEvents;
 use super::load::Load;
-use super::{AppState, INVENTORY_MISS_GRACE, StateEvent};
+use super::{AppState, StateEvent};
 
 impl AppState {
     /// Every known device model that can be resolved to an asset depot.
@@ -67,11 +66,9 @@ impl AppState {
         cameras: &[openlogi_camera::Camera],
     ) -> StateEvents {
         let new_list = build_device_list(inventories, standalone, resolver, &self.config, cameras);
-        // Adoption runs before anything else touches the config. Only an
-        // online record's identity was actually read this snapshot, so only an
-        // online sighting can attribute its route to a device with confidence
-        // — an offline route/identity pairing would be a guess. The agent
-        // never writes config, so the GUI is the only adopter.
+        // Adoption runs before anything else touches the config, and only for
+        // a record the snapshot read online (`DeviceRecord::sighting_key`).
+        // The agent never writes config, so the GUI is the only adopter.
         //
         // Ordering is load-bearing: `persist_identities` keys off each
         // record's `config_key`, so running it first would write a bare
@@ -86,11 +83,10 @@ impl AppState {
         //
         // The rebuild only fixes `new_list`; `merge_inventory_snapshot` below
         // can still re-inject a grace-kept record naming the consumed key
-        // from `self.device_list`. What actually keeps that record from
-        // getting a bare entry written back under it is that
-        // `persist_identities`' `if !record.online { continue; }` (below)
-        // skips it — a grace-kept record is never online. That guard existing
-        // for its own reason is what this rebuild silently depends on.
+        // from the previous list — even one still shown online. What keeps
+        // that record from getting a bare entry written back under it is
+        // that `persist_identities` writes only a record's `sighting_key`,
+        // and a grace-kept `Presence` is never a sighting.
         let new_list = if adopted {
             build_device_list(inventories, standalone, resolver, &self.config, cameras)
         } else {
@@ -125,8 +121,16 @@ impl AppState {
         // nobody thought to add — `battery` and the resolved `asset` were
         // both being swallowed here. Structural comparison also makes the
         // guard immune to new fields, which is what an allowlist can never
-        // be.
-        if merged_list == self.devices.records {
+        // be. The one exception is a grace-kept card's miss count: nothing
+        // renders it, but the next merge counts on from it, so it is kept
+        // without reporting a change.
+        if merged_list.len() == self.devices.records.len()
+            && merged_list
+                .iter()
+                .zip(&self.devices.records)
+                .all(|(new, old)| new.shows_as(old))
+        {
+            self.devices.records = merged_list;
             return StateEvents::none();
         }
 
@@ -158,6 +162,17 @@ impl AppState {
             .map(DeviceRecord::device_key)
             .collect();
         let settings_moved = settings_moved(&self.devices.records, &merged_list);
+        let reconnected = reconnected(&self.devices.records, &merged_list);
+        let disable_keys_invalidated: Vec<DeviceKey> = merged_list
+            .iter()
+            .filter(|new| {
+                self.devices.records.iter().any(|old| {
+                    old.config_key == new.config_key
+                        && (old.route != new.route || old.is_online() != new.is_online())
+                })
+            })
+            .map(DeviceRecord::device_key)
+            .collect();
 
         self.devices.replace(merged_list, new_index);
         for key in &rerouted {
@@ -169,6 +184,15 @@ impl AppState {
         for key in &settings_moved {
             // The old readings stay on screen until the device answers.
             self.pointer.reads.revalidate_device_settings(key);
+            self.disable_keys_reads.revalidate_device_settings(key);
+        }
+        for key in &reconnected {
+            self.pointer_speed_reconnected(key);
+            self.sidetone_reconnected(key);
+            self.force_sensing_reconnected(key);
+        }
+        for key in &disable_keys_invalidated {
+            self.invalidate_disable_keys(key);
         }
         let present: HashSet<_> = self
             .devices
@@ -178,6 +202,8 @@ impl AppState {
             .collect();
         self.pointer
             .reads
+            .retain_present(|key| present.contains(key));
+        self.disable_keys_reads
             .retain_present(|key| present.contains(key));
         // The active device may have changed (selection fell back to index 0
         // when the previous one vanished); re-seed the displayed DPI so it
@@ -195,54 +221,42 @@ impl AppState {
         let mut by_key = fold_by_inventory_key(new_list);
         let mut adopted = self.adopt_transient_records(&mut by_key);
         let mut merged = Vec::with_capacity(by_key.len().max(self.devices.records.len()));
+        let folded_routes: Vec<DeviceRoute> = by_key
+            .values()
+            .flat_map(|record| record.stale_pairings.iter().cloned())
+            .collect();
 
         for previous in &self.devices.records {
             let inv = previous.inventory_key();
-            let key = previous.device_key();
-            if let Some(record) = by_key.remove(&inv) {
-                clear_inventory_misses(&mut self.devices.sessions, &key);
+            // Listed again: the snapshot's record replaces the previous one
+            // whole, presence included, which ends any grace it was in.
+            if let Some(record) = by_key.remove(&inv).or_else(|| adopted.remove(&inv)) {
                 merged.push(record);
                 continue;
             }
 
-            if let Some(record) = adopted.remove(&inv) {
-                clear_inventory_misses(&mut self.devices.sessions, &key);
-                merged.push(record);
+            // A slot the snapshot folded into another card as a leftover
+            // pairing is not missing; grace-keeping it would bring back the
+            // duplicate card the fold removed.
+            if previous
+                .route
+                .as_ref()
+                .is_some_and(|route| folded_routes.contains(route))
+            {
                 continue;
             }
 
-            // An all-zero direct unit id is only a transient probe result. If
-            // the next snapshot resolves a physical serial/unit key, retaining
-            // this record through the normal miss grace would show both cards.
-            if !previous.is_persistent() {
-                clear_inventory_misses(&mut self.devices.sessions, &key);
-                continue;
-            }
-
-            // Cameras reappear under a new capture id after a port change —
-            // do not grace-keep a stale cam-live entry beside the new one.
-            if previous.kind == openlogi_core::device::DeviceKind::Camera {
-                clear_inventory_misses(&mut self.devices.sessions, &key);
-                continue;
-            }
-
-            let entry = self.devices.sessions.entry(key).or_default();
-            entry.inventory_misses = entry.inventory_misses.saturating_add(1);
-            let misses = entry.inventory_misses;
-            if misses <= INVENTORY_MISS_GRACE {
+            if let Some(kept) = previous.missed() {
                 debug!(
                     key = %inv,
-                    misses,
+                    presence = ?kept.presence,
                     "keeping device through transient inventory miss"
                 );
-                merged.push(previous.clone());
+                merged.push(kept);
             }
         }
 
-        for record in by_key.into_values() {
-            clear_inventory_misses(&mut self.devices.sessions, &record.device_key());
-            merged.push(record);
-        }
+        merged.extend(by_key.into_values());
         // Adopted records whose known card was never in the previous list
         // (identity known only from config) still belong in the gallery.
         merged.extend(adopted.into_values());
@@ -315,7 +329,7 @@ impl AppState {
             // be the *other* same-model device.
             let mut candidates: Vec<String> = by_key
                 .iter()
-                .filter(|(_, record)| same_wire(record) && !record.online)
+                .filter(|(_, record)| same_wire(record) && !record.is_online())
                 .map(|(k, _)| k.clone())
                 .collect();
             for previous in &self.devices.records {
@@ -330,7 +344,7 @@ impl AppState {
                 if candidates.is_empty()
                     && by_key
                         .iter()
-                        .any(|(_, record)| same_wire(record) && record.online)
+                        .any(|(_, record)| same_wire(record) && record.is_online())
                 {
                     by_key.remove(&key);
                 }
@@ -379,6 +393,9 @@ impl AppState {
             ) {
                 self.retry_smartshift(&key);
             }
+            if matches!(self.disable_keys_reads.load(&key), Load::Failed(_)) {
+                self.disable_keys_reads.retry(&key);
+            }
         }
         // The pointer editor value follows the active device; adopt the newly
         // selected device's known DPI so the panel doesn't keep showing the
@@ -414,7 +431,9 @@ impl super::AppState {
     /// once the receiver has answered. A connected receiver lists every slot
     /// it pairs, so a card without a route is one whose receiver is absent:
     /// there is nothing to unpair, and once the receiver returns its slot
-    /// shows again with a route to unpair through.
+    /// shows again with a route to unpair through. The card's leftover slots
+    /// ([`DeviceRecord::stale_pairings`]) are unpaired first, one at a time,
+    /// so none of them returns as a card without its settings.
     pub(crate) fn forget_device(&mut self, record_key: &str) -> StateEvents {
         let Some(record) = self
             .devices
@@ -424,7 +443,7 @@ impl super::AppState {
         else {
             return StateEvents::none();
         };
-        if record.online {
+        if record.is_online() {
             return StateEvents::none();
         }
         let config_key = record.persistent_config_key().map(str::to_string);
@@ -433,11 +452,31 @@ impl super::AppState {
         else {
             return self.drop_device(record_key, config_key.as_deref());
         };
-        let name = record.display_name.clone();
+        let mut pending = record.stale_pairings.clone();
+        pending.push(route);
+        self.send_forget_unpair(record_key.to_string(), config_key, pending)
+    }
+
+    /// Ask the receiver to drop the first of `pending`, carrying the rest so
+    /// [`Self::apply_unpaired`] can continue once it is gone.
+    fn send_forget_unpair(
+        &mut self,
+        record_key: String,
+        config_key: Option<String>,
+        mut pending: Vec<DeviceRoute>,
+    ) -> StateEvents {
+        if pending.is_empty() {
+            return StateEvents::none();
+        }
+        let route = pending.remove(0);
+        let name = self.record_name(&record_key);
         if self.send_ipc(UnpairDevice {
             route,
-            record_key: record_key.to_string(),
-            config_key,
+            intent: UnpairIntent::Forget {
+                record_key,
+                config_key,
+                pending,
+            },
         }) {
             StateEvents::none()
         } else {
@@ -446,6 +485,78 @@ impl super::AppState {
                 failure: UnpairFailure::AgentUnreachable,
             }
             .into()
+        }
+    }
+
+    /// The display name of `record_key`'s card, or the key itself once the
+    /// card is gone.
+    fn record_name(&self, record_key: &str) -> String {
+        self.devices
+            .records
+            .iter()
+            .find(|record| record.record_key() == record_key)
+            .map_or_else(
+                || record_key.to_string(),
+                |record| record.display_name.clone(),
+            )
+    }
+
+    /// Ask the receiver to drop every leftover slot folded into
+    /// `record_key`'s card ([`DeviceRecord::stale_pairings`]). The device, its
+    /// card, and its settings stay; once the receiver lets a slot go, the
+    /// agent's next inventory stops listing it.
+    pub(crate) fn remove_stale_pairings(&mut self, record_key: &str) -> StateEvents {
+        let Some(record) = self
+            .devices
+            .records
+            .iter()
+            .find(|record| record.record_key() == record_key)
+        else {
+            return StateEvents::none();
+        };
+        let name = record.display_name.clone();
+        let routes = record.stale_pairings.clone();
+        for route in routes {
+            let sent = self.send_ipc(UnpairDevice {
+                route,
+                intent: UnpairIntent::StalePairing { name: name.clone() },
+            });
+            if !sent {
+                return StateEvent::StalePairingRemovalFailed {
+                    name,
+                    failure: UnpairFailure::AgentUnreachable,
+                }
+                .into();
+            }
+        }
+        StateEvents::none()
+    }
+
+    /// The receiver's answer to an [`UnpairDevice`], dispatched on what the
+    /// removal was for.
+    pub(crate) fn apply_unpaired(
+        &mut self,
+        route: &DeviceRoute,
+        intent: UnpairIntent,
+        result: Result<(), UnpairFailure>,
+    ) -> StateEvents {
+        match intent {
+            UnpairIntent::Forget {
+                record_key,
+                config_key,
+                pending,
+            } if result.is_ok() && !pending.is_empty() => {
+                self.send_forget_unpair(record_key, config_key, pending)
+            }
+            UnpairIntent::Forget {
+                record_key,
+                config_key,
+                ..
+            } => self.apply_device_unpaired(&record_key, route, config_key.as_deref(), result),
+            UnpairIntent::StalePairing { name } => match result {
+                Ok(()) => StateEvents::none(),
+                Err(failure) => StateEvent::StalePairingRemovalFailed { name, failure }.into(),
+            },
         }
     }
 
@@ -466,18 +577,11 @@ impl super::AppState {
         match result {
             Ok(()) if self.device_is_back(record_key, route, config_key) => StateEvents::none(),
             Ok(()) => self.drop_device(record_key, config_key),
-            Err(failure) => {
-                let name = self
-                    .devices
-                    .records
-                    .iter()
-                    .find(|record| record.record_key() == record_key)
-                    .map_or_else(
-                        || record_key.to_string(),
-                        |record| record.display_name.clone(),
-                    );
-                StateEvent::DeviceRemovalFailed { name, failure }.into()
+            Err(failure) => StateEvent::DeviceRemovalFailed {
+                name: self.record_name(record_key),
+                failure,
             }
+            .into(),
         }
     }
 
@@ -491,8 +595,8 @@ impl super::AppState {
         config_key: Option<&str>,
     ) -> bool {
         self.devices.records.iter().any(|record| {
-            record.online
-                && record.route.as_ref() != Some(unpaired)
+            record.is_online()
+                && record.addressable_route() != Some(unpaired)
                 && (record.record_key() == record_key
                     || config_key.is_some_and(|key| record.persistent_config_key() == Some(key)))
         })
@@ -530,6 +634,7 @@ impl super::AppState {
         self.devices.replace(records, selected);
         self.devices.sessions.remove(&device_key);
         self.pointer.reads.remove(&device_key);
+        self.disable_keys_reads.forget(&device_key);
         StateEvent::InventoryChanged.into()
     }
 }
@@ -537,18 +642,27 @@ impl super::AppState {
 pub(super) fn persist_identities(config: &mut Config, list: &[DeviceRecord]) -> bool {
     let mut changed = false;
     for record in list {
-        if !record.online {
-            continue;
-        }
-        let Some(config_key) = record.persistent_config_key() else {
+        let Some(config_key) = record.sighting_key() else {
             continue;
         };
         let capabilities = record.capabilities.unwrap_or_default();
         if record.light_capabilities.is_none() && record.capabilities.is_none() {
             continue;
         }
+        // This runs before the asset resolver has necessarily filled
+        // `record.asset`; `model_name` is then the firmware codename, not the
+        // product name. Keep the name a previous pass persisted so a slow or
+        // offline asset catalog cannot downgrade the device (and the card or
+        // tray that read the same config) back to that codename.
+        let persisted_name =
+            persisted_display_name(config, config_key, record.canonical_key.as_deref());
+        let display_name = if record.asset.is_some() && !record.model_name.trim().is_empty() {
+            record.model_name.clone()
+        } else {
+            persisted_name.unwrap_or_else(|| record.model_name.clone())
+        };
         let identity = DeviceIdentity {
-            display_name: record.model_name.clone(),
+            display_name,
             kind: record.kind,
             capabilities,
             light_capabilities: record.light_capabilities,
@@ -566,7 +680,8 @@ pub(super) fn persist_identities(config: &mut Config, list: &[DeviceRecord]) -> 
     changed
 }
 
-/// Fold every online, persistent record's route into its canonical config
+/// Fold the route of every record the snapshot read online under a
+/// persistent key ([`DeviceRecord::sighting_key`]) into its canonical config
 /// entry, so a device reached both ways in one snapshot resolves to the one
 /// entry its settings actually live under.
 ///
@@ -587,16 +702,12 @@ pub(super) fn persist_identities(config: &mut Config, list: &[DeviceRecord]) -> 
 /// fold the legacy entry onto itself and the branch would never converge.
 pub(super) fn adopt_routes(config: &mut Config, list: &[DeviceRecord]) -> bool {
     let mut route_counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for record in list {
-        if record.is_persistent() && record.online {
-            *route_counts.entry(record.route_key.as_str()).or_insert(0) += 1;
-        }
+    let sightings = || list.iter().filter(|record| record.sighting_key().is_some());
+    for record in sightings() {
+        *route_counts.entry(record.route_key.as_str()).or_insert(0) += 1;
     }
     let mut adopted = false;
-    for record in list {
-        if !record.is_persistent() || !record.online {
-            continue;
-        }
+    for record in sightings() {
         if route_counts
             .get(record.route_key.as_str())
             .is_some_and(|&count| count > 1)
@@ -633,13 +744,17 @@ pub(super) fn settings_moved(old: &[DeviceRecord], new: &[DeviceRecord]) -> Vec<
         .collect()
 }
 
-/// Reset `key`'s consecutive-miss counter — the device was just confirmed
-/// present (live, adopted, or freshly appeared) or is a kind that never earns
-/// grace (transient, camera). Leaves the rest of the device's session row
-/// untouched. A free function, not an `AppState` method, so callers can hold
-/// it alongside a live borrow of the device catalog.
-fn clear_inventory_misses(sessions: &mut BTreeMap<DeviceKey, DeviceSession>, key: &DeviceKey) {
-    if let Some(entry) = sessions.get_mut(key) {
-        entry.inventory_misses = 0;
-    }
+/// The devices in `new` that came back online since `old`: offline before,
+/// or online on another route. The agent writes their saved settings again
+/// when they connect.
+pub(super) fn reconnected(old: &[DeviceRecord], new: &[DeviceRecord]) -> Vec<DeviceKey> {
+    new.iter()
+        .filter(|new| {
+            new.is_online()
+                && old.iter().any(|old| {
+                    old.config_key == new.config_key && (!old.is_online() || old.route != new.route)
+                })
+        })
+        .map(DeviceRecord::device_key)
+        .collect()
 }

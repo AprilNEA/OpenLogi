@@ -18,7 +18,7 @@ use crate::agent;
 
 mod output;
 mod persistence;
-use output::{ApiError, devices, envelope, inventory_health, select_device};
+use output::{ApiError, devices, envelope, inventory_health, select_device, virtual_keyboard};
 use persistence::Save;
 
 /// Options shared by the JSON automation commands.
@@ -199,19 +199,14 @@ async fn execute(
             "hook_installed": snapshot.status.hook_installed,
             "hid_open_failures": snapshot.status.hid_open_failures,
             "launch_at_login": snapshot.status.launch_at_login,
+            "virtual_keyboard": virtual_keyboard(snapshot.status.virtual_keyboard),
         })),
         ApiCommand::Devices => Ok(json!({
             "inventory": inventory_health(snapshot.status.inventory),
             "devices": devices(&snapshot),
         })),
         ApiCommand::Dpi { device, set } => {
-            dpi(
-                client,
-                select_device(&snapshot, &device)?,
-                set,
-                save.as_mut(),
-            )
-            .await
+            dpi(client, select_device(&snapshot, &device)?, set).await
         }
         ApiCommand::Smartshift(args) => smartshift(client, &snapshot, &args, save.as_mut()).await,
         ApiCommand::FnLock { device, set } => {
@@ -240,7 +235,7 @@ async fn execute(
                 ));
             }
             let keep = set.is_on();
-            save.keep_os_layout(keep);
+            save.keep_os_layout(keep)?;
             Ok(json!({
                 "device": device,
                 "persistence": "not_saved",
@@ -288,12 +283,12 @@ async fn fn_lock(
         Some(set) => {
             let requested = set.is_on();
             if let Some(save) = save {
-                save.fn_lock(requested);
+                save.fn_lock(requested)?;
             }
             let observed =
                 agent::call(client.set_fn_lock(context::current(), route, requested)).await??;
-            // A superseded agent request reads instead of writing; Ok alone
-            // does not guarantee that our requested state won.
+            // A superseded request answers `WriteSuperseded`; a keyboard
+            // that answers with another state did not take the requested one.
             if observed.fn_lock != requested {
                 return Err(ApiError::new(
                     "readback_mismatch",
@@ -312,11 +307,12 @@ async fn fn_lock(
     }))
 }
 
+/// Read the DPI, or set it to `set` first and check that it took. A save
+/// staged the requested DPI when it was prepared.
 async fn dpi(
     client: &AgentClient,
     route: DeviceRoute,
     set: Option<u16>,
-    save: Option<&mut Save>,
 ) -> Result<Value, ApiError> {
     let device = route.to_string();
     let mut info = agent::call(client.read_dpi(context::current(), route.clone())).await??;
@@ -327,9 +323,6 @@ async fn dpi(
                 "invalid_value",
                 "DPI is not in the device-reported supported values",
             ));
-        }
-        if let Some(save) = save {
-            save.dpi(requested);
         }
         agent::call(client.set_dpi(context::current(), route.clone(), requested)).await??;
         info = agent::call(client.read_dpi(context::current(), route)).await??;
@@ -366,7 +359,7 @@ async fn report_rate(
             ));
         }
         if let Some(save) = save {
-            save.report_rate(requested);
+            save.report_rate(requested)?;
         }
         info = agent::call(client.set_report_rate(context::current(), route, requested)).await??;
         // A superseded agent request reads instead of writing; Ok alone does
@@ -489,7 +482,8 @@ impl From<WriteError> for ApiError {
             WriteError::FeatureUnsupported { .. }
             | WriteError::LightUnsupported { .. }
             | WriteError::HapticWaveformUnsupported { .. }
-            | WriteError::HostRenameUnsupported => "unsupported_feature",
+            | WriteError::HostRenameUnsupported
+            | WriteError::ForceSensingUnchangeable => "unsupported_feature",
             WriteError::DeviceNotFound => "device_not_found",
             WriteError::DeviceUnreachable { .. } => "device_offline",
             WriteError::AgentUnavailable => "agent_unavailable",
@@ -503,7 +497,8 @@ impl From<WriteError> for ApiError {
             | WriteError::HostNameRejected { .. } => "invalid_value",
             WriteError::DpiNotApplied { .. }
             | WriteError::ReportRateNotApplied { .. }
-            | WriteError::HostNameNotApplied { .. } => "readback_mismatch",
+            | WriteError::HostNameNotApplied { .. }
+            | WriteError::ForceSensingNotApplied { .. } => "readback_mismatch",
             _ => "device_error",
         };
         Self::new(code, error.to_string())
