@@ -9,8 +9,8 @@
 //! exposes exact device-supported values once the list is known.
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement,
-    Render, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement, Render, Styled, Subscription, Window, div, px,
 };
 use gpui_kit::component::{
     Icon, IconName, Selectable as _, Sizable as _,
@@ -32,17 +32,21 @@ use crate::ui::slider_row::SliderRow;
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{self, Palette, Typography as _};
 
+/// The panel's mutually exclusive control modes.
+#[derive(Default)]
+enum DpiPanelMode {
+    #[default]
+    Unavailable,
+    PointerSpeed(Option<PointerSpeedSlider>),
+    FixedDpi,
+    AdjustableDpi {
+        slider: DpiSlider,
+        numeric: Option<DpiNumericInput>,
+    },
+}
+
 pub struct DpiPanel {
-    /// Rebuilt whenever the selected device or its reported range changes,
-    /// because a slider's range is fixed when it is built.
-    slider: Option<DpiSlider>,
-    /// The numeric field beside the slider, letting an exact value be typed
-    /// instead of dragged. Keyed by device like the slider, but reused across
-    /// capability re-reads for the same device since only its displayed text
-    /// needs to track those, not its identity.
-    numeric: Option<DpiNumericInput>,
-    /// The pointer-speed slider of a mouse without adjustable DPI.
-    pointer_speed: Option<PointerSpeedSlider>,
+    mode: DpiPanelMode,
     _state_obs: Subscription,
 }
 
@@ -50,6 +54,8 @@ struct DpiNumericInput {
     key: DeviceKey,
     state: Entity<InputState>,
     text: FieldText,
+    /// While a commit rewrites the field, ignore the `Change` that follows.
+    syncing_commit: bool,
     _sub: Subscription,
 }
 
@@ -122,15 +128,13 @@ impl DpiPanel {
         });
 
         Self {
-            slider: None,
-            numeric: None,
-            pointer_speed: None,
+            mode: DpiPanelMode::Unavailable,
             _state_obs: state_obs,
         }
     }
 
     fn ensure_slider(
-        &mut self,
+        current: &mut DpiSlider,
         key: &DeviceKey,
         capabilities: &DpiCapabilities,
         dpi: Dpi,
@@ -142,11 +146,7 @@ impl DpiPanel {
             max: capabilities.max(),
             step: capabilities.step_hint(),
         };
-        if let Some(current) = self
-            .slider
-            .as_ref()
-            .filter(|current| current.key == *key && current.shape == shape)
-        {
+        if current.key == *key && current.shape == shape {
             // Only re-seat the thumb when `dpi` resolves to a *different
             // supported value* than the thumb currently rests on. Comparing in
             // the device's supported space (not raw slider units) keeps a drag
@@ -162,7 +162,7 @@ impl DpiPanel {
             return;
         }
 
-        let slider = CommitSlider::previewing(
+        let commit_slider = CommitSlider::previewing(
             SliderRange::new(shape.min, shape.max).step(shape.step.into()),
             capabilities.nearest(dpi),
             cx,
@@ -185,11 +185,11 @@ impl DpiPanel {
                 AppState::apply(cx, |state| state.commit_dpi(dpi));
             },
         );
-        self.slider = Some(DpiSlider {
+        *current = DpiSlider {
             key: key.clone(),
             shape,
-            slider,
-        });
+            slider: commit_slider,
+        };
     }
 
     /// Build (or refresh) the numeric field beside the slider. Rebuilt only
@@ -199,7 +199,7 @@ impl DpiPanel {
     /// lands mid-edit, or the render between focus loss and the blur, must
     /// not replace what the user typed.
     fn ensure_numeric_input(
-        &mut self,
+        current: &mut Option<DpiNumericInput>,
         key: &DeviceKey,
         capabilities: &DpiCapabilities,
         dpi: Dpi,
@@ -208,13 +208,13 @@ impl DpiPanel {
     ) {
         let text = capabilities.nearest(dpi).to_string();
 
-        if let Some(current) = self.numeric.as_ref().filter(|current| current.key == *key) {
-            let focused = current.state.focus_handle(cx).is_focused(window);
-            if current.text == FieldText::Device
+        if let Some(field) = current.as_ref().filter(|field| field.key == *key) {
+            let focused = field.state.focus_handle(cx).is_focused(window);
+            if field.text == FieldText::Device
                 && !focused
-                && current.state.read(cx).value().as_ref() != text.as_str()
+                && field.state.read(cx).value().as_ref() != text.as_str()
             {
-                current.state.update(cx, |state, cx| {
+                field.state.update(cx, |state, cx| {
                     state.set_value(text, window, cx);
                 });
             }
@@ -237,17 +237,98 @@ impl DpiPanel {
                 InputEvent::Focus => {}
             },
         );
-        self.numeric = Some(DpiNumericInput {
+        *current = Some(DpiNumericInput {
             key: key.clone(),
             state,
             text: FieldText::Device,
+            syncing_commit: false,
             _sub: sub,
         });
     }
 
+    fn sync_dpi_controls(
+        &mut self,
+        snapshot: &DpiPanelSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match (&snapshot.status, snapshot.device_key.as_ref()) {
+            (DpiLoad::Ready(info), Some(_))
+                if info.capabilities.min() == info.capabilities.max() =>
+            {
+                self.mode = DpiPanelMode::FixedDpi;
+            }
+            (DpiLoad::Ready(info), Some(key)) => {
+                let seeded = match std::mem::replace(&mut self.mode, DpiPanelMode::Unavailable) {
+                    DpiPanelMode::AdjustableDpi { slider, numeric } if slider.key == *key => {
+                        DpiPanelMode::AdjustableDpi { slider, numeric }
+                    }
+                    _ => DpiPanelMode::AdjustableDpi {
+                        slider: Self::fresh_dpi_slider(key, &info.capabilities, snapshot.dpi, cx),
+                        numeric: None,
+                    },
+                };
+                self.mode = seeded;
+                if let DpiPanelMode::AdjustableDpi {
+                    ref mut slider,
+                    ref mut numeric,
+                } = self.mode
+                {
+                    Self::ensure_slider(slider, key, &info.capabilities, snapshot.dpi, window, cx);
+                    Self::ensure_numeric_input(
+                        numeric,
+                        key,
+                        &info.capabilities,
+                        snapshot.dpi,
+                        window,
+                        cx,
+                    );
+                }
+            }
+            _ => self.mode = DpiPanelMode::Unavailable,
+        }
+    }
+
+    fn fresh_dpi_slider(
+        key: &DeviceKey,
+        capabilities: &DpiCapabilities,
+        dpi: Dpi,
+        cx: &mut Context<Self>,
+    ) -> DpiSlider {
+        let shape = SliderShape {
+            min: capabilities.min(),
+            max: capabilities.max(),
+            step: capabilities.step_hint(),
+        };
+        let slider = CommitSlider::previewing(
+            SliderRange::new(shape.min, shape.max).step(shape.step.into()),
+            capabilities.nearest(dpi),
+            cx,
+            |_, dpi, cx| {
+                let dpi =
+                    AppState::try_read(cx).map_or(dpi, |state| state.normalize_active_dpi(dpi));
+                debug!(%dpi, "slider change → AppState.dpi");
+                AppState::apply(cx, |state| state.set_dpi_preview(dpi));
+            },
+            |_, dpi, cx| {
+                let dpi =
+                    AppState::try_read(cx).map_or(dpi, |state| state.normalize_active_dpi(dpi));
+                AppState::apply(cx, |state| state.commit_dpi(dpi));
+            },
+        );
+        DpiSlider {
+            key: key.clone(),
+            shape,
+            slider,
+        }
+    }
+
     /// The numeric field `input` belongs to, unless it was replaced since.
     fn numeric_for(&mut self, input: &Entity<InputState>) -> Option<&mut DpiNumericInput> {
-        self.numeric
+        let DpiPanelMode::AdjustableDpi { numeric, .. } = &mut self.mode else {
+            return None;
+        };
+        numeric
             .as_mut()
             .filter(|field| field.state.entity_id() == input.entity_id())
     }
@@ -255,6 +336,9 @@ impl DpiPanel {
     /// The user changed the field's text: keep it until Enter or blur.
     fn edit_numeric(&mut self, input: &Entity<InputState>) {
         if let Some(field) = self.numeric_for(input) {
+            if field.syncing_commit {
+                return;
+            }
             field.text = FieldText::Draft;
         }
     }
@@ -282,16 +366,31 @@ impl DpiPanel {
         let Some(typed) = field.take_draft(cx) else {
             return;
         };
-        let Some(dpi) = AppState::try_read(cx)
+        let Some((dpi, already)) = AppState::try_read(cx)
             .filter(|state| state.is_current_device(&key))
-            .map(|state| state.normalize_active_dpi(typed))
+            .and_then(|state| {
+                let caps = state.active_dpi_capabilities()?;
+                let range = SliderRange::new(caps.min(), caps.max()).step(caps.step_hint().into());
+                let dpi = state.normalize_active_dpi(range.clamp(typed));
+                Some((dpi, state.dpi() == dpi))
+            })
         else {
             debug!(key = %key, "numeric field left after a device switch — edit dropped");
             return;
         };
+        if already {
+            field.syncing_commit = true;
+            input.update(cx, |state, cx| state.set_value(dpi.to_string(), window, cx));
+            field.syncing_commit = false;
+            field.text = FieldText::Device;
+            return;
+        }
         debug!(%dpi, "numeric field commit → AppState.dpi");
         AppState::apply(cx, |state| state.commit_dpi(dpi));
+        field.syncing_commit = true;
         input.update(cx, |state, cx| state.set_value(dpi.to_string(), window, cx));
+        field.syncing_commit = false;
+        field.text = FieldText::Device;
     }
 }
 
@@ -299,12 +398,18 @@ impl Render for DpiPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = theme::palette(cx);
         let main = if let Some(facts) = PointerSpeedFacts::current(cx) {
-            self.slider = None;
-            self.numeric = None;
-            PointerSpeedSlider::sync(&mut self.pointer_speed, &facts, window, cx);
-            pointer_speed_section(facts, self.pointer_speed.as_ref(), pal)
+            if !matches!(self.mode, DpiPanelMode::PointerSpeed(_)) {
+                self.mode = DpiPanelMode::PointerSpeed(None);
+            }
+            let DpiPanelMode::PointerSpeed(slot) = &mut self.mode else {
+                unreachable!("mode was seeded to PointerSpeed");
+            };
+            PointerSpeedSlider::sync(slot, &facts, window, cx);
+            pointer_speed_section(facts, slot.as_ref(), pal)
         } else {
-            self.pointer_speed = None;
+            if matches!(self.mode, DpiPanelMode::PointerSpeed(_)) {
+                self.mode = DpiPanelMode::Unavailable;
+            }
             self.dpi_section(window, cx)
         };
         v_flex()
@@ -321,19 +426,7 @@ impl DpiPanel {
         let snapshot = dpi_panel_snapshot(cx);
         let pal = theme::palette(cx);
 
-        if let (DpiLoad::Ready(info), Some(key)) = (&snapshot.status, &snapshot.device_key) {
-            self.ensure_slider(key, &info.capabilities, snapshot.dpi, window, cx);
-            // A device with a single supported DPI has nothing to type either —
-            // `slider_element` shows a fixed-value line instead of a control.
-            if info.capabilities.min() == info.capabilities.max() {
-                self.numeric = None;
-            } else {
-                self.ensure_numeric_input(key, &info.capabilities, snapshot.dpi, window, cx);
-            }
-        } else {
-            self.slider = None;
-            self.numeric = None;
-        }
+        self.sync_dpi_controls(&snapshot, window, cx);
 
         // Highlight at most one chip: when several presets snap to the same
         // supported value as the current DPI, only the first is "active".
@@ -352,17 +445,25 @@ impl DpiPanel {
             .collect();
 
         let range_label = dpi_range_label(&snapshot.status, snapshot.reachable);
+        let (slider_state, numeric_input) = match &self.mode {
+            DpiPanelMode::AdjustableDpi { slider, numeric } => (
+                Some(slider.slider.slider()),
+                numeric.as_ref().map(|current| {
+                    div()
+                        .debug_selector(|| "dpi-numeric-input".into())
+                        .child(control_input(&current.state).w(px(64.)))
+                        .into_any_element()
+                }),
+            ),
+            _ => (None, None),
+        };
         let slider = slider_element(
             &snapshot.status,
-            self.slider.as_ref().map(|current| current.slider.slider()),
+            slider_state,
             snapshot.reachable,
             snapshot.device_key.clone(),
             pal,
         );
-        let numeric_input = self
-            .numeric
-            .as_ref()
-            .map(|current| control_input(&current.state).w(px(64.)).into_any_element());
         // The column holds the device's highest DPI; until the range is read,
         // the value shown is all there is to measure.
         let widest = match &snapshot.status {
@@ -599,17 +700,32 @@ fn add_preset_chip() -> impl IntoElement {
 }
 
 #[cfg(test)]
+impl DpiPanel {
+    fn numeric_field_state(&self) -> Entity<InputState> {
+        match &self.mode {
+            DpiPanelMode::AdjustableDpi {
+                numeric: Some(field),
+                ..
+            } => field.state.clone(),
+            _ => panic!("expected adjustable DPI controls with a numeric field"),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    use gpui::{FocusHandle, InteractiveElement as _, TestAppContext, VisualTestContext};
+    use gpui::{FocusHandle, Size, TestAppContext, VisualTestContext, size};
     use openlogi_core::config::Config;
+    use openlogi_core::config::UiScale;
     use openlogi_core::device::DeviceInventory;
     use openlogi_core::hid::DpiInfo;
     use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::*;
     use crate::services::assets::AssetResolver;
+    use crate::services::i18n::LOCALE_LOCK;
     use crate::services::ipc::{Command, SetDpi};
     use crate::state::Sources;
     use crate::state::tests::{KNOWN_MOUSE_KEY, direct_inventory};
@@ -653,6 +769,23 @@ mod tests {
             parse_dpi_input("99999999999999999999"),
             Some(Dpi::new(u16::MAX))
         );
+    }
+
+    /// `u32::parse` fails on this string; without the `u16` overflow branch
+    /// [`parse_dpi_input`] would return `None` and the commit would be dropped.
+    #[test]
+    fn only_u16_parsing_applies_an_overflowing_digit_string() {
+        const HUGE: &str = "99999999999999999999";
+        let _ = HUGE.parse::<u32>().unwrap_err();
+        assert_eq!(parse_dpi_input(HUGE), Some(Dpi::new(u16::MAX)));
+    }
+
+    #[test]
+    fn clamping_pulls_typed_values_inside_the_hardware_range() {
+        let caps = supported();
+        let range = SliderRange::new(caps.min(), caps.max()).step(caps.step_hint().into());
+        assert_eq!(range.clamp(Dpi::new(50)), caps.min());
+        assert_eq!(range.clamp(Dpi::new(50_000)), caps.max());
     }
 
     /// The DPI the known mouse reports before each field test.
@@ -736,7 +869,7 @@ mod tests {
     impl Render for PanelHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
-                .w(px(600.))
+                .size_full()
                 .child(self.panel.clone())
                 .child(div().size(px(10.)).track_focus(&self.elsewhere))
         }
@@ -751,29 +884,33 @@ mod tests {
 
     /// The panel in an active window, drawn once. Returns the window, the
     /// numeric field and the focus target outside the panel.
-    fn open_panel(
+    fn open_panel_at(
         cx: &mut TestAppContext,
+        scale: UiScale,
+        window_size: Size<gpui::Pixels>,
     ) -> (&mut VisualTestContext, Entity<InputState>, FocusHandle) {
         let (host, cx) = cx.add_window_view(|_, cx| PanelHost {
             panel: cx.new(DpiPanel::new),
             elsewhere: cx.focus_handle(),
         });
-        // An inactive window reports an empty focus path, so no blur at all.
-        cx.update(|window, _| window.activate_window());
+        cx.simulate_resize(window_size);
+        cx.update(|window, _| {
+            window.activate_window();
+            theme::apply_scale(window, scale);
+        });
         draw(cx);
         let (field, elsewhere) = cx.read(|cx| {
             let host = host.read(cx);
-            let field = host
-                .panel
-                .read(cx)
-                .numeric
-                .as_ref()
-                .expect("a mouse with a DPI range shows the field")
-                .state
-                .clone();
+            let field = host.panel.read(cx).numeric_field_state();
             (field, host.elsewhere.clone())
         });
         (cx, field, elsewhere)
+    }
+
+    fn open_panel(
+        cx: &mut TestAppContext,
+    ) -> (&mut VisualTestContext, Entity<InputState>, FocusHandle) {
+        open_panel_at(cx, UiScale::Normal, size(px(600.), px(400.)))
     }
 
     /// Move focus to `handle` and draw, as a click on another control does.
@@ -827,6 +964,10 @@ mod tests {
     /// what the user typed, not the value the field showed before.
     #[gpui::test]
     fn leaving_the_field_writes_the_typed_dpi(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rust_i18n::set_locale("en");
         let (mut receiver, _reads) = install_mice(cx);
         let (cx, field, elsewhere) = open_panel(cx);
         let mouse = selected_mouse(cx);
@@ -843,19 +984,18 @@ mod tests {
     /// shows the snapped value. The blur after it has no edit left to write.
     #[gpui::test]
     fn enter_writes_the_snapped_dpi_once(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rust_i18n::set_locale("en");
         let (mut receiver, _reads) = install_mice(cx);
         let (cx, field, elsewhere) = open_panel(cx);
         let mouse = selected_mouse(cx);
 
         type_in(cx, &field, "1733");
-        emit(
-            cx,
-            &field,
-            InputEvent::PressEnter {
-                secondary: false,
-                shift: false,
-            },
-        );
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        cx.run_until_parked();
 
         assert_eq!(dpi_writes(&mut receiver), [(mouse, Dpi::new(1750))]);
         assert_eq!(field_text(cx, &field), "1750");
@@ -871,6 +1011,10 @@ mod tests {
     /// the panel drew again, must not write the typed DPI to that mouse.
     #[gpui::test]
     fn a_blur_after_a_device_switch_writes_nothing(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rust_i18n::set_locale("en");
         let (mut receiver, _reads) = install_mice(cx);
         let (cx, field, _) = open_panel(cx);
 
@@ -886,6 +1030,61 @@ mod tests {
         assert!(
             dpi_writes(&mut receiver).is_empty(),
             "the other mouse keeps its DPI"
+        );
+    }
+
+    #[gpui::test]
+    fn typing_below_the_device_range_clamps_to_the_minimum(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rust_i18n::set_locale("en");
+        let (mut receiver, _reads) = install_mice(cx);
+        let (cx, field, elsewhere) = open_panel(cx);
+        let mouse = selected_mouse(cx);
+
+        type_in(cx, &field, "50");
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+
+        assert_eq!(dpi_writes(&mut receiver), [(mouse, Dpi::new(400))]);
+        focus(cx, &elsewhere);
+        assert_eq!(field_text(cx, &field), "400");
+    }
+
+    #[gpui::test]
+    fn typing_above_the_device_range_clamps_to_the_maximum(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rust_i18n::set_locale("en");
+        let (mut receiver, _reads) = install_mice(cx);
+        let (cx, field, _) = open_panel(cx);
+        let mouse = selected_mouse(cx);
+
+        type_in(cx, &field, "50000");
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+
+        assert_eq!(dpi_writes(&mut receiver), [(mouse, Dpi::new(3200))]);
+        assert_eq!(field_text(cx, &field), "3200");
+    }
+
+    #[gpui::test]
+    fn numeric_field_fits_in_the_minimum_window_at_extra_large_scale(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rust_i18n::set_locale("en");
+        let (_receiver, _reads) = install_mice(cx);
+        let window_size = size(px(720.), px(680.));
+        let (cx, _field, _) = open_panel_at(cx, UiScale::ExtraLarge, window_size);
+        let input = cx
+            .debug_bounds("dpi-numeric-input")
+            .expect("the numeric field renders");
+        assert!(
+            input.right() <= window_size.width,
+            "numeric field {input:?} must end inside the minimum window {window_size:?}"
         );
     }
 }
