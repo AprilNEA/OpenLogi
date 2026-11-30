@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, size};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use openlogi_core::binding::{Action, ActionRingDrop, KeyCombo, RingAction};
-use openlogi_core::config::Config;
+use openlogi_core::config::{Config, UiScale};
 
 use super::arrange::drop_at;
 use super::*;
@@ -71,6 +72,98 @@ fn draw_narrow_panel(cx: &mut TestAppContext) -> &mut VisualTestContext {
     cx.simulate_resize(size(px(800.), px(1200.)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx
+}
+
+/// The panel in a scrolling column, as the detail tab's body holds it.
+struct ScrollHost {
+    panel: Entity<ActionRingPanel>,
+}
+
+impl Render for ScrollHost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .id("ring-scroll-host")
+            .debug_selector(|| "ring-scroll-host".into())
+            .child(self.panel.clone())
+    }
+}
+
+const MIN_WINDOW_H: f32 = 680.;
+
+/// Scroll the host until `selector`'s bottom edge is inside the window.
+fn scroll_until_visible(
+    cx: &mut VisualTestContext,
+    selector: &'static str,
+) -> gpui::Bounds<Pixels> {
+    let host = cx
+        .debug_bounds("ring-scroll-host")
+        .expect("the scroll host renders");
+    for _ in 0..200 {
+        let bounds = cx.debug_bounds(selector).expect("the element renders");
+        if bounds.bottom() <= px(MIN_WINDOW_H) {
+            return bounds;
+        }
+        cx.simulate_event(gpui::ScrollEvent {
+            position: host.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-120.))),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    cx.debug_bounds(selector).expect("the element renders")
+}
+
+/// At the main window's minimum size and 125% scale, with the header
+/// wrapping above the ring, a drag still lands and the whole editor can be
+/// reached by scrolling.
+#[gpui::test]
+fn ring_arrangement_reaches_controls_in_scaled_minimum_window(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        let (commands, _) = tokio::sync::mpsc::unbounded_channel();
+        let resolver = AssetResolver::new();
+        let mice = [crate::state::tests::direct_inventory([
+            0xa3, 0x93, 0xca, 0xe0,
+        ])];
+        let state = cx.new(|_| {
+            AppState::new(Sources {
+                inventories: &mice,
+                ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+            })
+        });
+        AppState::set_global(state, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, cx| ScrollHost {
+        panel: cx.new(ActionRingPanel::new),
+    });
+    cx.simulate_resize(size(px(720.), px(MIN_WINDOW_H)));
+    cx.update(|window, cx| {
+        crate::ui::theme::apply_scale(window, UiScale::ExtraLarge);
+        window.draw(cx).clear(cx);
+    });
+
+    let bottom_slot = scroll_until_visible(cx, "ring-slot-Bottom");
+    assert!(
+        bottom_slot.top() >= px(0.),
+        "the whole ring fits the window"
+    );
+    drag(cx, "ring-slot-Top", 2.0, PREVIEW_RADIUS);
+    let actions = ring_actions(cx);
+    assert_eq!(actions[0], Some(Action::Paste), "Top took Right's action");
+    assert_eq!(actions[2], Some(Action::Cut), "Right took Top's action");
+
+    let panel = scroll_until_visible(cx, "action-ring-panel");
+    assert!(
+        panel.bottom() <= px(MIN_WINDOW_H),
+        "the editor's last control at {panel:?} scrolls into the window"
+    );
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
 }
 
 #[gpui::test]

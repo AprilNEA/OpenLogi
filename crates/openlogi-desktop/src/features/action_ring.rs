@@ -181,6 +181,7 @@ impl Render for ActionRingPanel {
         let frame = self.ring_frame(&layout, window, cx);
 
         v_flex()
+            .debug_selector(|| "action-ring-panel".into())
             .w_full()
             .gap_4()
             .tab_group()
