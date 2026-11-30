@@ -45,7 +45,8 @@ pub struct ActionRingPanel {
     selected_slot: ActionRingSlot,
     /// The drag that last started here and the layout it lifted. Read only
     /// while GPUI reports a drag in flight, so one released outside every
-    /// target goes stale harmlessly.
+    /// target goes stale harmlessly. A drag whose lifted layout no longer
+    /// holds is dropped at the next frame.
     drag: Option<LiftedRing>,
     /// Where each slot's drawing is on its way to, keyed by the slot whose
     /// saved entry it draws.
@@ -119,13 +120,16 @@ impl ActionRingPanel {
         cx: &App,
     ) -> RingFrame {
         let state = AppState::try_read(cx);
+        let holds = |lifted: &LiftedRing| {
+            state.is_some_and(|state| state.action_ring_source_holds(&lifted.source))
+        };
+        if cx.has_active_drag() && self.drag.as_ref().is_some_and(|lifted| !holds(lifted)) {
+            self.drag = None;
+        }
         let drag = self
             .drag
             .as_ref()
             .filter(|_| cx.has_active_drag())
-            .filter(|lifted| {
-                state.is_some_and(|state| state.action_ring_source_holds(&lifted.source))
-            })
             .map(|lifted| lifted.drag);
         let preview = drag.and_then(|drag| DropPreview::new(layout, drag));
         let target = |slot| {

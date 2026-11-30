@@ -465,6 +465,7 @@ fn a_drop_onto_a_layout_replaced_mid_drag_moves_nothing(cx: &mut TestAppContext)
         ActionRingSlot::Top,
         "the editor does not follow a drop that did not land"
     );
+    assert_eq!(cx.update(|_, cx| panel.read(cx).drag.clone()), None);
 }
 
 #[gpui::test]
