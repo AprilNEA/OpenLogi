@@ -479,8 +479,10 @@ impl Drop for SwitchSession {
 }
 
 /// Generic single-flight guard for tests that model their own busy flag.
+#[cfg(test)]
 pub(super) struct Lease<'a>(&'a AtomicBool);
 
+#[cfg(test)]
 impl<'a> Lease<'a> {
     pub(super) fn acquire(busy: &'a AtomicBool) -> Option<Self> {
         busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -489,6 +491,7 @@ impl<'a> Lease<'a> {
     }
 }
 
+#[cfg(test)]
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);

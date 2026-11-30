@@ -337,6 +337,28 @@ fn preparation_timeout_restores_idle_after_worker_exit() {
 }
 
 #[test]
+fn worker_exit_before_timeout_mark_does_not_disable_gestures() {
+    with_desktop_switch_tests(|| {
+        let session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        assert_eq!(
+            desktop_switch_phase_for_test(),
+            DesktopSwitchPhase::PostingPreparing
+        );
+        // Worker drops before `spawn_ordered` marks the preparation timeout.
+        stall_unfinished_preparation();
+        clear_stalled_preparation();
+        stall_unfinished_preparation();
+        drop(session);
+        assert_eq!(desktop_switch_phase_for_test(), DesktopSwitchPhase::Idle);
+        assert!(
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).is_some(),
+            "exiting before the timeout mark must not permanently disable gestures"
+        );
+    });
+}
+
+#[test]
 fn post_ack_releases_preparation_before_next_switch() {
     with_desktop_switch_tests(|| {
         let (posted, posted_rx) = mpsc::channel();
