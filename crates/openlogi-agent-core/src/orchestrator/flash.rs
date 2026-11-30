@@ -31,17 +31,18 @@ use crate::flash_writes::{FlashBindingsRequest, FlashJob};
 /// One mouse whose flash holds its bindings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FlashDevice {
-    /// The configuration entry its bindings are stored under.
-    pub(super) config_key: String,
+    /// The configuration entry its bindings are stored under; `None` when
+    /// nothing identifies it beyond its route — a G700 on its cable — so
+    /// no bindings can be kept for it. Its profiles, DPI and report rate
+    /// live on the mouse and need none.
+    pub(super) config_key: Option<String>,
     pub(super) route: DeviceRoute,
     pub(super) online: bool,
     pub(super) layout: &'static GamingLayout,
 }
 
-/// The flash-bindings mice `inventories` lists, keyed as `config` keys them.
-///
-/// A device the configuration cannot key ([`paired_config_key`]) is left
-/// out: nothing could be stored for it.
+/// The flash-bindings mice `inventories` lists, keyed as `config` keys them
+/// where it can ([`paired_config_key`]).
 pub(super) fn flash_devices(config: &Config, inventories: &[DeviceInventory]) -> Vec<FlashDevice> {
     let mut devices = Vec::new();
     for inv in inventories {
@@ -52,11 +53,10 @@ pub(super) fn flash_devices(config: &Config, inventories: &[DeviceInventory]) ->
             let Some(route) = DeviceRoute::for_slot(inv, paired.slot) else {
                 continue;
             };
-            let Some(config_key) = paired_config_key(config, Some(&route), paired) else {
-                continue;
-            };
+            let config_key = paired_config_key(config, Some(&route), paired)
+                .map(openlogi_core::device_order::PhysicalDeviceKey::into_string);
             devices.push(FlashDevice {
-                config_key: config_key.into_string(),
+                config_key,
                 route,
                 online: paired.online,
                 layout,
@@ -92,14 +92,15 @@ impl Orchestrator {
         let wanted: HashMap<DeviceRoute, _> = self
             .flash_devices
             .iter()
-            .filter(|device| device.online && self.config.device_enabled(&device.config_key))
-            .map(|device| {
-                let pages = flash_profile_intents(&self.config, device);
+            .filter(|device| self.flash_device_live(device))
+            .filter_map(|device| {
+                let key = device.config_key.as_deref()?;
+                let pages = flash_profile_intents(&self.config, key, device);
                 let request = FlashBindingsRequest {
-                    owner: device.config_key.clone(),
+                    owner: key.to_owned(),
                     pages,
                 };
-                (device.route.clone(), (device.layout, request))
+                Some((device.route.clone(), (device.layout, request)))
             })
             .collect();
         let mut requested = HashMap::with_capacity(wanted.len());
@@ -171,9 +172,19 @@ impl Orchestrator {
     pub fn online_flash_routes(&self) -> Vec<DeviceRoute> {
         self.flash_devices
             .iter()
-            .filter(|device| device.online && self.config.device_enabled(&device.config_key))
+            .filter(|device| self.flash_device_live(device))
             .map(|device| device.route.clone())
             .collect()
+    }
+
+    /// Whether `device` is online and not disabled. One the configuration
+    /// cannot key cannot be disabled either.
+    fn flash_device_live(&self, device: &FlashDevice) -> bool {
+        device.online
+            && device
+                .config_key
+                .as_deref()
+                .is_none_or(|key| self.config.device_enabled(key))
     }
 
     /// What `route`'s flash bindings were last found to be and where their
@@ -199,15 +210,13 @@ impl Orchestrator {
     /// page, for the app in front. The hook cannot tell two such mice
     /// apart, so a second one shares the first's.
     pub(super) fn flash_hook_bindings(&self) -> BTreeMap<u8, BTreeMap<ButtonId, Binding>> {
-        let Some(device) = self
-            .flash_devices
-            .iter()
-            .find(|device| device.online && self.config.device_enabled(&device.config_key))
-        else {
+        let Some((device, key)) = self.flash_devices.iter().find_map(|device| {
+            let key = device.config_key.as_deref()?;
+            self.flash_device_live(device).then_some((device, key))
+        }) else {
             return BTreeMap::new();
         };
         let (app, _) = self.mouse_context();
-        let key = device.config_key.as_str();
         self.config
             .flash_profile_pages(key)
             .into_iter()
@@ -412,8 +421,11 @@ impl SharedHandles {
 
 /// What the configuration of each onboard profile of `device` wants of its
 /// slots, by the profile's flash page.
-fn flash_profile_intents(config: &Config, device: &FlashDevice) -> BTreeMap<u8, Vec<SlotIntent>> {
-    let key = device.config_key.as_str();
+fn flash_profile_intents(
+    config: &Config,
+    key: &str,
+    device: &FlashDevice,
+) -> BTreeMap<u8, Vec<SlotIntent>> {
     config
         .flash_profile_pages(key)
         .into_iter()
