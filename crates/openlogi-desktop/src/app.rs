@@ -18,7 +18,7 @@ use tracing::info;
 use self::menu::{APP_KEY_CONTEXT, NavigateBack};
 use crate::features::action_ring::ActionRingPanel;
 use crate::features::audio::AudioPanel;
-use crate::features::camera::controls::CameraControlsPanel;
+use crate::features::camera::controls::{CameraControlsPanel, CameraPanelPart};
 use crate::features::camera::preview::CameraPreview;
 use crate::features::keyboard::disable_keys::DisableKeysPanel;
 use crate::features::keyboard::function_row::FunctionRowView;
@@ -31,6 +31,7 @@ use crate::features::pointer::smartshift::SmartShiftPanel;
 use crate::features::profiles::{AppCatalogPicker, ProfileIconCache};
 use crate::services::assets::user_cache_root;
 use crate::state::{AgentLink, AppState, DeviceRecord, StateEvent, StateEvents};
+use crate::ui::caption;
 use crate::ui::theme::{self, ContentWidth, Typography as _};
 
 pub(crate) mod deeplink;
@@ -248,6 +249,8 @@ pub struct AppView {
     lighting_panel: Entity<LightingPanel>,
     camera_preview: Entity<CameraPreview>,
     camera_controls: Entity<CameraControlsPanel>,
+    camera_presets: Entity<CameraPanelPart>,
+    camera_lens: Entity<CameraPanelPart>,
     light_panel: Entity<LightPanel>,
     audio_panel: Entity<AudioPanel>,
     profile_icons: ProfileIconCache,
@@ -330,9 +333,11 @@ impl AppView {
         let dpi_panel = cx.new(DpiPanel::new);
         let smartshift_panel = cx.new(SmartShiftPanel::new);
         let momentum_panel = cx.new(|cx| MomentumPanel::new(MomentumScope::SelectedDevice, cx));
-        let lighting_panel = cx.new(LightingPanel::new);
+        let lighting_panel = cx.new(|cx| LightingPanel::new(window, cx));
         let camera_preview = cx.new(CameraPreview::new);
         let camera_controls = cx.new(CameraControlsPanel::new);
+        let camera_presets = cx.new(|cx| CameraPanelPart::presets(camera_controls.clone(), cx));
+        let camera_lens = cx.new(|cx| CameraPanelPart::lens(camera_controls.clone(), cx));
         let light_panel = cx.new(LightPanel::new);
         let audio_panel = cx.new(AudioPanel::new);
         let profile_icons = ProfileIconCache::default();
@@ -357,6 +362,8 @@ impl AppView {
             lighting_panel,
             camera_preview,
             camera_controls,
+            camera_presets,
+            camera_lens,
             light_panel,
             audio_panel,
             profile_icons,
@@ -608,7 +615,17 @@ fn app_title_bar(cx: &App) -> impl IntoElement {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_content(window, cx)
+        let content = self.render_content(window, cx);
+        // The kit's Root paints sheets and dialogs above this view. The window
+        // controls stay the last thing in the view so page layout cannot push
+        // them out of the corner.
+        div()
+            .relative()
+            .size_full()
+            .child(content)
+            .when(crate::windows::CAPTION_IN_HEADER, |this| {
+                this.child(caption::window_controls(window, theme::palette(cx)))
+            })
     }
 }
 
@@ -637,6 +654,13 @@ impl AppView {
                 this.child(app_title_bar(cx))
             });
         let root = Self::with_back_navigation(root, cx);
+        // Frames without a top bar still need a way to move the window, and a
+        // row for the window controls to sit on.
+        let bare = |root: gpui::Div, pal: theme::Palette| {
+            root.when(crate::windows::CAPTION_IN_HEADER, |this| {
+                this.child(caption::caption_row(pal))
+            })
+        };
 
         let config_issue = AppState::try_global(cx)
             .map(|state| state.read(cx))
@@ -645,7 +669,7 @@ impl AppView {
         self.config_issue_visible = config_issue.is_some();
         if let Some(issue) = config_issue {
             window.set_window_title("OpenLogi");
-            return root
+            return bare(root, pal)
                 .child(status::config_issue_body(issue, cx))
                 .into_any_element();
         }
@@ -666,18 +690,22 @@ impl AppView {
         let (status, reconnecting) = match link {
             AgentLink::Connecting => {
                 window.set_window_title("OpenLogi");
-                return root.child(status::connecting_body(cx)).into_any_element();
+                return bare(root, pal)
+                    .child(status::connecting_body(cx))
+                    .into_any_element();
             }
             AgentLink::Unreachable { retrying } => {
                 window.set_window_title("OpenLogi");
-                return root
+                return bare(root, pal)
                     .child(home::home_header(cx))
                     .child(status::unreachable_body(retrying, cx))
                     .into_any_element();
             }
             AgentLink::OutdatedGui => {
                 window.set_window_title("OpenLogi");
-                return root.child(status::outdated_gui_body(cx)).into_any_element();
+                return bare(root, pal)
+                    .child(status::outdated_gui_body(cx))
+                    .into_any_element();
             }
             AgentLink::Reconnecting(status) => (status, true),
             AgentLink::Ready(status) => (status, false),
@@ -686,7 +714,9 @@ impl AppView {
         let granted = status.accessibility_granted;
         if !granted && !self.accessibility_dismissed {
             window.set_window_title("OpenLogi");
-            return root.child(Self::accessibility_gate(cx)).into_any_element();
+            return bare(root, pal)
+                .child(Self::accessibility_gate(cx))
+                .into_any_element();
         }
 
         let has_device = AppState::try_global(cx)
@@ -754,6 +784,8 @@ impl AppView {
                         lighting_panel: &self.lighting_panel,
                         camera_preview: &self.camera_preview,
                         camera_controls: &self.camera_controls,
+                        camera_presets: &self.camera_presets,
+                        camera_lens: &self.camera_lens,
                         light_panel: &self.light_panel,
                         audio_panel: &self.audio_panel,
                     },
