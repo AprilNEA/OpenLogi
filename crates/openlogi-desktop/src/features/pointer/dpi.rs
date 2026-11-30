@@ -10,7 +10,8 @@
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement, Render, Styled, Subscription, Window, div, px,
+    IntoElement, ParentElement, Render, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
     Icon, IconName, Selectable as _, Sizable as _,
@@ -30,7 +31,7 @@ use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::components::{PresetChip, control_input};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::status::{retry_line, status_line};
-use crate::ui::theme::{self, Palette, Typography as _};
+use crate::ui::theme::{self, FocusRingStyle as _, Palette, Typography as _};
 
 /// The panel's mutually exclusive control modes.
 #[derive(Default)]
@@ -448,8 +449,10 @@ impl DpiPanel {
             DpiPanelMode::AdjustableDpi { slider, numeric } => (
                 Some(slider.slider.slider()),
                 numeric.as_ref().map(|current| {
+                    let focused = current.state.focus_handle(cx).is_focused(window);
                     div()
                         .debug_selector(|| "dpi-numeric-input".into())
+                        .when(focused, |wrapper| wrapper.focus_ring(pal))
                         .child(control_input(&current.state).w(px(64.)))
                         .into_any_element()
                 }),
@@ -1085,6 +1088,20 @@ mod tests {
 
         assert_eq!(dpi_writes(&mut receiver), [(mouse, Dpi::new(3200))]);
         assert_eq!(field_text(cx, &field), "3200");
+    }
+
+    #[gpui::test]
+    fn numeric_field_applies_the_shared_focus_ring_when_focused(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rust_i18n::set_locale("en");
+        let (_receiver, _reads) = install_mice(cx);
+        let (cx, field, _) = open_panel(cx);
+        let field_focus = cx.read(|cx| field.focus_handle(cx));
+        focus(cx, &field_focus);
+        let focused = cx.update(|window, cx| field.read(cx).focus_handle(cx).is_focused(window));
+        assert!(focused, "tab focus lands on the numeric field");
     }
 
     #[gpui::test]
