@@ -7,6 +7,330 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-03
+
+### Added
+
+- *(overlay)* float translucent actions ring slots with tailed labels
+- *(gui,overlay)* choose the actions ring size per device
+- *(overlay)* aim actions ring slots by direction
+- *(agent,ipc)* choose an actions ring slot on releasing a held trigger
+- *(core)* map a pointer direction to its actions ring slot
+- *(overlay)* float the actions ring slots without a backing disc
+
+### Fixed
+
+- *(gui)* read DPI only from a device with adjustable DPI ([#2321](https://github.com/AprilNEA/OpenLogi/pull/2321))
+- *(gui)* show scrollbars on the key binding and flow inspector lists ([#2316](https://github.com/AprilNEA/OpenLogi/pull/2316))
+- *(gui)* show the cancel glyph in the actions ring preview
+- *(gui)* show a scrollbar on the pairing window's step content ([#2319](https://github.com/AprilNEA/OpenLogi/pull/2319))
+- *(gui)* read each diagnostics row from its own device record ([#2317](https://github.com/AprilNEA/OpenLogi/pull/2317))
+- *(flow)* keep idle QUIC connections alive
+- *(camera)* make reset to defaults and profiles stick on macOS ([#2314](https://github.com/AprilNEA/OpenLogi/pull/2314))
+- *(device)* name offline Unifying slots from the receiver ([#2310](https://github.com/AprilNEA/OpenLogi/pull/2310))
+- *(inject)* log failed scripts and stop waiting on a backgrounded child ([#2301](https://github.com/AprilNEA/OpenLogi/pull/2301))
+- *(hook)* withdraw a macos watchdog exit the tap thread outran ([#2302](https://github.com/AprilNEA/OpenLogi/pull/2302))
+- *(inject)* release each typed character and clear its modifiers ([#2300](https://github.com/AprilNEA/OpenLogi/pull/2300))
+- *(agent)* check before re-adding the windows tray icon ([#2297](https://github.com/AprilNEA/OpenLogi/pull/2297))
+- *(hook)* replay windows wheel impulses in the system scrolling direction ([#2292](https://github.com/AprilNEA/OpenLogi/pull/2292))
+- *(gui)* give error captions a red that meets text contrast
+- *(gui)* bind window and edit shortcuts to Ctrl outside macOS
+- *(gui)* close Add Device and update consent with Escape
+- *(gui)* name and enlarge icon-only buttons
+- *(gui)* give bespoke controls one keyboard focus ring
+- *(hid)* route windows vendor reports to the collection that declares them ([#2283](https://github.com/AprilNEA/OpenLogi/pull/2283))
+
+## [0.8.21-beta.58] - 2026-11-02
+
+### Added
+
+- *(flow)* pair computers from the Flow window ([#2268](https://github.com/AprilNEA/OpenLogi/pull/2268))
+- *(gui,agent)* add headset sidetone control for the G535 ([#2146](https://github.com/AprilNEA/OpenLogi/pull/2146))
+- *(gui)* add the Flow window and its header button ([#2261](https://github.com/AprilNEA/OpenLogi/pull/2261))
+- *(agent)* integrate Flow handoff orchestration ([#1104](https://github.com/AprilNEA/OpenLogi/pull/1104))
+- *(agent)* add Flow edge detection ([#1103](https://github.com/AprilNEA/OpenLogi/pull/1103))
+- *(hid)* add host switching IPC and diagnostic CLI ([#1102](https://github.com/AprilNEA/OpenLogi/pull/1102))
+- *(core)* add Flow configuration ([#1101](https://github.com/AprilNEA/OpenLogi/pull/1101))
+- *(flow)* add protocol, transport, discovery, and sessions ([#1100](https://github.com/AprilNEA/OpenLogi/pull/1100))
+- *(hid)* recognise Spotlight receiver 046d:c53e ([#2157](https://github.com/AprilNEA/OpenLogi/pull/2157))
+- *(agent)* add per-device momentum scrolling ([#1994](https://github.com/AprilNEA/OpenLogi/pull/1994))
+
+### Changed
+
+- *(gui)* embed the 512 px logo instead of the 1024 px master
+
+### Fixed
+
+- *(gui)* stop drawing the unifying logo for nano and lightspeed receivers ([#2141](https://github.com/AprilNEA/OpenLogi/pull/2141))
+- *(gui)* name actions ring preview slots by their custom label ([#2266](https://github.com/AprilNEA/OpenLogi/pull/2266))
+- *(cli)* report hid++ 1.0 devices in diag features instead of dumping them ([#2253](https://github.com/AprilNEA/OpenLogi/pull/2253))
+- *(i18n)* use Standardfunktion for the German native function label ([#2180](https://github.com/AprilNEA/OpenLogi/pull/2180))
+- *(gui)* keep the keyboard still and name every key beside it
+- *(gui)* read an unbound keyboard key as its native function
+- *(gui)* lift dark text so the highlighted Select row stays readable
+- *(gui)* stop a hovered Home view mode looking selected
+- *(gui)* mark the selected theme filter like the cards beside it
+- *(gui)* fill the chosen segment of a button group with the accent
+- *(gui)* give the selected fill and dark slider thumb visible tokens
+- *(gui)* name the keyboard lighting switch by what it does
+- *(i18n)* use sentence case for settings labels and shorten the profile note
+- *(gui)* wrap the Linux device-access hint and link its fix guide
+- *(gui)* fit mouse hotspot labels and render to the canvas area
+- *(gui)* keep the shell and offer retry while the agent is unreachable
+- *(gui)* make the add device steps read as a guided flow
+- *(gui)* stop repeating the actions ring name on its page
+- *(gui)* keep the ring's custom shortcut field in view
+- *(gui)* use the house switch for the actions ring toggles
+- *(gui)* lay out every slider setting with one slider row
+- *(gui)* drop the Lighting card title that repeats the tab name
+- *(gui)* keep battery readouts one width as the charge changes
+- *(gui)* label the Manage this device switch On/Off
+- *(gui)* set Device tab label/value rows on one baseline
+- *(gui)* open each device tab at its top
+- *(gui)* fade carousel cards cut by the row edge
+- *(gui)* give every home grid row the same column width
+- *(gui)* color the transport glyph in home list rows
+- *(hook)* debounce linux mouse buttons the way libinput does ([#2247](https://github.com/AprilNEA/OpenLogi/pull/2247))
+- *(hook)* debounce linux wheel jitter on the pass-through device ([#2243](https://github.com/AprilNEA/OpenLogi/pull/2243))
+- *(agent)* stop mapping native horizontal scroll to thumb-wheel bindings ([#2245](https://github.com/AprilNEA/OpenLogi/pull/2245))
+- *(ci)* reclaim root-owned Crowdin downloads before merging catalogs ([#2236](https://github.com/AprilNEA/OpenLogi/pull/2236))
+- *(cli)* say disabled in the windows hid-only note ([#2224](https://github.com/AprilNEA/OpenLogi/pull/2224))
+- *(macos)* flag a shortcut's arrow key with fn as a keyboard does ([#2218](https://github.com/AprilNEA/OpenLogi/pull/2218))
+- *(device)* restore the 0x8110 button mapping when leaving host mode ([#2222](https://github.com/AprilNEA/OpenLogi/pull/2222))
+- *(cli)* name logitech devices that expose no hid++ interface ([#2220](https://github.com/AprilNEA/OpenLogi/pull/2220))
+- *(gui)* focus existing settings window during action dispatch
+- *(agent)* run pointer-mode shortcuts the focused app binds the same way ([#2216](https://github.com/AprilNEA/OpenLogi/pull/2216))
+
+## [0.8.20] - 2026-11-01
+
+### Added
+
+- *(camera)* pick the preview's resolution and frame rate on all platforms ([#2185](https://github.com/AprilNEA/OpenLogi/pull/2185))
+- *(device)* support the MX Creative Keypad's LCD keys and binding pages ([#1873](https://github.com/AprilNEA/OpenLogi/pull/1873))
+- *(cli)* add diag mouse-buttons to read 0x8110 slots ([#2179](https://github.com/AprilNEA/OpenLogi/pull/2179))
+- *(device)* add G502 LIGHTSPEED support ([#1729](https://github.com/AprilNEA/OpenLogi/pull/1729))
+- *(device)* identify HID++ 1.0 devices behind a Unifying receiver ([#1750](https://github.com/AprilNEA/OpenLogi/pull/1750))
+
+### Changed
+
+- *(agent)* log hook-captured actions from the workers, not the tap callback ([#2116](https://github.com/AprilNEA/OpenLogi/pull/2116))
+
+### Fixed
+
+- *(desktop)* show only host-side tabs for a hid++ 1.0 device ([#2209](https://github.com/AprilNEA/OpenLogi/pull/2209))
+- *(device)* keep the linux kernel's m650 side-button diversion on teardown ([#2164](https://github.com/AprilNEA/OpenLogi/pull/2164))
+- *(desktop)* place callouts where their controls are so leaders never cross ([#2145](https://github.com/AprilNEA/OpenLogi/pull/2145))
+- *(macos)* press shortcut modifiers as keys on the CGEvent fallback ([#2205](https://github.com/AprilNEA/OpenLogi/pull/2205))
+- *(device)* skip a refused root row in the feature dump ([#2206](https://github.com/AprilNEA/OpenLogi/pull/2206))
+- *(hidpp)* decode unifying device kinds with the hid++ 1.0 type table ([#2203](https://github.com/AprilNEA/OpenLogi/pull/2203))
+- *(device)* keep a direct channel that answers its refresh ping ([#2193](https://github.com/AprilNEA/OpenLogi/pull/2193))
+- *(desktop)* refuse shift with a symbol key when recording a shortcut ([#2181](https://github.com/AprilNEA/OpenLogi/pull/2181))
+- *(windows)* offer to launch openlogi when the msi finishes ([#2176](https://github.com/AprilNEA/OpenLogi/pull/2176))
+- *(gui)* name Karabiner-Elements in the stalled Input Monitoring note ([#2175](https://github.com/AprilNEA/OpenLogi/pull/2175))
+- *(gui)* fit new windows to the display work area ([#2172](https://github.com/AprilNEA/OpenLogi/pull/2172))
+- *(hid)* name Karabiner-Elements when a granted device open fails ([#2173](https://github.com/AprilNEA/OpenLogi/pull/2173))
+- *(device)* deliver the click of a gesture source without raw xy ([#2168](https://github.com/AprilNEA/OpenLogi/pull/2168))
+- *(gui)* name nano and lightspeed receivers by their own family ([#1228](https://github.com/AprilNEA/OpenLogi/pull/1228))
+- *(device,agent)* drop the linux kernel's echo of a diverted button ([#2160](https://github.com/AprilNEA/OpenLogi/pull/2160))
+- *(windows)* mark extended virtual keys with KEYEVENTF_EXTENDEDKEY ([#1958](https://github.com/AprilNEA/OpenLogi/pull/1958))
+- *(overlay)* keep the macos actions ring from taking key focus ([#2152](https://github.com/AprilNEA/OpenLogi/pull/2152))
+
+## [0.8.19] - 2026-10-29
+
+### Added
+
+- *(desktop)* record a custom shortcut from a key press ([#2138](https://github.com/AprilNEA/OpenLogi/pull/2138))
+- *(core)* accept Print Screen in shortcuts ([#2128](https://github.com/AprilNEA/OpenLogi/pull/2128))
+- *(gui)* offer run shell command in the mouse button picker ([#2124](https://github.com/AprilNEA/OpenLogi/pull/2124))
+- *(gui)* offer open application or folder in the keyboard key panel ([#2103](https://github.com/AprilNEA/OpenLogi/pull/2103))
+- *(core)* accept Insert and keycap abbreviations in shortcuts ([#2087](https://github.com/AprilNEA/OpenLogi/pull/2087))
+
+### Changed
+
+- *(agent)* block the button worker until a command or long-press deadline ([#2094](https://github.com/AprilNEA/OpenLogi/pull/2094))
+- *(hook)* read the power epoch only while a callback is entered ([#2097](https://github.com/AprilNEA/OpenLogi/pull/2097))
+
+### Fixed
+
+- *(inject)* switch spaces on a mirrored display set ([#2148](https://github.com/AprilNEA/OpenLogi/pull/2148))
+- *(device,agent)* change the diverted keyboard keys in place on app switch ([#2144](https://github.com/AprilNEA/OpenLogi/pull/2144))
+- *(device,agent)* let capture report a dead channel to inventory ([#2112](https://github.com/AprilNEA/OpenLogi/pull/2112))
+- *(i18n)* translate the German leftovers and fix the Scroll Lock toast ([#2111](https://github.com/AprilNEA/OpenLogi/pull/2111))
+- *(desktop)* size the device details labels in rem like the configuration card ([#2114](https://github.com/AprilNEA/OpenLogi/pull/2114))
+- *(overlay)* run the overlay without AccessKit so closed windows are freed ([#2115](https://github.com/AprilNEA/OpenLogi/pull/2115))
+- *(gui)* ignore a stale asset origin when placing mouse hotspots ([#1577](https://github.com/AprilNEA/OpenLogi/pull/1577))
+- *(windows)* suppress console flash from RunShellCommand ([#1361](https://github.com/AprilNEA/OpenLogi/pull/1361))
+- *(gui)* read the camera controls off the UI thread ([#2104](https://github.com/AprilNEA/OpenLogi/pull/2104))
+- *(agent)* re-arm capture after a session task panics ([#1902](https://github.com/AprilNEA/OpenLogi/pull/1902))
+- *(cli)* request Input Monitoring before direct fixture capture ([#2084](https://github.com/AprilNEA/OpenLogi/pull/2084))
+- *(gui)* restore native keyboard controls when clearing bindings ([#2036](https://github.com/AprilNEA/OpenLogi/pull/2036))
+- *(gui)* size the camera preview with the interface scale ([#2058](https://github.com/AprilNEA/OpenLogi/pull/2058))
+- *(agent)* apply the macOS menu-bar toggle without a restart ([#2099](https://github.com/AprilNEA/OpenLogi/pull/2099))
+- *(linux)* require read/write access to /dev/uinput in the input access probe ([#2098](https://github.com/AprilNEA/OpenLogi/pull/2098))
+- *(hook)* follow WM_CLASS rewrites on the focused X11 window ([#2080](https://github.com/AprilNEA/OpenLogi/pull/2080))
+- *(desktop)* replace a sub-floor smartshift threshold before saving it ([#2081](https://github.com/AprilNEA/OpenLogi/pull/2081))
+- *(linux)* stabilize actions ring placement during gnome animations ([#2037](https://github.com/AprilNEA/OpenLogi/pull/2037))
+- *(linux)* retry Hyprland desktop switches with the Lua dispatcher ([#2059](https://github.com/AprilNEA/OpenLogi/pull/2059))
+- *(cli)* read 0x1001 battery voltage in diag battery ([#2049](https://github.com/AprilNEA/OpenLogi/pull/2049))
+- *(macos)* keep held modifiers on re-posted media keys ([#2056](https://github.com/AprilNEA/OpenLogi/pull/2056))
+- *(agent)* keep the macOS relaunch successor out of the agent's process group ([#2063](https://github.com/AprilNEA/OpenLogi/pull/2063))
+- *(agent)* recover mouse capture across Bluetooth and Bolt switches ([#1746](https://github.com/AprilNEA/OpenLogi/pull/1746))
+- *(overlay)* keep the Windows Actions Ring from taking the foreground ([#2053](https://github.com/AprilNEA/OpenLogi/pull/2053))
+- *(desktop)* mark the selected pill with the accent border ([#2047](https://github.com/AprilNEA/OpenLogi/pull/2047))
+
+## [0.8.18] - 2026-10-25
+
+### Added
+
+- *(assets)* ask the jsDelivr data API for the newest asset release ([#2040](https://github.com/AprilNEA/OpenLogi/pull/2040))
+- *(desktop)* add a keyboard backlight duration timer ([#1879](https://github.com/AprilNEA/OpenLogi/pull/1879))
+- *(core,agent,gui)* add guarded disable-keys controls ([#993](https://github.com/AprilNEA/OpenLogi/pull/993))
+- *(core,agent,gui)* add a press force setting for the MX Master 4 Haptic Sense Panel ([#2021](https://github.com/AprilNEA/OpenLogi/pull/2021))
+- *(hidpp)* add capability-bound force sensing buttons ([#2016](https://github.com/AprilNEA/OpenLogi/pull/2016))
+- *(release)* cut betas from a workflow and tell the tap about them ([#2005](https://github.com/AprilNEA/OpenLogi/pull/2005))
+- *(release)* build a beta at its own version ([#2004](https://github.com/AprilNEA/OpenLogi/pull/2004))
+- *(xtask,ci)* compose update channel files from per-release records ([#2000](https://github.com/AprilNEA/OpenLogi/pull/2000))
+- *(agent)* drive the mock agent from a stdin control console ([#2003](https://github.com/AprilNEA/OpenLogi/pull/2003))
+
+### Fixed
+
+- *(assets)* follow the 0.1 asset release line instead of pinning 0.1.0 ([#2039](https://github.com/AprilNEA/OpenLogi/pull/2039))
+- *(i18n)* translate the receiver chooser, old-pairing cleanup, and update channel in Czech ([#2034](https://github.com/AprilNEA/OpenLogi/pull/2034))
+- *(cli)* route backlight operations through the agent ([#2031](https://github.com/AprilNEA/OpenLogi/pull/2031))
+- *(windows)* post the layout's scan code with keys a layout can move ([#2028](https://github.com/AprilNEA/OpenLogi/pull/2028))
+- *(overlay)* draw the Windows Actions Ring without a window frame ([#1913](https://github.com/AprilNEA/OpenLogi/pull/1913))
+- *(agent)* re-apply volatile settings after replacing a dead channel ([#1997](https://github.com/AprilNEA/OpenLogi/pull/1997))
+- *(i18n)* translate the disable-keys strings in 22 locales ([#2024](https://github.com/AprilNEA/OpenLogi/pull/2024))
+- *(deps)* update Tokio for AsyncFd soundness advisory ([#2019](https://github.com/AprilNEA/OpenLogi/pull/2019))
+- *(device)* bound Bolt receiver identity reads ([#2009](https://github.com/AprilNEA/OpenLogi/pull/2009))
+- *(release)* name Sparkle deltas so Sparkle applies them ([#2002](https://github.com/AprilNEA/OpenLogi/pull/2002))
+
+## [0.8.17] - 2026-10-22
+
+### Added
+
+- *(agent)* report whether the virtual HID keyboard carries keys ([#1991](https://github.com/AprilNEA/OpenLogi/pull/1991))
+- *(device)* recognize the Logitech G600 as a standalone mouse ([#1961](https://github.com/AprilNEA/OpenLogi/pull/1961))
+- *(desktop)* let users follow the beta update channel ([#1980](https://github.com/AprilNEA/OpenLogi/pull/1980))
+- *(xtask)* read the release channel and build version from the tag ([#1978](https://github.com/AprilNEA/OpenLogi/pull/1978))
+
+### Fixed
+
+- *(gui)* preserve long-press actions when editing a button action ([#1876](https://github.com/AprilNEA/OpenLogi/pull/1876))
+- *(hid)* keep long-only HID++ collections long-only on Windows ([#1983](https://github.com/AprilNEA/OpenLogi/pull/1983))
+- *(device)* stop a cached probe from hiding a dead direct channel ([#1979](https://github.com/AprilNEA/OpenLogi/pull/1979))
+- *(hook)* log both windows when the pointer gate rejects a keyboard action ([#1966](https://github.com/AprilNEA/OpenLogi/pull/1966))
+- *(release)* load only the Codex fields 1Password holds and surface why notes fall back ([#1987](https://github.com/AprilNEA/OpenLogi/pull/1987))
+- *(macos)* switch Spaces through the user's shortcut so the Dock slides ([#1847](https://github.com/AprilNEA/OpenLogi/pull/1847))
+- *(macos)* carry integer wheel ticks on synthetic line scroll events ([#1969](https://github.com/AprilNEA/OpenLogi/pull/1969))
+- *(hid)* read whole Bolt slot names, from 0x0005 or both codename chunks ([#1962](https://github.com/AprilNEA/OpenLogi/pull/1962))
+- *(linux)* stop counting our own pass-through mouse in the input access probe ([#1971](https://github.com/AprilNEA/OpenLogi/pull/1971))
+
+## [0.8.16] - 2026-10-21
+
+### Highlights
+
+- **macOS: shortcut keys go through a virtual HID keyboard.** When a button
+  sends a keyboard shortcut, the signed OpenLogi Agent presses the keys on a
+  virtual keyboard named "OpenLogi Virtual Keyboard". macOS handles them as keys
+  from a USB keyboard. This targets shortcuts that work from a real keyboard but
+  did not work from OpenLogi ([#1653](https://github.com/AprilNEA/OpenLogi/issues/1653),
+  [#744](https://github.com/AprilNEA/OpenLogi/issues/744)). Apple granted
+  OpenLogi the restricted HID virtual-device entitlement for this
+  ([#1918](https://github.com/AprilNEA/OpenLogi/pull/1918),
+  [#1929](https://github.com/AprilNEA/OpenLogi/pull/1929)). No new permission is
+  needed. Builds from source, and a system that does not let the agent create
+  the device, type keys as before.
+
+### Added
+
+- *(pointer)* light the DPI LED in precision mode ([#1934](https://github.com/AprilNEA/OpenLogi/pull/1934))
+- *(pointer)* precision mode on mice with adjustable DPI ([#1932](https://github.com/AprilNEA/OpenLogi/pull/1932))
+- *(release)* ship Sparkle delta updates ([#1925](https://github.com/AprilNEA/OpenLogi/pull/1925))
+- *(core,agent,gui)* pointer speed and precision mode for 0x2205 mice ([#1922](https://github.com/AprilNEA/OpenLogi/pull/1922))
+- *(xtask,ci)* sign the macOS agent with its HID virtual-device profile ([#1929](https://github.com/AprilNEA/OpenLogi/pull/1929))
+- *(macos,gui)* say when Secure Input pauses key remapping ([#1926](https://github.com/AprilNEA/OpenLogi/pull/1926))
+- *(inject,gui)* slide desktop switches like a three-finger swipe ([#1921](https://github.com/AprilNEA/OpenLogi/pull/1921))
+- *(inject)* type synthesized macOS keys through a virtual HID keyboard ([#1918](https://github.com/AprilNEA/OpenLogi/pull/1918))
+
+### Fixed
+
+- *(hidpp)* publish the 0x8071 nv-effect sync event as raw bytes ([#1951](https://github.com/AprilNEA/OpenLogi/pull/1951))
+- *(core,device,agent,gui)* choose the receiver before pairing a device ([#1614](https://github.com/AprilNEA/OpenLogi/pull/1614))
+- *(hidpp,device)* read the 0x2201 default DPI only from feature version 1 ([#1952](https://github.com/AprilNEA/OpenLogi/pull/1952))
+- *(device)* read the 0x1000 battery capability before mapping levels ([#1938](https://github.com/AprilNEA/OpenLogi/pull/1938))
+- *(hidpp,device)* publish 0x1b04 reporting changes made by other clients ([#1946](https://github.com/AprilNEA/OpenLogi/pull/1946))
+- *(hidpp)* decode unified battery status bytes 3-5 by feature version ([#1941](https://github.com/AprilNEA/OpenLogi/pull/1941))
+- *(device)* drop short 0x2121 movements and re-read SmartShift on a ratchet switch ([#1944](https://github.com/AprilNEA/OpenLogi/pull/1944))
+- *(agent)* hand the haptic enable back after Actions Ring sessions ([#1942](https://github.com/AprilNEA/OpenLogi/pull/1942))
+- *(hidpp,device)* reconcile DPI after a sensor calibration broadcast ([#1947](https://github.com/AprilNEA/OpenLogi/pull/1947))
+- *(gui)* save a DPI only after the device confirms it ([#1943](https://github.com/AprilNEA/OpenLogi/pull/1943))
+- *(hidpp,device,cli)* keep getFwInfo transport bytes 9-15 raw ([#1945](https://github.com/AprilNEA/OpenLogi/pull/1945))
+- *(hidpp,device)* re-read settings on a 0x4521 disabled-key report ([#1940](https://github.com/AprilNEA/OpenLogi/pull/1940))
+- *(hidpp)* bound 0x2111 torque and refuse a short capabilities reply ([#1939](https://github.com/AprilNEA/OpenLogi/pull/1939))
+- *(hidpp)* gate the illumination effective maximum in its wrapper ([#1937](https://github.com/AprilNEA/OpenLogi/pull/1937))
+- *(hidpp,device)* write all 0x8070 zones safely and gate v1 functions ([#1936](https://github.com/AprilNEA/OpenLogi/pull/1936))
+- *(device)* restore thumb-wheel reporting as found and harden its capture ([#1935](https://github.com/AprilNEA/OpenLogi/pull/1935))
+- *(hidpp)* keep unmodelled backlight option bits on write ([#1933](https://github.com/AprilNEA/OpenLogi/pull/1933))
+- *(desktop)* show Pointer tab for mice and trackballs with software scroll inversion ([#1880](https://github.com/AprilNEA/OpenLogi/pull/1880))
+- *(device,agent)* move linked devices after a keyboard that switches by itself ([#1920](https://github.com/AprilNEA/OpenLogi/pull/1920))
+- *(deps)* bump rustls-webpki and webpki roots for emSign advisories ([#1924](https://github.com/AprilNEA/OpenLogi/pull/1924))
+- *(agent)* relaunch when Input Monitoring is granted after launch ([#1919](https://github.com/AprilNEA/OpenLogi/pull/1919))
+
+## [0.8.15] - 2026-10-20
+
+### Added
+
+- *(core,gui)* share per-app profiles across platforms with [apps] aliases ([#1907](https://github.com/AprilNEA/OpenLogi/pull/1907))
+- *(overlay)* show an indicator when a keyboard turns a lock key on or off ([#1898](https://github.com/AprilNEA/OpenLogi/pull/1898))
+- *(overlay)* show a notice when a device's battery runs low ([#1891](https://github.com/AprilNEA/OpenLogi/pull/1891))
+- *(linux)* ship a Flatpak bundle with each release ([#767](https://github.com/AprilNEA/OpenLogi/pull/767))
+- *(hidpp)* add scrolling force control for smartshift enhanced mice ([#1636](https://github.com/AprilNEA/OpenLogi/pull/1636))
+- *(core,gui)* allow middle click gesture mode ([#1738](https://github.com/AprilNEA/OpenLogi/pull/1738))
+- *(overlay)* show keyboard backlight level ([#1695](https://github.com/AprilNEA/OpenLogi/pull/1695))
+- *(linux)* support Hyprland native remaps ([#1152](https://github.com/AprilNEA/OpenLogi/pull/1152))
+- *(linux)* route window-manager native actions through KWin D-Bus on KDE ([#1087](https://github.com/AprilNEA/OpenLogi/pull/1087))
+- *(gui)* show the receiver slot on each device card ([#1802](https://github.com/AprilNEA/OpenLogi/pull/1802))
+- *(desktop)* save a change made on a Litra as its setting ([#1870](https://github.com/AprilNEA/OpenLogi/pull/1870))
+- *(gui)* add Power User actions to the Action Ring editor ([#1445](https://github.com/AprilNEA/OpenLogi/pull/1445))
+- *(gui)* add a Reset to defaults button to the F-key binding panel ([#1255](https://github.com/AprilNEA/OpenLogi/pull/1255))
+- *(gui)* add device default option for keyboard bindings ([#702](https://github.com/AprilNEA/OpenLogi/pull/702))
+- *(agent)* keep a change made on a Litra as its setting and publish it ([#1866](https://github.com/AprilNEA/OpenLogi/pull/1866))
+- *(gui)* add a Next / Previous Desktop thumb-wheel preset ([#1848](https://github.com/AprilNEA/OpenLogi/pull/1848))
+- *(device)* reach Litra lights over HID++ 0x1990 with read-back ([#1841](https://github.com/AprilNEA/OpenLogi/pull/1841))
+- *(desktop)* add a per-device smooth wheel switch to the Scrolling card ([#1839](https://github.com/AprilNEA/OpenLogi/pull/1839))
+- *(device)* smooth a mouse's main wheel by diverting it (0x2121) ([#1837](https://github.com/AprilNEA/OpenLogi/pull/1837))
+- *(desktop)* offer hold-to-scroll-sideways for Back and Forward ([#1835](https://github.com/AprilNEA/OpenLogi/pull/1835))
+- *(device)* hold Back or Forward to scroll sideways with the main wheel (0x1b04 raw wheel) ([#1828](https://github.com/AprilNEA/OpenLogi/pull/1828))
+
+### Fixed
+
+- *(overlay)* draw one Actions Ring per display on Wayland ([#1906](https://github.com/AprilNEA/OpenLogi/pull/1906))
+- *(device)* drop a lock-state read that answers after a reconnection ([#1899](https://github.com/AprilNEA/OpenLogi/pull/1899))
+- *(core,agent)* chain swipes within one gesture-button hold ([#1652](https://github.com/AprilNEA/OpenLogi/pull/1652))
+- *(agent)* include MiddleClick in the macOS HID++ gesture ownership ([#1380](https://github.com/AprilNEA/OpenLogi/pull/1380))
+- *(macos)* preserve fractional wheel distance ([#1154](https://github.com/AprilNEA/OpenLogi/pull/1154))
+- *(i18n)* route hardcoded GUI labels through the catalog ([#1331](https://github.com/AprilNEA/OpenLogi/pull/1331))
+- *(hid)* capture the M720 Triathlon's multiplatform gesture button ([#1613](https://github.com/AprilNEA/OpenLogi/pull/1613))
+- *(gui)* fold leftover receiver pairings into one device card ([#1801](https://github.com/AprilNEA/OpenLogi/pull/1801))
+- *(gui)* allow clearing function-key bindings ([#962](https://github.com/AprilNEA/OpenLogi/pull/962))
+- *(hid)* suppress duplicate Bolt pairing slots ([#963](https://github.com/AprilNEA/OpenLogi/pull/963))
+- *(hook)* fall back to a recent device attribution on macOS ([#805](https://github.com/AprilNEA/OpenLogi/pull/805))
+- *(linux)* grab a mouse again after it reconnects or appears late ([#1869](https://github.com/AprilNEA/OpenLogi/pull/1869))
+- *(linux)* keep "pen" out of the uinput device names ([#1868](https://github.com/AprilNEA/OpenLogi/pull/1868))
+- *(inject)* give the Windows Screenshot action its own Win+PrtScn chord ([#1867](https://github.com/AprilNEA/OpenLogi/pull/1867))
+- *(hid)* open HID++ channels concurrently, not one node at a time ([#1443](https://github.com/AprilNEA/OpenLogi/pull/1443))
+- *(gui)* enlarge About panel logo ([#1364](https://github.com/AprilNEA/OpenLogi/pull/1364))
+- *(gui)* embed the Sleep action's moon glyph ([#790](https://github.com/AprilNEA/OpenLogi/pull/790))
+- *(linux)* report input access as denied when the event node is unreadable ([#787](https://github.com/AprilNEA/OpenLogi/pull/787))
+- *(agent)* write a light only when a reload changes its settings ([#1865](https://github.com/AprilNEA/OpenLogi/pull/1865))
+- *(i18n)* translate the hold-modifiers and tap-key actions in Czech ([#1850](https://github.com/AprilNEA/OpenLogi/pull/1850))
+- *(agent)* log thumb-wheel continuous-scroll dispatch ([#1852](https://github.com/AprilNEA/OpenLogi/pull/1852))
+- *(gui)* recognize the MX Ergo precision-mode button slot ([#1855](https://github.com/AprilNEA/OpenLogi/pull/1855))
+- *(cli)* drop a paired device with no identity from fixture capture ([#1861](https://github.com/AprilNEA/OpenLogi/pull/1861))
+- *(gui)* retain observed connection icons for offline devices ([#1830](https://github.com/AprilNEA/OpenLogi/pull/1830))
+- *(gui)* show the Actions Ring tab for keyboards with a Keys panel ([#1844](https://github.com/AprilNEA/OpenLogi/pull/1844))
+
 ## [0.8.14] - 2026-10-15
 
 ### Added
