@@ -200,3 +200,15 @@ fn a_sleeping_g700_offers_no_profile_edit() {
     );
     assert!(!asleep.current_flash_profiles_reachable());
 }
+
+#[test]
+fn a_g700_without_a_readable_profile_holds_no_dpi_preset() {
+    let (state, _key, config_key) = g700_state(Config::ephemeral());
+    assert_eq!(
+        state.current_flash_dpi_slots(),
+        Some(0),
+        "unread profiles: no preset can be added, and none goes to config"
+    );
+    assert!(state.dpi_presets().is_empty());
+    assert!(state.config.dpi_presets(&config_key).is_empty());
+}

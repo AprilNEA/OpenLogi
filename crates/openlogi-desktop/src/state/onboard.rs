@@ -200,12 +200,20 @@ impl AppState {
         )
     }
 
-    /// How many DPI modes the selected flash mouse's played profile holds,
-    /// once its profiles are read. `None` for any other device.
+    /// How many DPI modes the selected flash mouse's played profile holds:
+    /// none while its profiles are unread, failed, or it plays its factory
+    /// profile, which no edit reaches. `None` for any other device, whose
+    /// presets live in configuration.
     #[must_use]
     pub(crate) fn current_flash_dpi_slots(&self) -> Option<usize> {
-        let profiles = self.current_flash_profiles()?;
-        Some(profiles.active.as_ref()?.dpi_modes.len())
+        if !self.current_flash_profiles_supported() {
+            return None;
+        }
+        Some(
+            self.current_flash_profiles()
+                .and_then(|profiles| Some(profiles.active.as_ref()?.dpi_modes.len()))
+                .unwrap_or(0),
+        )
     }
 
     /// Ask the agent to apply `edit` to the selected flash mouse, then read
