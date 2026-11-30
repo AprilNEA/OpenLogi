@@ -672,6 +672,15 @@ async fn restore_live(link: &G700Link, resolution: Resolution, interval: ReportI
 fn save_dpi(profile: &mut G700Profile, save: DpiSave) {
     let runs_at =
         |raw: u8, dpi: Dpi| dpi_from_raw(raw).is_some_and(|d| d.get() == dpi.into_inner());
+    // A DPI one of its modes holds is a mode the mouse was switched to, as a
+    // preset click does: no mode is edited, or it would take that one's DPI.
+    if profile
+        .dpi_modes
+        .iter()
+        .any(|mode| runs_at(mode.x, save.to))
+    {
+        return;
+    }
     let to = raw_from_dpi(save.to.into_inner());
     if let Some(mode) = profile
         .dpi_modes
@@ -680,11 +689,7 @@ fn save_dpi(profile: &mut G700Profile, save: DpiSave) {
     {
         mode.x = to;
         mode.y = to;
-    } else if !profile
-        .dpi_modes
-        .iter()
-        .any(|mode| runs_at(mode.x, save.to))
-    {
+    } else {
         debug!(
             from = %save.from,
             to = %save.to,

@@ -185,17 +185,18 @@ impl MockG700 {
     }
 
     /// The live DPI, saved to the played profile's mode that held the one
-    /// before, as the agent saves it.
+    /// before, as the agent saves it; a DPI a mode holds already only
+    /// selects that mode.
     pub(super) fn set_dpi(&mut self, dpi: Dpi, now: Duration) -> Result<(), WriteError> {
         let dpi = dpi_capabilities()?.nearest(dpi);
         let from = self.live_dpi;
         self.live_dpi = dpi;
         let played = self.played;
-        if let Some(mode) = self.listed[played]
-            .dpi_modes
-            .iter_mut()
-            .find(|mode| **mode == Some(from))
-        {
+        let modes = &mut self.listed[played].dpi_modes;
+        if modes.contains(&Some(dpi)) {
+            return Ok(());
+        }
+        if let Some(mode) = modes.iter_mut().find(|mode| **mode == Some(from)) {
             *mode = Some(dpi);
             self.wrote(now);
         }
@@ -513,5 +514,19 @@ mod tests {
             [1100, 1600, 2100].map(Dpi::new)
         );
         assert_eq!(mouse.dpi().expect("dpi").current, Dpi::new(1100));
+    }
+
+    #[test]
+    fn a_preset_click_selects_its_mode_and_saves_nothing() {
+        let mut mouse = MockG700::dumped();
+        mouse.set_dpi(Dpi::new(1600), NOW).expect("set");
+        assert_eq!(
+            mouse
+                .profiles(LATER)
+                .active
+                .expect("settings")
+                .enabled_dpi_modes(),
+            [850, 1600, 2100].map(Dpi::new)
+        );
     }
 }
