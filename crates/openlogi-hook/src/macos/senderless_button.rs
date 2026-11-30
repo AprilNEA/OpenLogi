@@ -216,28 +216,64 @@ struct ButtonCandidate {
     state: ButtonState,
 }
 
-/// Every unreleased press of one button.
+/// Releases still owed by identified presses that read released and by
+/// passed-through presses no device record can place. Arrivals are charged
+/// against that set and cannot outnumber it: a full charge settles both to
+/// empty, which is the only way either is cleared.
+#[derive(Debug, Default)]
+struct PendingReleases {
+    identified: HashMap<u64, EventDevice>,
+    unplaced: usize,
+    arrived: usize,
+}
+
+impl PendingReleases {
+    fn pending(&self) -> usize {
+        (self.unplaced + self.identified.len()).saturating_sub(self.arrived)
+    }
+
+    fn settle(&mut self) {
+        if self.pending() == 0 {
+            self.identified.clear();
+            self.unplaced = 0;
+            self.arrived = 0;
+        }
+    }
+
+    fn note_arrived(&mut self) {
+        self.arrived += 1;
+        self.settle();
+    }
+
+    /// `device` pressed again, so its queued release already arrived and may
+    /// be one of the charges.
+    fn forget_device(&mut self, device: &EventDevice) {
+        let before = self.identified.len();
+        self.identified.retain(|_, held| held != device);
+        let dropped = before - self.identified.len();
+        self.arrived = self.arrived.saturating_sub(dropped);
+        self.settle();
+    }
+}
+
+/// Every unreleased press of one button. [`HoldTracker::transition`] is the
+/// only writer.
 #[derive(Debug, Default)]
 struct ButtonHolds {
     /// Identified devices holding the button, keyed by HID sender id.
     identified: HashMap<u64, EventDevice>,
     /// Identified presses whose mouse read released, or unreadable when a
-    /// sender-less release may have been theirs, before their identified
-    /// release arrived: it may still be queued, or have arrived sender-less.
-    /// Every sender-less release cancels their hold, and until their
-    /// releases are accounted for they contest the holder's.
-    released_identified: HashMap<u64, EventDevice>,
-    /// Sender-less releases that were neither the holder's nor a refused
-    /// press's, charged to `unplaced` and `released_identified` jointly:
-    /// once as many as both hold, every one of their releases arrived.
-    ended_released: usize,
+    /// sender-less release may have been theirs, plus passed-through presses
+    /// no record can place. Their releases contest the holder's until the
+    /// charges in [`PendingReleases`] catch the set.
+    pending: PendingReleases,
     /// The holder a contested release cancelled, which may have been its
     /// own: its identified release, or its unplug, proves it was another
     /// pending one's.
     contested_holder: Option<EventDevice>,
-    /// `released_identified` as of the last attribution. One still pending
-    /// a whole hold later lost its release, like `unplaced`, so the next
-    /// attribution drops it.
+    /// Release-pending sender ids as of the last attribution. One still
+    /// pending a whole hold later lost its release, so the next attribution
+    /// drops it.
     released_at_attribution: Vec<u64>,
     /// The sender-less press attributed by the `IOHIDManager` fallback.
     senderless: Option<EventDevice>,
@@ -245,13 +281,6 @@ struct ButtonHolds {
     /// have made it: those otherwise unaccounted for that read pressed (or
     /// unreadable) when it arrived and still do.
     refused: Vec<Vec<EventDevice>>,
-    /// Passed-through presses no record can place, whose release may still
-    /// be queued: those during the attributed hold whose maker the poll
-    /// could not see, and refused ones whose suspects all read released
-    /// before a release ended them. Until their releases are accounted for,
-    /// the holder's release cannot be told from theirs. Reset by the next
-    /// attribution, so a lost one costs at most that hold.
-    unplaced: usize,
 }
 
 /// A sender-less transition's attribution, and the attributed presses it
@@ -261,7 +290,7 @@ type Resolved = (Option<EventDevice>, Vec<EventDevice>);
 impl ButtonHolds {
     fn is_empty(&self) -> bool {
         self.identified.is_empty()
-            && self.released_identified.is_empty()
+            && self.pending.identified.is_empty()
             && self.senderless.is_none()
             && self.refused.is_empty()
     }
@@ -269,7 +298,7 @@ impl ButtonHolds {
     /// Forget holders the poll no longer sees pressed: their release was
     /// lost, e.g. the mouse was unplugged mid-press, or is still queued.
     /// They only ever veto attribution, so dropping one early is harmless;
-    /// identified ones still plugged in move to `released_identified`.
+    /// identified ones still plugged in move into [`PendingReleases`].
     /// Returns how many refused presses ended with a suspect still plugged
     /// in, whose release may be the queued one.
     fn prune(&mut self, candidates: &[ButtonCandidate]) -> usize {
@@ -282,25 +311,24 @@ impl ButtonHolds {
         let plugged_in = |device: &EventDevice| polled_state(candidates, device).is_some();
         for (sender_id, held) in self.identified.extract_if(|_, held| !may_hold(held)) {
             if plugged_in(&held) {
-                self.released_identified.insert(sender_id, held);
+                self.pending.identified.insert(sender_id, held);
             }
         }
-        // An unplugged mouse's release will never arrive. Dropping it without
-        // shrinking `ended_released` spends a release that already arrived on
-        // a mouse that is gone, so the next queued release looks accounted
-        // for and can be credited to a different holder.
-        let before = self.released_identified.len();
-        self.released_identified.retain(|_, held| plugged_in(held));
-        let dropped = before - self.released_identified.len();
-        self.ended_released = self.ended_released.saturating_sub(dropped);
+        // An unplugged mouse's release will never arrive. Leave arrived
+        // charges alone: one may belong to a mouse that is still plugged in,
+        // and spending it here makes the survivor look already released. The
+        // release event that observes the disconnect is contested from the
+        // pre-prune pending set instead.
+        self.pending.identified.retain(|_, held| plugged_in(held));
         if self
             .contested_holder
             .take_if(|held| !plugged_in(held))
             .is_some()
         {
-            self.ended_released += 1;
+            self.pending.note_arrived();
+        } else {
+            self.pending.settle();
         }
-        self.settle_released();
         let mut queued = 0;
         self.refused.retain_mut(|suspects| {
             let any_plugged_in = suspects.iter().any(plugged_in);
@@ -314,33 +342,14 @@ impl ButtonHolds {
     /// Drop `device`'s released press as it presses anew: its release
     /// arrived before this press, sender-less, so may be among the charged.
     fn pressed_anew(&mut self, device: &EventDevice) {
-        let before = self.released_identified.len();
-        self.released_identified.retain(|_, held| held != device);
-        let dropped = before - self.released_identified.len();
-        self.ended_released = self.ended_released.saturating_sub(dropped);
-        self.settle_released();
-    }
-
-    /// Releases that may still be queued and that no record can tell from
-    /// the holder's.
-    fn pending_releases(&self) -> usize {
-        (self.unplaced + self.released_identified.len()).saturating_sub(self.ended_released)
+        self.pending.forget_device(device);
     }
 
     /// Count the unreadable identified presses a sender-less release may
     /// have ended among the pending releases.
     fn pend_unreadable(&mut self, may_end: impl Fn(&EventDevice) -> bool) {
         let unreadable = self.identified.extract_if(|_, held| may_end(held));
-        self.released_identified.extend(unreadable);
-    }
-
-    /// Forget the pending releases once they have all arrived.
-    fn settle_released(&mut self) {
-        if self.pending_releases() == 0 {
-            self.released_identified.clear();
-            self.unplaced = 0;
-            self.ended_released = 0;
-        }
+        self.pending.identified.extend(unreadable);
     }
 
     /// Clear `device` from every refused press: a device holds one press at
@@ -397,17 +406,17 @@ impl ButtonHolds {
         };
         if source.is_some() {
             self.senderless.clone_from(&source);
-            self.unplaced = queued;
+            self.pending.unplaced = queued;
             for sender_id in std::mem::take(&mut self.released_at_attribution) {
-                self.released_identified.remove(&sender_id);
+                self.pending.identified.remove(&sender_id);
             }
-            self.released_at_attribution = self.released_identified.keys().copied().collect();
+            self.released_at_attribution = self.pending.identified.keys().copied().collect();
             if let Some(device) = &source {
                 self.pressed_anew(device);
             }
-            self.settle_released();
+            self.pending.settle();
         } else {
-            self.unplaced += queued;
+            self.pending.unplaced += queued;
             let suspects: Vec<_> = unaccounted
                 .into_iter()
                 .filter(|candidate| candidate.state != ButtonState::Released)
@@ -421,7 +430,7 @@ impl ButtonHolds {
             if !suspects.is_empty() {
                 self.refused.push(suspects);
             } else if holder_may_hold {
-                self.unplaced += 1;
+                self.pending.unplaced += 1;
             }
         }
         (source, invalidated)
@@ -467,16 +476,22 @@ impl ButtonHolds {
             })
         });
         let identified_may_end = self.identified.values().any(may_end);
-        self.unplaced += self.prune(&candidates);
+        // A release still queued before this poll can be the one arriving now.
+        // Prune may drop an unplugged mouse and settle the rest, which would
+        // hide that pending release and let this event take the holder's identity.
+        let pending_before = self.pending.pending() > 0;
+        self.pending.unplaced += self.prune(&candidates);
         // This may be the sender-less release of an identified press that
         // reads released or unreadable, which would never reach its hold.
         let mut invalidated: Vec<_> = self
-            .released_identified
+            .pending
+            .identified
             .values()
             .chain(self.identified.values().filter(|held| may_end(held)))
             .cloned()
             .collect();
-        let contested = refused_may_end || identified_may_end || self.pending_releases() > 0;
+        let contested =
+            refused_may_end || identified_may_end || pending_before || self.pending.pending() > 0;
         let holder = self
             .senderless
             .take()
@@ -489,8 +504,7 @@ impl ButtonHolds {
             // unplugged holder's release, like an unplugged suspect's, is
             // not expected.
             None | Some((Some(ButtonState::Pressed) | None, _)) if !refused_may_make => {
-                self.ended_released += 1;
-                self.settle_released();
+                self.pending.note_arrived();
             }
             Some((Some(ButtonState::Released), _)) if !contested => {}
             Some((Some(_), ref held)) if !refused_may_make => {
@@ -617,7 +631,7 @@ impl HoldTracker {
                     holds.pressed_anew(&device);
                     holds.identified.insert(sender_id, device.clone());
                 } else if holds.identified.remove(&sender_id).is_none()
-                    && holds.released_identified.remove(&sender_id).is_none()
+                    && holds.pending.identified.remove(&sender_id).is_none()
                 {
                     // No identified press to end, so this ends a sender-less one.
                     if holds.senderless.as_ref() == Some(&device) {
@@ -628,8 +642,7 @@ impl HoldTracker {
                         .take_if(|held| *held == device)
                         .is_some()
                     {
-                        holds.ended_released += 1;
-                        holds.settle_released();
+                        holds.pending.note_arrived();
                     }
                     holds.disown(&device);
                 }
