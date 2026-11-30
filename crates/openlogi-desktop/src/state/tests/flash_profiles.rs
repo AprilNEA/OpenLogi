@@ -84,6 +84,17 @@ fn listing(pages: &[u8], disabled: &[u8], write: FlashWrite) -> FlashProfiles {
     }
 }
 
+/// `state` given a completed reading `profiles` of the mouse `key`, each
+/// taken later than the one before.
+fn settle(state: &mut AppState, key: &DeviceKey, profiles: &FlashProfiles) {
+    use std::sync::LazyLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static BASE: LazyLock<swr_core::Instant> = LazyLock::new(swr_core::Instant::now);
+    static TICKS: AtomicU64 = AtomicU64::new(0);
+    let at = *BASE + std::time::Duration::from_millis(TICKS.fetch_add(1, Ordering::SeqCst) + 1);
+    state.settle_flash_copy(key, profiles, at);
+}
+
 /// Ask the agent for `copy`, and have it queued.
 fn ask_copy(state: &mut AppState, key: &DeviceKey, copy: PendingCopy) {
     let edits = state.pointer.flash_edits.entry(key.clone()).or_default();
@@ -145,13 +156,21 @@ fn a_landed_copy_takes_its_sources_bindings() {
     ask_copy(&mut state, &key, copy);
 
     // A reading from before the copy was queued changes nothing.
-    state.settle_flash_copy(&key, &before);
+    settle(&mut state, &key, &before);
     assert!(state.pointer.flash_edits[&key].busy());
     // Still writing: nothing yet.
-    state.settle_flash_copy(&key, &listing(&[2, 3, 4], &[5], FlashWrite::Writing));
+    settle(
+        &mut state,
+        &key,
+        &listing(&[2, 3, 4], &[5], FlashWrite::Writing),
+    );
     assert_eq!(g6(&state, &config_key, 8), None);
 
-    state.settle_flash_copy(&key, &listing(&[2, 3, 4, 8], &[5], FlashWrite::Idle));
+    settle(
+        &mut state,
+        &key,
+        &listing(&[2, 3, 4, 8], &[5], FlashWrite::Idle),
+    );
     assert_eq!(
         g6(&state, &config_key, 8),
         Some(Binding::Single(Action::Copy))
@@ -169,10 +188,15 @@ fn enabling_a_disabled_profile_is_no_copy_and_a_failed_copy_is_forgotten() {
     ask_copy(&mut state, &key, copy);
 
     // Page 9 was stored before: it was enabled, not copied to.
-    state.settle_flash_copy(&key, &listing(&[2, 3, 4, 9], &[5], FlashWrite::Idle));
+    settle(
+        &mut state,
+        &key,
+        &listing(&[2, 3, 4, 9], &[5], FlashWrite::Idle),
+    );
     assert_eq!(g6(&state, &config_key, 9), None);
 
-    state.settle_flash_copy(
+    settle(
+        &mut state,
         &key,
         &listing(&[2, 3, 4], &[5, 9], FlashWrite::Failed("gone".into())),
     );
@@ -189,7 +213,7 @@ fn a_copy_lost_with_the_agent_frees_the_profile_controls() {
     ask_copy(&mut state, &key, copy);
 
     let _ = state.agent_link_lost();
-    state.settle_flash_copy(&key, &before);
+    settle(&mut state, &key, &before);
 
     assert!(!state.pointer.flash_edits[&key].busy());
 }
