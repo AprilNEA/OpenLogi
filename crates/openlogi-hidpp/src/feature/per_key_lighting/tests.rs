@@ -222,6 +222,15 @@ fn echo(
     }
 }
 
+/// A long reply that starts with `bytes` and is zero from there on.
+fn reply(
+    bytes: &[u8],
+) -> impl FnOnce(crate::protocol::v20::MessageHeader) -> crate::protocol::v20::Message {
+    let mut payload = [0; 16];
+    payload[..bytes.len()].copy_from_slice(bytes);
+    move |header| crate::protocol::v20::Message::Long(header, payload)
+}
+
 const ZONES: [RgbZone; 2] = [
     RgbZone {
         zone_id: 5,
@@ -250,13 +259,13 @@ const RANGES: [RgbZoneRange; 2] = [
 fn zone_writes_succeed_only_on_an_echo_of_their_zones() {
     let unsupported = |result| assert_matches!(result, Err(Hidpp20Error::UnsupportedResponse));
 
-    let individual = individual_zones_args(&ZONES);
     let set_individual =
         |f: super::PerKeyLightingFeature| async move { f.set_individual_rgb_zones(&ZONES).await };
-    answered(1, set_individual, echo(individual, |_| {})).unwrap();
-    // Only the slots that were sent are compared.
-    answered(1, set_individual, echo(individual, |p| p[8] = 0x33)).unwrap();
-    unsupported(answered(1, set_individual, echo(individual, |p| p[4] = 10)));
+    answered(1, set_individual, reply(&[5, 9])).unwrap();
+    // Only the zones that were sent are compared.
+    answered(1, set_individual, reply(&[5, 9, 0x33])).unwrap();
+    unsupported(answered(1, set_individual, reply(&[5, 10])));
+    unsupported(answered(1, set_individual, reply(&[5])));
 
     let consecutive = consecutive_zones_args(5, [RED; 5]);
     let set_consecutive = |f: super::PerKeyLightingFeature| async move {
@@ -282,13 +291,14 @@ fn zone_writes_succeed_only_on_an_echo_of_their_zones() {
         unsupported(answered(function, set_delta, echo(delta, |p| p[0] = 4)));
     }
 
-    let ranges = range_zones_args(&RANGES);
     let set_ranges =
         |f: super::PerKeyLightingFeature| async move { f.set_range_rgb_zones(&RANGES).await };
-    // Options+ checks later range starts at a stride the request layout does
-    // not have, so only the first start is compared.
-    answered(5, set_ranges, echo(ranges, |p| p[5] = 21)).unwrap();
-    unsupported(answered(5, set_ranges, echo(ranges, |p| p[0] = 3)));
+    answered(5, set_ranges, reply(&[4, 20])).unwrap();
+    // Only the ranges that were sent are compared.
+    answered(5, set_ranges, reply(&[4, 20, 0x33])).unwrap();
+    unsupported(answered(5, set_ranges, reply(&[4, 21])));
+    unsupported(answered(5, set_ranges, reply(&[4])));
+    unsupported(answered(5, set_ranges, reply(&[3, 20])));
 
     let single = single_value_args(RED, &[5, 9]);
     let set_single = |f: super::PerKeyLightingFeature| async move {
@@ -296,6 +306,65 @@ fn zone_writes_succeed_only_on_an_echo_of_their_zones() {
     };
     answered(6, set_single, echo(single, |_| {})).unwrap();
     unsupported(answered(6, set_single, echo(single, |p| p[3] = 6)));
+}
+
+/// What a G815 (`046d:c33f`, `0x8081` version 2) answered: the zone ids one
+/// after another, without the colours or range ends between them in the
+/// request. Functions 2 and 6 name only the first zone.
+#[test]
+fn only_the_replies_of_a_g815_are_accepted() {
+    let zones = [0x14, 0x28, 0x9c, 0xd2].map(|zone_id| RgbZone {
+        zone_id,
+        color: RED,
+    });
+    let ranges = [(0x04, 0x08), (0x14, 0x1e), (0x28, 0x2c)].map(|(first_zone_id, last_zone_id)| {
+        RgbZoneRange {
+            first_zone_id,
+            last_zone_id,
+            color: RED,
+        }
+    });
+    let ids = [0x14, 0x28, 0x9c, 0xd2];
+    for sent in 1..=zones.len() {
+        let zones = &zones[..sent];
+        let set = |f: super::PerKeyLightingFeature| async move {
+            f.set_individual_rgb_zones(zones).await
+        };
+        answered(1, set, reply(&ids[..sent])).unwrap();
+        for wrong in 0..sent {
+            let mut other = ids;
+            other[wrong] += 1;
+            assert_matches!(
+                answered(1, set, reply(&other[..sent])),
+                Err(Hidpp20Error::UnsupportedResponse),
+                "zone {wrong} of {sent}"
+            );
+        }
+    }
+    let starts = [0x04, 0x14, 0x28];
+    for sent in 1..=ranges.len() {
+        let ranges = &ranges[..sent];
+        let set =
+            |f: super::PerKeyLightingFeature| async move { f.set_range_rgb_zones(ranges).await };
+        answered(5, set, reply(&starts[..sent])).unwrap();
+        for wrong in 0..sent {
+            let mut other = starts;
+            other[wrong] += 1;
+            assert_matches!(
+                answered(5, set, reply(&other[..sent])),
+                Err(Hidpp20Error::UnsupportedResponse),
+                "range {wrong} of {sent}"
+            );
+        }
+    }
+    let set_consecutive = |f: super::PerKeyLightingFeature| async move {
+        f.set_consecutive_rgb_zones(0x04, [RED; 5]).await
+    };
+    answered(2, set_consecutive, reply(&[0x04])).unwrap();
+    let set_single = |f: super::PerKeyLightingFeature| async move {
+        f.set_rgb_zones_single_value(RED, &[0x04, 0x05]).await
+    };
+    answered(6, set_single, reply(&[RED.red, RED.green, RED.blue, 0x04])).unwrap();
 }
 
 #[test]
