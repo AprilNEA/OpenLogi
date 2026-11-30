@@ -98,6 +98,7 @@ pub(super) fn action_library(
                         pal,
                     ))
                 })
+                .child(shortcut_editor(slot, shortcut_input, pal))
                 .child(path_editor(slot, application_input, pal))
                 .child(text_action_editor(
                     slot,
@@ -127,17 +128,6 @@ pub(super) fn action_library(
             library_scroll,
             pal,
         ))
-        // Pinned below the scrolling library so the field and its Add button
-        // are never cut off by the card's height cap.
-        .child(
-            div()
-                .flex_none()
-                .border_t_1()
-                .border_color(pal.border)
-                .px_1p5()
-                .pb_2()
-                .child(shortcut_editor(slot, shortcut_input, pal)),
-        )
 }
 
 /// The card title: the ring position being edited.
@@ -258,12 +248,14 @@ fn shortcut_editor(
                 .gap_2()
                 .child(
                     div()
+                        .debug_selector(|| "ring-shortcut-input".into())
                         .flex_1()
                         .min_w_0()
                         .child(control_input(input).cleanable(true)),
                 )
                 .child(
                     Button::new("ring-add-shortcut")
+                        .debug_selector(|| "ring-add-shortcut".into())
                         .compact()
                         .label(tr!("common.add"))
                         .on_click(move |_, _, cx| {
@@ -583,9 +575,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn custom_shortcut_stays_inside_the_slot_editor(cx: &mut TestAppContext) {
+    fn custom_shortcut_scrolls_with_the_library_and_can_be_added(cx: &mut TestAppContext) {
         let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
         cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let state = cx.new(|_| crate::state::tests::state_with_a_known_mouse());
+            AppState::set_global(state, cx);
+        });
         let library_scroll = ScrollHandle::new();
         let (_, cx) = cx.add_window_view({
             let library_scroll = library_scroll.clone();
@@ -611,20 +607,30 @@ mod tests {
         let shortcut = cx
             .debug_bounds("ring-custom-shortcut")
             .expect("the custom shortcut editor renders");
-        assert!(
-            shortcut.top() >= card.top() && shortcut.bottom() <= card.bottom(),
-            "custom shortcut {shortcut:?} is cut off by the slot editor {card:?}"
-        );
-
-        // Scrolling the library leaves the shortcut field where it was.
         cx.simulate_event(ScrollEvent {
             position: card.center(),
-            delta: ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
             ..Default::default()
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(library_scroll.offset().y < px(0.0), "the library scrolls");
-        assert_eq!(cx.debug_bounds("ring-custom-shortcut"), Some(shortcut));
+        let scrolled = cx.debug_bounds("ring-custom-shortcut").unwrap();
+        assert_eq!(scrolled.top(), shortcut.top() + library_scroll.offset().y);
+        assert!(scrolled.top() >= card.top() && scrolled.bottom() <= card.bottom());
+
+        let input = cx.debug_bounds("ring-shortcut-input").unwrap();
+        cx.simulate_click(input.center(), gpui::Modifiers::default());
+        cx.simulate_input("Ctrl+K");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let add = cx.debug_bounds("ring-add-shortcut").unwrap();
+        cx.simulate_click(add.center(), gpui::Modifiers::default());
+        cx.update(|_, cx| {
+            let layout = AppState::try_read(cx).unwrap().current_action_ring_layout();
+            assert_eq!(
+                layout.slots[&ActionRingSlot::Top].action(),
+                &Action::CustomShortcut("Ctrl+K".parse().unwrap())
+            );
+        });
     }
 
     #[test]
