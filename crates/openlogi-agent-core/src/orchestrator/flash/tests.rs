@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use openlogi_core::binding::{Action, Binding, ButtonId, FlashWrite, G700, SlotIntent};
+use openlogi_core::binding::{
+    Action, AgentButtonHook, Binding, ButtonId, FlashWrite, G700, RefusedSlot, SlotIntent,
+};
 use openlogi_core::config::Config;
 use openlogi_core::device::{
     Capabilities, DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo,
@@ -65,6 +67,15 @@ fn config_binding(button: ButtonId, action: Action) -> Config {
     config
 }
 
+/// What a slot bound to an action only the agent runs asks on this host:
+/// the agent's, unless its hook cannot see agent buttons.
+fn routed() -> SlotIntent {
+    match AgentButtonHook::CURRENT {
+        AgentButtonHook::Sees => SlotIntent::Agent,
+        AgentButtonHook::Blind => SlotIntent::Refused(RefusedSlot::HookBlind),
+    }
+}
+
 fn orchestrator(config: Config) -> Orchestrator {
     Orchestrator::new(config, Arc::new(ObservableState::new("test".to_string())))
 }
@@ -102,7 +113,7 @@ fn an_online_g700_is_asked_for_its_configured_bindings_once() {
     );
     let g6 = G700.slot_of(ButtonId::G6).map(usize::from).expect("slot");
     for (page, intents) in &asked.pages {
-        assert_eq!(intents[g6], SlotIntent::Agent, "page {page}");
+        assert_eq!(intents[g6], routed(), "page {page}");
         assert!(
             intents
                 .iter()
@@ -164,7 +175,7 @@ fn a_config_change_asks_the_flash_again() {
     assert!(matches!(pages[&EDITED][slot], SlotIntent::Native(_)));
     assert_eq!(
         pages[&OTHER][slot],
-        SlotIntent::Agent,
+        routed(),
         "the other profile is as it was"
     );
 }
