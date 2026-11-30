@@ -82,9 +82,8 @@ pub(super) fn presets_bar(
     };
     let state = AppState::try_read(cx);
     let active = state.and_then(|s| s.camera_active_profile(&key));
-    let customs: Vec<String> = state
-        .map(|s| s.camera_profiles(&key).keys().cloned().collect())
-        .unwrap_or_default();
+    let customs: Vec<String> =
+        state.map_or_default(|s| s.camera_profiles(&key).keys().cloned().collect());
 
     let mut tabs = h_flex().w_full().flex_wrap().items_center().gap_1();
     for (ix, builtin) in BUILTIN_PROFILES.iter().enumerate() {
