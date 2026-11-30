@@ -380,8 +380,65 @@ fn post_key_phase(vk: u16, flags: CGEventFlags, phase: KeyPhase) {
 /// Post one keyboard edge for `vk` with `flags` set as a `CGEvent`.
 fn post_cg_key_phase(vk: u16, flags: CGEventFlags, phase: KeyPhase) {
     if let Some(event) = key_event(vk, flags, phase) {
-        event.post(CGEventTapLocation::HID);
+        post_synthetic_keyboard_cg_event(&event);
     }
+}
+
+/// Post a synthesized keyboard `CGEvent` at the HID tap location. In tests
+/// the event is recorded instead of posted, so routing tests can tell CGEvents
+/// from virtual-HID output apart.
+pub(super) fn post_synthetic_keyboard_cg_event(event: &CGEvent) {
+    #[cfg(test)]
+    record_posted_cg_event(event);
+    #[cfg(not(test))]
+    event.post(CGEventTapLocation::HID);
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PostedCgEvent {
+    pub(super) keycode: i64,
+    pub(super) down: bool,
+    pub(super) flags: CGEventFlags,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static POSTED_CG_EVENTS: std::cell::RefCell<Vec<PostedCgEvent>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(super) fn clear_posted_cg_events() {
+    POSTED_CG_EVENTS.with(|events| events.borrow_mut().clear());
+}
+
+#[cfg(test)]
+pub(super) fn take_posted_cg_events() -> Vec<PostedCgEvent> {
+    POSTED_CG_EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))
+}
+
+#[cfg(test)]
+fn record_posted_cg_event(event: &CGEvent) {
+    let keycode = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
+    let down = match event.get_type() {
+        CGEventType::KeyDown => true,
+        CGEventType::FlagsChanged => event.get_flags().contains(match keycode {
+            0x37 => CGEventFlags::CGEventFlagCommand,
+            0x38 => CGEventFlags::CGEventFlagShift,
+            0x3a => CGEventFlags::CGEventFlagAlternate,
+            0x3b => CGEventFlags::CGEventFlagControl,
+            _ => CGEventFlags::empty(),
+        }),
+        _ => false,
+    };
+    POSTED_CG_EVENTS.with(|events| {
+        events.borrow_mut().push(PostedCgEvent {
+            keycode,
+            down,
+            flags: event.get_flags(),
+        });
+    });
 }
 
 /// One keyboard edge for `vk` with `flags` set, tagged as OpenLogi's own so
@@ -406,12 +463,13 @@ fn key_event(vk: u16, mut flags: CGEventFlags, phase: KeyPhase) -> Option<CGEven
     Some(event)
 }
 
-/// Post a key-down + key-up pair for `vk` with `flags` set: through the
-/// virtual HID keyboard when it carries the pair, otherwise as the
-/// `CGEvent`s a physical keyboard sends, with each modifier pressed and
-/// released as a key of its own (see [`symbolic_hotkey::post_keystroke`]).
+/// Post a key-down + key-up pair for `vk` with `flags` set. ⌃←/⌃→ use
+/// CGEvents to retain Fn and numeric-pad flags; other keys use the virtual
+/// HID keyboard when it carries the pair. The CGEvent path presses and
+/// releases each modifier as a key of its own (see
+/// [`symbolic_hotkey::post_keystroke`]).
 fn post_key(vk: u16, flags: CGEventFlags) {
-    if !virtual_keyboard::tap(vk, flags) {
+    if symbolic_hotkey::needs_arrow_flags(vk, flags) || !virtual_keyboard::tap(vk, flags) {
         symbolic_hotkey::post_keystroke(vk, flags);
     }
 }

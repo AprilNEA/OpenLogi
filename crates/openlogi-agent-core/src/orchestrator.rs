@@ -969,6 +969,7 @@ impl Orchestrator {
         orch.rebuild();
         orch.observable
             .set_launch_at_login(orch.config.app_settings.launch_at_login);
+        crate::watchers::pointer::set_profile_target(orch.config.app_settings.mouse_profile_target);
         orch
     }
 
@@ -1065,9 +1066,9 @@ impl Orchestrator {
                 gestures.remove(button);
             }
         }
-        let shift_bindings = key
-            .map(|key| shift_bindings_for(&self.config, key))
-            .unwrap_or_default();
+        let shift_bindings = key.map_or_else(Default::default, |key| {
+            shift_bindings_for(&self.config, key)
+        });
         HookMaps {
             bindings,
             gestures,
@@ -1462,8 +1463,7 @@ impl Orchestrator {
             let before_shift = guard
                 .by_key
                 .get(&dev.config_key)
-                .map(|state| state.before_shift.clone())
-                .unwrap_or_default();
+                .map_or_else(Default::default, |state| state.before_shift.clone());
             let nearest = current.and_then(|dpi| crate::dpi::nearest_preset(&presets, dpi));
             let same_presets = previous.filter(|state| state.presets == presets);
             by_key.insert(
@@ -1813,10 +1813,19 @@ impl Orchestrator {
             ) {
                 continue;
             }
+            // The same precedence the tray and the GUI use: a user-assigned
+            // name, then the product name the settings app persisted, then the
+            // firmware codename.
             let name = self
                 .config
                 .device_custom_name(&device.config_key)
                 .map(str::to_owned)
+                .or_else(|| {
+                    self.config
+                        .device_identity(&device.config_key)
+                        .map(|identity| identity.display_name.trim().to_owned())
+                        .filter(|name| !name.is_empty())
+                })
                 .or_else(|| device.codename.as_deref().map(prettify_codename));
             info!(device = %device.config_key, ?battery, "announcing a low battery");
             self.observable.notices().post(
@@ -2428,6 +2437,9 @@ impl Orchestrator {
             &mut self.follower_cookies(),
         );
         self.write_follower_cookies(writes);
+        // Focused mode ignores pointer contexts, so the watcher parks; a
+        // switch back to pointer mode resumes it with an immediate query.
+        crate::watchers::pointer::set_profile_target(self.config.app_settings.mouse_profile_target);
         self.changed_lights(&previous_lights)
     }
 
