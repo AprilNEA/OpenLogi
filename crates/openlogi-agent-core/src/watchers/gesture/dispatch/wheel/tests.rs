@@ -240,6 +240,131 @@ fn custom_action_fires_on_threshold_then_respects_its_cooldown() {
     );
 }
 
+/// Regression for one-flick-once; counter-proof:
+/// [`continuous_spin_counter_proof_fire_based_cooldown_refires`].
+#[test]
+fn a_continuous_spin_fires_a_custom_action_once_until_the_wheel_pauses() {
+    let mut direction = WheelDirection::default();
+    let start = Instant::now();
+    let scale = unscaled(ThumbwheelSensitivity::MAX);
+    let report_gap = Duration::from_millis(20);
+
+    assert_eq!(
+        direction.advance(&Action::NextTab, 1, scale, start),
+        WheelOutput::FireAction(1)
+    );
+    let spin_end = start + report_gap * 30;
+    let refires = (1..=30)
+        .filter(|&i| {
+            direction.advance(&Action::NextTab, 1, scale, start + report_gap * i)
+                != WheelOutput::Idle
+        })
+        .count();
+    assert_eq!(
+        refires, 0,
+        "a spin longer than the cooldown must not refire"
+    );
+    assert_eq!(
+        direction.advance(&Action::NextTab, 1, scale, spin_end + ACTION_COOLDOWN),
+        WheelOutput::FireAction(1),
+        "a pause as long as the cooldown re-arms the action"
+    );
+}
+
+/// Reverted line (pre-53b89318): `last_fired.is_some_and(|t| now - t < ACTION_COOLDOWN)`.
+/// Twenty-ms reports across 600 ms cross that fire-based window at 200 ms, so a
+/// threshold-1 binding refires mid-spin. That is why
+/// [`a_continuous_spin_fires_a_custom_action_once_until_the_wheel_pauses`] fails
+/// when the fix is reverted.
+#[test]
+fn continuous_spin_counter_proof_fire_based_cooldown_refires() {
+    let start = Instant::now();
+    let report_gap = Duration::from_millis(20);
+    let threshold = 1_i32;
+    let mut increments = 0_i32;
+    let mut last_fired: Option<Instant> = None;
+    let mut refires = 0_u32;
+
+    for i in 0..=30 {
+        let now = start + report_gap * i;
+        let cooling_down =
+            last_fired.is_some_and(|time| now.saturating_duration_since(time) < ACTION_COOLDOWN);
+        if cooling_down {
+            continue;
+        }
+        increments += 1;
+        if increments >= threshold {
+            increments = 0;
+            last_fired = Some(now);
+            refires += 1;
+        }
+    }
+    assert!(
+        refires >= 2,
+        "fire-based cooldown must refire during a continuous spin"
+    );
+}
+
+#[test]
+fn discrete_cooldown_ignores_increments_until_pause() {
+    let mut direction = WheelDirection::default();
+    let start = Instant::now();
+    let scale = unscaled(ThumbwheelSensitivity::DEFAULT);
+    let threshold = ThumbwheelSensitivity::DEFAULT.action_threshold();
+    let report_gap = Duration::from_millis(20);
+
+    assert_eq!(
+        direction.advance(&Action::NextTab, threshold, scale, start),
+        WheelOutput::FireAction(1)
+    );
+    let subthreshold = threshold - 1;
+    assert!(
+        (1..=15).all(|i| {
+            direction.advance(
+                &Action::NextTab,
+                subthreshold,
+                scale,
+                start + report_gap * i,
+            ) == WheelOutput::Idle
+        }),
+        "cooling-down must not accumulate increments toward another fire"
+    );
+    assert_eq!(
+        direction.advance(
+            &Action::NextTab,
+            threshold,
+            scale,
+            start + report_gap * 15 + ACTION_COOLDOWN,
+        ),
+        WheelOutput::FireAction(1)
+    );
+}
+
+#[test]
+fn a_flick_after_a_pause_accumulates_to_the_threshold_again() {
+    let mut direction = WheelDirection::default();
+    let start = Instant::now();
+    let scale = unscaled(ThumbwheelSensitivity::DEFAULT);
+    let threshold = ThumbwheelSensitivity::DEFAULT.action_threshold();
+    let report_gap = Duration::from_millis(20);
+
+    assert_eq!(
+        direction.advance(&Action::NextTab, threshold, scale, start),
+        WheelOutput::FireAction(1)
+    );
+    let flick = start + Duration::from_secs(1);
+    let fires = (0..threshold.cast_unsigned())
+        .filter(|&i| {
+            direction.advance(&Action::NextTab, 1, scale, flick + report_gap * i)
+                != WheelOutput::Idle
+        })
+        .count();
+    assert_eq!(
+        fires, 1,
+        "a second flick of one increment per report must fire once"
+    );
+}
+
 #[test]
 fn custom_binding_changes_discard_progress_and_cooldown() {
     let mut direction = WheelDirection::default();
