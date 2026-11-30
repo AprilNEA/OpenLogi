@@ -748,6 +748,7 @@ applying_light_setting = "Прымяненне налады святла…"
 auto_on_with_camera = "Аўтаўключэнне з камерай"
 camera_light_auto_description = "Уключайце гэта святло, пакуль выкарыстоўваецца якая-небудзь камера, і выключайце, калі камеры перастаюць працаваць."
 keyboard_lighting_description = "Ужываецца OpenLogi, пакуль ён працуе, і не захоўваецца ў клавіятуры."
+custom_color = "Свой колер"
 
 [action_ring]
 actions_ring = "Кола дзеянняў"
@@ -1062,3 +1063,9 @@ change_not_reloaded = "Захавана, але яшчэ не ўжыта ў Open
 camera_in_use = "Выкарыстоўваецца"
 camera_idle = "Не выкарыстоўваецца"
 open_camera_preview = "Адкрыць папярэдні прагляд…"
+
+[overlay]
+actions_ring_window_title = "OpenLogi Кола дзеянняў"
+backlight_window_title = "OpenLogi Падсвятленне"
+lock_keys_window_title = "OpenLogi Клавішы блакіроўкі"
+notice_window_title = "OpenLogi Апавяшчэнне"

@@ -442,6 +442,40 @@ async fn pending_restore_waits_for_a_replacement_then_undiverts_through_it() {
     );
 }
 
+/// #2674: a retired channel that leaves its route and is published again is
+/// a new publication, not the transport it was retired as.
+#[tokio::test]
+async fn pending_restore_lands_on_a_withdrawn_channel_published_again() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0xb35b,
+    };
+    let (raw, handle) = ScriptedRawHidChannel::with_responder(|request| Some(request.to_vec()));
+    let wait = std::time::Duration::from_secs(2);
+    let channel = tokio::time::timeout(wait, scripted_channel(raw))
+        .await
+        .expect("the scripted channel opens");
+    let registry = ChannelRegistry::default();
+    let node = NodeId::from("mouse-node".to_owned());
+    registry.replace_node(node.clone(), [route.clone()], channel.clone());
+    let pending = diverted_gesture(&route, &channel);
+
+    registry.remove_node(&node);
+    let withdrawn = tokio::time::timeout(wait, pending.retry(&registry))
+        .await
+        .expect("a retry on an empty route returns at once");
+    let CaptureSessionOutcome::RestorePending(pending) = withdrawn else {
+        panic!("nothing publishes the route");
+    };
+    registry.replace_node(node, [route.clone()], channel);
+
+    let republished = tokio::time::timeout(wait, pending.retry(&registry))
+        .await
+        .expect("the restore on the republished channel finishes");
+    assert!(matches!(republished, CaptureSessionOutcome::Restored));
+    assert_eq!(handle.written_reports().len(), 1);
+}
+
 fn diverted_gesture(
     route: &DeviceRoute,
     channel: &std::sync::Arc<hidpp::channel::HidppChannel>,

@@ -748,6 +748,7 @@ applying_light_setting = "Işık ayarı uygulanıyor…"
 auto_on_with_camera = "Kamerayla otomatik aç"
 camera_light_auto_description = "Herhangi bir kamera kullanılırken bu ışık açılır, kameralar durunca kapatılır."
 keyboard_lighting_description = "OpenLogi çalıştığı sürece uygulanır, klavyeye kaydedilmez."
+custom_color = "Özel renk"
 
 [action_ring]
 actions_ring = "Eylem Halkası"
@@ -1062,3 +1063,9 @@ change_not_reloaded = "Kaydedildi ancak OpenLogi henüz uygulamadı."
 camera_in_use = "Kullanımda"
 camera_idle = "Kullanımda Değil"
 open_camera_preview = "Önizlemeyi Aç…"
+
+[overlay]
+actions_ring_window_title = "OpenLogi Eylem Halkası"
+backlight_window_title = "OpenLogi Arka aydınlatma"
+lock_keys_window_title = "OpenLogi Kilit tuşları"
+notice_window_title = "OpenLogi Bildirim"
