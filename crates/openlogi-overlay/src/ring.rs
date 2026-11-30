@@ -7,11 +7,12 @@
 //! the same panel is drawn at the pointer, in the one window that heard it last.
 
 use gpui::{
-    Bounds, BoxShadow, ClickEvent, Context, Div, Entity, Hsla, InteractiveElement, IntoElement,
-    MouseMoveEvent, ParentElement, PathBuilder, Pixels, Point, Render, SharedString, Size,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, WindowAppearance,
-    WindowBackgroundAppearance, WindowId, WindowKind, WindowOptions, canvas, div,
-    linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, svg,
+    App, AppContext as _, Bounds, BoxShadow, ClickEvent, Context, Div, Entity, Hsla,
+    InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, PathBuilder, Pixels, Point,
+    Render, SharedString, Size, StatefulInteractiveElement as _, Styled, Subscription, Window,
+    WindowAppearance, WindowBackgroundAppearance, WindowHandle, WindowId, WindowKind,
+    WindowOptions, canvas, div, linear_color_stop, linear_gradient, point,
+    prelude::FluentBuilder as _, px, svg,
 };
 use openlogi_core::binding::{Action, ActionRingSize, ActionRingSlot};
 use openlogi_ipc::ActionRingInvocation;
@@ -41,10 +42,6 @@ pub(crate) struct Geometry {
     selected_glyph: f32,
     cancel: f32,
     cancel_glyph: f32,
-    /// How far the pointer must move from the centre before it aims at a
-    /// slot. Inside it nothing is chosen: a click there, or a held trigger
-    /// released there, closes the ring.
-    dead_zone: f32,
 }
 
 impl Geometry {
@@ -63,7 +60,6 @@ impl Geometry {
                 selected_glyph: 18.0,
                 cancel: 24.0,
                 cancel_glyph: 12.0,
-                dead_zone: 20.0,
             },
             ActionRingSize::Medium => Self {
                 window: 360.0,
@@ -75,7 +71,6 @@ impl Geometry {
                 selected_glyph: 22.0,
                 cancel: 28.0,
                 cancel_glyph: 14.0,
-                dead_zone: 24.0,
             },
             ActionRingSize::Large => Self {
                 window: 400.0,
@@ -87,9 +82,16 @@ impl Geometry {
                 selected_glyph: 26.0,
                 cancel: 32.0,
                 cancel_glyph: 16.0,
-                dead_zone: 28.0,
             },
         }
+    }
+
+    /// How far the pointer must move from the centre before it aims at a
+    /// slot: out to the edge of the centre circle, so a slot lights up as
+    /// the pointer leaves the circle. Inside it nothing is chosen: a click
+    /// there, or a held trigger released there, closes the ring.
+    fn dead_zone(self) -> f32 {
+        self.cancel / 2.0
     }
 
     /// The ring's footprint, out to a hovered slot's edge plus a margin.
@@ -203,7 +205,7 @@ fn aimed_slot(
     x: f32,
     y: f32,
 ) -> Option<ActionRingSlot> {
-    if x.hypot(y) < geometry.dead_zone {
+    if x.hypot(y) < geometry.dead_zone() {
         return None;
     }
     let aimed = ActionRingSlot::toward(x, y);
@@ -849,6 +851,46 @@ pub(crate) fn ring_window_options() -> WindowOptions {
     }
 }
 
+/// Localized OS window title for Actions Ring overlay windows.
+pub(crate) fn window_title() -> String {
+    rust_i18n::t!("overlay.actions_ring_window_title").into_owned()
+}
+
+/// Open the Actions Ring windows from the first alternative set that succeeds,
+/// naming each window inside `open_window` so multi-display Wayland openings
+/// never leave secondary windows untitled.
+pub(crate) fn open_windows(
+    cx: &mut App,
+    openings: Vec<Vec<(WindowOptions, Placement)>>,
+    invocation: &ActionRingInvocation,
+    commands: &mpsc::UnboundedSender<OverlayCommand>,
+    live_session: &Arc<ClickAwaySession>,
+) -> Option<WindowHandle<RingView>> {
+    let pointer = cx.new(|_| RingPointer::default());
+    let title = window_title();
+    crate::platform::open_first(openings, |(options, panel)| {
+        let invocation = invocation.clone();
+        let commands = commands.clone();
+        let pointer = pointer.clone();
+        let live_session = Arc::clone(live_session);
+        let title = title.clone();
+        cx.open_window(options, move |window, cx| {
+            window.set_window_title(&title);
+            cx.new(|cx| {
+                RingView::new(
+                    invocation,
+                    commands,
+                    &live_session,
+                    panel,
+                    pointer,
+                    window,
+                    cx,
+                )
+            })
+        })
+    })
+}
+
 /// Top-left of the ring panel within its window, or nothing while this window
 /// does not draw it.
 ///
@@ -890,7 +932,7 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use gpui::{AppContext as _, Modifiers, TestAppContext, VisualTestContext, WindowHandle};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowHandle};
     use openlogi_core::binding::ActionRingIcon;
     use openlogi_ipc::ActionRingPresentation;
 
@@ -1172,8 +1214,9 @@ mod tests {
             assert_eq!(hovered(&mut ring_cx), Some(ActionRingSlot::Top), "{size:?}");
             assert_eq!(sent.try_recv().ok(), Some(hover(Some(ActionRingSlot::Top))));
 
-            // Straight up toward the top slot, just inside this size's dead zone.
-            let edge = geometry.dead_zone;
+            // Straight up toward the top slot, either side of the centre
+            // circle's drawn edge.
+            let edge = geometry.cancel / 2.0;
             ring_cx.simulate_mouse_move(at(0.0, 2.0 - edge), None, Modifiers::default());
             assert_eq!(
                 hovered(&mut ring_cx),
