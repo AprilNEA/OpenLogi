@@ -514,6 +514,21 @@ pub fn set_desktop_switch(switch: DesktopSwitch) {
     }
 }
 
+/// Wait up to `timeout` for media actions that [`execute`] handed to a
+/// background thread (Linux sends MPRIS commands off the caller's thread).
+/// A short-lived process calls this before it exits; elsewhere it returns at
+/// once.
+pub fn flush_media(timeout: std::time::Duration) {
+    cfg_select! {
+        target_os = "linux" => {
+            linux::flush_media(timeout);
+        }
+        _ => {
+            let _ = timeout;
+        }
+    }
+}
+
 /// One synthetic held chord, released exactly once when dropped.
 ///
 /// Keep this value with the physical press lifecycle. Replacing its chord
