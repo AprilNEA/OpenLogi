@@ -1055,6 +1055,8 @@ fn flash_bindings_state() {
     );
     assert_wire(&FlashWrite::Writing, "02");
     assert_wire(&Action::ShowBatteryLevel, "41");
+    assert_wire(&Action::NextOnboardProfile, "42");
+    assert_wire(&Action::PreviousOnboardProfile, "43");
     assert_wire(&Action::CycleOnboardProfiles, "44");
     assert_wire(&Action::MouseButton(sixteen), "4510");
     assert_wire(&ButtonId::G10, "03473130");
