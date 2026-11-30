@@ -40,7 +40,9 @@ then reloads the file, and an open GUI picks up the change without a relaunch.
 A sleeping mouse's DPI preset and wheel mode, and whether OpenLogi manages a
 device, are saved and applied when the device reconnects; the other menu
 controls need the device online. The backlight and sidetone stay on the device
-and are not saved.
+and are not saved. The sidetone submenu offers fixed steps; a level the app set
+between them, such as 40%, shows checked in its place but greyed out, because
+choosing the level the headset already holds would change nothing.
 
 Schema versions newer than the running build are rejected before their fields
 are parsed. v1 binding maps and the v2–v3 gesture-owner layout migrate on load.
@@ -146,6 +148,16 @@ optional physical device key.
 `[devices."<physical-key>"]` contains per-device state. Receiver keys look like
 `receiver:<receiver-id>:slot:<number>`; direct, raw-HID, and camera devices use
 other generated keys. Do not substitute a model id such as `2b042`.
+
+Direct peripherals keyed as `unit:<hex>` or `serial:<s>` follow the usual
+schema-5 rule: the HID++ serial from `0x0003` wins when present. When it does
+not, a non-zero HID++ unit id keeps the `unit:` entry you already have.
+OpenLogi only copies the host transport's stable serial (Bluetooth address,
+USB descriptor serial, and similar) into the inventory identity when the unit
+id is all zero, so reconnects that used to mint a new `unit:` key each time can
+settle on one `serial:` key instead. Moving settings between machines still
+requires the same identity the file already uses; hand-editing route-only keys
+does not rename an existing `unit:` block to `serial:`.
 
 A camera without a USB serial has no unique port-stable identity. Its
 `custom_name` key therefore follows the OS capture id so two same-model cameras
@@ -718,3 +730,10 @@ Top = { action = { CustomShortcut = "Cmd+Shift+P" }, icon = "Keyboard", label = 
 ```
 
 `ShowActionsRing` is rejected inside a ring slot to prevent recursive rings.
+
+The ring chooses a slot by direction. A slot lights up as soon as the pointer
+leaves the centre circle. Inside the circle nothing is chosen: a click there,
+or a held trigger released there, closes the ring. While the ring is open, aim
+at a slot and click the primary button to run that action, or click the centre
+cancel mark to close it without an action. A right click anywhere on the ring
+also closes it without running the slot it is aimed at.
