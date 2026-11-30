@@ -252,9 +252,10 @@ Common device fields are:
   place along the shorter way round. Releasing in the ring's hub cancels, as
   on the real ring. A drop saves the layout open in the editor, and a drop
   that changes nothing saves nothing, so it never creates an application's
-  layout. If the layout is saved elsewhere while you drag — from the menu
-  bar or `openlogi api --save` — the drop is cancelled instead of moving
-  whatever took the dragged slot's place
+  layout. If OpenLogi picks up the config file saved elsewhere while you
+  drag (by hand, from the menu bar, or by `openlogi api --save`) and the
+  open layout in it no longer matches the one you lifted, the drop is
+  cancelled instead of moving whatever took the dragged slot's place
 - `lighting`: `enabled`, `color` as `"RRGGBB"`, and `brightness` from 0 to 100.
   The Lighting tab sets `color` from its nine presets or from the custom-color
   control after them, which opens a color picker with a palette, sliders and a
