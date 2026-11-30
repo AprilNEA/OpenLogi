@@ -158,6 +158,8 @@ fn main() {
             std::thread::sleep(between);
         }
     }
+    // Media commands run on a background thread; let them finish before exit.
+    openlogi_inject::flush_media(Duration::from_secs(2));
     println!("Done.");
 }
 

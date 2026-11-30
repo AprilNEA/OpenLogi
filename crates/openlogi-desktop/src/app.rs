@@ -203,6 +203,23 @@ impl DetailTab {
             .unwrap_or(Self::Device)
     }
 
+    /// Whether this tab, on `state`'s selected device, edits per-application
+    /// profiles.
+    fn edits_app_profiles(self, state: &AppState) -> bool {
+        match self {
+            Self::Buttons | Self::ActionsRing => true,
+            // A keypad's keys all bind per app profile; a keyboard's F-row
+            // binds globally, and a profile selector there would mislead.
+            Self::Keys => state.current_keypad().is_some(),
+            Self::Pointer
+            | Self::Lighting
+            | Self::Camera
+            | Self::Light
+            | Self::Audio
+            | Self::Device => false,
+        }
+    }
+
     fn label(self) -> gpui::SharedString {
         match self {
             Self::Buttons => tr!("device.buttons"),
@@ -313,7 +330,7 @@ impl AppView {
         let dpi_panel = cx.new(DpiPanel::new);
         let smartshift_panel = cx.new(SmartShiftPanel::new);
         let momentum_panel = cx.new(|cx| MomentumPanel::new(MomentumScope::SelectedDevice, cx));
-        let lighting_panel = cx.new(LightingPanel::new);
+        let lighting_panel = cx.new(|cx| LightingPanel::new(window, cx));
         let camera_preview = cx.new(CameraPreview::new);
         let camera_controls = cx.new(CameraControlsPanel::new);
         let light_panel = cx.new(LightPanel::new);
