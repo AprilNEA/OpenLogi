@@ -97,3 +97,46 @@ fn per_profile_bindings_round_trip_through_toml() {
     let back: DeviceConfig = toml::from_str(&text).expect("parse");
     assert_eq!(back, config.devices[KEY]);
 }
+
+/// A file can name one page twice — held and parked, or parked twice. Each
+/// page keeps one owner on load: the held maps, else the first parked entry.
+#[test]
+fn a_page_named_twice_keeps_one_owner_on_load() {
+    let parked = |page, action| FlashProfileBindings {
+        page,
+        bindings: BTreeMap::from([(ButtonId::G6, single(action))]),
+        per_app_bindings: BTreeMap::new(),
+    };
+    let written = DeviceConfig {
+        flash_page: Some(2),
+        bindings: BTreeMap::from([(ButtonId::G6, single(Action::Copy))]),
+        flash_profiles: vec![
+            parked(3, Action::Paste),
+            parked(2, Action::Undo),
+            parked(3, Action::Cut),
+        ],
+        ..DeviceConfig::default()
+    };
+    let text = toml::to_string(&written).expect("serialize");
+    let device: DeviceConfig = toml::from_str(&text).expect("parse");
+    let mut config = Config::default();
+    config.devices.insert(KEY.into(), device);
+
+    assert_eq!(config.devices[KEY].flash_profiles.len(), 1);
+    assert_eq!(
+        g6(&config, 2),
+        Some(single(Action::Copy)),
+        "the held maps own page 2"
+    );
+    assert_eq!(
+        g6(&config, 3),
+        Some(single(Action::Paste)),
+        "the first entry owns page 3"
+    );
+    // Selecting page 3 and back loses nothing and duplicates nothing.
+    assert!(config.select_flash_profile(KEY, 3));
+    assert!(config.select_flash_profile(KEY, 2));
+    assert_eq!(g6(&config, 2), Some(single(Action::Copy)));
+    assert_eq!(g6(&config, 3), Some(single(Action::Paste)));
+    assert_eq!(config.devices[KEY].flash_profiles.len(), 1);
+}

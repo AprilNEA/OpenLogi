@@ -755,7 +755,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
             bindings.entry(button).or_insert(Binding::Single(action));
         }
 
-        DeviceConfig {
+        let mut device = DeviceConfig {
             enabled: raw.enabled,
             custom_name: raw.custom_name,
             gesture_owner: raw.gesture_owner,
@@ -794,7 +794,9 @@ impl From<RawDeviceConfig> for DeviceConfig {
             g_key_profile_names: raw.g_key_profile_names,
             flash_page: raw.flash_page,
             flash_profiles: raw.flash_profiles,
-        }
+        };
+        device.settle_flash_profiles();
+        device
     }
 }
 
