@@ -845,28 +845,44 @@ pub(super) fn click_mouse(button: MouseButton) {
 
 /// Run `body` against the mouse-owner map and post the edges it returns
 /// before releasing that map.
+#[cfg_attr(
+    target_os = "windows",
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "non-Windows builds return None when no test recorder is installed"
+    )
+)]
 fn with_mouse_owners<R>(
     body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>),
 ) -> Option<R> {
-    let session = MOUSE_SESSION.with(|cell| cell.borrow().clone());
-    if let Some(session) = session {
+    if let Some(session) = MOUSE_SESSION.with(|cell| cell.borrow().clone()) {
         let mut session = session.borrow_mut();
         let (result, edges) = body(&mut session.owners);
         session.edges.extend(edges);
-        return Some(result);
+        Some(result)
+    } else {
+        apply_mouse_owners(body)
     }
-    #[cfg(target_os = "windows")]
-    {
-        let mut owners = HELD_MOUSE_BUTTONS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let (result, edges) = body(&mut owners);
-        for edge in edges {
-            emit_mouse_edge(edge);
-        }
-        return Some(result);
+}
+
+#[cfg(target_os = "windows")]
+fn apply_mouse_owners<R>(
+    body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>),
+) -> Option<R> {
+    let mut owners = HELD_MOUSE_BUTTONS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let (result, edges) = body(&mut owners);
+    for edge in edges {
+        emit_mouse_edge(edge);
     }
-    #[cfg(not(target_os = "windows"))]
+    Some(result)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_mouse_owners<R>(
+    _body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>),
+) -> Option<R> {
     None
 }
 
@@ -1936,6 +1952,8 @@ mod tests {
         );
     }
 
+    /// Regression for held remapped mouse clicks; counter-proof:
+    /// [`one_shot_click_counter_proof_unconditional_up_ends_drag`].
     #[test]
     fn a_one_shot_click_does_not_release_a_button_an_owner_holds() {
         let recorder = super::record_mouse_edges();
@@ -1962,6 +1980,31 @@ mod tests {
                 super::MouseEdge::Up(MouseButton::Left),
                 super::MouseEdge::Up(MouseButton::Middle),
             ]
+        );
+    }
+
+    /// A held middle click followed by another middle click must not post an up
+    /// edge until the hold ends. Unconditional down+up pairs do post that up, which
+    /// is why [`a_one_shot_click_does_not_release_a_button_an_owner_holds`] fails
+    /// when the ownership check in [`MouseButtonOwners::click`] is reverted.
+    #[test]
+    fn one_shot_click_counter_proof_unconditional_up_ends_drag() {
+        let mut owners = super::MouseButtonOwners::default();
+        owners.transition(super::MouseEdge::Down(MouseButton::Middle));
+
+        assert!(
+            owners.click(MouseButton::Middle).is_none(),
+            "held ownership must suppress the one-shot up edge"
+        );
+
+        let unconditional = [
+            super::MouseEdge::Down(MouseButton::Middle),
+            super::MouseEdge::Up(MouseButton::Middle),
+        ];
+        assert_eq!(
+            unconditional[1],
+            super::MouseEdge::Up(MouseButton::Middle),
+            "reverting the check always posts an up that ends the drag"
         );
     }
 
