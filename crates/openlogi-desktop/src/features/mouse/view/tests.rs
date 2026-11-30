@@ -634,7 +634,7 @@ fn thumbwheel_tap_picker_toggles_independently_of_the_rotation_picker(cx: &mut T
     cx.update(gpui_kit::init);
     install_app_state(cx);
     let (view, cx) = cx.add_window_view(MouseModelView::new);
-    cx.simulate_resize(size(px(1200.), px(1000.)));
+    cx.simulate_resize(size(px(1200.), px(4000.)));
     view.update(cx, |view, _| {
         view.select(MouseControlId::ThumbwheelRotation);
     });
@@ -692,7 +692,7 @@ fn thumbwheel_inspector_renders_a_tap_action_picker_alongside_the_preset_picker(
     cx.update(gpui_kit::init);
     install_app_state(cx);
     let (view, cx) = cx.add_window_view(MouseModelView::new);
-    cx.simulate_resize(size(px(1200.), px(1000.)));
+    cx.simulate_resize(size(px(1200.), px(4000.)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
     view.update(cx, |view, _| {

@@ -152,6 +152,16 @@ impl EditorMode {
         self
     }
 
+    pub(super) fn set_thumbwheel_custom_direction(
+        mut self,
+        direction: ThumbwheelDirection,
+    ) -> Self {
+        if let Some(selection) = self.selection_mut() {
+            selection.set_custom_direction(direction);
+        }
+        self
+    }
+
     /// The press-force slider, while the haptic panel is selected and its
     /// inspector shows one.
     pub(super) fn press_force(&self) -> Option<&ForceSensingSlider> {
@@ -186,7 +196,11 @@ pub(super) enum PresetList {
 /// always [`Self::HapticPanel`].
 pub(super) enum Selection {
     /// The thumb wheel. Its rotation-preset list opens on its own.
-    Thumbwheel { presets: PresetList },
+    Thumbwheel {
+        presets: PresetList,
+        /// The direction the rotation picker's custom section binds.
+        custom_direction: ThumbwheelDirection,
+    },
     /// A button, with the direction its gesture inspector shows while the
     /// button is in gesture mode. Whether it is lives in `AppState`.
     Button {
@@ -206,6 +220,7 @@ impl Selection {
         match control {
             MouseControlId::ThumbwheelRotation => Self::Thumbwheel {
                 presets: PresetList::Closed,
+                custom_direction: ThumbwheelDirection::default(),
             },
             MouseControlId::Button(ButtonId::HapticPanel) => Self::HapticPanel {
                 direction: GestureDirection::Click,
@@ -254,19 +269,39 @@ impl Selection {
         matches!(
             self,
             Self::Thumbwheel {
-                presets: PresetList::Open
+                presets: PresetList::Open,
+                ..
             }
         )
     }
 
     /// Expand or collapse the rotation-preset list. A button ignores it.
     fn set_presets(&mut self, open: bool) {
-        if let Self::Thumbwheel { presets } = self {
+        if let Self::Thumbwheel { presets, .. } = self {
             *presets = if open {
                 PresetList::Open
             } else {
                 PresetList::Closed
             };
+        }
+    }
+
+    /// The direction the rotation picker's custom section binds.
+    pub(super) fn thumbwheel_custom_direction(&self) -> Option<ThumbwheelDirection> {
+        match self {
+            Self::Thumbwheel {
+                custom_direction, ..
+            } => Some(*custom_direction),
+            _ => None,
+        }
+    }
+
+    fn set_custom_direction(&mut self, direction: ThumbwheelDirection) {
+        if let Self::Thumbwheel {
+            custom_direction, ..
+        } = self
+        {
+            *custom_direction = direction;
         }
     }
 }

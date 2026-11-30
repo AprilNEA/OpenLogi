@@ -610,11 +610,16 @@ fn thumbwheel_body(
     pal: Palette,
     cx: &Context<MouseModelView>,
 ) -> gpui::Div {
+    let wheel_direction = data
+        .selected
+        .and_then(Selection::thumbwheel_custom_direction)
+        .unwrap_or(picker.wheel_direction);
     let preset_picker = ActionPickerContext {
         open: data
             .selected
             .is_some_and(Selection::thumbwheel_presets_open),
         toggle: MouseModelView::toggle_thumbwheel_preset_picker,
+        wheel_direction,
         ..picker
     };
     v_flex()
@@ -853,7 +858,7 @@ fn thumbwheel_custom_editor(
     let on_pick: PickFn = Rc::new(move |action, _window, cx| {
         AppState::apply(cx, |state| state.commit_binding(direction.button(), action));
         observer.update(cx, |view, cx| {
-            view.close_action_picker();
+            view.close_thumbwheel_preset_picker();
             cx.notify();
         });
     });
@@ -880,7 +885,7 @@ fn thumbwheel_custom_editor(
                         .label(label)
                         .on_click(move |_, _, cx| {
                             view.update(cx, |view, cx| {
-                                view.edit_picker_drafts(|drafts| drafts.wheel_direction = option);
+                                view.set_thumbwheel_custom_direction(option);
                                 cx.notify();
                             });
                         })

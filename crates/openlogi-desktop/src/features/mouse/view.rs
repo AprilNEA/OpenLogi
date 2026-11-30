@@ -28,6 +28,7 @@ use super::inspector::{
     ActionPickerContext, BindingInspectorData, ShortcutError, binding_inspector,
 };
 use super::leader_lines::{Geometry as LeaderGeometry, Label, paint as paint_leader_lines};
+use super::thumbwheel::ThumbwheelDirection;
 use crate::app::{glow_canvas, keyboard_glow};
 use crate::features::binding_editor::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
@@ -330,6 +331,10 @@ impl MouseModelView {
         opening: bool,
     ) {
         self.mode = mem::take(&mut self.mode).set_thumbwheel_presets(opening);
+    }
+
+    pub(super) fn set_thumbwheel_custom_direction(&mut self, direction: ThumbwheelDirection) {
+        self.mode = mem::take(&mut self.mode).set_thumbwheel_custom_direction(direction);
     }
 
     /// Close the thumb wheel's rotation-preset list. Callers must `cx.notify()`.
