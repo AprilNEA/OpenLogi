@@ -224,12 +224,28 @@ pub fn apply_settings(
             first_err.get_or_insert(e);
         }
     }
+    if let Some(e) = run_batched_value_writes(autos, values, |control, value, flags| {
+        dev.set(control.prop(), value, flags)
+    }) {
+        first_err.get_or_insert(e);
+    }
+    first_err.map_or(Ok(()), Err)
+}
+
+/// Value half of [`apply_settings`]: each planned write is passed to `write`
+/// with the DirectShow auto/manual flag the batch must preserve.
+fn run_batched_value_writes(
+    autos: &[(AutoToggle, bool)],
+    values: &[(CameraControl, i32)],
+    mut write: impl FnMut(CameraControl, i32, i32) -> Result<(), ControlError>,
+) -> Option<ControlError> {
+    let mut first_err = None;
     for (control, value, flags) in batched_value_writes(autos, values) {
-        if let Err(e) = dev.set(control.prop(), value, flags) {
+        if let Err(e) = write(control, value, flags) {
             first_err.get_or_insert(e);
         }
     }
-    first_err.map_or(Ok(()), Err)
+    first_err
 }
 
 /// Planned value writes for [`apply_settings`]: each control, value, and the
@@ -505,12 +521,12 @@ fn parse_device_path_ids(path: &str) -> Option<(u16, u16)> {
 mod tests {
     use super::{
         CC_AE_PRIORITY, FLAG_AUTO, FLAG_MANUAL, Prop, VPA_POWER_LINE_FREQUENCY,
-        batched_value_writes, usb_serial_from_device_path, value_flags,
+        run_batched_value_writes, usb_serial_from_device_path, value_flags,
     };
     use crate::controls::{AutoToggle, CameraControl};
 
-    /// The flags [`apply_settings`] sends with each value: a control whose auto
-    /// mode the batch engages is written as auto, every other one as manual.
+    /// Counter-proof: restoring `FLAG_MANUAL` in [`run_batched_value_writes`] or
+    /// bypassing it from [`apply_settings`] leaves auto focus written as manual.
     #[test]
     fn batch_write_preserves_auto_flags() {
         let autos = [(AutoToggle::Focus, true), (AutoToggle::Exposure, false)];
@@ -518,11 +534,24 @@ mod tests {
             (CameraControl::Focus, 42),
             (CameraControl::Exposure, -5),
             (CameraControl::Brightness, 128),
+            (CameraControl::PowerLineFrequency, 2),
+            (CameraControl::LowLightCompensation, 1),
         ];
-        let sent: Vec<_> = batched_value_writes(&autos, &values)
-            .map(|(_, _, flags)| flags)
-            .collect();
-        assert_eq!(sent, [FLAG_AUTO, FLAG_MANUAL, FLAG_MANUAL]);
+        let mut sent = Vec::new();
+        run_batched_value_writes(&autos, &values, |control, value, flags| {
+            sent.push((control, value, flags));
+            Ok(())
+        });
+        assert_eq!(
+            sent.iter().map(|(_, _, flags)| *flags).collect::<Vec<_>>(),
+            [
+                FLAG_AUTO,
+                FLAG_MANUAL,
+                FLAG_MANUAL,
+                FLAG_MANUAL,
+                FLAG_MANUAL,
+            ]
+        );
     }
 
     #[test]
