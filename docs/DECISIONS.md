@@ -377,10 +377,24 @@ window that heard the pointer drew a ring of its own.
   When the windows are stacked on one display, the last to hear the pointer
   is the one on top, the only one a click can reach. A window that loses the
   ring also drops its hovered slot.
+- **GNOME needs the companion extension for ring shortcuts.** On GNOME the
+  fallback ring is an ordinary window, so Mutter gives it keyboard focus when
+  it maps ([#1826](https://github.com/AprilNEA/OpenLogi/issues/1826)). The
+  ring itself needs only the pointer, but a slot shortcut (Copy, Paste, Back,
+  ...) goes to the focused window. Without help those shortcuts reach the ring
+  instead of the application. The
+  [`openlogi-frontmost@openlogi.dev`](../../crates/openlogi-hook/gnome-shell-extension/README.md)
+  extension hands keyboard focus back to the window that was focused before
+  the ring. `MetaWindow.focus()` does not raise, so the ring stays on top and
+  keeps pointer input. The same extension publishes focused-window WM_CLASS for
+  per-app profiles and skips GNOME's opening animation for ring windows
+  ([#1210](https://github.com/AprilNEA/OpenLogi/issues/1210)). Install it from
+  the extension README; with the extension disabled, GNOME ring shortcuts and
+  per-app switching on native Wayland apps do not work.
 
 Verified with unit tests and a GPUI test that opens two ring windows for one
-ring. Nobody has run the Wayland paths on screen yet. CI builds and tests
-them on Linux.
+ring. Node.js regression tests cover the extension's focus hand-back. Nobody
+has run the Wayland paths on screen yet. CI builds and tests them on Linux.
 
 ## 2026-10: The lock-key indicator follows Logi Options+ 2.8, without Fn Lock
 
