@@ -6128,6 +6128,7 @@ dependencies = [
  "anyhow",
  "appcatalog",
  "appicon",
+ "atomic-write-file",
  "derive_more",
  "disclaim",
  "embed-resource",

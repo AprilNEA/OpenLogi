@@ -1824,3 +1824,38 @@ fn a_shipped_depot_that_cannot_be_written_resolves_to_nothing() {
     resolver.local_root = Some(blocked);
     assert!(resolver.resolve_local_model("wpid1023").is_none());
 }
+
+/// A render that cannot be published leaves the file it would replace as it
+/// was and no staging file behind, and the device keeps its silhouette.
+#[cfg(unix)]
+#[test]
+fn local_asset_publish_failure_boundary() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let cache = tempfile::tempdir().expect("create temp dir");
+    let root = local::local_root(cache.path());
+    let dir = root.join("g700");
+    std::fs::create_dir_all(&dir).expect("create depot dir");
+    let side = dir.join("side.png");
+    std::fs::write(&side, b"\x89PNG").expect("write a cut-short render");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555))
+        .expect("make the depot read-only");
+    let mut resolver = resolver_over(&[cache.path()], None);
+    resolver.local_root = Some(root);
+
+    let asset = resolver.resolve_local_model("wpid1023");
+
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .expect("list the depot")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
+        .expect("make the depot writable again");
+    assert!(asset.is_none(), "nothing half-written is drawn");
+    assert_eq!(left, ["side.png"], "no staging file is left behind");
+    assert_eq!(
+        std::fs::read(&side).expect("read the old render"),
+        b"\x89PNG",
+        "the file it would replace is as it was"
+    );
+}

@@ -13,9 +13,10 @@
 //! per-user asset cache ([`materialize`]) for the image loader, which reads
 //! renders by path.
 
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+use atomic_write_file::AtomicWriteFile;
 use openlogi_assets::{DeviceEntry, FileEntry};
 
 /// One locally shipped depot.
@@ -98,8 +99,10 @@ pub(super) fn local_root(cache_root: &Path) -> PathBuf {
 }
 
 /// Write `depot`'s files under `root`, each one whose size on disk differs
-/// from the embedded bytes, through a temporary file renamed into place so
-/// a reader never sees half a render.
+/// from the embedded bytes. Each goes through a staging file of its own,
+/// synced and renamed into place, so another OpenLogi process reading the
+/// shared cache never sees half a render, and a write that fails leaves the
+/// file as it was and no staging file behind.
 ///
 /// # Errors
 /// The directory or a file cannot be written.
@@ -112,9 +115,9 @@ pub(super) fn materialize(root: &Path, depot: &LocalDepot) -> io::Result<()> {
         if current == Some(bytes.len() as u64) {
             continue;
         }
-        let staged = dir.join(format!("{name}.tmp"));
-        std::fs::write(&staged, bytes)?;
-        std::fs::rename(&staged, &path)?;
+        let mut file = AtomicWriteFile::open(&path)?;
+        file.write_all(bytes)?;
+        file.commit()?;
     }
     Ok(())
 }
