@@ -313,6 +313,30 @@ fn preparation_timeout_keeps_stalled_workers_bounded() {
 }
 
 #[test]
+fn preparation_timeout_restores_idle_after_worker_exit() {
+    with_desktop_switch_tests(|| {
+        let session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        stall_unfinished_preparation();
+        drop(session);
+        assert_eq!(
+            desktop_switch_phase_for_test(),
+            DesktopSwitchPhase::StalledPreparation
+        );
+        assert!(
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).is_none(),
+            "stalled preparation must block only until the worker exits"
+        );
+        clear_stalled_preparation();
+        assert_eq!(desktop_switch_phase_for_test(), DesktopSwitchPhase::Idle);
+        assert!(
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).is_some(),
+            "a timed-out preparation must not permanently disable gestures"
+        );
+    });
+}
+
+#[test]
 fn post_ack_releases_preparation_before_next_switch() {
     with_desktop_switch_tests(|| {
         let (posted, posted_rx) = mpsc::channel();
@@ -322,7 +346,8 @@ fn post_ack_releases_preparation_before_next_switch() {
             claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
         let worker = std::thread::spawn(move || {
             spawn_ordered(move |gate| {
-                gate.commit(move || posted.send(()).unwrap()).unwrap();
+                gate.commit(|| {}).unwrap();
+                posted.send(()).unwrap();
             })
             .unwrap();
             release.recv().unwrap();

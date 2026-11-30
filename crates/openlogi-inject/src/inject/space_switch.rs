@@ -313,7 +313,13 @@ pub(super) fn spawn_ordered(work: impl FnOnce(PostGate) + Send + 'static) -> Res
             tracing::warn!(%error, "Space switch worker unavailable");
             Failure::Unavailable
         })?;
-    wait.wait(Instant::now())
+    match wait.wait(Instant::now()) {
+        Err(Failure::TimedOut) => {
+            stall_unfinished_preparation();
+            Err(Failure::TimedOut)
+        }
+        other => other,
+    }
 }
 
 pub(super) fn run(

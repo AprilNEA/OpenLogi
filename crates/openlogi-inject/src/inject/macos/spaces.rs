@@ -12,7 +12,7 @@
 
 use std::ffi::{c_int, c_void};
 use std::ptr::NonNull;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -37,7 +37,6 @@ use super::super::DesktopSwitch;
 use super::super::space_switch::{
     self, Backend, DesktopSwitchClock, Direction, Failure, Pace, PostGate, SlideFrame, SlidePhase,
     SpaceState, SwitchSession, claim_desktop_switch, clear_stalled_preparation, confirmation_wake,
-    stall_unfinished_preparation,
 };
 use super::{app_services, app_services_symbol};
 
@@ -111,9 +110,6 @@ fn start(direction: Direction) {
             }
         });
     });
-    if matches!(result, Err(Failure::TimedOut)) {
-        stall_unfinished_preparation();
-    }
     // The frames are out by the time `spawn_ordered` returns, so the slot is
     // free for the next flick even though this switch still has to be
     // confirmed. Confirmation stays detached.
@@ -135,11 +131,9 @@ impl Drop for StalledRecovery {
     }
 }
 
-trait PostSlotClock: DesktopSwitchClock {}
-
 struct SystemClock;
 
-impl PostSlotClock for SystemClock {
+impl DesktopSwitchClock for SystemClock {
     fn now(&self) -> Instant {
         Instant::now()
     }
@@ -156,7 +150,7 @@ fn acquire_post_slot(direction: Direction) -> Option<SwitchSession> {
 
 fn acquire_post_slot_with(
     direction: Direction,
-    clock: &impl PostSlotClock,
+    clock: &impl DesktopSwitchClock,
 ) -> Option<SwitchSession> {
     claim_desktop_switch(clock, POST_WAIT, POST_POLL).or_else(|| {
         tracing::warn!(

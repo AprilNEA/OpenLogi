@@ -3,13 +3,13 @@ use std::cell::Cell;
 use objc2_foundation::NSArray;
 
 use super::*;
-use crate::inject::space_switch::Outcome;
+use crate::inject::space_switch::{DesktopSwitchClock, Outcome};
 
 struct StepClock {
     now: Cell<Instant>,
 }
 
-impl PostSlotClock for StepClock {
+impl DesktopSwitchClock for StepClock {
     fn now(&self) -> Instant {
         self.now.get()
     }
