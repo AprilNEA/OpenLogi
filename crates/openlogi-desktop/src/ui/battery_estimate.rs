@@ -52,6 +52,25 @@ struct TelemetryStore {
     devices: BTreeMap<String, DeviceBatteryHistory>,
 }
 
+impl TelemetryStore {
+    /// Drop persisted in-session charging pace so a reopen requires a fresh live step.
+    fn reset_persisted_charging_progress(&mut self) {
+        for history in self.devices.values_mut() {
+            if matches!(
+                history.phase,
+                BatteryPhase::Charging {
+                    progress: ChargingProgress::Live { .. }
+                        | ChargingProgress::AwaitingLiveStep { .. },
+                }
+            ) {
+                history.phase = BatteryPhase::Charging {
+                    progress: ChargingProgress::Unmeasured,
+                };
+            }
+        }
+    }
+}
+
 /// Explicit state machine tracking whether an active charging session supplies
 /// live upward percentage progress (`0x1004` Unified Battery) or a frozen
 /// pre-charge percentage held by `hold_percentage_while_charging` (`0x1000`,
@@ -178,11 +197,12 @@ impl BatteryTelemetry {
             return Self::default();
         }
         let path = telemetry_path();
-        let store = path
+        let mut store = path
             .as_ref()
             .and_then(|p| fs::read_to_string(p).ok())
             .and_then(|raw| serde_json::from_str::<TelemetryStore>(&raw).ok())
             .unwrap_or_default();
+        store.reset_persisted_charging_progress();
         Self {
             store,
             path,
@@ -193,10 +213,11 @@ impl BatteryTelemetry {
     #[cfg(test)]
     #[must_use]
     pub fn with_path(path: PathBuf) -> Self {
-        let store = fs::read_to_string(&path)
+        let mut store = fs::read_to_string(&path)
             .ok()
             .and_then(|raw| serde_json::from_str::<TelemetryStore>(&raw).ok())
             .unwrap_or_default();
+        store.reset_persisted_charging_progress();
         Self {
             store,
             path: Some(path),
@@ -1969,6 +1990,8 @@ mod tests {
 
     #[test]
     fn restart_preserves_discharge_interval_until_async_settings_reply_arrives() {
+        let _lock = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
         let caps = Capabilities {
             backlight: true,
             ..Default::default()
@@ -2050,6 +2073,8 @@ mod tests {
 
     #[test]
     fn automatic_brightness_sensor_changes_preserve_learning_window() {
+        let _lock = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
         let caps = Capabilities {
             backlight: true,
             ..Default::default()
@@ -2714,6 +2739,97 @@ mod tests {
             state.battery_telemetry().live_charging_rate(&key),
             Some(2.0)
         );
+    }
+
+    #[test]
+    fn restart_requires_fresh_live_charge_step() {
+        let _lock = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("openlogi-battery-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let file_path = temp_dir.join("battery-telemetry.json");
+
+        let sig = "kbd:standard";
+        let nominal_hours = 120 * 24;
+        let t0 = 5_000_000_000_u64;
+        let key = "serial:2444ceb3pwh8";
+
+        let charging_50 = BatteryInfo {
+            percentage: Some(50),
+            level: BatteryLevel::Good,
+            status: BatteryStatus::Charging,
+        };
+        let charging_55 = BatteryInfo {
+            percentage: Some(55),
+            level: BatteryLevel::Good,
+            status: BatteryStatus::Charging,
+        };
+
+        let mut telemetry = BatteryTelemetry::with_path(file_path.clone());
+        telemetry.observe_device(key, true, Some(&charging_50), Some(sig), nominal_hours, t0);
+        telemetry.observe_device(
+            key,
+            true,
+            Some(&charging_55),
+            Some(sig),
+            nominal_hours,
+            t0 + 300,
+        );
+        assert_eq!(telemetry.live_charging_rate(key), Some(1.0));
+        telemetry.flush();
+
+        let reloaded = BatteryTelemetry::with_path(file_path.clone());
+        assert_eq!(
+            reloaded.phase_for(key),
+            Some(&BatteryPhase::Charging {
+                progress: ChargingProgress::Unmeasured,
+            }),
+            "reload must not restore in-session charging pace"
+        );
+        assert_eq!(reloaded.live_charging_rate(key), None);
+
+        let caps = Capabilities::default();
+        let mut state = test_state_with_devices(vec![mx_keys_mini_device(
+            Some(caps),
+            Some(charging_55.clone()),
+        )]);
+        *state.battery_telemetry_mut() = reloaded;
+
+        assert_eq!(estimate_for_device(&state, &state.devices()[0]), None);
+
+        state.battery_telemetry_mut().observe_device(
+            key,
+            true,
+            Some(&charging_55),
+            Some(sig),
+            nominal_hours,
+            t0 + 3_600,
+        );
+        assert_eq!(state.battery_telemetry().live_charging_rate(key), None);
+
+        let charging_56 = BatteryInfo {
+            percentage: Some(56),
+            level: BatteryLevel::Good,
+            status: BatteryStatus::Charging,
+        };
+        state.battery_telemetry_mut().observe_device(
+            key,
+            true,
+            Some(&charging_56),
+            Some(sig),
+            nominal_hours,
+            t0 + 3_720,
+        );
+        assert_eq!(
+            state.battery_telemetry().live_charging_rate(key),
+            Some(2.0),
+            "a new upward step after reload must establish a fresh pace"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
