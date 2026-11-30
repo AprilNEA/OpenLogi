@@ -181,6 +181,16 @@ impl CameraControlsPanel {
         Self::with_uvc(Arc::new(SystemUvc), cx)
     }
 
+    /// A panel whose first read returns `state`, so a layout test can render
+    /// the real rows without a camera attached.
+    #[cfg(test)]
+    pub(crate) fn reporting(state: openlogi_camera::CameraState, cx: &mut Context<Self>) -> Self {
+        Self::with_uvc(
+            Arc::new(ScriptedRead(std::sync::Mutex::new(Some(state)))),
+            cx,
+        )
+    }
+
     fn with_uvc(uvc: Arc<dyn Uvc>, cx: &mut Context<Self>) -> Self {
         let state_obs = AppState::repaint_on(cx, |event| {
             matches!(
@@ -753,6 +763,42 @@ impl CameraControlsPanel {
         };
         AppState::apply(cx, |state| state.delete_camera_profile(&key, name));
         cx.notify();
+    }
+}
+
+/// One scripted camera read for [`CameraControlsPanel::reporting`].
+#[cfg(test)]
+struct ScriptedRead(std::sync::Mutex<Option<openlogi_camera::CameraState>>);
+
+#[cfg(test)]
+impl hardware::Uvc for ScriptedRead {
+    fn read_camera_state(
+        &self,
+        _uid: &str,
+    ) -> Result<openlogi_camera::CameraState, openlogi_camera::ControlError> {
+        self.0
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or(openlogi_camera::ControlError::NotFound)
+    }
+
+    fn apply_settings(
+        &self,
+        _uid: &str,
+        _autos: &[(AutoToggle, bool)],
+        _values: &[(CameraControl, i32)],
+    ) -> Result<(), openlogi_camera::ControlError> {
+        Ok(())
+    }
+
+    fn set_control(
+        &self,
+        _uid: &str,
+        _control: CameraControl,
+        _value: i32,
+    ) -> Result<(), openlogi_camera::ControlError> {
+        Ok(())
     }
 }
 

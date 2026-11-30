@@ -310,6 +310,7 @@ fn control_row(
 fn row_shell(ix: usize, first: bool, pal: Palette) -> gpui::Stateful<gpui::Div> {
     h_flex()
         .id(("camera-control-row", ix))
+        .debug_selector(move || format!("camera-control-row-{ix}"))
         .w_full()
         .min_h(ROW_H)
         .px_4()
