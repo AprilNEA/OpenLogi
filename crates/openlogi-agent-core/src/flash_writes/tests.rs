@@ -901,3 +901,43 @@ async fn a_retry_that_finds_the_factory_profile_keeps_the_failure() {
     assert!(writes.failed(&route(1)), "the next request writes again");
     writes.shutdown().await;
 }
+
+/// Writes the mouse, then dies.
+struct Panics;
+
+impl FlashExecutor for Panics {
+    async fn execute(
+        &self,
+        _route: &DeviceRoute,
+        _job: &mut G700Job,
+        admission: &Admission<'_>,
+    ) -> Result<FlashOutcome, String> {
+        assert!(admission.admit(), "admitted");
+        panic!("the executor dies mid-write");
+    }
+}
+
+/// A task that dies mid-write still publishes the job's end: the agent's
+/// exit does not wait for a write nothing will finish, and the dead job's
+/// admission admits nothing after it.
+#[tokio::test(start_paused = true)]
+async fn flash_worker_panic_completion_boundary() {
+    let writes = FlashWrites::default();
+    writes.start(Panics);
+    writes.request(route(1), job(&[SlotIntent::Agent]));
+    tokio::time::sleep(DEBOUNCE).await;
+    settle().await;
+
+    assert_eq!(*writes.shared.phase.borrow(), Phase::Idle);
+    assert!(
+        !Admission(&writes.shared.phase).admit(),
+        "a stale admission is refused"
+    );
+    assert_eq!(writes.state(&route(1)).write, FlashWrite::Idle);
+    let started = Instant::now();
+    writes.shutdown().await;
+    assert!(
+        started.elapsed() < SETTLE_BUDGET,
+        "the exit did not wait out the budget"
+    );
+}

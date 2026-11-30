@@ -815,6 +815,35 @@ async fn run_with_retry<E: FlashExecutor>(
     })
 }
 
+/// Publishes that the task left the job it ran however it left it: the
+/// queue's running slot is freed and the watched phase goes back to idle.
+/// The task does both itself once a job ends; this guard does them when the
+/// executor panics instead, or [`FlashWrites::hold`] and
+/// [`FlashWrites::shutdown`] would wait for a phase nothing clears any more.
+struct JobInFlight<'a> {
+    shared: &'a Shared,
+    /// Cleared once the job ends and the task publishes it itself.
+    armed: bool,
+}
+
+impl JobInFlight<'_> {
+    /// The job ended, and the task publishes it itself.
+    fn ended(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for JobInFlight<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        warn!("the flash-write task died with a job in flight");
+        self.shared.book().queue.finish();
+        self.shared.phase.send_replace(Phase::Idle);
+    }
+}
+
 /// The task: wait for a due job, run it to its end, publish, repeat.
 async fn run<E: FlashExecutor>(shared: Arc<Shared>, executor: E) {
     loop {
@@ -836,7 +865,12 @@ async fn run<E: FlashExecutor>(shared: Arc<Shared>, executor: E) {
             Ok((route, mut job)) => {
                 // Awaited here, in the task's own body: nothing selects
                 // against it, so nothing can drop it before it ends.
+                let in_flight = JobInFlight {
+                    shared: &shared,
+                    armed: true,
+                };
                 let attempt = run_with_retry(&shared, &executor, &route, &mut job).await;
+                in_flight.ended();
                 let mut book = shared.book();
                 book.queue.finish();
                 let Some(attempt) = attempt else {
