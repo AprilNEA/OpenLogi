@@ -144,6 +144,14 @@ pub struct SetProfileArgs {
 }
 
 pub async fn run(args: G700Args) -> Result<()> {
+    // A write sequence (a restore of several pages, a page rewrite) must not
+    // interleave with the agent's own G700 writes, so every subcommand but
+    // the read-only dump keeps the agent off the hardware to its end. The
+    // dump reads under the node's register phase, which the agent honours.
+    let _agent = match args.command {
+        G700Cmd::Dump(_) => None,
+        _ => Some(crate::agent::exclude().await?),
+    };
     match args.command {
         G700Cmd::Dump(args) => dump(args).await,
         G700Cmd::Restore(args) => restore(args).await,
