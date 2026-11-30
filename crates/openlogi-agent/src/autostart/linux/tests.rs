@@ -624,6 +624,10 @@ fn xdg_autostart_reconcile_writes_and_removes_generated_entry() {
         std::fs::read_to_string(&entry).expect("entry exists"),
         render_xdg_autostart()
     );
+    assert!(
+        !staged_xdg_autostart_path(&entry).exists(),
+        "a successful publish must not leave a staged file behind"
+    );
 
     // Re-running while enabled is idempotent.
     reconcile_xdg_autostart_at(&entry, true).expect("re-enable is idempotent");
@@ -635,6 +639,25 @@ fn xdg_autostart_reconcile_writes_and_removes_generated_entry() {
     // Disabling again when already absent is a no-op.
     reconcile_xdg_autostart_at(&entry, false).expect("disable when absent");
     assert!(!entry.exists());
+}
+
+#[test]
+fn xdg_autostart_repairs_truncated_generated_entry() {
+    let dir = TempDir::new("xdg-truncated");
+    let entry = dir.path("autostart/openlogi-agent.desktop");
+    std::fs::create_dir_all(entry.parent().unwrap()).expect("autostart dir");
+    let generated = render_xdg_autostart();
+    let torn = generated
+        .strip_suffix("NoDisplay=true\n")
+        .expect("trim final line");
+    assert!(is_truncated_generated_xdg_autostart(torn));
+    std::fs::write(&entry, torn).expect("write torn entry");
+
+    reconcile_xdg_autostart_at(&entry, true).expect("enable repairs torn entry");
+    assert_eq!(
+        std::fs::read_to_string(&entry).expect("entry repaired"),
+        render_xdg_autostart()
+    );
 }
 
 #[test]

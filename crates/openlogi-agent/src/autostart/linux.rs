@@ -608,6 +608,24 @@ fn is_generated_xdg_autostart(contents: &str) -> bool {
     contents == render_xdg_autostart()
 }
 
+/// A torn copy at the final path before staging landed — a strict prefix of
+/// [`render_xdg_autostart`] that still carries our markers, not a generic
+/// `[Desktop Entry]` stub another tool might write.
+fn is_truncated_generated_xdg_autostart(contents: &str) -> bool {
+    let want = render_xdg_autostart();
+    !contents.is_empty()
+        && contents.len() < want.len()
+        && want.starts_with(contents)
+        && (contents.contains("OpenLogi Agent")
+            || contents.contains(UNIT_NAME)
+            || contents.contains("systemctl --user start"))
+}
+
+/// Whether reconcile may overwrite or remove the file at `contents`.
+fn may_replace_xdg_autostart(contents: &str) -> bool {
+    is_generated_xdg_autostart(contents) || is_truncated_generated_xdg_autostart(contents)
+}
+
 /// Reconcile the XDG autostart desktop entry with `enabled`.
 fn reconcile_xdg_autostart(enabled: bool) -> io::Result<()> {
     let path = xdg_autostart_path()?;
@@ -627,13 +645,21 @@ fn staged_xdg_autostart_path(path: &Path) -> PathBuf {
 /// unchanged.
 fn publish_xdg_autostart_at(path: &Path, contents: &str) -> io::Result<()> {
     let staged = staged_xdg_autostart_path(path);
-    {
+    let write_result = (|| -> io::Result<()> {
         use std::io::Write as _;
         let mut file = std::fs::File::create(&staged)?;
         file.write_all(contents.as_bytes())?;
-        file.sync_all()?;
+        file.sync_all()
+    })();
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&staged);
+        return Err(error);
     }
-    std::fs::rename(&staged, path)
+    if let Err(error) = std::fs::rename(&staged, path) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// [`reconcile_xdg_autostart`] over an injectable path so every state
@@ -647,7 +673,7 @@ fn reconcile_xdg_autostart_at(path: &Path, enabled: bool) -> io::Result<()> {
 
     if current
         .as_deref()
-        .is_some_and(|have| !is_generated_xdg_autostart(have))
+        .is_some_and(|have| !may_replace_xdg_autostart(have))
     {
         warn!(
             path = %path.display(),
