@@ -238,8 +238,10 @@ Common device fields are:
   a button in this layer runs its layer action; a button the layer leaves out
   keeps its normal binding
 - `onboard_memory` for G-series mice with HID++ `0x8100` onboard profiles:
-  `"off"` puts the mouse in host mode, where OpenLogi owns its buttons, DPI and
-  report rate. `{ profile = <n> }` selects onboard profile `<n>` (from 1), and
+  `"off"` puts the mouse in host mode. When OpenLogi knows the mouse's button
+  layout, host mode hands OpenLogi its buttons, DPI and report rate. Without a
+  known layout, host mode sets only DPI and report rate; onboard profile and DPI
+  buttons stay inactive. `{ profile = <n> }` selects onboard profile `<n>` (from 1), and
   the mouse uses the buttons and DPI levels stored in that profile. When the
   field is absent, the agent selects host mode only if a setting needs it: a
   `report_rate`, a G-Shift binding, or a remapped button that the mouse
