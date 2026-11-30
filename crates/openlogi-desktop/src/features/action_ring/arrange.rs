@@ -1,19 +1,36 @@
-//! Drag-and-drop rearranging in the ring preview: the slot being dragged, and
-//! the targets drawn on and between the slots while a drag runs.
+//! Drag-and-drop rearranging in the ring preview: the slot being dragged, the
+//! invisible zone that reads which slot or gap the cursor points at, and the
+//! preview of where a drop there lands.
 
 use gpui::{
-    Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Stateful, Styled as _, Window, div, prelude::FluentBuilder as _, px, svg,
+    App, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, Stateful, Styled as _, Window, div, px, svg,
 };
-use openlogi_core::binding::{ActionRingDrop, ActionRingSlot};
+use gpui_kit::component::ActiveTheme as _;
+use openlogi_core::binding::{ActionRingDrop, ActionRingLayout, ActionRingSlot};
 
-use super::{ActionRingPanel, PREVIEW_RADIUS, PREVIEW_SIZE, PREVIEW_SLOT_SIZE};
+use super::{ActionRingPanel, HALF_TURN, PREVIEW_SIZE, PREVIEW_SLOT_SIZE, entry_caption};
 use crate::state::AppState;
-use crate::ui::theme::{self, Palette};
+use crate::ui::theme::{self, Palette, Typography as _};
 
-/// Diameter of a gap's drop target. Neighbouring slots leave about 33 px
-/// between their edges at the preview's radius, so this stays clear of both.
-const GAP_TARGET_SIZE: f32 = 26.0;
+/// Radius of the hub where nothing lands. Releasing there leaves the ring as
+/// it was, as releasing over the real ring's hub cancels it; it reaches a
+/// little past the cancel icon so the hint drawn there stays a safe place.
+const HUB_RADIUS: f32 = 36.0;
+
+/// Share of each eighth of a turn that drops onto its slot; the rest,
+/// split either side, inserts into the gaps. Swaps are the common drop, so
+/// they get the wider arc.
+const SLOT_SHARE: f32 = 0.6;
+
+/// How far past a boundary, in eighths of a turn, the cursor must go before
+/// the hover leaves its target, so a cursor resting on a boundary does not
+/// flicker the preview between two layouts.
+const HYSTERESIS: f32 = 0.06;
+
+/// Widest the drop hint grows before it wraps. Two lines of this width still
+/// clear the slots around the hub it sits in.
+const DROP_HINT_MAX_W: f32 = 148.0;
 
 /// A populated slot being dragged across the preview.
 #[derive(Clone)]
@@ -45,55 +62,160 @@ impl Render for DraggedRingSlot {
     }
 }
 
-/// Every place a dragged slot can land: on each slot to swap with it, and in
-/// each gap to move in between.
-pub(super) fn drop_targets(view: &Entity<ActionRingPanel>) -> Vec<Stateful<Div>> {
+/// The drag in progress: the slot it lifted, and the target under the cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RingDrag {
+    pub(super) from: ActionRingSlot,
+    pub(super) over: Option<ActionRingDrop>,
+}
+
+impl RingDrag {
+    pub(super) const fn lifted(from: ActionRingSlot) -> Self {
+        Self { from, over: None }
+    }
+}
+
+impl ActionRingPanel {
+    /// Follow the cursor at `offset` from the ring's centre, or outside the
+    /// ring preview altogether.
+    fn track_drop(&mut self, offset: Option<(f32, f32)>, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag else { return };
+        let over = offset.and_then(|(x, y)| drop_at(x, y, drag.over));
+        if over == drag.over {
+            return;
+        }
+        self.drag = Some(RingDrag { over, ..drag });
+        cx.notify();
+    }
+}
+
+/// Where a drop with the cursor at `(x, y)` from the ring's centre lands,
+/// down-pointing Y. Every direction out of the hub points at a slot or the
+/// gap beside one, however far out, so a drop needs no aim. The hovered
+/// target holds on a little past its boundary.
+pub(super) fn drop_at(x: f32, y: f32, hovered: Option<ActionRingDrop>) -> Option<ActionRingDrop> {
+    if x.hypot(y) < HUB_RADIUS {
+        return None;
+    }
+    let turn = 2.0 * HALF_TURN;
+    let eighths = (x.atan2(-y) / std::f32::consts::FRAC_PI_4).rem_euclid(turn);
+    let reach = |target: ActionRingDrop| {
+        let (centre, half_width) = match target {
+            ActionRingDrop::Onto(slot) => (slot.eighths(), SLOT_SHARE / 2.0),
+            ActionRingDrop::After(slot) => (slot.eighths() + 0.5, (1.0 - SLOT_SHARE) / 2.0),
+        };
+        ((eighths - centre + HALF_TURN).rem_euclid(turn) - HALF_TURN).abs() - half_width
+    };
+    if let Some(hovered) = hovered.filter(|&hovered| reach(hovered) <= HYSTERESIS) {
+        return Some(hovered);
+    }
     ActionRingSlot::ALL
         .into_iter()
         .flat_map(|slot| [ActionRingDrop::Onto(slot), ActionRingDrop::After(slot)])
-        .map(|target| drop_target(target, view))
-        .collect()
+        .find(|&target| reach(target) <= 0.0)
 }
 
-fn drop_target(target: ActionRingDrop, view: &Entity<ActionRingPanel>) -> Stateful<Div> {
-    let (size, (left, top), selector) = match target {
-        ActionRingDrop::Onto(slot) => (
-            PREVIEW_SLOT_SIZE,
-            slot.placement(PREVIEW_SIZE, PREVIEW_RADIUS, PREVIEW_SLOT_SIZE),
-            format!("ring-drop-onto-{slot:?}"),
-        ),
-        ActionRingDrop::After(slot) => (
-            GAP_TARGET_SIZE,
-            slot.gap_placement(PREVIEW_SIZE, PREVIEW_RADIUS, GAP_TARGET_SIZE),
-            format!("ring-drop-after-{slot:?}"),
-        ),
-    };
-    let view = view.clone();
-    div()
-        .id(SharedString::from(selector.clone()))
-        .debug_selector(move || selector.clone())
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .size(px(size))
-        .rounded_full()
-        .when(matches!(target, ActionRingDrop::After(_)), |gap| {
-            gap.border_2().border_color(theme::accent().opacity(0.35))
+/// What the preview shows while the cursor is over a target that would
+/// change the layout: where each slot's entry would go, the dragged action
+/// included, and a line saying which kind of drop it is.
+pub(super) struct DropPreview {
+    from: ActionRingSlot,
+    target: ActionRingDrop,
+    pub(super) hint: SharedString,
+}
+
+impl DropPreview {
+    pub(super) fn new(layout: &ActionRingLayout, drag: RingDrag) -> Option<Self> {
+        let target = drag.over?;
+        layout.moved(drag.from, target)?;
+        let swapped_with = match target {
+            ActionRingDrop::Onto(slot) => layout.slots.get(&slot),
+            ActionRingDrop::After(_) => None,
+        };
+        let hint = swapped_with.map_or_else(
+            || tr!("action_ring.drop_move_here"),
+            |entry| tr!("action_ring.drop_swap_with", name => entry_caption(entry).to_string()),
+        );
+        Some(Self {
+            from: drag.from,
+            target,
+            hint,
         })
-        .drag_over::<DraggedRingSlot>(move |style, dragged, _, _| {
-            if target.landing(dragged.slot) == dragged.slot {
-                return style;
-            }
-            style
-                .bg(theme::accent_tint())
-                .border_2()
-                .border_color(theme::accent())
+    }
+
+    /// The slot that `slot`'s entry moves to if the drop lands.
+    pub(super) fn destination(&self, slot: ActionRingSlot) -> ActionRingSlot {
+        self.target.destination(self.from, slot)
+    }
+}
+
+/// The drop hint, centred in the ring's hub in place of the cancel icon, so
+/// it never sits under the cursor or the dragged action, nor runs off the
+/// preview beside an edge slot.
+pub(super) fn drop_hint(hint: SharedString, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    div()
+        .absolute()
+        .left_0()
+        .top_0()
+        .size(px(PREVIEW_SIZE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .debug_selector(|| "ring-drop-hint".to_owned())
+                .max_w(px(DROP_HINT_MAX_W))
+                .px_2()
+                .py_1()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.tokens.popover)
+                .shadow_md()
+                .text_caption()
+                .text_center()
+                .text_color(theme.popover_foreground)
+                .line_clamp(2)
+                .child(hint),
+        )
+}
+
+/// The whole preview as one drop target. It draws nothing itself: it reads
+/// which slot or gap the cursor points at, and the preview shows where a
+/// drop there lands.
+pub(super) fn drop_zone(view: &Entity<ActionRingPanel>) -> Stateful<Div> {
+    let hover_view = view.clone();
+    let drop_view = view.clone();
+    div()
+        .id("ring-drop-zone")
+        .debug_selector(|| "ring-drop-zone".to_owned())
+        .absolute()
+        .left_0()
+        .top_0()
+        .size(px(PREVIEW_SIZE))
+        .on_drag_move::<DraggedRingSlot>(move |event, _, cx| {
+            let (bounds, position) = (event.bounds, event.event.position);
+            let offset = bounds.contains(&position).then(|| {
+                let offset = position - bounds.center();
+                (f32::from(offset.x), f32::from(offset.y))
+            });
+            hover_view.update(cx, |panel, cx| panel.track_drop(offset, cx));
         })
         .on_drop(move |dragged: &DraggedRingSlot, _, cx| {
             let from = dragged.slot;
-            AppState::apply(cx, |state| state.commit_action_ring_move(from, target));
-            view.update(cx, |panel, cx| {
-                panel.selected_slot = target.landing(from);
+            let target = drop_view.read(cx).drag.and_then(|drag| drag.over);
+            if let Some(target) = target {
+                AppState::apply(cx, |state| state.commit_action_ring_move(from, target));
+            }
+            drop_view.update(cx, |panel, cx| {
+                if let Some(target) = target {
+                    panel
+                        .motion
+                        .rearranged(|slot| target.destination(from, slot));
+                    panel.selected_slot = target.landing(from);
+                }
+                panel.drag = None;
                 cx.notify();
             });
         })

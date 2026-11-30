@@ -3,6 +3,9 @@
 mod action_icons;
 mod arrange;
 mod editor;
+mod motion;
+
+use std::time::Instant;
 
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
@@ -26,8 +29,9 @@ use openlogi_core::binding::{
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 
 use self::action_icons::action_icon_path;
-use self::arrange::{DraggedRingSlot, drop_targets};
+use self::arrange::{DraggedRingSlot, DropPreview, RingDrag, drop_hint, drop_zone};
 use self::editor::{PowerUserInputs, action_library};
+use self::motion::RingMotion;
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::state::{AppState, StateEvent};
 use crate::ui::action::localized_action_label;
@@ -39,6 +43,12 @@ use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _,
 pub struct ActionRingPanel {
     focus_handle: FocusHandle,
     selected_slot: ActionRingSlot,
+    /// The drag that last started here. Read only while GPUI reports a drag
+    /// in flight, so one released outside every target goes stale harmlessly.
+    drag: Option<RingDrag>,
+    /// Where each slot's drawing is on its way to, keyed by the slot whose
+    /// saved entry it draws.
+    motion: RingMotion,
     application_input: Option<Entity<InputState>>,
     shortcut_input: Option<Entity<InputState>>,
     type_text_input: Option<Entity<InputState>>,
@@ -57,6 +67,8 @@ impl ActionRingPanel {
         Self {
             focus_handle: cx.focus_handle(),
             selected_slot: ActionRingSlot::Top,
+            drag: None,
+            motion: RingMotion::resting(),
             application_input: None,
             shortcut_input: None,
             type_text_input: None,
@@ -95,6 +107,41 @@ impl ActionRingPanel {
             ),
         }
     }
+
+    /// What the ring preview draws this frame. A drag hovering a drop target
+    /// sends every slot gliding toward where the drop would put it; the
+    /// glides head home again once the cursor leaves or the drag ends.
+    fn ring_frame(
+        &mut self,
+        layout: &ActionRingLayout,
+        window: &mut Window,
+        cx: &App,
+    ) -> RingFrame {
+        let drag = self.drag.filter(|_| cx.has_active_drag());
+        let preview = drag.and_then(|drag| DropPreview::new(layout, drag));
+        let target = |slot| {
+            preview
+                .as_ref()
+                .map_or(slot, |preview| preview.destination(slot))
+        };
+        let now = Instant::now();
+        if cx.reduce_motion() {
+            self.motion.place(target);
+        } else {
+            self.motion.aim(target, now);
+        }
+        if self.motion.is_moving(now) {
+            window.request_animation_frame();
+        }
+        RingFrame {
+            is_dragging: drag.is_some(),
+            hint: preview.as_ref().map(|preview| preview.hint.clone()),
+            slots: ActionRingSlot::ALL.map(|slot| SlotDrawing {
+                look: SlotLook::of(slot, self.selected_slot, drag, preview.as_ref()),
+                position: self.motion.position(slot, now),
+            }),
+        }
+    }
 }
 
 impl Focusable for ActionRingPanel {
@@ -122,7 +169,7 @@ impl Render for ActionRingPanel {
         );
         let power_user = self.power_user_inputs(window, cx);
         let view = cx.entity();
-        let dragging = cx.has_active_drag();
+        let frame = self.ring_frame(&layout, window, cx);
 
         v_flex()
             .w_full()
@@ -166,13 +213,7 @@ impl Render for ActionRingPanel {
                             .flex_none()
                             .w(px(PREVIEW_SIZE))
                             .gap_4()
-                            .child(ring_preview(
-                                &layout,
-                                self.selected_slot,
-                                dragging,
-                                &view,
-                                pal,
-                            ))
+                            .child(ring_preview(&layout, frame, &view, pal, cx))
                             .child(ring_switches(&ring, haptics_supported, pal, cx)),
                     )
                     .child(action_library(
@@ -300,13 +341,77 @@ const PREVIEW_SIZE: f32 = 320.0;
 const PREVIEW_RADIUS: f32 = 106.0;
 const PREVIEW_SLOT_SIZE: f32 = 50.0;
 
+/// Half the ring in eighths of a turn, the scale of
+/// [`ActionRingSlot::eighths`]: no glide travels further, and no cursor is
+/// further than this from any slot.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the slot count is 8, exact in f32"
+)]
+const HALF_TURN: f32 = ActionRingSlot::ALL.len() as f32 / 2.0;
+
+/// How one slot of the preview draws.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlotLook {
+    Resting {
+        selected: bool,
+    },
+    /// The slot a drag lifted, faded while no drop target is hovered.
+    Lifted,
+    /// Where the dragged action snaps if released now.
+    Snap,
+}
+
+impl SlotLook {
+    fn of(
+        slot: ActionRingSlot,
+        selected_slot: ActionRingSlot,
+        drag: Option<RingDrag>,
+        preview: Option<&DropPreview>,
+    ) -> Self {
+        match drag {
+            None => Self::Resting {
+                selected: slot == selected_slot,
+            },
+            Some(drag) if drag.from != slot => Self::Resting { selected: false },
+            Some(_) if preview.is_some() => Self::Snap,
+            Some(_) => Self::Lifted,
+        }
+    }
+}
+
+/// One saved slot's drawing: how it looks, and where along the ring it is,
+/// in eighths of a turn clockwise from the top.
+#[derive(Clone, Copy)]
+struct SlotDrawing {
+    look: SlotLook,
+    position: f32,
+}
+
+/// Everything the ring preview draws in one frame, slots in
+/// [`ActionRingSlot::ALL`] order.
+struct RingFrame {
+    is_dragging: bool,
+    hint: Option<SharedString>,
+    slots: [SlotDrawing; 8],
+}
+
+/// The ring itself. Each slot draws its saved entry wherever its glide has
+/// carried it, so a previewed drop shows the entries moving rather than
+/// trading places; the drop zone reads the cursor against the ring's fixed
+/// positions, not where the glides have carried the slots.
 fn ring_preview(
     layout: &ActionRingLayout,
-    selected_slot: ActionRingSlot,
-    dragging: bool,
+    frame: RingFrame,
     view: &Entity<ActionRingPanel>,
     pal: Palette,
+    cx: &App,
 ) -> impl IntoElement {
+    let RingFrame {
+        is_dragging,
+        hint,
+        slots,
+    } = frame;
     div()
         .relative()
         .flex_none()
@@ -322,8 +427,22 @@ fn ring_preview(
                 .border_color(pal.border)
                 .bg(pal.panel),
         )
-        .child(
-            div()
+        .when(hint.is_none(), |ring| ring.child(cancel_hub(pal)))
+        .when_some(hint, |ring, hint| ring.child(drop_hint(hint, cx)))
+        .children(
+            ActionRingSlot::ALL
+                .into_iter()
+                .zip(slots)
+                .map(|(slot, drawing)| {
+                    slot_button(slot, layout.slots.get(&slot), drawing, view, pal)
+                }),
+        )
+        .when(is_dragging, |ring| ring.child(drop_zone(view)))
+}
+
+/// The ring's centre, where releasing the real ring cancels it.
+fn cancel_hub(pal: Palette) -> impl IntoElement {
+    div()
                 .absolute()
                 .left(px(PREVIEW_SIZE / 2.0 - 24.0))
                 .top(px(PREVIEW_SIZE / 2.0 - 24.0))
@@ -340,29 +459,21 @@ fn ring_preview(
                         .size(px(20.0))
                         .flex_none()
                         .text_color(pal.text_muted),
-                ),
-        )
-        .children(ActionRingSlot::ALL.into_iter().map(|slot| {
-            slot_button(
-                slot,
-                layout.slots.get(&slot),
-                selected_slot == slot,
-                view,
-                pal,
-            )
-        }))
-        .when(dragging, |ring| ring.children(drop_targets(view)))
+                )
 }
 
 fn slot_button(
     slot: ActionRingSlot,
     entry: Option<&ActionRingEntry>,
-    selected: bool,
+    SlotDrawing { look, position }: SlotDrawing,
     view: &Entity<ActionRingPanel>,
     pal: Palette,
 ) -> impl IntoElement {
     let index = slot.index();
-    let (left, top) = slot.placement(PREVIEW_SIZE, PREVIEW_RADIUS, PREVIEW_SLOT_SIZE);
+    let selected = look == SlotLook::Resting { selected: true };
+    let is_snap = look == SlotLook::Snap;
+    let (left, top) =
+        ActionRingSlot::placement_along(position, PREVIEW_SIZE, PREVIEW_RADIUS, PREVIEW_SLOT_SIZE);
     let label = entry.map_or_else(
         || tr!("action_ring.empty_slot").to_string(),
         |entry| entry_caption(entry).to_string(),
@@ -375,6 +486,7 @@ fn slot_button(
     });
     let accessible_label = label.clone();
     let selected_view = view.clone();
+    let drag_view = view.clone();
     let dragged = icon_path.map(|icon_path| DraggedRingSlot {
         slot,
         icon_path,
@@ -385,7 +497,12 @@ fn slot_button(
         .selected(selected)
         .debug_selector(move || format!("ring-slot-{slot:?}"))
         .when_some(dragged, |button, dragged| {
-            button.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            button.on_drag(dragged, move |dragged, _, _, cx| {
+                drag_view.update(cx, |panel, _| {
+                    panel.drag = Some(RingDrag::lifted(dragged.slot));
+                });
+                cx.new(|_| dragged.clone())
+            })
         })
         .absolute()
         .left(px(left))
@@ -414,14 +531,21 @@ fn slot_button(
         .cursor_pointer()
         .accessibility_label(accessible_label)
         .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-        .when_some(icon_path, |button, path| {
+        .when(look == SlotLook::Lifted, |button| button.opacity(0.4))
+        .when(is_snap, |button| {
+            button
+                .border_dashed()
+                .border_color(theme::accent())
+                .bg(theme::accent_tint_hover())
+        })
+        .when_some(icon_path.filter(|_| !is_snap), |button, path| {
             button.child(svg().path(path).size(px(20.0)).text_color(if selected {
                 pal.text_primary
             } else {
                 pal.text_muted
             }))
         })
-        .when(icon_path.is_none(), |button| {
+        .when(icon_path.is_none() && !is_snap, |button| {
             button.child(Icon::new(IconName::Plus).size_4())
         })
         .pressable_fill(selected, pal)
