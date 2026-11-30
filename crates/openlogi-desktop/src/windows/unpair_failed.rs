@@ -6,7 +6,7 @@
 //! either view.
 
 use gpui::{App, SharedString, Window};
-use gpui_component::WindowExt as _;
+use gpui_kit::component::WindowExt as _;
 use openlogi_ipc::PairingFailure;
 
 use crate::services::ipc::UnpairFailure;

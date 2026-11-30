@@ -31,6 +31,17 @@ refused rather than overwriting the external edit. Relaunch to load that
 revision. Opening the GUI also tells the resident agent to reload the current
 file, so hand edits and runtime behavior converge immediately.
 
+On macOS, a change made from the menu-bar menu is saved by the agent, the way
+`openlogi api --save` saves: an online device takes the change first, so a
+value it refuses is never saved, and the file is saved only while it is still
+at the revision the agent read. When another writer saved in between, nothing
+is saved and the device's submenu says so; choose the change again. The agent
+then reloads the file, and an open GUI picks up the change without a relaunch.
+A sleeping mouse's DPI preset and wheel mode, and whether OpenLogi manages a
+device, are saved and applied when the device reconnects; the other menu
+controls need the device online. The backlight and sidetone stay on the device
+and are not saved.
+
 Schema versions newer than the running build are rejected before their fields
 are parsed. v1 binding maps and the v2–v3 gesture-owner layout migrate on load.
 The v3 physical-device-key transition cannot safely assign older model-scoped
@@ -39,10 +50,14 @@ be copied manually to the generated physical keys. Pre-v7 thumb-wheel scroll
 pairs on the old defaults are migrated in both device and per-application
 profiles so they keep their native direction. v9 adds the `[apps]` alias table;
 v8 files load unchanged.
+v10 adds the per-device `disabled_keys` policy. Older readers reject a v10
+header before parsing its fields. A v9 file without the policy still loads.
+v11 adds the `[flow]` section. Older readers reject a v11 header before
+parsing its fields. A v10 file without the section loads with Flow disabled.
 
 ## Shape
 
-`schema_version` is required and currently `9`. `selected_device` is an
+`schema_version` is required and currently `11`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
@@ -59,6 +74,29 @@ optional physical device key.
 - `vertical_scroll_sensitivity`, from `1` through `100` (`14` is 1×);
   continuous trackpad input remains native
 - `thumbwheel_sensitivity`, from `1` through `100` (`14` is 1×)
+- `[app_settings.momentum_scrolling]` (off by default) is momentum scrolling
+  for every mouse whose `smooth_wheel` is on; a device's own
+  `momentum_scrolling` table overrides it. When SmartShift lets the wheel
+  spin freely, the page glides off at the speed it was spun, slows along the
+  chosen shape, and stops the moment a finger stops the wheel. Ratchet scrolling
+  keeps its steps. A glide's speed is `(1 − t/T)^p` of its start speed over
+  `T = τ·(p + 1)`, so every shape covers start speed × τ. Each value is clamped
+  into its range when the agent reads it:
+  - `enabled` (default `false`)
+  - `pixels_per_notch`, `10` through `60` (default `28`): reference pixels per
+    wheel notch, for ratchet steps and for the speed a spin launches the glide
+    at. macOS posts pixels; Windows and Linux scale native wheel ticks against
+    the default
+  - `glide_shape`: `sharp` (`p` ½), `linear` (1), `smooth` (2, default) or
+    `floaty` (4)
+  - `max_glide_speed`, `2000` through `15000` px/s (default `8000`): the fastest
+    one spin glides
+  - `glide_ms`, `150` through `1200` (default `400`): the glide's time constant
+    τ
+  - `repeat_boost`, `100` through `200` percent (default `135`): spinning again
+    while the page still glides, or soon after it stopped, the same way,
+    multiplies the glide by this much each time, up to 3× past
+    `max_glide_speed`; `100` turns it off
 - `mouse_profile_target`: `pointer` (default, including existing configs that
   omit this preference) or `focused`. Mouse button profiles follow the window
   under the pointer; the desktop uses the global bindings. Keyboard profiles
@@ -69,10 +107,14 @@ optional physical device key.
   surface uses the focused application's profile rather than the desktop's;
   with no focused application there is no such profile and the global bindings
   apply, as in focused mode. OpenLogi never activates a background window to
-  send a shortcut: over an identified window or the desktop, mouse
-  bindings that produce keystrokes or run workflows are skipped unless the
-  hovered window is focused. Global actions such as desktop switching can run
-  without changing application focus.
+  send a shortcut. Over an identified window or the desktop, a button that the
+  focused application binds the same way produces its keystrokes or runs its
+  workflow as focused mode does, in the focused application; a global hotkey
+  therefore works anywhere. A button that the hovered target binds
+  differently, through a per-app profile on either side, produces keystrokes
+  or runs workflows only while the hovered window is focused, and is skipped
+  otherwise. Global actions such as desktop switching can run without changing
+  application focus.
 - `low_battery_notifications` (default `true`): the agent shows a notice at the
   bottom of the screen when a connected device's battery runs low. Low means
   20% or less while the device is not charging, or a low or critical level from
@@ -90,6 +132,16 @@ optional physical device key.
   one on screen. The state a keyboard reports when it connects is not
   announced. With the setting off the agent shows nothing, and an indicator
   already on screen still closes on its own. Fn Lock is not shown.
+- `animate_desktop_switch` (default `true`, macOS only): Previous Desktop and
+  Next Desktop slide to the neighbouring Space. The agent types the "Move left
+  a space" or "Move right a space" shortcut from System Settings → Keyboard →
+  Keyboard Shortcuts → Mission Control, so the Dock plays the slide it plays
+  for the keyboard. When that shortcut is off, the agent posts the slide the
+  way a three-finger swipe does: 20 frames, one every 16.6 ms, and each moving
+  frame covers 15% of the distance left; the Dock finishes the slide. That
+  action returns when the last frame is posted, about 315 ms later. With the
+  setting off, the agent posts two frames and the Dock changes Space at once.
+  A change applies from the next switch. Windows and Linux ignore the setting.
 
 `[devices."<physical-key>"]` contains per-device state. Receiver keys look like
 `receiver:<receiver-id>:slot:<number>`; direct, raw-HID, and camera devices use
@@ -108,16 +160,23 @@ Common device fields are:
   mouse's main wheel in software, as Logi Options+ "Smooth scrolling" does,
   whatever `smooth_scroll` says. The agent switches the wheel to diverted
   reporting and posts eased scrolling for each report, applying the mouse's
-  scroll inversion and `vertical_scroll_sensitivity`. It needs the input access
-  the mouse hook needs (Accessibility on macOS) and `capture_mouse_events` on;
-  without them the wheel stays native. The agent hands the wheel back to native
-  reporting when the switch goes off, the mouse is disabled, or the agent
-  exits. If the agent crashes first, the wheel does not scroll until the agent
-  runs again (the launch-at-login service restarts it) or the mouse reconnects,
-  which drops the diversion. The desktop's Scrolling card offers it as
-  **Smooth wheel** when the current connection has `0x2121`; a smooth wheel
-  turned on over another connection can still be turned off there. Absent or
-  `false` leaves the wheel native
+  scroll inversion and `vertical_scroll_sensitivity`. While it is on,
+  `scroll_resolution` only sets how finely the wheel reports: each report is
+  converted back to notches, so a notch scrolls the same distance at either
+  resolution, and `vertical_scroll_sensitivity` is what makes it faster. It
+  needs the input access the mouse hook needs (Accessibility on macOS) and
+  `capture_mouse_events` on; without them the wheel stays native. The agent
+  hands the wheel back to native reporting when the switch goes off, the mouse
+  is disabled, or the agent exits. If the agent crashes first, the wheel does
+  not scroll until the agent runs again (the launch-at-login service restarts
+  it) or the mouse reconnects, which drops the diversion. The desktop's
+  Scrolling card offers it as **Smooth wheel** when the current connection has
+  `0x2121`; a smooth wheel turned on over another connection can still be turned
+  off there. Absent or `false` leaves the wheel native
+- `momentum_scrolling`: this mouse's own momentum scrolling, the same keys as
+  `[app_settings.momentum_scrolling]`. Absent, the mouse follows the app-wide
+  table. The desktop's Pointer tab writes it, and removes it when the mouse is
+  set back to the Settings › General value
 - `bindings`: a button maps to one action, an independent short/long action
   pair, or a gesture-direction map.
   `Thumbwheel` is the thumb wheel's capacitive tap — it has no GUI control and
@@ -127,8 +186,20 @@ Common device fields are:
   as `KeyScreenCapture`, `KeyCalculator` or `KeyLock`, or `control:0x<cid>` for
   any control `openlogi diag controls` reports as divertable. A bound key is
   diverted to OpenLogi while the agent runs; an unbound key keeps its firmware
-  function, so binding `None` is the same as removing the entry. Naming one
-  control under both spellings in the same table is an error, not a merge
+  function. An explicit `None` action instead diverts and suppresses the key;
+  it is **not** the same as removing the entry. In the Keys panel, **Native
+  function** removes the device-default assignment. **Use the default profile**
+  in an app scope removes only that app's override and inherits the device
+  default, which may itself be assigned. **Do Nothing** keeps an explicit `None`.
+  The selected row shows the assignment in the scope being edited, not the
+  inherited action. For example, when an app inherits **Copy**, only **Use the
+  default profile** is selected. Choosing **Copy** creates an explicit app
+  override even though the effective action is unchanged; choosing **Copy**
+  again or **Use the default profile** removes that override. The keyboard
+  illustration continues to show the effective action, including inheritance.
+  To undo an older GUI's Native selection that saved `None`, select Native again;
+  existing `None` entries are not migrated because they may be intentional.
+  Naming one control under both spellings in the same table is an error, not a merge
 - `per_app_bindings`: sparse action overlays keyed by macOS bundle id (or the
   exact executable path for applications without a bundle id), Linux application
   id, exact lower-cased Windows executable path, or `exe:<filename>.exe`. macOS
@@ -140,10 +211,33 @@ Common device fields are:
   across platforms (see [Application aliases](#application-aliases)). An
   overlay holds one action per button; gesture-direction maps live in
   `bindings`
+- `gshift_bindings` for G-series mice: the G-Shift layer, one action per
+  button, for example `G7 = "Copy"`. While a button bound to `GShift` is held,
+  a button in this layer runs its layer action; a button the layer leaves out
+  keeps its normal binding
+- `onboard_memory` for G-series mice with HID++ `0x8100` onboard profiles:
+  `"off"` puts the mouse in host mode, where OpenLogi owns its buttons, DPI and
+  report rate. `{ profile = <n> }` selects onboard profile `<n>` (from 1), and
+  the mouse uses the buttons and DPI levels stored in that profile. When the
+  field is absent, the agent selects host mode only if a setting needs it: a
+  `report_rate`, a G-Shift binding, or a remapped button that the mouse
+  reports only in host mode. Otherwise the agent leaves the onboard mode alone
 - `action_ring`: default and complete per-application eight-slot layouts;
   `action_ring.per_app` takes the same selectors as `per_app_bindings`,
   including the Windows `exe:<filename>` fallback and `app:<alias>` keys
 - `lighting`, `smartshift`, and camera controls / profiles
+- `camera_stream_mode`: the live preview's mode, a table of `width`, `height`
+  (pixels) and `fps`. All three are required and must be positive, or the file
+  does not load. Without the table, or when the camera no longer offers that
+  mode, the preview opens at the camera's default, the mode nearest 720p at
+  30 fps.
+  It shapes only the stream OpenLogi's own preview opens — resolution and frame
+  rate are negotiated per stream, so other applications are not affected — and
+  profiles neither save nor apply it. The Camera tab offers it as **Resolution**
+  and **Frame rate** dropdowns. A camera lists only the modes its USB link can
+  carry, so on macOS and Windows the tab also says when a camera is on a slower
+  link than it supports (for example a USB 3 camera on a USB 2 port, hub, or
+  cable), which is when the list is shorter than the camera can offer
 - standalone `light`: the agent writes it when the light connects, when a save
   changes it, and, with `auto_camera` on, when camera use starts or stops.
   Saving another setting leaves a change made with the light's own buttons in
@@ -165,18 +259,150 @@ Common device fields are:
   changed since the save. With `auto_camera` on, a power change on the light
   is a manual choice until the next camera transition, like the power switch
   in the settings app
-- `host_switch_targets` and `fn_lock` for compatible keyboards
+- `host_switch_targets` for keyboards with Easy-Switch keys (HID++ `0x1814`):
+  the config keys of the mice and other devices that move with the keyboard
+  when it switches hosts. The desktop app edits the list from the keyboard's
+  Device tab (**Switch together**). A linked device moves to its slot whose host name
+  (HID++ `0x1815`) matches the keyboard's new slot, and otherwise to the slot
+  with the same number. The agent also writes the linked device's `0x1814`
+  cookies, so that Logi Options+ on the keyboard's other hosts moves the same
+  devices. It does not replace a cookie that names another keyboard. Removing
+  a link clears the keyboard's cookie. When the device is offline or the clear
+  fails, the agent clears it when the device is next online, unless the agent
+  restarts first. A disabled device gets no cookie writes. When it is enabled
+  again, the agent writes the cookie changes that it skipped. The agent
+  remembers each keyboard's cookie while it runs, so it can also write or
+  clear a link when the keyboard is asleep or its receiver is unplugged. After
+  a restart, the agent knows the cookie again once the keyboard reports it
+- `fn_lock` for compatible keyboards
+- `disabled_keys` for keyboards with HID++ `0x4521`: the keys the keyboard
+  suppresses in hardware (see [Disabled keys](#disabled-keys)). Absent leaves
+  the setting unmanaged; an explicit empty array enables all supported known
+  keys
 - `keep_os_layout` for keyboards whose key layout software can set (HID++
   `0x4531`): absent or `true` keeps the layout on the host OS, as Logi Options+
   does; `false` leaves the keyboard's layout to its own shortcuts
 - `report_rate` for mice with an adjustable report rate (HID++ `0x8060` or
   `0x8061`), in hertz. The agent writes it when the mouse reconnects over a
   connection that offers that rate; absent leaves the mouse's own rate
+- `pointer_speed` for mice that scale their own pointer motion instead of
+  adjustable DPI (HID++ `0x2205`, for example the MX Ergo and the M590), in
+  1/256 steps: `256` is 1×, and the value must be in `32..=768` (0.125× to
+  3×), the range Logi Options+ writes. The agent writes it when the mouse
+  connects; absent leaves the mouse's own speed. The desktop app sets it with
+  the Pointer speed slider, where 50 % is 1×
+- `force_sensing` for devices with a force-sensing button whose press force
+  software can change (HID++ `0x19c0`, the MX Master 4's Haptic Sense Panel),
+  as a raw device value with no unit: lower is a lighter press. The range
+  differs from unit to unit (one MX Master 4 reports `4071..=6768` with a
+  default of `5089`), so the agent clamps the value into the range the device
+  reports, then writes it when the device connects; absent leaves the device's
+  own force, and the agent never writes one. The desktop app sets it with the
+  Press force slider in the Haptic Sense Panel's inspector on the mouse page,
+  which saves the force the device reads back
+- `g_key_owner` for G-series keyboards with HID++ `0x8010` G-keys:
+  `"openlogi"` hands the whole G1–G5 row to OpenLogi, so every G-key runs its
+  binding and an unbound one does nothing; absent or `"keyboard"` leaves the
+  keyboard's onboard actions. While it is on, `gaming_key_mode` says what the
+  keys above the row do. `"profiles"` (the default) makes M1–M3 switch G1–G5
+  between three sets of bindings, starting on M1 whenever capture starts, and
+  leaves MR recording macros on the keyboard. `"nine_buttons"` makes G1–G5,
+  M1–M3 and MR nine keys with a binding each, where G1–G5 use their M1
+  bindings. G-key bindings live in the device's `bindings` as `KeyG1` …
+  `KeyG5` for M1 and `M2:KeyG1` … `M3:KeyG5` for the later profiles; M1–M3
+  and MR are `KeyM1` … `KeyM3` and `KeyMR`. Changing the mode keeps them all.
+  `g_key_profile_names` optionally names the profiles (`M2 = "Work"`); the
+  names only label them in the desktop app
 - `identity` and `disabled_gestures`, which are application-managed metadata
 
 `[keyboard.bindings]` contains global key triggers such as `f1` or
 `shift+command+f5`. Supported trigger modifiers are `shift`, `control`,
 `option`, and `command`; aliases such as `ctrl`, `alt`, and `cmd` are accepted.
+
+### Disabled keys
+
+The Device tab shows a **Disabled keys** card only when the device advertises
+HID++ `0x4521`. It reads the supported mask from the keyboard and offers only
+the supported keys: Caps Lock, Num Lock, Scroll Lock, Insert, and Windows /
+Command (labelled for the host OS). A switch **on disables that key**. This is
+a firmware setting, not key remapping: disabling Caps Lock also suppresses a
+host-side action assigned to it, such as switching the input language.
+
+For example, under an existing physical-device entry:
+
+```toml
+disabled_keys = ["caps_lock", "windows_command"]
+```
+
+The other accepted names are `num_lock`, `scroll_lock`, and `insert`. Removing
+the field stops managing this setting; `disabled_keys = []` instead requests
+that every supported known key be enabled. OpenLogi preserves advertised
+disabled bits it does not recognise, rather than clearing firmware settings
+outside these five controls.
+
+Controls require an online device with a persistent identity, a writable
+configuration, and a successful read. A change is written to the keyboard and
+read back before the app saves the confirmed known keys and asks the agent to
+reload. An error or timeout is not proof that the keyboard stayed unchanged:
+the app discards its old value, reads again, and prevents further edits until
+that read succeeds. **Retry** retries an exhausted read. An unconfirmed request
+is never saved as the device's setting. **Save Retry** and **Reload Retry**
+recover their respective persistence steps without repeating the hardware
+write. Save Retry rereads the configuration to preserve external edits and
+refreshes the app's settings and binding displays from that revision, even if
+the subsequent save must be retried again.
+
+Reload acceptance is tied to the saved file revision of each change, even when
+several requests share one agent reload. Acceptance of a newer save does not
+confirm an older one. If the file changed externally, the app refreshes it
+without overwriting it, requests acceptance of that exact revision, and then
+reads the keyboard again before editing resumes. This also covers another edit
+between the agent's reload and the app's refresh. It applies to every keyboard,
+including when Save Retry or a save of another setting finds the external edit.
+A failed refresh or agent reload keeps editing blocked; **Reload Retry** resumes
+this reconciliation. A device read alone cannot
+resolve an unconfirmed file revision.
+
+Recovery stays inside the device card, using the same status and retry controls
+as other device settings. Messages follow the selected interface language;
+technical read, write, and configuration errors are recorded in the app logs.
+Switches and recovery actions retain identity per physical device, not per
+translated label or connection route. Each switch's accessible name states the
+disable action and the key.
+
+The agent reapplies a managed device's configured policy on initial discovery,
+reconnect, and wake, with bounded delayed confirmation attempts. If an
+unconfirmed manual write may have changed hardware, it schedules restoration
+of the latest confirmed choice (including a choice not yet saved by the app),
+without overtaking a newer pending request. Once a restoring write is queued,
+the agent moves the keyboard's published settings revision, so an open app reads
+the keyboard again after that write. New configuration or a retired
+connection invalidates obsolete work. Failed inventory scans do not count as
+successful confirmation: they use bounded delayed retries, retaining pending
+confirmation for the normal recovery scan after those retries are exhausted.
+An unreachable keyboard cannot be guaranteed to accept a setting; reconnect
+or wake starts a new lifecycle attempt.
+
+Manual writes retain their setting turn, receiver lease, and transport turn
+until each submitted native report completes, including discovery and readback
+reports. Cancellation is checked before submitting the next report. A completed
+write becomes the recovery baseline only when the requester consumes its
+successful result; an unread result is still unconfirmed. Reads of this setting
+queue behind already scheduled policy writes, including workers that have not
+started running yet. Ordinary standalone reads still use bounded query timeouts.
+A native driver operation that never completes can therefore keep subsequent
+writes waiting; a requester timeout does not make it safe to release that turn.
+A request cancelled before its first report leaves the queue at once and
+releases the turns and lease it was waiting for.
+
+When a receiver slot or a directly connected keyboard reports a different known
+unit ID or serial, the agent retires the former device's requests and starts a
+fresh discovery retry budget. Learning previously missing identity information
+for the same slot, or a serial for a direct keyboard with the same nonzero unit
+ID, instead preserves active work and its remaining budget. Replacement cannot
+be detected from a slot alone when neither snapshot provides distinguishing
+identity, and a direct keyboard without a nonzero unit ID counts as new when its
+identity changes.
 
 ### Application aliases
 
@@ -227,10 +453,109 @@ its first identifier on this platform. It does not offer an application in
 Recent applications or All applications when that application already runs
 under a profile. The desktop app does not create aliases; write them here.
 
+### Flow
+
+`[flow]` holds the cross-machine device handoff settings. Without it, Flow is
+disabled. Pairing writes each peer with its pinned public key; write the layout
+and devices here. Its fields are:
+
+- `enabled` and `require_modifier` (both default `false`). With
+  `require_modifier` on, the cursor crosses a configured screen edge only while
+  Control is held.
+- `[[flow.peers]]`: one trusted machine each, with a `name`, its
+  `public_key` (`ed25519:` and 64 lower-case hex digits), and optional
+  `addresses`. Each address is an IP, a hostname, or `host:port`, tried
+  alongside mDNS results; a bare value uses Flow's default port.
+- `[[flow.layout]]`: the `edge` of this machine's screen (`left`, `right`,
+  `top`, or `bottom`) that leads to `peer`.
+- `[[flow.devices]]`: a device Flow may move. `key` is its identity key,
+  `serial:` or `unit:`; a route key such as
+  `receiver:<receiver-id>:slot:<number>` is rejected. `peer_channels` maps
+  `self` and each peer name to the 0-based Easy-Switch slot, `0` to `2`, that
+  the device uses for that machine.
+
+```toml
+[flow]
+enabled = true
+
+[[flow.peers]]
+name = "work-laptop"
+public_key = "ed25519:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+addresses = ["work-laptop.tailnet.example", "10.0.0.7"]
+
+[[flow.layout]]
+edge = "right"
+peer = "work-laptop"
+
+[[flow.devices]]
+key = "unit:0f1e2d3c"
+peer_channels = { self = 0, "work-laptop" = 1 }
+```
+
+The config stops loading when a peer name is empty, `self`, or has surrounding
+whitespace or control characters, two peers share a name or public key, two
+layout entries use the same edge, a layout entry or `peer_channels` names a
+peer that `[[flow.peers]]` does not define, two device entries share a key, a
+device has no `self` slot, or two machines share one slot.
+
 ## Actions
 
 Action names are the serialized Rust variant names, including `Copy`,
 `BrowserBack`, `PlayPause`, `CycleDpiPresets`, and `ShowActionsRing`.
+
+`TogglePrecisionMode` switches a mouse between its saved speed and its
+slowest speed, as in Logi Options+:
+
+| Mouse | Slowest speed | Saved speed | When none is saved |
+| --- | --- | --- | --- |
+| Has `0x2205` and no adjustable DPI, such as the MX Ergo | 0.125× | `pointer_speed` | 1× |
+| Has adjustable DPI (`0x2201` / `0x2202`) | The lowest DPI the sensor lists | `dpi` | The sensor's default DPI |
+
+`CycleDpiPresets` also switches precision mode on a `0x2205` mouse, because
+that mouse has no adjustable DPI; DPI presets saved for it are ignored. This
+makes the MX Ergo's precision button work with its default binding. On a mouse
+with adjustable DPI, `CycleDpiPresets` keeps cycling the DPI presets.
+
+A mouse with a DPI LED (HID++ `0x1300`), such as the MX Ergo, shows the mode
+on that LED, as in Logi Options+. The LED lights when precision mode starts
+and goes dark when it ends. OpenLogi takes control of the LED from the
+firmware the first time precision mode starts, and keeps it. A mouse that
+never uses precision mode keeps the LED behavior of its firmware.
+
+Precision mode stays on when the mouse reconnects. It ends at the next press,
+at a speed or DPI change from the desktop app or `config.toml`, and at a
+binding change for that mouse. On a mouse with adjustable DPI, a DPI preset
+action also ends it. A change made while the mouse is offline also ends it,
+and the mouse reconnects at its saved speed, or at the speed for none saved.
+After an agent restart, precision mode is off. A mouse with a saved speed gets
+that speed when the agent connects to it. A mouse without one keeps the
+slowest speed until precision mode is switched on and off again.
+
+`EasySwitchChannel1`, `EasySwitchChannel2` and `EasySwitchChannel3` (shown as
+**Easy-Switch Channel 1** to **3** in the action list) move a device to one of
+its Easy-Switch channels, as its own channel key does (HID++ `0x1814`). Bind
+one to a mouse button, a keyboard control or an Actions Ring slot; the device
+that fires it is the one that moves.
+
+- The device disconnects from this computer once the request is out, and
+  returns when its own channel key is pressed. A channel with no paired
+  computer is refused before anything is sent, but only on a device that
+  reports its channels (HID++ `0x1815`). A device with `0x1814` alone, such
+  as the MX Master 3, cannot be checked: the request is sent to whatever the
+  channel holds.
+- A keyboard with `host_switch_targets`, or a device listed there, moves with
+  the rest of its link, as when the keyboard's own host key is pressed. The
+  channel number is then the keyboard's: Channel 2 on the mouse moves the
+  keyboard to its channel 2, and the mouse to the slot for the same computer.
+- A function key (F1–F12) binds across every keyboard, so the agent cannot tell
+  which keyboard pressed it. The editor does not offer these actions there, and
+  the agent passes such a key through if a hand edit binds one.
+- A button that the OS input hook delivers, rather than HID++ diversion, names
+  no device. Its bindings belong to the selected device, so the action moves
+  the selected one.
+- If the device's receiver slot is paired to another device before the request
+  runs, the request is refused.
+
 Payload actions use a one-key inline table:
 
 ```toml
@@ -248,6 +573,33 @@ platform's logo key — Command on macOS, the Windows key, `KEY_LEFTMETA` on Lin
 so `Win+L` locks Windows and `Super+End` reaches GNOME and KDE shortcuts bound to
 Super.
 
+A chord has exactly one other key, and it may stand alone (`PageUp` with no
+modifier): a letter, a digit, `` - = [ ] \ ; ' ` , . / ``, `F1` to `F20`,
+`Enter`, `Escape` (`Esc`), `Backspace`, `Tab`, `Space`, the arrows `Left`,
+`Right`, `Up`, `Down`, the editing keys `Insert` (`Ins`), `Delete` (`Del`),
+`Home`, `End`, `PageUp` (`PgUp`), and `PageDown` (`PgDn`), or `PrintScreen`
+(`Print`, `PrtSc`, `PrtScn`, `PrtScr`). Names are case-insensitive. On macOS,
+`Insert` presses the Help key and `PrintScreen` presses F13, the key macOS
+reads a PC keyboard's Print Screen as.
+
+`PrintScreen` presses the key itself, so a screenshot tool that listens for
+Print Screen, such as ShareX or Greenshot, receives it. On Windows and macOS,
+the `Screenshot` and `CaptureRegion` actions press the system's own screenshot
+shortcuts instead.
+
+Keypad keys have their own names, since `+` separates chord tokens and a keypad
+digit is a different key from the top-row one: `Numpad0`–`Numpad9`,
+`NumpadPlus`, `NumpadMinus`, `NumpadMultiply`, `NumpadDivide`, `NumpadDecimal`,
+`NumpadEnter`, and `NumpadEquals` (the `=` key on Mac keypads), as in
+`Ctrl+Alt+Shift+NumpadMinus`. `NumpadEnter` stays distinct from `Enter`.
+Num Lock and Clear are not shortcut keys: HID usage `0x53` means Num Lock on
+PC keyboards and Clear on Mac keyboards, and the separate Keypad Clear usage
+`0xD8` has no portable mapping. OpenLogi does not toggle Num Lock to send a
+keypad shortcut. As on a physical keypad, Linux and Windows may read a keypad
+digit as its navigation key while Num Lock is off. On Windows, `NumpadEquals`
+uses the OEM keypad-equals virtual key; support depends on the keyboard layout
+and receiving application.
+
 `CustomShortcut` emits an immediate key-down/key-up pair. `HoldShortcut` keeps
 the chord down until the originating physical button is released, and also
 releases it if capture is interrupted, the binding becomes invalid, or the
@@ -263,6 +615,22 @@ and dismiss it. The same shape covers ``Cmd+` ``, `Alt+Tab`, and an IDE's
 `Ctrl+Tab`. A chord with no modifier degrades to a plain tap of its key. If
 another button is already holding the same key through `HoldShortcut`, the tap
 is skipped and only the modifiers go down, so that button keeps its key held.
+
+`HoldModifier` holds one or more bare modifiers with no ordinary key, under
+those same lifetime and release rules. The shortcut actions all require a key
+and reject a bare modifier string, so this is the shape that binds a button to
+Ctrl, Shift, Alt, Cmd, or Super alone. The held modifier composes with input
+from other devices: hold it on the mouse, type on the keyboard, and the
+keystroke arrives modified. Combine modifiers with `+`, as in `HoldModifier =
+"Ctrl+Shift"`, using the chord modifier names above.
+
+On macOS the held modifier composes through the virtual HID keyboard that
+release builds type synthesized keys on: a modifier it holds is part of the
+hardware modifier state, exactly like one held on a real keyboard. Builds
+without that keyboard, such as local and development builds, post keys as
+`CGEvent`s instead. There the modifier is still held, so menus switch to their
+alternate items, but keys typed on another keyboard do not pick it up, as with
+every other synthesized key.
 
 A `{ short = ..., long = ... }` binding waits for the button's outcome instead
 of firing on press. Releasing before 500 ms fires `short`; keeping the button
