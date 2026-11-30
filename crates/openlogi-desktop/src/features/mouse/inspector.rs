@@ -803,6 +803,7 @@ fn thumbwheel_tap_section(
                     extra: &[],
                     hidden: data.hidden_actions,
                 },
+                Release::None,
                 &on_pick_tap,
                 pal,
                 cx,
