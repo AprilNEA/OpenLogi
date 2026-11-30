@@ -20,17 +20,19 @@ concurrency:
 jobs:
   shell:
     name: build developer shell
-    runs-on: ubuntu-24.04
+    runs-on: nscloud-ubuntu-24.04-amd64-8x16
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install upstream Nix
         uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
       - name: Check devenv formatting
-        run: nix fmt -- --check devenv.nix
+        # nix fmt uses the Flake of the working directory, which is packaging/.
+        working-directory: packaging
+        run: nix fmt -- --check ../devenv.nix
       - name: Configure devenv binary cache
         uses: cachix/cachix-action@5f2d7c5294214f71b873db4b969586b980625e71 # v17
         with:

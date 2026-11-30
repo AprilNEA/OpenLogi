@@ -13,18 +13,32 @@
 //! The cell has more than one writer — [`Orchestrator`](crate::orchestrator::Orchestrator)
 //! for the device and config facts, the agent binary for the hook ones — so it
 //! is shared as an `Arc` and every setter takes `&self`.
+//!
+//! The overlay's notices ride beside the snapshot in a cell of their own,
+//! [`NoticeBoard`]: a notice comes and goes without moving the GUI's
+//! generation. The lock-key indicator has its own cell for the same reason,
+//! [`LockKeyIndicator`].
 
+use openlogi_core::app::ForegroundApp;
+use openlogi_core::brand::is_openlogi_foreground_id;
+use openlogi_core::config::ConfigRevision;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_hook::Hook;
 use openlogi_ipc::{
-    AgentSnapshot, AgentStatus, FoundDevice, Generation, InventoryHealth, OBSERVE_HOLD,
-    Observation, PROTOCOL_VERSION, PairingPhase,
+    AgentSnapshot, AgentStatus, FlowPairingPhase, FlowPeerStatus, FlowStatus, ForegroundApps,
+    Generation, InventoryHealth, OBSERVE_HOLD, Observation, ObservedLight, PROTOCOL_VERSION,
+    PairingPhase, RECENT_APPS, SecureInput, VirtualKeyboardStatus,
 };
 use tokio::sync::watch;
+
+use crate::lock_keys::LockKeyIndicator;
+use crate::notices::NoticeBoard;
 
 /// The agent's observable state, and the notification that it changed.
 pub struct ObservableState {
     tx: watch::Sender<Observation>,
+    notices: NoticeBoard,
+    lock_keys: LockKeyIndicator,
 }
 
 impl ObservableState {
@@ -52,14 +66,41 @@ impl ObservableState {
                     agent_version,
                     input_monitoring_granted: openlogi_hid::permissions::has_access(),
                     hid_open_failures: false,
+                    secure_input: SecureInput::Off,
+                    // macOS has no device until the agent arms.
+                    virtual_keyboard: if cfg!(target_os = "macos") {
+                        VirtualKeyboardStatus::Unavailable
+                    } else {
+                        VirtualKeyboardStatus::Unsupported
+                    },
                 },
                 inventory: Vec::new(),
                 standalone: Vec::new(),
                 camera_active: false,
                 pairing: None,
+                foreground: ForegroundApps::default(),
+                lights: Vec::new(),
+                flow: FlowStatus::default(),
+                config_revision: ConfigRevision::default(),
             },
         });
-        Self { tx }
+        Self {
+            tx,
+            notices: NoticeBoard::default(),
+            lock_keys: LockKeyIndicator::default(),
+        }
+    }
+
+    /// The notices the overlay shows.
+    #[must_use]
+    pub fn notices(&self) -> &NoticeBoard {
+        &self.notices
+    }
+
+    /// The lock-key indicator the overlay shows.
+    #[must_use]
+    pub fn lock_keys(&self) -> &LockKeyIndicator {
+        &self.lock_keys
     }
 
     /// Clone the whole current state.
@@ -112,11 +153,11 @@ impl ObservableState {
     }
 
     /// Publish where enumeration stands together with the device set it
-    /// produced — and whether that tick failed to open HID++ nodes — so none
+    /// produced — and whether that pass failed to open HID++ nodes — so none
     /// of the three can be read from different generations.
     ///
-    /// The inventory watcher re-enumerates on a timer, so most calls carry the
-    /// same devices as the last one; those notify nobody.
+    /// Reconciliations often carry the same devices as the last one; those
+    /// notify nobody.
     pub fn set_inventory(
         &self,
         health: InventoryHealth,
@@ -151,6 +192,55 @@ impl ObservableState {
         });
     }
 
+    /// Publish what the online standalone lights read back, and what was
+    /// changed on them. The same lights read the same way notify nobody.
+    pub fn set_lights(&self, lights: Vec<ObservedLight>) {
+        self.update(|snapshot| {
+            if snapshot.lights == lights {
+                return false;
+            }
+            snapshot.lights = lights;
+            true
+        });
+    }
+
+    /// Publish whether Flow is enabled and each configured peer's link state,
+    /// leaving the pairing session alone. The same state twice notifies
+    /// nobody.
+    pub fn set_flow_peers(&self, enabled: bool, peers: Vec<FlowPeerStatus>) {
+        self.update(|snapshot| {
+            if snapshot.flow.enabled == enabled && snapshot.flow.peers == peers {
+                return false;
+            }
+            snapshot.flow.enabled = enabled;
+            snapshot.flow.peers = peers;
+            true
+        });
+    }
+
+    /// Publish where Flow pairing stands, or `None` while it is closed.
+    pub fn set_flow_pairing(&self, pairing: Option<FlowPairingPhase>) {
+        self.update(|snapshot| {
+            if snapshot.flow.pairing == pairing {
+                return false;
+            }
+            snapshot.flow.pairing = pairing;
+            true
+        });
+    }
+
+    /// Publish the revision of the `config.toml` the agent just loaded. A
+    /// reload of the same file notifies nobody.
+    pub fn set_config_revision(&self, revision: ConfigRevision) {
+        self.update(|snapshot| {
+            if snapshot.config_revision == revision {
+                return false;
+            }
+            snapshot.config_revision = revision;
+            true
+        });
+    }
+
     /// Publish the autostart state the current config asks for.
     pub fn set_launch_at_login(&self, enabled: bool) {
         self.update(|snapshot| {
@@ -162,14 +252,20 @@ impl ObservableState {
         });
     }
 
-    /// Publish an Accessibility trust change, as observed by
-    /// [`watchers::accessibility`](crate::watchers::accessibility).
-    pub fn set_accessibility_granted(&self, granted: bool) {
+    /// Publish an Accessibility trust change (as observed by
+    /// [`watchers::accessibility`](crate::watchers::accessibility)) together
+    /// with the hook state it produced. One generation on purpose: published
+    /// separately, a revoke would briefly serve a state claiming the hook is
+    /// installed without the permission it requires.
+    pub fn set_accessibility_and_hook(&self, granted: bool, hook_installed: bool) {
         self.update(|snapshot| {
-            if snapshot.status.accessibility_granted == granted {
+            if snapshot.status.accessibility_granted == granted
+                && snapshot.status.hook_installed == hook_installed
+            {
                 return false;
             }
             snapshot.status.accessibility_granted = granted;
+            snapshot.status.hook_installed = hook_installed;
             true
         });
     }
@@ -186,11 +282,34 @@ impl ObservableState {
         });
     }
 
+    /// Publish a Secure Event Input change, as observed by
+    /// [`watchers::secure_input`](crate::watchers::secure_input).
+    pub fn set_secure_input(&self, secure_input: SecureInput) {
+        self.update(|snapshot| {
+            if snapshot.status.secure_input == secure_input {
+                return false;
+            }
+            snapshot.status.secure_input = secure_input;
+            true
+        });
+    }
+
+    /// Publish whether synthesized keys type on the virtual HID keyboard.
+    pub fn set_virtual_keyboard(&self, status: VirtualKeyboardStatus) {
+        self.update(|snapshot| {
+            if snapshot.status.virtual_keyboard == status {
+                return false;
+            }
+            snapshot.status.virtual_keyboard = status;
+            true
+        });
+    }
+
     /// Publish where the pairing session stands, or `None` for no session.
     ///
-    /// A terminal phase is left in place on purpose: it is the session's result,
-    /// and it has to survive until the GUI cancels or starts another one, or a
-    /// result could fall between two observations.
+    /// The value is a projection, not state of its own: the agent's pairing
+    /// session owner publishes it after every transition, under its own lock,
+    /// and decides how long a terminal result stays.
     pub fn set_pairing(&self, phase: Option<PairingPhase>) {
         self.update(|snapshot| {
             if snapshot.pairing == phase {
@@ -201,31 +320,28 @@ impl ObservableState {
         });
     }
 
-    /// Add a discovered device to the pairing session, moving it into
-    /// [`PairingPhase::Found`] if it isn't there yet. Re-discovering the same
-    /// address changes nothing.
-    pub fn found_pairing_device(&self, device: FoundDevice) {
+    /// Publish which application is frontmost, as observed by
+    /// [`watchers::foreground_app`](crate::watchers::foreground_app).
+    ///
+    /// `current` mirrors the matcher exactly, OpenLogi's own processes
+    /// included; the recent list filters them out, because a per-app profile
+    /// for OpenLogi is never what a user means. The list grows only here, so a
+    /// client that reconnects mid-session inherits whatever the agent has seen
+    /// since it started rather than an empty picker.
+    pub fn set_foreground(&self, app: Option<ForegroundApp>) {
         self.update(|snapshot| {
-            let mut found = match snapshot.pairing.take() {
-                Some(PairingPhase::Found(found)) => found,
-                _ => Vec::new(),
-            };
-            let known = found.iter().any(|seen| seen.address == device.address);
-            if !known {
-                found.push(device);
-            }
-            snapshot.pairing = Some(PairingPhase::Found(found));
-            !known
-        });
-    }
-
-    /// Publish whether the OS input hook is currently installed.
-    pub fn set_hook_installed(&self, installed: bool) {
-        self.update(|snapshot| {
-            if snapshot.status.hook_installed == installed {
+            if snapshot.foreground.current == app {
                 return false;
             }
-            snapshot.status.hook_installed = installed;
+            if let Some(app) = &app
+                && !is_openlogi_foreground_id(&app.id)
+            {
+                let recent = &mut snapshot.foreground.recent;
+                recent.retain(|seen| seen.id != app.id);
+                recent.insert(0, app.clone());
+                recent.truncate(RECENT_APPS);
+            }
+            snapshot.foreground.current = app;
             true
         });
     }
@@ -234,9 +350,11 @@ impl ObservableState {
 #[cfg(test)]
 mod tests {
     use super::ObservableState;
+    use openlogi_core::app::ForegroundApp;
+    use openlogi_core::brand::APP_ID;
     use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo};
     use openlogi_hid::DIRECT_DEVICE_INDEX;
-    use openlogi_ipc::InventoryHealth;
+    use openlogi_ipc::{InventoryHealth, RECENT_APPS, VirtualKeyboardStatus};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -262,8 +380,86 @@ mod tests {
                 battery: None,
                 model_info: None,
                 capabilities: None,
+                settings_revision: 0,
+                hidpp10: false,
             }],
         }
+    }
+
+    /// Drive the watcher's edge for one application id.
+    fn front(state: &ObservableState, id: &str) {
+        state.set_foreground(Some(ForegroundApp::unnamed(id.to_string())));
+    }
+
+    /// Identifiers of the recent list, newest first.
+    fn recent(state: &ObservableState) -> Vec<String> {
+        state
+            .snapshot()
+            .foreground
+            .recent
+            .into_iter()
+            .map(|app| app.id)
+            .collect()
+    }
+
+    #[test]
+    fn revisiting_an_app_moves_it_to_the_front_instead_of_repeating_it() {
+        let state = state();
+        front(&state, "com.apple.Safari");
+        front(&state, "com.microsoft.VSCode");
+        front(&state, "com.apple.Safari");
+
+        assert_eq!(recent(&state), ["com.apple.Safari", "com.microsoft.VSCode"]);
+    }
+
+    #[test]
+    fn our_own_windows_never_become_a_profile_target() {
+        let state = state();
+        front(&state, "com.apple.Safari");
+        // The user clicked over to OpenLogi to edit Safari's profile: the
+        // matcher must see the switch, but the picker must still offer Safari.
+        front(&state, APP_ID);
+
+        assert_eq!(
+            state.snapshot().foreground.current.map(|app| app.id),
+            Some(APP_ID.to_string()),
+            "current mirrors the matcher, unfiltered"
+        );
+        assert_eq!(recent(&state), ["com.apple.Safari"]);
+    }
+
+    #[test]
+    fn the_recent_list_is_capped() {
+        let state = state();
+        for n in 0..RECENT_APPS + 5 {
+            front(&state, &format!("app.{n}"));
+        }
+        let recent = recent(&state);
+        assert_eq!(recent.len(), RECENT_APPS);
+        assert_eq!(
+            recent[0],
+            format!("app.{}", RECENT_APPS + 4),
+            "newest first"
+        );
+    }
+
+    #[test]
+    fn a_renamed_app_is_still_news_but_does_not_duplicate_the_entry() {
+        let state = state();
+        front(&state, "com.example.App");
+        let mut rx = state.subscribe();
+        rx.mark_unchanged();
+
+        state.set_foreground(Some(ForegroundApp {
+            id: "com.example.App".to_string(),
+            display_name: "Renamed".to_string(),
+        }));
+
+        assert!(
+            rx.has_changed().unwrap(),
+            "the name a client renders changed"
+        );
+        assert_eq!(recent(&state), ["com.example.App"]);
     }
 
     #[test]
@@ -313,14 +509,46 @@ mod tests {
         let state = state();
         state.set_inventory(InventoryHealth::Ready, &[inventory(true)], &[], false);
 
-        state.set_hook_installed(true);
-        state.set_accessibility_granted(true);
+        state.set_accessibility_and_hook(true, true);
 
         let snapshot = state.snapshot();
         assert!(snapshot.status.hook_installed);
         assert!(snapshot.status.accessibility_granted);
         assert_eq!(snapshot.inventory.len(), 1);
         assert_eq!(snapshot.status.inventory, InventoryHealth::Ready);
+    }
+
+    #[test]
+    fn a_revoke_retires_the_hook_in_the_same_generation() {
+        let state = state();
+        state.set_accessibility_and_hook(true, true);
+        let before = state.subscribe().borrow().generation;
+
+        state.set_accessibility_and_hook(false, false);
+
+        let after = state.subscribe().borrow().generation;
+        assert_eq!(
+            after,
+            before + 1,
+            "no intermediate generation may claim the hook without its permission"
+        );
+    }
+
+    #[test]
+    fn only_a_virtual_keyboard_change_moves_the_generation() {
+        let state = state();
+        state.set_virtual_keyboard(VirtualKeyboardStatus::Active);
+        let before = state.subscribe().borrow().generation;
+
+        state.set_virtual_keyboard(VirtualKeyboardStatus::Active);
+        assert_eq!(state.subscribe().borrow().generation, before);
+
+        state.set_virtual_keyboard(VirtualKeyboardStatus::Unavailable);
+        assert_eq!(state.subscribe().borrow().generation, before + 1);
+        assert_eq!(
+            state.snapshot().status.virtual_keyboard,
+            VirtualKeyboardStatus::Unavailable
+        );
     }
 
     #[tokio::test]
@@ -350,7 +578,7 @@ mod tests {
         let writer = Arc::clone(&state);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            writer.set_hook_installed(true);
+            writer.set_accessibility_and_hook(true, true);
         });
 
         let observed = state.observe(1).await;
@@ -370,12 +598,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_silent_write_does_not_end_the_hold() {
         let state = Arc::new(state());
-        state.set_hook_installed(true);
+        state.set_accessibility_and_hook(true, true);
         let writer = Arc::clone(&state);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            // Same value: this must not be mistaken for news.
-            writer.set_hook_installed(true);
+            // Same values: this must not be mistaken for news.
+            writer.set_accessibility_and_hook(true, true);
         });
 
         let observed = state.observe(2).await;
@@ -385,13 +613,13 @@ mod tests {
     #[test]
     fn an_unchanged_flag_notifies_nobody() {
         let state = state();
-        state.set_hook_installed(true);
+        state.set_accessibility_and_hook(true, true);
         let rx = state.subscribe();
 
-        state.set_hook_installed(true);
+        state.set_accessibility_and_hook(true, true);
         assert!(!rx.has_changed().unwrap());
 
-        state.set_hook_installed(false);
+        state.set_accessibility_and_hook(true, false);
         assert!(rx.has_changed().unwrap());
     }
 }

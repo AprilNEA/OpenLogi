@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{App, AsyncApp, BorrowAppContext as _, Task};
+use gpui::{AppContext as _, AsyncApp, Task};
 use openlogi_camera::Camera;
 use openlogi_core::brand::DeeplinkCommand;
 use openlogi_core::config::{AssetSourcePreference, Config};
@@ -24,13 +24,35 @@ use tracing::warn;
 use crate::services::assets::sync::{AssetCommand, AssetTarget};
 use crate::services::assets::{self, sync};
 use crate::services::ipc;
-use crate::state::{self, AppState, ConfigPersistence};
+use crate::state::{self, AppState, ConfigPersistence, Sources};
 use crate::{app, windows};
 
 /// How often the UI re-enumerates USB cameras. They are UVC devices the agent
 /// never opens, so nothing tells the GUI when one is plugged in — this is the
 /// one thing here that still has to be asked on a timer.
 const CAMERA_SCAN_PERIOD: Duration = Duration::from_secs(2);
+
+/// Deliver a saved-reload verdict only to the transaction that requested it.
+fn apply_saved_config_reload(
+    context: ipc::ConfigReloadContext,
+    result: Result<openlogi_ipc::SavedConfigVerdict, openlogi_ipc::ConfigReloadError>,
+    cx: &mut gpui::App,
+) {
+    AppState::apply(cx, |state| match context {
+        ipc::ConfigReloadContext::General => state.apply_saved_config_reload_result(result),
+        ipc::ConfigReloadContext::DisableKeys(context) => {
+            state.apply_disable_keys_reload_result(context, result)
+        }
+        ipc::ConfigReloadContext::Reconciled(request_id) => {
+            state.apply_reconciled_config_reload_result(request_id, result)
+        }
+    });
+}
+
+/// Deliver a plain config-load result to the general configuration state.
+fn apply_config_load(result: Result<(), openlogi_ipc::ConfigReloadError>, cx: &mut gpui::App) {
+    AppState::apply(cx, |state| state.apply_config_reload_result(result));
+}
 
 /// What process startup hands the event loop.
 pub(crate) struct Startup {
@@ -67,34 +89,50 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
             .spawn(async { openlogi_camera::enumerate_cameras() })
             .await;
 
-        // Install the hook-shared AppState up front, then open the window at
+        // Install the shared AppState entity up front, then open the window at
         // launch; closing it leaves the app live in the menu bar. Start with no
         // devices and never block startup on HID enumeration — a sleeping or
         // unresponsive device must not be able to wedge the main thread before
         // the window opens. The agent's first snapshot wires up devices,
         // bindings and the hook live.
-        cx.update(|cx| {
-            if !cx.has_global::<AppState>() {
-                let cache = assets::AssetResolver::new();
-                cx.set_global(AppState::with_runtime(
-                    config,
-                    &[],
-                    &[],
-                    &cache,
-                    &cams,
-                    persistence,
-                    ipc_commands,
-                ));
+        // Built once: the initial device list resolves against it here, and the
+        // event loop below keeps resolving against the same one.
+        let resolver = assets::AssetResolver::new();
+        let swr = cx.update(|cx| {
+            let swr_runtime: Arc<dyn swr_core::Runtime> = Arc::new(GpuiRuntime::new(cx));
+            let swr = SwrClient::builder()
+                .default_options(assets::queries::default_options())
+                .build(swr_runtime.clone());
+            if AppState::try_global(cx).is_none() {
+                let state = cx.new(|_| {
+                    let mut state = AppState::new(Sources {
+                        config,
+                        inventories: &[],
+                        standalone: &[],
+                        resolver: &resolver,
+                        cameras: &cams,
+                        persistence,
+                        ipc_commands,
+                    });
+                    state.connect_device_reads(swr.clone(), swr_runtime.clone());
+                    state
+                });
+                AppState::set_global(state, cx);
+                AppState::load_current_device_reads(cx);
+            } else {
+                AppState::update(cx, |state, _| {
+                    state.connect_device_reads(swr.clone(), swr_runtime);
+                });
             }
-            windows::main_window::open(&[], cx);
+            windows::main_window::open(cx);
+            swr
         });
 
         // First launch only: offer to opt in to the update check, since it
         // defaults to off. Marked seen either way so it shows just once.
         cx.update(|cx| {
-            let show = cx
-                .try_global::<AppState>()
-                .is_some_and(|s| !s.app_settings().update_prompt_seen);
+            let show = AppState::try_global(cx)
+                .is_some_and(|state| !state.read(cx).app_settings().update_prompt_seen);
             if show {
                 windows::update_consent::open(cx);
             }
@@ -105,8 +143,11 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
         // dead bytes. Off-thread so it never delays the first paint.
         std::thread::spawn(assets::cleanup_legacy_glow_pngs);
 
-        let (sync_tx, mut sync_done) = tokio::sync::mpsc::unbounded_channel::<bool>();
-        let mut rt = cx.update(|cx| Runtime::new(cams, sync_tx, cx));
+        #[cfg(target_os = "macos")]
+        ensure_registration_at_startup(cx);
+
+        let (sync_tx, mut sync_done) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let mut rt = Runtime::new(cams, sync_tx, swr, resolver);
         let mut camera_scan = Box::pin(cx.background_executor().timer(CAMERA_SCAN_PERIOD));
         // Cleared when the IPC update channel closes (the client thread died),
         // so the select stops polling a closed receiver.
@@ -116,11 +157,16 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
                 update = updates.recv(), if ipc_open => {
                     // `None` means the IPC client thread is gone (runtime /
                     // thread spawn failure) — without this the window would
-                    // show its connecting spinner forever.
+                    // show its connecting spinner forever. Every answer it sent
+                    // has been drained, so the commands it still held will never
+                    // be answered.
                     let Some(update) = update else {
                         ipc_open = false;
                         warn!("IPC update channel closed — agent state unavailable");
-                        cx.update(|cx| set_agent_link(state::AgentLink::Unreachable, cx));
+                        cx.update(|cx| {
+                            set_agent_link(state::AgentLink::Unreachable { retrying: false }, cx);
+                            AppState::apply(cx, AppState::abandon_light_writes);
+                        });
                         continue;
                     };
                     rt.on_agent_update(update, cx);
@@ -144,15 +190,38 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
                 // fire, which the always-armed camera timer above already makes
                 // unreachable. Manual commands no longer queue behind a sync —
                 // per-key in-flight state makes the exclusion the cache's job.
-                Some(ok) = sync_done.recv() => rt.on_sync_finished(ok, cx),
+                Some(()) = sync_done.recv() => rt.on_sync_finished(cx),
                 Some(cmd) = deeplinks.recv() => {
-                    cx.update(|cx| app::deeplink::dispatch(cmd, cx));
+                    cx.update(|cx| rt.deeplinks.dispatch(cmd, cx));
                 }
                 else => break,
             }
         }
     })
     .detach();
+}
+
+/// Ensure the agent's launchd service is registered, at startup: a fresh
+/// install registers on first GUI launch, an app update triggers the
+/// re-registration Apple requires for a changed executable. The spawn
+/// cascade in `services::ipc` also registers on demand — whichever runs
+/// first wins; this one still covers the update re-register while the agent
+/// is alive. Preference-independent (see `platform::registration`), so there
+/// is no stale input to stage around. On the background executor (XPC must
+/// not delay first paint); skipped for dev profiles, whose registration
+/// stays an explicit toggle.
+#[cfg(target_os = "macos")]
+fn ensure_registration_at_startup(cx: &mut gpui::AsyncApp) {
+    if openlogi_core::paths::is_dev_profile() {
+        return;
+    }
+    cx.background_executor()
+        .spawn(async {
+            if let Err(error) = crate::platform::registration::ensure_registered() {
+                tracing::warn!(error, "startup service registration failed");
+            }
+        })
+        .detach();
 }
 
 /// State the event loop carries between events.
@@ -166,13 +235,17 @@ struct Runtime {
     /// merge without waiting for the agent to change something of its own.
     snapshot: Option<AgentSnapshot>,
     /// The asset resolver stats the cache roots and parses the (possibly
-    /// hundreds-of-KB) index.json, so it is built once and reused across
-    /// snapshots — rebuilt only when a sync lands new assets. Rebuilding per
-    /// snapshot was pure waste: the unchanged-list early-return discarded the
-    /// fresh records anyway.
-    cache: assets::AssetResolver,
-    /// The asset tier's cache. Owns the mirror probe and every depot download
-    /// as keyed entries — see [`assets::queries`].
+    /// hundreds-of-KB) index.json, and remembers every asset it has read from
+    /// disk, so it is built once and reused across snapshots: each one
+    /// rebuilds the device list, and a keyboard render alone costs
+    /// milliseconds to read. Replacing it is the only way its answers change,
+    /// so every path that changes the files on disk does — a settled download
+    /// ([`Self::on_sync_finished`]) and a cleared cache
+    /// ([`Self::on_asset_command`]).
+    resolver: assets::AssetResolver,
+    /// The process-wide swr cache, shared with `AppState`'s device reads. This
+    /// runtime owns the asset mirror probe and depot-download subscriptions —
+    /// see [`assets::queries`].
     swr: SwrClient,
     /// Whether the *automatic* download path runs in this build at all: a
     /// release bundle already ships the art. Manual actions ignore it.
@@ -181,43 +254,57 @@ struct Runtime {
     /// Holding the task is what holds the subscription; dropping it
     /// unsubscribes.
     asset_subs: Subscriptions<Task<()>>,
-    sync_tx: UnboundedSender<bool>,
+    sync_tx: UnboundedSender<()>,
     /// Most recent completed enumeration, kept so a manual Refresh / Clear can
     /// sync the current devices without waiting for the next snapshot.
     inventories: Vec<DeviceInventory>,
     standalone: Vec<StandaloneDevice>,
+    /// `openlogi://` commands, including a link waiting for the device list
+    /// each snapshot refreshes.
+    deeplinks: app::deeplink::Deeplinks,
 }
 
 impl Runtime {
-    fn new(cams: Vec<Camera>, sync_tx: UnboundedSender<bool>, cx: &App) -> Self {
-        let cache = assets::AssetResolver::new();
-        let auto_sync = sync::should_run(cache.has_bundle_root());
-        let swr = SwrClient::builder()
-            .default_options(assets::queries::default_options())
-            .build(Arc::new(GpuiRuntime::new(cx)));
+    fn new(
+        cams: Vec<Camera>,
+        sync_tx: UnboundedSender<()>,
+        swr: SwrClient,
+        resolver: assets::AssetResolver,
+    ) -> Self {
+        let auto_sync = sync::should_run(resolver.has_bundle_root());
         Self {
             cams,
             camera_misses: 0,
             snapshot: None,
-            cache,
+            resolver,
             swr,
             auto_sync,
             asset_subs: Subscriptions::new(),
             sync_tx,
             inventories: Vec::new(),
             standalone: Vec::new(),
+            deeplinks: app::deeplink::Deeplinks::default(),
         }
     }
 
     /// One update from the agent.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per agent update, each handing it to its AppState owner"
+    )]
     fn on_agent_update(&mut self, update: ipc::GuiUpdate, cx: &AsyncApp) {
         match update {
             ipc::GuiUpdate::Snapshot(snapshot) => {
                 self.apply_snapshot(&snapshot, cx);
-                self.snapshot = Some(snapshot);
+                self.snapshot = Some(*snapshot);
+            }
+            ipc::GuiUpdate::Reconnecting => {
+                cx.update(|cx| AppState::apply(cx, AppState::agent_link_lost));
             }
             ipc::GuiUpdate::Unreachable => {
-                cx.update(|cx| set_agent_link(state::AgentLink::Unreachable, cx));
+                cx.update(|cx| {
+                    set_agent_link(state::AgentLink::Unreachable { retrying: false }, cx);
+                });
             }
             ipc::GuiUpdate::OutdatedGui => {
                 cx.update(|cx| set_agent_link(state::AgentLink::OutdatedGui, cx));
@@ -228,24 +315,110 @@ impl Runtime {
                 command,
                 result,
             } => {
-                let changed = cx.update_global::<AppState, _>(|state, _| {
-                    state.apply_light_command_result(key, request_id, command, result)
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_light_command_result(key, request_id, command, result)
+                    });
                 });
-                if changed {
-                    cx.update(gpui::App::refresh_windows);
-                }
             }
+            ipc::GuiUpdate::DisableKeysWriteResult { context, result } => cx.update(|cx| {
+                AppState::apply(cx, |state| {
+                    state.apply_disable_keys_write_result(context, result)
+                });
+            }),
             ipc::GuiUpdate::PairingUndeliverable(failure) => {
                 cx.update(|cx| windows::add_device::apply_undeliverable(cx, failure));
-                cx.update(gpui::App::refresh_windows);
             }
-            ipc::GuiUpdate::ConfigReloadResult(result) => {
-                let changed = cx.update_global::<AppState, _>(|state, _| {
-                    state.apply_config_reload_result(result)
+            ipc::GuiUpdate::PairingCancelled => {
+                cx.update(windows::add_device::apply_cancelled);
+            }
+            ipc::GuiUpdate::FlowPairingRefused(refusal) => cx.update(|cx| {
+                AppState::apply(cx, |state| state.apply_flow_pairing_refusal(refusal));
+            }),
+            ipc::GuiUpdate::ConfigLoadResult { result } => {
+                cx.update(|cx| apply_config_load(result, cx));
+            }
+            ipc::GuiUpdate::ConfigReloadResult { context, result } => {
+                cx.update(|cx| apply_saved_config_reload(context, result, cx));
+            }
+            ipc::GuiUpdate::DpiWritten {
+                key,
+                write,
+                dpi,
+                result,
+            } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_dpi_written(&key, write, dpi, result)
+                    });
                 });
-                if changed {
-                    cx.update(gpui::App::refresh_windows);
-                }
+            }
+            ipc::GuiUpdate::FnLockWritten { key, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| state.apply_fn_lock_written(&key, result));
+                });
+            }
+            ipc::GuiUpdate::ReportRateWritten { key, route, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_report_rate_written(&key, &route, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::PointerSpeedWritten { key, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| state.apply_pointer_speed_written(&key, result));
+                });
+            }
+            ipc::GuiUpdate::SidetoneWritten { key, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| state.apply_sidetone_written(&key, result));
+                });
+            }
+            ipc::GuiUpdate::ForceSensingWritten {
+                key,
+                write,
+                force,
+                result,
+            } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_force_sensing_written(&key, write, force, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::BacklightWritten {
+                key,
+                route,
+                write,
+                result,
+            } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_backlight_written(&key, &route, write, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::EasySwitchHostRenamed {
+                key,
+                route,
+                write,
+                result,
+            } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_easy_switch_host_renamed(&key, &route, write, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::DeviceUnpaired {
+                route,
+                intent,
+                result,
+            } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| state.apply_unpaired(&route, intent, result));
+                });
             }
         }
     }
@@ -267,44 +440,34 @@ impl Runtime {
             self.inventories.clone_from(&snapshot.inventory);
             self.standalone.clone_from(&snapshot.standalone);
         }
-        let pairing_changed =
-            cx.update(|cx| windows::add_device::apply_state(cx, snapshot.pairing.clone()));
+        cx.update(|cx| {
+            windows::add_device::apply_state(cx, snapshot.pairing.clone());
+        });
         let (auto_download, asset_source, models) = cx.update(|cx| {
-            let (changed, merged, auto_download, asset_source, models) = cx
-                .update_global::<AppState, _>(|state, _| {
-                    // Merge only completed enumerations. A scanning agent serves
-                    // an empty pre-enumeration list, which must not burn the GUI's
-                    // miss grace or replace the last known device set.
-                    let merged = inventory_ready
-                        && state.refresh_inventories(
-                            &snapshot.inventory,
-                            &snapshot.standalone,
-                            &self.cache,
-                            &self.cams,
-                        );
-                    if inventory_ready {
-                        state.store_inventory_snapshot(&snapshot.inventory);
-                    }
-                    // Bitwise `|`: the link must be set even when the
-                    // merge already reported a change.
-                    let changed = merged
-                        | state.set_agent_link(state::AgentLink::Ready(snapshot.status.clone()))
-                        | state.set_camera_active(snapshot.camera_active);
+            let (changes, auto_download, asset_source, models) =
+                AppState::update(cx, |state, cx| {
+                    let changes = state.apply_agent_snapshot(snapshot, &self.resolver, &self.cams);
+                    changes.events.clone().emit(cx);
                     let settings = state.app_settings();
                     (
-                        changed,
-                        merged,
+                        changes,
                         settings.auto_download_assets,
                         settings.asset_source,
                         state.asset_models(),
                     )
                 });
-            if changed || pairing_changed {
-                cx.refresh_windows();
+            #[cfg(target_os = "macos")]
+            crate::platform::permission_guide::dismiss_once_granted(&snapshot.status, cx);
+            // A reconnect can drop an in-flight reply without changing the
+            // inventory. Retry any cache entry that the reply lifecycle reset
+            // to Unknown on every completed snapshot; resolved entries no-op.
+            if changes.inventory_ready {
+                AppState::load_current_device_reads(cx);
             }
-            if merged {
+            if changes.inventory_changed() {
                 app::menu::rebuild(cx);
             }
+            self.deeplinks.retry(cx);
             (auto_download, asset_source, models)
         });
         // Offer the merged set to the cache on every snapshot and let it decide:
@@ -370,17 +533,18 @@ impl Runtime {
     /// anyway.
     fn on_asset_command(&mut self, cmd: AssetCommand, cx: &AsyncApp) {
         let (models, asset_source) = cx.update(|cx| {
-            let state = cx.global::<AppState>();
+            let state = AppState::global(cx);
+            let state = state.read(cx);
             (state.asset_models(), state.app_settings().asset_source)
         });
         if cmd == AssetCommand::ClearCache {
             if let Err(e) = assets::clear_cache() {
                 warn!(error = %e, "could not clear asset cache");
             }
-            // The on-disk cache is gone: rebuild the resolver and repaint so
-            // cleared art falls back to the silhouette (or bundled art)
-            // immediately.
-            self.cache = assets::AssetResolver::new();
+            // The on-disk cache is gone: replace the resolver, which would go
+            // on answering from memory, and repaint so cleared art falls back
+            // to the silhouette (or bundled art) immediately.
+            self.resolver = assets::AssetResolver::new();
             self.refresh_devices(cx);
         }
         assets::queries::invalidate_all(&self.swr);
@@ -391,29 +555,35 @@ impl Runtime {
         self.ensure_assets(asset_source, targets.into_iter(), cx);
     }
 
-    /// A download landed. Re-resolve against the enlarged cache and repaint;
+    /// A sync settled, successfully or not. Replace the resolver either way: a
+    /// depot syncs file by file, so a failed sync may still have written some
+    /// of them, and the one that was here keeps answering with what it found
+    /// before the download. Re-resolve against the changed cache and repaint;
     /// the whole-record comparison in `refresh_inventories` decides whether
     /// anything actually changed.
-    fn on_sync_finished(&mut self, ok: bool, cx: &AsyncApp) {
-        if ok {
-            self.cache = assets::AssetResolver::new();
-            self.refresh_devices(cx);
-        }
+    fn on_sync_finished(&mut self, cx: &AsyncApp) {
+        assets::refresh_scaled_image_cache();
+        self.resolver = assets::AssetResolver::new();
+        self.refresh_devices(cx);
     }
 
     /// Rebuild the UI's device records against the current resolver.
     fn refresh_devices(&self, cx: &AsyncApp) {
         cx.update(|cx| {
-            let changed = cx.update_global::<AppState, _>(|state, _| {
-                state.refresh_inventories(
+            let changed = AppState::update(cx, |state, cx| {
+                let events = state.refresh_inventories(
                     &self.inventories,
                     &self.standalone,
-                    &self.cache,
+                    &self.resolver,
                     &self.cams,
-                )
+                );
+                let changed = !events.is_empty();
+                events.emit(cx);
+                changed
             });
             if changed {
-                cx.refresh_windows();
+                AppState::load_current_device_reads(cx);
+                app::menu::rebuild(cx);
             }
         });
     }
@@ -524,10 +694,7 @@ fn camera_targets(cams: &[Camera]) -> impl Iterator<Item = AssetTarget> + '_ {
 /// actually changed (the IPC client may repeat a notice across reconnect
 /// episodes).
 fn set_agent_link(link: state::AgentLink, cx: &mut gpui::App) {
-    let changed = cx.update_global::<AppState, _>(|state, _| state.set_agent_link(link));
-    if changed {
-        cx.refresh_windows();
-    }
+    AppState::apply(cx, |state| state.set_agent_link(link));
 }
 
 #[cfg(test)]

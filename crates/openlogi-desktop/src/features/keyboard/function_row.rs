@@ -1,118 +1,160 @@
-//! The keyboard function-row remapper view — the Keys tab body.
+//! The keyboard key remapper view — the Keys tab body.
 //!
-//! A two-pane inspector model (the "pro-tool" layout): the keyboard photo sits
-//! beside a row of mouse-style callout bubbles, and clicking a function key
-//! **selects** it (no popover). A tall, scrollable config panel slides in on the
-//! right while the keyboard physically makes room. Only one key is selected at a
-//! time.
+//! A two-pane inspector model (the "pro-tool" layout): the keyboard photo,
+//! with an icon callout over each key, beside a fixed inspector column. With
+//! no key selected the column lists every key by its full name with what it
+//! does now — the callouts have one key pitch of room, the list has the
+//! column's. Clicking a key **selects** it (no popover) and the column fades
+//! in its config panel in place, so the board never moves under the pointer.
+//! Only one key is selected at a time.
 //!
-//! F-key bindings are global (`AppState`'s keyboard map), committed via
-//! [`AppState::commit_keyboard_binding`]. The panel lists the same action
-//! catalog the mouse picker uses, plus a Power User section.
+//! Which keys appear is the asset's call (see [`key_points::key_surface`]): a
+//! depot with control markers shows the keyboard's own HID++ controls on the
+//! photo, each bound per device through [`AppState::commit_binding`] and
+//! diverted by the agent while bound; a keypad whose depot marks its keys,
+//! or whose render is the stock one OpenLogi measured, has its keys drawn on
+//! the device render itself, the way Options+ shows it; any other keypad
+//! shows its own keycaps drawn from the device model beside the render, bound
+//! the same per-device way; any other markerless device shows the OS-hook F-row,
+//! bound globally through [`AppState::commit_keyboard_binding`]. The panel
+//! lists the same action catalog the mouse picker uses, plus a Power User
+//! section.
 
 #![expect(
     clippy::needless_pass_by_value,
-    clippy::too_many_arguments,
-    reason = "GPUI builders take owned Copy palette values and slot tables"
-)]
-// Not `expect`: these fire inside `assert_eq!`, and rustc does not credit an
-// expectation with a lint raised in a macro expansion.
-#![allow(
-    clippy::float_cmp,
-    reason = "test and product compute the callout px through the same path"
+    reason = "GPUI builders take owned Copy palette values"
 )]
 
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, AppContext as _, BorrowAppContext as _, Bounds, Context, Entity, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, PathBuilder, Render,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, canvas, div, hsla, point,
-    prelude::FluentBuilder as _, px, rgb, svg,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, FontWeight, Hsla,
+    InteractiveElement, IntoElement, ParentElement, PathBuilder, Refineable as _, Render,
+    RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, TextStyle, Window, canvas, div, hsla, linear_color_stop, linear_gradient, point,
+    prelude::FluentBuilder as _, px, rems, rgb, svg,
 };
-use gpui_component::{h_flex, input::InputState, v_flex};
-use openlogi_core::binding::{Action, WorkflowStep};
-use openlogi_core::config::{KeyModifiers, KeyTrigger};
+use gpui_kit::base::ElementExt as _;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{
+    Selectable as _, h_flex, input::InputState, scroll::ScrollableElement as _, v_flex,
+};
+use openlogi_core::binding::{
+    Action, ActionRingIcon, ButtonId, GKeyProfile, KeypadPage, WorkflowStep,
+};
+use openlogi_core::config::GamingKeyMode;
 
 use super::editors::{
     PowerUserKind, text_editor_placeholder, text_editor_seed, workflow_editor_seed,
 };
 use crate::app::{glow_canvas, keyboard_glow};
-use crate::features::mouse::geometry::asset_dimensions_for_png;
-use crate::features::mouse::picker::{
-    PickFn, action_icon_path, action_rows, divider, menu_card, menu_row, popover_section,
-    scroll_list,
+use crate::features::binding_editor::{
+    ActionOffer, PickFn, action_icon_path, action_rows_with, compact_panel, divider,
+    editor_scroll_list, editor_section,
 };
+use crate::features::mouse::geometry::asset_dimensions_for_png;
+use crate::features::profiles::profile_name;
 use crate::services::assets::{GlowGeometry, ResolvedAsset};
-use crate::state::AppState;
-use crate::ui::theme::{self, ACCENT_BLUE, Palette, Typography as _};
-use gpui::ease_in_out;
-use gpui::{Animation, AnimationExt, img};
+use crate::state::{AppState, DeviceKey, DeviceRecord, GamingKeys, StateEvent, StateEvents};
+use crate::ui::action::localized_action_label;
+use crate::ui::components::{MenuRow, control_button};
+use crate::ui::theme::{
+    self, ACCENT_BLUE, Palette, PressableStyle as _, SCREEN_PAD, Typography as _,
+};
+use gpui::{Animation, AnimationExt, ease_out_quint};
+use openlogi_core::hid::KeypadDescriptor;
 
-/// The full programmable top row: Esc, then F1-F19. Each entry is the display
-/// label (on the key) + the [`KeyTrigger`] keycode it binds. MX Keys-class
-/// boards expose all 20; boards with a shorter F-row (a G513 has F1-F12)
-/// surface a prefix of this list, sized by the asset's key markers — see
-/// [`key_points`].
-const FUNCTION_KEYS: [(&str, u16); 20] = [
-    ("Esc", 0x35),
-    ("F1", 0x7A),
-    ("F2", 0x78),
-    ("F3", 0x63),
-    ("F4", 0x76),
-    ("F5", 0x60),
-    ("F6", 0x61),
-    ("F7", 0x62),
-    ("F8", 0x64),
-    ("F9", 0x65),
-    ("F10", 0x6D),
-    ("F11", 0x67),
-    ("F12", 0x6F),
-    ("F13", 0x69),
-    ("F14", 0x6B),
-    ("F15", 0x71),
-    ("F16", 0x6A),
-    ("F17", 0x40),
-    ("F18", 0x4F),
-    ("F19", 0x50),
-];
+mod callout_layout;
+mod gaming;
+mod key_points;
+mod keypad;
 
-/// Width of the config panel (CSS px) when a key is selected.
+use callout_layout::{CalloutLayout, CardRect, callout_layout, side_bands_width};
+use gaming::gaming_bar;
+pub(crate) use key_points::KeyTarget;
+#[cfg(test)]
+use key_points::{EVEN_SPACING_END, EVEN_SPACING_START, key_x_fractions};
+use key_points::{KeySlotLayout, KeySurface, StoredAs, key_surface, keypad_canvas, shows_g_keys};
+use keypad::{KeypadPane, KeypadPhotoPane, LastPage, keypad_page_bar, keypad_photo_render_size};
+
+/// Narrowest width of the inspector column beside the device: the key
+/// overview, or the selected key's config panel. The column grows past it
+/// to keep every key's name and binding on one line (see
+/// [`inspector_width`]).
 const PANEL_W: f32 = 320.;
-/// Duration of the keyboard slide + panel slide animation.
-const SLIDE_MS: u64 = 180;
-/// Maximum keyboard render width in the Keys inspector.
+/// Widest the inspector column grows; past this a long name wraps instead.
+/// The board gives up what the column takes past [`PANEL_W`].
+const PANEL_MAX_W: f32 = 440.;
+/// Space between the device pane and the inspector column.
+const INSPECTOR_GAP: f32 = 20.;
+/// What the narrowest inspector column takes from the row.
+const INSPECTOR_W: f32 = PANEL_W + INSPECTOR_GAP;
+/// The Keys tab's content width: the widest board beside the narrowest
+/// inspector column.
+const KEYS_CONTENT_W: f32 = KEYBOARD_W + INSPECTOR_W;
+/// The inspector column's height while the key overview needs no more: room
+/// for the key panel's action list. The column keeps one height whatever it
+/// shows, so swapping the overview for a panel never resizes the row; a
+/// longer overview grows it up to the height the Keys tab has (see
+/// [`inspector_height`]).
+const INSPECTOR_H: f32 = 540.;
+/// The least the column shrinks to in a short window, which then scrolls the
+/// tab instead.
+const INSPECTOR_MIN_H: f32 = 240.;
+/// Height of the fade over the overview's cut-off bottom edge, the Actions
+/// Ring library's treatment. The list then ends with as much padding, so its
+/// last row can scroll clear of the fade.
+const OVERVIEW_FADE_H: f32 = 24.;
+/// An overview row's binding icon, and the gap after it, in rems.
+const OVERVIEW_ICON: f32 = 0.875;
+const OVERVIEW_ICON_GAP: f32 = 0.375;
+/// What an overview row adds around its key name and binding, in rems: the
+/// card's padding and the row's either side (`compact_panel`'s `p_1p5`,
+/// `MenuRow`'s `px_2`), the row's `gap_2` between the two, and the binding's
+/// icon and gap.
+const OVERVIEW_ROW_CHROME: f32 = 2. * 0.375 + 2. * 0.5 + 0.5 + OVERVIEW_ICON + OVERVIEW_ICON_GAP;
+/// What it adds in pixels: the card's border either side, and the pixel each
+/// of the two texts can lose when layout snaps it to whole pixels.
+const OVERVIEW_ROW_PX: f32 = 2. + 2.;
+/// How long the config panel takes to fade in when a key is selected.
+const PANEL_ENTER: std::time::Duration = std::time::Duration::from_millis(160);
+/// How far the config panel travels while it fades in: out of the gap beside
+/// the board, never over the board itself.
+const PANEL_ENTER_SHIFT: f32 = 12.;
+/// Maximum keyboard render width in the Keys inspector — with the inspector
+/// column, the Keys tab's full content width.
 const KEYBOARD_W: f32 = 700.;
+/// Narrowest the board pane gets to keep the inspector beside it; a narrower
+/// window wraps the inspector under the board instead.
+const KEYBOARD_MIN_BESIDE_W: f32 = 520.;
 /// Render size when no asset resolved: the placeholder box.
 const FALLBACK_KEYBOARD_SIZE: (f32, f32) = (KEYBOARD_W, 220.);
 /// Space above the keyboard reserved for function-key callouts.
-const CALLOUT_BAND_H: f32 = 118.;
+const CALLOUT_BAND_H: f32 = 84.;
 /// Vertical chrome around the keyboard pane (header, tab strip, screen
 /// padding, footer) — the viewport height minus this and the callout band is
 /// what the render may occupy before it scales down to fit.
 const KEYS_VERTICAL_RESERVE: f32 = 224.;
+/// Horizontal chrome around the Keys tab body: the device rail and the tab's
+/// padding.
+const KEYS_HORIZONTAL_RESERVE: f32 = crate::ui::theme::DETAIL_RAIL_W + 48.;
 /// Floor on the render height so a tiny window still shows a usable model.
 const KEYBOARD_MIN_IMG_H: f32 = 160.;
-const KEY_CALLOUT_W: f32 = 60.;
-const KEY_CALLOUT_H: f32 = 48.;
-const KEY_CALLOUT_TOP_UPPER: f32 = 4.;
-const KEY_CALLOUT_TOP_LOWER: f32 = 50.;
+/// A callout carries one icon: a key pitch holds no readable name.
+const KEY_CALLOUT_H: f32 = 28.;
+const KEY_CALLOUT_ICON: f32 = 14.;
+/// The quiet mark a callout carries while its key keeps its own function —
+/// the glyph printed on the key already says what that is.
+const KEY_CALLOUT_DOT: f32 = 5.;
+const KEY_CALLOUT_TOP_UPPER: f32 = 2.;
+const KEY_CALLOUT_TOP_LOWER: f32 = KEY_CALLOUT_TOP_UPPER + KEY_CALLOUT_H + 8.;
 const KEY_TARGET_W: f32 = 30.;
 const KEY_TARGET_H: f32 = 30.;
 const KEY_HOTSPOT_DOT: f32 = 12.;
-const FALLBACK_KEY_Y_FRAC: f32 = 0.153;
-/// Legacy pixel-marker depots (G513 family) mark F1-F12 but not Esc. Esc sits
-/// this many key pitches left of F1 on that chassis (measured on the render).
-const ESC_LEFT_OF_F1_PITCHES: f32 = 1.55;
-/// Logitech key markers are authored against a tighter internal keyboard
-/// image. The rendered `front.png` includes a little more top/left padding, so
-/// the raw marker lands high-left of the visible keycap center.
-const FRONT_MARKER_X_OFFSET_FRAC: f32 = 0.02;
-const FRONT_MARKER_Y_OFFSET_FRAC: f32 = 0.023;
-/// Even-spacing fallback band (fractions of image width) when no metadata.
-const EVEN_SPACING_START: f32 = 0.04;
-const EVEN_SPACING_END: f32 = 0.96;
+/// The glyph for a key on its own function, as the panel's Native function
+/// row shows it.
+const NATIVE_FUNCTION_ICON: &str = "action-icons/keyboard.svg";
 
 /// The function-row remapper view.
 pub struct FunctionRowView {
@@ -128,19 +170,62 @@ pub struct FunctionRowView {
     text_state: Option<Entity<InputState>>,
     /// Draft copy of the Workflow steps under edit.
     workflow_draft: Vec<WorkflowStep>,
+    /// Whether the Open Application editor rejected a blank path.
+    application_invalid: bool,
+    /// The keypad binding page the grid keys are being edited on — this
+    /// editor's own choice, independent of the page the keypad is showing.
+    keypad_page: KeypadPage,
+    /// The M profile whose G-key bindings are being edited — this editor's
+    /// own choice, independent of the profile the keyboard is on.
+    g_profile: GKeyProfile,
+    /// Whether the selected key is an M1–M3 card in profile mode, as of the
+    /// last render: such a card makes its profile the edited one.
+    selected_profile_card: bool,
+    /// The gaming-key mode of the last render. A mode change reorders the
+    /// G-series keys (nine-button mode adds MR before G1–G5), so the selected
+    /// index and any open draft would land on another key.
+    gaming_mode: GamingKeyMode,
+    /// The device and app profile being edited: another device starts back
+    /// on page 1 and profile M1, and either change drops the open editor.
+    edit_scope: EditScope,
+    /// The height the Keys tab leaves the inspector column, and the height
+    /// the key overview took in it, as the last frame laid them out (see
+    /// [`inspector_height`]).
+    inspector_room: Option<f32>,
+    overview_h: Option<f32>,
+    overview_scroll: ScrollHandle,
     _state_obs: Subscription,
+}
+
+/// Which device's bindings, in which app profile, the view edits — beside
+/// the key and the page, what a draft was started for.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct EditScope {
+    device: Option<DeviceKey>,
+    /// The open app profile, `None` for the device's global one.
+    profile: Option<String>,
 }
 
 impl FunctionRowView {
     /// Create the view.
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let state_obs = cx.observe_global::<AppState>(|_view, cx| cx.notify());
+        let state_obs =
+            AppState::repaint_on(cx, |event| matches!(event, StateEvent::BindingsChanged(_)));
         Self {
             selected_key: None,
             hovered_key: None,
             active_editor: None,
             text_state: None,
             workflow_draft: Vec::new(),
+            application_invalid: false,
+            keypad_page: KeypadPage::FIRST,
+            g_profile: GKeyProfile::M1,
+            selected_profile_card: false,
+            gaming_mode: GamingKeyMode::default(),
+            edit_scope: EditScope::default(),
+            inspector_room: None,
+            overview_h: None,
+            overview_scroll: ScrollHandle::new(),
             _state_obs: state_obs,
         }
     }
@@ -149,23 +234,34 @@ impl FunctionRowView {
     pub(crate) fn select_key(&mut self, idx: Option<usize>, cx: &mut Context<Self>) {
         // Changing selection also drops any open editor + its drafts.
         if self.selected_key != idx {
-            self.active_editor = None;
-            self.text_state = None;
-            self.workflow_draft.clear();
+            self.drop_editor();
         }
         self.selected_key = idx;
         cx.notify();
+    }
+
+    /// Close the open editor and discard its drafts. Every change of the key
+    /// being edited — another key, page, device, or app profile — calls
+    /// this, or a draft started for one would save onto the next.
+    fn drop_editor(&mut self) {
+        self.active_editor = None;
+        self.text_state = None;
+        self.workflow_draft.clear();
+        self.application_invalid = false;
+    }
+
+    /// Edit the grid keys on `page`, dropping any open editor when it moves.
+    fn move_keypad_page(&mut self, page: KeypadPage) {
+        if self.keypad_page != page {
+            self.keypad_page = page;
+            self.drop_editor();
+        }
     }
 
     /// Toggle a key selection from a click on either its callout or key hit
     /// target.
     pub(crate) fn click_key(&mut self, idx: usize, cx: &mut Context<Self>) {
         self.select_key(next_selection_after_click(self.selected_key, idx), cx);
-    }
-
-    #[expect(dead_code, reason = "public accessor for the selection state")]
-    pub(crate) fn selected_key(&self) -> Option<usize> {
-        self.selected_key
     }
 
     pub(crate) fn set_hovered_key(&mut self, idx: Option<usize>, cx: &mut Context<Self>) {
@@ -175,17 +271,173 @@ impl FunctionRowView {
         }
     }
 
+    /// Keep `height`, which the last frame measured into `slot`, and lay the
+    /// row out again when it moved.
+    fn remeasure(
+        &mut self,
+        slot: fn(&mut Self) -> &mut Option<f32>,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let slot = slot(self);
+        if slot.is_none_or(|old| (old - height).abs() > 0.5) {
+            *slot = Some(height);
+            cx.notify();
+        }
+    }
+
+    /// The inspector column's content and height. The column keeps its place
+    /// and size either way, so selecting a key never moves the board: it
+    /// lists every key until one is selected, then holds that key's panel.
+    fn inspector(
+        &self,
+        selected: Option<usize>,
+        slots: &[KeySlot],
+        view: &Entity<Self>,
+        pal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> (Inspector, f32) {
+        let room = self
+            .inspector_room
+            .map_or(INSPECTOR_H, |room| room.max(INSPECTOR_MIN_H));
+        let inspector = match selected {
+            Some(selected) => Inspector::Panel(self.config_panel(selected, slots, view, cx)),
+            None => Inspector::Overview(key_overview(
+                slots,
+                self.hovered_key,
+                &self.overview_scroll,
+                room,
+                view,
+                pal,
+            )),
+        };
+        (inspector, inspector_height(self.overview_h, room))
+    }
+
+    /// Follow the selected device and the open app profile — dropping a
+    /// draft started for another, and starting a new device on page 1 — keep
+    /// the edited page on the device's pages (clamped when pages were
+    /// removed), and answer the device's last page and whether removing it
+    /// would drop bindings (so removal asks).
+    fn sync_edit_scope(&mut self, state: Option<&AppState>) -> LastPage {
+        let scope = EditScope {
+            device: state
+                .and_then(AppState::current_record)
+                .map(DeviceRecord::device_key),
+            profile: state.and_then(AppState::editing_app).map(str::to_owned),
+        };
+        if self.edit_scope != scope {
+            if self.edit_scope.device != scope.device {
+                self.move_keypad_page(KeypadPage::FIRST);
+                self.g_profile = GKeyProfile::M1;
+            }
+            self.drop_editor();
+            self.edit_scope = scope;
+        }
+        let last = state.map_or(KeypadPage::FIRST, AppState::current_keypad_pages);
+        self.move_keypad_page(self.keypad_page.min(last));
+        // Every profile's keys, not just the open one's: removal drops them all.
+        let binds_keys = state.is_some_and(|state| state.current_keypad_page_binds(last));
+        LastPage {
+            page: last,
+            binds_keys,
+        }
+    }
+
+    /// Edit the grid keys on `page`.
+    pub(crate) fn set_keypad_page(&mut self, page: KeypadPage, cx: &mut Context<Self>) {
+        if self.keypad_page != page {
+            self.move_keypad_page(page);
+            cx.notify();
+        }
+    }
+
+    /// The keys `layouts` places, as this view edits them: on its keypad page
+    /// and G-key profile. A selected profile key in profile mode makes its
+    /// profile the edited one first.
+    fn edited_slots(
+        &mut self,
+        layouts: Vec<KeySlotLayout>,
+        state: Option<&AppState>,
+        gaming: Option<GamingKeys>,
+    ) -> Vec<KeySlot> {
+        let gaming_mode = gaming.map_or_else(GamingKeyMode::default, |gaming| gaming.mode);
+        if gaming_mode != self.gaming_mode {
+            self.gaming_mode = gaming_mode;
+            self.selected_key = None;
+            self.drop_editor();
+        }
+        let card = self
+            .selected_key
+            .and_then(|idx| layouts.get(idx))
+            .and_then(|layout| profile_key(&layout.target, gaming_mode));
+        self.selected_profile_card = card.is_some();
+        if let Some(profile) = card
+            && profile != self.g_profile
+        {
+            self.g_profile = profile;
+            self.drop_editor();
+        }
+        key_slots_from_layouts(
+            layouts,
+            state,
+            KeyEditScope {
+                page: self.keypad_page,
+                g_profile: self.g_profile,
+                gaming_mode,
+            },
+        )
+    }
+
+    /// The bar over the device: a keypad's binding pages, or a G-series
+    /// keyboard's gaming cluster.
+    fn device_bar(
+        &self,
+        keypad: bool,
+        last_page: LastPage,
+        gaming: Option<GamingKeys>,
+        view: &Entity<Self>,
+        pal: &Palette,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        if keypad {
+            return Some(
+                keypad_page_bar(self.keypad_page, last_page, view, pal, cx).into_any_element(),
+            );
+        }
+        gaming.map(|gaming| gaming_bar(gaming, self.g_profile, view, pal, cx).into_any_element())
+    }
+
+    /// Edit the G-keys of `profile`, dropping any open editor when it moves.
+    /// A selected M1–M3 card is deselected: it names the profile it selects,
+    /// and would switch the editor straight back on the next render.
+    pub(crate) fn set_g_profile(&mut self, profile: GKeyProfile, cx: &mut Context<Self>) {
+        if self.g_profile != profile {
+            if self.selected_profile_card {
+                self.selected_key = None;
+                self.selected_profile_card = false;
+            }
+            self.g_profile = profile;
+            self.drop_editor();
+            cx.notify();
+        }
+    }
+
     pub(crate) fn open_editor(&mut self, kind: PowerUserKind, cx: &mut Context<Self>) {
         self.active_editor = Some(kind);
         self.text_state = None;
         self.workflow_draft.clear();
+        self.application_invalid = false;
         cx.notify();
     }
 
     pub(crate) fn close_editor(&mut self, cx: &mut Context<Self>) {
-        self.active_editor = None;
-        self.text_state = None;
-        self.workflow_draft.clear();
+        self.drop_editor();
+        cx.notify();
+    }
+
+    pub(crate) fn mark_application_invalid(&mut self, cx: &mut Context<Self>) {
+        self.application_invalid = true;
         cx.notify();
     }
 
@@ -196,12 +448,12 @@ impl FunctionRowView {
     pub(crate) fn new_text_state(
         &mut self,
         seed: String,
-        placeholder: &str,
+        placeholder: SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
         let state = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder(tr!(placeholder));
+            let mut s = InputState::new(window, cx).placeholder(placeholder);
             if !seed.is_empty() {
                 s.set_value(seed, window, cx);
             }
@@ -228,65 +480,61 @@ impl FunctionRowView {
     }
 }
 
-/// The app-state slice the view renders from: the device's asset, the global
-/// keyboard bindings, and the lighting glow (geometry + tinted colour).
-type StateSnapshot = (
-    Option<ResolvedAsset>,
-    Vec<(KeyTrigger, Action)>,
-    Option<(Arc<GlowGeometry>, Hsla)>,
-);
-
 impl Render for FunctionRowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let pal = theme::palette(cx);
-        let (asset, bindings, glow): StateSnapshot = cx
-            .try_global::<AppState>()
-            .map(|s| {
-                (
-                    s.current_record().and_then(|r| r.asset.clone()),
-                    s.keyboard_bindings
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect(),
-                    s.current_record().and_then(|r| keyboard_glow(s, r)),
-                )
-            })
-            .unwrap_or_default();
+        let state = AppState::try_read(cx);
+        let asset = state.and_then(|state| state.current_record()?.asset.as_ref());
+        // Without a record there is no device surface to trust, and the F-row
+        // fallback is as honest as anything that shows.
+        let known_keypad = state.and_then(AppState::current_keypad);
+        let glow = state.and_then(|state| {
+            state
+                .current_record()
+                .and_then(|record| keyboard_glow(state, record))
+        });
 
-        let viewport_h = f32::from(window.viewport_size().height);
-        let render_size = keyboard_render_size(asset.as_ref(), viewport_h);
-        let points = key_points(asset.as_ref());
-        let slots: Vec<KeySlot> = FUNCTION_KEYS
-            .iter()
-            .zip(points.iter())
-            .enumerate()
-            .map(|(idx, ((label, keycode), point))| {
-                let trigger = KeyTrigger {
-                    keycode: *keycode,
-                    modifiers: KeyModifiers::default(),
-                };
-                let bound = bindings
-                    .iter()
-                    .find(|(k, _)| *k == trigger)
-                    .map(|(_, a)| a.clone());
-                KeySlot {
-                    idx,
-                    label,
-                    trigger,
-                    x_frac: point.x_frac,
-                    y_frac: point.y_frac,
-                    bound,
-                }
-            })
-            .collect();
+        let viewport = window.viewport_size();
+        let viewport_h = f32::from(viewport.height);
+        let image_path = asset.map(|asset| asset.image_path.clone());
+        let (surface, gaming) = device_keys(state, asset, known_keypad);
+        let keypad = matches!(surface, KeySurface::Keypad(_));
+        // A keypad on its photo draws its keys on the render itself: the
+        // keyboard's callout band cannot lay eleven bubbles across a
+        // portrait render, and the keys sit under the user's eyes already.
+        let keypad_photo = matches!(surface, KeySurface::Photo(_)) && known_keypad.is_some();
+        // The schematic keeps photo and keycaps on one alignment line.
+        let photo = asset
+            .filter(|asset| asset.png_height > 0)
+            .map_or((0., 0.), |asset| {
+                asset_dimensions_for_png(asset, keypad_canvas().1, 360.)
+            });
+        let last_page = self.sync_edit_scope(state);
+        let pal = theme::palette(cx);
+        let slots = self.edited_slots(surface.slots(), state, gaming);
+        let panel_w = inspector_width(&slots, window);
+        let render_size = if keypad_photo {
+            keypad_photo_render_size(asset, viewport_h)
+        } else {
+            let markers: Vec<(f32, f32)> = slots
+                .iter()
+                .map(|slot| (slot.x_frac, slot.y_frac))
+                .collect();
+            keyboard_render_size(
+                asset,
+                viewport_h,
+                keyboard_max_width(
+                    f32::from(viewport.width),
+                    side_bands_width(&markers),
+                    panel_w,
+                ),
+            )
+        };
 
         // A stale selection can outlive a device switch to a shorter F-row;
         // drop it instead of indexing past the new slot list.
         if self.selected_key.is_some_and(|idx| idx >= slots.len()) {
             self.selected_key = None;
-            self.active_editor = None;
-            self.text_state = None;
-            self.workflow_draft.clear();
+            self.drop_editor();
         }
         let selected = self.selected_key;
         let hovered = self.hovered_key;
@@ -294,20 +542,24 @@ impl Render for FunctionRowView {
         if let (Some(selected_idx), Some(kind)) = (selected, active_editor)
             && let Some(slot) = slots.get(selected_idx)
         {
-            let current_action = bindings
-                .iter()
-                .find(|(trigger, _)| trigger == &slot.trigger)
-                .map(|(_, action)| action);
+            let current_action = state.and_then(|state| bound_action(state, &slot.target));
             match kind {
                 PowerUserKind::Workflow => {
                     if self.workflow_draft.is_empty() {
-                        self.workflow_draft = workflow_editor_seed(current_action);
+                        self.workflow_draft = workflow_editor_seed(current_action.as_ref());
                     }
                 }
                 _ => {
-                    if self.text_state.is_none() {
+                    if let Some(state) = self.text_state.clone() {
+                        crate::ui::components::localize_placeholder(
+                            &state,
+                            text_editor_placeholder(kind),
+                            window,
+                            cx,
+                        );
+                    } else {
                         self.new_text_state(
-                            text_editor_seed(current_action, kind),
+                            text_editor_seed(current_action.as_ref(), kind),
                             text_editor_placeholder(kind),
                             window,
                             cx,
@@ -316,271 +568,564 @@ impl Render for FunctionRowView {
                 }
             }
         }
-        let text_state = self.text_state.clone();
-        let workflow_draft = self.workflow_draft.clone();
         let view = cx.entity();
+        // The same selection, panel, and editor machinery on either surface:
+        // the keyboard's photo with callouts, or the keypad's photo beside
+        // drawn keycaps.
+        let device = if keypad {
+            KeypadPane::new(slots.clone(), image_path, photo, view.clone())
+                .selected(selected)
+                .hovered(hovered)
+                .into_any_element()
+        } else if keypad_photo {
+            KeypadPhotoPane::new(slots.clone(), image_path, render_size, view.clone())
+                .selected(selected)
+                .hovered(hovered)
+                .into_any_element()
+        } else {
+            KeyboardPane::new(slots.clone(), image_path, glow, render_size, view.clone())
+                .selected(selected)
+                .hovered(hovered)
+                .into_any_element()
+        };
+        let (inspector, column_h) = self.inspector(selected, &slots, &view, &pal, cx);
+        let page_bar = self.device_bar(keypad || keypad_photo, last_page, gaming, &view, &pal, cx);
 
-        // The whole row animates as one: when a key is selected the right-side
-        // panel grows in and the keyboard nudges left to make room.
-        v_flex().w_full().items_center().child(inspector_row(
-            slots,
-            asset,
-            glow,
-            render_size,
-            selected,
-            hovered,
-            active_editor,
-            text_state,
-            workflow_draft,
-            &view,
-            &pal,
-            window,
-            cx,
-        ))
+        let row = InspectorRow::new(device, inspector, (panel_w, column_h));
+        keys_tab_content(page_bar, row, &view)
     }
 }
 
-/// The keyboard render size: the actual PNG aspect at up to [`KEYBOARD_W`]
-/// wide, shrunk to fit the viewport height. Sizing off the real aspect keeps
+/// The Keys tab's content — a keypad's page bar over the device and its
+/// inspector column — reporting to `view` the room the tab's visible height
+/// leaves the column once this frame laid it out: the tab body clips to that
+/// height, inset by its padding. The next frame fits the column to it.
+fn keys_tab_content(
+    page_bar: Option<impl IntoElement>,
+    row: InspectorRow,
+    view: &Entity<FunctionRowView>,
+) -> gpui::Div {
+    let column_h = row.column.1;
+    let view = view.clone();
+    div().w_full().child(
+        v_flex()
+            .w_full()
+            .items_center()
+            .gap_3()
+            .children(page_bar)
+            .child(row)
+            .on_prepaint(move |content, window, cx| {
+                let visible = window.content_mask().bounds.size.height;
+                let pad = SCREEN_PAD.rems().to_pixels(window.rem_size());
+                let free = f32::from(visible - pad * 2. - content.size.height);
+                view.update(cx, |view, cx| {
+                    view.remeasure(|view| &mut view.inspector_room, column_h + free, cx);
+                });
+            }),
+    )
+}
+
+/// The keys the selected device shows, and its gaming cluster when the
+/// render places its G-keys.
+fn device_keys(
+    state: Option<&AppState>,
+    asset: Option<&ResolvedAsset>,
+    keypad: Option<&KeypadDescriptor>,
+) -> (KeySurface, Option<GamingKeys>) {
+    let gaming = state
+        .and_then(AppState::current_gaming_keys)
+        .filter(|_| asset.is_some_and(shows_g_keys));
+    (key_surface(asset, keypad, gaming), gaming)
+}
+
+fn binding_line(
+    binding: SharedString,
+    icon: Option<&'static str>,
+    max_w: f32,
+    highlighted: bool,
+    pal: &Palette,
+) -> gpui::Div {
+    h_flex()
+        .items_center()
+        .justify_center()
+        .gap(px(2.))
+        .max_w(px(max_w))
+        .when_some(icon, |row, icon| {
+            row.child(
+                svg()
+                    .path(icon)
+                    .size(px(9.))
+                    .flex_none()
+                    .text_color(if highlighted {
+                        rgb(ACCENT_BLUE).into()
+                    } else {
+                        pal.text_muted
+                    }),
+            )
+        })
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_caption()
+                .text_color(if highlighted {
+                    rgb(ACCENT_BLUE).into()
+                } else {
+                    pal.text_muted
+                })
+                .child(binding),
+        )
+}
+
+/// The widest the render may get. The whole pane — the render and any band
+/// of cards beside the board — keeps to what [`KEYS_CONTENT_W`] leaves beside
+/// a `column_w` inspector column, so the column always fits beside it in the
+/// Keys tab, and shrinks further to keep the inspector beside it in a
+/// narrower window. Below [`KEYBOARD_MIN_BESIDE_W`] the inspector wraps
+/// under the board instead, which then keeps [`KEYBOARD_W`].
+fn keyboard_max_width(viewport_w: f32, side_bands_w: f32, column_w: f32) -> f32 {
+    let inspector_w = column_w + INSPECTOR_GAP;
+    let beside =
+        (viewport_w - KEYS_HORIZONTAL_RESERVE - inspector_w).min(KEYS_CONTENT_W - inspector_w);
+    let pane_w = if beside >= KEYBOARD_MIN_BESIDE_W {
+        beside
+    } else {
+        KEYBOARD_W
+    };
+    pane_w - side_bands_w
+}
+
+/// The inspector column's width: what the widest overview row — key name,
+/// binding icon and binding — takes on one line, from [`PANEL_W`] up to
+/// [`PANEL_MAX_W`]. Measured in the rows' own text style, so a language's
+/// long key names widen the column instead of being cut off.
+fn inspector_width(slots: &[KeySlot], window: &Window) -> f32 {
+    let mut style = window.text_style();
+    style.refine(div().text_caption().text_style());
+    let rem = window.rem_size();
+    let font_size = style.font_size.to_pixels(rem);
+    let text_w = |text: &SharedString, font_weight: FontWeight| {
+        let run = TextStyle {
+            font_weight,
+            ..style.clone()
+        }
+        .to_run(text.len());
+        let line = window
+            .text_system()
+            .shape_line(text.clone(), font_size, &[run], None);
+        f32::from(line.width)
+    };
+    let widest = slots
+        .iter()
+        .map(|slot| {
+            let binding_weight = if slot.bound {
+                FontWeight::MEDIUM
+            } else {
+                style.font_weight
+            };
+            text_w(&slot.label, style.font_weight) + text_w(&slot.binding, binding_weight)
+        })
+        .fold(0., f32::max);
+    let chrome = f32::from(rems(OVERVIEW_ROW_CHROME).to_pixels(rem)) + OVERVIEW_ROW_PX;
+    (widest + chrome).clamp(PANEL_W, PANEL_MAX_W)
+}
+
+/// The inspector column's height: what the key overview took when it last
+/// showed, no less than [`INSPECTOR_H`] for the key panel, and no more than
+/// the `room` the Keys tab leaves it.
+fn inspector_height(overview_h: Option<f32>, room: f32) -> f32 {
+    overview_h.unwrap_or(0.).max(INSPECTOR_H).min(room)
+}
+
+/// The keyboard render size: the actual PNG aspect at up to `max_w` wide,
+/// shrunk to fit the viewport height. Sizing off the real aspect keeps
 /// `ObjectFit::Contain` from letterboxing and keeps the marker overlays
 /// registered with the rendered keys — the G513 render (with wrist rest) is
 /// nearly twice as tall as an MX Keys render at the same width.
-fn keyboard_render_size(asset: Option<&ResolvedAsset>, viewport_h: f32) -> (f32, f32) {
+fn keyboard_render_size(asset: Option<&ResolvedAsset>, viewport_h: f32, max_w: f32) -> (f32, f32) {
     let Some(asset) = asset.filter(|a| a.png_height > 0) else {
         return FALLBACK_KEYBOARD_SIZE;
     };
     let target_h = (viewport_h - KEYS_VERTICAL_RESERVE - CALLOUT_BAND_H).max(KEYBOARD_MIN_IMG_H);
-    asset_dimensions_for_png(asset, target_h, KEYBOARD_W)
+    asset_dimensions_for_png(asset, target_h, max_w)
 }
 
-/// One function-row key with its resolved layout + binding.
+/// One key with its resolved layout + binding.
 #[derive(Clone)]
 struct KeySlot {
     idx: usize,
-    label: &'static str,
-    trigger: KeyTrigger,
+    label: SharedString,
+    target: KeyTarget,
     x_frac: f32,
     y_frac: f32,
-    bound: Option<Action>,
+    /// What the key does now: the bound action's name, or what it does
+    /// unbound (see [`unbound_binding`]).
+    binding: SharedString,
+    /// The icon for [`Self::binding`].
+    binding_icon: &'static str,
+    /// Whether an action is bound, rather than the key doing what it does
+    /// unbound.
+    bound: bool,
+    /// The glyph the keypad's LCD shows for this key's binding — the agent
+    /// paints exactly this icon on the device, so the render mirrors it.
+    lcd_icon: Option<&'static str>,
 }
 
-/// The two-pane row: keyboard photo + (when a key is selected) the side panel.
-fn inspector_row(
-    slots: Vec<KeySlot>,
-    asset: Option<ResolvedAsset>,
-    glow: Option<(Arc<GlowGeometry>, Hsla)>,
-    render_size: (f32, f32),
-    selected: Option<usize>,
-    hovered: Option<usize>,
-    active_editor: Option<PowerUserKind>,
-    text_state: Option<Entity<InputState>>,
-    workflow_draft: Vec<WorkflowStep>,
-    view: &Entity<FunctionRowView>,
-    pal: &Palette,
-    window: &mut Window,
-    cx: &mut Context<FunctionRowView>,
-) -> impl IntoElement {
-    let keyboard = keyboard_pane(
-        slots.clone(),
-        asset.as_ref(),
-        glow,
-        render_size,
-        selected,
-        hovered,
-        view,
-        pal,
-    );
+impl KeySlot {
+    /// The key's name with what it does, for a tooltip or an accessible
+    /// label: "Brightness Down Key · Native function".
+    fn summary(&self) -> SharedString {
+        format!("{} · {}", self.label, self.binding).into()
+    }
+}
 
-    // When nothing is selected, just the keyboard, full width.
-    let Some(selected) = selected else {
-        return h_flex()
-            .w_full()
-            .justify_center()
-            .child(keyboard)
-            .into_any_element();
+/// Which binding of a key with several the view edits: a keypad grid key's
+/// page, and a G-key's M profile.
+#[derive(Clone, Copy, Debug)]
+struct KeyEditScope {
+    page: KeypadPage,
+    g_profile: GKeyProfile,
+    /// What M1–M3 do on a G-series keyboard.
+    gaming_mode: GamingKeyMode,
+}
+
+/// One [`KeySlot`] per displayed key, each carrying the action it is bound
+/// to right now — the panes and the config panel render the same truth
+/// from the same source. Grid keys are read on the scope's page, G-keys in
+/// its profile.
+fn key_slots_from_layouts(
+    layouts: Vec<KeySlotLayout>,
+    state: Option<&AppState>,
+    scope: KeyEditScope,
+) -> Vec<KeySlot> {
+    let key_actions = state.map_or_else(Default::default, AppState::keypad_key_actions);
+    // Nine-button presses run the M1 slots whatever profile was last edited.
+    let g_profile = match scope.gaming_mode {
+        GamingKeyMode::Profiles => scope.g_profile,
+        GamingKeyMode::NineButtons => GKeyProfile::M1,
     };
-
-    let panel = config_panel(
-        selected,
-        &slots,
-        active_editor,
-        text_state,
-        workflow_draft,
-        view,
-        pal,
-        window,
-        cx,
-    );
-
-    // The panel grows in from width 0 → PANEL_W over SLIDE_MS, easing in/out,
-    // always on the right as a stable inspector.
-    let animated_panel = div().overflow_hidden().child(panel).with_animation(
-        "panel-slide",
-        Animation::new(std::time::Duration::from_millis(SLIDE_MS)).with_easing(ease_in_out),
-        |el, delta| el.w(px(PANEL_W * delta)),
-    );
-
-    h_flex()
-        .w_full()
-        .gap_5()
-        .items_center()
-        .justify_center()
-        .child(keyboard)
-        .child(animated_panel)
-        .into_any_element()
-}
-
-/// The keyboard photo with callout bubbles above each function key, leader
-/// lines, and invisible click-targets over the real keys.
-fn keyboard_pane(
-    slots: Vec<KeySlot>,
-    asset: Option<&ResolvedAsset>,
-    glow: Option<(Arc<GlowGeometry>, Hsla)>,
-    (img_w, img_h): (f32, f32),
-    selected: Option<usize>,
-    hovered: Option<usize>,
-    view: &Entity<FunctionRowView>,
-    pal: &Palette,
-) -> impl IntoElement {
-    let img_path = asset.map(|a| a.image_path.clone());
-    let view_clone = view.clone();
-
-    div()
-        .relative()
-        .w(px(img_w))
-        .h(px(CALLOUT_BAND_H + img_h))
-        .child(
-            div()
-                .absolute()
-                .top(px(CALLOUT_BAND_H))
-                .left(px(0.))
-                .w(px(img_w))
-                .h(px(img_h))
-                // The keyboard's RGB paints *behind* the render, so the opaque
-                // keys occlude it and the colour only reads through the
-                // inter-key gaps — same treatment as the home gallery and the
-                // mouse model.
-                .when_some(glow, |this, (geom, color)| {
-                    this.child(glow_canvas(geom, color))
-                })
-                .child(image_or_fallback(img_path, img_w, img_h, pal)),
-        )
-        .child(keyboard_leader_canvas(
-            slots.clone(),
-            selected,
-            hovered,
-            (img_w, img_h),
-        ))
-        .children({
-            let count = slots.len();
-            let view_for_callouts = view_clone.clone();
-            slots.iter().cloned().map(move |s| {
-                let highlighted = key_is_highlighted(s.idx, selected, hovered);
-                key_callout(s, count, highlighted, img_w, &view_for_callouts, pal)
-            })
+    layouts
+        .into_iter()
+        .enumerate()
+        .map(|(idx, mut layout)| {
+            layout.target = layout.target.on_page(scope.page).on_profile(g_profile);
+            if matches!(layout.target, KeyTarget::GKey(_)) {
+                layout.legend = layout.target.label();
+            }
+            // In profile mode M1–M3 switch profiles and bind nothing; the
+            // one being edited reads as the active one.
+            if let Some(profile) = profile_key(&layout.target, scope.gaming_mode) {
+                return KeySlot {
+                    idx,
+                    label: layout.legend.into(),
+                    x_frac: layout.point.x_frac,
+                    y_frac: layout.point.y_frac,
+                    binding: state
+                        .and_then(|state| state.current_g_key_profile_name(profile))
+                        .map_or_else(
+                            || tr!("keyboard.g_key_profile", profile => profile.label()),
+                            |name| SharedString::from(name.to_owned()),
+                        ),
+                    binding_icon: NATIVE_FUNCTION_ICON,
+                    bound: profile == scope.g_profile,
+                    lcd_icon: None,
+                    target: layout.target,
+                };
+            }
+            let bound = match &layout.target {
+                // The face the keypad shows, which a long press can set
+                // without a press action.
+                KeyTarget::Grid(slot) => key_actions.get(&ButtonId::Grid(*slot)).cloned(),
+                target => state.and_then(|state| bound_action(state, target)),
+            };
+            let (binding, binding_icon) = match &bound {
+                Some(action) => (localized_action_label(action), action_icon_path(action)),
+                None => unbound_binding(&layout.target),
+            };
+            KeySlot {
+                idx,
+                label: layout.legend.into(),
+                x_frac: layout.point.x_frac,
+                y_frac: layout.point.y_frac,
+                binding,
+                binding_icon,
+                bound: bound.is_some(),
+                lcd_icon: bound
+                    .as_ref()
+                    .map(|action| ActionRingIcon::for_action(action).asset_path()),
+                target: layout.target,
+            }
         })
-        // Click-targets overlay, centered on each key's marker point.
-        .child(
-            div()
-                .absolute()
-                .top(px(CALLOUT_BAND_H))
-                .left(px(0.))
-                .w(px(img_w))
-                .h(px(img_h))
-                .children(slots.into_iter().map(|s| {
-                    let highlighted = key_is_highlighted(s.idx, selected, hovered);
-                    key_click_target(s, highlighted, (img_w, img_h), &view_clone, pal)
-                })),
-        )
+        .collect()
 }
 
-/// One callout bubble in the band above the keyboard.
-fn key_callout(
-    slot: KeySlot,
-    count: usize,
-    highlighted: bool,
-    img_w: f32,
+/// The action `target` is bound to in the selected device's open profile:
+/// a per-device binding (a control or keypad key) or the global F-row map
+/// (a function key). `None` when the key is on its native function. A
+/// control bound to [`Action::None`] is suppressed, so that is its action; a
+/// keypad key is only ever observed, so [`Action::None`] there does nothing.
+pub(super) fn bound_action(state: &AppState, target: &KeyTarget) -> Option<Action> {
+    match target {
+        KeyTarget::Grid(slot) => state
+            .button_bindings()
+            .get(&ButtonId::Grid(*slot))
+            .filter(|action| **action != Action::None)
+            .cloned(),
+        _ => match target.stored_as() {
+            StoredAs::Device(button) => state.button_bindings().get(&button).cloned(),
+            StoredAs::Global(trigger) => state.keyboard_bindings().get(trigger).cloned(),
+        },
+    }
+}
+
+/// The profile `target` switches to when it is M1–M3 in profile mode, where
+/// it binds nothing.
+fn profile_key(target: &KeyTarget, mode: GamingKeyMode) -> Option<GKeyProfile> {
+    match target {
+        KeyTarget::ModeKey(key) if mode == GamingKeyMode::Profiles => key.profile(),
+        _ => None,
+    }
+}
+
+/// Persist `action` for `target`: controls and keypad keys bind per device
+/// (and per open app profile) like any mouse button; a function key binds
+/// globally. `None` removes the assignment in this scope (inheriting the
+/// device default in an app profile); for a function key it clears the global
+/// trigger.
+pub(super) fn commit_key_action(
+    state: &mut AppState,
+    target: &KeyTarget,
+    action: Option<Action>,
+) -> StateEvents {
+    match (target.stored_as(), action) {
+        (StoredAs::Device(button), Some(action)) => state.commit_binding(button, action),
+        (StoredAs::Device(button), None) => state.clear_binding(button),
+        (StoredAs::Global(trigger), action) => {
+            state.commit_keyboard_binding(trigger.clone(), action)
+        }
+    }
+}
+
+/// The explicit action in the scope edited by the inspector. In an app profile,
+/// an inherited action is not selected; `None` selects the default-profile row.
+fn selected_key_action(state: &AppState, target: &KeyTarget) -> Option<Action> {
+    let StoredAs::Device(button) = target.stored_as() else {
+        return bound_action(state, target);
+    };
+    if state.editing_app().is_some() {
+        state
+            .editing_app_overrides()
+            .and_then(|overrides| overrides.get(&button))
+            .cloned()
+    } else {
+        bound_action(state, target)
+    }
+}
+
+/// What the inspector column beside the device shows.
+enum Inspector {
+    /// Every key and what it does, while no key is selected.
+    Overview(gpui::Div),
+    /// The selected key's config panel.
+    Panel(gpui::Div),
+}
+
+/// The two-pane row: keyboard photo (or keypad keycaps) beside the inspector
+/// column. The column keeps its size whatever it shows, so the device never
+/// moves; a window too narrow for both wraps the column under the device.
+#[derive(IntoElement)]
+struct InspectorRow {
+    device: AnyElement,
+    inspector: Inspector,
+    /// The column's width and height (see [`inspector_width`] and
+    /// [`inspector_height`]).
+    column: (f32, f32),
+}
+
+impl InspectorRow {
+    fn new(device: impl Into<AnyElement>, inspector: Inspector, column: (f32, f32)) -> Self {
+        Self {
+            device: device.into(),
+            inspector,
+            column,
+        }
+    }
+}
+
+impl RenderOnce for InspectorRow {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let content = match self.inspector {
+            // The resting state appears at once, the way the panel leaves.
+            Inspector::Overview(overview) => overview.into_any_element(),
+            // The panel fades in where it will stay, drifting the last few
+            // pixels out of the gap beside the board. Only opacity and an
+            // offset that leaves layout alone move; selecting another key
+            // while it is open keeps this element, so it does not replay.
+            Inspector::Panel(panel) => div()
+                .relative()
+                .size_full()
+                .child(panel)
+                .with_animation(
+                    "key-panel-enter",
+                    Animation::new(PANEL_ENTER).with_easing(ease_out_quint()),
+                    |panel, delta| {
+                        panel
+                            .opacity(delta)
+                            .left(px(-PANEL_ENTER_SHIFT * (1. - delta)))
+                    },
+                )
+                .into_any_element(),
+        };
+        let (column_w, column_h) = self.column;
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .gap(px(INSPECTOR_GAP))
+            .child(self.device)
+            .child(
+                v_flex()
+                    .flex_none()
+                    .w(px(column_w))
+                    .h(px(column_h))
+                    .child(content),
+            )
+    }
+}
+
+/// Every key the tab shows with what it does now, by full name — the room
+/// the callouts over the board do not have. A row shares the hover highlight
+/// with its key's callout and leader, and opens the key like a click on
+/// either.
+///
+/// The list takes the height its rows need up to `room`, reporting what it
+/// took back to `view` for the column (see [`inspector_height`]); past
+/// `room` it scrolls, its cut-off edge fading into the card.
+fn key_overview(
+    slots: &[KeySlot],
+    hovered: Option<usize>,
+    scroll: &ScrollHandle,
+    room: f32,
     view: &Entity<FunctionRowView>,
     pal: &Palette,
-) -> AnyElement {
+) -> gpui::Div {
+    let rows = slots
+        .iter()
+        .map(|slot| overview_row(slot, hovered == Some(slot.idx), view, pal));
+    let overflows = scroll.max_offset().y > px(0.);
+    let scroll_for_measure = scroll.clone();
+    let view_measure = view.clone();
+    compact_panel(*pal)
+        .debug_selector(|| "key-overview".into())
+        .max_h(px(room))
+        .child(inspector_title(tr!("device.keys"), pal))
+        .child(divider(*pal))
+        .child(
+            v_flex()
+                .relative()
+                .min_h_0()
+                .child(
+                    v_flex()
+                        .id("key-overview-scroll")
+                        .min_h_0()
+                        .track_scroll(scroll)
+                        .overflow_y_scroll()
+                        .child(
+                            v_flex()
+                                .children(rows)
+                                .when(overflows, |list| list.pb(px(OVERVIEW_FADE_H))),
+                        ),
+                )
+                .when(overflows, |list| {
+                    list.child(
+                        div()
+                            .debug_selector(|| "key-overview-fade".into())
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(OVERVIEW_FADE_H))
+                            .bg(linear_gradient(
+                                180.,
+                                linear_color_stop(pal.panel.opacity(0.), 0.),
+                                linear_color_stop(pal.panel, 1.),
+                            )),
+                    )
+                })
+                .vertical_scrollbar(scroll),
+        )
+        // The card's height is what the column grows to; whether the list
+        // scrolls decides its fade, so a change in either lays out again.
+        .on_prepaint(move |bounds, _window, cx| {
+            let scrolls = scroll_for_measure.max_offset().y > px(0.);
+            view_measure.update(cx, |view, cx| {
+                view.remeasure(|view| &mut view.overview_h, f32::from(bounds.size.height), cx);
+                if scrolls != overflows {
+                    cx.notify();
+                }
+            });
+        })
+}
+
+/// One key's overview row: its name, and its binding's icon and name.
+fn overview_row(
+    slot: &KeySlot,
+    hovered: bool,
+    view: &Entity<FunctionRowView>,
+    pal: &Palette,
+) -> MenuRow {
     let idx = slot.idx;
-    let left = callout_left_px(idx, count, img_w, KEY_CALLOUT_W);
-    let top = callout_top_px(idx);
     let view_hover = view.clone();
     let view_click = view.clone();
-    let binding = binding_label(slot.bound.as_ref());
-    let binding_icon = slot.bound.as_ref().map(action_icon_path);
-
-    v_flex()
-        .id(("key-callout", idx))
-        .absolute()
-        .top(px(top))
-        .left(px(left))
-        .w(px(KEY_CALLOUT_W))
-        .h(px(KEY_CALLOUT_H))
-        .px_1()
-        .justify_center()
-        .items_center()
-        .gap(px(1.))
-        .rounded_md()
-        .border_1()
-        .border_color(if highlighted {
-            rgb(ACCENT_BLUE).into()
-        } else {
-            pal.border
-        })
-        .bg(if highlighted {
-            theme::accent_tint()
-        } else {
-            pal.surface_hover
-        })
-        .cursor_pointer()
-        .hover(move |s| {
-            s.bg(if highlighted {
-                theme::accent_tint_hover()
-            } else {
-                pal.surface
-            })
-        })
+    let binding_color = if slot.bound {
+        pal.text_primary
+    } else {
+        pal.text_muted
+    };
+    // The column is as wide as the widest row needs, so both texts keep one
+    // line; a name too long even for the widest column shares the squeeze
+    // with the binding and wraps rather than losing its end.
+    MenuRow::new(("key-overview-row", idx))
+        .debug_selector(move || format!("key-overview-row-{idx}"))
+        .selected(hovered)
+        .aria_label(slot.summary())
         .child(
             div()
+                .flex_auto()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .line_clamp(2)
                 .text_caption()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if highlighted {
-                    rgb(ACCENT_BLUE).into()
-                } else {
-                    pal.text_primary
-                })
-                .child(slot.label),
+                .debug_selector(move || format!("key-overview-name-{idx}"))
+                .child(slot.label.clone()),
         )
         .child(
             h_flex()
+                .min_w_0()
                 .items_center()
-                .justify_center()
-                .gap(px(2.))
-                .max_w(px(KEY_CALLOUT_W - 8.))
-                .when_some(binding_icon, |row, icon| {
-                    row.child(svg().path(icon).size(px(9.)).flex_none().text_color(
-                        if highlighted {
-                            rgb(ACCENT_BLUE).into()
-                        } else {
-                            pal.text_muted
-                        },
-                    ))
-                })
+                .gap(rems(OVERVIEW_ICON_GAP))
+                .child(
+                    svg()
+                        .path(slot.binding_icon)
+                        .size(rems(OVERVIEW_ICON))
+                        .flex_none()
+                        .text_color(binding_color),
+                )
                 .child(
                     div()
                         .min_w_0()
                         .overflow_hidden()
                         .text_ellipsis()
-                        .whitespace_nowrap()
+                        .line_clamp(2)
                         .text_caption()
-                        .text_color(if highlighted {
-                            rgb(ACCENT_BLUE).into()
-                        } else {
-                            pal.text_muted
-                        })
-                        .child(binding),
+                        .text_color(binding_color)
+                        .when(slot.bound, |text| text.font_weight(FontWeight::MEDIUM))
+                        .debug_selector(move || format!("key-overview-binding-{idx}"))
+                        .child(slot.binding.clone()),
                 ),
         )
         .on_hover(move |hovered, _window, cx| {
@@ -588,9 +1133,205 @@ fn key_callout(
             view_hover.update(cx, |v, vcx| v.set_hovered_key(next, vcx));
         })
         .on_click(move |_ev, _window, cx| {
-            view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
+            // The key's panel replaces the overview, so this row never
+            // sees its hover end.
+            view_click.update(cx, |v, vcx| {
+                v.set_hovered_key(None, vcx);
+                v.click_key(idx, vcx);
+            });
         })
-        .into_any_element()
+}
+
+/// The keyboard photo with callout bubbles above each function key, leader
+/// lines, and invisible click-targets over the real keys.
+#[derive(IntoElement)]
+struct KeyboardPane {
+    slots: Vec<KeySlot>,
+    image_path: Option<std::path::PathBuf>,
+    glow: Option<(Arc<GlowGeometry>, Hsla)>,
+    render_size: (f32, f32),
+    selected: Option<usize>,
+    hovered: Option<usize>,
+    view: Entity<FunctionRowView>,
+}
+
+impl KeyboardPane {
+    fn new(
+        slots: Vec<KeySlot>,
+        image_path: Option<std::path::PathBuf>,
+        glow: Option<(Arc<GlowGeometry>, Hsla)>,
+        render_size: (f32, f32),
+        view: Entity<FunctionRowView>,
+    ) -> Self {
+        Self {
+            slots,
+            image_path,
+            glow,
+            render_size,
+            selected: None,
+            hovered: None,
+            view,
+        }
+    }
+
+    #[must_use]
+    fn selected(mut self, selected: impl Into<Option<usize>>) -> Self {
+        self.selected = selected.into();
+        self
+    }
+
+    #[must_use]
+    fn hovered(mut self, hovered: impl Into<Option<usize>>) -> Self {
+        self.hovered = hovered.into();
+        self
+    }
+}
+
+impl RenderOnce for KeyboardPane {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (img_w, img_h) = self.render_size;
+        let img_path = self.image_path;
+        let view_clone = self.view;
+        let selected = self.selected;
+        let hovered = self.hovered;
+        let pal = theme::palette(cx);
+        let markers: Vec<(f32, f32)> = self
+            .slots
+            .iter()
+            .map(|slot| (slot.x_frac, slot.y_frac))
+            .collect();
+        let layout = callout_layout(&markers, img_w, img_h);
+        let image_left = layout.image_left;
+
+        div()
+            .relative()
+            .w(px(layout.pane_w))
+            .h(px(CALLOUT_BAND_H + img_h))
+            .child(
+            div()
+                .absolute()
+                .top(px(CALLOUT_BAND_H))
+                .left(px(image_left))
+                .w(px(img_w))
+                .h(px(img_h))
+                // The keyboard's RGB paints *behind* the render, so the opaque
+                // keys occlude it and the colour only reads through the
+                // inter-key gaps — same treatment as the home gallery and the
+                // mouse model.
+                    .when_some(self.glow, |this, (geom, color)| {
+                    this.child(glow_canvas(geom, color))
+                })
+                    .child(image_or_fallback(img_path, img_w, img_h, &pal)),
+            )
+            .child(keyboard_leader_canvas(&layout, selected, hovered, img_h))
+            .children({
+                let view_for_callouts = view_clone.clone();
+                let cards = layout.cards.clone();
+                self.slots.iter().cloned().map(move |slot| {
+                    let highlighted = key_is_highlighted(slot.idx, selected, hovered);
+                    KeyCallout {
+                        card: cards[slot.idx],
+                        slot,
+                        highlighted,
+                        view: view_for_callouts.clone(),
+                    }
+                })
+            })
+            // Click-targets overlay, centered on each key's marker point.
+            .child(
+                div()
+                    .absolute()
+                    .top(px(CALLOUT_BAND_H))
+                    .left(px(image_left))
+                    .w(px(img_w))
+                    .h(px(img_h))
+                    .children(self.slots.into_iter().map(|slot| {
+                    let highlighted = key_is_highlighted(slot.idx, selected, hovered);
+                    key_click_target(slot, highlighted, (img_w, img_h), &view_clone)
+                })),
+            )
+    }
+}
+
+/// One callout, above its key or beside it (see [`callout_layout`]): the icon
+/// of the action bound to the key, or a muted dot while the key keeps its own
+/// function. A key pitch has no room for a readable name, so the name and
+/// binding live in the tooltip and the inspector's overview.
+#[derive(IntoElement)]
+struct KeyCallout {
+    slot: KeySlot,
+    card: CardRect,
+    highlighted: bool,
+    view: Entity<FunctionRowView>,
+}
+
+impl RenderOnce for KeyCallout {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pal = theme::palette(cx);
+        let idx = self.slot.idx;
+        let CardRect { left, top, width } = self.card;
+        let view_hover = self.view.clone();
+        let view_click = self.view;
+        let highlighted = self.highlighted;
+        let summary = self.slot.summary();
+        let tooltip = summary.clone();
+        let icon_color = if highlighted {
+            rgb(ACCENT_BLUE).into()
+        } else if self.slot.bound {
+            pal.text_primary
+        } else {
+            pal.text_muted
+        };
+
+        div()
+            .id(("key-callout", idx))
+            .role(Role::Button)
+            .aria_label(summary)
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .absolute()
+            .top(px(top))
+            .left(px(left))
+            .w(px(width))
+            .h(px(KEY_CALLOUT_H))
+            .flex()
+            .justify_center()
+            .items_center()
+            .rounded_md()
+            .border_1()
+            .border_color(if highlighted {
+                rgb(ACCENT_BLUE).into()
+            } else {
+                pal.border
+            })
+            .bg(if highlighted {
+                theme::accent_tint()
+            } else {
+                pal.control
+            })
+            .cursor_pointer()
+            .pressable_fill(highlighted, pal)
+            .child(if self.slot.bound {
+                svg()
+                    .path(self.slot.binding_icon)
+                    .size(px(KEY_CALLOUT_ICON))
+                    .flex_none()
+                    .text_color(icon_color)
+                    .into_any_element()
+            } else {
+                div()
+                    .size(px(KEY_CALLOUT_DOT))
+                    .rounded_full()
+                    .bg(icon_color)
+                    .into_any_element()
+            })
+            .on_hover(move |hovered, _window, cx| {
+                let next = (*hovered).then_some(idx);
+                view_hover.update(cx, |v, vcx| v.set_hovered_key(next, vcx));
+            })
+            .on_click(move |_ev, _window, cx| {
+                view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
+            })
+    }
 }
 
 /// One invisible click-target over a function key. Selecting it opens the
@@ -600,8 +1341,7 @@ fn key_click_target(
     highlighted: bool,
     (img_w, img_h): (f32, f32),
     view: &Entity<FunctionRowView>,
-    _pal: &Palette,
-) -> AnyElement {
+) -> impl IntoElement {
     let idx = slot.idx;
     let x_frac = slot.x_frac;
     let y_frac = slot.y_frac;
@@ -612,6 +1352,7 @@ fn key_click_target(
 
     div()
         .id(("key-target", idx))
+        .debug_selector(move || format!("key-target-{idx}"))
         .absolute()
         .top(px(top))
         .left(px(left))
@@ -651,61 +1392,74 @@ fn key_click_target(
         .on_click(move |_ev, _window, cx| {
             view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
         })
-        .into_any_element()
 }
 
-fn binding_label(action: Option<&Action>) -> gpui::SharedString {
-    match action {
-        Some(Action::CustomShortcut(combo)) => combo.rendered_label().into(),
-        Some(a) => tr!(a.label()),
-        None => tr!("Off"),
+/// What an unbound key does, as its binding line reads: a keyboard key keeps
+/// its own function, the way the panel's Native function row puts it — not
+/// "Off", which reads as if every key were switched off; a keypad grid key
+/// has no function of its own and does nothing until something is bound.
+fn unbound_binding(target: &KeyTarget) -> (SharedString, &'static str) {
+    match target {
+        // A G-key or M key OpenLogi runs has no onboard action left.
+        KeyTarget::Grid(_) | KeyTarget::GKey(_) | KeyTarget::ModeKey(_) => {
+            (tr!("common.off"), action_icon_path(&Action::None))
+        }
+        KeyTarget::Control(_) | KeyTarget::FunctionKey(_) => {
+            (tr!("keyboard.native_function"), NATIVE_FUNCTION_ICON)
+        }
+    }
+}
+
+/// The panel row that removes a key's assignment: back to its native
+/// function, or — for a G-key or M key OpenLogi runs, which has none left —
+/// off.
+fn resting_row(target: &KeyTarget) -> (SharedString, &'static str) {
+    match target {
+        KeyTarget::GKey(_) | KeyTarget::ModeKey(_) => unbound_binding(target),
+        KeyTarget::Control(_) | KeyTarget::Grid(_) | KeyTarget::FunctionKey(_) => {
+            (tr!("keyboard.native_function"), NATIVE_FUNCTION_ICON)
+        }
     }
 }
 
 fn keyboard_leader_canvas(
-    slots: Vec<KeySlot>,
+    layout: &CalloutLayout,
     selected: Option<usize>,
     hovered: Option<usize>,
-    (img_w, img_h): (f32, f32),
+    img_h: f32,
 ) -> impl IntoElement {
-    let guides: Vec<(usize, f32, f32)> =
-        slots.iter().map(|s| (s.idx, s.x_frac, s.y_frac)).collect();
+    let leaders = layout.leaders.clone();
     canvas(
-        move |_bounds, _, _| (guides, selected, hovered),
+        move |_bounds, _, _| (leaders, selected, hovered),
         move |bounds, payload, window, _app| {
-            let (guides, selected, hovered) = payload;
-            paint_keyboard_leaders(bounds, guides, selected, hovered, (img_w, img_h), window);
+            let (leaders, selected, hovered) = payload;
+            paint_keyboard_leaders(bounds, &leaders, selected, hovered, window);
         },
     )
     .absolute()
     .inset_0()
-    .w(px(img_w))
+    .w(px(layout.pane_w))
     .h(px(CALLOUT_BAND_H + img_h))
 }
 
 fn paint_keyboard_leaders(
     bounds: Bounds<gpui::Pixels>,
-    guides: Vec<(usize, f32, f32)>,
+    leaders: &[Vec<(f32, f32)>],
     selected: Option<usize>,
     hovered: Option<usize>,
-    (img_w, img_h): (f32, f32),
     window: &mut Window,
 ) {
-    let count = guides.len();
-    for (idx, x_frac, y_frac) in guides {
+    for (idx, corners) in leaders.iter().enumerate() {
         let highlighted = key_is_highlighted(idx, selected, hovered);
-        let key_x = x_frac * img_w;
-        let key_y = CALLOUT_BAND_H + (y_frac * img_h);
-        let callout_x = callout_center_x(idx, count, img_w);
-        let callout_bottom = callout_top_px(idx) + KEY_CALLOUT_H;
-        let start = bounds.origin + point(px(callout_x), px(callout_bottom));
-        let elbow = bounds.origin + point(px(callout_x), px(CALLOUT_BAND_H - 14.));
-        let end = bounds.origin + point(px(key_x), px(key_y));
-
         let mut path = PathBuilder::stroke(if highlighted { px(2.) } else { px(1.) });
-        path.move_to(start);
-        path.line_to(elbow);
-        path.line_to(end);
+        for (i, &(x, y)) in corners.iter().enumerate() {
+            let corner = bounds.origin + point(px(x), px(y));
+            if i == 0 {
+                path.move_to(corner);
+            } else {
+                path.line_to(corner);
+            }
+        }
         if let Ok(path) = path.build() {
             if highlighted {
                 window.paint_path(path, rgb(ACCENT_BLUE));
@@ -724,26 +1478,6 @@ fn key_is_highlighted(idx: usize, selected: Option<usize>, hovered: Option<usize
     selected == Some(idx) || hovered == Some(idx)
 }
 
-/// Callout bubbles lay out *evenly* across the pane instead of over their
-/// keys: a dense F-row (a G513 packs Esc-F12 into half the render width)
-/// would otherwise stack the bubbles into an overlapping wall. The leader
-/// lines fan from each bubble down to its true key position.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "idx/count index the function row — at most a couple of dozen keys"
-)]
-fn callout_center_x(idx: usize, count: usize, image_w: f32) -> f32 {
-    let margin = KEY_CALLOUT_W / 2.0 + 4.0;
-    if count <= 1 {
-        return image_w / 2.0;
-    }
-    margin + (idx as f32) * (image_w - 2.0 * margin) / ((count - 1) as f32)
-}
-
-fn callout_left_px(idx: usize, count: usize, image_w: f32, callout_w: f32) -> f32 {
-    (callout_center_x(idx, count, image_w) - callout_w / 2.0).clamp(0.0, image_w - callout_w)
-}
-
 fn key_target_left_px(x_frac: f32, img_w: f32, target_w: f32) -> f32 {
     (x_frac * img_w - target_w / 2.0).clamp(0.0, img_w - target_w)
 }
@@ -752,75 +1486,194 @@ fn key_target_top_px(y_frac: f32, img_h: f32, target_h: f32) -> f32 {
     (y_frac * img_h - target_h / 2.0).clamp(0.0, img_h - target_h)
 }
 
-fn callout_top_px(idx: usize) -> f32 {
-    if callout_lane_is_lower(idx) {
-        KEY_CALLOUT_TOP_LOWER
-    } else {
-        KEY_CALLOUT_TOP_UPPER
-    }
-}
-
-fn callout_lane_is_lower(idx: usize) -> bool {
-    idx.is_multiple_of(2)
+fn binding_after_pick(current: Option<&Action>, picked: Action) -> Option<Action> {
+    (current != Some(&picked)).then_some(picked)
 }
 
 /// The scrollable config panel for the selected key. Lists the same action
 /// catalog the mouse picker uses, plus a Power User section. Renders the rows
 /// directly (no popover) in a tall card.
-fn config_panel(
-    selected_idx: usize,
-    slots: &[KeySlot],
-    active_editor: Option<PowerUserKind>,
-    text_state: Option<Entity<InputState>>,
-    workflow_draft: Vec<WorkflowStep>,
-    view: &Entity<FunctionRowView>,
-    pal: &Palette,
-    _window: &mut Window,
-    cx: &mut Context<FunctionRowView>,
-) -> impl IntoElement {
-    let slot = &slots[selected_idx];
-    let trigger = slot.trigger.clone();
-    let key_name = trigger.to_string();
+impl FunctionRowView {
+    fn config_panel(
+        &self,
+        selected_idx: usize,
+        slots: &[KeySlot],
+        view: &Entity<Self>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let pal = theme::palette(cx);
+        let slot = &slots[selected_idx];
+        let target = slot.target.clone();
+        let key_name = slot.label.clone();
 
-    // If an editor is active, render it instead of the list.
-    if let Some(kind) = active_editor {
-        return super::editors::editor_card(
-            trigger,
-            kind,
-            text_state,
-            workflow_draft,
-            view,
-            *pal,
-            cx,
-        );
-    }
+        // If an editor is active, render it instead of the list.
+        if let Some(kind) = self.active_editor {
+            return super::editors::editor_card(
+                target,
+                kind,
+                self.text_state.clone(),
+                self.workflow_draft.clone(),
+                self.application_invalid,
+                view,
+                pal,
+            );
+        }
 
-    let current = cx
-        .try_global::<AppState>()
-        .and_then(|s| s.keyboard_bindings.get(&trigger).cloned());
+        let state = AppState::try_read(cx);
+        if let Some(panel) =
+            state.and_then(|state| profile_key_panel(state, &target, &key_name, &pal))
+        {
+            return panel;
+        }
+        let current = state.and_then(|state| selected_key_action(state, &target));
+        let uses_default = current.is_none();
+        let app = state.and_then(|state| binding_app(state, &target));
 
-    let view_for_pick = view.clone();
-    let trigger_for_pick = trigger.clone();
-    let on_pick: PickFn = Rc::new(move |action, _window, cx| {
-        cx.update_global::<AppState, _>(|state, _| {
-            state.commit_keyboard_binding(trigger_for_pick.clone(), Some(action));
+        let view_for_pick = view.clone();
+        let target_for_pick = target.clone();
+        let current_for_pick = current.clone();
+        let on_pick: PickFn = Rc::new(move |action, _window, cx| {
+            AppState::apply(cx, |state| {
+                commit_key_action(
+                    state,
+                    &target_for_pick,
+                    binding_after_pick(current_for_pick.as_ref(), action),
+                )
+            });
+            view_for_pick.update(cx, |_, vcx| vcx.notify());
         });
-        view_for_pick.update(cx, |_, vcx| vcx.notify());
-    });
 
-    let rows = panel_action_rows(current.as_ref(), &on_pick, view, pal);
+        let mut rows = Vec::new();
+        // Unbound is not a catalog action. A control rests on its firmware
+        // function (#1172); a function key rests on the key itself. The row
+        // clears the assignment, inheriting the device default in an app profile.
+        let view_for_native = view.clone();
+        let target_for_native = target.clone();
+        let (resting, resting_icon) = resting_row(&target);
+        rows.push(
+            v_flex().child(
+                MenuRow::new("panel-native")
+                    .debug_selector(|| "key-panel-native".into())
+                    .selected(uses_default)
+                    .role(Role::MenuItem)
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                svg()
+                                    .path(resting_icon)
+                                    .size_4()
+                                    .flex_none()
+                                    .text_color(pal.text_muted),
+                            )
+                            .child(div().child(if app.is_some() {
+                                tr!("profiles.use_the_default_profile")
+                            } else {
+                                resting
+                            })),
+                    )
+                    .when(uses_default, |row| {
+                        row.child(
+                            div()
+                                .debug_selector(|| "key-panel-native-check".into())
+                                .flex_none()
+                                .size_3()
+                                .child(
+                                    gpui_kit::component::Icon::new(
+                                        gpui_kit::component::IconName::Check,
+                                    )
+                                    .size_3()
+                                    .text_color(rgb(ACCENT_BLUE)),
+                                ),
+                        )
+                    })
+                    .on_click(move |_ev, _window, cx| {
+                        AppState::apply(cx, |state| {
+                            commit_key_action(state, &target_for_native, None)
+                        });
+                        view_for_native.update(cx, |_, vcx| vcx.notify());
+                    }),
+            ),
+        );
+        rows.extend(panel_action_rows(
+            &target,
+            current.as_ref(),
+            &on_pick,
+            view,
+            &pal,
+        ));
 
-    menu_card(*pal)
-        .w(px(PANEL_W))
-        .max_h(px(500.))
-        .child(title_header(&key_name, pal))
-        .child(divider(*pal))
-        .child(scroll_list("key-panel-scroll", rows))
-        .into_any_element()
+        compact_panel(pal)
+            .max_h_full()
+            .child(title_header(&key_name, app.as_deref(), &pal))
+            .child(divider(pal))
+            .child(editor_scroll_list("key-panel-scroll", rows))
+    }
 }
 
-/// The panel's title — shows which key is selected, e.g. "F1".
-fn title_header(key_name: &str, pal: &Palette) -> impl IntoElement {
+/// The app profile `target` binds in: the open one for a per-device key,
+/// which binds inside it like a mouse button; none for an F-row trigger,
+/// which binds across apps.
+fn binding_app(state: &AppState, target: &KeyTarget) -> Option<String> {
+    match target.stored_as() {
+        StoredAs::Device(_) => state.editing_app().map(|app| profile_name(state, app)),
+        StoredAs::Global(_) => None,
+    }
+}
+
+/// The panel of M1–M3 in profile mode, or `None` for any other key: they
+/// bind nothing, they switch which profile G1–G5 run, selecting one edits
+/// that profile's G-keys, and the panel names the profile.
+fn profile_key_panel(
+    state: &AppState,
+    target: &KeyTarget,
+    key_name: &SharedString,
+    pal: &Palette,
+) -> Option<gpui::Div> {
+    let profile = profile_key(target, state.current_gaming_keys()?.mode)?;
+    let name = state.current_g_key_profile_name(profile).map(str::to_owned);
+    // A named profile reads as its key and its name: "M2 · Work".
+    let title = name.as_ref().map_or_else(
+        || key_name.clone(),
+        |name| format!("{key_name} · {name}").into(),
+    );
+    let rename = control_button("g-key-profile-rename")
+        .outline()
+        .label(tr!("keyboard.set_profile_name", profile => profile.label()))
+        .on_click(move |_, window, cx| {
+            gaming::open_profile_name_dialog(window, cx, profile, name.clone().unwrap_or_default());
+        });
+    let panel =
+        compact_panel(*pal)
+            .max_h_full()
+            .child(inspector_title(title, pal))
+            .child(divider(*pal))
+            .child(
+                v_flex()
+                    .px_2()
+                    .py_2()
+                    .gap_3()
+                    .child(div().text_color(pal.text_muted).child(
+                        tr!("keyboard.g_key_profile_description", profile => profile.label()),
+                    ))
+                    .child(rename),
+            );
+    Some(panel)
+}
+
+/// The panel's title — which key is selected, e.g. "F1" or "Screen Capture
+/// Key", and the app profile it binds in when one is open.
+fn title_header(key_name: &SharedString, app: Option<&str>, pal: &Palette) -> impl IntoElement {
+    let title = match app {
+        Some(app) => tr!("actions.bind_control_in_app", name => key_name.clone(), app => app),
+        None => tr!("actions.bind_control", name => key_name.clone()),
+    };
+    inspector_title(title, pal)
+}
+
+/// A heading in the inspector column, over the overview or a key's panel.
+fn inspector_title(title: SharedString, pal: &Palette) -> impl IntoElement {
     h_flex()
         .items_center()
         .justify_between()
@@ -831,289 +1684,127 @@ fn title_header(key_name: &str, pal: &Palette) -> impl IntoElement {
                 .text_caption()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(pal.text_muted)
-                .child(tr!("Bind %{name}", name => key_name)),
+                .child(title),
         )
 }
 
 /// The action rows + a Power User section, mirroring the picker's list but
 /// adapted for the panel context (no popover dismissal).
 fn panel_action_rows(
+    target: &KeyTarget,
     current: Option<&Action>,
     on_pick: &PickFn,
     view: &Entity<FunctionRowView>,
     pal: &Palette,
-) -> Vec<AnyElement> {
-    let mut children = action_rows("panel-action", current, on_pick, *pal);
-    children.push(popover_section(tr!("Power User").to_string(), *pal));
+) -> Vec<gpui::Div> {
+    // A function key binds globally, so the agent cannot tell which keyboard
+    // pressed it; every other target belongs to its device.
+    let hidden: &[Action] = match target {
+        KeyTarget::FunctionKey(_) => &Action::NEEDS_FIRING_DEVICE,
+        _ => &[],
+    };
+    let mut children = action_rows_with(
+        "panel-action",
+        current,
+        "",
+        ActionOffer {
+            hidden,
+            ..ActionOffer::default()
+        },
+        on_pick,
+        *pal,
+    );
 
-    let power_user_actions: &[(PowerUserKind, &str, &'static str)] = &[
+    let power_user_actions: &[(PowerUserKind, SharedString, &'static str)] = &[
+        (
+            PowerUserKind::OpenApplication,
+            tr!("action_ring.open_application_or_folder"),
+            "action-icons/grid-3x3.svg",
+        ),
         (
             PowerUserKind::TypeText,
-            "Type Text…",
+            tr!("actions.type_text"),
             "action-icons/keyboard.svg",
         ),
         (
             PowerUserKind::RunAppleScript,
-            "Run AppleScript…",
+            tr!("actions.run_applescript"),
             "action-icons/terminal.svg",
         ),
         (
             PowerUserKind::RunShellCommand,
-            "Run Shell Command…",
+            tr!("actions.run_shell_command"),
             "action-icons/terminal.svg",
         ),
         (
             PowerUserKind::Workflow,
-            "Workflow…",
+            tr!("actions.workflow"),
             "action-icons/list-checks.svg",
         ),
     ];
 
-    for (idx, (kind, label, icon_path)) in power_user_actions.iter().enumerate() {
-        let kind = *kind;
-        let view = view.clone();
-        let selected = matches!(
-            (current, kind),
-            (Some(Action::TypeText(_)), PowerUserKind::TypeText)
-                | (
-                    Some(Action::RunAppleScript(_)),
-                    PowerUserKind::RunAppleScript
-                )
-                | (
-                    Some(Action::RunShellCommand(_)),
-                    PowerUserKind::RunShellCommand
-                )
-                | (Some(Action::Workflow(_)), PowerUserKind::Workflow)
-        );
-        children.push(
-            menu_row(format!("panel-power-{idx}"), *pal, selected)
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_2()
+    children.push(
+        v_flex()
+            .child(editor_section(tr!("actions.power_user").to_string(), *pal))
+            .children(power_user_actions.iter().enumerate().map(
+                |(idx, (kind, label, icon_path))| {
+                    let kind = *kind;
+                    let view = view.clone();
+                    let selected = power_user_selected(current, kind);
+                    MenuRow::new(format!("panel-power-{idx}"))
+                        .selected(selected)
+                        .role(Role::MenuItem)
+                        .aria_label(label.clone())
                         .child(
-                            svg()
-                                .path(*icon_path)
-                                .size_4()
-                                .flex_none()
-                                .text_color(pal.text_muted),
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    svg()
+                                        .path(*icon_path)
+                                        .size_4()
+                                        .flex_none()
+                                        .text_color(pal.text_muted),
+                                )
+                                .child(div().child(label.clone())),
                         )
-                        .child(div().child((*label).to_string())),
-                )
-                .when(selected, |s| {
-                    s.child(
-                        gpui_component::Icon::new(gpui_component::IconName::Check)
-                            .size_3()
-                            .text_color(rgb(ACCENT_BLUE)),
-                    )
-                })
-                .on_click(move |_ev, _window, cx| {
-                    view.update(cx, |v, vcx| v.open_editor(kind, vcx));
-                })
-                .into_any_element(),
-        );
-    }
+                        .when(selected, |s| {
+                            s.child(
+                                gpui_kit::component::Icon::new(
+                                    gpui_kit::component::IconName::Check,
+                                )
+                                .size_3()
+                                .text_color(rgb(ACCENT_BLUE)),
+                            )
+                        })
+                        .on_click(move |_ev, _window, cx| {
+                            view.update(cx, |v, vcx| v.open_editor(kind, vcx));
+                        })
+                },
+            )),
+    );
     children
 }
 
-#[derive(Clone, Copy, Debug)]
-struct KeyPoint {
-    x_frac: f32,
-    y_frac: f32,
-}
-
-/// Resolve key marker points as fractions [0..1] of the rendered image, along
-/// with how many top-row keys the board exposes (`points.len()` — the visible
-/// prefix of [`FUNCTION_KEYS`]). Prefer asset metadata's top-row markers —
-/// percent-based on MX Keys-class depots, pixel-based on legacy keyboard
-/// depots (G513) — and fall back to even spacing on the same row.
-fn key_points(asset: Option<&ResolvedAsset>) -> Vec<KeyPoint> {
-    if let Some(a) = asset {
-        if let Some(points) = legacy_pixel_key_points(a) {
-            return points;
-        }
-        let key_markers = sorted_marker_points(a, &["device_keys_image", "device_buttons_image"]);
-        let easy_switch_markers = sorted_marker_points(a, &["device_easyswitch_image"]);
-
-        if key_markers.len() >= 16 && easy_switch_markers.len() >= 3 {
-            let mut out = Vec::with_capacity(FUNCTION_KEYS.len());
-            out.push(synthesized_esc_point(key_markers[0]));
-            out.extend(
-                key_markers[..12]
-                    .iter()
-                    .copied()
-                    .map(calibrated_marker_point),
-            );
-            out.extend(
-                easy_switch_markers[..3]
-                    .iter()
-                    .copied()
-                    .map(calibrated_marker_point),
-            );
-            out.extend(
-                key_markers[key_markers.len() - 4..]
-                    .iter()
-                    .copied()
-                    .map(calibrated_marker_point),
-            );
-            if out.len() == FUNCTION_KEYS.len() {
-                return out;
-            }
-        }
-
-        if key_markers.len() >= FUNCTION_KEYS.len() - 1 {
-            let f1_to_f19 = &key_markers[..FUNCTION_KEYS.len() - 1];
-            let mut out = Vec::with_capacity(FUNCTION_KEYS.len());
-            out.push(synthesized_esc_point(f1_to_f19[0]));
-            out.extend(f1_to_f19.iter().copied().map(calibrated_marker_point));
-            return out;
-        }
-    }
-    fallback_key_points()
-}
-
-#[cfg(test)]
-fn key_x_fractions(asset: Option<&ResolvedAsset>) -> Vec<f32> {
-    key_points(asset)
-        .into_iter()
-        .map(|point| point.x_frac)
-        .collect()
-}
-
-/// Key points from a legacy pixel-marker depot (the G513 family), or `None`
-/// when the asset isn't one.
-///
-/// Legacy `metadata*.json` files mark each F-key's cap-face centre in
-/// *absolute pixels* of the authored canvas (`origin`), not percentages. The
-/// markers only apply when that canvas is the render we actually cached —
-/// the same depot also ships marker sets authored against other variants'
-/// renders (the G513's `metadata.json` belongs to the G512 banner render) —
-/// so a depot whose `origin` doesn't match the PNG is rejected rather than
-/// misplacing every callout.
-fn legacy_pixel_key_points(asset: &ResolvedAsset) -> Option<Vec<KeyPoint>> {
-    let img = asset
-        .metadata
-        .images
-        .iter()
-        .find(|img| img.key == "device_image" && !img.assignments.is_empty())?;
-    if img.origin.width != asset.png_width || img.origin.height != asset.png_height {
-        return None;
-    }
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "depot image dimensions are a few thousand pixels at most"
-    )]
-    let (w, h) = (img.origin.width as f32, img.origin.height as f32);
-
-    let mut markers: Vec<KeyPoint> = img
-        .assignments
-        .iter()
-        .map(|asg| asg.marker)
-        // Percent-schema depots never exceed 100 on either axis; anything
-        // beyond is a pixel coordinate. Mixed files don't exist in the wild,
-        // but a percent marker slipping through would land off by 27x.
-        .filter(|m| m.x > 100. || m.y > 100.)
-        .map(|m| KeyPoint {
-            x_frac: (m.x / w).clamp(0.0, 1.0),
-            y_frac: (m.y / h).clamp(0.0, 1.0),
-        })
-        .collect();
-    if markers.len() < 2 || markers.len() > FUNCTION_KEYS.len() - 1 {
-        return None;
-    }
-    markers.sort_by(|a, b| {
-        a.x_frac
-            .partial_cmp(&b.x_frac)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    // The depots mark F1..Fn but never Esc; place it left of F1 by the F-row's
-    // own key pitch so it stays registered at any render size.
-    let pitch = median_pitch(&markers)?;
-    let first = markers[0];
-    let esc = KeyPoint {
-        x_frac: (first.x_frac - ESC_LEFT_OF_F1_PITCHES * pitch).max(0.0),
-        y_frac: first.y_frac,
-    };
-
-    let mut out = Vec::with_capacity(markers.len() + 1);
-    out.push(esc);
-    out.extend(markers);
-    Some(out)
-}
-
-/// Median gap between adjacent marker x positions — the F-row's key pitch.
-/// The median rides out the wider inter-cluster gaps (F4→F5, F8→F9).
-fn median_pitch(sorted_markers: &[KeyPoint]) -> Option<f32> {
-    let mut gaps: Vec<f32> = sorted_markers
-        .windows(2)
-        .map(|pair| pair[1].x_frac - pair[0].x_frac)
-        .filter(|gap| *gap > 0.)
-        .collect();
-    if gaps.is_empty() {
-        return None;
-    }
-    gaps.sort_by(f32::total_cmp);
-    Some(gaps[gaps.len() / 2])
-}
-
-fn sorted_marker_points(asset: &ResolvedAsset, image_keys: &[&str]) -> Vec<KeyPoint> {
-    let mut markers: Vec<KeyPoint> = asset
-        .metadata
-        .images
-        .iter()
-        .filter(|img| image_keys.contains(&img.key.as_str()))
-        .flat_map(|img| img.assignments.iter())
-        .map(|asg| KeyPoint {
-            x_frac: asg.marker.x / 100.0,
-            y_frac: asg.marker.y / 100.0,
-        })
-        .collect();
-    markers.sort_by(|a, b| {
-        a.x_frac
-            .partial_cmp(&b.x_frac)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    markers
-}
-
-fn synthesized_esc_point(first_function_key: KeyPoint) -> KeyPoint {
-    KeyPoint {
-        x_frac: synthesized_esc_x(first_function_key.x_frac),
-        y_frac: calibrated_marker_point(first_function_key).y_frac,
-    }
-}
-
-fn calibrated_marker_point(raw: KeyPoint) -> KeyPoint {
-    KeyPoint {
-        x_frac: (raw.x_frac + FRONT_MARKER_X_OFFSET_FRAC).clamp(0.0, 1.0),
-        y_frac: (raw.y_frac + FRONT_MARKER_Y_OFFSET_FRAC).clamp(0.0, 1.0),
-    }
-}
-
-fn synthesized_esc_x(first_function_key_x: f32) -> f32 {
-    (first_function_key_x - 0.045).max(0.02)
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "FUNCTION_KEYS is a fixed table of a dozen entries"
-)]
-fn fallback_key_x_fractions() -> Vec<f32> {
-    let step = (EVEN_SPACING_END - EVEN_SPACING_START) / (FUNCTION_KEYS.len() - 1) as f32;
-    (0..FUNCTION_KEYS.len())
-        .map(|i| EVEN_SPACING_START + (i as f32) * step)
-        .collect()
-}
-
-fn fallback_key_points() -> Vec<KeyPoint> {
-    fallback_key_x_fractions()
-        .into_iter()
-        .map(|x_frac| KeyPoint {
-            x_frac,
-            y_frac: FALLBACK_KEY_Y_FRAC,
-        })
-        .collect()
+/// Whether `current` is the action the `kind` editor makes, so its row reads
+/// as the key's binding.
+fn power_user_selected(current: Option<&Action>, kind: PowerUserKind) -> bool {
+    matches!(
+        (current, kind),
+        (
+            Some(Action::OpenApplication(_)),
+            PowerUserKind::OpenApplication
+        ) | (Some(Action::TypeText(_)), PowerUserKind::TypeText)
+            | (
+                Some(Action::RunAppleScript(_)),
+                PowerUserKind::RunAppleScript
+            )
+            | (
+                Some(Action::RunShellCommand(_)),
+                PowerUserKind::RunShellCommand
+            )
+            | (Some(Action::Workflow(_)), PowerUserKind::Workflow)
+    )
 }
 
 /// The keyboard image, or a labeled placeholder when no asset resolved. The
@@ -1126,317 +1817,24 @@ fn image_or_fallback(
     pal: &Palette,
 ) -> AnyElement {
     match img_path {
-        Some(path) if path.exists() => img(path).w(px(img_w)).h(px(img_h)).into_any_element(),
+        Some(path) if path.exists() => {
+            crate::services::assets::ScaledImage::exact(path, img_w, img_h).into_any_element()
+        }
         Some(_) | None => div()
             .w(px(img_w))
             .h(px(160.))
             .rounded_md()
             .border_1()
             .border_color(pal.border)
-            .bg(pal.surface)
+            .bg(pal.panel)
             .flex()
             .items_center()
             .justify_center()
             .text_color(pal.text_muted)
-            .child(tr!("No keyboard image available"))
+            .child(tr!("keyboard.no_keyboard_image_available"))
             .into_any_element(),
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use openlogi_assets::{Assignment, Direction, ImageEntry, Metadata, Origin, Point};
-    use openlogi_core::device::DeviceKind;
-    use std::path::PathBuf;
-
-    #[test]
-    fn clicking_the_selected_key_closes_the_panel() {
-        assert_eq!(next_selection_after_click(None, 3), Some(3));
-        assert_eq!(next_selection_after_click(Some(3), 3), None);
-        assert_eq!(next_selection_after_click(Some(3), 4), Some(4));
-    }
-
-    #[test]
-    fn hover_or_selection_highlights_a_key() {
-        assert!(key_is_highlighted(2, Some(2), None));
-        assert!(key_is_highlighted(2, None, Some(2)));
-        assert!(key_is_highlighted(2, Some(2), Some(7)));
-        assert!(!key_is_highlighted(2, Some(1), Some(7)));
-    }
-
-    #[test]
-    fn function_row_covers_esc_through_f19() {
-        let labels: Vec<&str> = FUNCTION_KEYS.iter().map(|(label, _)| *label).collect();
-
-        assert_eq!(FUNCTION_KEYS.len(), 20);
-        assert_eq!(labels.first(), Some(&"Esc"));
-        assert_eq!(labels.last(), Some(&"F19"));
-        assert!(labels.contains(&"F13"));
-        assert!(labels.contains(&"F19"));
-    }
-
-    #[test]
-    fn fallback_key_positions_cover_the_full_top_row() {
-        let positions = key_x_fractions(None);
-
-        assert_eq!(positions.len(), 20);
-        assert_eq!(positions.first().copied(), Some(EVEN_SPACING_START));
-        assert_eq!(positions.last().copied(), Some(EVEN_SPACING_END));
-    }
-
-    #[test]
-    fn mx_keys_markers_merge_function_and_easy_switch_groups() {
-        let key_markers = vec![
-            9.0, 13.4, 17.8, 22.3, 26.7, 31.15, 35.55, 40.05, 44.55, 49.1, 53.5, 57.9, 62.35, 81.5,
-            85.9, 90.3, 94.7,
-        ];
-        let easy_switch_markers = vec![67.5, 71.92, 76.3];
-        let asset = asset_with_markers(&key_markers, &easy_switch_markers);
-
-        let positions = key_x_fractions(Some(&asset));
-
-        assert_eq!(positions.len(), 20);
-        assert_approx_eq(positions[0], 0.045);
-        assert_approx_eq(positions[1], 0.11);
-        assert_approx_eq(positions[12], 0.599);
-        assert_approx_eq(positions[13], 0.695);
-        assert_approx_eq(positions[15], 0.783);
-        assert_approx_eq(positions[16], 0.835);
-        assert_approx_eq(positions[19], 0.967);
-        assert!(
-            positions.windows(2).all(|pair| pair[0] < pair[1]),
-            "positions should stay in physical left-to-right order"
-        );
-    }
-
-    #[test]
-    fn mx_keys_markers_preserve_key_center_points() {
-        let key_markers = vec![
-            9.0, 13.4, 17.8, 22.3, 26.7, 31.15, 35.55, 40.05, 44.55, 49.1, 53.5, 57.9, 62.35, 81.5,
-            85.9, 90.3, 94.7,
-        ];
-        let easy_switch_markers = vec![67.5, 71.92, 76.3];
-        let asset = asset_with_markers(&key_markers, &easy_switch_markers);
-
-        let points = key_points(Some(&asset));
-
-        assert_eq!(points.len(), 20);
-        assert_approx_eq(points[19].x_frac, 0.967);
-        assert_approx_eq(points[19].y_frac, 0.153);
-        assert_approx_eq(key_target_top_px(points[19].y_frac, 220.0, 30.0), 18.66);
-    }
-
-    /// The G513 family's `metadata_full.json`: `device_image` markers in
-    /// absolute pixels of the authored canvas, which matches the cached
-    /// render. F1-F12 come from the markers; Esc is synthesized one chassis
-    /// offset left of F1.
-    #[test]
-    fn g513_pixel_markers_resolve_esc_plus_f1_to_f12() {
-        let marker_xs = [
-            285., 405., 525., 645., 840., 960., 1080., 1200., 1395., 1515., 1635., 1755.,
-        ];
-        let asset = legacy_asset(&marker_xs, 290., (2760, 1600), (2760, 1600));
-
-        let points = key_points(Some(&asset));
-
-        assert_eq!(points.len(), 13, "Esc + F1-F12, no phantom F13-F19");
-        assert_approx_eq(points[1].x_frac, 285. / 2760.);
-        assert_approx_eq(points[12].x_frac, 1755. / 2760.);
-        // Esc: 1.55 key pitches (median gap 120px) left of F1.
-        assert_approx_eq(points[0].x_frac, (285. - 1.55 * 120.) / 2760.);
-        for point in &points {
-            assert_approx_eq(point.y_frac, 290. / 1600.);
-        }
-        assert!(
-            points
-                .windows(2)
-                .all(|pair| pair[0].x_frac < pair[1].x_frac),
-            "points stay in physical left-to-right order"
-        );
-    }
-
-    /// The same depot's `metadata.json` is authored against a *different*
-    /// render (the G512 banner). Its origin doesn't match the cached PNG, so
-    /// the markers must be rejected in favour of the even-spacing fallback
-    /// rather than misplacing every callout.
-    #[test]
-    fn pixel_markers_for_a_different_render_fall_back_to_even_spacing() {
-        let marker_xs = [370., 525., 680., 835., 1090., 1250., 1400., 1555.];
-        let asset = legacy_asset(&marker_xs, 300., (3598, 1315), (2760, 1600));
-
-        let points = key_points(Some(&asset));
-
-        assert_eq!(points.len(), FUNCTION_KEYS.len());
-        assert_approx_eq(points[0].x_frac, EVEN_SPACING_START);
-        assert_approx_eq(points[19].x_frac, EVEN_SPACING_END);
-    }
-
-    #[test]
-    fn render_size_follows_the_png_aspect_up_to_the_width_cap() {
-        // MX Keys-class render (1872x728): width-bound at a roomy viewport.
-        let mx = legacy_asset(&[], 0., (1872, 728), (1872, 728));
-        let (w, h) = keyboard_render_size(Some(&mx), 900.);
-        assert_approx_eq(w, 700.);
-        assert!((h - 700. * 728. / 1872.).abs() < 0.01);
-
-        // G513 render (2760x1600) is far taller at the same width.
-        let g513 = legacy_asset(&[], 0., (2760, 1600), (2760, 1600));
-        let (w, h) = keyboard_render_size(Some(&g513), 900.);
-        assert_approx_eq(w, 700.);
-        assert!((h - 700. * 1600. / 2760.).abs() < 0.01);
-
-        // A short viewport shrinks the render instead of overflowing it.
-        let (w, h) = keyboard_render_size(Some(&g513), 500.);
-        assert_approx_eq(h, KEYBOARD_MIN_IMG_H);
-        assert!((w - KEYBOARD_MIN_IMG_H * 2760. / 1600.).abs() < 0.01);
-
-        assert_eq!(keyboard_render_size(None, 900.), FALLBACK_KEYBOARD_SIZE);
-    }
-
-    #[test]
-    fn callouts_spread_evenly_from_margin_to_margin() {
-        let margin = KEY_CALLOUT_W / 2.0 + 4.0;
-        assert_approx_eq(callout_center_x(0, 13, 700.0), margin);
-        assert_approx_eq(callout_center_x(12, 13, 700.0), 700.0 - margin);
-        assert_approx_eq(callout_center_x(0, 1, 700.0), 350.0);
-        assert!(callout_left_px(0, 13, 700.0, KEY_CALLOUT_W) >= 0.0);
-        assert!(callout_left_px(12, 13, 700.0, KEY_CALLOUT_W) <= 700.0 - KEY_CALLOUT_W);
-    }
-
-    /// Bubbles share a stagger lane with every second key; same-lane
-    /// neighbours must never overlap for any board size the row can show.
-    #[test]
-    fn same_lane_callouts_never_overlap() {
-        for count in [13usize, 20] {
-            for idx in 0..count.saturating_sub(2) {
-                let gap = callout_center_x(idx + 2, count, KEYBOARD_W)
-                    - callout_center_x(idx, count, KEYBOARD_W);
-                assert!(
-                    gap >= KEY_CALLOUT_W,
-                    "lane neighbours {idx}/{} overlap at count {count}: gap {gap}",
-                    idx + 2
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn function_key_callouts_stagger_even_lower_odd_upper() {
-        assert!(callout_top_px(0) > callout_top_px(1));
-        assert_eq!(callout_top_px(0), callout_top_px(2));
-        assert_eq!(callout_top_px(1), callout_top_px(3));
-    }
-
-    #[test]
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "lane counts are bounded by FUNCTION_KEYS"
-    )]
-    fn staggered_function_key_callout_rows_fit_the_keyboard_width() {
-        let lower_count = FUNCTION_KEYS
-            .iter()
-            .enumerate()
-            .filter(|(idx, _)| callout_lane_is_lower(*idx))
-            .count();
-        let upper_count = FUNCTION_KEYS.len() - lower_count;
-        assert!(
-            KEY_CALLOUT_W * lower_count as f32 <= KEYBOARD_W,
-            "lower callout lane overlaps before spacing is considered"
-        );
-        assert!(
-            KEY_CALLOUT_W * upper_count as f32 <= KEYBOARD_W,
-            "upper callout lane overlaps before spacing is considered"
-        );
-    }
-
-    /// A legacy pixel-marker asset: `device_image` assignments in absolute
-    /// pixels of an `origin` canvas, over a render of `png` dimensions.
-    fn legacy_asset(
-        marker_xs: &[f32],
-        marker_y: f32,
-        origin: (u32, u32),
-        png: (u32, u32),
-    ) -> ResolvedAsset {
-        let assignments = marker_xs
-            .iter()
-            .map(|x| Assignment {
-                slot_name: String::new(),
-                marker: Point { x: *x, y: marker_y },
-                label: Direction { x: -1, y: -1 },
-            })
-            .collect();
-        ResolvedAsset {
-            depot: "g513".to_string(),
-            display_name: "G513".to_string(),
-            kind: DeviceKind::Keyboard,
-            image_path: PathBuf::from("/tmp/g513.png"),
-            hero_image_path: None,
-            glow: None,
-            metadata: Metadata {
-                images: vec![ImageEntry {
-                    key: "device_image".to_string(),
-                    origin: Origin {
-                        width: origin.0,
-                        height: origin.1,
-                    },
-                    assignments,
-                }],
-            },
-            png_width: png.0,
-            png_height: png.1,
-        }
-    }
-
-    fn asset_with_markers(key_markers: &[f32], easy_switch_markers: &[f32]) -> ResolvedAsset {
-        ResolvedAsset {
-            depot: "mx_keys_s_for_mac".to_string(),
-            display_name: "MX Keys S for Mac".to_string(),
-            kind: DeviceKind::Keyboard,
-            image_path: PathBuf::from("/tmp/mx-keys.png"),
-            hero_image_path: None,
-            glow: None,
-            metadata: Metadata {
-                images: vec![
-                    ImageEntry {
-                        key: "device_keys_image".to_string(),
-                        origin: Origin {
-                            width: 1872,
-                            height: 728,
-                        },
-                        assignments: assignments_from_markers(key_markers),
-                    },
-                    ImageEntry {
-                        key: "device_easyswitch_image".to_string(),
-                        origin: Origin {
-                            width: 1872,
-                            height: 728,
-                        },
-                        assignments: assignments_from_markers(easy_switch_markers),
-                    },
-                ],
-            },
-            png_width: 1872,
-            png_height: 728,
-        }
-    }
-
-    fn assignments_from_markers(markers: &[f32]) -> Vec<Assignment> {
-        markers
-            .iter()
-            .enumerate()
-            .map(|(idx, x)| Assignment {
-                slot_name: format!("slot-{idx}"),
-                marker: Point { x: *x, y: 13.0 },
-                label: Direction { x: -1, y: -1 },
-            })
-            .collect()
-    }
-
-    fn assert_approx_eq(actual: f32, expected: f32) {
-        assert!(
-            (actual - expected).abs() < 0.0001,
-            "expected {expected}, got {actual}"
-        );
-    }
-}
+mod tests;

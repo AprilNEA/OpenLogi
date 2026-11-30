@@ -8,99 +8,109 @@
 //! long-poll for the event stream).
 //!
 //! While a session runs, the agent holds an exclusive receiver lease through
-//! [`SharedRuntime::receiver_access`], so `run_pairing` can own the receiver's
+//! [`SharedHandles::receiver_access`], so `run_pairing` can own the receiver's
 //! HID node. Dropping that lease lets HID++ capture resume when the session ends
 //! (every end — including cancel — emits a terminal event).
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use openlogi_agent_core::observable::ObservableState;
-use openlogi_agent_core::orchestrator::SharedRuntime;
+use openlogi_agent_core::orchestrator::SharedHandles;
 use openlogi_agent_core::receiver_access::{ExclusiveAccessReason, ExclusiveReceiverLease};
-use openlogi_agent_core::watchers::pairing::{self, Control};
-use openlogi_hid::{DiscoveredDevice, PairingEvent, ReceiverSelector};
-use openlogi_ipc::{FoundDevice, PairingCommandError, PairingFailure, PairingPhase, PairingUpdate};
+use openlogi_agent_core::watchers::pairing::{
+    self, PairingControl, PairingSessionEvent, PairingSessionId,
+};
+use openlogi_hid::{DeviceRoute, ReceiverSelector};
+use openlogi_ipc::{PairingCommandError, PairingFailure, PairingUpdate};
 use tokio::sync::{Mutex, mpsc};
-use tracing::warn;
+use tracing::{info, warn};
+
+mod session;
+
+use session::SessionOwner;
 
 /// How long the agent holds a `next_pairing` long-poll before returning `None`.
 /// Comfortably under the client's request deadline so the agent answers first.
-const HOLD: Duration = Duration::from_secs(20);
+const PAIRING_HOLD: Duration = Duration::from_secs(20);
 
 /// How long pairing waits for HID++ capture to release the receiver lease.
 const RECEIVER_LEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Address-keyed cache of the full discovered devices, so the GUI can pair by
-/// address without round-tripping the non-serializable `DiscoveredDevice`.
-type DeviceCache = Arc<StdMutex<HashMap<[u8; 6], DiscoveredDevice>>>;
-type ReceiverLeaseSlot = Arc<StdMutex<Option<ExclusiveReceiverLease>>>;
+/// The session owner and the cell its phase is published to, behind one lock.
+///
+/// [`Self::transition`] is the only way to the owner, and it publishes
+/// [`SessionOwner::phase`] before it releases the lock. A publication is
+/// therefore never older than the state it projects: whatever order the
+/// command handlers and the event translator take the lock in, the last
+/// publication describes the last transition.
+struct PublishedSession {
+    owner: StdMutex<SessionOwner>,
+    /// Where the session's progress is published for the GUI to observe. The
+    /// update stream is the same information as a stream; this is the form
+    /// that survives a missed poll or a reconnect.
+    observable: Arc<ObservableState>,
+}
+
+impl PublishedSession {
+    fn new(observable: Arc<ObservableState>) -> Self {
+        Self {
+            owner: StdMutex::default(),
+            observable,
+        }
+    }
+
+    /// Run one transition on the owner, then publish its projection.
+    fn transition<T>(&self, transition: impl FnOnce(&mut SessionOwner) -> T) -> T {
+        let mut owner = self.owner.lock().unwrap_or_else(|poisoned| {
+            warn!("pairing session owner lock poisoned; recovering session state");
+            poisoned.into_inner()
+        });
+        let output = transition(&mut owner);
+        self.observable.set_pairing(owner.phase());
+        output
+    }
+}
 
 /// Owns the pairing watcher and translates its event stream for the IPC layer.
 pub struct PairingManager {
-    ctrl: mpsc::UnboundedSender<Control>,
+    ctrl: mpsc::UnboundedSender<PairingControl>,
     updates: Mutex<mpsc::UnboundedReceiver<PairingUpdate>>,
-    devices: DeviceCache,
-    /// Count of outstanding pairing sessions. The watcher is single-session,
-    /// so `start` atomically transitions this 0 → 1. The translator decrements
-    /// it on each terminal event and releases the receiver lease when it returns
-    /// to zero. Balanced: one accepted `start` ⇒ exactly one terminal.
-    sessions: Arc<AtomicUsize>,
-    receiver_lease: ReceiverLeaseSlot,
-    shared: SharedRuntime,
-    /// Where the session's progress is published for the GUI to observe. The
-    /// event channel above is the same information as a stream; this is the
-    /// form that survives a missed poll or a reconnect.
-    observable: Arc<ObservableState>,
+    session: Arc<PublishedSession>,
+    shared: SharedHandles,
 }
 
 impl PairingManager {
     /// Spawn the pairing watcher and its event translator. One per agent; must
     /// be called inside the tokio runtime (it spawns the translator task).
     #[must_use]
-    pub fn new(shared: SharedRuntime, observable: Arc<ObservableState>) -> Self {
-        let (ctrl, raw_events) = pairing::spawn();
+    pub fn new(shared: SharedHandles, observable: Arc<ObservableState>) -> Self {
+        let (ctrl, raw_events) = pairing::spawn_with_hardware(shared.hardware());
         let (upd_tx, upd_rx) = mpsc::unbounded_channel();
-        let devices: DeviceCache = Arc::new(StdMutex::new(HashMap::new()));
-        let sessions = Arc::new(AtomicUsize::new(0));
-        let receiver_lease = Arc::new(StdMutex::new(None));
-        tokio::spawn(translate(
-            raw_events,
-            upd_tx.clone(),
-            Arc::clone(&devices),
-            Arc::clone(&sessions),
-            Arc::clone(&receiver_lease),
-            Arc::clone(&observable),
-        ));
+        let session = Arc::new(PublishedSession::new(observable));
+        tokio::spawn(translate(raw_events, upd_tx.clone(), Arc::clone(&session)));
         Self {
             ctrl,
             updates: Mutex::new(upd_rx),
-            devices,
-            sessions,
-            receiver_lease,
+            session,
             shared,
-            observable,
         }
     }
 
     /// Begin a session: forget the previous discovery, pause capture, then start.
     pub async fn start(&self, selector: ReceiverSelector) -> Result<(), PairingCommandError> {
-        if self
-            .sessions
-            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            warn!("pairing start requested while a session is already active");
-            return Err(PairingCommandError::AlreadyActive);
+        if !self.shared.device_io.allows_io() {
+            return Err(PairingCommandError::ReceiverBusy);
         }
-        let admission = SessionAdmission::new(Arc::clone(&self.sessions));
-
-        if let Ok(mut devices) = self.devices.lock() {
-            devices.clear();
-        }
+        let admission = match SessionAdmission::new(Arc::clone(&self.session)) {
+            Ok(admission) => admission,
+            Err(error) => {
+                debug_assert_eq!(error, PairingCommandError::AlreadyActive);
+                warn!("pairing start requested while a session is already active");
+                return Err(error);
+            }
+        };
         let Ok(receiver_lease) = tokio::time::timeout(
             RECEIVER_LEASE_TIMEOUT,
             self.shared
@@ -112,327 +122,175 @@ impl PairingManager {
             warn!("timed out waiting for receiver capture to stop; pairing not started");
             return Err(PairingCommandError::ReceiverBusy);
         };
-        with_receiver_lease_slot(&self.receiver_lease, |slot| {
-            *slot = Some(receiver_lease);
-        });
-        if let Err(e) = self.ctrl.send(Control::Start(selector)) {
-            self.release_receiver_lease();
-            warn!(error = %e, "could not start pairing session; pairing watcher is unavailable");
-            return Err(PairingCommandError::WatcherUnavailable);
+        admission.accept(receiver_lease, selector, &self.ctrl)
+    }
+
+    /// Remove the device `route` names from its receiver, then have inventory
+    /// rescan so the freed slot leaves the snapshot. Takes the receiver the
+    /// way a pairing session does, so it waits out capture and is refused
+    /// while a session holds the receiver.
+    pub async fn unpair(&self, route: &DeviceRoute) -> Result<(), PairingFailure> {
+        if !self.shared.device_io.allows_io() {
+            return Err(PairingFailure::ReceiverBusy);
         }
-        admission.commit();
-        // A session exists the moment it is admitted, before the watcher's own
-        // first event: the user clicked Add Device and the window must show it.
-        self.observable.set_pairing(Some(PairingPhase::Searching));
-        Ok(())
+        let Ok(receiver_lease) = tokio::time::timeout(
+            RECEIVER_LEASE_TIMEOUT,
+            self.shared
+                .receiver_access
+                .acquire_exclusive(ExclusiveAccessReason::Pairing),
+        )
+        .await
+        else {
+            warn!(%route, "timed out waiting for the receiver; device not unpaired");
+            return Err(PairingFailure::ReceiverBusy);
+        };
+        let result = self.shared.hardware().unpair(route).await;
+        drop(receiver_lease);
+        match result {
+            Ok(()) => {
+                info!(%route, "device unpaired");
+                self.shared.request_receiver_rescan();
+                Ok(())
+            }
+            Err(error) => {
+                warn!(%route, %error, "unpair failed");
+                Err(error.into())
+            }
+        }
     }
 
     /// Pair with a previously discovered device by address.
     pub fn pair(&self, address: [u8; 6]) -> Result<(), PairingCommandError> {
-        let device = self
-            .devices
-            .lock()
-            .ok()
-            .and_then(|devices| devices.get(&address).cloned());
-        if let Some(device) = device {
-            self.ctrl
-                .send(Control::Pair(device))
-                .map_err(|_| PairingCommandError::WatcherUnavailable)?;
-            self.observable.set_pairing(Some(PairingPhase::Pairing));
-            Ok(())
-        } else {
-            warn!(?address, "pair requested for an unknown device");
-            Err(PairingCommandError::UnknownDevice)
+        let result = self.session.transition(|owner| {
+            owner.select(address, |session, device| {
+                self.ctrl
+                    .send(PairingControl::Pair { session, device })
+                    .map_err(|_| PairingCommandError::WatcherUnavailable)
+            })
+        });
+        match result {
+            Err(PairingCommandError::NoActiveSession) => {
+                warn!(?address, "pair requested without an active session");
+            }
+            Err(PairingCommandError::UnknownDevice) => {
+                warn!(?address, "pair requested for an unknown device");
+            }
+            _ => {}
         }
+        result
     }
 
-    /// Cancel the in-progress session. The resulting `Failed(Cancelled)` event
-    /// releases the receiver lease via the translator — don't release it here, or
-    /// capture could re-acquire the receiver while `run_pairing` still holds it.
-    pub fn cancel(&self) -> Result<(), PairingCommandError> {
-        if self.sessions.load(Ordering::Acquire) == 0 {
-            // Nothing running, so this is the GUI dismissing a *finished*
-            // session's result. Clearing the phase is the whole job — without
-            // it the next observation would put the result straight back.
-            self.observable.set_pairing(None);
-            return Ok(());
+    /// Cancel and wait for terminal cleanup to release the receiver lease.
+    /// The watcher restores receiver state before the translator ends the
+    /// session; only then may the caller admit another pairing attempt.
+    pub async fn cancel(&self) -> Result<(), PairingCommandError> {
+        let pending = self.session.transition(|owner| {
+            let Some((session, completion)) = owner.subscribe_completion() else {
+                // Nothing running, so this is the GUI dismissing a *finished*
+                // session's result. Clearing it is the whole job.
+                owner.dismiss();
+                return Ok(None);
+            };
+            self.ctrl
+                .send(PairingControl::Cancel { session })
+                .map_err(|_| PairingCommandError::WatcherUnavailable)?;
+            Ok(Some((session, completion)))
+        })?;
+        if let Some((session, mut completion)) = pending {
+            // This sender never publishes values: closing it is the terminal
+            // cleanup signal, including watcher failure and process shutdown.
+            let _ = completion.changed().await;
+            // Pairing success/timeout can beat the cancellation command.
+            // Dismiss that result, but only this session's.
+            self.session
+                .transition(|owner| owner.dismiss_result_of(session));
         }
-        self.ctrl
-            .send(Control::Cancel)
-            .map_err(|_| PairingCommandError::WatcherUnavailable)
+        Ok(())
     }
 
     /// Long-poll the next pairing step; `None` when the hold window elapses.
     pub async fn next_update(&self) -> Option<PairingUpdate> {
         let mut rx = self.updates.lock().await;
-        tokio::time::timeout(HOLD, rx.recv()).await.ok().flatten()
-    }
-
-    fn release_receiver_lease(&self) {
-        with_receiver_lease_slot(&self.receiver_lease, |slot| {
-            *slot = None;
-        });
-    }
-}
-
-fn with_receiver_lease_slot<T>(
-    receiver_lease: &ReceiverLeaseSlot,
-    f: impl FnOnce(&mut Option<ExclusiveReceiverLease>) -> T,
-) -> T {
-    match receiver_lease.lock() {
-        Ok(mut slot) => f(&mut slot),
-        Err(poisoned) => {
-            warn!("pairing receiver lease lock poisoned; recovering lease slot");
-            let mut slot = poisoned.into_inner();
-            f(&mut slot)
-        }
+        tokio::time::timeout(PAIRING_HOLD, rx.recv())
+            .await
+            .ok()
+            .flatten()
     }
 }
 
 struct SessionAdmission {
-    sessions: Arc<AtomicUsize>,
-    committed: bool,
+    session: Arc<PublishedSession>,
+    id: PairingSessionId,
+    finished: bool,
 }
 
 impl SessionAdmission {
-    fn new(sessions: Arc<AtomicUsize>) -> Self {
-        Self {
-            sessions,
-            committed: false,
-        }
+    fn new(session: Arc<PublishedSession>) -> Result<Self, PairingCommandError> {
+        let id = session.transition(SessionOwner::begin_admission)?;
+        Ok(Self {
+            session,
+            id,
+            finished: false,
+        })
     }
 
-    fn commit(mut self) {
-        self.committed = true;
+    fn accept(
+        mut self,
+        receiver_lease: ExclusiveReceiverLease,
+        selector: ReceiverSelector,
+        ctrl: &mpsc::UnboundedSender<PairingControl>,
+    ) -> Result<(), PairingCommandError> {
+        let start = |session| {
+            ctrl.send(PairingControl::Start { session, selector })
+                .map_err(|error| {
+                    warn!(%error, "could not start pairing session; pairing watcher is unavailable");
+                    PairingCommandError::WatcherUnavailable
+                })
+        };
+        let result = self
+            .session
+            .transition(|owner| owner.activate(self.id, receiver_lease, start));
+        self.finished = true;
+        result
     }
 }
 
 impl Drop for SessionAdmission {
     fn drop(&mut self) {
-        if !self.committed {
-            self.sessions.store(0, Ordering::Release);
+        if !self.finished {
+            self.session
+                .transition(|owner| owner.roll_back_admission(self.id));
         }
     }
 }
 
-/// Translate raw [`PairingEvent`]s into wire [`PairingUpdate`]s: cache each
-/// discovered device by address (so `pair_device` can look it up), and resume
-/// the agent's capture on every terminal event.
+/// Apply one session-tagged watcher event and return its wire update.
+fn apply_session_event(
+    event: PairingSessionEvent,
+    session: &PublishedSession,
+) -> Option<PairingUpdate> {
+    session.transition(|owner| owner.apply(event))
+}
+
+/// Translate raw [`PairingSessionEvent`]s into wire [`PairingUpdate`]s and release the
+/// active session's receiver lease on its one terminal event.
 async fn translate(
-    mut raw: mpsc::UnboundedReceiver<PairingEvent>,
+    mut raw: mpsc::UnboundedReceiver<PairingSessionEvent>,
     upd_tx: mpsc::UnboundedSender<PairingUpdate>,
-    devices: DeviceCache,
-    sessions: Arc<AtomicUsize>,
-    receiver_lease: ReceiverLeaseSlot,
-    observable: Arc<ObservableState>,
+    session: Arc<PublishedSession>,
 ) {
     while let Some(event) = raw.recv().await {
-        let update = match event {
-            PairingEvent::Searching => PairingUpdate::Searching,
-            PairingEvent::DeviceFound(device) => {
-                let found = FoundDevice {
-                    address: device.address,
-                    name: device.name.clone(),
-                };
-                if let Ok(mut devices) = devices.lock() {
-                    devices.insert(device.address, device);
-                }
-                PairingUpdate::DeviceFound(found)
-            }
-            PairingEvent::Passkey(method) => PairingUpdate::Passkey(method),
-            PairingEvent::Paired { slot } => PairingUpdate::Paired { slot },
-            PairingEvent::Failed(error) => PairingUpdate::Failed(error.into()),
+        let Some(update) = apply_session_event(event, &session) else {
+            continue;
         };
-        match &update {
-            PairingUpdate::Searching => observable.set_pairing(Some(PairingPhase::Searching)),
-            PairingUpdate::DeviceFound(found) => observable.found_pairing_device(found.clone()),
-            PairingUpdate::Passkey(method) => {
-                observable.set_pairing(Some(PairingPhase::Passkey(method.clone())));
-            }
-            PairingUpdate::Paired { slot } => {
-                observable.set_pairing(Some(PairingPhase::Paired { slot: *slot }));
-            }
-            // A cancelled session leaves no result to show: the user asked it
-            // to stop, so the session simply stops existing.
-            PairingUpdate::Failed(PairingFailure::Cancelled) => observable.set_pairing(None),
-            PairingUpdate::Failed(failure) => {
-                observable.set_pairing(Some(PairingPhase::Failed(failure.clone())));
-            }
-        }
-        if matches!(
-            update,
-            PairingUpdate::Paired { .. } | PairingUpdate::Failed(_)
-        ) {
-            // Lift the capture pause when the accepted single session ends.
-            // Balanced: `start()` admits one active session, and that session
-            // emits exactly one terminal event.
-            if sessions.fetch_sub(1, Ordering::Relaxed) == 1 {
-                with_receiver_lease_slot(&receiver_lease, |lease| {
-                    *lease = None;
-                });
-            }
-        }
         if upd_tx.send(update).is_err() {
-            break; // the manager (and its receiver) is gone
+            break;
         }
     }
-    // The watcher channel closed — its thread exited, most likely because
-    // run_pairing panicked and unwound the watcher thread, dropping evt_tx before
-    // any terminal event. Don't leave the receiver lease held: release it so
-    // gesture / DPI-cycle / thumbwheel remapping keeps working (only pairing
-    // itself is then unavailable until the agent restarts).
-    sessions.store(0, Ordering::Relaxed);
-    with_receiver_lease_slot(&receiver_lease, |lease| {
-        *lease = None;
-    });
+    // The watcher channel closed — its thread exited, most likely because its
+    // session panicked. Drop any admission/session resource so capture resumes.
+    session.transition(SessionOwner::abort);
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    use std::sync::RwLock;
-
-    use openlogi_agent_core::DpiCycles;
-    use openlogi_agent_core::hook_runtime::HookMaps;
-    use openlogi_agent_core::receiver_access::ReceiverAccess;
-
-    fn shared_runtime() -> SharedRuntime {
-        SharedRuntime {
-            hook_maps: Arc::new(RwLock::new(HookMaps::default())),
-            keyboard_bindings: Arc::new(RwLock::new(std::collections::BTreeMap::new())),
-            dpi_cycle: Arc::new(RwLock::new(DpiCycles::default())),
-            capture_plans: Arc::new(RwLock::new(Vec::new())),
-            capture_channel: Arc::new(RwLock::new(None)),
-            channel_registry: openlogi_hid::ChannelRegistry::default(),
-            channel_pool: openlogi_hid::host::channel_pool(),
-            keyboard_spec: Arc::new(RwLock::new(None)),
-            keyboard_channel: Arc::new(RwLock::new(None)),
-            capture_rearm_generation: Arc::new(0.into()),
-            receiver_access: ReceiverAccess::default(),
-            host_switch_links: Arc::new(RwLock::new(Vec::new())),
-        }
-    }
-
-    fn manager_with_ctrl(ctrl: mpsc::UnboundedSender<Control>) -> PairingManager {
-        let (_, upd_rx) = mpsc::unbounded_channel();
-        PairingManager {
-            ctrl,
-            updates: Mutex::new(upd_rx),
-            devices: Arc::new(StdMutex::new(HashMap::new())),
-            sessions: Arc::new(AtomicUsize::new(0)),
-            receiver_lease: Arc::new(StdMutex::new(None)),
-            shared: shared_runtime(),
-            observable: Arc::new(ObservableState::new("test".to_string())),
-        }
-    }
-
-    #[tokio::test]
-    async fn start_rolls_back_pause_when_watcher_send_fails() {
-        let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
-        drop(ctrl_rx);
-        let manager = manager_with_ctrl(ctrl_tx);
-
-        let result = manager.start(ReceiverSelector::First).await;
-
-        assert_eq!(result, Err(PairingCommandError::WatcherUnavailable));
-        assert_eq!(manager.sessions.load(Ordering::Acquire), 0);
-        assert!(!manager.shared.receiver_access.exclusive_requested());
-        assert!(
-            manager
-                .shared
-                .receiver_access
-                .try_acquire_for_session()
-                .is_some()
-        );
-    }
-
-    #[tokio::test]
-    async fn cancel_without_active_session_is_a_noop_success() {
-        let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
-        let manager = manager_with_ctrl(ctrl_tx);
-
-        let result = manager.cancel();
-
-        assert_eq!(result, Ok(()));
-        let sent = ctrl_rx.try_recv();
-        assert!(
-            sent.is_err(),
-            "cancel without an active session must not reach the watcher, got {sent:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn release_receiver_lease_recovers_poisoned_slot() {
-        let (ctrl_tx, _ctrl_rx) = mpsc::unbounded_channel();
-        let manager = manager_with_ctrl(ctrl_tx);
-        let receiver_lease = manager
-            .shared
-            .receiver_access
-            .acquire_exclusive(ExclusiveAccessReason::Pairing)
-            .await;
-        with_receiver_lease_slot(&manager.receiver_lease, |slot| {
-            *slot = Some(receiver_lease);
-        });
-        assert!(
-            manager
-                .shared
-                .receiver_access
-                .requested(ExclusiveAccessReason::Pairing)
-        );
-
-        let slot = Arc::clone(&manager.receiver_lease);
-        let _ = std::panic::catch_unwind(move || {
-            let Ok(_guard) = slot.lock() else {
-                panic!("test receiver lease slot should start unpoisoned");
-            };
-            panic!("poison receiver lease slot");
-        });
-
-        manager.release_receiver_lease();
-
-        assert!(!manager.shared.receiver_access.exclusive_requested());
-        assert!(
-            manager
-                .shared
-                .receiver_access
-                .try_acquire_for_session()
-                .is_some()
-        );
-    }
-
-    #[tokio::test]
-    async fn start_ignores_overlapping_session_without_clearing_or_sending() {
-        let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
-        let manager = manager_with_ctrl(ctrl_tx);
-        manager.sessions.store(1, Ordering::Release);
-        {
-            let Ok(mut devices) = manager.devices.lock() else {
-                panic!("test device cache lock should not be poisoned");
-            };
-            devices.insert(
-                [1, 2, 3, 4, 5, 6],
-                DiscoveredDevice {
-                    address: [1, 2, 3, 4, 5, 6],
-                    authentication: 0,
-                    kind: openlogi_hid::pairing::BoltDeviceKind::Unknown,
-                    name: "existing".to_string(),
-                },
-            );
-        }
-
-        let result = manager.start(ReceiverSelector::First).await;
-
-        assert_eq!(result, Err(PairingCommandError::AlreadyActive));
-        assert_eq!(manager.sessions.load(Ordering::Acquire), 1);
-        let Ok(devices) = manager.devices.lock() else {
-            panic!("test device cache lock should not be poisoned");
-        };
-        assert_eq!(devices.len(), 1);
-        let sent = ctrl_rx.try_recv();
-        assert!(
-            sent.is_err(),
-            "an overlapping start must not reach the watcher, got {sent:?}"
-        );
-    }
-}
+mod tests;

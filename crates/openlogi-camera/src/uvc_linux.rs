@@ -27,14 +27,18 @@ const CID_BRIGHTNESS: u32 = 0x0098_0900;
 const CID_CONTRAST: u32 = 0x0098_0901;
 const CID_SATURATION: u32 = 0x0098_0902;
 const CID_AUTO_WHITE_BALANCE: u32 = 0x0098_090c;
+const CID_GAIN: u32 = 0x0098_0913;
 const CID_POWER_LINE_FREQUENCY: u32 = 0x0098_0918;
 const CID_WHITE_BALANCE_TEMPERATURE: u32 = 0x0098_091a;
 const CID_SHARPNESS: u32 = 0x0098_091b;
+const CID_BACKLIGHT_COMPENSATION: u32 = 0x0098_091c;
 
 /// `V4L2_CID_EXPOSURE_AUTO` — the Camera control class base.
 const CID_EXPOSURE_AUTO: u32 = 0x009a_0901;
 const CID_EXPOSURE_ABSOLUTE: u32 = 0x009a_0902;
 const CID_EXPOSURE_AUTO_PRIORITY: u32 = 0x009a_0903;
+const CID_PAN_ABSOLUTE: u32 = 0x009a_0908;
+const CID_TILT_ABSOLUTE: u32 = 0x009a_0909;
 const CID_FOCUS_ABSOLUTE: u32 = 0x009a_090a;
 const CID_FOCUS_AUTO: u32 = 0x009a_090c;
 const CID_ZOOM_ABSOLUTE: u32 = 0x009a_090d;
@@ -54,6 +58,8 @@ const EXPOSURE_APERTURE_PRIORITY: i64 = 3;
 fn control_id(control: CameraControl) -> Option<u32> {
     Some(match control {
         CameraControl::Zoom => CID_ZOOM_ABSOLUTE,
+        CameraControl::Pan => CID_PAN_ABSOLUTE,
+        CameraControl::Tilt => CID_TILT_ABSOLUTE,
         CameraControl::Focus => CID_FOCUS_ABSOLUTE,
         CameraControl::Exposure => CID_EXPOSURE_ABSOLUTE,
         CameraControl::PowerLineFrequency => CID_POWER_LINE_FREQUENCY,
@@ -62,6 +68,8 @@ fn control_id(control: CameraControl) -> Option<u32> {
         CameraControl::Contrast => CID_CONTRAST,
         CameraControl::Saturation => CID_SATURATION,
         CameraControl::Sharpness => CID_SHARPNESS,
+        CameraControl::Gain => CID_GAIN,
+        CameraControl::BacklightCompensation => CID_BACKLIGHT_COMPENSATION,
         CameraControl::WhiteBalance => CID_WHITE_BALANCE_TEMPERATURE,
         CameraControl::Tint => return None,
     })
@@ -177,8 +185,10 @@ pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), Con
 ///
 /// Autos are written first: a manual value is rejected while its auto mode
 /// still owns the control, so dragging an auto-gated slider must clear the
-/// mode before the value lands. Controls are then batched per class, since
-/// `VIDIOC_S_EXT_CTRLS` refuses a mixed-class call.
+/// mode before the value lands. A value whose auto mode this batch switches
+/// on is not written at all ([`CameraControl::handed_to_auto`]). Controls are
+/// then batched per class, since `VIDIOC_S_EXT_CTRLS` refuses a mixed-class
+/// call.
 ///
 /// Unsupported controls are skipped rather than failing the batch — a profile
 /// saved against a Brio shouldn't fail wholesale when applied to a C270.
@@ -203,7 +213,7 @@ pub fn apply_settings(
 
     let writable: Vec<(u32, i64)> = values
         .iter()
-        .filter(|&&(control, _)| !gated_by_enabled_auto(control, autos))
+        .filter(|(control, _)| !control.handed_to_auto(autos))
         .filter_map(|&(control, value)| {
             let id = control_id(control)?;
             has(id).then_some((id, i64::from(value)))
@@ -240,18 +250,6 @@ pub fn apply_settings(
     }
 
     Ok(())
-}
-
-/// Whether this call is handing `control` over to an auto mode.
-///
-/// A control under automatic control rejects manual writes, so a profile that
-/// carries both "auto on" and the value it gates would otherwise fail — and,
-/// because the write aborts the batch, would strand later controls unapplied.
-/// The auto toggle expresses the intent; the stale manual value is redundant.
-fn gated_by_enabled_auto(control: CameraControl, autos: &[(AutoToggle, bool)]) -> bool {
-    control
-        .auto_toggle()
-        .is_some_and(|gate| autos.iter().any(|&(toggle, on)| toggle == gate && on))
 }
 
 /// Mask selecting the class bits of a V4L2 control id.
@@ -419,29 +417,6 @@ mod tests {
         assert!(is_auto_mode(EXPOSURE_APERTURE_PRIORITY));
         assert!(!is_auto_mode(EXPOSURE_MANUAL));
         assert!(!is_auto_mode(EXPOSURE_SHUTTER_PRIORITY));
-    }
-
-    #[test]
-    fn a_control_handed_to_auto_is_skipped() {
-        let autos = [(AutoToggle::Exposure, true)];
-        // Exposure is gated by the toggle being switched on...
-        assert!(gated_by_enabled_auto(CameraControl::Exposure, &autos));
-        // ...while ungated controls, and controls gated by a *different*
-        // toggle, still apply.
-        assert!(!gated_by_enabled_auto(CameraControl::Zoom, &autos));
-        assert!(!gated_by_enabled_auto(CameraControl::Focus, &autos));
-    }
-
-    #[test]
-    fn a_control_taken_off_auto_still_applies() {
-        // Switching auto *off* is exactly when the manual value must be written.
-        let autos = [(AutoToggle::Focus, false)];
-        assert!(!gated_by_enabled_auto(CameraControl::Focus, &autos));
-    }
-
-    #[test]
-    fn an_unmentioned_toggle_leaves_its_control_writable() {
-        assert!(!gated_by_enabled_auto(CameraControl::WhiteBalance, &[]));
     }
 
     #[test]

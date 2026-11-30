@@ -8,33 +8,32 @@
 //! Each change is written to the device *and* persisted to `config.toml` (via
 //! [`AppState::commit_smartshift`]): the device holds wheel mode / threshold /
 //! torque in volatile RAM that resets on a power cycle (#189), so the agent
-//! re-applies the saved config when the device reconnects. The current state is
-//! read lazily on the same background-thread pattern as
-//! [`crate::features::pointer::dpi`].
+//! re-applies the saved config when the device reconnects. [`AppState`] reads
+//! the current value through the agent when selection/inventory lifecycle
+//! events make a device active; this view only consumes the resulting cache.
 
 use gpui::{
-    AnyElement, App, AppContext as _, BorrowAppContext as _, Context, Entity, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, div, px, rgb,
+    AnyElement, App, Context, IntoElement, ParentElement, Render, SharedString, Styled,
+    Subscription, Window,
 };
-use gpui_component::{
-    Disableable as _, Selectable as _,
-    button::Button,
-    h_flex,
-    slider::{Slider, SliderEvent, SliderState},
-    v_flex,
-};
+use gpui_kit::component::{Disableable as _, Selectable as _, h_flex, slider::Slider, v_flex};
 use openlogi_core::config::{
     SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SMARTSHIFT_MIN_AUTO_DISENGAGE, ThumbwheelSensitivity,
 };
 use openlogi_core::hid::{
-    DeviceRoute, SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus, SmartShiftThreshold,
+    SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque,
 };
 
-use crate::state::{AppState, DeviceKey, SmartShiftLoad, SmartShiftWriteStatus};
-use crate::ui::device_read::issue_device_read;
+use crate::state::{
+    AppState, DeviceKey, DeviceRecord, SmartShiftLoad, SmartShiftWriteStatus, StateEvent,
+    StateEvents,
+};
+use crate::ui::commit_slider::{CommitSlider, SliderRange};
+use crate::ui::components::{Pill, Toggle, toggle_row};
 use crate::ui::section::section_label;
+use crate::ui::slider_row::{SliderRow, disabled_track};
 use crate::ui::status::{retry_line, status_line};
-use crate::ui::theme::{self, ACCENT_BLUE, Palette, Typography as _};
+use crate::ui::theme::{self, Palette};
 
 /// Friendly slider range for the `autoDisengage` threshold. The wire field is
 /// `0x01`–`0xFE` (0.25 turn/s steps); the slider exposes the usable band
@@ -42,7 +41,8 @@ use crate::ui::theme::{self, ACCENT_BLUE, Palette, Typography as _};
 /// Thresholds below the floor free-spin on everyday scrolling (#317), so the
 /// floor and default are shared with the `openlogi-core` config contract. A device
 /// reporting a value outside the band is normalised for display by
-/// [`clamp_threshold`]; it is only rewritten once the user drags the slider.
+/// [`clamp_threshold`]. The config cannot hold a value below the floor, so
+/// [`AppState::commit_smartshift`] also replaces one on the next write (#2079).
 const THRESHOLD_MIN: SmartShiftThreshold = SMARTSHIFT_MIN_AUTO_DISENGAGE;
 const THRESHOLD_MAX: SmartShiftThreshold = match SmartShiftThreshold::try_new(50) {
     Ok(value) => value,
@@ -52,164 +52,84 @@ const DEFAULT_THRESHOLD: SmartShiftThreshold = SMARTSHIFT_AUTO_DISENGAGE_DEFAULT
 
 pub struct SmartShiftPanel {
     /// The auto-disengage threshold slider. Always constructed (range is
-    /// builder-only); only *rendered* in ratchet, non-permanent mode.
-    threshold: Entity<SliderState>,
-    /// Last threshold pushed into the slider from the device, so toggling
-    /// "permanent" off restores it and an external change re-seats the thumb —
-    /// but an in-progress drag (tracked by `pending_threshold`) doesn't.
-    last_threshold: SmartShiftThreshold,
-    /// The live drag value, shown in the numeric label until release commits.
-    pending_threshold: Option<SmartShiftThreshold>,
-    _threshold_sub: Subscription,
+    /// builder-only); only *rendered* in ratchet, non-permanent mode. The
+    /// value it was last seated on is what toggling "permanent" off restores.
+    threshold: CommitSlider<SmartShiftThreshold>,
+    /// The tunable torque (scrolling force) slider. Rendered only when the
+    /// device supports tunable torque.
+    torque: CommitSlider<TunableTorque>,
     /// The per-device thumb-wheel sensitivity slider (device override; devices
     /// without one follow the app-wide default from Settings → General).
-    wheel_sensitivity: Entity<SliderState>,
-    /// Last committed sensitivity, to re-seat the thumb on a device switch.
-    last_wheel_sensitivity: ThumbwheelSensitivity,
-    /// Live drag value shown in the numeric label until release commits.
-    pending_wheel_sensitivity: Option<ThumbwheelSensitivity>,
-    _wheel_sensitivity_sub: Subscription,
+    wheel_sensitivity: CommitSlider<ThumbwheelSensitivity>,
     _state_obs: Subscription,
 }
 
 impl SmartShiftPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let threshold = cx.new(|_| {
-            SliderState::new()
-                .max(f32::from(THRESHOLD_MAX))
-                .min(f32::from(THRESHOLD_MIN))
-                .step(1.)
-                .default_value(f32::from(DEFAULT_THRESHOLD))
-        });
         // Drive the device only on release (a drag would stream a write burst);
-        // Change just updates the numeric label.
-        let threshold_sub =
-            cx.subscribe(
-                &threshold,
-                |panel, _slider, event: &SliderEvent, cx| match event {
-                    SliderEvent::Change(value) => {
-                        panel.pending_threshold = Some(threshold_from_slider(value.start()));
-                        cx.notify();
-                    }
-                    SliderEvent::Release(value) => {
-                        let threshold = threshold_from_slider(value.start());
-                        panel.pending_threshold = None;
-                        panel.last_threshold = threshold;
-                        cx.update_global::<AppState, _>(|state, _| {
-                            let Some(status) = state.current_smartshift_ready() else {
-                                return;
-                            };
-                            state.commit_smartshift(SmartShiftStatus {
-                                mode: SmartShiftMode::Ratchet,
-                                auto_disengage: SmartShiftAutoDisengage::Threshold(threshold),
-                                ..status
-                            });
-                        });
-                        cx.notify();
-                    }
-                },
-            );
-        let wheel_sensitivity = cx.new(|_| {
-            SliderState::new()
-                .min(f32::from(ThumbwheelSensitivity::MIN))
-                .max(f32::from(ThumbwheelSensitivity::MAX))
-                .step(1.)
-                .default_value(f32::from(ThumbwheelSensitivity::DEFAULT))
-        });
-        let wheel_sensitivity_sub = cx.subscribe(
-            &wheel_sensitivity,
-            |panel, _slider, event: &SliderEvent, cx| match event {
-                SliderEvent::Change(value) => {
-                    panel.pending_wheel_sensitivity =
-                        Some(ThumbwheelSensitivity::from_rounded(value.start()));
-                    cx.notify();
-                }
-                SliderEvent::Release(value) => {
-                    let sensitivity = ThumbwheelSensitivity::from_rounded(value.start());
-                    panel.pending_wheel_sensitivity = None;
-                    panel.last_wheel_sensitivity = sensitivity;
-                    cx.update_global::<AppState, _>(|state, _| {
-                        let key = state.current_record().map(|r| r.config_key.clone());
-                        if let Some(key) = key {
-                            state.set_device_thumbwheel_sensitivity(&key, sensitivity);
-                        }
-                    });
-                    cx.notify();
+        // dragging just updates the numeric label.
+        let threshold = CommitSlider::new(
+            SliderRange::new(THRESHOLD_MIN, THRESHOLD_MAX),
+            DEFAULT_THRESHOLD,
+            cx,
+            |_, threshold, cx| {
+                let status = AppState::try_read(cx).and_then(AppState::current_smartshift_ready);
+                if let Some(status) = status {
+                    AppState::update_smartshift(
+                        cx,
+                        SmartShiftStatus {
+                            mode: SmartShiftMode::Ratchet,
+                            auto_disengage: SmartShiftAutoDisengage::Threshold(threshold),
+                            ..status
+                        },
+                    );
                 }
             },
         );
-        let state_obs = cx.observe_global::<AppState>(|_, cx| cx.notify());
+        let torque = CommitSlider::new(
+            SliderRange::new(TunableTorque::MIN, TunableTorque::MAX),
+            TunableTorque::DEFAULT,
+            cx,
+            |_, torque, cx| {
+                let status = AppState::try_read(cx).and_then(AppState::current_smartshift_ready);
+                if let Some(status) = status {
+                    AppState::update_smartshift(
+                        cx,
+                        SmartShiftStatus {
+                            tunable_torque: Some(torque),
+                            ..status
+                        },
+                    );
+                }
+            },
+        );
+        let wheel_sensitivity = CommitSlider::new(
+            SliderRange::new(ThumbwheelSensitivity::MIN, ThumbwheelSensitivity::MAX),
+            ThumbwheelSensitivity::DEFAULT,
+            cx,
+            |_, sensitivity, cx| {
+                AppState::apply(cx, |state| {
+                    state
+                        .current_record()
+                        .map(DeviceRecord::device_key)
+                        .map_or_else(StateEvents::none, |key| {
+                            state.commit_device_thumbwheel_sensitivity(&key, sensitivity)
+                        })
+                });
+            },
+        );
+        let state_obs = AppState::repaint_on(cx, |event| {
+            matches!(
+                event,
+                StateEvent::SmartShiftChanged(_) | StateEvent::DeviceConfigChanged(_)
+            )
+        });
         Self {
             threshold,
-            last_threshold: DEFAULT_THRESHOLD,
-            pending_threshold: None,
-            _threshold_sub: threshold_sub,
+            torque,
             wheel_sensitivity,
-            last_wheel_sensitivity: ThumbwheelSensitivity::DEFAULT,
-            pending_wheel_sensitivity: None,
-            _wheel_sensitivity_sub: wheel_sensitivity_sub,
             _state_obs: state_obs,
         }
-    }
-
-    /// Kick off a one-shot SmartShift read for the active device when it hasn't
-    /// been queried yet — same lazy, dedicated-OS-thread pattern as
-    /// [`crate::features::pointer::dpi::DpiPanel`].
-    fn ensure_smartshift_load(cx: &mut Context<Self>) {
-        let Some((key, route, write_id)) = smartshift_load_target(cx) else {
-            return;
-        };
-        cx.update_global::<AppState, _>(|state, _| state.reads.smartshift.mark_loading(&key));
-        Self::issue_smartshift_read(
-            key,
-            route,
-            write_id,
-            |state, key| state.reads.smartshift.clear_loading(key),
-            cx,
-        );
-    }
-
-    /// Re-read once after an optimistic write to confirm the device actually
-    /// took it — a rejected / timed-out write would otherwise leave the panel
-    /// showing a setting that never applied. No Loading marker, so the
-    /// optimistic value stays on screen until the real state replaces it.
-    fn ensure_smartshift_confirm(cx: &mut Context<Self>) {
-        let Some((key, route, write_id)) =
-            cx.update_global::<AppState, _>(|state, _| state.take_active_smartshift_confirm())
-        else {
-            return;
-        };
-        Self::issue_smartshift_read(
-            key,
-            route,
-            Some(write_id),
-            move |state, key| state.fail_smartshift_confirm(key, write_id),
-            cx,
-        );
-    }
-
-    /// Send a SmartShift read over IPC and store the typed result. Shared by the
-    /// lazy initial load and the post-write confirm; the caller decides whether
-    /// to set the Loading marker first. The agent returns the typed `WriteError`,
-    /// so a permanent `FeatureUnsupported` reaches `store_smartshift_status`
-    /// intact and the panel stops re-probing instead of retrying every reselect.
-    fn issue_smartshift_read(
-        key: DeviceKey,
-        route: DeviceRoute,
-        write_id: Option<u64>,
-        clear: impl Fn(&mut AppState, &DeviceKey) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        issue_device_read(
-            cx,
-            key,
-            route,
-            crate::services::ipc::Command::ReadSmartShift,
-            move |state, key, route, result| {
-                state.store_smartshift_status(key, route, write_id, result);
-            },
-            clear,
-        );
     }
 
     /// The interactive body shown once the device's SmartShift config resolves.
@@ -217,9 +137,9 @@ impl SmartShiftPanel {
         &mut self,
         status: SmartShiftStatus,
         window: &mut Window,
-        pal: Palette,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> gpui::Div {
+        let pal = theme::palette(cx);
         let mode = status.mode;
         let permanent = status.auto_disengage.is_permanent();
         let ratchet = matches!(mode, SmartShiftMode::Ratchet);
@@ -228,39 +148,36 @@ impl SmartShiftPanel {
         let committed = status
             .auto_disengage
             .threshold()
-            .map_or(self.last_threshold, clamp_threshold);
+            .map_or_else(|| self.threshold.seated(), clamp_threshold);
         // Re-seat the thumb on an external change (device re-read / mode switch),
-        // never mid-drag, and keep `last_threshold` tracking the real value so a
-        // permanent→off toggle can restore it.
-        if !permanent && self.pending_threshold.is_none() && committed != self.last_threshold {
-            self.last_threshold = committed;
-            self.threshold
-                .update(cx, |s, cx| s.set_value(f32::from(committed), window, cx));
+        // never mid-drag, so what it is seated on keeps tracking the real value
+        // and a permanent→off toggle can restore it.
+        if !permanent {
+            self.threshold.sync(committed, window, cx);
         }
-        let display = self.pending_threshold.unwrap_or(committed);
+        let display = self.threshold.shown(committed);
         let restore_threshold = if permanent {
-            self.last_threshold
+            self.threshold.seated()
         } else {
             committed
         };
 
         let mode_row = v_flex()
             .gap_2()
-            .child(section_label(tr!("Wheel mode"), pal))
+            .child(section_label(tr!("pointer.wheel_mode"), pal))
             .child(
                 h_flex()
                     .gap_2()
                     .child(mode_pill(
-                        tr!("Free spin"),
+                        tr!("pointer.free_spin"),
                         !ratchet,
                         SmartShiftStatus {
                             mode: SmartShiftMode::Free,
                             ..status
                         },
-                        pal,
                     ))
                     .child(mode_pill(
-                        tr!("Ratchet"),
+                        tr!("pointer.ratchet"),
                         ratchet,
                         // `committed`, not the current setting: when the cached value is
                         // `0xFF` (permanent ratchet) this resolves to the last
@@ -271,40 +188,25 @@ impl SmartShiftPanel {
                             auto_disengage: SmartShiftAutoDisengage::Threshold(committed),
                             ..status
                         },
-                        pal,
                     )),
             );
 
-        let value_color = if sensitivity_enabled {
-            rgb(ACCENT_BLUE).into()
-        } else {
-            pal.text_muted
-        };
-        let sensitivity_row = v_flex()
-            .gap_2()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .items_baseline()
-                    .child(section_label(tr!("Sensitivity"), pal))
-                    .child(
-                        div()
-                            .text_body()
-                            .text_color(value_color)
-                            .child(format!("{display}")),
-                    ),
-            )
-            .child(if sensitivity_enabled {
-                Slider::new(&self.threshold).horizontal().into_any_element()
+        let sensitivity_row = SliderRow::new(
+            tr!("pointer.sensitivity"),
+            if sensitivity_enabled {
+                Slider::new(self.threshold.slider())
+                    .horizontal()
+                    .into_any_element()
             } else {
-                disabled_track(pal)
-            })
-            .child(div().text_caption().text_color(pal.text_muted).child(tr!(
-                "Higher keeps the ratchet engaged longer before free-spin."
-            )));
+                disabled_track(pal).into_any_element()
+            },
+        )
+        .value(display.to_string(), [THRESHOLD_MAX.to_string()])
+        .description(tr!("pointer.smartshift_sensitivity_description"))
+        .disabled(!sensitivity_enabled);
 
-        let wheel_row = self.wheel_sensitivity_row(window, pal, cx);
-
+        let torque_row = self.torque_row(status, ratchet, window, cx);
+        let wheel_row = self.wheel_sensitivity_row(window, cx);
         let permanent_row = permanent_row(permanent, ratchet, restore_threshold, status, pal);
 
         v_flex()
@@ -312,98 +214,100 @@ impl SmartShiftPanel {
             .w_full()
             .child(mode_row)
             .child(sensitivity_row)
+            .children(torque_row)
             .child(permanent_row)
             .child(wheel_row)
-            .into_any_element()
     }
 }
 
 impl SmartShiftPanel {
+    /// The tunable-torque (scrolling force) row: label, live percentage, slider.
+    /// Rendered only when the device supports tunable torque hardware.
+    fn torque_row(
+        &mut self,
+        status: SmartShiftStatus,
+        ratchet: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<SliderRow> {
+        let pal = theme::palette(cx);
+        let committed_torque = status.tunable_torque?;
+        self.torque.sync(committed_torque, window, cx);
+        let display = self.torque.shown(committed_torque);
+        let control = if ratchet {
+            Slider::new(self.torque.slider())
+                .horizontal()
+                .into_any_element()
+        } else {
+            disabled_track(pal).into_any_element()
+        };
+        Some(
+            SliderRow::new(tr!("pointer.scrolling_force"), control)
+                .value(format!("{display}%"), [format!("{}%", TunableTorque::MAX)])
+                .description(tr!("pointer.scrolling_force_description"))
+                .disabled(!ratchet),
+        )
+    }
+
     /// The per-device thumb-wheel sensitivity row: label, live value, slider.
     /// Reads the selected device's effective value and re-seats the thumb on a
     /// device switch / external config change, never mid-drag.
-    fn wheel_sensitivity_row(
-        &mut self,
-        window: &mut Window,
-        pal: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let committed = cx
-            .try_global::<AppState>()
+    fn wheel_sensitivity_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SliderRow {
+        let committed = AppState::try_read(cx)
             .and_then(|state| {
                 state
                     .current_record()
                     .map(|r| state.device_thumbwheel_sensitivity(&r.config_key))
             })
             .unwrap_or(ThumbwheelSensitivity::DEFAULT);
-        if self.pending_wheel_sensitivity.is_none() && committed != self.last_wheel_sensitivity {
-            self.last_wheel_sensitivity = committed;
-            self.wheel_sensitivity.update(cx, |s, cx| {
-                s.set_value(f32::from(committed), window, cx);
-            });
-        }
-        let display = self.pending_wheel_sensitivity.unwrap_or(committed);
-        v_flex()
-            .gap_2()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .items_baseline()
-                    .child(section_label(tr!("Thumb Wheel Sensitivity"), pal))
-                    .child(
-                        div()
-                            .text_body()
-                            .text_color(rgb(ACCENT_BLUE))
-                            .child(format!("{display}")),
-                    ),
-            )
-            .child(
-                Slider::new(&self.wheel_sensitivity)
-                    .horizontal()
-                    .into_any_element(),
-            )
-            .into_any_element()
+        self.wheel_sensitivity.sync(committed, window, cx);
+        let display = self.wheel_sensitivity.shown(committed);
+        SliderRow::new(
+            tr!("pointer.thumb_wheel_sensitivity"),
+            Slider::new(self.wheel_sensitivity.slider()).horizontal(),
+        )
+        .value(
+            display.to_string(),
+            [ThumbwheelSensitivity::MAX.to_string()],
+        )
     }
 }
 
 impl Render for SmartShiftPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        Self::ensure_smartshift_load(cx);
-        Self::ensure_smartshift_confirm(cx);
         let pal = theme::palette(cx);
 
-        let (key, status) = cx
-            .try_global::<AppState>()
+        let (key, status) = AppState::try_read(cx)
             .and_then(|state| {
                 let key = state.current_record()?.device_key();
-                Some((Some(key.clone()), state.reads.smartshift.status(&key)))
+                Some((Some(key.clone()), state.smartshift_load_for(&key)))
             })
             .unwrap_or((None, SmartShiftLoad::Unknown));
-        let write_status = cx
-            .try_global::<AppState>()
-            .and_then(AppState::current_smartshift_write_status);
-        let reachable = cx
-            .try_global::<AppState>()
+        let write_status =
+            AppState::try_read(cx).and_then(AppState::current_smartshift_write_status);
+        let reachable = AppState::try_read(cx)
             .and_then(AppState::current_record)
             .is_some_and(|r| r.route.is_some());
 
         let show_write_status = matches!(status, SmartShiftLoad::Ready(_));
         let content: AnyElement = match status {
-            SmartShiftLoad::Ready(s) => self.ready_body(s, window, pal, cx),
+            SmartShiftLoad::Ready(s) => self.ready_body(*s, window, cx).into_any_element(),
             SmartShiftLoad::Loading | SmartShiftLoad::Unknown if !reachable => {
-                status_line(tr!("Device offline — SmartShift unavailable."), pal)
+                status_line(tr!("pointer.device_offline_smartshift_is_unavailable"), pal)
+                    .into_any_element()
             }
             SmartShiftLoad::Loading | SmartShiftLoad::Unknown => {
-                status_line(tr!("Reading SmartShift settings…"), pal)
+                status_line(tr!("pointer.reading_smartshift_settings"), pal).into_any_element()
             }
             SmartShiftLoad::Failed(_) => retry_line(
                 "smartshift-retry",
-                tr!("Couldn't read SmartShift — click to retry."),
-                pal,
+                tr!("pointer.couldnt_read_smartshift_click_to_retry"),
                 retry_smartshift_closure(key.clone()),
-            ),
+            )
+            .into_any_element(),
             SmartShiftLoad::Unsupported(_) => {
-                status_line(tr!("This device does not support SmartShift."), pal)
+                status_line(tr!("pointer.this_device_does_not_support_smartshift"), pal)
+                    .into_any_element()
             }
         };
 
@@ -418,9 +322,8 @@ impl Render for SmartShiftPanel {
 fn retry_smartshift_closure(key: Option<DeviceKey>) -> impl Fn(&mut App) + 'static {
     move |cx| {
         if let Some(key) = &key {
-            cx.update_global::<AppState, _>(|state, _| state.retry_smartshift(key));
+            AppState::apply(cx, |state| state.retry_smartshift_read(key));
         }
-        cx.refresh_windows();
     }
 }
 
@@ -431,137 +334,69 @@ fn smartshift_write_feedback(
 ) -> Option<AnyElement> {
     match status {
         Some(SmartShiftWriteStatus::Applying { .. }) => {
-            Some(status_line(tr!("Reading SmartShift settings…"), pal))
+            Some(status_line(tr!("pointer.reading_smartshift_settings"), pal).into_any_element())
         }
-        Some(SmartShiftWriteStatus::Confirmed) => Some(status_line(tr!("Done"), pal)),
-        Some(SmartShiftWriteStatus::Failed) => Some(retry_line(
-            "smartshift-confirm-retry",
-            tr!("Couldn't read SmartShift — click to retry."),
-            pal,
-            retry_smartshift_closure(key),
-        )),
+        Some(SmartShiftWriteStatus::Confirmed) => {
+            Some(status_line(tr!("common.done"), pal).into_any_element())
+        }
+        Some(SmartShiftWriteStatus::Failed) => Some(
+            retry_line(
+                "smartshift-confirm-retry",
+                tr!("pointer.couldnt_read_smartshift_click_to_retry"),
+                retry_smartshift_closure(key),
+            )
+            .into_any_element(),
+        ),
         None => None,
     }
 }
 
-fn smartshift_load_target(
-    cx: &mut Context<SmartShiftPanel>,
-) -> Option<(DeviceKey, DeviceRoute, Option<u64>)> {
-    cx.try_global::<AppState>().and_then(|state| {
-        let record = state.current_record()?;
-        let key = record.device_key();
-        if !state.reads.smartshift.unqueried(&key) {
-            return None;
-        }
-        let write_id = match state.current_smartshift_write_status() {
-            Some(SmartShiftWriteStatus::Applying { write_id, .. }) => Some(write_id),
-            Some(SmartShiftWriteStatus::Confirmed | SmartShiftWriteStatus::Failed) | None => None,
-        };
-        Some((key, record.route.clone()?, write_id))
-    })
-}
-
-/// The "Permanent ratchet" label + toggle row.
+/// The "Permanent ratchet" toggle row.
 fn permanent_row(
     permanent: bool,
     ratchet: bool,
     restore_threshold: SmartShiftThreshold,
     status: SmartShiftStatus,
     pal: Palette,
-) -> gpui::Div {
-    h_flex()
-        .justify_between()
-        .items_center()
-        .child(
-            v_flex()
-                .child(section_label(tr!("Permanent ratchet"), pal))
-                .child(
-                    div()
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        .child(tr!("Never auto-switch to free-spin.")),
-                ),
-        )
-        .child(permanent_toggle(
-            permanent,
-            ratchet,
-            restore_threshold,
-            status,
-            pal,
-        ))
+) -> impl IntoElement {
+    toggle_row(
+        "smartshift-permanent-row",
+        pal,
+        tr!("pointer.permanent_ratchet"),
+        tr!("pointer.never_auto_switch_to_free_spin"),
+        Toggle::new("smartshift-permanent")
+            .selected(permanent)
+            .disabled(!ratchet)
+            .on_change(move |permanent, _window, cx| {
+                let auto_disengage = if *permanent {
+                    SmartShiftAutoDisengage::Permanent
+                } else {
+                    SmartShiftAutoDisengage::Threshold(restore_threshold)
+                };
+                AppState::update_smartshift(
+                    cx,
+                    SmartShiftStatus {
+                        mode: SmartShiftMode::Ratchet,
+                        auto_disengage,
+                        ..status
+                    },
+                );
+            }),
+    )
 }
 
 /// One wheel-mode pill. Clicking it writes `target` while preserving the
 /// device's current threshold + torque.
-fn mode_pill(
-    label: SharedString,
-    selected: bool,
-    status: SmartShiftStatus,
-    _pal: Palette,
-) -> AnyElement {
+fn mode_pill(label: SharedString, selected: bool, status: SmartShiftStatus) -> impl IntoElement {
     let id = match status.mode {
         SmartShiftMode::Free => "smartshift-mode-free",
         SmartShiftMode::Ratchet => "smartshift-mode-ratchet",
     };
-    Button::new(id)
-        .compact()
-        .label(label)
+    Pill::new(id, label)
         .selected(selected)
         .on_click(move |_event, _window, cx| {
-            cx.update_global::<AppState, _>(|state, _| {
-                state.commit_smartshift(status);
-            });
-            cx.refresh_windows();
+            AppState::update_smartshift(cx, status);
         })
-        .into_any_element()
-}
-
-/// The permanent-ratchet on/off pill. Disabled (muted, non-clickable) under
-/// free-spin, where it has no meaning.
-fn permanent_toggle(
-    on: bool,
-    enabled: bool,
-    restore_threshold: SmartShiftThreshold,
-    status: SmartShiftStatus,
-    _pal: Palette,
-) -> AnyElement {
-    let label = if on { tr!("On") } else { tr!("Off") };
-    Button::new("smartshift-permanent")
-        .compact()
-        .label(label)
-        .selected(on)
-        .disabled(!enabled)
-        .on_click(move |_event, _window, cx| {
-            cx.update_global::<AppState, _>(|state, _| {
-                let auto_disengage = if on {
-                    SmartShiftAutoDisengage::Threshold(restore_threshold)
-                } else {
-                    SmartShiftAutoDisengage::Permanent
-                };
-                state.commit_smartshift(SmartShiftStatus {
-                    mode: SmartShiftMode::Ratchet,
-                    auto_disengage,
-                    ..status
-                });
-            });
-            cx.refresh_windows();
-        })
-        .into_any_element()
-}
-
-/// A greyed bar standing in for the slider when sensitivity isn't adjustable.
-fn disabled_track(pal: Palette) -> AnyElement {
-    div()
-        .w_full()
-        .h(px(6.))
-        .rounded_full()
-        .bg(pal.border)
-        .into_any_element()
-}
-
-/// Round + clamp a raw slider read into the friendly threshold range.
-fn threshold_from_slider(raw: f32) -> SmartShiftThreshold {
-    SmartShiftThreshold::from_rounded(raw).clamp(THRESHOLD_MIN, THRESHOLD_MAX)
 }
 
 /// Map a device-reported threshold into the slider's friendly band for display.
@@ -607,5 +442,14 @@ mod tests {
             clamp_threshold(SmartShiftThreshold::from_rounded(200.0)),
             THRESHOLD_MAX
         );
+    }
+
+    #[test]
+    fn tunable_torque_slider_conversion_and_bounds() {
+        use openlogi_core::hid::TunableTorque;
+
+        assert_eq!(TunableTorque::from_rounded(0.0), TunableTorque::MIN);
+        assert_eq!(TunableTorque::from_rounded(50.4), TunableTorque::DEFAULT);
+        assert_eq!(TunableTorque::from_rounded(150.0), TunableTorque::MAX);
     }
 }

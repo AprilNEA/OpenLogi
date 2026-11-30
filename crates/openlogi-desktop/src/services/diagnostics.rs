@@ -3,24 +3,28 @@
 use std::path::Path;
 
 use gpui::App;
-use openlogi_core::device::{DeviceInventory, PairedDevice};
 use openlogi_core::diagnostics::{
     AppInfo, AssetInfo, AssetSource, ConnectionKind, DeviceDiag, DiagnosticsReport, InventoryState,
     ReceiverDiag, RenderState,
 };
-use openlogi_core::hid::DeviceRoute;
-use openlogi_ipc::{InventoryHealth, PROTOCOL_VERSION};
+use openlogi_core::update_feed::UpdateChannel;
+use openlogi_ipc::{InventoryHealth, PROTOCOL_VERSION, VirtualKeyboardStatus};
 
 use crate::services::assets::AssetResolver;
-use crate::state::{AppState, DpiStatus};
+use crate::state::{AppState, DpiLoad};
 
-/// Build the report from the current app state, defaulting to an empty report before the global is installed.
+/// Build the report from the current app state, defaulting to an empty report before the entity is installed.
 #[must_use]
 pub fn collect(cx: &App) -> DiagnosticsReport {
     let resolver = AssetResolver::new();
     let assets = asset_info(&resolver);
-    let state = cx.try_global::<AppState>();
-    let app = app_info(state, resolver.has_bundle_root());
+    let state = AppState::try_global(cx);
+    let state = state.as_ref().map(|state| state.read(cx));
+    let app = app_info(
+        state,
+        crate::platform::updater::channel_in_use(cx),
+        resolver.has_bundle_root(),
+    );
     let (receivers, devices) = match state {
         Some(state) => (collect_receivers(state), collect_devices(state)),
         None => (Vec::new(), Vec::new()),
@@ -33,7 +37,13 @@ pub fn collect(cx: &App) -> DiagnosticsReport {
     }
 }
 
-fn app_info(state: Option<&AppState>, running_from_bundle: bool) -> AppInfo {
+/// `update_channel` is the channel this launch's updater follows. A channel
+/// picked since then applies at the next launch, so the report does not name it.
+fn app_info(
+    state: Option<&AppState>,
+    update_channel: UpdateChannel,
+    running_from_bundle: bool,
+) -> AppInfo {
     // The live agent link, not a retained copy: a report copied while the
     // agent is down must say "not connected", not replay the last status.
     let status = state.and_then(AppState::agent_status);
@@ -56,11 +66,13 @@ fn app_info(state: Option<&AppState>, running_from_bundle: bool) -> AppInfo {
         arch: arch_label().to_string(),
         system_locale: sys_locale::get_locale(),
         ui_language: state.and_then(AppState::language).map(str::to_string),
-        accessibility_granted: status.is_some_and(|s| s.accessibility_granted),
+        accessibility_granted: status.map(|s| s.accessibility_granted),
         hook_installed: status.map(|s| s.hook_installed),
+        virtual_keyboard: status.and_then(|s| virtual_keyboard_state(s.virtual_keyboard)),
         launch_at_login: status.map(|s| s.launch_at_login),
         show_in_menu_bar: settings.map(|s| s.show_in_menu_bar),
         check_for_updates: settings.map(|s| s.check_for_updates),
+        update_channel: Some(update_channel),
         thumbwheel_sensitivity: settings.map(|s| s.thumbwheel_sensitivity.into()),
         config_schema_version: config.map(|(version, _)| version),
         configured_device_count: config.map(|(_, count)| count),
@@ -73,6 +85,16 @@ fn inventory_state(health: InventoryHealth) -> InventoryState {
         InventoryHealth::Scanning => InventoryState::Scanning,
         InventoryHealth::Ready => InventoryState::Ready,
         InventoryHealth::Unavailable => InventoryState::Unavailable,
+    }
+}
+
+/// `None` where the platform has no virtual keyboard, so the report leaves
+/// the line out instead of calling it missing.
+const fn virtual_keyboard_state(status: VirtualKeyboardStatus) -> Option<bool> {
+    match status {
+        VirtualKeyboardStatus::Active => Some(true),
+        VirtualKeyboardStatus::Unavailable => Some(false),
+        VirtualKeyboardStatus::Unsupported => None,
     }
 }
 
@@ -109,26 +131,26 @@ fn collect_receivers(state: &AppState) -> Vec<ReceiverDiag> {
 }
 
 fn collect_devices(state: &AppState) -> Vec<DeviceDiag> {
-    let inventories = state.last_inventory();
     state
-        .device_list
+        .devices()
         .iter()
         .map(|record| {
-            let paired = find_paired(&record.model_key, inventories);
-            let model = paired.and_then(|p| p.model_info.as_ref());
+            // Each row reads its own record. A model key is not unique: every
+            // device reporting all-zero model ids shares `00000` (#2312).
+            let model = record.model_info.as_ref();
             DeviceDiag {
                 display_name: record.display_name.clone(),
                 kind: record.kind,
-                codename: paired.and_then(|p| p.codename.clone()),
-                connection: connection_for(record.route.as_ref(), model.map(|m| m.transports)),
-                online: record.online,
+                codename: record.codename.clone(),
+                connection: ConnectionKind::of(record.route.as_ref(), record.receiver_brand, model),
+                online: record.is_online(),
                 battery: record.battery.clone(),
                 capabilities: record.capabilities,
-                dpi: dpi_summary(state.reads.dpi.get(&record.device_key()).cloned()),
+                dpi: dpi_summary(state.dpi_load_for(&record.device_key())),
                 // Diagnostics are model-level by contract. The runtime config
                 // key may contain a receiver UID or raw-device serial.
                 config_key: record.model_key.clone(),
-                wpid: paired.and_then(|p| p.wpid),
+                wpid: record.wpid,
                 model_ids: model.map(|m| m.model_ids),
                 extended_model_id: model.map(|m| m.extended_model_id),
                 transports: model.map(|m| m.transports),
@@ -142,48 +164,19 @@ fn collect_devices(state: &AppState) -> Vec<DeviceDiag> {
         .collect()
 }
 
-fn find_paired<'a>(
-    model_key: &str,
-    inventories: &'a [DeviceInventory],
-) -> Option<&'a PairedDevice> {
-    inventories.iter().flat_map(|inv| &inv.paired).find(|p| {
-        p.model_info
-            .as_ref()
-            .is_some_and(|m| m.config_key() == model_key)
-    })
-}
-
-/// Refine the HID++ route into a user-facing connection type via the device's announced transports.
-fn connection_for(
-    route: Option<&DeviceRoute>,
-    transports: Option<openlogi_core::device::DeviceTransports>,
-) -> ConnectionKind {
-    match route {
-        Some(DeviceRoute::Bolt { .. }) => ConnectionKind::BoltReceiver,
-        Some(DeviceRoute::Unifying { .. }) => ConnectionKind::UnifyingReceiver,
-        Some(DeviceRoute::Direct { .. }) => match transports {
-            Some(t) if t.bluetooth || t.btle => ConnectionKind::BluetoothDirect,
-            Some(t) if t.usb => ConnectionKind::Wired,
-            _ => ConnectionKind::Unknown,
-        },
-        Some(DeviceRoute::RawHid { .. }) => ConnectionKind::Wired,
-        None => ConnectionKind::Unknown,
-    }
-}
-
-fn dpi_summary(status: Option<DpiStatus>) -> Option<String> {
-    match status? {
-        DpiStatus::Unknown => None,
-        DpiStatus::Loading => Some("querying…".to_string()),
-        DpiStatus::Ready(info) => Some(format!(
+fn dpi_summary(load: DpiLoad) -> Option<String> {
+    match load {
+        DpiLoad::Unknown => None,
+        DpiLoad::Loading => Some("querying…".to_string()),
+        DpiLoad::Ready(info) => Some(format!(
             "{} dpi (range {}–{}, {} steps)",
             info.current,
             info.capabilities.min(),
             info.capabilities.max(),
             info.capabilities.values().len(),
         )),
-        DpiStatus::Unsupported(_) => Some("unsupported".to_string()),
-        DpiStatus::Failed(_) => Some("read failed".to_string()),
+        DpiLoad::Unsupported(_) => Some("unsupported".to_string()),
+        DpiLoad::Failed(_) => Some("read failed".to_string()),
     }
 }
 
@@ -203,5 +196,106 @@ fn arch_label() -> &'static str {
     match std::env::consts::ARCH {
         "aarch64" => "arm64",
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod collect_devices_tests {
+    use openlogi_core::config::Config;
+    use openlogi_core::device::{
+        DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports, PairedDevice, ReceiverInfo,
+    };
+
+    use super::{ConnectionKind, collect_devices};
+    use crate::services::assets::AssetResolver;
+    use crate::state::{AppState, Sources};
+
+    /// A receiver with one online device whose model ids are all zero, so its
+    /// model key is `00000`, the same as every other such device.
+    fn zero_model_id_inventory(
+        receiver_product_id: u16,
+        receiver_uid: &str,
+        kind: DeviceKind,
+        codename: &str,
+        wpid: u16,
+    ) -> DeviceInventory {
+        DeviceInventory {
+            receiver: ReceiverInfo {
+                name: "Receiver".into(),
+                vendor_id: 0x046d,
+                product_id: receiver_product_id,
+                unique_id: Some(receiver_uid.into()),
+            },
+            paired: vec![PairedDevice {
+                slot: 1,
+                codename: Some(codename.into()),
+                wpid: Some(wpid),
+                kind,
+                online: true,
+                battery: None,
+                model_info: Some(DeviceModelInfo {
+                    entity_count: 0,
+                    serial_number: None,
+                    unit_id: [0; 4],
+                    transports: DeviceTransports::default(),
+                    model_ids: [0; 3],
+                    extended_model_id: 0,
+                }),
+                capabilities: None,
+                settings_revision: 0,
+                hidpp10: false,
+            }],
+        }
+    }
+
+    /// #2312: a K750 on a Unifying receiver and a G602 on a Nano receiver
+    /// both report all-zero model ids. Each row names its own device, in
+    /// either inventory order.
+    #[test]
+    fn each_row_names_its_own_device_when_model_ids_collide() {
+        let k750 = zero_model_id_inventory(
+            0xc52b,
+            "BE2E95ED",
+            DeviceKind::Keyboard,
+            "Wireless Solar Keyboard K750",
+            0x400f,
+        );
+        let g602 = zero_model_id_inventory(
+            0xc537,
+            "F762998E",
+            DeviceKind::Mouse,
+            "Wireless Gaming Mouse",
+            0x402c,
+        );
+        for inventories in [[k750.clone(), g602.clone()], [g602.clone(), k750.clone()]] {
+            let resolver = AssetResolver::new();
+            let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+            let mut state =
+                AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+            let _ = state.refresh_inventories(&inventories, &[], &resolver, &[]);
+            state.store_inventory_snapshot(&inventories);
+
+            let rows: Vec<_> = collect_devices(&state)
+                .into_iter()
+                .map(|row| (row.connection, row.codename, row.wpid))
+                .collect();
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            assert!(
+                rows.contains(&(
+                    ConnectionKind::UnifyingReceiver,
+                    Some("Wireless Solar Keyboard K750".to_string()),
+                    Some(0x400f),
+                )),
+                "{rows:?}"
+            );
+            assert!(
+                rows.contains(&(
+                    ConnectionKind::NanoReceiver,
+                    Some("Wireless Gaming Mouse".to_string()),
+                    Some(0x402c),
+                )),
+                "{rows:?}"
+            );
+        }
     }
 }

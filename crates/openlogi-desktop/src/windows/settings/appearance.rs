@@ -1,19 +1,21 @@
-//! Appearance settings page: mode, theme grid, radius, language.
+//! Appearance settings page: mode, theme grid, radius, scale, language.
 
 use super::language::{LanguageOption, language_select_field};
-use gpui::img;
+use crate::ui::theme::FocusRingStyle as _;
+use gpui::ElementId;
 use openlogi_core::config::AppIcon;
 
 use super::{
-    ActiveTheme, AnyElement, App, AppState, Appearance, Axis, BorrowAppContext, Button,
-    ButtonGroup, Entity, FluentBuilder, Hsla, IconName, Input, InputState, InteractiveElement,
-    IntoElement, Palette, ParentElement, Rc, SelectState, Selectable, SettingField, SettingGroup,
-    SettingItem, SettingPage, SettingsView, SharedString, Sizable, StatefulInteractiveElement,
-    Styled, Theme, ThemeColor, ThemeConfig, ThemeFilter, ThemeMode, ThemeRegistry, div, h_flex, px,
-    rgb, theme, v_flex,
+    ActiveTheme, App, AppState, Appearance, Axis, Button, ButtonGroup, Entity, FluentBuilder, Hsla,
+    IconName, InputState, InteractiveElement, IntoElement, Palette, ParentElement, Rc, SelectState,
+    Selectable, SettingField, SettingGroup, SettingItem, SettingPage, SettingsView, SharedString,
+    StatefulInteractiveElement, Styled, Theme, ThemeColor, ThemeConfig, ThemeFilter, ThemeMode,
+    ThemeRegistry, UiScale, div, h_flex, px, rgb, theme, v_flex,
 };
-use crate::platform::app_icon;
-use crate::ui::theme::Typography as _;
+use crate::platform::app_icon::AppIconExt as _;
+use crate::ui::choice_card::ChoiceCard;
+use crate::ui::components::control_input;
+use crate::ui::theme::{SelectableStyle as _, Typography as _};
 
 /// The Appearance page: light/dark mode, the theme grid, corner radius, and the
 /// interface language. Every theme here re-skins the whole app — the bespoke
@@ -23,28 +25,25 @@ pub(super) fn appearance_page(
     filter: ThemeFilter,
     theme_search: Entity<InputState>,
     language_select: Entity<SelectState<Vec<LanguageOption>>>,
-    pal: Palette,
 ) -> SettingPage {
     // Titled groups so the sidebar shows them as sub-items (gpui-component
     // renders a page's groups as nested sidebar entries once there's more than
     // one and each is titled). Item titles stay distinct from their group title.
     let mut theme_group = SettingGroup::new()
-        .title(tr!("Theme"))
+        .title(tr!("appearance.theme"))
         .item(
             SettingItem::new(
-                tr!("Appearance mode"),
-                SettingField::render(move |_, _, cx| mode_segment(pal, cx)),
+                tr!("appearance.appearance_mode"),
+                SettingField::render(move |_, _, cx| mode_segment(cx)),
             )
             .layout(Axis::Vertical)
-            .description(tr!(
-                "Light and dark use the matching theme; Follow system tracks the OS setting."
-            )),
+            .description(tr!("appearance.appearance_mode_description")),
         )
         .item(
             SettingItem::new(
-                tr!("Color theme"),
+                tr!("appearance.color_theme"),
                 SettingField::render(move |_, _, cx| {
-                    theme_picker(&view, &theme_search, filter, pal, cx)
+                    theme_picker(&view, &theme_search, filter, cx)
                 }),
             )
             .layout(Axis::Vertical),
@@ -55,35 +54,41 @@ pub(super) fn appearance_page(
     if cfg!(target_os = "macos") {
         theme_group = theme_group.item(
             SettingItem::new(
-                tr!("App icon"),
-                SettingField::render(move |_, _, cx| icon_picker(pal, cx)),
+                tr!("appearance.app_icon"),
+                SettingField::render(move |_, _, cx| icon_picker(cx)),
             )
             .layout(Axis::Vertical)
-            .description(tr!(
-                "Pick the icon OpenLogi wears in the Dock, Finder and Launchpad."
-            )),
+            .description(tr!("appearance.app_icon_description")),
         );
     }
 
-    let theme_group = theme_group.item(
-        // Compact control → inline on the right of the label (HIG), unlike the
-        // wide thumbnail/grid controls which stack below.
-        SettingItem::new(
-            tr!("Corner radius"),
-            SettingField::render(move |_, _, cx| radius_segment(cx)),
+    let theme_group = theme_group
+        .item(
+            // Compact control → inline on the right of the label (HIG), unlike the
+            // wide thumbnail/grid controls which stack below.
+            SettingItem::new(
+                tr!("appearance.corner_radius"),
+                SettingField::render(move |_, _, cx| radius_segment(cx)),
+            )
+            .description(tr!("appearance.roundness_of_buttons_cards_and_controls")),
         )
-        .description(tr!("Roundness of buttons, cards, and controls.")),
-    );
+        .item(
+            SettingItem::new(
+                tr!("appearance.interface_scale"),
+                SettingField::render(move |_, _, cx| scale_segment(cx)),
+            )
+            .description(tr!("appearance.scale_text_and_interface_spacing")),
+        );
 
-    let language_group = SettingGroup::new().title(tr!("Language")).item(
+    let language_group = SettingGroup::new().title(tr!("appearance.language")).item(
         SettingItem::new(
-            tr!("Interface language"),
+            tr!("appearance.interface_language"),
             SettingField::render(move |_, _, _| language_select_field(language_select.clone())),
         )
-        .description(tr!("Choose the interface language.")),
+        .description(tr!("appearance.choose_the_interface_language")),
     );
 
-    SettingPage::new(tr!("Appearance"))
+    SettingPage::new(tr!("appearance.appearance"))
         .icon(IconName::Palette)
         .resettable(false)
         .group(language_group)
@@ -92,59 +97,65 @@ pub(super) fn appearance_page(
 
 /// The stored light/dark preference (defaults to following the OS).
 fn appearance_of(cx: &App) -> Appearance {
-    cx.try_global::<AppState>()
-        .map_or(Appearance::System, |s| s.app_settings().appearance)
+    AppState::try_read(cx).map_or(Appearance::System, |s| s.app_settings().appearance)
 }
 
 /// Persist an appearance-mode choice and re-apply the live theme.
 fn set_appearance(cx: &mut App, appearance: Appearance) {
-    cx.update_global::<AppState, _>(|s, _| s.set_appearance(appearance));
+    AppState::apply(cx, |state| state.commit_appearance(appearance));
     theme::apply_from_settings(None, cx);
 }
 
 /// Persist a corner-radius choice and re-apply the live theme. `None` defers to
 /// the active theme's own radius.
 fn set_radius(cx: &mut App, radius: Option<u8>) {
-    cx.update_global::<AppState, _>(|s, _| s.set_ui_radius(radius));
+    AppState::apply(cx, |state| state.commit_ui_radius(radius));
     theme::apply_from_settings(None, cx);
+}
+
+/// Persist an interface-scale choice and repaint every desktop window. Each
+/// root applies its own rem size on that repaint, avoiding a re-entrant update
+/// of the Settings window currently dispatching this click.
+fn set_scale(cx: &mut App, scale: UiScale) {
+    AppState::apply(cx, |state| state.commit_ui_scale(scale));
+    cx.refresh_windows();
 }
 
 /// The Light / Dark / Follow-system appearance picker — three macOS-style
 /// preview thumbnails, each with a radio + label, mirroring System Settings.
-fn mode_segment(pal: Palette, cx: &App) -> AnyElement {
+fn mode_segment(cx: &App) -> gpui::Div {
+    let pal = theme::palette(cx);
     let current = appearance_of(cx);
     let accent = cx.theme().primary;
-    h_flex()
-        .gap_4()
-        .items_start()
-        .child(mode_card(
+    h_flex().gap_4().items_start().children([
+        mode_card(
             "mode-light",
-            tr!("Light"),
+            tr!("common.light"),
             ModePreview::Light,
             current == Appearance::Light,
             accent,
             pal,
-            |cx| set_appearance(cx, Appearance::Light),
-        ))
-        .child(mode_card(
+            Appearance::Light,
+        ),
+        mode_card(
             "mode-dark",
-            tr!("Dark"),
+            tr!("appearance.dark"),
             ModePreview::Dark,
             current == Appearance::Dark,
             accent,
             pal,
-            |cx| set_appearance(cx, Appearance::Dark),
-        ))
-        .child(mode_card(
+            Appearance::Dark,
+        ),
+        mode_card(
             "mode-system",
-            tr!("Follow system"),
+            tr!("appearance.follow_system"),
             ModePreview::Auto,
             current == Appearance::System,
             accent,
             pal,
-            |cx| set_appearance(cx, Appearance::System),
-        ))
-        .into_any_element()
+            Appearance::System,
+        ),
+    ])
 }
 
 /// Which scheme a mode card's thumbnail paints.
@@ -164,7 +175,7 @@ fn mode_card(
     selected: bool,
     accent: Hsla,
     pal: Palette,
-    on_click: impl Fn(&mut App) + 'static,
+    appearance: Appearance,
 ) -> impl IntoElement {
     let thumb = div()
         .w(px(104.))
@@ -199,11 +210,12 @@ fn mode_card(
             ),
         });
 
-    v_flex()
-        .id(id)
+    ChoiceCard::new(id, label.clone())
+        .selected(selected)
         .gap(px(6.))
         .items_center()
         .cursor_pointer()
+        .focus_visible(move |style| style.focus_ring(pal))
         .child(thumb)
         .child(
             h_flex()
@@ -212,33 +224,33 @@ fn mode_card(
                 .child(radio_dot(selected, accent, pal))
                 .child(div().text_body().child(label)),
         )
-        .on_click(move |_, _, cx| on_click(cx))
+        .on_click(move |_, _, cx| set_appearance(cx, appearance))
 }
 
 /// The app-icon picker: one card per icon, each showing a render of the
 /// compiled icon rather than its artwork, so the choice looks like what macOS
 /// will draw.
-fn icon_picker(pal: Palette, cx: &App) -> AnyElement {
-    let current = cx
-        .try_global::<AppState>()
-        .map_or_else(AppIcon::default, |state| state.app_settings().app_icon);
+fn icon_picker(cx: &App) -> gpui::Div {
+    let pal = theme::palette(cx);
+    let current =
+        AppState::try_read(cx).map_or_else(AppIcon::default, |state| state.app_settings().app_icon);
     let accent = cx.theme().primary;
     h_flex()
         .gap_4()
         .items_start()
         .children(AppIcon::ALL.map(|icon| icon_card(icon, current == icon, accent, pal)))
-        .into_any_element()
 }
 
 /// One icon card: the preview above a radio + label, ringed when it is the icon
 /// the app is wearing.
 fn icon_card(icon: AppIcon, selected: bool, accent: Hsla, pal: Palette) -> impl IntoElement {
-    let preview = app_icon::preview(icon);
-    v_flex()
-        .id(SharedString::from(icon.to_string()))
+    let preview = icon.preview();
+    ChoiceCard::new(SharedString::from(icon.to_string()), icon_label(icon))
+        .selected(selected)
         .gap(px(6.))
         .items_center()
         .cursor_pointer()
+        .focus_visible(move |style| style.focus_ring(pal))
         .child(
             div()
                 .size(px(80.))
@@ -251,7 +263,7 @@ fn icon_card(icon: AppIcon, selected: bool, accent: Hsla, pal: Palette) -> impl 
                 // No preview means a bundle built before this icon existed;
                 // the card stays, empty, rather than shifting the row.
                 .when_some(preview, |this, path| {
-                    this.child(img(path).size(px(64.)))
+                    this.child(crate::services::assets::ScaledImage::exact(path, 64., 64.))
                 }),
         )
         .child(
@@ -261,9 +273,7 @@ fn icon_card(icon: AppIcon, selected: bool, accent: Hsla, pal: Palette) -> impl 
                 .child(radio_dot(selected, accent, pal))
                 .child(div().text_body().child(icon_label(icon))),
         )
-        .on_click(move |_, _, cx| {
-            cx.update_global::<AppState, _>(|state, _| state.set_app_icon(icon));
-        })
+        .on_click(move |_, _, cx| AppState::apply(cx, |state| state.commit_app_icon(icon)))
 }
 
 /// What an icon is called in the picker. Proper nouns, so they are not
@@ -350,34 +360,60 @@ fn radio_dot(selected: bool, accent: Hsla, pal: Palette) -> impl IntoElement {
 /// `None` — defer to the active theme's own radius — rather than a fixed 6px, so
 /// it neither mis-highlights under themes with a different radius nor traps the
 /// user away from the theme default.
-fn radius_segment(cx: &App) -> AnyElement {
-    let current = cx
-        .try_global::<AppState>()
-        .and_then(|s| s.app_settings().ui_radius);
+fn radius_segment(cx: &App) -> ButtonGroup {
+    let current = AppState::try_read(cx).and_then(|s| s.app_settings().ui_radius);
     let options: [Option<u8>; 3] = [Some(0), None, Some(12)];
     ButtonGroup::new("corner-radius")
         .outline()
         .child(
             Button::new("radius-sharp")
-                .label(tr!("Sharp"))
-                .selected(current == Some(0)),
+                .label(tr!("common.sharp"))
+                .selected(current == Some(0))
+                .selected_segment(current == Some(0), cx),
         )
         .child(
             Button::new("radius-default")
-                .label(tr!("Default"))
-                .selected(current.is_none()),
+                .label(tr!("common.default"))
+                .selected(current.is_none())
+                .selected_segment(current.is_none(), cx),
         )
         .child(
             Button::new("radius-round")
-                .label(tr!("Round"))
-                .selected(current == Some(12)),
+                .label(tr!("appearance.round"))
+                .selected(current == Some(12))
+                .selected_segment(current == Some(12), cx),
         )
         .on_click(move |clicks, _, cx| {
             if let Some(&ix) = clicks.first() {
                 set_radius(cx, options[ix]);
             }
         })
-        .into_any_element()
+}
+
+/// The supported interface-scale presets. Keeping this finite makes every
+/// layout state reviewable and avoids arbitrary values that can render a
+/// window unusable.
+fn scale_segment(cx: &App) -> ButtonGroup {
+    let current =
+        AppState::try_read(cx).map_or_else(UiScale::default, |state| state.app_settings().ui_scale);
+    ButtonGroup::new("interface-scale")
+        .outline()
+        .children(UiScale::ALL.map(|scale| {
+            Button::new(("interface-scale", u32::from(scale.percent())))
+                .label(format!("{}%", scale.percent()))
+                .selected(current == scale)
+                .selected_segment(current == scale, cx)
+        }))
+        .on_click(|clicks, _, cx| {
+            let Some(scale) = clicks
+                .first()
+                .and_then(|index| UiScale::ALL.get(*index))
+                .copied()
+            else {
+                return;
+            };
+            set_scale(cx, scale);
+        })
 }
 
 /// Filter chips + the theme grid. Each card previews the theme's own colours
@@ -386,9 +422,9 @@ fn theme_picker(
     view: &Entity<SettingsView>,
     theme_search: &Entity<InputState>,
     filter: ThemeFilter,
-    pal: Palette,
     cx: &App,
-) -> AnyElement {
+) -> gpui::Div {
+    let pal = theme::palette(cx);
     let active = cx.theme().theme_name().clone();
     let query = theme_search.read(cx).value().trim().to_lowercase();
     // Collect just the preview colours per theme (small + `Copy`), so the 1.8 KB
@@ -416,28 +452,25 @@ fn theme_picker(
             .collect()
     };
 
-    let grid = if themes.is_empty() {
-        div()
-            .text_body()
-            .text_color(pal.text_muted)
-            .child(tr!("No themes match “%{query}”.", query => query))
-            .into_any_element()
-    } else {
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .children(
-                themes
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (name, mode, swatch))| {
-                        let selected = name == active;
-                        theme_card(i, name, mode, swatch, selected, pal)
-                    }),
-            )
-            .into_any_element()
-    };
+    let no_matches = themes.is_empty();
+    let grid = div()
+        .when(no_matches, |grid| {
+            grid.text_body()
+                .text_color(pal.text_muted)
+                .child(tr!("appearance.no_themes_match_query", query => query))
+        })
+        .when(!no_matches, |grid| {
+            // Columns share the page width, so the grid ends where the filter
+            // row above it ends at every interface scale. The Settings window
+            // cannot shrink below the width four columns were sized for.
+            grid.grid()
+                .grid_cols(4)
+                .gap_2()
+                .children(themes.into_iter().map(|(name, mode, swatch)| {
+                    let selected = name == active;
+                    theme_card(name, mode, swatch, selected, pal)
+                }))
+        });
 
     v_flex()
         .w_full()
@@ -460,7 +493,7 @@ fn theme_picker(
                         .child(filter_chip(
                             view,
                             "filter-all",
-                            tr!("All"),
+                            tr!("common.all"),
                             ThemeFilter::All,
                             filter,
                             pal,
@@ -468,7 +501,7 @@ fn theme_picker(
                         .child(filter_chip(
                             view,
                             "filter-light",
-                            tr!("Light"),
+                            tr!("common.light"),
                             ThemeFilter::Light,
                             filter,
                             pal,
@@ -476,7 +509,7 @@ fn theme_picker(
                         .child(filter_chip(
                             view,
                             "filter-dark",
-                            tr!("Dark"),
+                            tr!("appearance.dark"),
                             ThemeFilter::Dark,
                             filter,
                             pal,
@@ -484,15 +517,13 @@ fn theme_picker(
                 )
                 .child(
                     div().w(px(200.)).flex_shrink_0().child(
-                        Input::new(theme_search)
-                            .small()
+                        control_input(theme_search)
                             .cleanable(true)
                             .prefix(IconName::Search),
                     ),
                 ),
         )
         .child(grid)
-        .into_any_element()
 }
 
 /// Resolve a theme config's colours into a concrete [`ThemeColor`] for its
@@ -521,7 +552,6 @@ struct Swatch {
 }
 
 fn theme_card(
-    index: usize,
     name: SharedString,
     mode: ThemeMode,
     swatch: Swatch,
@@ -530,15 +560,14 @@ fn theme_card(
 ) -> impl IntoElement {
     let dark = mode.is_dark();
     let stored = name.clone();
-    v_flex()
-        .id(SharedString::from(format!("theme-{index}")))
-        .w(px(132.))
+    ChoiceCard::new((ElementId::from("theme"), name.clone()), name.clone())
+        .selected(selected)
         .p(px(8.))
         .gap_2()
         .rounded(pal.card_radius)
         .border_1()
         .border_color(if selected { swatch.primary } else { pal.border })
-        .bg(pal.surface)
+        .bg(pal.panel)
         .shadow_xs()
         .cursor_pointer()
         .hover(move |style| {
@@ -549,6 +578,7 @@ fn theme_card(
                 style.border_color(pal.text_muted)
             }
         })
+        .focus_visible(move |style| style.focus_ring(pal))
         .active(gpui::Styled::shadow_2xs)
         .child(
             v_flex()
@@ -584,6 +614,7 @@ fn theme_card(
                 .gap_1()
                 .child(
                     div()
+                        .min_w_0()
                         .overflow_hidden()
                         .text_caption()
                         .text_color(pal.text_primary)
@@ -594,25 +625,29 @@ fn theme_card(
                         .flex_shrink_0()
                         .text_size(px(9.))
                         .text_color(pal.text_muted)
-                        .child(if dark { tr!("Dark") } else { tr!("Light") }),
+                        .child(if dark {
+                            tr!("appearance.dark")
+                        } else {
+                            tr!("common.light")
+                        }),
                 ),
         )
         .on_click(move |_, _, cx| {
             let chosen = stored.to_string();
-            cx.update_global::<AppState, _>(move |s, _| {
-                s.set_theme(dark, Some(chosen.clone()));
+            AppState::apply(cx, move |s| {
+                let events = s.commit_theme(mode, Some(chosen.clone()));
                 // Picking a theme configures the light or dark *slot*. Only pin
                 // the mode when the user has already chosen an explicit
                 // Light/Dark mode — a "Follow System" preference must survive so
                 // configuring (say) the dark slot doesn't force the whole app to
                 // dark.
                 if s.app_settings().appearance != Appearance::System {
-                    s.set_appearance(if dark {
-                        Appearance::Dark
-                    } else {
-                        Appearance::Light
-                    });
+                    return events.and(s.commit_appearance(match mode {
+                        ThemeMode::Light => Appearance::Light,
+                        ThemeMode::Dark => Appearance::Dark,
+                    }));
                 }
+                events
             });
             theme::apply_from_settings(None, cx);
         })
@@ -630,24 +665,24 @@ fn filter_chip(
 ) -> impl IntoElement {
     let selected = value == current;
     let view = view.clone();
-    div()
-        .id(id)
+    ChoiceCard::new(id, label.clone())
+        .selected(selected)
         .px_3()
         .py_1()
         .rounded_full()
-        .border_1()
+        .selected_border(selected, pal)
+        .selected_fill(selected)
         .text_caption()
         .cursor_pointer()
         .map(|this| {
             if selected {
-                this.border_color(pal.text_primary)
-                    .text_color(pal.text_primary)
+                this.text_color(pal.text_primary)
             } else {
-                this.border_color(pal.border)
-                    .text_color(pal.text_muted)
+                this.text_color(pal.text_muted)
                     .hover(|h| h.border_color(pal.text_muted))
             }
         })
+        .focus_visible(move |h| h.focus_ring(pal))
         .child(label)
         .on_click(move |_, _, cx| {
             view.update(cx, |this, cx| {
