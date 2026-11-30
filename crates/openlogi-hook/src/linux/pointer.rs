@@ -255,29 +255,6 @@ mod tests {
         verify_focus_and_popup(&conn, root, client, expected);
     }
 
-    #[test]
-    #[ignore = "requires Xvfb; starts its own isolated X server, never uses DISPLAY"]
-    fn idle_desktop_lookup_budget() {
-        let server = XServer::start();
-        let (conn, root) = server.connect();
-        conn.warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, 1, 1)
-            .unwrap()
-            .check()
-            .unwrap();
-        let session = PointerPollSession { conn, root };
-
-        let mut query_calls = 0_u32;
-        let mut lookup_calls = 0_u32;
-        for _ in 0_u32..10 {
-            assert!(session.cursor_position().is_some());
-            query_calls += 1;
-        }
-        assert!(session.pointer_context().is_some());
-        lookup_calls += 1;
-        assert_eq!(query_calls, 10);
-        assert_eq!(lookup_calls, 1);
-    }
-
     fn verify_focus_and_popup(
         conn: &RustConnection,
         root: Window,

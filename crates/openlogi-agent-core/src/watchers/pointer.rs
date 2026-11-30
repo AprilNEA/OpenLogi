@@ -19,6 +19,14 @@ const SAMPLE_INTERVAL: Duration = Duration::from_millis(50);
 /// pointer-selected press rather than sending it to the wrong window.
 const STILL_CURSOR_REFRESH: Duration = Duration::from_millis(500);
 
+#[cfg(test)]
+const SESSION_OPEN_BACKOFF_INITIAL: Duration = Duration::from_millis(1);
+
+#[cfg(not(test))]
+const SESSION_OPEN_BACKOFF_INITIAL: Duration = Duration::from_millis(500);
+
+const SESSION_OPEN_BACKOFF_MAX: Duration = Duration::from_secs(30);
+
 /// Decides which cursor samples pay for a window lookup.
 ///
 /// A sample is a cheap position read; a lookup is the window-server and
@@ -51,6 +59,106 @@ impl LookupSchedule {
     }
 }
 
+trait PointerPollBackend {
+    fn cursor_position(&mut self) -> Option<CursorPosition>;
+    fn pointer_context(&mut self) -> PointerContext;
+    /// `true` when this sample paid for a new connection (ephemeral path).
+    fn opened_connection_for_cursor_sample(&mut self);
+}
+
+#[cfg(target_os = "linux")]
+struct HookSessionBackend(openlogi_hook::PointerPollSession);
+
+#[cfg(target_os = "linux")]
+impl PointerPollBackend for HookSessionBackend {
+    fn cursor_position(&mut self) -> Option<CursorPosition> {
+        self.0.cursor_position()
+    }
+
+    fn pointer_context(&mut self) -> PointerContext {
+        self.0.pointer_context().unwrap_or(PointerContext {
+            app: None,
+            target: PointerTarget::Unavailable,
+        })
+    }
+
+    fn opened_connection_for_cursor_sample(&mut self) {}
+}
+
+#[cfg(not(target_os = "linux"))]
+struct EphemeralBackend;
+
+#[cfg(not(target_os = "linux"))]
+impl PointerPollBackend for EphemeralBackend {
+    fn cursor_position(&mut self) -> Option<CursorPosition> {
+        openlogi_hook::cursor_position()
+    }
+
+    fn pointer_context(&mut self) -> PointerContext {
+        openlogi_hook::pointer_context()
+    }
+
+    fn opened_connection_for_cursor_sample(&mut self) {}
+}
+
+fn poll_tick(
+    schedule: &mut LookupSchedule,
+    backend: &mut dyn PointerPollBackend,
+    tx: &watch::Sender<PointerContext>,
+    now: Instant,
+) {
+    backend.opened_connection_for_cursor_sample();
+    let cursor = backend.cursor_position();
+    if schedule.admit(cursor, now) {
+        let current = backend.pointer_context();
+        publish_if_changed(tx, current);
+    }
+}
+
+fn run_poll_loop(
+    tx: &watch::Sender<PointerContext>,
+    backend: &mut dyn PointerPollBackend,
+    keep_running: impl Fn() -> bool,
+) {
+    let mut schedule = LookupSchedule::default();
+    while keep_running() {
+        poll_tick(&mut schedule, backend, tx, Instant::now());
+        thread::sleep(SAMPLE_INTERVAL);
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn await_pointer_session(
+    tx: &watch::Sender<PointerContext>,
+    open_session: &mut impl FnMut() -> Option<Box<dyn PointerPollBackend>>,
+) -> Option<Box<dyn PointerPollBackend>> {
+    let mut open_backoff = SESSION_OPEN_BACKOFF_INITIAL;
+    loop {
+        if tx.is_closed() {
+            return None;
+        }
+        if let Some(backend) = open_session() {
+            return Some(backend);
+        }
+        warn!("could not open X11 pointer poll session — retrying");
+        thread::sleep(open_backoff);
+        open_backoff = open_backoff.saturating_mul(2).min(SESSION_OPEN_BACKOFF_MAX);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_linux_pointer_watcher(
+    tx: &watch::Sender<PointerContext>,
+    mut open_session: impl FnMut() -> Option<Box<dyn PointerPollBackend>>,
+) {
+    while !tx.is_closed() {
+        let Some(mut backend) = await_pointer_session(tx, &mut open_session) else {
+            return;
+        };
+        run_poll_loop(tx, backend.as_mut(), || !tx.is_closed());
+    }
+}
+
 /// Observe the window or desktop under the pointer. Only context transitions
 /// are published; pointer motion within one window does not rebuild mappings.
 /// Native queries never run on the input callback, and a slow consumer retains
@@ -78,36 +186,16 @@ pub fn spawn() -> watch::Receiver<PointerContext> {
     rx
 }
 
-#[cfg(target_os = "linux")]
 fn run_pointer_watcher(tx: &watch::Sender<PointerContext>) {
-    let Some(session) = openlogi_hook::pointer_poll_session() else {
-        warn!("could not open X11 pointer poll session — pointer context remains unidentified");
-        return;
-    };
-    let mut schedule = LookupSchedule::default();
-    while !tx.is_closed() {
-        let now = Instant::now();
-        let cursor = session.cursor_position();
-        if schedule.admit(cursor, now) {
-            let current = session.pointer_context().unwrap_or(PointerContext {
-                app: None,
-                target: PointerTarget::Unavailable,
-            });
-            publish_if_changed(tx, current);
-        }
-        thread::sleep(SAMPLE_INTERVAL);
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn run_pointer_watcher(tx: &watch::Sender<PointerContext>) {
-    let mut schedule = LookupSchedule::default();
-    while !tx.is_closed() {
-        if schedule.admit(openlogi_hook::cursor_position(), Instant::now()) {
-            let current = openlogi_hook::pointer_context();
-            publish_if_changed(tx, current);
-        }
-        thread::sleep(SAMPLE_INTERVAL);
+    #[cfg(target_os = "linux")]
+    run_linux_pointer_watcher(tx, || {
+        openlogi_hook::pointer_poll_session()
+            .map(|session| Box::new(HookSessionBackend(session)) as Box<dyn PointerPollBackend>)
+    });
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut backend = EphemeralBackend;
+        run_poll_loop(tx, &mut backend, || !tx.is_closed());
     }
 }
 
@@ -123,14 +211,102 @@ fn publish_if_changed(tx: &watch::Sender<PointerContext>, current: PointerContex
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::{Duration, Instant},
+    };
 
     use openlogi_hook::CursorPosition;
 
-    use super::{LookupSchedule, STILL_CURSOR_REFRESH};
+    #[cfg(any(target_os = "linux", test))]
+    use super::await_pointer_session;
+    use super::{
+        LookupSchedule, PointerContext, PointerPollBackend, PointerTarget, STILL_CURSOR_REFRESH,
+        poll_tick,
+    };
 
     const HERE: CursorPosition = CursorPosition { x: 10.0, y: 20.0 };
     const THERE: CursorPosition = CursorPosition { x: 11.0, y: 20.0 };
+
+    const DESKTOP: PointerContext = PointerContext {
+        app: None,
+        target: PointerTarget::Desktop,
+    };
+
+    #[derive(Debug)]
+    struct RecordingBackend {
+        connection_opens: u32,
+        cursor_samples: u32,
+        context_lookups: u32,
+        open_connection_per_cursor_sample: bool,
+        position: CursorPosition,
+    }
+
+    impl RecordingBackend {
+        fn persistent_session() -> Self {
+            Self {
+                connection_opens: 1,
+                cursor_samples: 0,
+                context_lookups: 0,
+                open_connection_per_cursor_sample: false,
+                position: HERE,
+            }
+        }
+
+        fn ephemeral_cursor_samples() -> Self {
+            Self {
+                connection_opens: 0,
+                cursor_samples: 0,
+                context_lookups: 0,
+                open_connection_per_cursor_sample: true,
+                position: HERE,
+            }
+        }
+    }
+
+    impl PointerPollBackend for RecordingBackend {
+        fn cursor_position(&mut self) -> Option<CursorPosition> {
+            self.cursor_samples += 1;
+            Some(self.position)
+        }
+
+        fn pointer_context(&mut self) -> PointerContext {
+            self.context_lookups += 1;
+            DESKTOP
+        }
+
+        fn opened_connection_for_cursor_sample(&mut self) {
+            if self.open_connection_per_cursor_sample {
+                self.connection_opens += 1;
+            }
+        }
+    }
+
+    fn assert_idle_desktop_budget(backend: &RecordingBackend) {
+        assert_eq!(
+            backend.connection_opens, 1,
+            "idle desktop should reuse one X11 connection for sampling"
+        );
+        assert_eq!(backend.cursor_samples, 10);
+        assert_eq!(backend.context_lookups, 1);
+    }
+
+    fn run_idle_ticks(
+        backend: &mut RecordingBackend,
+        tx: &tokio::sync::watch::Sender<PointerContext>,
+        ticks: u32,
+    ) {
+        let mut schedule = LookupSchedule::default();
+        let start = Instant::now();
+        for step in 0..ticks {
+            poll_tick(
+                &mut schedule,
+                backend,
+                tx,
+                start + Duration::from_millis(u64::from(step) * 50),
+            );
+        }
+    }
 
     #[test]
     fn first_sample_is_looked_up() {
@@ -167,19 +343,51 @@ mod tests {
 
     #[test]
     fn idle_desktop_lookup_budget() {
-        let start = Instant::now();
+        let (tx, _rx) = tokio::sync::watch::channel(PointerContext {
+            app: None,
+            target: PointerTarget::Unavailable,
+        });
+        let mut backend = RecordingBackend::persistent_session();
+        run_idle_ticks(&mut backend, &tx, 10);
+        assert_idle_desktop_budget(&backend);
+    }
+
+    #[test]
+    fn idle_desktop_lookup_budget_rejects_ephemeral_cursor_connections() {
+        let (tx, _rx) = tokio::sync::watch::channel(PointerContext {
+            app: None,
+            target: PointerTarget::Unavailable,
+        });
+        let mut backend = RecordingBackend::ephemeral_cursor_samples();
+        run_idle_ticks(&mut backend, &tx, 10);
+        assert_ne!(
+            backend.connection_opens, 1,
+            "per-sample connections should violate the idle-desktop budget"
+        );
+        assert_eq!(backend.connection_opens, 10);
+    }
+
+    #[test]
+    fn pointer_session_open_failure_recovers() {
+        let (tx, rx) = tokio::sync::watch::channel(PointerContext {
+            app: None,
+            target: PointerTarget::Unavailable,
+        });
+        let attempts = AtomicUsize::new(0);
+        let mut backend =
+            await_pointer_session(&tx, &mut || {
+                if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+                    None
+                } else {
+                    Some(Box::new(RecordingBackend::persistent_session())
+                        as Box<dyn PointerPollBackend>)
+                }
+            })
+            .expect("watcher did not recover from open failure");
+        assert_eq!(attempts.load(Ordering::Relaxed), 2);
         let mut schedule = LookupSchedule::default();
-        let mut query_calls = 0_u32;
-        let mut lookup_calls = 0_u32;
-        for step in 0_u32..10 {
-            let now = start + Duration::from_millis(u64::from(step) * 50);
-            query_calls += 1;
-            if schedule.admit(Some(HERE), now) {
-                lookup_calls += 1;
-            }
-        }
-        assert_eq!(query_calls, 10);
-        assert_eq!(lookup_calls, 1);
+        poll_tick(&mut schedule, backend.as_mut(), &tx, Instant::now());
+        assert_eq!(rx.borrow().target, PointerTarget::Desktop);
     }
 
     #[test]
