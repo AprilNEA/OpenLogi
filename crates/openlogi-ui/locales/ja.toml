@@ -751,7 +751,7 @@ custom_color = "カスタムカラー"
 [action_ring]
 actions_ring = "アクションリング"
 action_ring_description = "ポインタの周囲に表示する8つのアクションを設定します。"
-arrange_hint = "Drag an action onto another to swap them, or between two to move it there."
+arrange_hint = "アクションを別のアクションの上にドラッグすると入れ替え、2つの間にドラッグするとそこへ移動します。"
 drop_swap_with = "%{name} と入れ替え"
 drop_move_here = "ここに移動"
 enable_ring = "Show ring on button press"

@@ -751,7 +751,7 @@ custom_color = "自訂顏色"
 [action_ring]
 actions_ring = "動作環"
 action_ring_description = "設定顯示在指標周圍的八個動作。"
-arrange_hint = "Drag an action onto another to swap them, or between two to move it there."
+arrange_hint = "將動作拖到另一個動作上可互換位置，拖到兩個動作之間可移到該處。"
 drop_swap_with = "與「%{name}」互換"
 drop_move_here = "移到這裡"
 enable_ring = "Show ring on button press"

@@ -751,7 +751,7 @@ custom_color = "Egen farve"
 [action_ring]
 actions_ring = "Handlingsring"
 action_ring_description = "Konfigurer de otte handlinger, der vises omkring markøren."
-arrange_hint = "Drag an action onto another to swap them, or between two to move it there."
+arrange_hint = "Træk en handling hen på en anden for at bytte dem, eller mellem to for at flytte den dertil."
 drop_swap_with = "Byt med %{name}"
 drop_move_here = "Flyt hertil"
 enable_ring = "Show ring on button press"

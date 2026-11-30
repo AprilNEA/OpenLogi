@@ -751,7 +751,7 @@ custom_color = "Власний колір"
 [action_ring]
 actions_ring = "Кільце дій"
 action_ring_description = "Налаштуйте вісім дій, що показуються навколо курсора."
-arrange_hint = "Drag an action onto another to swap them, or between two to move it there."
+arrange_hint = "Перетягніть дію на іншу, щоб поміняти їх місцями, або між двома, щоб перемістити її туди."
 drop_swap_with = "Поміняти з «%{name}»"
 drop_move_here = "Перемістити сюди"
 enable_ring = "Show ring on button press"

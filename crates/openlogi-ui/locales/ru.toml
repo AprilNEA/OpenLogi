@@ -751,7 +751,7 @@ custom_color = "Свой цвет"
 [action_ring]
 actions_ring = "Кольцо действий"
 action_ring_description = "Настройте восемь действий, отображаемых вокруг указателя."
-arrange_hint = "Drag an action onto another to swap them, or between two to move it there."
+arrange_hint = "Перетащите действие на другое, чтобы поменять их местами, или между двумя, чтобы переместить его туда."
 drop_swap_with = "Поменять с «%{name}»"
 drop_move_here = "Переместить сюда"
 enable_ring = "Show ring on button press"

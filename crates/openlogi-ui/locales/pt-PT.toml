@@ -751,7 +751,7 @@ custom_color = "Cor personalizada"
 [action_ring]
 actions_ring = "Anel de ações"
 action_ring_description = "Configure as oito ações apresentadas à volta do ponteiro."
-arrange_hint = "Drag an action onto another to swap them, or between two to move it there."
+arrange_hint = "Arraste uma ação para cima de outra para as trocar ou entre duas para a mover para lá."
 drop_swap_with = "Trocar com %{name}"
 drop_move_here = "Mover para aqui"
 enable_ring = "Show ring on button press"
