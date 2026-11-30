@@ -26,7 +26,8 @@ use super::carousel::Carousel;
 use super::choice_card::ChoiceCard;
 use super::commit_slider::{CommitSlider, SliderRange};
 use super::components::{
-    MenuRow, PanelCard, Pill, PresetChip, ProfileTab, Toggle, stacked_row, toggle_row,
+    MenuRow, PanelCard, Pill, PresetChip, ProfileTab, Toggle, segment_track, stacked_row,
+    toggle_row,
 };
 use super::slider_row::{SliderRow, disabled_track};
 use super::status::{retry_line, status_line};
@@ -402,9 +403,7 @@ impl ComponentGallery {
         gallery_panel(
             "ProfileTab",
             IconName::Eye,
-            h_flex()
-                .gap_2()
-                .flex_wrap()
+            segment_track(pal)
                 .child(
                     ProfileTab::new("gallery-profile-default", "Default")
                         .selected(self.profile_selected == 0)
