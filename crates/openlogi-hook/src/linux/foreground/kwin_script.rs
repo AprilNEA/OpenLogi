@@ -155,17 +155,14 @@ impl Shared {
         self.register_observer(publish, || {});
     }
 
-    /// Run `interleave`, install `publish`, then announce until the announcement
-    /// matches the cache.
+    /// Install `publish`, then announce the focused class.
     ///
-    /// `interleave` is the gap where focus can change after a snapshot was
-    /// readable and before that snapshot is announced. The announcement is the
-    /// class current *after* the gap, repeated until a later push no longer
-    /// changes it. Announcing the pre-gap snapshot instead would give that
-    /// stale class the higher version and replace the window the user just
-    /// focused.
+    /// `interleave` runs after the callback is installed and after a snapshot
+    /// is read, before that snapshot is announced. A push in the gap publishes
+    /// the new class itself. This function must not announce the snapshot it
+    /// read: the hub numbers publishes in call order, so a stale snapshot
+    /// announced afterwards would replace the newer class.
     fn register_observer(&self, publish: Option<PublishAppId>, interleave: impl FnOnce()) {
-        interleave();
         {
             let mut state = self.lock();
             state.publish.clone_from(&publish);
@@ -173,16 +170,20 @@ impl Shared {
         let Some(publish) = publish else {
             return;
         };
-        let mut announced = None;
-        let mut settled = false;
+        let mut interleave = Some(interleave);
         loop {
+            let snapshot = self.app_id();
+            if let Some(gap) = interleave.take() {
+                gap();
+            }
             let current = self.app_id();
-            if settled && announced == current {
+            if current != snapshot {
+                continue;
+            }
+            publish(current.clone());
+            if self.app_id() == current {
                 return;
             }
-            settled = true;
-            announced.clone_from(&current);
-            publish(current);
         }
     }
 }
@@ -552,6 +553,7 @@ pub(super) fn candidate() -> Option<Box<dyn FrontmostSource>> {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
 
@@ -653,22 +655,25 @@ mod tests {
         assert_eq!(frontmost(&cached), None);
     }
 
-    /// The hub versions each publish in call order, so announcing a snapshot
-    /// read *before* a focus change replaces the newer window. The interleave
-    /// is that gap: `org.kde.kcalc` becomes focused before the callback is
-    /// installed, and the announcement is the only publish.
-    ///
-    /// Announcing the pre-gap class (`org.kde.konsole`) instead of the class
-    /// current after the gap leaves Konsole as the frontmost app.
+    /// The hub versions each publish in call order. The interleave is the gap
+    /// after the callback is installed and after Konsole is read, before that
+    /// snapshot is announced. The push publishes KCalc first (version 1).
+    /// Announcing the pre-gap snapshot afterwards would give Konsole the higher
+    /// version and leave it as the frontmost app.
     #[test]
     fn observer_start_vs_focus_push() {
         let (_receiver, cached) = receiver();
         cached.set_focus(Focus::Window("org.kde.konsole".to_owned()));
-        let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let version = Arc::new(AtomicU64::new(0));
+        let seen: Arc<Mutex<Vec<(u64, Option<String>)>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&seen);
+        let numbers = Arc::clone(&version);
         let during = Arc::clone(&cached);
         cached.register_observer(
-            Some(Arc::new(move |app| sink.lock().unwrap().push(app))),
+            Some(Arc::new(move |app| {
+                let assigned = numbers.fetch_add(1, Ordering::Relaxed) + 1;
+                sink.lock().unwrap().push((assigned, app));
+            })),
             || {
                 Receiver {
                     cached: Arc::clone(&during),
@@ -677,9 +682,16 @@ mod tests {
             },
         );
 
+        let published = seen.lock().unwrap();
+        let winning = published.iter().max_by_key(|(assigned, _)| *assigned);
         assert_eq!(
-            seen.lock().unwrap().last().cloned(),
+            winning.map(|(_, app)| app.clone()),
             Some(Some("org.kde.kcalc".to_owned()))
+        );
+        assert!(
+            published
+                .iter()
+                .any(|(_, app)| app.as_deref() == Some("org.kde.kcalc"))
         );
         assert_eq!(frontmost(&cached), Some("org.kde.kcalc".to_owned()));
     }
