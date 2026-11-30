@@ -329,6 +329,7 @@ fn device_list_row(
     view: gpui::Entity<AppView>,
     pal: Palette,
 ) -> BaseButton {
+    const PHOTO_H: f32 = 68.;
     let record = &state.devices()[idx];
     let active = idx == active_idx;
     let connectivity = Connectivity::new(record.is_online(), agent_live(state));
@@ -356,7 +357,7 @@ fn device_list_row(
             div()
                 .relative()
                 .w(px(120.))
-                .h(px(68.))
+                .h(px(PHOTO_H))
                 .flex_none()
                 .flex()
                 .items_center()

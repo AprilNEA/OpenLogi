@@ -4,6 +4,36 @@ Durable "why we did it this way" records that are not obvious from the code.
 Add a dated entry when a non-obvious architectural or dependency decision is
 made or revisited.
 
+## 2026-11: The virtual HID keyboard reports Apple's vendor ID
+
+The virtual keyboard first set no vendor or product ID, so both read as 0.
+Built-in keyboards on the FIFO transport report the same: on a `Mac17,9`
+running macOS 27, `Apple Internal Keyboard / Trackpad` has `VendorID` 0 and
+`ProductID` 0. Karabiner-Elements identifies a device by these IDs. It gave
+both keyboards the identifiers `{"is_keyboard": true}`, listed them as one
+device, grabbed both, and applied the built-in keyboard's simple
+modifications to OpenLogi's keys. Its re-posted keys also come from
+Karabiner's own virtual keyboard, so the hook's product-name check no longer
+recognises them as OpenLogi's output. Older built-in keyboards on the SPI
+transport report Apple's vendor ID and a product ID, which is why the clash
+appears only on some Macs.
+
+- **Vendor ID `0x05AC`, product ID `0x4F4C`.** OpenLogi owns no USB vendor
+  ID. Karabiner-Elements' virtual keyboard reports Apple's (`0x05AC`, product
+  591), and OpenLogi follows that convention. Logitech's ID would make
+  `openlogi-hid` open the device as a HID++ candidate.
+- **A product ID no Apple keyboard driver claims.** `AppleHIDKeyboard.kext`
+  binds its keyboard drivers to specific Apple product IDs, 591 among them,
+  which is why Karabiner chose it. `0x4F4C` ("OL" in ASCII) is in neither the
+  USB ID database's Apple list nor any macOS 27 driver personality, so the
+  device keeps the generic HID event driver it had without IDs. A unit test
+  rejects zero IDs, Logitech's vendor ID and the product IDs those
+  personalities list.
+- **Apple may ship a product with this ID.** That risk comes with borrowing
+  Apple's vendor ID. If it happens, pick another unused ID.
+- **With distinct IDs, Karabiner-Elements users can ignore the device.** It
+  appears as its own keyboard (`vendor_id` 1452, `product_id` 20300).
+
 ## 2026-11: Only Logitech nodes raise hotplug events
 
 The native backend's `watch` used to report every HID node the host added or
@@ -325,9 +355,10 @@ creates one at arming and sends shortcut keys through it.
 - **A boot keyboard without outputs.** The descriptor has the modifier bitmap,
   a reserved byte and six key slots: an eight-byte input report without a
   report ID. It declares no LED report, because a device without a dispatch
-  queue receives no output reports. The properties set only the descriptor
-  and `Product`. Without a vendor ID, `openlogi-hid`'s Logitech filter never
-  opens the device.
+  queue receives no output reports. The properties set the descriptor,
+  `Product`, and since 2026-11 a vendor and product ID (see "The virtual HID
+  keyboard reports Apple's vendor ID"). The vendor ID is not Logitech's, so
+  `openlogi-hid`'s Logitech filter never opens the device.
 - **A key is released on the path that pressed it.** A key without a HID usage,
   a press beyond six keys, and an up edge whose down edge the device did not
   carry all go out as `CGEvent`s. A tap reports its release before it returns,
@@ -414,10 +445,24 @@ window that heard the pointer drew a ring of its own.
   When the windows are stacked on one display, the last to hear the pointer
   is the one on top, the only one a click can reach. A window that loses the
   ring also drops its hovered slot.
+- **GNOME needs the companion extension for ring shortcuts.** On GNOME the
+  fallback ring is an ordinary window, so Mutter gives it keyboard focus when
+  it maps ([#1826](https://github.com/AprilNEA/OpenLogi/issues/1826)). The
+  ring itself needs only the pointer, but a slot shortcut (Copy, Paste, Back,
+  ...) goes to the focused window. Without help those shortcuts reach the ring
+  instead of the application. The
+  [`openlogi-frontmost@openlogi.dev`](../../crates/openlogi-hook/gnome-shell-extension/README.md)
+  extension hands keyboard focus back to the window that was focused before
+  the ring. `MetaWindow.focus()` does not raise, so the ring stays on top and
+  keeps pointer input. The same extension publishes focused-window WM_CLASS for
+  per-app profiles and skips GNOME's opening animation for ring windows
+  ([#1210](https://github.com/AprilNEA/OpenLogi/issues/1210)). Install it from
+  the extension README; with the extension disabled, GNOME ring shortcuts and
+  per-app switching on native Wayland apps do not work.
 
 Verified with unit tests and a GPUI test that opens two ring windows for one
-ring. Nobody has run the Wayland paths on screen yet. CI builds and tests
-them on Linux.
+ring. Node.js regression tests cover the extension's focus hand-back. Nobody
+has run the Wayland paths on screen yet. CI builds and tests them on Linux.
 
 ## 2026-10: The lock-key indicator follows Logi Options+ 2.8, without Fn Lock
 
