@@ -59,8 +59,9 @@ pub(crate) use live::{
     set_dpi_target as set_g700_dpi_target, set_report_rate as set_g700_report_rate,
 };
 pub use profiles::{
-    DpiSave, G700Job, G700Sync, PROFILE_PAGES, activate_g700_profile_on, check_g700_edit,
-    read_g700_played_profile_on, read_g700_profiles_on, sync_g700_on,
+    DpiSave, G700Edit, G700Job, G700Sync, PROFILE_PAGES, activate_g700_profile_on, check_g700_edit,
+    read_g700_played_page_on, read_g700_played_profile_on, read_g700_profiles_on,
+    resolve_g700_edit_on, sync_g700_on,
 };
 
 /// One page read of a [`G700MemoryDump`].

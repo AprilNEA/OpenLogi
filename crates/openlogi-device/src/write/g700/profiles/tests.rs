@@ -14,8 +14,8 @@ use super::super::sim::{
     Flash, button, dumped, first_bindings, g700, named_profile_page, only_reads, profile_page,
 };
 use super::{
-    DpiSave, G700Job, G700Sync, activate_g700_profile_on, check_g700_edit, read_g700_profiles_on,
-    sync_g700_on,
+    DpiSave, G700Edit, G700Job, G700Sync, activate_g700_profile_on, check_g700_edit,
+    read_g700_profiles_on, resolve_g700_edit_on, sync_g700_on,
 };
 use crate::SharedChannel;
 use crate::channel::route::DeviceRoute;
@@ -56,11 +56,16 @@ fn profile(n: u8) -> ProfileIndex {
     ProfileIndex::new(n).unwrap()
 }
 
+/// Resolve each of `edits` against the mouse as it is, then run them.
 async fn edit(shared: &SharedChannel, edits: Vec<FlashProfileEdit>) -> Result<G700Sync, G700Error> {
+    let mut resolved = VecDeque::new();
+    for edit in &edits {
+        resolved.push_back(resolve_g700_edit_on(shared, edit).await?);
+    }
     sync_g700_on(
         shared,
         &mut G700Job {
-            edits: edits.into(),
+            edits: resolved,
             ..G700Job::default()
         },
     )
@@ -446,7 +451,7 @@ async fn the_last_enabled_profile_is_never_disabled() {
     let (shared, handle, flash) = g700(flash).await;
 
     let mut job = G700Job {
-        edits: VecDeque::from([FlashProfileEdit::Disable(profile(1))]),
+        edits: VecDeque::from([G700Edit::Disable { page: 4 }]),
         ..G700Job::default()
     };
     let result = sync_g700_on(&shared, &mut job).await;
@@ -519,14 +524,14 @@ async fn a_failed_edit_stops_the_job_and_keeps_the_rest_queued() {
     let (shared, handle, flash) = g700(dumped()).await;
     let mut job = G700Job {
         edits: VecDeque::from([
-            FlashProfileEdit::Rename {
-                profile: profile(1),
+            G700Edit::Rename {
+                page: 2,
                 name: "Работа".into(),
             },
             // Page 5 holds a profile, but outside the profile pages.
-            FlashProfileEdit::Enable { page: 5 },
-            FlashProfileEdit::Rename {
-                profile: profile(2),
+            G700Edit::Enable { page: 5 },
+            G700Edit::Rename {
+                page: 3,
                 name: "Игры".into(),
             },
         ]),
@@ -580,11 +585,14 @@ async fn a_dpi_save_lands_in_the_mode_the_mouse_was_in_and_the_live_values_stay(
     let synced = sync_g700_on(
         &shared,
         &mut G700Job {
-            dpi: Some(DpiSave {
-                from: dpi(800),
-                to: dpi(1000),
-            }),
-            rate: Some(ReportRate::new(1000)),
+            dpi: BTreeMap::from([(
+                PLAYED_PAGE,
+                DpiSave {
+                    from: dpi(800),
+                    to: dpi(1000),
+                },
+            )]),
+            rate: BTreeMap::from([(PLAYED_PAGE, ReportRate::new(1000))]),
             ..G700Job::default()
         },
     )
@@ -614,10 +622,13 @@ async fn a_dpi_save_from_a_dpi_no_mode_holds_writes_nothing() {
     let synced = sync_g700_on(
         &shared,
         &mut G700Job {
-            dpi: Some(DpiSave {
-                from: dpi(850),
-                to: dpi(1000),
-            }),
+            dpi: BTreeMap::from([(
+                PLAYED_PAGE,
+                DpiSave {
+                    from: dpi(850),
+                    to: dpi(1000),
+                },
+            )]),
             ..G700Job::default()
         },
     )
@@ -713,10 +724,13 @@ async fn a_dpi_save_finds_a_mode_stored_at_another_step_of_the_same_dpi() {
     let synced = sync_g700_on(
         &shared,
         &mut G700Job {
-            dpi: Some(DpiSave {
-                from: dpi(200),
-                to: dpi(1000),
-            }),
+            dpi: BTreeMap::from([(
+                PLAYED_PAGE,
+                DpiSave {
+                    from: dpi(200),
+                    to: dpi(1000),
+                },
+            )]),
             ..G700Job::default()
         },
     )
@@ -725,4 +739,90 @@ async fn a_dpi_save_finds_a_mode_stored_at_another_step_of_the_same_dpi() {
 
     assert!(synced.written);
     assert_eq!(page(&flash, 4).dpi_modes[0].x, raw_from_dpi(1000));
+}
+
+/// An edit asked of a slot keeps its profile when an earlier queued edit
+/// moves the slots up.
+#[tokio::test]
+async fn a_queued_edit_keeps_its_profile_when_the_slots_move() {
+    let (shared, _handle, flash) = g700(dumped()).await;
+    let rename = resolve_g700_edit_on(
+        &shared,
+        &FlashProfileEdit::Rename {
+            profile: profile(3),
+            name: "Игры".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rename,
+        G700Edit::Rename {
+            page: 4,
+            name: "Игры".into()
+        }
+    );
+    let disable = resolve_g700_edit_on(&shared, &FlashProfileEdit::Disable(profile(1)))
+        .await
+        .unwrap();
+
+    sync_g700_on(
+        &shared,
+        &mut G700Job {
+            edits: VecDeque::from([disable, rename]),
+            ..G700Job::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(directory_pages(&flash), [3, 4]);
+    assert_eq!(page(&flash, 4).name().as_deref(), Some("Игры"));
+    assert_eq!(page(&flash, 3).name().as_deref(), Some("Профиль 2"));
+}
+
+/// A rate set while the mouse played one profile is saved to that profile,
+/// though the mouse plays another by the time the job runs.
+#[tokio::test]
+async fn a_save_lands_on_the_profile_played_when_it_was_asked() {
+    let (shared, _handle, flash) = g700(dumped()).await;
+    // Page 3 played when the rate was set; the profile button moved the
+    // mouse to page 4 before the job ran.
+    let synced = sync_g700_on(
+        &shared,
+        &mut G700Job {
+            rate: BTreeMap::from([(3, ReportRate::new(1000))]),
+            ..G700Job::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(synced.written);
+    assert_eq!(page(&flash, 3).report_interval_millis, 1);
+    assert_eq!(
+        page(&flash, 4).report_interval_millis,
+        2,
+        "the played one is untouched"
+    );
+}
+
+#[tokio::test]
+async fn dpi_modes_are_aimed_at_the_played_page_when_asked() {
+    let (shared, _handle, _flash) = g700(dumped()).await;
+    let resolved = resolve_g700_edit_on(&shared, &FlashProfileEdit::DpiModes(vec![dpi(800)]))
+        .await
+        .unwrap();
+    assert_eq!(
+        resolved,
+        G700Edit::DpiModes {
+            page: PLAYED_PAGE,
+            modes: vec![dpi(800)]
+        }
+    );
+    let refused = resolve_g700_edit_on(&shared, &FlashProfileEdit::Activate(profile(1))).await;
+    assert!(
+        matches!(refused, Err(G700Error::NotAFlashEdit)),
+        "{refused:?}"
+    );
 }
