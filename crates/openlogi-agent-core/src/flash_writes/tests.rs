@@ -935,7 +935,9 @@ async fn flash_worker_panic_completion_boundary() {
     );
     assert_eq!(writes.state(&route(1)).write, FlashWrite::Idle);
     let started = Instant::now();
-    writes.shutdown().await;
+    tokio::time::timeout(SETTLE_BUDGET * 2, writes.shutdown())
+        .await
+        .expect("the exit waits on a job that died writing");
     assert!(
         started.elapsed() < SETTLE_BUDGET,
         "the exit did not wait out the budget"
