@@ -9,12 +9,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    CameraControls, CameraStreamMode, Config, DeviceIdentity, DisableKey, LightSettings, Lighting,
-    MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift, ThumbwheelSensitivity,
+    CameraControls, CameraStreamMode, Config, DeviceIdentity, DisableKey, GKeyOwner, GamingKeyMode,
+    LightSettings, Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift,
+    ThumbwheelSensitivity,
 };
 use crate::binding::{
-    Action, ActionRingConfig, ActionRingIcon, ActionRingSlot, Binding, ButtonId, GamingLayout,
-    KeypadPage, RingAction, default_binding_on,
+    Action, ActionRingConfig, ActionRingIcon, ActionRingSize, ActionRingSlot, Binding, ButtonId,
+    GKeyProfile, GamingLayout, KeypadPage, RingAction, default_binding_on,
 };
 use crate::hid::{Dpi, PointerSpeed, ReportRate};
 
@@ -27,8 +28,7 @@ impl Config {
     pub fn stored_bindings(&self, device_key: &str) -> BTreeMap<ButtonId, Binding> {
         self.devices
             .get(device_key)
-            .map(|d| d.bindings.clone())
-            .unwrap_or_default()
+            .map_or_else(Default::default, |d| d.bindings.clone())
     }
 
     /// Records `binding` for `button` on `device_key`, creating the device
@@ -49,8 +49,7 @@ impl Config {
     pub fn action_ring(&self, device_key: &str) -> ActionRingConfig {
         self.devices
             .get(device_key)
-            .map(|device| device.action_ring.clone())
-            .unwrap_or_default()
+            .map_or_else(Default::default, |device| device.action_ring.clone())
     }
 
     /// Enable or disable `device_key`'s Actions Ring.
@@ -69,6 +68,15 @@ impl Config {
             .or_default()
             .action_ring
             .haptics = enabled;
+    }
+
+    /// Set how large `device_key`'s Actions Ring is drawn.
+    pub fn set_action_ring_size(&mut self, device_key: &str, size: ActionRingSize) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .action_ring
+            .size = size;
     }
 
     /// Replace or clear one slot in the default Actions Ring layout.
@@ -107,8 +115,7 @@ impl Config {
     pub fn dpi_presets(&self, device_key: &str) -> Vec<Dpi> {
         self.devices
             .get(device_key)
-            .map(|d| d.dpi_presets.clone())
-            .unwrap_or_default()
+            .map_or_else(Default::default, |d| d.dpi_presets.clone())
     }
 
     /// Replace the DPI preset list for `device_key`. Pass an empty `Vec` to
@@ -209,8 +216,7 @@ impl Config {
     pub fn camera_profiles(&self, device_key: &str) -> BTreeMap<String, CameraControls> {
         self.devices
             .get(device_key)
-            .map(|d| d.camera_profiles.clone())
-            .unwrap_or_default()
+            .map_or_else(Default::default, |d| d.camera_profiles.clone())
     }
 
     /// Save (or overwrite) a custom camera profile for `device_key`.
@@ -307,6 +313,39 @@ impl Config {
             .entry(device_key.to_string())
             .or_default()
             .disabled_keys = Some(disabled_keys);
+    }
+
+    /// The physical device keys that should follow `keyboard_key` when its
+    /// Easy-Switch channel changes.
+    #[must_use]
+    pub fn host_switch_targets(&self, keyboard_key: &str) -> &[String] {
+        self.devices
+            .get(keyboard_key)
+            .map_or(&[], |device| device.host_switch_targets.as_slice())
+    }
+
+    /// Add one physical device to `keyboard_key`'s linked Easy-Switch group.
+    /// Linking a device again is a no-op and keeps the target order already
+    /// stored in the configuration.
+    pub fn link_host_switch_target(&mut self, keyboard_key: &str, target_key: &str) {
+        let targets = &mut self
+            .devices
+            .entry(keyboard_key.to_string())
+            .or_default()
+            .host_switch_targets;
+        if !targets.iter().any(|target| target == target_key) {
+            targets.push(target_key.to_string());
+        }
+    }
+
+    /// Remove one physical device from `keyboard_key`'s linked Easy-Switch
+    /// group. Unlinking a device that is not linked is a no-op.
+    pub fn unlink_host_switch_target(&mut self, keyboard_key: &str, target_key: &str) {
+        if let Some(device) = self.devices.get_mut(keyboard_key) {
+            device
+                .host_switch_targets
+                .retain(|target| target != target_key);
+        }
     }
 
     /// Return `device_key` to unmanaged Disable Keys state.
@@ -416,6 +455,63 @@ impl Config {
             .entry(device_key.to_string())
             .or_default()
             .force_sensing = Some(force);
+    }
+
+    /// Who runs `device_key`'s G1–G5.
+    #[must_use]
+    pub fn g_key_owner(&self, device_key: &str) -> GKeyOwner {
+        self.devices
+            .get(device_key)
+            .map_or_else(Default::default, |device| device.g_key_owner)
+    }
+
+    /// Record who runs `device_key`'s G1–G5.
+    pub fn set_g_key_owner(&mut self, device_key: &str, owner: GKeyOwner) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .g_key_owner = owner;
+    }
+
+    /// What `device_key`'s M1–M3 and MR do while OpenLogi owns its gaming
+    /// cluster.
+    #[must_use]
+    pub fn gaming_key_mode(&self, device_key: &str) -> GamingKeyMode {
+        self.devices
+            .get(device_key)
+            .map_or_else(Default::default, |device| device.gaming_key_mode)
+    }
+
+    /// The name the user gave `device_key`'s G-key `profile`, if any.
+    #[must_use]
+    pub fn g_key_profile_name(&self, device_key: &str, profile: GKeyProfile) -> Option<&str> {
+        self.devices
+            .get(device_key)?
+            .g_key_profile_names
+            .get(&profile)
+            .map(String::as_str)
+    }
+
+    /// Name `device_key`'s G-key `profile`, trimmed; a blank name removes it.
+    pub fn set_g_key_profile_name(&mut self, device_key: &str, profile: GKeyProfile, name: &str) {
+        let names = &mut self
+            .devices
+            .entry(device_key.to_string())
+            .or_default()
+            .g_key_profile_names;
+        match name.trim() {
+            "" => names.remove(&profile),
+            name => names.insert(profile, name.to_owned()),
+        };
+    }
+
+    /// Record what `device_key`'s M1–M3 and MR do. The bindings of the other
+    /// mode stay stored.
+    pub fn set_gaming_key_mode(&mut self, device_key: &str, mode: GamingKeyMode) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .gaming_key_mode = mode;
     }
 
     /// The G-Shift layer of `device_key`, if not empty.
@@ -658,5 +754,27 @@ impl Config {
             .entry(device_key.to_string())
             .or_default()
             .smooth_wheel = enabled;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn host_switch_target_edits_are_idempotent_and_ordered() {
+        let mut config = Config::ephemeral();
+
+        config.link_host_switch_target("keyboard", "mouse-b");
+        config.link_host_switch_target("keyboard", "mouse-a");
+        config.link_host_switch_target("keyboard", "mouse-b");
+        assert_eq!(
+            config.host_switch_targets("keyboard"),
+            ["mouse-b", "mouse-a"]
+        );
+
+        config.unlink_host_switch_target("keyboard", "mouse-b");
+        config.unlink_host_switch_target("keyboard", "missing");
+        assert_eq!(config.host_switch_targets("keyboard"), ["mouse-a"]);
     }
 }
