@@ -5,7 +5,7 @@
 //! slot names the same device its gallery card does, and a leftover slot is
 //! exactly one the device list folded into a card as a stale pairing.
 
-use openlogi_core::device::DeviceInventory;
+use openlogi_core::device::{DeviceInventory, ReceiverInfo};
 use openlogi_core::hid::{DeviceRoute, ReceiverBrand, ReceiverDescriptor, find_receiver};
 
 use super::devices::DeviceRecord;
@@ -135,6 +135,25 @@ pub(super) fn build_receivers(
                     ),
                 })
                 .collect();
+            for record in records {
+                for route in &record.stale_pairings {
+                    if !route_belongs_to_receiver(&inventory.receiver, route) {
+                        continue;
+                    }
+                    let slot = route_pairing_slot(route);
+                    if slots.iter().any(|known| known.slot == slot) {
+                        continue;
+                    }
+                    slots.push(ReceiverSlot {
+                        slot,
+                        occupant: SlotOccupant::OldPairing {
+                            record_key: record.record_key(),
+                            reported_name: record.display_name.clone(),
+                            route: route.clone(),
+                        },
+                    });
+                }
+            }
             for slot in 1..=capacity.unwrap_or(0) {
                 if !slots.iter().any(|known| known.slot == slot) {
                     slots.push(ReceiverSlot {
@@ -152,6 +171,22 @@ pub(super) fn build_receivers(
             })
         })
         .collect()
+}
+
+fn route_belongs_to_receiver(receiver: &ReceiverInfo, route: &DeviceRoute) -> bool {
+    match route {
+        DeviceRoute::Bolt { receiver_uid, .. } | DeviceRoute::Unifying { receiver_uid, .. } => {
+            receiver.unique_id.as_deref() == Some(receiver_uid.as_str())
+        }
+        DeviceRoute::Direct { .. } | DeviceRoute::RawHid { .. } => false,
+    }
+}
+
+fn route_pairing_slot(route: &DeviceRoute) -> u8 {
+    match route {
+        DeviceRoute::Bolt { slot, .. } | DeviceRoute::Unifying { slot, .. } => *slot,
+        DeviceRoute::Direct { .. } | DeviceRoute::RawHid { .. } => 0,
+    }
 }
 
 /// Name a slot's occupant after the card that represents it: the card on

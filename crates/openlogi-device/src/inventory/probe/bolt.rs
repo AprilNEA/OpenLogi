@@ -117,47 +117,14 @@ pub(in crate::inventory) fn assemble_bolt_probe(
     slot_results: Vec<(PairedDevice, CacheOutcome)>,
 ) -> NodeProbe {
     // The pairing table can retain the same physical unit in more than one
-    // slot after a re-pair. The receiver still counts both occupied slots, so
-    // keep the raw count for probe health, but publish only one route for a
-    // non-zero unit id. Otherwise the Agent, CLI, and GUI all treat an offline
-    // stale slot as a second device. Prefer the online route; ordered slot
-    // results make the lower slot the stable tie-breaker.
+    // slot after a re-pair. Publish every readable slot so `openlogi list` and
+    // Settings → Receivers see the leftovers the receiver still counts. The
+    // desktop folds duplicate identities into one card (#1801); only one route
+    // stays live on that card.
     let readable_slots = slot_results.len();
     let mut paired = Vec::<PairedDevice>::with_capacity(readable_slots);
     let mut outcomes = Vec::with_capacity(readable_slots);
-    let mut by_unit_id = HashMap::<[u8; 4], usize>::new();
     for (device, outcome) in slot_results {
-        let unit_id = match &outcome {
-            CacheOutcome::Fresh(CacheKey::Bolt { unit_id }, _)
-            | CacheOutcome::Update(CacheKey::Bolt { unit_id }, _)
-            | CacheOutcome::Seen(CacheKey::Bolt { unit_id }) => Some(*unit_id),
-            CacheOutcome::Fresh(..)
-            | CacheOutcome::Update(..)
-            | CacheOutcome::Seen(..)
-            | CacheOutcome::Unkeyed => None,
-        };
-        if let Some(unit_id) = unit_id {
-            if let Some(&existing) = by_unit_id.get(&unit_id) {
-                let kept = &mut paired[existing];
-                if device.online && !kept.online {
-                    debug!(
-                        dropped_slot = kept.slot,
-                        kept_slot = device.slot,
-                        "duplicate Bolt pairing identity — keeping online slot"
-                    );
-                    *kept = device;
-                } else {
-                    debug!(
-                        kept_slot = kept.slot,
-                        dropped_slot = device.slot,
-                        "duplicate Bolt pairing identity — suppressing duplicate slot"
-                    );
-                }
-                outcomes.push(outcome);
-                continue;
-            }
-            by_unit_id.insert(unit_id, paired.len());
-        }
         paired.push(device);
         outcomes.push(outcome);
     }

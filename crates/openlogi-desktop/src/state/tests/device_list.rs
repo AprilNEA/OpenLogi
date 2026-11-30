@@ -1160,6 +1160,32 @@ fn a_saved_leftover_slot_does_not_return_as_a_placeholder() {
     assert_eq!(card.stale_pairings, [bolt_slot(2)]);
 }
 
+/// The Bolt probe snapshot may list only occupied slots; after the card fold,
+/// Settings → Receivers must still show each leftover with an unpair action.
+#[test]
+fn bolt_probe_to_receiver_slots_preserves_old_pairings() {
+    use crate::state::SlotOccupant;
+
+    let (state, _commands) = state_with(&[keyboard_pairings(&[2, 3], Some(3))]);
+    let record_key = state.devices()[0].record_key();
+
+    let [receiver] = state.receivers() else {
+        panic!("one receiver: {:?}", state.receivers());
+    };
+    assert_eq!(receiver.used(), 2);
+    assert!(
+        receiver
+            .slots
+            .iter()
+            .any(|slot| slot.slot == 2 && slot.occupant == SlotOccupant::OldPairing {
+                record_key: record_key.clone(),
+                reported_name: "MX MCHNCL".to_string(),
+                route: bolt_slot(2),
+            }),
+        "slot 2 must stay visible as a leftover pairing"
+    );
+}
+
 /// The Receivers page lists all six Bolt slots: the live one as the device,
 /// the folded leftovers as old pairings of it, and the rest as empty.
 #[test]
