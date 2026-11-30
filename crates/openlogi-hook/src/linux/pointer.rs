@@ -112,18 +112,13 @@ impl PointerPollSession {
     pub fn cursor_position(&self) -> Option<CursorPosition> {
         self.cursor_samples
             .set(self.cursor_samples.get().saturating_add(1));
-        let reply = match self.conn.query_pointer(self.root) {
-            Ok(cookie) => match cookie.reply() {
-                Ok(reply) => reply,
-                Err(_) => {
-                    self.broken.set(true);
-                    return None;
-                }
-            },
-            Err(_) => {
-                self.broken.set(true);
-                return None;
-            }
+        let Ok(cookie) = self.conn.query_pointer(self.root) else {
+            self.broken.set(true);
+            return None;
+        };
+        let Ok(reply) = cookie.reply() else {
+            self.broken.set(true);
+            return None;
         };
         Some(CursorPosition {
             x: f64::from(reply.root_x),
