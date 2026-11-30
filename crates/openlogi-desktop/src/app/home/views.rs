@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Rems, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    Styled, Window, div, prelude::FluentBuilder as _, px, rems, rgb,
+    AnyElement, App, Context, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Rems, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _, px, rems, rgb,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
