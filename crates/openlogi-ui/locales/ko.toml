@@ -746,6 +746,7 @@ applying_light_setting = "조명 설정 적용 중…"
 auto_on_with_camera = "카메라 사용 시 자동 켜기"
 camera_light_auto_description = "카메라를 하나라도 사용 중이면 조명을 켜고 모든 카메라가 비활성 상태이면 끕니다."
 keyboard_lighting_description = "OpenLogi가 실행 중일 때 적용되며 키보드에는 저장되지 않습니다."
+custom_color = "사용자 지정 색상"
 
 [action_ring]
 actions_ring = "액션 링"
@@ -1063,3 +1064,9 @@ change_not_reloaded = "저장되었지만 OpenLogi에 아직 적용되지 않았
 camera_in_use = "사용 중"
 camera_idle = "사용 안 함"
 open_camera_preview = "미리 보기 열기…"
+
+[overlay]
+actions_ring_window_title = "OpenLogi 액션 링"
+backlight_window_title = "OpenLogi 백라이트"
+lock_keys_window_title = "OpenLogi 잠금 키"
+notice_window_title = "OpenLogi 알림"

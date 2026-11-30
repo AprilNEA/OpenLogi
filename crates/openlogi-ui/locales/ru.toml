@@ -746,6 +746,7 @@ applying_light_setting = "Применение настройки освещен
 auto_on_with_camera = "Автовключение с камерой"
 camera_light_auto_description = "Включать свет при использовании любой камеры и выключать, когда камеры неактивны."
 keyboard_lighting_description = "Применяется OpenLogi, пока он запущен, и не сохраняется в клавиатуре."
+custom_color = "Свой цвет"
 
 [action_ring]
 actions_ring = "Кольцо действий"
@@ -1063,3 +1064,9 @@ change_not_reloaded = "Сохранено, но ещё не применено �
 camera_in_use = "Используется"
 camera_idle = "Не используется"
 open_camera_preview = "Открыть предпросмотр…"
+
+[overlay]
+actions_ring_window_title = "OpenLogi Кольцо действий"
+backlight_window_title = "OpenLogi Подсветка"
+lock_keys_window_title = "OpenLogi Клавиши блокировки"
+notice_window_title = "OpenLogi Уведомление"
