@@ -56,17 +56,7 @@ impl TelemetryStore {
     /// Drop persisted in-session charging pace so a reopen requires a fresh live step.
     fn reset_persisted_charging_progress(&mut self) {
         for history in self.devices.values_mut() {
-            if matches!(
-                history.phase,
-                BatteryPhase::Charging {
-                    progress: ChargingProgress::Live { .. }
-                        | ChargingProgress::AwaitingLiveStep { .. },
-                }
-            ) {
-                history.phase = BatteryPhase::Charging {
-                    progress: ChargingProgress::Unmeasured,
-                };
-            }
+            history.phase.clear_persisted_charging_pace();
         }
     }
 }
@@ -380,6 +370,22 @@ impl BatteryTelemetry {
 }
 
 impl BatteryPhase {
+    /// Clears a persisted in-session charging pace on app restart. Only
+    /// [`BatteryPhase`] may rewrite charging progress during transitions.
+    fn clear_persisted_charging_pace(&mut self) {
+        if matches!(
+            self,
+            Self::Charging {
+                progress:
+                    ChargingProgress::Live { .. } | ChargingProgress::AwaitingLiveStep { .. },
+            }
+        ) {
+            *self = Self::Charging {
+                progress: ChargingProgress::Unmeasured,
+            };
+        }
+    }
+
     /// Returns the measured charging pace (`minutes per 1%`) only when the device
     /// is in `BatteryPhase::Charging` with confirmed `ChargingProgress::Live`.
     #[must_use]
@@ -677,6 +683,12 @@ fn next_staged_telemetry_path_for_seq(path: &Path, seq: u32) -> PathBuf {
     let mut staged = path.as_os_str().to_owned();
     staged.push(format!(".{}-{seq}.tmp", std::process::id()));
     PathBuf::from(staged)
+}
+
+#[cfg(test)]
+fn peek_staged_telemetry_path(path: &Path) -> PathBuf {
+    let seq = TELEMETRY_STAGED_SEQ.load(Ordering::Relaxed);
+    next_staged_telemetry_path_for_seq(path, seq)
 }
 
 fn write_telemetry_atomic(path: &Path, store: &TelemetryStore) -> std::io::Result<()> {
@@ -1404,7 +1416,10 @@ fn telemetry_path() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
+
+    /// Serializes telemetry persistence tests that share `TELEMETRY_STAGED_SEQ`.
+    static TELEMETRY_PERSISTENCE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     use openlogi_core::config::Config;
     use openlogi_core::device::{
@@ -1884,6 +1899,7 @@ mod tests {
 
     #[test]
     fn atomic_persistence_retains_dirty_on_failure_and_recovers() {
+        let _seq_lock = TELEMETRY_PERSISTENCE_TEST_LOCK.lock().unwrap();
         let temp_dir =
             std::env::temp_dir().join(format!("openlogi-battery-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp_dir);
@@ -1929,10 +1945,9 @@ mod tests {
         assert!(file_path.exists());
 
         // 2. Simulate an interrupted previous staging write left behind plus a failed save
-        // on the next sequence number (by placing a directory at the next per-call staging path).
+        // on the next per-call staging path (block the path the imminent flush will use).
         std::fs::write(&stage_a, b"{\"devices\": {\"serial:test\": ").unwrap();
-        let next_seq = TELEMETRY_STAGED_SEQ.load(Ordering::Relaxed);
-        let blocked_staging = next_staged_telemetry_path_for_seq(&file_path, next_seq);
+        let blocked_staging = peek_staged_telemetry_path(&file_path);
         std::fs::create_dir_all(&blocked_staging).unwrap();
 
         let battery_65 = BatteryInfo {
@@ -2743,6 +2758,7 @@ mod tests {
 
     #[test]
     fn restart_requires_fresh_live_charge_step() {
+        let _seq_lock = TELEMETRY_PERSISTENCE_TEST_LOCK.lock().unwrap();
         let _lock = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
 

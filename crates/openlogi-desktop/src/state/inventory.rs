@@ -213,7 +213,13 @@ impl AppState {
         // tracks the now-current device rather than the old one.
         self.pointer.dpi = self.dpi_for_current();
         self.refresh_binding_projections();
-        self.observe_battery_telemetry();
+        // Settings that affect power profiles are mid-revalidation: the UI keeps
+        // the last `Ready` reading while a fresh HID++ answer is in flight. Wait
+        // for `load_all_*` / observer callbacks instead of learning against stale
+        // backlight or report-rate values.
+        if settings_moved.is_empty() {
+            self.observe_battery_telemetry();
+        }
         // Display state only — the agent runs its own inventory watcher and
         // rebuilds the live binding/DPI maps itself.
         StateEvent::InventoryChanged.into()
