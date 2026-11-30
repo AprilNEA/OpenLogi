@@ -71,26 +71,54 @@ pub fn spawn() -> watch::Receiver<PointerContext> {
     }
     let spawned = thread::Builder::new()
         .name("openlogi-pointer-context".into())
-        .spawn(move || {
-            let mut schedule = LookupSchedule::default();
-            while !tx.is_closed() {
-                if schedule.admit(openlogi_hook::cursor_position(), Instant::now()) {
-                    let current = openlogi_hook::pointer_context();
-                    tx.send_if_modified(|previous| {
-                        if *previous == current {
-                            return false;
-                        }
-                        *previous = current;
-                        true
-                    });
-                }
-                thread::sleep(SAMPLE_INTERVAL);
-            }
-        });
+        .spawn(move || run_pointer_watcher(&tx));
     if let Err(error) = spawned {
         warn!(%error, "could not start pointer context watcher — pointer context remains unidentified");
     }
     rx
+}
+
+#[cfg(target_os = "linux")]
+fn run_pointer_watcher(tx: &watch::Sender<PointerContext>) {
+    let Some(session) = openlogi_hook::pointer_poll_session() else {
+        warn!("could not open X11 pointer poll session — pointer context remains unidentified");
+        return;
+    };
+    let mut schedule = LookupSchedule::default();
+    while !tx.is_closed() {
+        let now = Instant::now();
+        let cursor = session.cursor_position();
+        if schedule.admit(cursor, now) {
+            let current = session.pointer_context().unwrap_or(PointerContext {
+                app: None,
+                target: PointerTarget::Unavailable,
+            });
+            publish_if_changed(tx, current);
+        }
+        thread::sleep(SAMPLE_INTERVAL);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_pointer_watcher(tx: &watch::Sender<PointerContext>) {
+    let mut schedule = LookupSchedule::default();
+    while !tx.is_closed() {
+        if schedule.admit(openlogi_hook::cursor_position(), Instant::now()) {
+            let current = openlogi_hook::pointer_context();
+            publish_if_changed(tx, current);
+        }
+        thread::sleep(SAMPLE_INTERVAL);
+    }
+}
+
+fn publish_if_changed(tx: &watch::Sender<PointerContext>, current: PointerContext) {
+    tx.send_if_modified(|previous| {
+        if *previous == current {
+            return false;
+        }
+        *previous = current;
+        true
+    });
 }
 
 #[cfg(test)]
@@ -135,6 +163,23 @@ mod tests {
         assert!(schedule.admit(Some(HERE), start));
         assert!(schedule.admit(Some(THERE), start + Duration::from_millis(50)));
         assert!(!schedule.admit(Some(THERE), start + Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn idle_desktop_lookup_budget() {
+        let start = Instant::now();
+        let mut schedule = LookupSchedule::default();
+        let mut query_calls = 0_u32;
+        let mut lookup_calls = 0_u32;
+        for step in 0_u32..10 {
+            let now = start + Duration::from_millis(u64::from(step) * 50);
+            query_calls += 1;
+            if schedule.admit(Some(HERE), now) {
+                lookup_calls += 1;
+            }
+        }
+        assert_eq!(query_calls, 10);
+        assert_eq!(lookup_calls, 1);
     }
 
     #[test]

@@ -42,7 +42,7 @@ pub use openlogi_core::scroll::ScrollDelta;
 mod pointer;
 pub use pointer::{
     PointerContext, PointerTarget, pointer_context, pointer_context_supported,
-    pointer_target_is_focused,
+    pointer_poll_session, pointer_target_is_focused,
 };
 
 mod probe;

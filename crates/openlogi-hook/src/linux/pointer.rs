@@ -5,7 +5,7 @@ use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, Window};
 use x11rb::rust_connection::RustConnection;
 
 use super::foreground::{SessionKind, detect_session_kind, x11::window_app_id};
-use crate::{ForegroundApp, PointerContext, PointerTarget};
+use crate::{CursorPosition, ForegroundApp, PointerContext, PointerTarget};
 
 pub(crate) fn pointer_context_supported() -> bool {
     detect_session_kind() == SessionKind::X11
@@ -42,6 +42,43 @@ pub(crate) fn pointer_context() -> Option<PointerContext> {
     let (conn, screen) = RustConnection::connect(None).ok()?;
     let root = conn.setup().roots[screen].root;
     context_on_connection(&conn, root)
+}
+
+/// One open X11 connection for repeated cursor samples and window lookups.
+///
+/// [`crate::cursor_position`] opens a new connection (via the foreground
+/// backend) on every call; keeping this session for the pointer watcher
+/// avoids that overhead on idle X11 desktops.
+#[must_use]
+pub struct PointerPollSession {
+    conn: RustConnection,
+    root: Window,
+}
+
+impl PointerPollSession {
+    #[must_use]
+    pub fn open() -> Option<Self> {
+        if detect_session_kind() != SessionKind::X11 {
+            return None;
+        }
+        let (conn, screen) = RustConnection::connect(None).ok()?;
+        let root = conn.setup().roots[screen].root;
+        Some(Self { conn, root })
+    }
+
+    #[must_use]
+    pub fn cursor_position(&self) -> Option<CursorPosition> {
+        let reply = self.conn.query_pointer(self.root).ok()?.reply().ok()?;
+        Some(CursorPosition {
+            x: f64::from(reply.root_x),
+            y: f64::from(reply.root_y),
+        })
+    }
+
+    #[must_use]
+    pub fn pointer_context(&self) -> Option<PointerContext> {
+        context_on_connection(&self.conn, self.root)
+    }
 }
 
 fn context_on_connection(conn: &RustConnection, root: Window) -> Option<PointerContext> {
@@ -216,6 +253,29 @@ mod tests {
         );
 
         verify_focus_and_popup(&conn, root, client, expected);
+    }
+
+    #[test]
+    #[ignore = "requires Xvfb; starts its own isolated X server, never uses DISPLAY"]
+    fn idle_desktop_lookup_budget() {
+        let server = XServer::start();
+        let (conn, root) = server.connect();
+        conn.warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, 1, 1)
+            .unwrap()
+            .check()
+            .unwrap();
+        let session = PointerPollSession { conn, root };
+
+        let mut query_calls = 0_u32;
+        let mut lookup_calls = 0_u32;
+        for _ in 0_u32..10 {
+            assert!(session.cursor_position().is_some());
+            query_calls += 1;
+        }
+        assert!(session.pointer_context().is_some());
+        lookup_calls += 1;
+        assert_eq!(query_calls, 10);
+        assert_eq!(lookup_calls, 1);
     }
 
     fn verify_focus_and_popup(
