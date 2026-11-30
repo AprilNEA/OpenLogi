@@ -692,7 +692,7 @@ fn handle_flash_button(
     // device, so the press carries the pointer context without a button scope.
     let (binding, pointer) = hooks.try_read().map_or((None, None), |maps| {
         (
-            maps.flash_binding(number),
+            maps.flash_binding(number.number()),
             maps.pointer.as_ref().map(PointerSelection::unscoped_press),
         )
     });
