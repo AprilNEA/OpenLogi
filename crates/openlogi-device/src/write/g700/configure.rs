@@ -128,6 +128,12 @@ pub enum G700Error {
         /// How many profiles the directory lists.
         enabled: usize,
     },
+    /// The directory no longer lists the profile an edit was aimed at.
+    #[error("page {page} holds no listed profile")]
+    NotListed {
+        /// The page.
+        page: u8,
+    },
     /// A profile has no DPI mode at this index.
     #[error("there is no DPI mode {mode}: a profile has {DPI_MODE_COUNT}")]
     NoSuchDpiMode {

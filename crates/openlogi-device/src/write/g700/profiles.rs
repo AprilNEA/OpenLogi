@@ -75,8 +75,8 @@ const _: () = assert!(
 /// and the metadata marker and name (bytes `64..128`).
 const LISTING_CHUNKS: [u8; 6] = [0, 8, 32, 40, 48, 56];
 
-/// A save of a DPI set live to the profile the mouse plays: the DPI mode
-/// that held `from` takes `to`. Coalesced saves keep the first `from`.
+/// A save of a DPI set live to a profile: the DPI mode that held `from`
+/// takes `to`. Coalesced saves keep the first `from`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DpiSave {
     /// The DPI the mouse ran at before the live change — the value of the
@@ -86,22 +86,62 @@ pub struct DpiSave {
     pub to: Dpi,
 }
 
+/// A profile edit aimed at the flash page of the profile it names, fixed
+/// when the edit was asked ([`resolve_g700_edit_on`]). A directory slot
+/// moves when an earlier profile is disabled, and the profile the mouse
+/// plays changes with its profile button; a page does neither, so a queued
+/// edit cannot land on another profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum G700Edit {
+    /// List the profile stored on this page again.
+    Enable {
+        /// The page.
+        page: u8,
+    },
+    /// Stop listing the profile on this page.
+    Disable {
+        /// The page.
+        page: u8,
+    },
+    /// Rename the profile on this page.
+    Rename {
+        /// The page.
+        page: u8,
+        /// Its new name.
+        name: String,
+    },
+    /// Store a copy of the profile on this page, and list it.
+    Duplicate {
+        /// The page.
+        page: u8,
+    },
+    /// Replace the DPI modes of the profile on this page.
+    DpiModes {
+        /// The page.
+        page: u8,
+        /// The modes, in order; those past the list are turned off.
+        modes: Vec<Dpi>,
+    },
+}
+
 /// What one flash job brings a G700 to, applied in this order: the profile
 /// edits, then the played profile's DPI and report-rate saves together with
-/// its button bindings, in one page write. Only the played profile's
-/// bindings are ever written: each profile keeps its own, and one the mouse
-/// does not play waits until it does.
+/// its button bindings, in one page write, then the saves asked of other
+/// profiles. Only the played profile's bindings are ever written: each
+/// profile keeps its own, and one the mouse does not play waits until it
+/// does.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct G700Job {
     /// Profile edits, oldest first. Each is removed once it is done, so a
     /// job that fails holds the edit that failed first, then the ones not
-    /// tried. [`FlashProfileEdit::Activate`] is not a flash write and is
-    /// refused here.
-    pub edits: VecDeque<FlashProfileEdit>,
-    /// The live DPI to save to the played profile.
-    pub dpi: Option<DpiSave>,
-    /// The report rate to save to the played profile.
-    pub rate: Option<ReportRate>,
+    /// tried.
+    pub edits: VecDeque<G700Edit>,
+    /// The live DPI to save, by the page of the profile the mouse played
+    /// when it was set.
+    pub dpi: BTreeMap<u8, DpiSave>,
+    /// The report rate to save, by the page of the profile the mouse played
+    /// when it was set.
+    pub rate: BTreeMap<u8, ReportRate>,
     /// What each profile's configuration asks of its buttons, by the flash
     /// page the profile is stored on. A page with no request — no OpenLogi
     /// configuration — keeps its bindings as they are.
@@ -138,6 +178,64 @@ pub fn check_g700_edit(edit: &FlashProfileEdit) -> Result<(), G700Error> {
         | FlashProfileEdit::Disable(_)
         | FlashProfileEdit::Duplicate(_) => Ok(()),
     }
+}
+
+/// The page-aimed form of `edit` on the G700 behind `shared` as it is now:
+/// a slot becomes the page it lists, [`FlashProfileEdit::DpiModes`] the page
+/// of the profile the mouse plays. Refuses what [`check_g700_edit`] refuses,
+/// [`FlashProfileEdit::Activate`], which is no flash edit, and a slot the
+/// directory does not list. Read-only.
+pub async fn resolve_g700_edit_on(
+    shared: &SharedChannel,
+    edit: &FlashProfileEdit,
+) -> Result<G700Edit, G700Error> {
+    check_g700_edit(edit)?;
+    let slot = |profile: ProfileIndex| usize::from(profile.get().get() - 1);
+    let link = || async {
+        G700Link::on_shared(shared)
+            .await?
+            .ok_or(G700Error::Device(WriteError::DeviceNotFound))
+    };
+    let page_of = |profile: ProfileIndex| async move {
+        let directory = read_directory_head(&link().await?).await?;
+        directory
+            .entries()
+            .get(slot(profile))
+            .map(|entry| entry.page)
+            .ok_or(G700Error::NoSuchProfile {
+                index: profile.get().get() - 1,
+                enabled: directory.entries().len(),
+            })
+    };
+    Ok(match edit {
+        FlashProfileEdit::Activate(_) => return Err(G700Error::NotAFlashEdit),
+        FlashProfileEdit::Enable { page } => G700Edit::Enable { page: *page },
+        FlashProfileEdit::Disable(profile) => G700Edit::Disable {
+            page: page_of(*profile).await?,
+        },
+        FlashProfileEdit::Rename { profile, name } => G700Edit::Rename {
+            page: page_of(*profile).await?,
+            name: name.clone(),
+        },
+        FlashProfileEdit::Duplicate(profile) => G700Edit::Duplicate {
+            page: page_of(*profile).await?,
+        },
+        FlashProfileEdit::DpiModes(modes) => G700Edit::DpiModes {
+            page: played_page(&link().await?)
+                .await?
+                .ok_or(G700Error::NoPlayedProfile)?,
+            modes: modes.clone(),
+        },
+    })
+}
+
+/// The flash page of the profile the G700 behind `shared` plays, `None` for
+/// its factory profile: what a save of a live setting is aimed at.
+pub async fn read_g700_played_page_on(shared: &SharedChannel) -> Result<Option<u8>, G700Error> {
+    let link = G700Link::on_shared(shared)
+        .await?
+        .ok_or(G700Error::Device(WriteError::DeviceNotFound))?;
+    played_page(&link).await
 }
 
 /// The raw sensor step of each of `modes`, which must be one to
@@ -439,16 +537,9 @@ pub async fn sync_g700_on(
     for (slot, binding) in profile.bindings.iter_mut().zip(&plan.bindings) {
         *slot = wire_binding(*binding);
     }
-    if let Some(save) = job.dpi {
-        save_dpi(&mut profile, save);
-    }
-    if let Some(rate) = job.rate {
-        if let Some(interval) = interval_of_rate(rate) {
-            profile.report_interval_millis = interval.millis();
-        } else {
-            warn!(%rate, "no profile interval for this rate — not saved");
-        }
-    }
+    let played_dpi = job.dpi.get(&entry.page).copied();
+    let played_rate = job.rate.get(&entry.page).copied();
+    save_pointer(&mut profile, played_dpi, played_rate);
     let page = profile.to_page();
     if page != base {
         info!(
@@ -462,22 +553,73 @@ pub async fn sync_g700_on(
         written = true;
     }
 
+    job.dpi.remove(&entry.page);
+    job.rate.remove(&entry.page);
+    written |= save_elsewhere(&link, entries, job).await?;
+
     if written && started_on == Some(entry.page) {
-        let resolution = job.dpi.map_or(live_resolution, |save| {
+        let resolution = played_dpi.map_or(live_resolution, |save| {
             let raw = u16::from(raw_from_dpi(save.to.into_inner()));
             Resolution { x: raw, y: raw }
         });
-        let interval = job.rate.and_then(interval_of_rate).unwrap_or(live_interval);
+        let interval = played_rate
+            .and_then(interval_of_rate)
+            .unwrap_or(live_interval);
         restore_live(&link, resolution, interval).await;
     }
-    job.dpi = None;
-    job.rate = None;
     Ok(G700Sync {
         profile: u8::try_from(played).ok(),
         page: Some(entry.page),
         plan,
         written,
     })
+}
+
+/// Applies a DPI and a report-rate save to `profile`.
+fn save_pointer(profile: &mut G700Profile, dpi: Option<DpiSave>, rate: Option<ReportRate>) {
+    if let Some(save) = dpi {
+        save_dpi(profile, save);
+    }
+    if let Some(rate) = rate {
+        if let Some(interval) = interval_of_rate(rate) {
+            profile.report_interval_millis = interval.millis();
+        } else {
+            warn!(%rate, "no profile interval for this rate — not saved");
+        }
+    }
+}
+
+/// Writes the saves `job` still holds — those of profiles the mouse no
+/// longer plays — to their own pages, and empties them. A page the directory
+/// no longer lists is left alone. Returns whether a page was written.
+async fn save_elsewhere(
+    link: &G700Link,
+    entries: &[DirectoryEntry],
+    job: &mut G700Job,
+) -> Result<bool, G700Error> {
+    let (chan, index) = (link.chan(), link.device_index());
+    let pages: BTreeSet<u8> = job.dpi.keys().chain(job.rate.keys()).copied().collect();
+    let mut written = false;
+    for page in pages {
+        let dpi = job.dpi.remove(&page);
+        let rate = job.rate.remove(&page);
+        if !entries.iter().any(|entry| entry.page == page) {
+            debug!(page, "a save for a profile no longer listed — dropped");
+            continue;
+        }
+        let base = read_trusted(chan, index, page).await?;
+        let mut profile = G700Profile::parse(&base);
+        save_pointer(&mut profile, dpi, rate);
+        let content = profile.to_page();
+        if content != base {
+            info!(page, "saving to a G700 profile the mouse no longer plays");
+            g700::memory_writer(chan, index)
+                .write_page(page, &content)
+                .await?;
+            written = true;
+        }
+    }
+    Ok(written)
 }
 
 /// The page of the profile the mouse plays, `None` for its factory profile.
@@ -542,49 +684,40 @@ fn save_dpi(profile: &mut G700Profile, save: DpiSave) {
 }
 
 /// One profile edit, to its end.
-async fn apply_edit(link: &G700Link, edit: &FlashProfileEdit) -> Result<(), G700Error> {
-    check_g700_edit(edit)?;
+async fn apply_edit(link: &G700Link, edit: &G700Edit) -> Result<(), G700Error> {
     let (chan, index) = (link.chan(), link.device_index());
     let directory = g700::parse_directory(&read_trusted(chan, index, DIRECTORY_PAGE).await?);
     let current = current_profile(link).await?;
-    let entry_of = |profile: ProfileIndex| {
-        let position = usize::from(profile.get().get() - 1);
+    let position_of = |page: u8| {
         directory
             .entries()
-            .get(position)
-            .copied()
-            .ok_or(G700Error::NoSuchProfile {
-                index: profile.get().get() - 1,
-                enabled: directory.entries().len(),
-            })
+            .iter()
+            .position(|entry| entry.page == page)
+            .ok_or(G700Error::NotListed { page })
     };
     match edit {
-        FlashProfileEdit::Activate(_) => Err(G700Error::NotAFlashEdit),
-        FlashProfileEdit::Rename { profile, name } => {
-            let entry = entry_of(*profile)?;
-            let mut stored = G700Profile::parse(&read_trusted(chan, index, entry.page).await?);
+        G700Edit::Rename { page, name } => {
+            position_of(*page)?;
+            let mut stored = G700Profile::parse(&read_trusted(chan, index, *page).await?);
             stored.set_name(name).map_err(G700Error::InvalidName)?;
-            info!(page = entry.page, "renaming a G700 profile");
+            info!(page, "renaming a G700 profile");
             g700::memory_writer(chan, index)
-                .write_page(entry.page, &stored.to_page())
+                .write_page(*page, &stored.to_page())
                 .await?;
             Ok(())
         }
-        FlashProfileEdit::DpiModes(modes) => {
-            write_dpi_modes(link, &directory, current, modes).await
+        G700Edit::DpiModes { page, modes } => {
+            position_of(*page)?;
+            write_dpi_modes(link, *page, modes).await
         }
-        FlashProfileEdit::Disable(profile) => {
-            let position = usize::from(profile.get().get() - 1);
-            entry_of(*profile)?;
+        G700Edit::Disable { page } => {
+            let position = position_of(*page)?;
             if directory.entries().len() <= 1 {
                 return Err(G700Error::LastProfile);
             }
             let changed = directory
                 .without(position)
-                .ok_or(G700Error::NoSuchProfile {
-                    index: profile.get().get() - 1,
-                    enabled: directory.entries().len(),
-                })?;
+                .ok_or(G700Error::NotListed { page: *page })?;
             let played = played_entry(current, directory.entries());
             let play = match played {
                 // The disabled profile played: the one before it plays
@@ -594,10 +727,10 @@ async fn apply_edit(link: &G700Link, edit: &FlashProfileEdit) -> Result<(), G700
                 Some(played) => played,
                 None => 0,
             };
-            info!(position, "disabling a G700 profile");
+            info!(page, "disabling a G700 profile");
             write_directory(link, &changed, play).await
         }
-        FlashProfileEdit::Enable { page } => {
+        G700Edit::Enable { page } => {
             if !PROFILE_PAGES.contains(page) {
                 return Err(G700Error::NotAStoredProfile { page: *page });
             }
@@ -615,25 +748,18 @@ async fn apply_edit(link: &G700Link, edit: &FlashProfileEdit) -> Result<(), G700
             info!(page, "enabling a G700 profile");
             write_directory(link, &changed, play).await
         }
-        FlashProfileEdit::Duplicate(profile) => {
-            let source = entry_of(*profile)?;
+        G700Edit::Duplicate { page } => {
+            let source = directory.entries()[position_of(*page)?];
             duplicate_profile(link, &directory, current, source).await
         }
     }
 }
 
-/// Replaces the DPI modes of the profile the mouse plays with `modes`.
-async fn write_dpi_modes(
-    link: &G700Link,
-    directory: &ProfileDirectory,
-    current: CurrentProfile,
-    modes: &[Dpi],
-) -> Result<(), G700Error> {
+/// Replaces the DPI modes of the profile on `page` with `modes`.
+async fn write_dpi_modes(link: &G700Link, page: u8, modes: &[Dpi]) -> Result<(), G700Error> {
     let (chan, index) = (link.chan(), link.device_index());
     let steps = dpi_mode_steps(modes)?;
-    let position = played_entry(current, directory.entries()).ok_or(G700Error::NoPlayedProfile)?;
-    let entry = directory.entries()[position];
-    let mut stored = G700Profile::parse(&read_trusted(chan, index, entry.page).await?);
+    let mut stored = G700Profile::parse(&read_trusted(chan, index, page).await?);
     for (position, mode) in stored.dpi_modes.iter_mut().enumerate() {
         let raw = steps.get(position).copied().unwrap_or(0);
         mode.x = raw;
@@ -643,9 +769,9 @@ async fn write_dpi_modes(
     if default < DPI_MODE_COUNT && default >= steps.len() {
         stored.default_dpi_mode = 0;
     }
-    info!(page = entry.page, "writing a G700 profile's DPI modes");
+    info!(page, "writing a G700 profile's DPI modes");
     g700::memory_writer(chan, index)
-        .write_page(entry.page, &stored.to_page())
+        .write_page(page, &stored.to_page())
         .await?;
     Ok(())
 }

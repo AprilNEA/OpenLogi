@@ -35,8 +35,8 @@ use openlogi_core::binding::{
     FlashBindingsState, FlashPlan, FlashSync, FlashWrite, MouseButtonNumber, ProfileRequest,
     SlotIntent,
 };
-use openlogi_core::hid::{FlashProfileEdit, ReportRate};
-use openlogi_hid::{DeviceRoute, G700DpiSave, G700Job};
+use openlogi_core::hid::ReportRate;
+use openlogi_hid::{DeviceRoute, G700DpiSave, G700Edit, G700Job};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -85,12 +85,14 @@ pub struct FlashJob {
     /// What the configuration wants of each profile's button slots; `None`
     /// keeps what the device was last asked.
     pub bindings: Option<FlashBindingsRequest>,
-    /// Profile edits, in the order asked.
-    pub edits: VecDeque<FlashProfileEdit>,
-    /// A live DPI change to save to the played profile.
-    pub dpi: Option<G700DpiSave>,
-    /// A live report rate to save to the played profile.
-    pub rate: Option<ReportRate>,
+    /// Profile edits, in the order asked, each aimed at its profile's page.
+    pub edits: VecDeque<G700Edit>,
+    /// Live DPI changes to save, by the page of the profile played when
+    /// each was made.
+    pub dpi: BTreeMap<u8, G700DpiSave>,
+    /// Live report rates to save, by the page of the profile played when
+    /// each was set.
+    pub rate: BTreeMap<u8, ReportRate>,
 }
 
 impl FlashJob {
@@ -105,48 +107,47 @@ impl FlashJob {
 
     /// Apply one profile edit.
     #[must_use]
-    pub fn edit(edit: FlashProfileEdit) -> Self {
+    pub fn edit(edit: G700Edit) -> Self {
         Self {
             edits: VecDeque::from([edit]),
             ..Self::default()
         }
     }
 
-    /// Save a live DPI change.
+    /// Save a live DPI change to the profile on `page`.
     #[must_use]
-    pub fn dpi(save: G700DpiSave) -> Self {
+    pub fn dpi(page: u8, save: G700DpiSave) -> Self {
         Self {
-            dpi: Some(save),
+            dpi: BTreeMap::from([(page, save)]),
             ..Self::default()
         }
     }
 
-    /// Save a live report rate.
+    /// Save a live report rate to the profile on `page`.
     #[must_use]
-    pub fn rate(rate: ReportRate) -> Self {
+    pub fn rate(page: u8, rate: ReportRate) -> Self {
         Self {
-            rate: Some(rate),
+            rate: BTreeMap::from([(page, rate)]),
             ..Self::default()
         }
     }
 
-    /// Fold `later` into this request: its bindings and rate replace these,
-    /// its edits follow these, and a DPI save keeps this one's starting
-    /// value with its own result — the mode the mouse was in before the
-    /// first change is the one that takes the last.
+    /// Fold `later` into this request: its bindings and each profile's rate
+    /// replace these, its edits follow these, and a DPI save to a profile
+    /// keeps this one's starting value with its own result — the mode the
+    /// mouse was in before the first change is the one that takes the last.
     pub fn merge(&mut self, later: Self) {
         if later.bindings.is_some() {
             self.bindings = later.bindings;
         }
         self.edits.extend(later.edits);
-        self.dpi = match (self.dpi, later.dpi) {
-            (Some(first), Some(last)) => Some(G700DpiSave {
-                from: first.from,
-                to: last.to,
-            }),
-            (first, last) => last.or(first),
-        };
-        self.rate = later.rate.or(self.rate);
+        for (page, last) in later.dpi {
+            self.dpi
+                .entry(page)
+                .and_modify(|first| first.to = last.to)
+                .or_insert(last);
+        }
+        self.rate.extend(later.rate);
     }
 }
 

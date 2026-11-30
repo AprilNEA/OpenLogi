@@ -19,7 +19,9 @@ use openlogi_core::binding::{
 use openlogi_core::bindings::button_bindings_for;
 use openlogi_core::config::Config;
 use openlogi_core::device::DeviceInventory;
-use openlogi_core::hid::{Dpi, FlashProfileEdit, FlashProfiles, ProfileIndex, ReportRate};
+use openlogi_core::hid::{
+    Dpi, FlashProfileEdit, FlashProfiles, ProfileIndex, ReportRate, ReportRateInfo,
+};
 use openlogi_hid::{DeviceRoute, G700DpiSave, HidppOperation, WriteError};
 
 use super::devices::paired_config_key;
@@ -249,8 +251,19 @@ impl SharedHandles {
             return self.select_flash_profile(route, profile).await;
         }
         openlogi_hid::check_g700_edit(&edit).map_err(WriteError::from)?;
+        // Aimed at a page now: the slot an edit names moves when an earlier
+        // queued edit disables a profile, and the played profile changes
+        // with the mouse's profile button.
+        let aimed = self
+            .device(route)
+            .run(HidppOperation::ReadOnboard, |c| async move {
+                openlogi_hid::resolve_g700_edit_on(&c, &edit)
+                    .await
+                    .map_err(WriteError::from)
+            })
+            .await?;
         self.flash_writes
-            .request(route.clone(), FlashJob::edit(edit));
+            .request(route.clone(), FlashJob::edit(aimed));
         Ok(())
     }
 
@@ -273,31 +286,57 @@ impl SharedHandles {
     /// ran at — once the edits settle ([`crate::flash_writes::DEBOUNCE`]).
     /// When the DPI it ran at does not read, the change stays live only.
     pub async fn set_flash_dpi(&self, route: &DeviceRoute, dpi: Dpi) -> Result<(), WriteError> {
-        let from = self
+        let before = self
             .device(route)
             .run(HidppOperation::ReadDpi, |c| async move {
-                openlogi_hid::get_dpi_info_on(&c).await
+                let page = openlogi_hid::read_g700_played_page_on(&c)
+                    .await
+                    .map_err(WriteError::from)?;
+                let from = openlogi_hid::get_dpi_info_on(&c).await?.current;
+                Ok((page, from))
             })
-            .await
-            .map(|info| info.current);
+            .await;
         self.set_dpi(route, dpi).await?;
-        match from {
-            Ok(from) if from != dpi => self
-                .flash_writes
-                .request(route.clone(), FlashJob::dpi(G700DpiSave { from, to: dpi })),
+        match before {
+            Ok((Some(page), from)) if from != dpi => self.flash_writes.request(
+                route.clone(),
+                FlashJob::dpi(page, G700DpiSave { from, to: dpi }),
+            ),
             Ok(_) => {}
             Err(error) => {
-                tracing::warn!(%error, "the G700's DPI did not read before the change — kept live only");
+                tracing::warn!(%error, "the G700's profile or DPI did not read before the change — kept live only");
             }
         }
         Ok(())
     }
 
-    /// Save `rate`, which the flash mouse at `route` now reports at, to
-    /// its played profile once the edits settle.
-    pub fn save_flash_report_rate(&self, route: &DeviceRoute, rate: ReportRate) {
-        self.flash_writes
-            .request(route.clone(), FlashJob::rate(rate));
+    /// Set `rate` on the flash mouse at `route`, then save it to the profile
+    /// it played when it was set, once the edits settle. When that profile
+    /// does not read, the change stays live only.
+    pub async fn set_flash_report_rate(
+        &self,
+        route: &DeviceRoute,
+        rate: ReportRate,
+    ) -> Result<ReportRateInfo, WriteError> {
+        let page = self
+            .device(route)
+            .run(HidppOperation::ReadOnboard, |c| async move {
+                openlogi_hid::read_g700_played_page_on(&c)
+                    .await
+                    .map_err(WriteError::from)
+            })
+            .await;
+        let info = self.set_report_rate(route, rate).await?;
+        match page {
+            Ok(Some(page)) if info.current == rate => self
+                .flash_writes
+                .request(route.clone(), FlashJob::rate(page, rate)),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, "the G700's profile did not read before the change — kept live only");
+            }
+        }
+        Ok(info)
     }
 }
 

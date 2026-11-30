@@ -613,12 +613,8 @@ async fn a_failed_edit_is_not_retried_but_the_rest_of_the_job_is() {
     let mut gate = Gate::failing(1);
     gate.fail_at_edit = true;
     writes.start(gate.clone());
-    let profile = openlogi_core::hid::ProfileIndex::new(1).expect("profile 1");
     writes.request(route(1), job(&[SlotIntent::Agent]));
-    writes.request(
-        route(1),
-        FlashJob::edit(FlashProfileEdit::Duplicate(profile)),
-    );
+    writes.request(route(1), FlashJob::edit(G700Edit::Duplicate { page: 2 }));
     tokio::time::sleep(DEBOUNCE).await;
     settle().await;
     gate.permits.add_permits(2);
@@ -647,30 +643,27 @@ async fn a_failed_edit_is_not_retried_but_the_rest_of_the_job_is() {
 fn requests_merge_while_they_wait() {
     let now = Instant::now();
     let mut queue = FlashQueue::default();
-    let profile = openlogi_core::hid::ProfileIndex::new(2).expect("profile 2");
     let save = |from, to| G700DpiSave {
         from: openlogi_core::hid::Dpi::new(from),
         to: openlogi_core::hid::Dpi::new(to),
     };
     queue.request(route(1), job(&[SlotIntent::Agent]), now);
-    queue.request(route(1), FlashJob::dpi(save(800, 1000)), now);
-    queue.request(
-        route(1),
-        FlashJob::edit(FlashProfileEdit::Disable(profile)),
-        now,
-    );
-    queue.request(route(1), FlashJob::dpi(save(1000, 1200)), now);
-    queue.request(route(1), FlashJob::rate(ReportRate::new(500)), now);
-    queue.request(route(1), FlashJob::rate(ReportRate::new(1000)), now);
+    queue.request(route(1), FlashJob::dpi(PLAYED, save(800, 1000)), now);
+    queue.request(route(1), FlashJob::edit(G700Edit::Disable { page: 3 }), now);
+    queue.request(route(1), FlashJob::dpi(PLAYED, save(1000, 1200)), now);
+    // The mouse switched profile: a save to another page stays apart.
+    queue.request(route(1), FlashJob::dpi(2, save(400, 600)), now);
+    queue.request(route(1), FlashJob::rate(PLAYED, ReportRate::new(500)), now);
+    queue.request(route(1), FlashJob::rate(PLAYED, ReportRate::new(1000)), now);
 
     let (_, started) = queue.start_due(now + DEBOUNCE).expect("due");
 
     assert_eq!(
         started,
         G700Job {
-            edits: VecDeque::from([FlashProfileEdit::Disable(profile)]),
-            dpi: Some(save(800, 1200)),
-            rate: Some(ReportRate::new(1000)),
+            edits: VecDeque::from([G700Edit::Disable { page: 3 }]),
+            dpi: BTreeMap::from([(2, save(400, 600)), (PLAYED, save(800, 1200))]),
+            rate: BTreeMap::from([(PLAYED, ReportRate::new(1000))]),
             bindings: ready(&[SlotIntent::Agent]).bindings,
         }
     );

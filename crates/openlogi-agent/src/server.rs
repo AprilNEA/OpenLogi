@@ -413,11 +413,10 @@ impl Agent for AgentServer {
         route: DeviceRoute,
         rate: ReportRate,
     ) -> Result<ReportRateInfo, WriteError> {
-        let info = self.shared.set_report_rate(&route, rate).await?;
-        if info.current == rate && self.orchestrator.lock().await.is_flash_device(&route) {
-            self.shared.save_flash_report_rate(&route, rate);
+        if self.orchestrator.lock().await.is_flash_device(&route) {
+            return self.shared.set_flash_report_rate(&route, rate).await;
         }
-        Ok(info)
+        self.shared.set_report_rate(&route, rate).await
     }
     async fn read_pointer_speed(
         self,
