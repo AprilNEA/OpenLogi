@@ -10,6 +10,10 @@ use super::super::onboard::PendingCopy;
 use super::*;
 
 fn g700_inventory() -> DeviceInventory {
+    g700_inventory_online(true)
+}
+
+fn g700_inventory_online(online: bool) -> DeviceInventory {
     DeviceInventory {
         receiver: ReceiverInfo {
             name: "USB Receiver".into(),
@@ -22,7 +26,7 @@ fn g700_inventory() -> DeviceInventory {
             codename: Some("G700".into()),
             wpid: Some(0x1023),
             kind: DeviceKind::Mouse,
-            online: true,
+            online,
             battery: None,
             model_info: None,
             capabilities: Some(Capabilities {
@@ -176,4 +180,23 @@ fn only_a_listed_profile_can_be_copied_from() {
         PendingCopy::of(&profiles, profile(5)).is_none(),
         "an empty slot"
     );
+}
+
+#[test]
+fn a_sleeping_g700_offers_no_profile_edit() {
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let state = |online| {
+        AppState::new(Sources {
+            inventories: &[g700_inventory_online(online)],
+            ..Sources::in_memory(Config::ephemeral(), &resolver, commands.clone())
+        })
+    };
+    assert!(state(true).current_flash_profiles_reachable());
+    let asleep = state(false);
+    assert!(
+        asleep.current_record().expect("listed").route.is_some(),
+        "it keeps its receiver route"
+    );
+    assert!(!asleep.current_flash_profiles_reachable());
 }

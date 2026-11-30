@@ -54,7 +54,7 @@ impl FlashProfilesFacts {
         Some(Self {
             key: record.device_key(),
             load: state.current_flash_profiles_load(),
-            reachable: record.route.is_some(),
+            reachable: state.current_flash_profiles_reachable(),
             refusal: state.current_flash_edit_refusal().map(str::to_owned),
         })
     }
@@ -109,7 +109,7 @@ pub(super) fn flash_profile_bar(cx: &App) -> Option<AnyElement> {
         return None;
     }
     let profiles = state.current_flash_profiles()?;
-    let reachable = state.current_record()?.route.is_some();
+    let reachable = state.current_flash_profiles_reachable();
     let pal = theme::palette(cx);
     let enabled: Vec<&OnboardProfile> = profiles
         .onboard
