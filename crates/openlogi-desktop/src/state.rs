@@ -94,6 +94,7 @@ mod disable_keys;
 mod dpi;
 mod easy_switch;
 mod events;
+mod flash_edit;
 mod flash_view;
 mod flow;
 mod fn_lock;

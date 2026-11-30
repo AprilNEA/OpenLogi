@@ -6,7 +6,7 @@ use openlogi_core::hid::{
     DisabledProfile, FlashProfiles, OnboardMode, OnboardProfile, OnboardState, ProfileIndex,
 };
 
-use super::super::onboard::PendingCopy;
+use super::super::flash_edit::PendingCopy;
 use super::*;
 
 fn g700_inventory() -> DeviceInventory {
@@ -84,6 +84,13 @@ fn listing(pages: &[u8], disabled: &[u8], write: FlashWrite) -> FlashProfiles {
     }
 }
 
+/// Ask the agent for `copy`, and have it queued.
+fn ask_copy(state: &mut AppState, key: &DeviceKey, copy: PendingCopy) {
+    let edits = state.pointer.flash_edits.entry(key.clone()).or_default();
+    let attempt = edits.begin(Some(copy)).expect("no edit in flight");
+    edits.answered(attempt, Ok(()));
+}
+
 fn g6(state: &AppState, key: &str, page: u8) -> Option<Binding> {
     state
         .config
@@ -135,21 +142,21 @@ fn a_landed_copy_takes_its_sources_bindings() {
     let _ = state.commit_binding(ButtonId::G6, Action::Copy);
     let before = listing(&[2, 3, 4], &[5], FlashWrite::Idle);
     let copy = PendingCopy::of(&before, profile(2)).expect("profile 2 is listed");
-    state.pointer.flash_copies.insert(key.clone(), copy);
+    ask_copy(&mut state, &key, copy);
 
+    // A reading from before the copy was queued changes nothing.
+    state.settle_flash_copy(&key, &before);
+    assert!(state.pointer.flash_edits[&key].busy());
     // Still writing: nothing yet.
     state.settle_flash_copy(&key, &listing(&[2, 3, 4], &[5], FlashWrite::Writing));
     assert_eq!(g6(&state, &config_key, 8), None);
-    // A stale reading from before the copy changes nothing either.
-    state.settle_flash_copy(&key, &before);
-    assert!(state.pointer.flash_copies.contains_key(&key));
 
     state.settle_flash_copy(&key, &listing(&[2, 3, 4, 8], &[5], FlashWrite::Idle));
     assert_eq!(
         g6(&state, &config_key, 8),
         Some(Binding::Single(Action::Copy))
     );
-    assert!(!state.pointer.flash_copies.contains_key(&key));
+    assert!(!state.pointer.flash_edits[&key].busy());
 }
 
 #[test]
@@ -159,7 +166,7 @@ fn enabling_a_disabled_profile_is_no_copy_and_a_failed_copy_is_forgotten() {
     let _ = state.commit_binding(ButtonId::G6, Action::Copy);
     let before = listing(&[2, 3, 4], &[5, 9], FlashWrite::Idle);
     let copy = PendingCopy::of(&before, profile(2)).expect("listed");
-    state.pointer.flash_copies.insert(key.clone(), copy.clone());
+    ask_copy(&mut state, &key, copy);
 
     // Page 9 was stored before: it was enabled, not copied to.
     state.settle_flash_copy(&key, &listing(&[2, 3, 4, 9], &[5], FlashWrite::Idle));
@@ -169,17 +176,7 @@ fn enabling_a_disabled_profile_is_no_copy_and_a_failed_copy_is_forgotten() {
         &key,
         &listing(&[2, 3, 4], &[5, 9], FlashWrite::Failed("gone".into())),
     );
-    assert!(!state.pointer.flash_copies.contains_key(&key));
-}
-
-#[test]
-fn only_a_listed_profile_can_be_copied_from() {
-    let profiles = listing(&[2, 3, 4], &[], FlashWrite::Idle);
-    assert!(PendingCopy::of(&profiles, profile(3)).is_some());
-    assert!(
-        PendingCopy::of(&profiles, profile(5)).is_none(),
-        "an empty slot"
-    );
+    assert!(!state.pointer.flash_edits[&key].busy());
 }
 
 #[test]

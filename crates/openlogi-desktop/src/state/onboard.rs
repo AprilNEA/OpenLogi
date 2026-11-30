@@ -4,56 +4,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::App;
-use openlogi_core::binding::{FlashBindingsState, FlashWrite, GamingButtons, GamingLayout};
+use openlogi_core::binding::{FlashBindingsState, GamingButtons, GamingLayout};
 use openlogi_core::config::OnboardMemory;
-use openlogi_core::hid::{
-    Dpi, FlashProfileEdit, FlashProfiles, OnboardMode, OnboardState, ProfileIndex,
-};
+use openlogi_core::hid::{Dpi, FlashProfileEdit, FlashProfiles, OnboardMode, OnboardState};
 use tracing::{debug, warn};
 
 use super::device_key::DeviceKey;
 use super::events::StateEvents;
+use super::flash_edit::PendingCopy;
 use super::load::{FlashProfilesLoad, Load, OnboardLoad};
 use super::{AppState, StateEvent};
 use crate::state::devices::DeviceRecord;
-
-/// A copy of a flash profile asked of the mouse, until its new page shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PendingCopy {
-    /// The page of the profile copied.
-    from: u8,
-    /// The pages listed and stored unlisted when the copy was asked: the
-    /// copy lands on none of them, but on an erased page.
-    known: Vec<u8>,
-}
-
-impl PendingCopy {
-    /// The copy asked of `profile` on the mouse whose profiles read `profiles`.
-    pub(super) fn of(profiles: &FlashProfiles, profile: ProfileIndex) -> Option<Self> {
-        Some(Self {
-            from: profiles.page_of(profile)?,
-            known: profiles
-                .pages
-                .iter()
-                .copied()
-                .chain(profiles.disabled.iter().map(|disabled| disabled.page))
-                .collect(),
-        })
-    }
-
-    /// The page the copy landed on, as `profiles` lists it: a page listed
-    /// now that was neither listed nor stored before.
-    fn landed(&self, profiles: &FlashProfiles) -> Option<u8> {
-        let mut new = profiles
-            .pages
-            .iter()
-            .filter(|page| !self.known.contains(page));
-        match (new.next(), new.next()) {
-            (Some(&page), None) => Some(page),
-            _ => None,
-        }
-    }
-}
 
 impl AppState {
     #[must_use]
@@ -174,10 +135,19 @@ impl AppState {
     #[must_use]
     pub fn current_flash_edit_refusal(&self) -> Option<&str> {
         let key = self.current_record()?.device_key();
-        self.pointer
-            .flash_edit_refusals
-            .get(&key)
-            .map(String::as_str)
+        self.pointer.flash_edits.get(&key)?.refusal()
+    }
+
+    /// Whether a profile edit of the selected flash mouse is in flight, so
+    /// no other is offered.
+    #[must_use]
+    pub fn current_flash_edit_busy(&self) -> bool {
+        self.current_record().is_some_and(|record| {
+            self.pointer
+                .flash_edits
+                .get(&record.device_key())
+                .is_some_and(super::flash_edit::FlashEdits::busy)
+        })
     }
 
     /// The DPI presets the selected flash mouse plays: its played profile's
@@ -231,21 +201,32 @@ impl AppState {
                 debug!("no reachable flash mouse selected — profile edit dropped");
                 return;
             };
-            state.pointer.flash_edit_refusals.remove(&key);
-            // A copy takes its source's OpenLogi bindings once it lands; any
-            // other edit leaves no copy waiting.
+            // A copy takes its source's OpenLogi bindings once it lands.
             let copy = match &edit {
                 FlashProfileEdit::Duplicate(profile) => state
                     .current_flash_profiles()
                     .and_then(|profiles| PendingCopy::of(&profiles, *profile)),
                 _ => None,
             };
-            match copy {
-                Some(copy) => state.pointer.flash_copies.insert(key.clone(), copy),
-                None => state.pointer.flash_copies.remove(&key),
+            let Some(attempt) = state
+                .pointer
+                .flash_edits
+                .entry(key.clone())
+                .or_default()
+                .begin(copy)
+            else {
+                debug!("a profile edit is in flight — this one dropped");
+                return;
             };
             let (reply, answer) = tokio::sync::oneshot::channel();
             if !state.send_ipc(crate::services::ipc::EditFlashProfiles { route, edit, reply }) {
+                if let Some(edits) = state.pointer.flash_edits.get_mut(&key) {
+                    edits.answered(
+                        attempt,
+                        Err(openlogi_core::hid::WriteError::AgentUnavailable.to_string()),
+                    );
+                }
+                cx.emit(StateEvent::OnboardChanged(key));
                 return;
             }
             cx.spawn(async move |state, cx| {
@@ -254,13 +235,11 @@ impl AppState {
                     .unwrap_or(Err(openlogi_core::hid::WriteError::AgentUnavailable));
                 state
                     .update(cx, |state, cx| {
-                        if let Err(error) = result {
+                        if let Err(error) = &result {
                             warn!(%error, "the agent refused a profile edit");
-                            state.pointer.flash_copies.remove(&key);
-                            state
-                                .pointer
-                                .flash_edit_refusals
-                                .insert(key.clone(), error.to_string());
+                        }
+                        if let Some(edits) = state.pointer.flash_edits.get_mut(&key) {
+                            edits.answered(attempt, result.map_err(|error| error.to_string()));
                         }
                         let reads = &mut state.pointer.reads;
                         reads.refresh_flash_profiles(&key);
@@ -301,22 +280,15 @@ impl AppState {
     /// copied. A copy whose write failed is forgotten; one still writing
     /// waits.
     pub(crate) fn settle_flash_copy(&mut self, key: &DeviceKey, profiles: &FlashProfiles) {
-        let Some(copy) = self.pointer.flash_copies.get(key) else {
+        let Some(landed) = self
+            .pointer
+            .flash_edits
+            .get_mut(key)
+            .and_then(|edits| edits.reading(profiles))
+        else {
             return;
         };
-        match &profiles.write {
-            FlashWrite::Pending | FlashWrite::Writing => return,
-            FlashWrite::Failed(_) => {
-                self.pointer.flash_copies.remove(key);
-                return;
-            }
-            FlashWrite::Idle => {}
-        }
-        let Some(to) = copy.landed(profiles) else {
-            return;
-        };
-        let from = copy.from;
-        self.pointer.flash_copies.remove(key);
+        let (from, to) = (landed.from, landed.to);
         let Some(config_key) = self.flash_config_key(key) else {
             return;
         };

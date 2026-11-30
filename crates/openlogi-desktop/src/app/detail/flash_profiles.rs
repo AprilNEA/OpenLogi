@@ -38,6 +38,8 @@ use crate::ui::theme::{self, Palette, Typography as _};
 pub(super) struct FlashProfilesFacts {
     key: DeviceKey,
     load: FlashProfilesLoad,
+    /// Whether an edit can be sent now: the mouse is online and no other
+    /// edit is in flight.
     reachable: bool,
     refusal: Option<String>,
 }
@@ -54,7 +56,7 @@ impl FlashProfilesFacts {
         Some(Self {
             key: record.device_key(),
             load: state.current_flash_profiles_load(),
-            reachable: state.current_flash_profiles_reachable(),
+            reachable: state.current_flash_profiles_reachable() && !state.current_flash_edit_busy(),
             refusal: state.current_flash_edit_refusal().map(str::to_owned),
         })
     }
@@ -109,7 +111,7 @@ pub(super) fn flash_profile_bar(cx: &App) -> Option<AnyElement> {
         return None;
     }
     let profiles = state.current_flash_profiles()?;
-    let reachable = state.current_flash_profiles_reachable();
+    let reachable = state.current_flash_profiles_reachable() && !state.current_flash_edit_busy();
     let pal = theme::palette(cx);
     let enabled: Vec<&OnboardProfile> = profiles
         .onboard
