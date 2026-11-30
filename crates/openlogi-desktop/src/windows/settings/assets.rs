@@ -1,7 +1,9 @@
 //! Assets (device-image cache) settings page.
 
+use crate::ui::theme::FocusRingStyle as _;
+use crate::ui::theme::PressableStyle as _;
 use crate::ui::theme::Typography as _;
-use gpui_base::Button as BaseButton;
+use gpui_kit::base::Button as BaseButton;
 use std::time::Duration;
 
 use crate::ui::components::control_select;
@@ -9,8 +11,7 @@ use crate::ui::components::control_select;
 use super::{
     App, AppState, AssetCommand, AssetControl, AssetSourcePreference, Entity, IconName, IndexPath,
     InteractiveElement, IntoElement, Palette, ParentElement, SelectItem, SelectState, SettingField,
-    SettingGroup, SettingItem, SettingPage, SettingsView, SharedString, StateEvent, Styled, div,
-    px,
+    SettingGroup, SettingItem, SettingPage, SettingsView, SharedString, Styled, div, px,
 };
 
 #[derive(Clone)]
@@ -82,10 +83,7 @@ pub(super) fn assets_page(
                         AppState::try_read(cx).is_none_or(|s| s.app_settings().auto_download_assets)
                     },
                     |enabled, cx| {
-                        AppState::update(cx, move |state, cx| {
-                            state.set_auto_download_assets(enabled);
-                            cx.emit(StateEvent::SettingsChanged);
-                        });
+                        AppState::apply(cx, |state| state.commit_auto_download_assets(enabled));
                         // Re-enabling should fetch right away, not wait for the
                         // next device event.
                         if enabled {
@@ -198,7 +196,7 @@ pub(super) fn cache_size_description() -> SharedString {
 }
 
 /// A small bordered text button matching the permission rows' "Open" control.
-fn action_button(
+pub(super) fn action_button(
     id: &'static str,
     label: SharedString,
     pal: Palette,
@@ -215,8 +213,8 @@ fn action_button(
         .text_caption()
         .cursor_pointer()
         .bg(pal.control)
-        .hover(move |s| s.bg(pal.control_hover))
-        .focus_visible(move |s| s.bg(pal.control_hover))
+        .pressable_fill(false, pal)
+        .focus_visible(move |s| s.focus_ring(pal))
         .child(label)
         .on_click(move |_, _, cx| on_click(cx))
 }

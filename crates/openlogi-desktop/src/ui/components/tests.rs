@@ -95,7 +95,7 @@ impl Render for ProfileTabHarness {
     }
 }
 
-fn activate_key(cx: &mut gpui::VisualTestContext, key: &str) {
+fn activate_key(cx: &mut gpui::VisualTestContext, key: &'static str) {
     let keystroke = Keystroke::parse(key).unwrap();
     cx.simulate_event(KeyDownEvent {
         keystroke: keystroke.clone(),
@@ -107,7 +107,7 @@ fn activate_key(cx: &mut gpui::VisualTestContext, key: &str) {
 
 #[gpui::test]
 fn toggle_is_tab_focusable_and_reports_controlled_next_state(cx: &mut TestAppContext) {
-    cx.update(gpui_component::init);
+    cx.update(gpui_kit::init);
     let changes = Rc::new(Cell::new(None));
     let parent_clicks = Rc::new(Cell::new(0));
     let (view, cx) = cx.add_window_view({
@@ -142,7 +142,8 @@ fn toggle_is_tab_focusable_and_reports_controlled_next_state(cx: &mut TestAppCon
 
 #[gpui::test]
 fn disabled_toggle_is_inert_and_blocks_its_parent(cx: &mut TestAppContext) {
-    cx.update(gpui_component::init);
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    cx.update(gpui_kit::init);
     let changes = Rc::new(Cell::new(None));
     let parent_clicks = Rc::new(Cell::new(0));
     let (_, cx) = cx.add_window_view({
@@ -171,7 +172,7 @@ fn disabled_toggle_is_inert_and_blocks_its_parent(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn menu_row_is_tab_focusable_and_keyboard_activatable(cx: &mut TestAppContext) {
-    cx.update(gpui_component::init);
+    cx.update(gpui_kit::init);
     let activations = Rc::new(Cell::new(0));
     let (_, cx) = cx.add_window_view({
         let activations = activations.clone();
@@ -201,7 +202,7 @@ fn localize_placeholder_restamps_only_on_change(cx: &mut TestAppContext) {
         }
     }
 
-    cx.update(gpui_component::init);
+    cx.update(gpui_kit::init);
     let (_, cx) = cx.add_window_view(|_, _| Blank);
     let input = cx.update(|window, cx| cx.new(|cx| InputState::new(window, cx).placeholder("old")));
     let notifies = Rc::new(Cell::new(0_usize));
@@ -224,7 +225,7 @@ fn localize_placeholder_restamps_only_on_change(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn profile_tab_and_delete_are_separate_keyboard_targets(cx: &mut TestAppContext) {
-    cx.update(gpui_component::init);
+    cx.update(gpui_kit::init);
     let applications = Rc::new(Cell::new(0));
     let deletions = Rc::new(Cell::new(0));
     let (_, cx) = cx.add_window_view({
@@ -254,7 +255,7 @@ fn profile_tab_and_delete_are_separate_keyboard_targets(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn preset_chip_children_are_separate_keyboard_targets(cx: &mut TestAppContext) {
-    cx.update(gpui_component::init);
+    cx.update(gpui_kit::init);
     let applications = Rc::new(Cell::new(0));
     let removals = Rc::new(Cell::new(0));
     let (_, cx) = cx.add_window_view({
@@ -280,4 +281,37 @@ fn preset_chip_children_are_separate_keyboard_targets(cx: &mut TestAppContext) {
     activate_key(cx, "space");
     assert_eq!(applications.get(), 2);
     assert_eq!(removals.get(), 2);
+}
+
+/// #2046: a stock selected `Button` differs from its neighbours only by the
+/// theme's pressed fill, about 1.07:1 on the light theme. A pill carries the
+/// accent mark instead, and only while there is something to choose.
+#[gpui::test]
+fn only_an_enabled_selected_pill_carries_the_accent_mark(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let pal = cx.update(|cx| theme::palette(cx));
+    let mark = |selected: bool, disabled: bool| {
+        let mut button = Pill::new("pill", "5 min")
+            .selected(selected)
+            .disabled(disabled)
+            .into_button(pal);
+        let style = button.style();
+        (style.border_color, style.background.clone())
+    };
+
+    assert_eq!(
+        mark(true, false),
+        (Some(theme::accent()), Some(theme::accent_tint().into())),
+        "the selected pill takes the accent border and fill",
+    );
+    assert_eq!(
+        mark(false, false),
+        (None, None),
+        "an unselected pill keeps the stock look",
+    );
+    assert_eq!(
+        mark(true, true),
+        (None, None),
+        "a disabled pill keeps the stock disabled look",
+    );
 }

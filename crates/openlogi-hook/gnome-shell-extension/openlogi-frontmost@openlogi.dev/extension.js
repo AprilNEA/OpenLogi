@@ -5,12 +5,19 @@
 // uses this to drive per-app mouse-profile switching on GNOME Wayland, where
 // the focused window is otherwise not visible to ordinary clients.
 //
-// It reads only `global.display.focus_window.get_wm_class()` — no titles, no
-// window contents, no input. ESM module style; targets GNOME Shell 45+.
+// It also keeps Actions Ring surfaces out of GNOME's window animations so
+// their initial pointer coordinates stay valid, and hands keyboard focus from
+// a ring back to the window it opened over so the shortcut a slot injects
+// reaches that window. No titles, window contents, or input are read. ESM
+// module style; targets GNOME Shell 45+.
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
-import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+import {withoutRingAnimation} from './ringAnimation.js';
+import {ringFocusGuard} from './ringFocus.js';
 
 const DBUS_NAME = 'org.openlogi.Frontmost';
 const DBUS_PATH = '/org/openlogi/Frontmost';
@@ -36,12 +43,25 @@ export default class OpenLogiFrontmostExtension extends Extension {
             Gio.BusNameOwnerFlags.NONE,
             null,
             null);
+        const guardRingFocus = ringFocusGuard(
+            global.display.focus_window, () => global.get_current_time());
         this._focusChangedId = global.display.connect(
             'notify::focus-window',
-            () => this._emitFocusedWmClassChanged());
+            () => {
+                // Handing focus back re-enters this handler for the app,
+                // which emits; the ring itself is never published.
+                if (!guardRingFocus(global.display.focus_window))
+                    this._emitFocusedWmClassChanged();
+            });
+
+        this._ringAnimations = new InjectionManager();
+        this._ringAnimations.overrideMethod(
+            Main.wm, '_shouldAnimateActor', withoutRingAnimation);
     }
 
     disable() {
+        this._ringAnimations?.clear();
+        this._ringAnimations = null;
         if (this._focusChangedId) {
             global.display.disconnect(this._focusChangedId);
             this._focusChangedId = 0;

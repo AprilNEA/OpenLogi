@@ -17,9 +17,12 @@ use openlogi_hid::thumbwheel::WheelResolution;
 /// slow intermittent nudges do not eventually cross the threshold.
 const ACTION_DECAY: Duration = Duration::from_millis(300);
 
-/// Minimum gap between two fires of the same discrete action, so one deliberate
-/// flick triggers once instead of repeating across a fast spin.
+/// Pause the wheel must make after a discrete action fires before it can fire
+/// again, so one flick triggers once however long it spins.
 const ACTION_COOLDOWN: Duration = Duration::from_millis(200);
+
+/// Bound synchronous action dispatch for one captured event.
+const MAX_REPEATS_PER_EVENT: i32 = 20;
 
 /// Per-direction wheel state. Reversing the physical wheel must not cancel
 /// progress already earned in the other direction.
@@ -144,41 +147,115 @@ impl WheelDirection {
             action: action.clone(),
             sensitivity,
         };
-        let (mut increments, last_event, last_fired) = match std::mem::take(&mut self.state) {
-            WheelState::Action {
-                binding,
-                increments,
-                last_event,
-                last_fired,
-            } if binding == next_binding => (increments, Some(last_event), last_fired),
-            _ => (0, None, None),
-        };
-
-        if last_event.is_some_and(|time| now.saturating_duration_since(time) > ACTION_DECAY) {
-            increments = 0;
-        }
-
-        let cooling_down =
-            last_fired.is_some_and(|time| now.saturating_duration_since(time) < ACTION_COOLDOWN);
-        let (output, last_fired) = if cooling_down {
-            (WheelOutput::Idle, last_fired)
-        } else {
-            increments += magnitude;
-            if increments >= next_binding.sensitivity.action_threshold() {
+        let threshold = next_binding.sensitivity.action_threshold();
+        let (output, progress) = if is_repeatable(action) {
+            let (mut increments, last_event) = match std::mem::take(&mut self.state) {
+                WheelState::Action {
+                    binding,
+                    progress:
+                        DiscreteProgress::Repeatable {
+                            increments,
+                            last_event,
+                        },
+                } if binding == next_binding => (increments, last_event),
+                _ => (0, now),
+            };
+            if now.saturating_duration_since(last_event) > ACTION_DECAY {
                 increments = 0;
-                (WheelOutput::FireAction, Some(now))
-            } else {
-                (WheelOutput::Idle, last_fired)
             }
+            increments += magnitude;
+            let repeats = (increments / threshold).min(MAX_REPEATS_PER_EVENT);
+            increments %= threshold;
+            let output = if repeats > 0 {
+                WheelOutput::FireAction(repeats.cast_unsigned())
+            } else {
+                WheelOutput::Idle
+            };
+            (
+                output,
+                DiscreteProgress::Repeatable {
+                    increments,
+                    last_event: now,
+                },
+            )
+        } else {
+            let phase = match std::mem::take(&mut self.state) {
+                WheelState::Action {
+                    binding,
+                    progress: DiscreteProgress::NonRepeatable(phase),
+                } if binding == next_binding => phase,
+                _ => NonRepeatablePhase::Accumulating {
+                    increments: 0,
+                    last_event: now,
+                },
+            };
+            let (output, phase) = advance_non_repeatable(phase, magnitude, threshold, now);
+            (output, DiscreteProgress::NonRepeatable(phase))
         };
         self.state = WheelState::Action {
             binding: next_binding,
-            increments,
-            last_event: now,
-            last_fired,
+            progress,
         };
         output
     }
+}
+
+/// Advance one non-repeatable discrete action phase and return the fire decision.
+fn advance_non_repeatable(
+    phase: NonRepeatablePhase,
+    magnitude: i32,
+    threshold: i32,
+    now: Instant,
+) -> (WheelOutput, NonRepeatablePhase) {
+    let phase = match phase {
+        NonRepeatablePhase::CoolingDown { last_event } => {
+            if now.saturating_duration_since(last_event) < ACTION_COOLDOWN {
+                return (
+                    WheelOutput::Idle,
+                    NonRepeatablePhase::CoolingDown { last_event: now },
+                );
+            }
+            NonRepeatablePhase::Accumulating {
+                increments: 0,
+                last_event,
+            }
+        }
+        accumulating @ NonRepeatablePhase::Accumulating { .. } => accumulating,
+    };
+
+    let NonRepeatablePhase::Accumulating {
+        increments,
+        last_event,
+    } = phase
+    else {
+        unreachable!("cooldown either holds or re-arms into accumulation");
+    };
+
+    let mut increments = if now.saturating_duration_since(last_event) > ACTION_DECAY {
+        0
+    } else {
+        increments
+    };
+    increments += magnitude;
+    if increments >= threshold {
+        (
+            WheelOutput::FireAction(1),
+            NonRepeatablePhase::CoolingDown { last_event: now },
+        )
+    } else {
+        (
+            WheelOutput::Idle,
+            NonRepeatablePhase::Accumulating {
+                increments,
+                last_event: now,
+            },
+        )
+    }
+}
+
+/// Only volume actions repeat with thumb-wheel distance.
+fn is_repeatable(action: &Action) -> bool {
+    matches!(action, Action::VolumeUp | Action::VolumeDown)
 }
 
 /// Mutually exclusive state for one physical wheel direction.
@@ -192,9 +269,27 @@ enum WheelState {
     /// Increment progress and timing retained for one exact discrete binding.
     Action {
         binding: DiscreteBinding,
+        progress: DiscreteProgress,
+    },
+}
+
+/// Distance tracking for repeatable actions; phase machine for everything else.
+enum DiscreteProgress {
+    Repeatable {
         increments: i32,
         last_event: Instant,
-        last_fired: Option<Instant>,
+    },
+    NonRepeatable(NonRepeatablePhase),
+}
+
+/// Explicit phases for one non-repeatable discrete action under a binding.
+enum NonRepeatablePhase {
+    Accumulating {
+        increments: i32,
+        last_event: Instant,
+    },
+    CoolingDown {
+        last_event: Instant,
     },
 }
 
@@ -251,8 +346,8 @@ pub(super) enum WheelOutput {
     Idle,
     /// Typed fractional distance for the smooth-scroll runtime or injector.
     Scroll(ScrollDelta),
-    /// Fire the direction's bound discrete action.
-    FireAction,
+    /// Fire the bound action this many times; only volume actions may repeat.
+    FireAction(u32),
 }
 
 /// Device-native scroll scale combined with the user's sensitivity.

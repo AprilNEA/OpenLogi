@@ -15,8 +15,12 @@
     windows_subsystem = "windows"
 )]
 
+#[cfg(target_os = "macos")]
+mod activity_macos;
 mod autostart;
 mod binary_watch;
+#[cfg(target_os = "macos")]
+mod input_monitoring;
 mod lifecycle;
 mod logging;
 mod overlay;
@@ -38,13 +42,24 @@ mod status_item;
 mod takeover;
 #[cfg(target_os = "macos")]
 mod tray;
+// The menu-bar menu's platform-free model. Only the macOS tray draws it so
+// far; tests build it everywhere, since nothing in it is platform code.
+#[cfg(any(target_os = "macos", test))]
+mod tray_model;
 #[cfg(target_os = "windows")]
 mod tray_windows;
+mod virtual_keyboard;
 
 use openlogi_core::config::Config;
 use tracing::{info, warn};
 
 fn main() {
+    // A probe instance answers and leaves before any agent machinery — log,
+    // singleton lock, devices — starts.
+    #[cfg(target_os = "macos")]
+    if input_monitoring::answer_probe_if_asked() {
+        return;
+    }
     logging::init();
 
     // Single-instance guard: the agent owns all device I/O, the CGEventTap, and
@@ -52,7 +67,9 @@ fn main() {
     // racing the GUI's one-shot auto-spawn could otherwise bring up two, and the
     // loser would steal the socket and install a duplicate event tap. Held for
     // the whole process; the OS releases it on exit (crash-recovery is free).
-    let _guard = match openlogi_core::single_instance::acquire("agent.lock") {
+    let _guard = match openlogi_core::single_instance::acquire(
+        openlogi_core::single_instance::Role::Agent,
+    ) {
         Ok(g) => g,
         Err(openlogi_core::single_instance::InstanceError::AlreadyRunning { path }) => {
             // The holder may be a leftover from before this binary's update —
@@ -110,20 +127,20 @@ fn main() {
     #[cfg(target_os = "macos")]
     {
         // Fail closed before the core thread can enumerate or open HID devices.
-        // AppKit releases this startup hold only after its workspace observers
-        // have received the initial session state and Core Graphics has
-        // reported whether the display is already asleep.
+        // The AppKit loop releases this launch hold only after it has read the
+        // login session's console ownership and powerd's current power state.
         let _ = device_io_signal.suspend();
-        // Read the menu-bar preference before `config` moves into the core
-        // thread; the main thread hosts the tray.
-        let show_in_menu_bar = config.app_settings.show_in_menu_bar;
-        let app_icon = config.app_settings.app_icon;
+        // Copy the config before it moves into the core thread: the main
+        // thread hosts the tray, which reads it whenever its menu opens.
+        let tray_config = std::sync::Arc::new(config.clone());
         // The tray waits for the core to declare the agent *armed*: a dormant
         // agent (launch_at_login off, started at login, no client yet) must
-        // not put an icon in the menu bar only to vanish seconds later. A
-        // dropped sender means the core exited without arming — fall through
-        // and let the process end.
-        let (armed_tx, armed_rx) = std::sync::mpsc::channel::<()>();
+        // not put an icon in the menu bar only to vanish seconds later. Arming
+        // hands over the state the menu is built from and the core its device
+        // reads and writes run on. A dropped sender means
+        // the core exited without arming — fall through and let the process
+        // end.
+        let (armed_tx, armed_rx) = std::sync::mpsc::channel();
         if let Err(e) = std::thread::Builder::new()
             .name("openlogi-agent-core".into())
             .spawn(move || {
@@ -133,8 +150,8 @@ fn main() {
             warn!(error = %e, "could not spawn the agent core thread; exiting");
             return;
         }
-        if armed_rx.recv().is_ok() {
-            tray::run_app_loop(show_in_menu_bar, app_icon, device_io_signal, shutdown_tx);
+        if let Ok(backend) = armed_rx.recv() {
+            tray::run_app_loop(tray_config, backend, device_io_signal, shutdown_tx);
         }
     }
     #[cfg(not(target_os = "macos"))]

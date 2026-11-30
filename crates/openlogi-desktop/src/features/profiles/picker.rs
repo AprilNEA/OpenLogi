@@ -1,5 +1,6 @@
 //! Add-application popover for per-application profiles.
 
+use crate::ui::theme::FocusRingStyle as _;
 use std::sync::Arc;
 
 use gpui::{
@@ -7,20 +8,20 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, UniformListScrollHandle, WeakEntity, div,
     prelude::FluentBuilder as _, px, uniform_list,
 };
-use gpui_base::Button as BaseButton;
-use gpui_component::{
+use gpui_kit::base::Button as BaseButton;
+use gpui_kit::component::{
     Icon, IconName, h_flex,
     popover::{Popover, PopoverState},
     scroll::ScrollableElement as _,
     v_flex,
 };
 
-use super::catalog::{AppCatalogPicker, AppIconState, ProfileIconCache};
+use super::catalog::{AppCatalogPicker, ApplicationIconState, ProfileIconCache};
 use super::shell::application_mark;
 use super::{AddAppChoices, CatalogPresentation, ProfileChoice, ProfileScopeActions};
-use crate::features::mouse::picker::{compact_panel, divider, title};
+use crate::features::binding_editor::{compact_panel, divider, title};
 use crate::ui::components::{MenuRow, control_button, control_input};
-use crate::ui::theme::{self, Palette, SelectableStyle as _, Typography as _};
+use crate::ui::theme::{Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
 
 const APP_ROW_H: f32 = 44.;
 /// Icon tile edge inside picker rows: the height of the two-line text block,
@@ -83,7 +84,7 @@ fn add_app_content(
     let list_scroll = catalog_state.list_scroll();
     catalog.update(cx, |picker, cx| {
         for choice in &choices.recent {
-            picker.ensure_icon(&choice.app, cx);
+            picker.ensure_icon(&choice.icon, cx);
         }
     });
     let recent_rows = choices
@@ -92,7 +93,7 @@ fn add_app_content(
         .filter(|choice| profile_matches_query(choice, &query))
         .cloned()
         .map(|choice| {
-            let icon = icons.state(&choice.app);
+            let icon = icons.state(&choice.icon);
             application_row(id_base, choice, icon, actions.clone(), pal, popover.clone())
         })
         .collect::<Vec<_>>();
@@ -184,6 +185,7 @@ fn catalog_list(
 ) -> gpui::Div {
     let count = rows.len();
     div()
+        .relative()
         .h(px(application_list_height(count)))
         .w_full()
         .child(
@@ -193,8 +195,8 @@ fn catalog_list(
                         visible_range
                             .map(|index| {
                                 let choice = rows[index].clone();
-                                picker.ensure_icon(&choice.app, cx);
-                                let icon = picker.icon_state(&choice.app);
+                                picker.ensure_icon(&choice.icon, cx);
+                                let icon = picker.icon_state(&choice.icon);
                                 application_row(
                                     id_base,
                                     choice,
@@ -227,6 +229,7 @@ fn applications_toggle(
         .w_full()
         .flex()
         .items_center()
+        .justify_start()
         .gap_2()
         .px_2()
         .py_1p5()
@@ -240,20 +243,8 @@ fn applications_toggle(
             pal.text_muted
         })
         .selected_fill(expanded)
-        .hover(move |button| {
-            button.bg(if expanded {
-                theme::accent_tint_hover()
-            } else {
-                pal.control_hover
-            })
-        })
-        .focus_visible(move |button| {
-            button.bg(if expanded {
-                theme::accent_tint_hover()
-            } else {
-                pal.control_hover
-            })
-        })
+        .pressable_fill(expanded, pal)
+        .focus_visible(move |style| style.focus_ring(pal))
         .child(
             // The chevron sits centred in a row-icon-wide slot so the label
             // starts where the application names below do.
@@ -285,15 +276,17 @@ fn profile_matches_query(choice: &ProfileChoice, query: &str) -> bool {
 fn application_row(
     id_base: &'static str,
     choice: ProfileChoice,
-    icon: AppIconState,
+    icon: ApplicationIconState,
     actions: ProfileScopeActions,
     pal: Palette,
     popover: WeakEntity<PopoverState>,
 ) -> gpui::Div {
     let app = choice.app.clone();
+    let aria_label = format!("{}: {}", choice.name, choice.app);
     div().h(px(APP_ROW_H)).child(
         MenuRow::new(format!("{id_base}:catalog-app:{}", choice.app))
             .role(Role::MenuItem)
+            .aria_label(aria_label)
             .child(
                 h_flex()
                     .min_w_0()
@@ -350,14 +343,14 @@ mod tests {
 
     use gpui::{
         Context, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Render,
-        ScrollDelta, ScrollWheelEvent, Styled as _, TestAppContext, TouchPhase, Window, div, point,
-        px, uniform_list,
+        ScrollDelta, ScrollEvent, Styled as _, TestAppContext, TouchPhase, Window, div, point, px,
+        uniform_list,
     };
-    use gpui_component::button::Button;
-    use gpui_component::popover::Popover;
+    use gpui_kit::component::button::Button;
+    use gpui_kit::component::popover::Popover;
 
     use super::APP_ROW_H;
-    use crate::features::mouse::picker::compact_panel;
+    use crate::features::binding_editor::compact_panel;
     use crate::ui::components::MenuRow;
     use crate::ui::theme;
 
@@ -408,7 +401,8 @@ mod tests {
 
     #[gpui::test]
     fn catalog_list_scrolls_inside_the_picker_popover(cx: &mut TestAppContext) {
-        cx.update(gpui_component::init);
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        cx.update(gpui_kit::init);
         let clicked: Rc<RefCell<Option<usize>>> = Rc::default();
         let (_, cx) = cx.add_window_view({
             let clicked = clicked.clone();
@@ -429,11 +423,12 @@ mod tests {
         cx.simulate_click(cursor, Modifiers::default());
         assert_eq!(*clicked.borrow(), Some(0));
 
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: cursor,
             delta: ScrollDelta::Lines(point(0., -5.)),
             modifiers: Modifiers::default(),
             touch_phase: TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
