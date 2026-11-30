@@ -668,20 +668,20 @@ mod tests {
         let following = AtomicBool::new(true);
         let mut backend = await_pointer_session(&tx, &mut || {
             let n = sessions.fetch_add(1, Ordering::Relaxed);
-            Some(
-                Box::new(HookSessionBackend(if n == 0 {
-                    TestSharedSession::dying_after(1)
-                } else {
-                    TestSharedSession::shared_connection()
-                })) as Box<dyn PointerPollBackend>,
-            )
+            Some(Box::new(HookSessionBackend(if n == 0 {
+                TestSharedSession::dying_after(1)
+            } else {
+                TestSharedSession::shared_connection()
+            })) as Box<dyn PointerPollBackend>)
         })
         .expect("first session opened");
         assert!(run_poll_loop(&tx, backend.as_mut(), &following));
         let mut backend = await_pointer_session(&tx, &mut || {
             sessions.fetch_add(1, Ordering::Relaxed);
-            Some(Box::new(HookSessionBackend(TestSharedSession::shared_connection()))
-                as Box<dyn PointerPollBackend>)
+            Some(
+                Box::new(HookSessionBackend(TestSharedSession::shared_connection()))
+                    as Box<dyn PointerPollBackend>,
+            )
         })
         .expect("replacement session opened");
         assert_eq!(sessions.load(Ordering::Relaxed), 2);
