@@ -1,14 +1,15 @@
 //! Compact transient keyboard-backlight indicator.
 
 use gpui::{
-    App, Bounds, Context, IntoElement, ParentElement, Render, Size, Styled, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, px,
+    App, AppContext as _, Bounds, Context, IntoElement, ParentElement, Render, Size, Styled,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, px,
 };
 use openlogi_core::hid::backlight::max_backlight_level;
 use openlogi_ipc::BacklightObservation;
 use openlogi_ui::color::{self, neutral};
+use tracing::debug;
 
-use crate::platform::IndicatorBackend;
+use crate::platform::{self, IndicatorBackend};
 
 pub(crate) struct BacklightView {
     pub(crate) observation: BacklightObservation,
@@ -91,6 +92,11 @@ pub(crate) fn window_options(cx: &mut App) -> WindowOptions {
     }
 }
 
+/// Localized OS window title for the keyboard-backlight indicator window.
+pub(crate) fn window_title() -> String {
+    rust_i18n::t!("overlay.backlight_window_title").into_owned()
+}
+
 /// Open the backlight indicator with the captured backend's preferred surface,
 /// falling back to its ordinary window if the preferred surface cannot open.
 pub(crate) fn open_window<H>(
@@ -103,7 +109,48 @@ pub(crate) fn open_window<H>(
         .into_iter()
         .map(|options| vec![options])
         .collect();
-    crate::platform::open_first(alternatives, open)
+    platform::open_first(alternatives, open)
+}
+
+/// Show `observation`, update the open indicator in place, or close it when
+/// `observation.visible` is `false`.
+pub(crate) fn present(cx: &mut App, observation: &BacklightObservation) {
+    let title = window_title();
+    for handle in cx.windows() {
+        if let Some(view) = handle.downcast::<BacklightView>() {
+            let _ = view.update(cx, |view, window, cx| {
+                window.set_window_title(&title);
+                view.observation = observation.clone();
+                cx.notify();
+            });
+        }
+    }
+    if !observation.visible {
+        for handle in cx.windows() {
+            if handle.downcast::<BacklightView>().is_some() {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            }
+        }
+        return;
+    }
+    if cx
+        .windows()
+        .iter()
+        .all(|handle| handle.downcast::<BacklightView>().is_none())
+    {
+        let options = window_options(cx);
+        let opened = open_window(
+            options,
+            IndicatorBackend::current(),
+            |options| {
+                cx.open_window(options, |window, cx| {
+                    window.set_window_title(&title);
+                    cx.new(|_| BacklightView::new(observation.clone()))
+                })
+            },
+        );
+        debug!(success = opened.is_some(), "backlight window opened");
+    }
 }
 
 #[cfg(test)]
