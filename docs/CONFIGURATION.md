@@ -246,7 +246,15 @@ Common device fields are:
   reports only in host mode. Otherwise the agent leaves the onboard mode alone
 - `action_ring`: default and complete per-application eight-slot layouts;
   `action_ring.per_app` takes the same selectors as `per_app_bindings`,
-  including the Windows `exe:<filename>` fallback and `app:<alias>` keys
+  including the Windows `exe:<filename>` fallback and `app:<alias>` keys.
+  In the Actions Ring tab, drag a slot onto another to swap the two, or into
+  the gap between two slots to move it there; the slots in between shift one
+  place along the shorter way round. Releasing in the ring's hub cancels, as
+  on the real ring. A drop saves the layout open in the editor, and a drop
+  that changes nothing saves nothing, so it never creates an application's
+  layout. If the layout is saved elsewhere while you drag — from the menu
+  bar or `openlogi api --save` — the drop is cancelled instead of moving
+  whatever took the dragged slot's place
 - `lighting`: `enabled`, `color` as `"RRGGBB"`, and `brightness` from 0 to 100.
   The Lighting tab sets `color` from its nine presets or from the custom-color
   control after them, which opens a color picker with a palette, sliders and a

@@ -106,7 +106,7 @@ OpenLogi 能做、而 Options+ 做不到的事：
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/actions-ring.png" width="400" alt="Actions Ring 编辑器：光标周围的八个槽位"></td>
-        <td width="50%"><b>Actions Ring</b><ul><li>光标周围一圈八个动作</li><li>每个应用可以有自己的布局</li></ul></td>
+        <td width="50%"><b>Actions Ring</b><ul><li>光标周围一圈八个动作</li><li>每个应用可以有自己的布局</li><li>把一个位置拖到另一个上即可互换，拖到两个之间即可移到那里</li></ul></td>
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/keys.png" width="400" alt="MX Keys S 上三个按键分别绑定到启动台、锁定屏幕和截屏"></td>
