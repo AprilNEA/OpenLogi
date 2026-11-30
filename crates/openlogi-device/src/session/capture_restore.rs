@@ -16,7 +16,7 @@ use hidpp::feature::root::RootFeature;
 use hidpp::protocol::v20::Hidpp20Error;
 use thiserror::Error;
 
-use super::gesture::SpyRestore;
+use super::gesture::HostRestore;
 use super::gesture::main_wheel;
 use super::restore::{PendingRestore, RestoreOutcome, RestorePlan, SessionFailure};
 use crate::backend::BackendError;
@@ -365,7 +365,7 @@ pub struct CaptureRestorePlan {
     reprog: Option<ReprogRestore>,
     thumb: Option<ThumbwheelRestore>,
     main_wheel: Option<HiResWheelRestore>,
-    spy: Option<SpyRestore>,
+    host: Option<HostRestore>,
     g_keys: Option<GKeysRestore>,
 }
 
@@ -381,7 +381,7 @@ impl fmt::Debug for CaptureRestorePlan {
             )
             .field("has_thumbwheel", &self.thumb.is_some())
             .field("has_main_wheel", &self.main_wheel.is_some())
-            .field("host_mode", &self.spy.is_some())
+            .field("host_mode", &self.host.is_some())
             .field("g_key_row", &self.g_keys.is_some())
             .finish()
     }
@@ -424,8 +424,8 @@ impl RestorePlan for CaptureRestorePlan {
             };
             restored &= restore_result(result, "thumb wheel");
         }
-        if let Some(spy) = &self.spy {
-            restored &= spy.restore_on(&channel, device_index).await;
+        if let Some(host) = &self.host {
+            restored &= host.restore_on(&channel, device_index).await;
         }
         if let Some(g_keys) = self.g_keys {
             let feature = GamingGKeysFeature::new(channel, device_index, g_keys.feature_index);
@@ -456,7 +456,7 @@ impl PendingCaptureRestore {
                 reprog: None,
                 thumb: None,
                 main_wheel: None,
-                spy: None,
+                host: None,
                 g_keys: None,
             },
         )
@@ -469,13 +469,13 @@ impl PendingCaptureRestore {
         reprog: Option<ReprogRestore>,
         thumb: Option<ThumbwheelRestore>,
         main_wheel: Option<HiResWheelRestore>,
-        spy: Option<SpyRestore>,
+        host: Option<HostRestore>,
         g_keys: Option<GKeysRestore>,
     ) -> Option<Self> {
         if reprog.is_none()
             && thumb.is_none()
             && main_wheel.is_none()
-            && spy.is_none()
+            && host.is_none()
             && g_keys.is_none()
         {
             return None;
@@ -486,7 +486,7 @@ impl PendingCaptureRestore {
                 reprog,
                 thumb,
                 main_wheel,
-                spy,
+                host,
                 g_keys,
             },
         ))

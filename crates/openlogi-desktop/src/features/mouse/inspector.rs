@@ -6,7 +6,8 @@ use std::rc::Rc;
 
 use gpui::{
     Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px, rgb, svg,
+    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
+    svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -75,6 +76,9 @@ pub(super) struct ActionPickerContext<'a> {
     pub shortcut_record_focus: &'a FocusHandle,
     pub invalid: InvalidDrafts,
     pub view: &'a Entity<MouseModelView>,
+    /// Flips this card's own disclosure. The thumb wheel's rotation preset
+    /// and its tap each pass their own, so opening one leaves the other alone.
+    pub toggle: fn(&mut MouseModelView, &mut Window, &mut Context<MouseModelView>, bool),
 }
 
 /// Which custom-action editors rejected their last Add, so each shows an
@@ -132,7 +136,7 @@ pub(super) fn binding_inspector(
             Some((button, direction)) => {
                 button_inspector(button, direction, &data, picker, pal, cx)
             }
-            None => thumbwheel_inspector(&data, picker, pal, cx),
+            None => thumbwheel_body(&data, picker, pal, cx),
         },
     };
 
@@ -600,6 +604,30 @@ fn can_enable_gestures(button: ButtonId, editing_app: Option<&str>) -> bool {
     editing_app.is_none() && button.supports_gesture_mode()
 }
 
+fn thumbwheel_body(
+    data: &BindingInspectorData<'_>,
+    picker: ActionPickerContext<'_>,
+    pal: Palette,
+    cx: &Context<MouseModelView>,
+) -> gpui::Div {
+    let wheel_direction = data
+        .selected
+        .and_then(Selection::thumbwheel_custom_direction)
+        .unwrap_or(picker.wheel_direction);
+    let preset_picker = ActionPickerContext {
+        open: data
+            .selected
+            .is_some_and(Selection::thumbwheel_presets_open),
+        toggle: MouseModelView::toggle_thumbwheel_preset_picker,
+        wheel_direction,
+        ..picker
+    };
+    v_flex()
+        .gap_3()
+        .child(thumbwheel_inspector(data, preset_picker, pal, cx))
+        .child(thumbwheel_tap_section(data, picker, pal, cx))
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "the thumb-wheel inspector lays out its rows inline"
@@ -657,6 +685,7 @@ fn thumbwheel_inspector(
             panel.child(
                 v_flex()
                     .gap_1()
+                    .debug_selector(|| "inspector-thumbwheel-presets".into())
                     .child(editor_section(tr!("common.preset"), pal))
                     .children(ThumbwheelPreset::ALL.into_iter().enumerate().map(
                         |(index, preset)| {
@@ -690,7 +719,7 @@ fn thumbwheel_inspector(
                                         state.commit_thumbwheel_preset(preset)
                                     });
                                     observer.update(cx, |view, cx| {
-                                        view.close_action_picker();
+                                        view.close_thumbwheel_preset_picker();
                                         cx.notify();
                                     });
                                 })
@@ -718,6 +747,82 @@ fn thumbwheel_inspector(
                     .label(tr!("profiles.use_the_default_profile"))
                     .on_click(move |_, _, cx| {
                         AppState::apply(cx, AppState::clear_app_thumbwheel);
+                        observer.update(cx, |view, cx| {
+                            view.close_thumbwheel_preset_picker();
+                            cx.notify();
+                        });
+                    }),
+            )
+        })
+}
+
+/// The thumb wheel's capacitive tap, bound like a button below the rotation
+/// preset in the wheel's inspector.
+fn thumbwheel_tap_section(
+    data: &BindingInspectorData<'_>,
+    picker: ActionPickerContext<'_>,
+    pal: Palette,
+    cx: &Context<MouseModelView>,
+) -> gpui::Div {
+    let tap_action = data
+        .bindings
+        .get(&ButtonId::Thumbwheel)
+        .cloned()
+        .unwrap_or_else(|| default_binding(ButtonId::Thumbwheel));
+    let tap_overridden = data
+        .overridden
+        .is_some_and(|overrides| overrides.contains_key(&ButtonId::Thumbwheel));
+    let tap_status = match (data.editing_app, tap_overridden) {
+        (Some(app), true) => tr!("actions.overridden_in_app", app => app.to_string()),
+        (Some(_), false) => tr!("profiles.inherited_from_default"),
+        (None, _) => tr!("pointer.device_default"),
+    };
+    let tap_observer = picker.view.clone();
+    let on_pick_tap: PickFn = Rc::new(move |action, _window, cx| {
+        AppState::apply(cx, |state| {
+            state.commit_binding(ButtonId::Thumbwheel, action)
+        });
+        tap_observer.update(cx, |view, cx| {
+            view.close_action_picker();
+            cx.notify();
+        });
+    });
+
+    v_flex()
+        .gap_3()
+        .child(inspector_heading(
+            tr!("pointer.thumb_wheel_tap"),
+            Some(tap_status),
+            pal,
+        ))
+        .child(current_action_card(&tap_action, picker, pal))
+        .when(picker.open, |panel| {
+            panel.child(action_library(
+                "inspector-thumbwheel-tap",
+                Some(&tap_action),
+                picker,
+                ActionOffer {
+                    // Held actions last for a press. A tap releases immediately,
+                    // so the button-only extras (DPI Shift, G Shift) stay off
+                    // this list. The catalog already leaves them out.
+                    extra: &[],
+                    hidden: data.hidden_actions,
+                },
+                Release::None,
+                &on_pick_tap,
+                pal,
+                cx,
+            ))
+        })
+        .when(tap_overridden, |panel| {
+            let observer = picker.view.clone();
+            panel.child(
+                control_button("inspector-thumbwheel-tap-use-default")
+                    .w_full()
+                    .icon(IconName::Undo)
+                    .label(tr!("profiles.use_the_default_profile"))
+                    .on_click(move |_, _, cx| {
+                        AppState::apply(cx, |state| state.clear_app_binding(ButtonId::Thumbwheel));
                         observer.update(cx, |view, cx| {
                             view.close_action_picker();
                             cx.notify();
@@ -753,7 +858,7 @@ fn thumbwheel_custom_editor(
     let on_pick: PickFn = Rc::new(move |action, _window, cx| {
         AppState::apply(cx, |state| state.commit_binding(direction.button(), action));
         observer.update(cx, |view, cx| {
-            view.close_action_picker();
+            view.close_thumbwheel_preset_picker();
             cx.notify();
         });
     });
@@ -780,7 +885,7 @@ fn thumbwheel_custom_editor(
                         .label(label)
                         .on_click(move |_, _, cx| {
                             view.update(cx, |view, cx| {
-                                view.edit_picker_drafts(|drafts| drafts.wheel_direction = option);
+                                view.set_thumbwheel_custom_direction(option);
                                 cx.notify();
                             });
                         })
@@ -851,7 +956,8 @@ fn selection_card(
     picker: ActionPickerContext<'_>,
     pal: Palette,
 ) -> impl IntoElement {
-    let toggle = picker.view.clone();
+    let view = picker.view.clone();
+    let toggle = picker.toggle;
     let opening = !picker.open;
     let accessible_label = value.clone();
     BaseButton::new(id)
@@ -908,12 +1014,8 @@ fn selection_card(
                 ),
         )
         .on_click(move |_, window, cx| {
-            toggle.update(cx, |view, cx| {
-                if opening {
-                    view.open_action_picker(window, cx);
-                } else {
-                    view.close_action_picker();
-                }
+            view.update(cx, |model, cx| {
+                toggle(model, window, cx, opening);
                 cx.notify();
             });
         })
