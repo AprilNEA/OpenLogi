@@ -320,6 +320,16 @@ async fn a_profile_switched_on_the_mouse_is_synced_and_announced() {
     orch.shared.flash_writes.shutdown().await;
 }
 
+/// The watch's first look at the mouse is one period after it starts, not at
+/// once: the agent's first flash sync reads the played profile itself.
+#[tokio::test(start_paused = true)]
+async fn flash_profile_first_poll_boundary() {
+    let started = tokio::time::Instant::now();
+    let mut ticks = super::flash_profile_ticks();
+    assert_eq!(ticks.tick().await - started, super::FLASH_PROFILE_POLL);
+    assert_eq!(ticks.tick().await - started, super::FLASH_PROFILE_POLL * 2);
+}
+
 /// A G700 on its cable as the probe lists it: no model info, no receiver
 /// identity.
 fn wired_g700_inventory() -> DeviceInventory {

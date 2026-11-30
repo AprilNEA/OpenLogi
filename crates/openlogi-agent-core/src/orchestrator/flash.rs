@@ -242,6 +242,17 @@ impl Orchestrator {
 /// nothing else reads the mouse: one register read per mouse per tick.
 pub const FLASH_PROFILE_POLL: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// The ticks of [`watch_played_flash_profiles`], the first one period out:
+/// the flash-write task's first sync reads the played profile at startup.
+fn flash_profile_ticks() -> tokio::time::Interval {
+    let mut tick = tokio::time::interval_at(
+        tokio::time::Instant::now() + FLASH_PROFILE_POLL,
+        FLASH_PROFILE_POLL,
+    );
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tick
+}
+
 /// Follow the profile each online flash mouse plays, for as long as the task
 /// runs ([`Orchestrator::follow_played_profile`]). A mouse whose flash job
 /// is queued or running is left to it: the job reads the profile itself.
@@ -249,8 +260,7 @@ pub async fn watch_played_flash_profiles(
     orchestrator: std::sync::Arc<tokio::sync::Mutex<Orchestrator>>,
     shared: SharedHandles,
 ) {
-    let mut tick = tokio::time::interval(FLASH_PROFILE_POLL);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut tick = flash_profile_ticks();
     loop {
         tick.tick().await;
         let routes = orchestrator.lock().await.online_flash_routes();
