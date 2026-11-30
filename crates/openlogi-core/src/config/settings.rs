@@ -311,6 +311,10 @@ pub struct AppSettings {
     /// [`LockKey::is_indicated_here`](crate::device::LockKey::is_indicated_here)).
     #[serde(default = "default_true")]
     pub lock_key_notifications: bool,
+    /// Whether the overlay briefly announces manual binding mode switches.
+    /// **On by default.**
+    #[serde(default = "default_true")]
+    pub mode_notifications: bool,
     /// Whether Previous Desktop and Next Desktop slide to the neighbouring
     /// desktop the way a three-finger swipe does. **On by default**, as in
     /// Logi Options+; off switches instantly. Only macOS reads it.
@@ -522,6 +526,7 @@ impl Default for AppSettings {
             mouse_profile_target: MouseProfileTarget::Pointer,
             low_battery_notifications: true,
             lock_key_notifications: true,
+            mode_notifications: true,
             animate_desktop_switch: true,
         }
     }

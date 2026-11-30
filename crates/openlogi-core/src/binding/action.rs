@@ -264,6 +264,21 @@ pub enum Action {
     EasySwitchChannel2,
     /// Move the device to its third Easy-Switch channel.
     EasySwitchChannel3,
+    /// Cycle the device's manual binding mode through the listed mode names, or
+    /// through all configured modes when the list is empty. Appended — variant
+    /// order is wire format.
+    CycleModes(Vec<String>),
+    /// Switch the device's manual binding mode directly to the named mode.
+    /// Appended — variant order is wire format.
+    SetMode(String),
+    /// Toggle the device's manual binding mode between two named modes.
+    /// Appended — variant order is wire format.
+    ToggleMode {
+        /// Primary or fallback mode name.
+        from: String,
+        /// Target alternate mode name.
+        to: String,
+    },
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -423,6 +438,15 @@ macro_rules! derive_action_core {
                         None => format!("Tap {}", combo.rendered_key()),
                     },
                     Action::HoldModifier(mods) => format!("Hold {}", mods.rendered_label()),
+                    Action::CycleModes(modes) => {
+                        if modes.is_empty() {
+                            "Cycle Modes".into()
+                        } else {
+                            format!("Cycle Modes ({})", modes.join(" / "))
+                        }
+                    }
+                    Action::SetMode(mode) => format!("Mode: {mode}"),
+                    Action::ToggleMode { from, to } => format!("Toggle Mode ({from} / {to})"),
                 }
             }
 
@@ -444,7 +468,10 @@ macro_rules! derive_action_core {
                     | Action::OpenApplication(_)
                     | Action::HoldShortcut(_)
                     | Action::TapKeyHoldingModifiers(_)
-                    | Action::HoldModifier(_) => None,
+                    | Action::HoldModifier(_)
+                    | Action::CycleModes(_)
+                    | Action::SetMode(_)
+                    | Action::ToggleMode { .. } => None,
                 }
             }
 
@@ -477,7 +504,10 @@ macro_rules! derive_action_core {
                     | Action::TapKeyHoldingModifiers(_)
                     | Action::HoldModifier(_) => Category::Editing,
                     Action::SetDpiPreset(_) => Category::Dpi,
-                    Action::OpenApplication(_) => Category::System,
+                    Action::OpenApplication(_)
+                    | Action::CycleModes(_)
+                    | Action::SetMode(_)
+                    | Action::ToggleMode { .. } => Category::System,
                 }
             }
 

@@ -29,7 +29,20 @@ pub fn bindings_for(
     app_bundle: Option<&str>,
     layout: Option<&GamingLayout>,
 ) -> BTreeMap<ButtonId, Action> {
-    button_bindings_for(config, config_key, app_bundle, layout)
+    bindings_for_mode(config, config_key, None, app_bundle, layout)
+}
+
+/// [`bindings_for`] evaluated under an explicit manual `mode` (or the device's
+/// default mode when `mode` is `None`).
+#[must_use]
+pub fn bindings_for_mode(
+    config: &Config,
+    config_key: Option<&str>,
+    mode: Option<&str>,
+    app_bundle: Option<&str>,
+    layout: Option<&GamingLayout>,
+) -> BTreeMap<ButtonId, Action> {
+    button_bindings_for_mode(config, config_key, mode, app_bundle, layout)
         .into_iter()
         .map(|(button, binding)| (button, binding.click_action()))
         .collect()
@@ -49,8 +62,21 @@ pub fn button_bindings_for(
     app_bundle: Option<&str>,
     layout: Option<&GamingLayout>,
 ) -> BTreeMap<ButtonId, Binding> {
+    button_bindings_for_mode(config, config_key, None, app_bundle, layout)
+}
+
+/// [`button_bindings_for`] evaluated under an explicit manual `mode` (or the
+/// device's default mode when `mode` is `None`).
+#[must_use]
+pub fn button_bindings_for_mode(
+    config: &Config,
+    config_key: Option<&str>,
+    mode: Option<&str>,
+    app_bundle: Option<&str>,
+    layout: Option<&GamingLayout>,
+) -> BTreeMap<ButtonId, Binding> {
     let stored = config_key.map_or_else(Default::default, |key| {
-        config.effective_bindings(key, app_bundle)
+        config.effective_bindings_for_mode(key, mode, app_bundle)
     });
     let mut bindings: BTreeMap<ButtonId, Binding> = ButtonId::ALL
         .iter()
@@ -155,10 +181,22 @@ pub fn hidpp_gesture_maps_for(
     config_key: Option<&str>,
     app_bundle: Option<&str>,
 ) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
+    hidpp_gesture_maps_for_mode(config, config_key, None, app_bundle)
+}
+
+/// [`hidpp_gesture_maps_for`] evaluated under an explicit manual `mode` (or
+/// the device's default mode when `mode` is `None`).
+#[must_use]
+pub fn hidpp_gesture_maps_for_mode(
+    config: &Config,
+    config_key: Option<&str>,
+    mode: Option<&str>,
+    app_bundle: Option<&str>,
+) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
     let Some(key) = config_key else {
         return BTreeMap::new();
     };
-    let stored = config.effective_bindings(key, app_bundle);
+    let stored = config.effective_bindings_for_mode(key, mode, app_bundle);
     ButtonId::ALL
         .iter()
         .copied()
@@ -207,13 +245,25 @@ pub fn oshook_gestures_for(
     config_key: Option<&str>,
     app_bundle: Option<&str>,
 ) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
+    oshook_gestures_for_mode(config, config_key, None, app_bundle)
+}
+
+/// [`oshook_gestures_for`] evaluated under an explicit manual `mode` (or the
+/// device's default mode when `mode` is `None`).
+#[must_use]
+pub fn oshook_gestures_for_mode(
+    config: &Config,
+    config_key: Option<&str>,
+    mode: Option<&str>,
+    app_bundle: Option<&str>,
+) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
     let Some(key) = config_key else {
         return BTreeMap::new();
     };
     // Read the per-app *effective* map: a per-app override replaces a gesture
     // button with a `Single`, dropping it from the gesture set for that app.
     config
-        .effective_bindings(key, app_bundle)
+        .effective_bindings_for_mode(key, mode, app_bundle)
         .into_iter()
         .filter(|(id, _)| id.is_os_hook_button())
         .filter_map(|(id, binding)| match binding {

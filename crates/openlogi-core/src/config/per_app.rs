@@ -27,18 +27,7 @@ impl Config {
         device_key: &str,
         bundle_id: Option<&str>,
     ) -> BTreeMap<ButtonId, Binding> {
-        let Some(device) = self.devices.get(device_key) else {
-            return BTreeMap::new();
-        };
-        let mut out = device.bindings.clone();
-        if let Some(bid) = bundle_id
-            && let Some(overlay) = overlay_for(&device.per_app_bindings, &self.apps, bid)
-        {
-            for (k, v) in overlay {
-                out.insert(*k, Binding::Single(v.clone()));
-            }
-        }
-        out
+        self.effective_bindings_for_mode(device_key, None, bundle_id)
     }
 
     /// Records a per-app override. Creates the device + app entries as
