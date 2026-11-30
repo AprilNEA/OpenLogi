@@ -1,5 +1,6 @@
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use core_graphics::event::CGEventFlags;
 
@@ -22,8 +23,8 @@ const DEVICE_GONE: SendError = SendError(-536_870_208);
 /// send from the `fail_from`th on, as a device that went away does.
 #[derive(Clone, Default)]
 pub(super) struct Recorder {
-    sent: Rc<RefCell<Vec<Report>>>,
-    attempts: Rc<Cell<usize>>,
+    sent: Arc<Mutex<Vec<Report>>>,
+    attempts: Arc<AtomicUsize>,
     fail_from: Option<usize>,
 }
 
@@ -36,22 +37,28 @@ impl Recorder {
     }
 
     pub(super) fn reports(&self) -> Vec<Report> {
-        self.sent.borrow().clone()
+        self.sent.lock().expect("recorder lock poisoned").clone()
     }
 
     pub(super) fn report_count(&self) -> usize {
-        self.sent.borrow().len()
+        self.sent.lock().expect("recorder lock poisoned").len()
+    }
+
+    pub(super) fn attempt_count(&self) -> usize {
+        self.attempts.load(Ordering::Relaxed)
     }
 }
 
 impl Sink for Recorder {
     fn send(&self, report: Report) -> Result<(), SendError> {
-        let attempt = self.attempts.get();
-        self.attempts.set(attempt + 1);
+        let attempt = self.attempts.fetch_add(1, Ordering::Relaxed);
         if self.fail_from.is_some_and(|from| attempt >= from) {
             return Err(DEVICE_GONE);
         }
-        self.sent.borrow_mut().push(report);
+        self.sent
+            .lock()
+            .expect("recorder lock poisoned")
+            .push(report);
         Ok(())
     }
 }
@@ -238,7 +245,7 @@ fn dropping_the_keyboard_releases_every_held_key() {
 fn dropping_an_idle_keyboard_sends_nothing() {
     let recorder = Recorder::default();
     drop(Keyboard::new(recorder.clone()));
-    assert_eq!(recorder.attempts.get(), 0);
+    assert_eq!(recorder.attempt_count(), 0);
 }
 
 #[test]
@@ -260,7 +267,7 @@ fn a_failed_down_edge_removes_the_device_and_falls_back() {
     );
     assert!(slot.is_none(), "a failed device must be removed");
     // Removal still tried to report the key released.
-    assert_eq!(recorder.attempts.get(), 2);
+    assert_eq!(recorder.attempt_count(), 2);
 }
 
 #[test]

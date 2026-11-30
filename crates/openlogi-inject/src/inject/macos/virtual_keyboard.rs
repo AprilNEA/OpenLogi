@@ -65,6 +65,17 @@ impl Sink for SlotSink {
 #[cfg(not(test))]
 type SlotSink = Device;
 
+#[cfg(test)]
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    let _ = assert_send_sync::<SlotSink>;
+    let _ = assert_send_sync::<Installed<SlotSink>>;
+};
+
+/// Serialises tests that install a fake virtual keyboard into the process slot.
+#[cfg(test)]
+static FAKE_VK_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 /// The device's `Product` property. The hook reads it to recognise the
 /// device's keys as OpenLogi's own output.
 const PRODUCT: &str = "OpenLogi Virtual Keyboard";
@@ -589,14 +600,23 @@ impl<S: Sink> Drop for Keyboard<S> {
 }
 
 /// A fake installed virtual keyboard that records HID reports for tests.
+///
+/// Holds [`FAKE_VK_TEST_LOCK`] for its whole lifetime so parallel routing
+/// tests cannot contend for the process slot.
 #[cfg(test)]
 pub(super) struct FakeVirtualKeyboard {
     recorder: Recorder,
+    /// Dropped after the slot is cleared in [`Drop`], so only one fake install
+    /// runs at a time across test threads.
+    _test_lock: MutexGuard<'static, ()>,
 }
 
 #[cfg(test)]
 impl FakeVirtualKeyboard {
     pub(super) fn install() -> Self {
+        let test_lock = FAKE_VK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let recorder = Recorder::default();
         let mut slot = lock_slot();
         assert!(
@@ -608,7 +628,11 @@ impl FakeVirtualKeyboard {
             id,
             keyboard: Keyboard::new(SlotSink::Recorder(recorder.clone())),
         });
-        Self { recorder }
+        drop(slot);
+        Self {
+            recorder,
+            _test_lock: test_lock,
+        }
     }
 
     pub(super) fn hid_report_count(&self) -> usize {
