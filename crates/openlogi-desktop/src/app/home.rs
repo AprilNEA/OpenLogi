@@ -1169,6 +1169,7 @@ mod glow_paint_tests {
             metadata: openlogi_assets::Metadata::default(),
             png_width: 10,
             png_height: 10,
+            side_view: None,
         };
         assert!(std::ptr::eq(
             gallery_geometry(&asset).unwrap().as_ref(),

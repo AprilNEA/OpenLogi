@@ -726,6 +726,7 @@ fn keypad_marker_asset() -> ResolvedAsset {
         image_path: PathBuf::from("/tmp/mx-creative-keypad.png"),
         hero_image_path: None,
         glow: None,
+        hero_glow: None,
         metadata: Metadata {
             images: vec![ImageEntry {
                 key: "device_keys_image".to_string(),

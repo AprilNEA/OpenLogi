@@ -12,6 +12,7 @@ fn g913_asset(depot: &str, display_name: &str) -> ResolvedAsset {
         image_path: PathBuf::from("/tmp/g913.png"),
         hero_image_path: None,
         glow: None,
+        hero_glow: None,
         metadata: Metadata { images: Vec::new() },
         png_width: 3600,
         png_height: 1125,

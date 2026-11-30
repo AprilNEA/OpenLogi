@@ -344,6 +344,10 @@ impl AssetResolver {
     /// Read one colour variant of a depot from disk. Everything it reads is
     /// named by its arguments, which is what makes [`AssetKey::Variant`] a
     /// complete key.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one depot read: paths, glow, and metadata"
+    )]
     fn load_files(
         &self,
         depot: &str,

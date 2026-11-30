@@ -529,6 +529,7 @@ mod tests {
             image_path: "front.png".into(),
             hero_image_path: None,
             glow: None,
+            hero_glow: None,
             metadata,
             png_width: 1391,
             png_height: 2700,
@@ -915,6 +916,7 @@ mod tests {
             image_path: PathBuf::from("/tmp/side.png"),
             hero_image_path: None,
             glow: None,
+            hero_glow: None,
             metadata: Metadata {
                 images: vec![
                     ImageEntry {

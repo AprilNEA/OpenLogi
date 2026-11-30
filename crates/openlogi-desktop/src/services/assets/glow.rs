@@ -544,9 +544,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         // Hole at column 2. A depot mask that lights column 1 instead is the
         // shape of a variant render shifted relative to `metadata.json`.
-        let path = write_png(
+        let path = write_render(
             dir.path(),
             "front.png",
+            ImageFormat::Png,
             &[
                 &[0, 0, 0, 0, 0],
                 &[0, 1, 1, 1, 0],
@@ -578,9 +579,10 @@ mod tests {
     #[test]
     fn resolve_measures_each_variant_on_its_own_render() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let left = write_png(
+        let left = write_render(
             dir.path(),
             "front.png",
+            ImageFormat::Png,
             &[
                 &[0, 0, 0, 0, 0, 0, 0],
                 &[0, 1, 1, 1, 1, 1, 0],
@@ -589,9 +591,10 @@ mod tests {
                 &[0, 0, 0, 0, 0, 0, 0],
             ],
         );
-        let right = write_png(
+        let right = write_render(
             dir.path(),
             "front_ext5.png",
+            ImageFormat::Png,
             &[
                 &[0, 0, 0, 0, 0, 0, 0],
                 &[0, 1, 1, 1, 1, 1, 0],
