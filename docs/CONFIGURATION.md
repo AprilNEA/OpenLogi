@@ -179,8 +179,9 @@ buttons keep theirs, each button with the gesture directions saved for it. A
 setting the source never set leaves the target's alone; scroll inversion and
 smooth wheel count as set when they are on. A copied value replaces the
 target's per-link override of it. Settings for controls the target lacks, such
-as a haptic panel or a thumb wheel, are left out, and so is every setting that
-needs a control while the target's controls have not been read yet. The app
+as a haptic panel, a thumb wheel, or Back and Forward that can hold the wheel
+to scroll sideways, are left out, and so is every setting that needs a control
+while the target's controls have not been read yet. The app
 lists what changes and what is left out before anything is written. A connected
 target gets its new DPI and SmartShift at once, and the DPI is saved when the
 device takes it; an offline target gets both from the agent when it connects.
