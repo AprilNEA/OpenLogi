@@ -25,11 +25,15 @@ pub(super) enum EditorMode {
     PickerOpen {
         selection: Selection,
         drafts: PickerDrafts,
+        /// Whether the tap (or button) action card is expanded. The thumb
+        /// wheel's rotation editor can hold drafts with this false.
+        tap_disclosed: bool,
     },
     /// The open picker's Record button waits for the next key press.
     Recording {
         selection: Selection,
         drafts: PickerDrafts,
+        tap_disclosed: bool,
         /// Held for its drop, which stops the recording.
         _recorder: ShortcutRecorder,
     },
@@ -62,16 +66,40 @@ impl EditorMode {
             Self::Selected(selection) => Self::PickerOpen {
                 selection,
                 drafts: PickerDrafts::default(),
+                tap_disclosed: true,
             },
-            mode @ (Self::Idle | Self::PickerOpen { .. } | Self::Recording { .. }) => mode,
+            Self::PickerOpen {
+                selection, drafts, ..
+            }
+            | Self::Recording {
+                selection, drafts, ..
+            } => Self::PickerOpen {
+                selection,
+                drafts,
+                tap_disclosed: true,
+            },
+            mode @ Self::Idle => mode,
         }
     }
 
     /// Close the picker, ending any recording.
     pub(super) fn close_picker(self) -> Self {
         match self {
-            Self::PickerOpen { selection, .. } | Self::Recording { selection, .. } => {
-                Self::Selected(selection)
+            Self::PickerOpen {
+                selection, drafts, ..
+            }
+            | Self::Recording {
+                selection, drafts, ..
+            } => {
+                if selection.thumbwheel_presets_open() {
+                    Self::PickerOpen {
+                        selection,
+                        drafts,
+                        tap_disclosed: false,
+                    }
+                } else {
+                    Self::Selected(selection)
+                }
             }
             mode @ (Self::Idle | Self::Selected(_)) => mode,
         }
@@ -81,9 +109,14 @@ impl EditorMode {
     /// recording in progress. Only an open picker records.
     pub(super) fn toggle_recording(self, start: impl FnOnce() -> ShortcutRecorder) -> Self {
         match self {
-            Self::PickerOpen { selection, drafts } => Self::Recording {
+            Self::PickerOpen {
                 selection,
                 drafts,
+                tap_disclosed,
+            } => Self::Recording {
+                selection,
+                drafts,
+                tap_disclosed,
                 _recorder: start(),
             },
             mode @ Self::Recording { .. } => mode.stop_recording(),
@@ -95,8 +128,15 @@ impl EditorMode {
     pub(super) fn stop_recording(self) -> Self {
         match self {
             Self::Recording {
-                selection, drafts, ..
-            } => Self::PickerOpen { selection, drafts },
+                selection,
+                drafts,
+                tap_disclosed,
+                ..
+            } => Self::PickerOpen {
+                selection,
+                drafts,
+                tap_disclosed,
+            },
             mode @ (Self::Idle | Self::Selected(_) | Self::PickerOpen { .. }) => mode,
         }
     }
@@ -142,6 +182,16 @@ impl EditorMode {
         matches!(self, Self::Recording { .. })
     }
 
+    /// Whether the tap or button action card is expanded (not the rotation list).
+    pub(super) fn tap_disclosed(&self) -> bool {
+        match self {
+            Self::PickerOpen { tap_disclosed, .. } | Self::Recording { tap_disclosed, .. } => {
+                *tap_disclosed
+            }
+            Self::Idle | Self::Selected(_) => false,
+        }
+    }
+
     /// Open or close the thumb wheel's rotation-preset list. Idle and any
     /// other control ignore the request: only the wheel keeps that list, so
     /// an open list beside a button or an empty inspector cannot exist.
@@ -149,7 +199,56 @@ impl EditorMode {
         if let Some(selection) = self.selection_mut() {
             selection.set_presets(open);
         }
+        if open {
+            self = self.ensure_rotation_editor_drafts();
+        } else {
+            self = self.finish_rotation_editor_if_unneeded();
+        }
         self
+    }
+
+    fn ensure_rotation_editor_drafts(self) -> Self {
+        match self {
+            Self::Selected(selection) => Self::PickerOpen {
+                selection,
+                drafts: PickerDrafts::default(),
+                tap_disclosed: false,
+            },
+            mode @ (Self::PickerOpen { .. } | Self::Recording { .. }) => mode,
+            Self::Idle => self,
+        }
+    }
+
+    fn finish_rotation_editor_if_unneeded(self) -> Self {
+        match self {
+            Self::PickerOpen {
+                selection,
+                drafts: _,
+                tap_disclosed: false,
+            }
+            | Self::Recording {
+                selection,
+                drafts: _,
+                tap_disclosed: false,
+                ..
+            } => Self::Selected(selection),
+            Self::PickerOpen {
+                selection,
+                drafts,
+                tap_disclosed: true,
+            }
+            | Self::Recording {
+                selection,
+                drafts,
+                tap_disclosed: true,
+                ..
+            } => Self::PickerOpen {
+                selection,
+                drafts,
+                tap_disclosed: true,
+            },
+            mode @ (Self::Idle | Self::Selected(_)) => mode,
+        }
     }
 
     pub(super) fn set_thumbwheel_custom_direction(
@@ -353,7 +452,7 @@ mod tests {
 
         let kept = wheel.open_picker().set_thumbwheel_presets(false);
         assert!(
-            kept.drafts().is_some(),
+            kept.drafts().is_some() && kept.tap_disclosed(),
             "closing the preset list keeps the tap picker"
         );
         assert!(

@@ -377,7 +377,7 @@ impl MouseModelView {
             invalid,
         } = drafts.unwrap_or_default();
         ActionPickerContext {
-            open: drafts.is_some(),
+            open: self.mode.tap_disclosed(),
             search: &self.action_search,
             shortcut_input: &self.custom_shortcut_input,
             application_input: &self.custom_application_input,
