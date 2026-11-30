@@ -3,7 +3,7 @@
 use super::language::{LanguageOption, language_select_field};
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{ElementId, img};
-use gpui_base::Button as BaseButton;
+use gpui_kit::base::Button as BaseButton;
 use openlogi_core::config::AppIcon;
 
 use super::{
