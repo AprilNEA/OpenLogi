@@ -190,6 +190,13 @@ impl DivertedButtonRecord {
         }
     }
 
+    fn unrecord(&self, button: ButtonId) {
+        if let Ok(mut maps) = self.hook_maps.write() {
+            maps.diverted_buttons
+                .unrecord(&self.session, &self.route, button);
+        }
+    }
+
     /// Hand every recorded button back to the hook. Called once the session's
     /// task has ended and its inputs are drained, so it reports no more.
     fn release(&self) {
@@ -212,9 +219,16 @@ fn spawn_input_forwarder(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(input) = inputs.recv().await {
-            if let CapturedInput::ButtonDiverted(button) = input {
-                diverted.record(button);
-                continue;
+            match input {
+                CapturedInput::ButtonDiverted(button) => {
+                    diverted.record(button);
+                    continue;
+                }
+                CapturedInput::ButtonUndiverted(button) => {
+                    diverted.unrecord(button);
+                    continue;
+                }
+                _ => {}
             }
             let _ = events.send(SessionEvent::Input(CapturedEvent {
                 physical_key: physical_key.clone(),

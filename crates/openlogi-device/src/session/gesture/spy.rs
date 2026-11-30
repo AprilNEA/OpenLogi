@@ -148,6 +148,33 @@ impl ArmedOnboard {
         self.spy().map_or(0, |(_, captured)| captured.len())
     }
 
+    /// The `0x8110` baseline saved on the way into host mode, if any.
+    pub(super) fn spy_baseline(&self) -> Option<Vec<u8>> {
+        match &self.mode {
+            ArmedMode::Host { spy: Some(spy), .. } => spy
+                .baseline
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+            ArmedMode::Host { spy: None, .. } | ArmedMode::Profile(_) => None,
+        }
+    }
+
+    /// Carry a baseline from an earlier host-mode arm when a reload cannot
+    /// read one because the mouse is already in host mode.
+    pub(super) fn inherit_spy_baseline(&self, baseline: Option<Vec<u8>>) {
+        let Some(baseline) = baseline else {
+            return;
+        };
+        let ArmedMode::Host { spy: Some(spy), .. } = &self.mode else {
+            return;
+        };
+        let mut slot = spy.baseline.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = Some(baseline);
+        }
+    }
+
     pub(super) async fn rearm(&self) -> bool {
         let onboard = self.onboard();
         let result = match &self.mode {

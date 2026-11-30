@@ -656,6 +656,34 @@ fn live_session_following_specs(
     (session, stopped, specs)
 }
 
+/// Counter-proof for [`every_spec_change_reloads_the_live_session_with_the_complete_spec`]:
+/// without in-place retargeting, a spec-only change retires the session.
+#[test]
+fn spec_change_retires_a_session_that_does_not_follow_specs() {
+    let old_plan = plan();
+    let (mut session, _stopped, _specs) = {
+        let (stop, _) = oneshot::channel();
+        let session = CaptureSession::active(
+            session_id(7),
+            old_plan.target.clone(),
+            old_plan.dispatch.clone(),
+            stop,
+        );
+        (session, (), ())
+    };
+    let mut new_plan = old_plan.clone();
+    new_plan.target.spec.capture_thumbwheel = !old_plan.target.spec.capture_thumbwheel;
+
+    assert_eq!(
+        session.reconcile_with(
+            Some((&new_plan.target, &new_plan.dispatch)),
+            stop_for_target_change,
+        ),
+        ReconcileAction::Retiring,
+        "reverting the reload path must stop the session instead of retargeting it"
+    );
+}
+
 #[test]
 fn every_spec_change_reloads_the_live_session_with_the_complete_spec() {
     let changed_specs = [

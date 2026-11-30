@@ -505,7 +505,7 @@ pub(crate) async fn restore_now(
         reprog,
         thumb,
         main_wheel,
-        spy: None,
+        host: None,
         g_keys: None,
     }
     .restore_on(current)

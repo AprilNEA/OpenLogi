@@ -88,6 +88,9 @@ pub enum CapturedInput {
     /// an echo. Linux 7.3's `hid-logitech-hidpp` re-reports a diverted
     /// Back/Forward on a Bluetooth Signature M650 as evdev buttons (#2158).
     ButtonDiverted(ButtonId),
+    /// A button this session no longer diverts after a live reload. The hook
+    /// forgets the diversion it recorded at arming so native edges pass again.
+    ButtonUndiverted(ButtonId),
     /// The un-inverted polarity learned while arming a thumb wheel. This is a
     /// one-time session fact rather than user input; the agent records it for
     /// native horizontal-wheel events that the Windows hook cannot attribute
@@ -276,6 +279,8 @@ struct GestureCapture {
     requested: watch::Receiver<CaptureSpec>,
     sink: mpsc::UnboundedSender<CapturedInput>,
     spy_edges: Arc<Mutex<SpyEdges>>,
+    /// The spy routes the report handler reads, refreshed after each reload.
+    spy_routes: Arc<Mutex<SpyRoutes>>,
     shared: SharedChannel,
 }
 
@@ -287,6 +292,7 @@ impl GestureCapture {
         sink: mpsc::UnboundedSender<CapturedInput>,
         shared: SharedChannel,
     ) -> Self {
+        let spy_routes = armed.onboard.as_ref().and_then(ArmedOnboard::spy);
         Self {
             routes: Arc::new(Mutex::new(ReportRoutes::new(&armed))),
             armed,
@@ -296,10 +302,21 @@ impl GestureCapture {
             requested,
             sink,
             spy_edges: Arc::default(),
+            spy_routes: Arc::new(Mutex::new(spy_routes)),
             shared,
         }
     }
+
+    fn refresh_spy_routes(&self) {
+        *self
+            .spy_routes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) =
+            self.armed.onboard.as_ref().and_then(ArmedOnboard::spy);
+    }
 }
+
+type SpyRoutes = Option<(u8, Vec<(u8, ButtonId)>)>;
 
 /// Which armed control each `0x1b04`, `0x2150` and `0x2121` report belongs to.
 #[derive(Clone)]
@@ -390,19 +407,23 @@ impl ArmedCapture for GestureCapture {
         let accum = Arc::clone(&self.accum);
         let thumb_status = Arc::clone(&self.thumb_status);
         let spy_edges = Arc::clone(&self.spy_edges);
-        let spy = self.armed.onboard.as_ref().and_then(ArmedOnboard::spy);
+        let spy_routes = Arc::clone(&self.spy_routes);
         spy_edges
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .attach(sink.clone());
         move |msg| {
-            if let Some((spy_index, captured)) = &spy
-                && let Some(mask) = spy::decode_mask(msg, device_index, *spy_index)
+            let spy = spy_routes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            if let Some((spy_index, captured)) = spy
+                && let Some(mask) = spy::decode_mask(msg, device_index, spy_index)
             {
                 spy_edges
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .on_mask(mask, captured, &sink);
+                    .on_mask(mask, &captured, &sink);
                 return;
             }
             let routes = routes.lock().unwrap_or_else(PoisonError::into_inner);
@@ -506,6 +527,7 @@ impl ArmedCapture for GestureCapture {
 
     async fn retarget(&mut self) -> Result<(), CaptureError> {
         let spec = self.requested.borrow_and_update().clone();
+        let before_buttons = self.armed.diverted_buttons();
         let before = self
             .routes
             .lock()
@@ -519,7 +541,15 @@ impl ArmedCapture for GestureCapture {
         }
         let after = ReportRoutes::new(&self.armed);
         *self.routes.lock().unwrap_or_else(PoisonError::into_inner) = after.clone();
+        self.refresh_spy_routes();
         self.reconcile_input_after_reload(&before, &after);
+        let after_buttons = self.armed.diverted_buttons();
+        for button in after_buttons.difference(&before_buttons).copied() {
+            let _ = self.sink.send(CapturedInput::ButtonDiverted(button));
+        }
+        for button in before_buttons.difference(&after_buttons).copied() {
+            let _ = self.sink.send(CapturedInput::ButtonUndiverted(button));
+        }
         self.armed_spec = spec;
         if !had_thumb && let Some(direction) = self.armed.thumbwheel_direction() {
             let _ = self.sink.send(direction);

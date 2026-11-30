@@ -1764,13 +1764,13 @@ async fn host_mode_without_a_layout_skips_the_spy() {
             channel,
         );
         let (_signal, device_io) = crate::device_io_channel();
-        let spec = CaptureSpec {
+        let (_spec_tx, spec_rx) = watch::channel(CaptureSpec {
             onboard: Some(OnboardTarget::Host(HostMode {
                 slots: Vec::new(),
                 report_rate: None,
             })),
             ..CaptureSpec::default()
-        };
+        });
         let host = CaptureHost {
             sink,
             shutdown: shutdown_rx,
@@ -1778,7 +1778,7 @@ async fn host_mode_without_a_layout_skips_the_spy() {
             registry: &registry,
             device_io,
         };
-        run_capture_session(route, spec, host).await
+        run_capture_session(route, spec_rx, host).await
     });
 
     let input = tokio::time::timeout(std::time::Duration::from_secs(2), inputs.recv())
@@ -1799,4 +1799,49 @@ async fn host_mode_without_a_layout_skips_the_spy() {
         .map(|report| report[4])
         .collect();
     assert_eq!(modes, [2, 1], "host mode on arming, onboard mode on stop");
+}
+
+/// A live reload re-applies host-mode slots but cannot read a new baseline
+/// while the mouse stays in host mode. Teardown must still restore what the
+/// session read on first arming.
+#[tokio::test]
+async fn host_mode_reload_keeps_the_spy_baseline_for_teardown() {
+    let (channel, _) = scripted_mouse(MODE_ONBOARD, &FOUND, Fault::None).await;
+    let mut armed = arm(&channel, &three_slot_host_spec()).await;
+    assert_eq!(
+        armed.onboard.as_ref().and_then(ArmedOnboard::spy_baseline),
+        Some(FOUND.to_vec())
+    );
+
+    let mut changed = three_slot_host_spec();
+    changed.onboard = Some(OnboardTarget::Host(HostMode {
+        slots: vec![
+            (ButtonId::LeftClick, SlotRoute::Native),
+            (ButtonId::Forward, SlotRoute::Captured),
+            (ButtonId::G9, SlotRoute::Captured),
+        ],
+        report_rate: None,
+    }));
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0xc08b,
+    };
+    let shared = SharedChannel::new(channel.clone(), route);
+    assert!(armed.reconfigure(&shared, &changed).await);
+
+    assert_eq!(
+        armed.onboard.as_ref().and_then(ArmedOnboard::spy_baseline),
+        Some(FOUND.to_vec()),
+        "reload must not discard the mapping read before host mode"
+    );
+    assert!(
+        armed
+            .onboard
+            .as_ref()
+            .unwrap()
+            .restore()
+            .unwrap()
+            .restore_on(&channel, 0xff)
+            .await
+    );
 }

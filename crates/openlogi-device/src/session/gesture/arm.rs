@@ -241,6 +241,10 @@ impl ArmedControls {
             }
         };
         let previous = std::mem::take(self);
+        let preserved_spy_baseline = previous
+            .onboard
+            .as_ref()
+            .and_then(ArmedOnboard::spy_baseline);
         let mut superseded = previous.superseded;
         superseded.reporting.extend(previous.reporting);
         superseded.thumb = previous.thumb.or(superseded.thumb);
@@ -253,6 +257,9 @@ impl ArmedControls {
         {
             warn!(%error, "control capture reload failed");
             return false;
+        }
+        if let Some(onboard) = self.onboard.as_ref() {
+            onboard.inherit_spy_baseline(preserved_spy_baseline);
         }
         let superseded = &self.superseded;
         let reprog = self.reprog.as_ref().and_then(|controls| {
@@ -567,18 +574,30 @@ async fn arm_main_wheel(
     };
     // Same ownership rule as the thumb wheel: recorded before the write,
     // which a transport error leaves uncertain.
-    let wheel = armed.main_wheel.insert(wheel);
-    // This divert rewrites any mode a live session armed before, so that
-    // earlier ownership passes to it instead of being handed back.
-    armed.superseded.main_wheel = None;
-    match wheel.divert().await {
+    let displaced = armed.main_wheel.replace(wheel);
+    let inherited_restore = displaced
+        .as_ref()
+        .or(armed.superseded.main_wheel.as_ref())
+        .and_then(|wheel| wheel.restore_resolution);
+    // This divert rewrites any mode a live session armed before. The replaced
+    // wheel waits in `superseded` until the reload hands it back.
+    if let Some(displaced) = displaced {
+        armed.superseded.main_wheel = Some(displaced);
+    }
+    if let (Some(wheel), Some(inherited)) = (armed.main_wheel.as_mut(), inherited_restore) {
+        wheel.restore_resolution = Some(inherited);
+    }
+    let Some(owned) = armed.main_wheel.as_ref() else {
+        return Ok(());
+    };
+    match owned.divert().await {
         Ok(()) => Ok(()),
         Err(error @ Hidpp20Error::Channel(_)) => Err(error.into()),
         Err(error) => {
             // A refused write may still have moved the target, and an echo
             // mismatch says it did something else: hand the wheel back.
             warn!(?error, "main wheel refused the divert — handing it back");
-            main_wheel::undivert(&wheel.feature, wheel.restore_resolution).await?;
+            main_wheel::undivert(&owned.feature, owned.restore_resolution).await?;
             armed.main_wheel = None;
             Ok(())
         }
