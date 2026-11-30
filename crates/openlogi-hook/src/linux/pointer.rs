@@ -69,6 +69,7 @@ pub struct PointerPollSession {
     connection_opens: Cell<u32>,
     cursor_samples: Cell<u32>,
     context_lookups: Cell<u32>,
+    broken: Cell<bool>,
 }
 
 impl PointerPollSession {
@@ -85,7 +86,14 @@ impl PointerPollSession {
             connection_opens: Cell::new(1),
             cursor_samples: Cell::new(0),
             context_lookups: Cell::new(0),
+            broken: Cell::new(false),
         })
+    }
+
+    /// Whether the underlying X11 connection still accepts queries.
+    #[must_use]
+    pub fn session_alive(&self) -> bool {
+        !self.broken.get()
     }
 
     /// Called before each scheduled cursor sample when the watcher polls.
@@ -104,7 +112,19 @@ impl PointerPollSession {
     pub fn cursor_position(&self) -> Option<CursorPosition> {
         self.cursor_samples
             .set(self.cursor_samples.get().saturating_add(1));
-        let reply = self.conn.query_pointer(self.root).ok()?.reply().ok()?;
+        let reply = match self.conn.query_pointer(self.root) {
+            Ok(cookie) => match cookie.reply() {
+                Ok(reply) => reply,
+                Err(_) => {
+                    self.broken.set(true);
+                    return None;
+                }
+            },
+            Err(_) => {
+                self.broken.set(true);
+                return None;
+            }
+        };
         Some(CursorPosition {
             x: f64::from(reply.root_x),
             y: f64::from(reply.root_y),

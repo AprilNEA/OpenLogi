@@ -1,16 +1,32 @@
 //! Off-tap pointer-window discovery with a coalescing publication.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::{
-    thread,
+    thread::{self, Thread},
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "windows")]
+use openlogi_core::app::ForegroundApp;
+#[cfg(target_os = "windows")]
+use openlogi_core::brand;
+use openlogi_core::config::MouseProfileTarget;
 use openlogi_hook::{CursorPosition, PointerContext, PointerTarget};
 use tokio::sync::watch;
 use tracing::warn;
 
-/// How often the watcher samples the cursor position.
+/// How often the watcher samples the cursor position off Windows.
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(50);
+
+/// The fastest re-query cadence on Windows while mouse input keeps arriving.
+#[cfg(target_os = "windows")]
+const MOTION_INTERVAL: Duration = SAMPLE_INTERVAL;
+
+/// The longest a focused watcher waits to notice its receivers closed. On
+/// Windows this also bounds resting-pointer rechecks: a window opening or
+/// closing under it need not report mouse input or move focus.
+const IDLE_RECHECK: Duration = Duration::from_secs(1);
 
 /// Longest a still cursor goes without a window lookup. A window can open,
 /// close, or come to the front under a cursor that never moves, and no cursor
@@ -26,6 +42,13 @@ const SESSION_OPEN_BACKOFF_INITIAL: Duration = Duration::from_millis(1);
 const SESSION_OPEN_BACKOFF_INITIAL: Duration = Duration::from_millis(500);
 
 const SESSION_OPEN_BACKOFF_MAX: Duration = Duration::from_secs(30);
+
+/// Whether mouse profiles follow the pointer. While they follow focus the
+/// orchestrator ignores every pointer context, so the watcher parks instead.
+static FOLLOWING: AtomicBool = AtomicBool::new(true);
+
+/// The watcher thread, unparked when [`FOLLOWING`] turns back on.
+static WATCHER: Mutex<Option<Thread>> = Mutex::new(None);
 
 /// Decides which cursor samples pay for a window lookup.
 ///
@@ -63,6 +86,9 @@ trait PointerPollBackend {
     fn cursor_position(&mut self) -> Option<CursorPosition>;
     fn pointer_context(&mut self) -> PointerContext;
     fn opened_connection_for_cursor_sample(&mut self);
+    fn session_alive(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -70,6 +96,7 @@ trait X11SharedSession {
     fn opened_connection_for_cursor_sample(&mut self);
     fn cursor_position(&mut self) -> Option<CursorPosition>;
     fn pointer_context(&mut self) -> PointerContext;
+    fn session_alive(&self) -> bool;
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "xvfb and regression tests read the idle budget")
@@ -93,6 +120,10 @@ impl<S: X11SharedSession> PointerPollBackend for HookSessionBackend<S> {
     fn opened_connection_for_cursor_sample(&mut self) {
         self.0.opened_connection_for_cursor_sample();
     }
+
+    fn session_alive(&self) -> bool {
+        self.0.session_alive()
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -112,6 +143,10 @@ impl X11SharedSession for openlogi_hook::PointerPollSession {
         })
     }
 
+    fn session_alive(&self) -> bool {
+        openlogi_hook::PointerPollSession::session_alive(self)
+    }
+
     fn budget(&self) -> openlogi_hook::PointerPollBudget {
         openlogi_hook::PointerPollSession::budget(self)
     }
@@ -125,10 +160,10 @@ impl<S: X11SharedSession> HookSessionBackend<S> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), not(target_os = "windows")))]
 struct EphemeralBackend;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), not(target_os = "windows")))]
 impl PointerPollBackend for EphemeralBackend {
     fn cursor_position(&mut self) -> Option<CursorPosition> {
         openlogi_hook::cursor_position()
@@ -155,13 +190,25 @@ fn poll_tick(
     }
 }
 
+/// Returns `false` when the receiver closed; `true` when the session broke and
+/// the caller should open a new one.
 fn run_poll_loop(
     tx: &watch::Sender<PointerContext>,
     backend: &mut dyn PointerPollBackend,
-    keep_running: impl Fn() -> bool,
-) {
+    following: &AtomicBool,
+) -> bool {
     let mut schedule = LookupSchedule::default();
-    while keep_running() {
+    loop {
+        if tx.is_closed() {
+            return false;
+        }
+        if !backend.session_alive() {
+            return true;
+        }
+        if !following.load(Ordering::Acquire) {
+            thread::park_timeout(IDLE_RECHECK);
+            continue;
+        }
         poll_tick(&mut schedule, backend, tx, Instant::now());
         thread::sleep(SAMPLE_INTERVAL);
     }
@@ -189,13 +236,21 @@ fn await_pointer_session(
 #[cfg(target_os = "linux")]
 fn run_linux_pointer_watcher(
     tx: &watch::Sender<PointerContext>,
+    following: &AtomicBool,
     mut open_session: impl FnMut() -> Option<Box<dyn PointerPollBackend>>,
 ) {
     while !tx.is_closed() {
+        if !following.load(Ordering::Acquire) {
+            thread::park_timeout(IDLE_RECHECK);
+            continue;
+        }
         let Some(mut backend) = await_pointer_session(tx, &mut open_session) else {
             return;
         };
-        run_poll_loop(tx, backend.as_mut(), || !tx.is_closed());
+        if !run_poll_loop(tx, backend.as_mut(), following) {
+            return;
+        }
+        warn!("X11 pointer poll session lost — reopening");
     }
 }
 
@@ -203,6 +258,13 @@ fn run_linux_pointer_watcher(
 /// are published; pointer motion within one window does not rebuild mappings.
 /// Native queries never run on the input callback, and a slow consumer retains
 /// only the latest snapshot rather than an unbounded history of hover changes.
+///
+/// On Windows the worker sleeps until the input hook reports mouse input or the
+/// foreground window changes, re-checking a resting pointer once a second and
+/// a surface that can vanish unannounced as often as it used to poll;
+/// elsewhere it samples the cursor and skips full window lookups while the
+/// pointer stays still. It parks entirely while [`set_profile_target`] says
+/// mouse profiles follow focus.
 #[must_use]
 pub fn spawn() -> watch::Receiver<PointerContext> {
     let supported = openlogi_hook::pointer_context_supported();
@@ -219,23 +281,71 @@ pub fn spawn() -> watch::Receiver<PointerContext> {
     }
     let spawned = thread::Builder::new()
         .name("openlogi-pointer-context".into())
-        .spawn(move || run_pointer_watcher(&tx));
+        .spawn(move || run(&tx, &FOLLOWING));
     if let Err(error) = spawned {
         warn!(%error, "could not start pointer context watcher — pointer context remains unidentified");
     }
     rx
 }
 
-fn run_pointer_watcher(tx: &watch::Sender<PointerContext>) {
+/// Follow `mouse_profile_target`: with [`MouseProfileTarget::Focused`] the
+/// watcher stops querying, and switching back to
+/// [`MouseProfileTarget::Pointer`] resumes it with an immediate query. The
+/// orchestrator calls this when it is built and on every config reload; until
+/// then, the watcher follows the pointer.
+pub fn set_profile_target(target: MouseProfileTarget) {
+    let following = target == MouseProfileTarget::Pointer;
+    // Only a resume has a parked watcher to wake.
+    if FOLLOWING.swap(following, Ordering::AcqRel) == following || !following {
+        return;
+    }
+    if let Some(watcher) = WATCHER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+    {
+        watcher.unpark();
+    }
+}
+
+fn run(tx: &watch::Sender<PointerContext>, following: &AtomicBool) {
+    // Registered under the lock `set_profile_target` takes before unparking,
+    // so a resume that lands first is still seen by the check below.
+    *WATCHER.lock().unwrap_or_else(PoisonError::into_inner) = Some(thread::current());
+    #[cfg(target_os = "windows")]
+    {
+        let mut idle_wait = IDLE_RECHECK;
+        while !tx.is_closed() {
+            if !following.load(Ordering::Acquire) {
+                thread::park_timeout(IDLE_RECHECK);
+                continue;
+            }
+            let current = openlogi_hook::pointer_context();
+            let surface = Surface::of(&current);
+            publish_if_changed(tx, current);
+            idle_wait = wait_for_activity(idle_wait, surface);
+        }
+        return;
+    }
+
     #[cfg(target_os = "linux")]
-    run_linux_pointer_watcher(tx, || {
+    run_linux_pointer_watcher(tx, following, || {
         openlogi_hook::pointer_poll_session()
             .map(|session| Box::new(HookSessionBackend(session)) as Box<dyn PointerPollBackend>)
     });
-    #[cfg(not(target_os = "linux"))]
+
+    #[cfg(all(not(target_os = "linux"), not(target_os = "windows")))]
     {
         let mut backend = EphemeralBackend;
-        run_poll_loop(tx, &mut backend, || !tx.is_closed());
+        let mut schedule = LookupSchedule::default();
+        while !tx.is_closed() {
+            if !following.load(Ordering::Acquire) {
+                thread::park_timeout(IDLE_RECHECK);
+                continue;
+            }
+            poll_tick(&mut schedule, &mut backend, tx, Instant::now());
+            thread::sleep(SAMPLE_INTERVAL);
+        }
     }
 }
 
@@ -249,20 +359,90 @@ fn publish_if_changed(tx: &watch::Sender<PointerContext>, current: PointerContex
     });
 }
 
+/// Windows: what a query found under the pointer, as far as how soon to look
+/// again goes.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Surface {
+    /// A window that stays put until mouse input or a focus change says
+    /// otherwise.
+    Settled,
+    /// Something that can vanish with neither: the Actions Ring's window,
+    /// which a HID++ press or its own timeout closes, or a surface no lookup
+    /// could identify.
+    Fleeting,
+    /// No cursor to read: another desktop has the input. Nothing under the
+    /// pointer changes until the user is back.
+    Away,
+}
+
+#[cfg(target_os = "windows")]
+impl Surface {
+    fn of(context: &PointerContext) -> Self {
+        if context.target == PointerTarget::Unavailable {
+            if PointerContext::cursor_is_readable() {
+                Self::Fleeting
+            } else {
+                Self::Away
+            }
+        } else if context.app.as_ref().is_some_and(is_overlay) {
+            Self::Fleeting
+        } else {
+            Self::Settled
+        }
+    }
+}
+
+/// Whether `app` is the Actions Ring helper. Its ring window takes clicks, so
+/// the pointer over it resolves to that process rather than to
+/// [`PointerTarget::Unavailable`].
+#[cfg(target_os = "windows")]
+fn is_overlay(app: &ForegroundApp) -> bool {
+    app.display_name
+        .eq_ignore_ascii_case(brand::Helper::Overlay.executable())
+}
+
+/// Windows: after a query that found `surface`, park until mouse input, a
+/// foreground change, or `idle_wait`, then hold re-queries at least
+/// [`MOTION_INTERVAL`] apart. Returns how long the next wait may idle.
+#[cfg(target_os = "windows")]
+fn wait_for_activity(idle_wait: Duration, surface: Surface) -> Duration {
+    let started = Instant::now();
+    let timeout = match surface {
+        // The user comes back with mouse input; the recheck bounds a return
+        // made with the keyboard alone.
+        Surface::Away => IDLE_RECHECK,
+        // Poll as before while the surface can vanish unannounced, or while no
+        // hook reports mouse input at all.
+        Surface::Fleeting => MOTION_INTERVAL,
+        Surface::Settled if !PointerContext::motion_is_tracked() => MOTION_INTERVAL,
+        Surface::Settled => idle_wait,
+    };
+    let woke = PointerContext::wait_for_activity(timeout);
+    if let Some(rest) = MOTION_INTERVAL.checked_sub(started.elapsed()) {
+        thread::sleep(rest);
+    }
+    // The hook reports input before Windows applies it, so the query a burst's
+    // last event triggers can still see the old window: look once more after
+    // activity stops.
+    if woke { MOTION_INTERVAL } else { IDLE_RECHECK }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::{
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
         time::{Duration, Instant},
     };
 
     use openlogi_hook::CursorPosition;
 
     #[cfg(target_os = "linux")]
-    use super::{HookSessionBackend, X11SharedSession, await_pointer_session};
+    use super::{HookSessionBackend, X11SharedSession, await_pointer_session, run_poll_loop};
     use super::{
         LookupSchedule, PointerContext, PointerPollBackend, PointerTarget, STILL_CURSOR_REFRESH,
-        poll_tick,
+        poll_tick, run,
     };
     #[cfg(target_os = "linux")]
     use openlogi_hook::PointerPollBudget;
@@ -281,6 +461,9 @@ mod tests {
         budget: PointerPollBudget,
         open_connection_per_cursor_sample: bool,
         position: CursorPosition,
+        alive: Cell<bool>,
+        samples: Cell<u32>,
+        samples_until_disconnect: Option<u32>,
     }
 
     #[cfg(target_os = "linux")]
@@ -294,6 +477,9 @@ mod tests {
                 },
                 open_connection_per_cursor_sample: false,
                 position: HERE,
+                alive: Cell::new(true),
+                samples: Cell::new(0),
+                samples_until_disconnect: None,
             }
         }
 
@@ -306,7 +492,16 @@ mod tests {
                 },
                 open_connection_per_cursor_sample: true,
                 position: HERE,
+                alive: Cell::new(true),
+                samples: Cell::new(0),
+                samples_until_disconnect: None,
             }
+        }
+
+        fn dying_after(samples: u32) -> Self {
+            let mut session = Self::shared_connection();
+            session.samples_until_disconnect = Some(samples);
+            session
         }
     }
 
@@ -319,6 +514,17 @@ mod tests {
         }
 
         fn cursor_position(&mut self) -> Option<CursorPosition> {
+            if let Some(limit) = self.samples_until_disconnect {
+                let next = self.samples.get().saturating_add(1);
+                self.samples.set(next);
+                if next > limit {
+                    self.alive.set(false);
+                    return None;
+                }
+            }
+            if !self.alive.get() {
+                return None;
+            }
             self.budget.cursor_samples = self.budget.cursor_samples.saturating_add(1);
             Some(self.position)
         }
@@ -326,6 +532,10 @@ mod tests {
         fn pointer_context(&mut self) -> PointerContext {
             self.budget.context_lookups = self.budget.context_lookups.saturating_add(1);
             DESKTOP
+        }
+
+        fn session_alive(&self) -> bool {
+            self.alive.get()
         }
 
         fn budget(&self) -> PointerPollBudget {
@@ -449,6 +659,39 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn pointer_session_disconnect_recovers() {
+        let (tx, rx) = tokio::sync::watch::channel(PointerContext {
+            app: None,
+            target: PointerTarget::Unavailable,
+        });
+        let sessions = AtomicUsize::new(0);
+        let following = AtomicBool::new(true);
+        let mut backend = await_pointer_session(&tx, &mut || {
+            let n = sessions.fetch_add(1, Ordering::Relaxed);
+            Some(
+                Box::new(HookSessionBackend(if n == 0 {
+                    TestSharedSession::dying_after(1)
+                } else {
+                    TestSharedSession::shared_connection()
+                })) as Box<dyn PointerPollBackend>,
+            )
+        })
+        .expect("first session opened");
+        assert!(run_poll_loop(&tx, backend.as_mut(), &following));
+        let mut backend = await_pointer_session(&tx, &mut || {
+            sessions.fetch_add(1, Ordering::Relaxed);
+            Some(Box::new(HookSessionBackend(TestSharedSession::shared_connection()))
+                as Box<dyn PointerPollBackend>)
+        })
+        .expect("replacement session opened");
+        assert_eq!(sessions.load(Ordering::Relaxed), 2);
+        let mut schedule = LookupSchedule::default();
+        poll_tick(&mut schedule, backend.as_mut(), &tx, Instant::now());
+        assert_eq!(rx.borrow().target, PointerTarget::Desktop);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     #[ignore = "requires Xvfb; starts its own isolated X server, never uses DISPLAY"]
     fn idle_desktop_lookup_budget_hooks_session() {
         let Some(session) = openlogi_hook::pointer_poll_session() else {
@@ -472,5 +715,50 @@ mod tests {
         // A position read again after a gap is a fresh reference, not a match.
         assert!(schedule.admit(Some(HERE), start + Duration::from_millis(100)));
         assert!(!schedule.admit(Some(HERE), start + Duration::from_millis(150)));
+    }
+
+    #[test]
+    fn focused_watcher_exits_after_the_last_receiver_drops() {
+        let (tx, rx) = watch::channel(PointerContext {
+            app: None,
+            target: PointerTarget::Unavailable,
+        });
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            // Keep this worker's mode independent of orchestrator tests that
+            // publish configuration changes through the process-global mode.
+            run(&tx, &AtomicBool::new(false));
+            done_tx.send(()).unwrap();
+        });
+        assert_eq!(
+            done_rx.recv_timeout(Duration::from_millis(100)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+            "the focused worker stays alive while a receiver owns its output"
+        );
+        drop(rx);
+        let stopped = done_rx.recv_timeout(Duration::from_secs(2));
+        // Release even the broken worker before reporting the regression.
+        worker.thread().unpark();
+        worker.join().unwrap();
+        stopped.expect("a focused worker must notice that its last receiver closed");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_ring_window_counts_as_the_overlay_helper() {
+        use openlogi_core::app::ForegroundApp;
+
+        let app = |path: &str, stem: &str| ForegroundApp {
+            id: path.to_owned(),
+            display_name: stem.to_owned(),
+        };
+        assert!(super::is_overlay(&app(
+            r"c:\users\me\appdata\local\programs\openlogi\openlogi-overlay.exe",
+            "openlogi-overlay",
+        )));
+        assert!(!super::is_overlay(&app(
+            r"c:\users\me\appdata\local\programs\openlogi\openlogi.exe",
+            "OpenLogi",
+        )));
     }
 }
