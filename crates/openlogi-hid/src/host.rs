@@ -11,21 +11,26 @@
 
 use std::sync::Arc;
 
-use openlogi_core::device::{DeviceInventory, StandaloneDevice};
-use openlogi_core::hid::{FnLockState, LightCommand, PairingError, WriteError};
+use openlogi_core::device::{DeviceInventory, LightState, StandaloneDevice};
+use openlogi_core::hid::{FnLockState, LightCommand, OnboardState, PairingError, WriteError};
 
 use crate::probe_cache::FileProbeCacheStore;
 use crate::transport::native_backend;
-use openlogi_core::hid::smartshift::{SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus};
+use openlogi_core::hid::smartshift::{
+    SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus, TunableTorque,
+};
 use openlogi_device::ChannelPool;
 use openlogi_device::backend::{HidBackend, HotplugStream};
-use openlogi_device::backlight::BacklightState;
+use openlogi_device::backlight::{BacklightChange, BacklightState};
+use openlogi_device::inventory::hid_only::HidOnlyProduct;
 use openlogi_device::inventory::{Enumerator, InventoryError};
 use openlogi_device::pairing::PairingReceiver;
 use openlogi_device::write::{
     self as device, Dpi, DpiInfo, FeatureEntry, FirmwareEntity, HapticWaveform, LightingMethod,
-    LitraModel, ReprogControlEntry, ScrollResolution, ScrollWheelMode,
+    LitraModel, PointerScaling, ReprogControlEntry, ScrollResolution, ScrollWheelMode,
+    SidetoneLevel,
 };
+use openlogi_device::{ButtonSpyError, ButtonSpyWatch, LightWatch};
 use openlogi_device::{DeviceIoGate, DeviceIoSignal, DeviceRoute};
 
 /// This host's HID stack.
@@ -66,6 +71,34 @@ pub async fn set_dpi(route: &DeviceRoute, dpi: Dpi) -> Result<(), WriteError> {
     device::set_dpi(&*native_backend(), route, dpi).await
 }
 
+/// Read the sidetone level of the headset `route` reaches.
+pub async fn get_sidetone(route: &DeviceRoute) -> Result<SidetoneLevel, WriteError> {
+    device::get_sidetone(&*native_backend(), route).await
+}
+
+/// Write a sidetone level to the headset `route` reaches and return the
+/// level it confirms.
+pub async fn set_sidetone(
+    route: &DeviceRoute,
+    level: SidetoneLevel,
+) -> Result<SidetoneLevel, WriteError> {
+    device::set_sidetone(&*native_backend(), route, level).await
+}
+
+/// Read the pointer-motion scaling of the device `route` reaches.
+pub async fn get_pointer_scaling(route: &DeviceRoute) -> Result<PointerScaling, WriteError> {
+    device::get_pointer_scaling(&*native_backend(), route).await
+}
+
+/// Write a pointer-motion scaling to the device `route` reaches and return the
+/// value it applied.
+pub async fn set_pointer_scaling(
+    route: &DeviceRoute,
+    scaling: PointerScaling,
+) -> Result<PointerScaling, WriteError> {
+    device::set_pointer_scaling(&*native_backend(), route, scaling).await
+}
+
 /// Read the SmartShift mode, threshold and torque of the device `route` reaches.
 pub async fn get_smartshift_status(route: &DeviceRoute) -> Result<SmartShiftStatus, WriteError> {
     device::get_smartshift_status(&*native_backend(), route).await
@@ -90,6 +123,14 @@ pub async fn set_smartshift_sensitivity(
     value: SmartShiftAutoDisengage,
 ) -> Result<SmartShiftStatus, WriteError> {
     device::set_smartshift_sensitivity(&*native_backend(), route, value).await
+}
+
+/// Set the SmartShift tunable torque (scrolling force) of the device `route` reaches.
+pub async fn set_smartshift_torque(
+    route: &DeviceRoute,
+    value: TunableTorque,
+) -> Result<SmartShiftStatus, WriteError> {
+    device::set_smartshift_torque(&*native_backend(), route, value).await
 }
 
 /// Read the scroll-wheel resolution and inversion of the device `route` reaches.
@@ -119,6 +160,17 @@ pub async fn set_scroll_wheel_mode(
     device::set_scroll_wheel_mode(&*native_backend(), route, resolution, inverted).await
 }
 
+/// Read the onboard memory of the device on `route`.
+pub async fn get_onboard(route: &DeviceRoute) -> Result<OnboardState, WriteError> {
+    device::get_onboard(&*native_backend(), route).await
+}
+
+/// Read the HID++ `0x8110` slot mapping of the mouse `route` reaches and
+/// start its button spy, unless the mouse is in host mode.
+pub async fn watch_button_spy(route: &DeviceRoute) -> Result<ButtonSpyWatch, ButtonSpyError> {
+    device::watch_button_spy(&*native_backend(), route).await
+}
+
 /// Read the Fn-lock state of the keyboard `route` reaches.
 pub async fn get_fn_lock(route: &DeviceRoute) -> Result<FnLockState, WriteError> {
     device::get_fn_lock(&*native_backend(), route).await
@@ -134,12 +186,13 @@ pub async fn get_backlight(route: &DeviceRoute) -> Result<BacklightState, WriteE
     device::get_backlight(&*native_backend(), route).await
 }
 
-/// Turn the backlight of the keyboard `route` reaches on or off.
-pub async fn set_backlight_enabled(
+/// Apply one change to the backlight of the keyboard `route` reaches and
+/// read it back; see [`device::update_backlight`].
+pub async fn update_backlight(
     route: &DeviceRoute,
-    on: bool,
+    change: BacklightChange,
 ) -> Result<BacklightState, WriteError> {
-    device::set_backlight_enabled(&*native_backend(), route, on).await
+    device::update_backlight(&*native_backend(), route, change).await
 }
 
 /// Set every key of the keyboard `route` reaches to one colour.
@@ -174,9 +227,20 @@ pub async fn set_keyboard_color_with(
             || gate.allows_io(),
         )
         .await
+        .map(drop)
     })?
     .finish()
     .await
+}
+
+/// Light each `0x8081` zone of the keyboard `route` reaches alone, so a person
+/// can name the key each zone id drives. See [`device::walk_per_key_zones`].
+pub async fn walk_per_key_zones(
+    route: &DeviceRoute,
+    lit: openlogi_core::color::Rgb,
+    observe: impl AsyncFnMut(device::LitZone) -> device::ZoneWalkStep,
+) -> Result<(), WriteError> {
+    device::walk_per_key_zones(&*native_backend(), route, lit, observe).await
 }
 
 /// Play a haptic waveform on the device `route` reaches.
@@ -184,18 +248,47 @@ pub async fn play_haptic(route: &DeviceRoute, waveform: HapticWaveform) -> Resul
     device::play_haptic(&*native_backend(), route, waveform).await
 }
 
-/// Apply a light command to the Litra `route` reaches.
+/// Apply a light command to the Litra `route` reaches, returning the state
+/// it reports afterwards (`None` when only its raw report reaches it).
 pub async fn apply_litra(
     route: &DeviceRoute,
     model: LitraModel,
     command: LightCommand,
-) -> Result<(), WriteError> {
+) -> Result<Option<LightState>, WriteError> {
     device::apply_litra(&*native_backend(), route, model, command).await
+}
+
+/// Read the state of the Litra `route` reaches (`None` when only its raw
+/// report reaches it, which reads nothing back).
+pub async fn read_litra_state(
+    route: &DeviceRoute,
+    model: LitraModel,
+) -> Result<Option<LightState>, WriteError> {
+    device::read_litra_state(&*native_backend(), route, model).await
+}
+
+/// Watch the Litra `route` reaches for changes made on the light itself
+/// (`None` when only its raw report reaches it, which announces nothing).
+pub async fn watch_litra(
+    route: &DeviceRoute,
+    model: LitraModel,
+) -> Result<Option<LightWatch>, WriteError> {
+    device::watch_litra(&*native_backend(), route, model).await
 }
 
 /// Walk the HID++ feature table of the device `route` reaches.
 pub async fn dump_features(route: &DeviceRoute) -> Result<Vec<FeatureEntry>, WriteError> {
     device::dump_features(&*native_backend(), route).await
+}
+
+/// Call one HID++ 2.0 feature of the device `route` reaches with raw
+/// parameters. See [`device::raw_feature_calls`].
+pub async fn raw_feature_calls(
+    route: &DeviceRoute,
+    feature_id: u16,
+    calls: &[device::RawFeatureCall],
+) -> Result<Option<device::RawFeatureAnswers>, WriteError> {
+    device::raw_feature_calls(&*native_backend(), route, feature_id, calls).await
 }
 
 /// Walk the firmware entities of the device `route` reaches.
@@ -249,6 +342,11 @@ pub fn channel_pool() -> ChannelPool {
 /// Enumerate this host's recognized standalone devices.
 pub async fn enumerate_standalone() -> Result<Vec<StandaloneDevice>, InventoryError> {
     openlogi_device::inventory::standalone::enumerate_standalone(&*native_backend()).await
+}
+
+/// List the Logitech products this host shows while it offers no HID++ node.
+pub async fn enumerate_hid_only() -> Result<Vec<HidOnlyProduct>, InventoryError> {
+    openlogi_device::inventory::hid_only::enumerate_hid_only(&*native_backend()).await
 }
 
 /// Subscribe to this host's HID hotplug events.

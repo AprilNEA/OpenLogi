@@ -1,4 +1,7 @@
-//! Device DPI controls.
+//! Device DPI controls, and the report-rate row below them (see
+//! [`super::report_rate`]). A mouse that scales its pointer with HID++
+//! `0x2205` instead of adjustable DPI gets the pointer-speed row in place of
+//! the DPI controls (see [`super::pointer_speed`]).
 //!
 //! The slider range comes from the selected device's HID++ DPI capability
 //! (`0x2201` AdjustableDpi or `0x2202` ExtendedAdjustableDpi, whichever it
@@ -9,7 +12,7 @@ use gpui::{
     AnyElement, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window,
     div, px,
 };
-use gpui_component::{
+use gpui_kit::component::{
     Icon, IconName, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
@@ -19,9 +22,12 @@ use gpui_component::{
 use openlogi_core::hid::{Dpi, DpiCapabilities};
 use tracing::debug;
 
+use super::pointer_speed::{PointerSpeedFacts, PointerSpeedSlider, pointer_speed_section};
+use super::report_rate::{ReportRateFacts, report_rate_section};
 use crate::state::{AppState, DeviceKey, DpiLoad, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::components::PresetChip;
+use crate::ui::slider_row::SliderRow;
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{self, Palette, Typography as _};
 
@@ -29,6 +35,8 @@ pub struct DpiPanel {
     /// Rebuilt whenever the selected device or its reported range changes,
     /// because a slider's range is fixed when it is built.
     slider: Option<DpiSlider>,
+    /// The pointer-speed slider of a mouse without adjustable DPI.
+    pointer_speed: Option<PointerSpeedSlider>,
     _state_obs: Subscription,
 }
 
@@ -60,15 +68,22 @@ struct DpiPanelSnapshot {
 
 impl DpiPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        // Repaint when the active device changes or DPI discovery
-        // completes. The slider entity is rebuilt in `render` whenever the
-        // selected device or reported range changes, because SliderState's
-        // range is builder-only.
-        let state_obs =
-            AppState::repaint_on(cx, |event| matches!(event, StateEvent::DpiChanged(_)));
+        // Repaint when the active device changes, DPI discovery completes,
+        // or the report-rate read lands. The slider entity is rebuilt in
+        // `render` whenever the selected device or reported range changes,
+        // because SliderState's range is builder-only.
+        let state_obs = AppState::repaint_on(cx, |event| {
+            matches!(
+                event,
+                StateEvent::DpiChanged(_)
+                    | StateEvent::ReportRateChanged(_)
+                    | StateEvent::PointerSpeedChanged(_)
+            )
+        });
 
         Self {
             slider: None,
+            pointer_speed: None,
             _state_obs: state_obs,
         }
     }
@@ -139,6 +154,26 @@ impl DpiPanel {
 
 impl Render for DpiPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = theme::palette(cx);
+        let main = if let Some(facts) = PointerSpeedFacts::current(cx) {
+            self.slider = None;
+            PointerSpeedSlider::sync(&mut self.pointer_speed, &facts, window, cx);
+            pointer_speed_section(facts, self.pointer_speed.as_ref(), pal)
+        } else {
+            self.pointer_speed = None;
+            self.dpi_section(window, cx)
+        };
+        v_flex()
+            .gap_3()
+            .w_full()
+            .child(main)
+            .children(report_rate_section(ReportRateFacts::current(cx), pal))
+    }
+}
+
+impl DpiPanel {
+    /// The DPI value, slider, range and presets.
+    fn dpi_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let snapshot = dpi_panel_snapshot(cx);
         let pal = theme::palette(cx);
 
@@ -172,33 +207,20 @@ impl Render for DpiPanel {
             snapshot.device_key.clone(),
             pal,
         );
+        // The column holds the device's highest DPI; until the range is read,
+        // the value shown is all there is to measure.
+        let widest = match &snapshot.status {
+            DpiLoad::Ready(info) => info.capabilities.max(),
+            _ => snapshot.dpi,
+        };
 
         v_flex()
             .gap_3()
             .w_full()
             .child(
-                h_flex()
-                    .justify_between()
-                    .items_baseline()
-                    .child(
-                        div()
-                            .text_body()
-                            .text_color(pal.text_muted)
-                            .child(tr!("pointer.dpi")),
-                    )
-                    .child(
-                        div()
-                            .text_body()
-                            .text_color(pal.text_primary)
-                            .child(format!("{}", snapshot.dpi)),
-                    ),
-            )
-            .child(slider)
-            .child(
-                div()
-                    .text_caption()
-                    .text_color(pal.text_muted)
-                    .child(range_label),
+                SliderRow::new(tr!("pointer.dpi"), slider)
+                    .value(snapshot.dpi.to_string(), [widest.to_string()])
+                    .hint(range_label),
             )
             .child(
                 v_flex()
@@ -217,6 +239,7 @@ impl Render for DpiPanel {
                             .child(add_preset_chip()),
                     ),
             )
+            .into_any_element()
     }
 }
 
@@ -225,8 +248,15 @@ fn dpi_panel_snapshot(cx: &mut Context<DpiPanel>) -> DpiPanelSnapshot {
         .and_then(|s| {
             let record = s.current_record()?;
             let device_key = record.device_key();
+            // A device without adjustable DPI is never read, so its load
+            // stays `Unknown`, which would show "reading…" for good.
+            let status = if s.current_dpi_supported() {
+                s.dpi_load_for(&device_key)
+            } else {
+                DpiLoad::Unsupported(tr!("pointer.adjustable_dpi_unsupported").to_string())
+            };
             Some(DpiPanelSnapshot {
-                status: s.dpi_load_for(&device_key),
+                status,
                 device_key: Some(device_key),
                 dpi: s.dpi(),
                 presets: s.dpi_presets(),
@@ -302,7 +332,6 @@ fn slider_element(
         (DpiLoad::Failed(_), _) => retry_line(
             "dpi-retry",
             tr!("pointer.couldnt_read_dpi_click_to_retry"),
-            pal,
             move |cx| {
                 if let Some(key) = &key {
                     AppState::apply(cx, |state| state.retry_dpi_read(key));
@@ -322,6 +351,7 @@ const CHIP_H: f32 = 28.;
 /// the device and updates `AppState.dpi`; the small × removes the preset.
 fn preset_chip(idx: usize, value: Dpi, active: bool, presets: &[Dpi]) -> impl IntoElement {
     let presets_for_remove: Vec<Dpi> = presets.to_vec();
+    let remove_label = tr!("common.remove_named_item", name => format!("{value} DPI"));
     PresetChip::new(("dpi-preset-chip", idx))
         .selected(active)
         .child(
@@ -347,9 +377,11 @@ fn preset_chip(idx: usize, value: Dpi, active: bool, presets: &[Dpi]) -> impl In
         )
         .child(
             Button::new(("dpi-preset-remove", idx))
-                .xsmall()
+                .small()
                 .ghost()
                 .icon(IconName::Close)
+                .accessibility_label(remove_label.clone())
+                .tooltip(remove_label)
                 .on_click(move |_event, _window, cx| {
                     let mut next = presets_for_remove.clone();
                     if idx < next.len() {

@@ -12,6 +12,10 @@
 //! multitouch `EV_ABS` stream (and the input properties libinput keys
 //! behavior on) with no way to re-inject it — killing the built-in pointer.
 //!
+//! A supervisor thread owns the per-mouse threads and grabs a mouse again
+//! when its event node is re-created by a power cycle, a Bluetooth
+//! reconnect, or a resume (see [`supervisor`]).
+//!
 //! # Permissions
 //!
 //! The process needs read access to `/dev/input/eventN` (typically the `input`
@@ -20,56 +24,52 @@
 //! [`crate::HookError::Linux`].
 #![expect(
     unsafe_code,
-    reason = "the wake pipe and the Wayland toplevel listener call libc directly"
+    reason = "the wake pipes, the /dev/input watch, and the Wayland toplevel listener call libc directly"
 )]
 
+mod button_debounce;
 mod foreground;
 pub(crate) mod pointer;
+pub(crate) mod probe;
+mod supervisor;
+mod wheel;
+#[cfg(test)]
+mod xvfb;
 
 use std::io;
+use std::ops::ControlFlow;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use evdev::uinput::VirtualDevice;
 use evdev::{
-    AbsoluteAxisCode, AttributeSetRef, Device, EventSummary, KeyCode, PropType, RelativeAxisCode,
+    AbsoluteAxisCode, AttributeSetRef, Device, EventSummary, EventType, InputEvent, KeyCode,
+    PropType, RelativeAxisCode,
 };
+use openlogi_inject::uinput;
 use tracing::{debug, error, warn};
 use x11rb::protocol::xproto::ConnectionExt as _;
 
 use crate::{
-    ButtonId, CursorPosition, EventDisposition, ForegroundApp, HookBackend, HookError, HookEvent,
-    LOGITECH_VENDOR_ID, MouseEvent,
+    ButtonId, CursorPosition, Delivery, EventDevice, EventDisposition, ForegroundApp, HookBackend,
+    HookError, HookEvent, LOGITECH_VENDOR_ID, MouseEvent,
 };
+use button_debounce::{ButtonChange, ButtonDebounce};
 use foreground::{FRONTMOST, X11Source};
 pub(crate) use foreground::{
     ForegroundApplicationObserver, watch_frontmost_application_activations,
 };
-
-/// Prefix carried by every uinput device OpenLogi creates — the hook's
-/// pass-through mice ([`VIRTUAL_DEVICE_NAME`]) and openlogi-inject's
-/// "OpenLogi action injector" (which also advertises mouse buttons).
-/// Enumeration refuses anything with this prefix so the hook can never grab
-/// one of our own virtual devices.
-const OPENLOGI_DEVICE_PREFIX: &str = "OpenLogi ";
-
-/// Name stamped on every uinput pass-through device.
-const VIRTUAL_DEVICE_NAME: &str = "OpenLogi virtual mouse";
+use wheel::{PassThroughWheel, WheelEvent};
 
 /// Hi-res scroll resolution: 120 units per standard wheel tick, matching the
 /// Linux kernel's `REL_WHEEL_HI_RES` convention and Windows HID semantics.
 const HIRES_UNITS_PER_TICK: f32 = 120.0;
 
-pub(crate) struct HookInner {
-    stop: Arc<AtomicBool>,
-    /// One pipe write-end per device thread; writing wakes the blocking poll.
-    stop_pipes: Vec<OwnedFd>,
-    threads: Vec<thread::JoinHandle<()>>,
-}
+pub(crate) struct HookInner(supervisor::Running);
 
 /// The Linux backend: one `evdev` reader thread per mouse, re-injecting
 /// pass-through events through a `uinput` device.
@@ -81,47 +81,20 @@ impl HookBackend for Backend {
     fn start(
         cb: impl Fn(HookEvent) -> EventDisposition + Send + Sync + 'static,
     ) -> Result<HookInner, HookError> {
-        let devices = find_mouse_devices();
-        if devices.is_empty() {
-            return Err(HookError::NoDeviceFound);
-        }
-
-        let stop = Arc::new(AtomicBool::new(false));
-        let cb: Arc<dyn Fn(HookEvent) -> EventDisposition + Send + Sync> = Arc::new(cb);
-        let mut threads: Vec<thread::JoinHandle<()>> = Vec::with_capacity(devices.len());
-        let mut stop_pipes: Vec<OwnedFd> = Vec::with_capacity(devices.len());
-
-        let result = (|| -> io::Result<()> {
-            for (path, device) in devices {
-                let virtual_device = build_virtual_device(&device)?;
-                let (rx, tx) = create_pipe()?;
-                let stop_clone = Arc::clone(&stop);
-                let cb_clone = Arc::clone(&cb);
-                let handle = thread::Builder::new()
-                    .name(format!("openlogi-hook:{}", path.display()))
-                    .spawn(move || {
-                        device_thread(path, device, virtual_device, cb_clone, stop_clone, rx);
-                    })?;
-                threads.push(handle);
-                stop_pipes.push(tx);
-            }
-            Ok(())
-        })();
-
-        if let Err(e) = result {
-            shutdown(&stop, &stop_pipes, threads);
-            return Err(HookError::Linux(e));
-        }
-
-        Ok(HookInner {
-            stop,
-            stop_pipes,
-            threads,
-        })
+        supervisor::start(Arc::new(cb)).map(HookInner)
     }
 
     fn stop(inner: HookInner) {
-        shutdown(&inner.stop, &inner.stop_pipes, inner.threads);
+        inner.0.stop();
+    }
+
+    /// Whether the supervisor still runs. A device thread ending with its
+    /// mouse does not stop the hook: the supervisor grabs the mouse again
+    /// when it comes back. Only a supervisor that exited — which then also
+    /// stopped every device thread — lets the agent retire and reinstall
+    /// the hook.
+    fn is_running(inner: &HookInner) -> bool {
+        inner.0.is_running()
     }
 
     /// Return the currently frontmost application, or `None` when unavailable.
@@ -148,19 +121,11 @@ impl HookBackend for Backend {
     }
 }
 
-fn shutdown(stop: &AtomicBool, pipes: &[OwnedFd], threads: Vec<thread::JoinHandle<()>>) {
-    stop.store(true, Ordering::Relaxed);
-    for fd in pipes {
-        signal_pipe(fd);
-    }
-    for handle in threads {
-        if let Err(e) = handle.join() {
-            error!("hook thread panicked on shutdown: {e:?}");
-        }
-    }
-}
-
 /// Write one wake-up byte to a pipe, retrying on EINTR.
+///
+/// `EPIPE` means the reading thread has already exited and closed its end,
+/// so there is nothing left to wake: a device thread whose mouse went away
+/// still gets a stop signal at shutdown.
 fn signal_pipe(fd: &OwnedFd) {
     loop {
         // SAFETY: fd is a valid open pipe write end; writing one byte is safe.
@@ -169,8 +134,10 @@ fn signal_pipe(fd: &OwnedFd) {
             return;
         }
         let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::Interrupted {
-            continue;
+        match err.kind() {
+            io::ErrorKind::Interrupted => continue,
+            io::ErrorKind::BrokenPipe => return,
+            _ => {}
         }
         error!("failed to signal hook thread pipe ({err}): hook thread may not wake");
         return;
@@ -257,9 +224,10 @@ fn is_hookable_mouse(
     props: &AttributeSetRef<PropType>,
     vendor_id: u32,
 ) -> bool {
-    // Never hook one of our own uinput devices (an unnamed device is fine —
-    // ours are always named).
-    if name.is_some_and(|n| n.starts_with(OPENLOGI_DEVICE_PREFIX)) {
+    // Never hook one of our own uinput devices: the pass-through mice and
+    // the action injector, which also advertises mouse buttons. An unnamed
+    // device is fine — ours are always named.
+    if name.is_some_and(uinput::is_own_device) {
         return false;
     }
     // OpenLogi only remaps Logitech hardware — never grab foreign vendors.
@@ -288,7 +256,15 @@ fn is_hookable_mouse(
 }
 
 fn build_virtual_device(device: &Device) -> io::Result<evdev::uinput::VirtualDevice> {
-    let builder = VirtualDevice::builder()?.name(VIRTUAL_DEVICE_NAME);
+    // Mirror the physical device's bus/vendor/product/version rather than
+    // uinput's default sample ID (0x1234/0x5678): libinput and desktop
+    // environments key per-device settings — pointer acceleration, scroll
+    // behavior, GNOME's remembered mouse speed — off the reported vendor and
+    // product ID. Leaving the sample ID in place made every re-injected mouse
+    // look identical and unrecognized, so those settings silently fell back
+    // to their defaults instead of the ones configured for this hardware
+    // (issue #1075).
+    let builder = uinput::builder(uinput::Device::PassThroughMouse)?.input_id(device.input_id());
 
     let builder = if let Some(keys) = device.supported_keys() {
         builder.with_keys(keys)?
@@ -305,11 +281,20 @@ fn build_virtual_device(device: &Device) -> io::Result<evdev::uinput::VirtualDev
     builder.build()
 }
 
-/// Block until `device_fd` has data or `stop_fd` is readable.
-///
-/// Returns `true` when the device is ready to read, `false` on stop signal or
-/// unrecoverable poll error.
-fn wait_readable(device_fd: i32, stop_fd: i32) -> bool {
+/// What woke a device thread.
+#[derive(Debug, PartialEq, Eq)]
+enum Wake {
+    /// The device has events to read.
+    Readable,
+    /// The deadline passed with nothing to read.
+    Deadline,
+    /// A stop signal, or an error that ends the thread.
+    Stop,
+}
+
+/// Block until `device_fd` has data, `stop_fd` is readable, or `deadline`
+/// passes. Without a deadline, wait for one of the two descriptors only.
+fn wait(device_fd: i32, stop_fd: i32, deadline: Option<Instant>) -> Wake {
     const ERR_FLAGS: libc::c_short = libc::POLLERR | libc::POLLHUP | libc::POLLNVAL;
     let mut fds = [
         libc::pollfd {
@@ -324,15 +309,21 @@ fn wait_readable(device_fd: i32, stop_fd: i32) -> bool {
         },
     ];
     loop {
+        let timeout = deadline.map_or(-1, |at| {
+            poll_timeout(at.saturating_duration_since(Instant::now()))
+        });
         // SAFETY: fds is a valid two-element pollfd array.
-        let ret = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+        let ret = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
         if ret < 0 {
             let err = io::Error::last_os_error();
             if err.kind() == io::ErrorKind::Interrupted {
                 continue; // interrupted by signal — retry
             }
             error!("poll() failed: {err}");
-            return false;
+            return Wake::Stop;
+        }
+        if ret == 0 {
+            return Wake::Deadline;
         }
         // An error/hangup on either fd (e.g. the grabbed device was unplugged →
         // POLLHUP) leaves it permanently "ready", so without this check neither
@@ -340,17 +331,77 @@ fn wait_readable(device_fd: i32, stop_fd: i32) -> bool {
         // so the caller exits the thread and releases the grab.
         if fds[0].revents & ERR_FLAGS != 0 {
             warn!("hooked device closed or errored; stopping its thread");
-            return false;
+            return Wake::Stop;
         }
         if fds[1].revents & ERR_FLAGS != 0 {
-            return false; // stop pipe closed → shut down
+            return Wake::Stop; // stop pipe closed → shut down
         }
         if fds[1].revents & libc::POLLIN != 0 {
-            return false; // stop signal
+            return Wake::Stop; // stop signal
         }
         if fds[0].revents & libc::POLLIN != 0 {
-            return true; // device has data
+            return Wake::Readable; // device has data
         }
+    }
+}
+
+/// `poll`'s timeout for `left`, rounded up to whole milliseconds so the
+/// thread never wakes before a deadline.
+fn poll_timeout(left: Duration) -> libc::c_int {
+    libc::c_int::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(libc::c_int::MAX)
+}
+
+/// When a report happened, on the clock of `read_at`, the moment it was
+/// read. `wall_at` is the wall clock at that moment, the clock of the
+/// kernel's `report` timestamp.
+///
+/// A report is timed by how long before the read it happened, so reports
+/// that queue up behind a slow thread keep their spacing, within one read
+/// and across reads: the button debouncer does not take a bounce read late
+/// for a click, nor a double click read late for a bounce. The debouncer
+/// itself runs on the monotonic clock, so a step of the wall clock mistimes
+/// at most the reports of one read. A timestamp after `wall_at`, as after
+/// the wall clock stepped back, counts as read at `read_at`.
+fn report_time(read_at: Instant, wall_at: SystemTime, report: SystemTime) -> Instant {
+    let age = wall_at.duration_since(report).unwrap_or_default();
+    read_at.checked_sub(age).unwrap_or(read_at)
+}
+
+/// Re-inject `pending` as one report, if it holds anything, and clear it.
+///
+/// The physical device is grabbed, so these pass-through events can't reach
+/// the desktop any other way. A uinput emit failure means the virtual device
+/// is broken, so it breaks: the thread stops, and dropping the grab restores
+/// normal input, rather than silently dropping events on every report.
+fn emit_report(
+    virtual_device: &mut VirtualDevice,
+    pending: &mut Vec<InputEvent>,
+    path: &std::path::Path,
+) -> ControlFlow<()> {
+    if pending.is_empty() {
+        return ControlFlow::Continue(());
+    }
+    if let Err(e) = virtual_device.emit(pending) {
+        error!(
+            "uinput emit failed on {}: {e} — stopping hook for this device",
+            path.display()
+        );
+        return ControlFlow::Break(());
+    }
+    pending.clear();
+    ControlFlow::Continue(())
+}
+
+/// Hand debounced button changes to the callback, queueing those it
+/// forwards for the pass-through report.
+fn deliver_buttons(
+    changes: impl IntoIterator<Item = ButtonChange>,
+    source: &EventDevice,
+    cb: &dyn Fn(HookEvent) -> EventDisposition,
+    pending: &mut Vec<InputEvent>,
+) {
+    for change in changes {
+        pending.extend(dispatch(change.into(), false, false, source, cb));
     }
 }
 
@@ -368,8 +419,7 @@ fn translate(event: &evdev::InputEvent, hires_scroll: bool) -> Option<MouseEvent
     match event.destructure() {
         EventSummary::Key(_, key, value) => {
             let id = key_to_button(key)?;
-            // Device is already Logitech-only (see `is_hookable_mouse`); the
-            // agent runtime treats `device: None` as remappable on Linux.
+            // `dispatch` names the device the event was read from.
             Some(MouseEvent::Button {
                 id,
                 pressed: value != 0,
@@ -415,6 +465,28 @@ fn translate(event: &evdev::InputEvent, hires_scroll: bool) -> Option<MouseEvent
     }
 }
 
+/// Negate a vertical wheel event when software scroll inversion is on.
+///
+/// Applied at re-emission, on the original event, so the value written back is
+/// in the same evdev units the device produced — no conversion, no rounding.
+/// Both wheel axes carry vertical motion (`REL_WHEEL_HI_RES` on a hi-res
+/// wheel, `REL_WHEEL` otherwise); on a hi-res wheel the `REL_WHEEL`
+/// companion is negated as it is released, so both stay in agreement. Horizontal scrolling is left
+/// alone: the setting reverses the wheel, not the thumb wheel.
+fn invert_wheel(event: InputEvent, inverted: bool) -> InputEvent {
+    if !inverted {
+        return event;
+    }
+    match event.destructure() {
+        EventSummary::RelativeAxis(
+            _,
+            axis @ (RelativeAxisCode::REL_WHEEL | RelativeAxisCode::REL_WHEEL_HI_RES),
+            value,
+        ) => InputEvent::new(EventType::RELATIVE.0, axis.0, value.saturating_neg()),
+        _ => event,
+    }
+}
+
 fn key_to_button(key: KeyCode) -> Option<ButtonId> {
     match key {
         KeyCode::BTN_LEFT => Some(ButtonId::LeftClick),
@@ -427,6 +499,54 @@ fn key_to_button(key: KeyCode) -> Option<ButtonId> {
         // BTN_TASK is the closest generic match for a mode/DPI toggle button.
         KeyCode::BTN_TASK => Some(ButtonId::DpiToggle),
         _ => None,
+    }
+}
+
+/// Run one event past the callback and return what to forward to the desktop
+/// for it, if anything. On a hi-res device, wheel events reach it only
+/// through [`PassThroughWheel`], and low-res counts never do.
+///
+/// `invert` is the report's software-inversion setting, already narrowed by
+/// the caller to vertical wheel events. Through [`Delivery`] the callback
+/// sees the reversed delta, so a suppressed impulse the agent replays is
+/// reversed too (#1737), and a forwarded event is negated once on its way out.
+///
+/// A button event names `source`, the device it was read from, so the agent
+/// can tell it from the same button reported over HID++ (#2158).
+fn dispatch(
+    event: InputEvent,
+    hires_scroll: bool,
+    invert: bool,
+    source: &EventDevice,
+    cb: &dyn Fn(HookEvent) -> EventDisposition,
+) -> Option<InputEvent> {
+    let delivery = translate(&event, hires_scroll)
+        .map(|mut mouse| {
+            if let MouseEvent::Button { device, .. } = &mut mouse {
+                *device = Some(source.clone());
+            }
+            mouse
+        })
+        .map_or_else(
+            || Delivery::forwarded(invert),
+            |mouse| Delivery::run(HookEvent::Mouse(mouse), invert, cb),
+        );
+    match delivery.disposition {
+        EventDisposition::PassThrough => Some(invert_wheel(event, delivery.invert_native)),
+        EventDisposition::Suppress => None,
+    }
+}
+
+/// The device a grabbed mouse's events name as their source.
+///
+/// Ids only. Every hooked device is a Logitech relative-pointer mouse (see
+/// `find_mouse_devices`), and without a name `source_is_remappable` stays
+/// true for all of them, as it was before button events named a device.
+fn event_source(device: &Device) -> EventDevice {
+    EventDevice {
+        vendor_id: Some(u32::from(device.input_id().vendor())),
+        product_id: Some(u32::from(device.input_id().product())),
+        product_name: None,
     }
 }
 
@@ -456,11 +576,20 @@ fn device_thread(
     let hires_scroll = device
         .supported_relative_axes()
         .is_some_and(|axes| axes.contains(RelativeAxisCode::REL_WHEEL_HI_RES));
+    let source = event_source(&device);
 
     let device_fd = device.as_raw_fd();
     let stop_fd = stop_rx.as_raw_fd();
     // Events that will be re-injected at the next SYN_REPORT.
     let mut pending: Vec<evdev::InputEvent> = Vec::new();
+    // libinput skips its wheel debouncing on the uinput pass-through device,
+    // so the hook applies it before the callback sees the wheel.
+    let mut wheel = PassThroughWheel::default();
+    // The same for its button debouncing, before the callback sees a button.
+    let mut buttons = ButtonDebounce::for_device(&device.input_id());
+    // Software scroll inversion, read once per report so a hi-res event and its
+    // low-res companion never disagree if the setting flips mid-report.
+    let mut report_inverted: Option<bool> = None;
 
     debug!("hook started on {}", path.display());
 
@@ -468,65 +597,95 @@ fn device_thread(
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        if !wait_readable(device_fd, stop_fd) {
-            break;
+        match wait(device_fd, stop_fd, buttons.deadline()) {
+            Wake::Readable => {}
+            Wake::Deadline => {
+                // A held button change is due, and no report came to carry it.
+                deliver_buttons(buttons.expire(Instant::now()), &source, &*cb, &mut pending);
+                if emit_report(&mut virtual_device, &mut pending, &path).is_break() {
+                    break;
+                }
+                continue;
+            }
+            Wake::Stop => break,
         }
 
-        let events = match device.fetch_events() {
-            Ok(iter) => iter,
+        let events: Vec<InputEvent> = match device.fetch_events() {
+            Ok(iter) => iter.collect(),
             Err(e) => {
                 error!("read error on {}: {e}", path.display());
                 break;
             }
         };
+        // Both clocks at the read, to time each report by its kernel timestamp.
+        let (read_at, wall_at) = (Instant::now(), SystemTime::now());
 
         for event in events {
             if let EventSummary::Synchronization(..) = event.destructure() {
+                let now = report_time(read_at, wall_at, event.timestamp());
+                deliver_buttons(buttons.end_report(now), &source, &*cb, &mut pending);
                 // Flush the report. `emit()` appends its own SYN_REPORT, so the
                 // incoming sync event is dropped rather than re-emitted — pushing
                 // it would send a redundant second SYN_REPORT.
-                if !pending.is_empty() {
-                    if let Err(e) = virtual_device.emit(&pending) {
-                        // The physical device is grabbed, so these pass-through
-                        // events can't reach the desktop any other way. A uinput
-                        // emit failure means the virtual device is broken, so
-                        // stop here — dropping the grab restores normal input —
-                        // rather than silently dropping events on every report.
-                        error!(
-                            "uinput emit failed on {}: {e} — stopping hook for this device",
-                            path.display()
-                        );
-                        break 'read;
-                    }
-                    pending.clear();
+                let inverted = report_inverted
+                    .take()
+                    .unwrap_or_else(crate::scroll_inversion);
+                wheel.end_report(&mut pending, inverted);
+                if emit_report(&mut virtual_device, &mut pending, &path).is_break() {
+                    break 'read;
                 }
+            } else if let Ok(change) = ButtonChange::try_from(event) {
+                // Debounced with the rest of its report, when the report ends.
+                buttons.changed(change);
             } else {
-                let disposition = match translate(&event, hires_scroll) {
-                    Some(me) => cb(HookEvent::Mouse(me)),
-                    // Low-res companions (REL_WHEEL/REL_HWHEEL) must be suppressed when hi-res
-                    // is active — passing them through would double the scroll distance.
-                    None if hires_scroll
-                        && matches!(
-                            event.destructure(),
-                            EventSummary::RelativeAxis(
-                                _,
-                                RelativeAxisCode::REL_WHEEL | RelativeAxisCode::REL_HWHEEL,
-                                _
-                            )
-                        ) =>
-                    {
-                        EventDisposition::Suppress
+                let wheel_event = WheelEvent::try_from(event).ok().filter(|_| hires_scroll);
+                let mut released = None;
+                let event = match wheel_event {
+                    Some(WheelEvent::LowRes(axis, value)) => {
+                        // Redundant for the callback. It goes out with the
+                        // hi-res movement on its axis, or not at all.
+                        wheel.low_res(axis, value);
+                        continue;
                     }
-                    None => EventDisposition::PassThrough,
+                    Some(WheelEvent::HiRes(axis, value)) => {
+                        let Some(event) = wheel.hi_res(axis, value, event.timestamp()) else {
+                            // Held back while the wheel is at rest.
+                            continue;
+                        };
+                        released = Some(axis);
+                        event
+                    }
+                    None => event,
                 };
-                match disposition {
-                    EventDisposition::PassThrough => pending.push(event),
-                    EventDisposition::Suppress => {}
+                let is_vertical_wheel = matches!(
+                    event.destructure(),
+                    EventSummary::RelativeAxis(
+                        _,
+                        RelativeAxisCode::REL_WHEEL | RelativeAxisCode::REL_WHEEL_HI_RES,
+                        _
+                    )
+                );
+                let invert = is_vertical_wheel
+                    && *report_inverted.get_or_insert_with(crate::scroll_inversion);
+                if let Some(forwarded) = dispatch(event, hires_scroll, invert, &source, &*cb) {
+                    if let Some(axis) = released {
+                        wheel.forwarded(axis);
+                    }
+                    pending.push(forwarded);
                 }
             }
         }
     }
 
+    // A release held as a possible bounce is still the user's: deliver it
+    // before the grab goes, so a remapped button is not left held. What
+    // `pending` still holds is a report that failed to emit or never ended,
+    // and the thread stops either way, so an emit failure only adds to the log.
+    if let Some(change) = buttons.release_held(Instant::now()) {
+        pending.clear();
+        deliver_buttons([change], &source, &*cb, &mut pending);
+        let _ = emit_report(&mut virtual_device, &mut pending, &path);
+    }
     debug!("hook stopped on {}", path.display());
     // Dropping `device` releases the exclusive grab, restoring normal input delivery.
 }
@@ -730,6 +889,95 @@ mod tests {
         assert!(translate(&event, true).is_none());
     }
 
+    // ── waking and report times ──────────────────────────────────────────────
+
+    /// A device thread wakes at a button deadline even with nothing to read,
+    /// not before it, and still wakes for data and for a stop.
+    #[test]
+    fn wait_wakes_at_the_deadline_for_data_and_for_a_stop() {
+        let (device_rx, device_tx) = create_pipe().expect("device pipe");
+        let (stop_rx, stop_tx) = create_pipe().expect("stop pipe");
+        let (device_fd, stop_fd) = (device_rx.as_raw_fd(), stop_rx.as_raw_fd());
+
+        let deadline = Instant::now() + Duration::from_millis(5);
+        assert_eq!(wait(device_fd, stop_fd, Some(deadline)), Wake::Deadline);
+        assert!(Instant::now() >= deadline);
+
+        signal_pipe(&device_tx);
+        let far = Instant::now() + Duration::from_secs(60);
+        assert_eq!(wait(device_fd, stop_fd, Some(far)), Wake::Readable);
+        assert_eq!(wait(device_fd, stop_fd, None), Wake::Readable);
+
+        signal_pipe(&stop_tx);
+        assert_eq!(wait(device_fd, stop_fd, Some(far)), Wake::Stop);
+    }
+
+    #[test]
+    fn poll_timeout_rounds_up_to_whole_milliseconds() {
+        assert_eq!(poll_timeout(Duration::ZERO), 0);
+        assert_eq!(poll_timeout(Duration::from_nanos(1)), 1);
+        assert_eq!(poll_timeout(Duration::from_millis(25)), 25);
+        assert_eq!(poll_timeout(Duration::from_micros(25_001)), 26);
+        assert_eq!(poll_timeout(Duration::MAX), libc::c_int::MAX);
+    }
+
+    /// A report is timed by how long before the read it happened, so reports
+    /// read late, together or not, keep their spacing. A timestamp after the
+    /// read, as after the wall clock stepped back, counts as read at the read.
+    #[test]
+    fn report_time_counts_back_from_the_read() {
+        let read_at = Instant::now();
+        let wall_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let ms = Duration::from_millis;
+        assert_eq!(report_time(read_at, wall_at, wall_at), read_at);
+        assert_eq!(
+            report_time(read_at, wall_at, wall_at.checked_sub(ms(40)).unwrap()),
+            read_at.checked_sub(ms(40)).unwrap()
+        );
+        assert_eq!(report_time(read_at, wall_at, wall_at + ms(40)), read_at);
+    }
+
+    /// A bounce that queues up while the thread is held up is still a bounce:
+    /// its reports are timed when they happened, not when they were read.
+    #[test]
+    fn a_bounce_read_late_is_still_filtered() {
+        use evdev::{BusType, InputId};
+
+        let press = ButtonChange {
+            button: KeyCode::BTN_LEFT,
+            pressed: true,
+        };
+        let release = ButtonChange {
+            pressed: false,
+            ..press
+        };
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let mut buttons =
+            ButtonDebounce::for_device(&InputId::new(BusType::BUS_USB, 0x046D, 0xB034, 0));
+
+        buttons.changed(press);
+        assert_eq!(buttons.end_report(report_time(start, wall, wall)), [press]);
+
+        // The release at 1 ms and the press at 2 ms are read at 100 ms.
+        let (read_at, wall_at) = (start + ms(100), wall + ms(100));
+        buttons.changed(release);
+        assert!(
+            buttons
+                .end_report(report_time(read_at, wall_at, wall + ms(1)))
+                .is_empty()
+        );
+        buttons.changed(press);
+        assert!(
+            buttons
+                .end_report(report_time(read_at, wall_at, wall + ms(2)))
+                .is_empty()
+        );
+        assert!(buttons.expire(read_at).is_empty());
+        assert_eq!(buttons.deadline(), None);
+    }
+
     #[test]
     fn translate_non_mouse_key_returns_none() {
         let event = InputEvent::new(EventType::KEY.0, KeyCode::KEY_A.0, 1);
@@ -917,22 +1165,16 @@ mod tests {
 
     #[test]
     fn own_virtual_devices_are_not_hookable() {
-        // Both uinput devices OpenLogi creates carry the prefix; even with
-        // fully mouse-like capabilities they must never be grabbed.
-        for name in ["OpenLogi virtual mouse", "OpenLogi action injector"] {
+        // Even with fully mouse-like capabilities, a uinput device OpenLogi
+        // created must never be grabbed.
+        for device in [
+            uinput::Device::PassThroughMouse,
+            uinput::Device::ActionInjector,
+        ] {
             let mut caps = Caps::mouse();
-            caps.name = Some(name);
-            assert!(!caps.is_hookable(), "{name:?} must be excluded by prefix");
+            caps.name = Some(device.name());
+            assert!(!caps.is_hookable(), "{device:?} must be excluded");
         }
-    }
-
-    #[test]
-    fn virtual_device_name_carries_exclusion_prefix() {
-        assert!(
-            VIRTUAL_DEVICE_NAME.starts_with(OPENLOGI_DEVICE_PREFIX),
-            "renaming the virtual device away from the prefix would let the \
-             hook grab its own pass-through mice"
-        );
     }
 
     #[test]
@@ -942,5 +1184,175 @@ mod tests {
         let mut caps = Caps::mouse();
         caps.abs = Some([AbsoluteAxisCode::ABS_MISC].into_iter().collect());
         assert!(caps.is_hookable());
+    }
+
+    // ── dispatch ─────────────────────────────────────────────────────────────
+
+    /// A button names the device it was read from (#2158), and that name
+    /// keeps every hooked device remappable, as an unnamed button was.
+    #[test]
+    fn dispatched_buttons_name_their_source_and_stay_remappable() {
+        let source = EventDevice {
+            vendor_id: Some(LOGITECH_VENDOR_ID),
+            product_id: Some(0xb02a),
+            product_name: None,
+        };
+        let seen = std::cell::RefCell::new(None);
+        let event = InputEvent::new(EventType::KEY.0, KeyCode::BTN_BACK.0, 1);
+        let forwarded = dispatch(event, false, false, &source, &|hook_event| {
+            if let HookEvent::Mouse(MouseEvent::Button { device, .. }) = hook_event {
+                *seen.borrow_mut() = device;
+            }
+            EventDisposition::Suppress
+        });
+        assert!(forwarded.is_none());
+        let device = seen.into_inner().expect("the button names its source");
+        assert_eq!(device, source);
+        assert!(crate::source_is_remappable(Some(&device)));
+    }
+}
+
+#[cfg(test)]
+mod scroll_inversion_tests {
+    use std::cell::Cell;
+
+    use super::*;
+    use crate::ScrollDelta;
+
+    fn rel(axis: RelativeAxisCode, value: i32) -> InputEvent {
+        InputEvent::new(EventType::RELATIVE.0, axis.0, value)
+    }
+
+    fn value_of(event: InputEvent) -> i32 {
+        event.value()
+    }
+
+    /// Both wheel axes are negated: a hi-res wheel reports `REL_WHEEL_HI_RES`
+    /// and a detented one `REL_WHEEL`, and the Signature M650 this was
+    /// verified against advertises both.
+    #[test]
+    fn inversion_negates_either_vertical_wheel_axis() {
+        for axis in [
+            RelativeAxisCode::REL_WHEEL,
+            RelativeAxisCode::REL_WHEEL_HI_RES,
+        ] {
+            assert_eq!(value_of(invert_wheel(rel(axis, 120), true)), -120);
+            assert_eq!(value_of(invert_wheel(rel(axis, -1), true)), 1);
+        }
+    }
+
+    /// Off is a pass-through, byte for byte — the setting must cost nothing
+    /// when it is not in use.
+    #[test]
+    fn inversion_off_leaves_the_wheel_alone() {
+        let event = rel(RelativeAxisCode::REL_WHEEL, 120);
+        assert_eq!(value_of(invert_wheel(event, false)), 120);
+    }
+
+    /// The setting reverses the wheel, not the thumb wheel or the pointer.
+    #[test]
+    fn inversion_leaves_horizontal_and_pointer_axes_alone() {
+        for axis in [
+            RelativeAxisCode::REL_HWHEEL,
+            RelativeAxisCode::REL_HWHEEL_HI_RES,
+            RelativeAxisCode::REL_X,
+            RelativeAxisCode::REL_Y,
+        ] {
+            assert_eq!(value_of(invert_wheel(rel(axis, 7), true)), 7);
+        }
+    }
+
+    /// `i32::MIN` has no positive counterpart; saturating keeps the scroll
+    /// pinned at the extreme instead of wrapping it back to the same sign.
+    #[test]
+    fn inversion_saturates_instead_of_wrapping() {
+        assert_eq!(
+            value_of(invert_wheel(
+                rel(RelativeAxisCode::REL_WHEEL, i32::MIN),
+                true
+            )),
+            i32::MAX
+        );
+    }
+
+    /// A detented notch and a hi-res one, each with the `hires_scroll` mode
+    /// its device runs in.
+    const NOTCHES: [(RelativeAxisCode, bool, i32); 2] = [
+        (RelativeAxisCode::REL_WHEEL, false, 1),
+        (RelativeAxisCode::REL_WHEEL_HI_RES, true, 120),
+    ];
+
+    /// Run a wheel event through [`dispatch`] with a callback that answers
+    /// `disposition`, returning the delta the callback saw and the value
+    /// forwarded to the desktop, if any.
+    fn dispatch_wheel(
+        event: InputEvent,
+        hires_scroll: bool,
+        invert: bool,
+        disposition: EventDisposition,
+    ) -> (Option<ScrollDelta>, Option<i32>) {
+        let seen = Cell::new(None);
+        let forwarded = dispatch(
+            event,
+            hires_scroll,
+            invert,
+            &EventDevice::default(),
+            &|hook_event| {
+                if let HookEvent::Mouse(MouseEvent::Scroll { delta, .. }) = hook_event {
+                    seen.set(Some(delta));
+                }
+                disposition
+            },
+        );
+        (seen.get(), forwarded.map(value_of))
+    }
+
+    /// The delta [`translate`] reads from an untouched wheel event.
+    fn wheel_delta(event: InputEvent, hires_scroll: bool) -> ScrollDelta {
+        match translate(&event, hires_scroll) {
+            Some(MouseEvent::Scroll { delta, .. }) => delta,
+            other => panic!("a wheel event translates to a scroll, got {other:?}"),
+        }
+    }
+
+    /// With inversion on, the callback sees the reversed delta whatever it
+    /// decides, so an impulse the agent suppresses and replays is reversed
+    /// too (#1737), and a forwarded event reaches the desktop negated exactly
+    /// once.
+    #[test]
+    fn inverted_wheel_reaches_the_callback_reversed_and_the_desktop_reversed_once() {
+        for (axis, hires_scroll, value) in NOTCHES {
+            let event = rel(axis, value);
+            let reversed = wheel_delta(event, hires_scroll).negate_y();
+            assert_eq!(
+                dispatch_wheel(event, hires_scroll, true, EventDisposition::PassThrough),
+                (Some(reversed), Some(-value)),
+                "{axis:?} passed through"
+            );
+            assert_eq!(
+                dispatch_wheel(event, hires_scroll, true, EventDisposition::Suppress),
+                (Some(reversed), None),
+                "{axis:?} suppressed"
+            );
+        }
+    }
+
+    /// With inversion off, neither the callback nor the desktop sees a change.
+    #[test]
+    fn wheel_is_left_alone_when_inversion_is_off() {
+        for (axis, hires_scroll, value) in NOTCHES {
+            let event = rel(axis, value);
+            let delta = wheel_delta(event, hires_scroll);
+            assert_eq!(
+                dispatch_wheel(event, hires_scroll, false, EventDisposition::PassThrough),
+                (Some(delta), Some(value)),
+                "{axis:?} passed through"
+            );
+            assert_eq!(
+                dispatch_wheel(event, hires_scroll, false, EventDisposition::Suppress),
+                (Some(delta), None),
+                "{axis:?} suppressed"
+            );
+        }
     }
 }
