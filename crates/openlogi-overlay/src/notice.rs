@@ -19,8 +19,8 @@ use gpui::{
     prelude::FluentBuilder as _, px, size, svg,
 };
 use openlogi_ipc::{Notice, NoticeKind};
-use openlogi_ui::action_icons::LOW_BATTERY_ICON;
-use openlogi_ui::color::neutral;
+use openlogi_ui::action_icons::{LOW_BATTERY_ICON, MODE_SWITCH_ICON};
+use openlogi_ui::color::{self, neutral};
 use tracing::warn;
 
 use crate::platform::NoticePlacement;
@@ -186,6 +186,25 @@ pub(crate) fn notice_text(kind: &NoticeKind) -> NoticeText {
                     .map(|percentage| format!("{percentage}%").into()),
             }
         }
+        NoticeKind::ModeChanged { name, kind, mode } => {
+            let device = name
+                .clone()
+                .unwrap_or_else(|| rust_i18n::t!(kind.translation_key()).into_owned());
+            NoticeText {
+                title: rust_i18n::t!("modes.osd_title", mode = mode)
+                    .into_owned()
+                    .into(),
+                device: device.into(),
+                charge: None,
+            }
+        }
+    }
+}
+
+fn notice_icon(kind: &NoticeKind) -> (&'static str, Hsla) {
+    match kind {
+        NoticeKind::LowBattery { .. } => (LOW_BATTERY_ICON, WARNING),
+        NoticeKind::ModeChanged { .. } => (MODE_SWITCH_ICON, color::accent()),
     }
 }
 
@@ -274,6 +293,7 @@ impl NoticeView {
             device,
             charge,
         } = notice_text(&notice.kind);
+        let (icon_path, icon_color) = notice_icon(&notice.kind);
         let id = notice.id;
         let notice_shelf = Rc::clone(&self.shelf);
         div()
@@ -294,10 +314,10 @@ impl NoticeView {
             .cursor_pointer()
             .child(
                 svg()
-                    .path(LOW_BATTERY_ICON)
+                    .path(icon_path)
                     .size(px(24.0))
                     .flex_none()
-                    .text_color(WARNING),
+                    .text_color(icon_color),
             )
             .child(
                 div()

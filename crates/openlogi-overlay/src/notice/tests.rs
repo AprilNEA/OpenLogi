@@ -220,3 +220,25 @@ fn a_nameless_device_is_named_by_its_kind_and_a_level_only_reading_shows_no_perc
     assert_eq!(text.device, SharedString::from("Mouse"));
     assert_eq!(text.charge, None);
 }
+
+#[test]
+fn mode_changed_notice_announces_mode_and_device() {
+    rust_i18n::set_locale("en");
+    let named = notice_text(&NoticeKind::ModeChanged {
+        name: Some("MX Master 3S".into()),
+        kind: DeviceKind::Mouse,
+        mode: "Media".into(),
+    });
+    assert_eq!(named.title.as_ref(), "Mode: Media");
+    assert_eq!(named.device.as_ref(), "MX Master 3S");
+    assert_eq!(named.charge, None);
+
+    let unnamed = notice_text(&NoticeKind::ModeChanged {
+        name: None,
+        kind: DeviceKind::Mouse,
+        mode: "editing".into(),
+    });
+    assert_eq!(unnamed.title.as_ref(), "Mode: editing");
+    assert_eq!(unnamed.device.as_ref(), "Mouse");
+    assert_eq!(unnamed.charge, None);
+}
