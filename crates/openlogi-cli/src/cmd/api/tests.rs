@@ -66,6 +66,7 @@ fn snapshot() -> AgentSnapshot {
         lights: Vec::new(),
         flow: FlowStatus::default(),
         config_revision: openlogi_core::config::ConfigRevision::default(),
+        active_modes: std::collections::BTreeMap::new(),
     }
 }
 
@@ -664,4 +665,121 @@ fn parser_requires_an_id_and_rejects_out_of_range_values() {
         ])
         .expect("threshold boundaries and permanent ratchet parse");
     }
+    crate::Cli::try_parse_from([
+        "openlogi", "api", "mode", "--device", "id", "--set", "media", "--cycle",
+    ])
+    .expect_err("--set and --cycle conflict");
+    crate::Cli::try_parse_from([
+        "openlogi", "api", "mode", "--device", "id", "--set", "media",
+    ])
+    .expect("api mode --set parses");
+    crate::Cli::try_parse_from(["openlogi", "api", "mode", "--device", "id", "--cycle"])
+        .expect("api mode --cycle parses");
+}
+
+#[tokio::test]
+async fn api_mode_reads_sets_cycles_and_maps_errors() {
+    use openlogi_ipc::DeviceModeState;
+
+    let device = route().to_string();
+    let expected_route = route();
+
+    let read = run_script(
+        snapshot(),
+        ApiCommand::Mode {
+            device: device.clone(),
+            set: None,
+            cycle: false,
+        },
+        vec![Box::new(move |request| {
+            match request {
+                AgentRequest::GetDeviceMode { route } => assert_eq!(route, expected_route),
+                other => panic!("unexpected request: {other:?}"),
+            }
+            AgentResponse::GetDeviceMode(Ok(DeviceModeState {
+                active: "productivity".into(),
+                default_mode: "productivity".into(),
+                available: vec!["productivity".into(), "media".into()],
+            }))
+        })],
+    )
+    .await;
+    assert_eq!(read["ok"], true);
+    assert_eq!(read["data"]["mode"], "productivity");
+    assert_eq!(read["data"]["default_mode"], "productivity");
+    assert_eq!(
+        read["data"]["available_modes"],
+        json!(["productivity", "media"])
+    );
+
+    let expected_route = route();
+    let switched = run_script(
+        snapshot(),
+        ApiCommand::Mode {
+            device: device.clone(),
+            set: Some("media".into()),
+            cycle: false,
+        },
+        vec![Box::new(move |request| {
+            match request {
+                AgentRequest::SetDeviceMode { route, mode } => {
+                    assert_eq!(route, expected_route);
+                    assert_eq!(mode, "media");
+                }
+                other => panic!("unexpected request: {other:?}"),
+            }
+            AgentResponse::SetDeviceMode(Ok(DeviceModeState {
+                active: "media".into(),
+                default_mode: "productivity".into(),
+                available: vec!["productivity".into(), "media".into()],
+            }))
+        })],
+    )
+    .await;
+    assert_eq!(switched["ok"], true);
+    assert_eq!(switched["data"]["mode"], "media");
+
+    let expected_route = route();
+    let cycled = run_script(
+        snapshot(),
+        ApiCommand::Mode {
+            device: device.clone(),
+            set: None,
+            cycle: true,
+        },
+        vec![Box::new(move |request| {
+            match request {
+                AgentRequest::CycleDeviceMode { route, modes } => {
+                    assert_eq!(route, expected_route);
+                    assert!(modes.is_empty());
+                }
+                other => panic!("unexpected request: {other:?}"),
+            }
+            AgentResponse::CycleDeviceMode(Ok(DeviceModeState {
+                active: "productivity".into(),
+                default_mode: "productivity".into(),
+                available: vec!["productivity".into(), "media".into()],
+            }))
+        })],
+    )
+    .await;
+    assert_eq!(cycled["ok"], true);
+    assert_eq!(cycled["data"]["mode"], "productivity");
+
+    let unknown = run_script(
+        snapshot(),
+        ApiCommand::Mode {
+            device,
+            set: Some("ghost".into()),
+            cycle: false,
+        },
+        vec![Box::new(|_| {
+            AgentResponse::SetDeviceMode(Err(ModeCommandError::UnknownMode {
+                mode: "ghost".into(),
+            }))
+        })],
+    )
+    .await;
+    assert_eq!(unknown["ok"], false);
+    assert_eq!(unknown["error"]["code"], "invalid_value");
 }

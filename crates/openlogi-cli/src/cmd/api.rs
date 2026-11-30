@@ -10,7 +10,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use openlogi_core::hid::{
     DeviceRoute, Dpi, EasySwitchSlot, HostConnection, ReportRate, SmartShiftMode, WriteError,
 };
-use openlogi_ipc::{AgentClient, AgentSnapshot};
+use openlogi_ipc::{AgentClient, AgentSnapshot, ModeCommandError};
 use serde_json::{Value, json};
 use tarpc::context;
 
@@ -90,6 +90,18 @@ pub enum ApiCommand {
         /// The computer's new name; the device limits its length in bytes.
         #[arg(long, requires = "channel")]
         name: Option<String>,
+    },
+    /// Read the active manual binding mode, or switch modes immediately.
+    Mode {
+        /// Exact opaque ID returned by `api devices`.
+        #[arg(long)]
+        device: String,
+        /// Target mode name to activate. Omit to read the current mode.
+        #[arg(long, conflicts_with = "cycle")]
+        set: Option<String>,
+        /// Cycle to the next configured mode.
+        #[arg(long, conflicts_with = "set")]
+        cycle: bool,
     },
 }
 
@@ -262,6 +274,9 @@ async fn execute(
                 channel.zip(name),
             )
             .await
+        }
+        ApiCommand::Mode { device, set, cycle } => {
+            mode(client, select_device(&snapshot, &device)?, set, cycle).await
         }
     }?;
     if let Some(save) = save {
@@ -474,6 +489,41 @@ async fn smartshift(
         "auto_disengage": u8::from(state.auto_disengage),
         "tunable_torque": state.tunable_torque.map(openlogi_core::hid::TunableTorque::into_inner),
     }))
+}
+
+async fn mode(
+    client: &AgentClient,
+    route: DeviceRoute,
+    set: Option<String>,
+    cycle: bool,
+) -> Result<Value, ApiError> {
+    let device = route.to_string();
+    let state = if let Some(target) = set {
+        agent::call(client.set_device_mode(context::current(), route, target)).await??
+    } else if cycle {
+        agent::call(client.cycle_device_mode(context::current(), route, Vec::new())).await??
+    } else {
+        agent::call(client.get_device_mode(context::current(), route)).await??
+    };
+    Ok(json!({
+        "device": device,
+        "persistence": "not_saved",
+        "mode": state.active,
+        "default_mode": state.default_mode,
+        "available_modes": state.available,
+    }))
+}
+
+impl From<ModeCommandError> for ApiError {
+    fn from(error: ModeCommandError) -> Self {
+        let code = match &error {
+            ModeCommandError::DeviceNotFound => "device_not_found",
+            ModeCommandError::UnknownMode { .. } | ModeCommandError::NoModesConfigured => {
+                "invalid_value"
+            }
+        };
+        Self::new(code, error.to_string())
+    }
 }
 
 impl From<WriteError> for ApiError {

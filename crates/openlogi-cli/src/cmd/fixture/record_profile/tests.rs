@@ -548,6 +548,32 @@ impl Agent for TestAgent {
     ) -> Result<DisableKeysState, WriteError> {
         unreachable!("profile capture must never write Disable Keys")
     }
+
+    async fn get_device_mode(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_ipc::DeviceModeState, openlogi_ipc::ModeCommandError> {
+        unreachable!("profile capture does not query device modes")
+    }
+
+    async fn set_device_mode(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _mode: String,
+    ) -> Result<openlogi_ipc::DeviceModeState, openlogi_ipc::ModeCommandError> {
+        unreachable!("profile capture must never set device modes")
+    }
+
+    async fn cycle_device_mode(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _modes: Vec<String>,
+    ) -> Result<openlogi_ipc::DeviceModeState, openlogi_ipc::ModeCommandError> {
+        unreachable!("profile capture must never cycle device modes")
+    }
 }
 
 /// The client end of an in-process agent, past the handshake `connect_as`
@@ -638,6 +664,7 @@ fn fixture_agent_with(edit: impl FnOnce(&mut DeviceProfile)) -> TestAgent {
         lights: Vec::new(),
         flow: FlowStatus::default(),
         config_revision: openlogi_core::config::ConfigRevision::default(),
+        active_modes: std::collections::BTreeMap::new(),
     };
     TestAgent::from_profile(profile, snapshot)
 }

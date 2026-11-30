@@ -44,6 +44,12 @@ impl Save {
                     "the device keeps Easy-Switch names itself; drop --save",
                 ));
             }
+            ApiCommand::Mode { .. } => {
+                return Err(ApiError::new(
+                    "invalid_value",
+                    "manual mode is runtime state; edit default_mode in config.toml or drop --save",
+                ));
+            }
             _ => {
                 return Err(ApiError::new(
                     "invalid_value",
