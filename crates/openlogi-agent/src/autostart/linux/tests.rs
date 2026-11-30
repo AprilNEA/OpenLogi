@@ -1,5 +1,8 @@
 //! Tests for Linux systemd unit ownership and autostart reconciliation.
 
+use std::io;
+use std::path::{Path, PathBuf};
+
 use super::*;
 
 #[cfg(unix)]
@@ -704,6 +707,103 @@ fn xdg_autostart_unreadable_entry_preserved() {
     );
 }
 
+/// Snapshot `systemctl --user is-enabled` for the agent unit, if a session bus
+/// is available. `None` when the query itself cannot be run.
+fn host_openlogi_unit_enabled() -> Option<String> {
+    let output = std::process::Command::new("systemctl")
+        .args(["--user", "is-enabled", UNIT_NAME])
+        .output()
+        .ok()?;
+    match output.status.code() {
+        Some(0 | 1 | 3) => {
+            let text = String::from_utf8_lossy(&output.stdout);
+            Some(text.trim().to_owned())
+        }
+        _ => None,
+    }
+}
+
+/// A `systemctl` that appends each invocation to `log` and exits successfully.
+fn install_fake_systemctl(bin_dir: &Path, log: &Path) -> io::Result<()> {
+    let script = bin_dir.join("systemctl");
+    let log = log.display();
+    let body = format!(
+        "#!/bin/sh\n\
+        printf '%s\\n' \"systemctl $*\" >> '{log}'\n\
+        exit 0\n"
+    );
+    std::fs::write(&script, body)?;
+    #[cfg(unix)]
+    {
+        let mut perms = std::fs::metadata(&script)?.permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms)?;
+    }
+    Ok(())
+}
+
+/// Run `test_name` in a child with isolated XDG directories and a stub
+/// `systemctl` ahead of the host `PATH`. Returns the config home directory
+/// (still on disk) and the stub log path.
+struct IsolatedLinuxReconcileRun {
+    config: tempfile::TempDir,
+    _data: tempfile::TempDir,
+    _stub_bin: tempfile::TempDir,
+    systemctl_log: PathBuf,
+}
+
+impl IsolatedLinuxReconcileRun {
+    fn entry_path(&self) -> PathBuf {
+        self.config
+            .path()
+            .join("autostart")
+            .join(AUTOSTART_ENTRY_NAME)
+    }
+
+    fn systemctl_calls(&self) -> String {
+        std::fs::read_to_string(&self.systemctl_log).expect("stub systemctl log")
+    }
+}
+
+fn run_isolated_linux_reconcile_subprocess(test_name: &str) -> IsolatedLinuxReconcileRun {
+    let config = tempfile::tempdir().expect("isolated config home");
+    let data = tempfile::tempdir().expect("isolated data home");
+    let stub_bin = tempfile::tempdir().expect("stub systemctl bin");
+    let log = config.path().join("systemctl-stub.log");
+    install_fake_systemctl(stub_bin.path(), &log).expect("stub systemctl");
+
+    let path = match std::env::var_os("PATH") {
+        Some(host) => {
+            let mut combined = stub_bin.path().as_os_str().to_owned();
+            combined.push(":");
+            combined.push(host);
+            combined
+        }
+        None => stub_bin.path().as_os_str().to_owned(),
+    };
+
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", test_name, "--nocapture"])
+        .env("OPENLOGI_LINUX_RECONCILE_XDG_CHILD", "1")
+        .env("PATH", path)
+        .env("XDG_CONFIG_HOME", config.path())
+        .env("XDG_DATA_HOME", data.path())
+        .output()
+        .expect("isolated reconcile subprocess");
+    assert!(
+        output.status.success(),
+        "reconcile subprocess failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    IsolatedLinuxReconcileRun {
+        config,
+        _data: data,
+        _stub_bin: stub_bin,
+        systemctl_log: log,
+    }
+}
+
 /// Production path: `linux::reconcile` must install the XDG autostart entry.
 /// Counter-proof: removing the `reconcile_xdg_autostart` call in
 /// [`super::reconcile`] leaves this test failing while the direct
@@ -711,27 +811,44 @@ fn xdg_autostart_unreadable_entry_preserved() {
 #[test]
 fn linux_reconcile_manages_xdg_autostart() {
     const TEST: &str = "autostart::linux::tests::linux_reconcile_manages_xdg_autostart";
-    const CHILD: &str = "OPENLOGI_LINUX_RECONCILE_XDG_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let config = tempfile::tempdir().expect("isolated config home");
-        let data = tempfile::tempdir().expect("isolated data home");
-        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
-            .args(["--exact", TEST, "--nocapture"])
-            .env(CHILD, "1")
-            .env("XDG_CONFIG_HOME", config.path())
-            .env("XDG_DATA_HOME", data.path())
-            .output()
-            .expect("isolated reconcile subprocess");
-        assert!(
-            output.status.success(),
-            "reconcile subprocess failed:\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let entry = config.path().join("autostart").join(AUTOSTART_ENTRY_NAME);
+    if std::env::var_os("OPENLOGI_LINUX_RECONCILE_XDG_CHILD").is_none() {
+        let run = run_isolated_linux_reconcile_subprocess(TEST);
         assert_eq!(
-            std::fs::read_to_string(&entry).expect("XDG autostart entry exists"),
+            std::fs::read_to_string(run.entry_path()).expect("XDG autostart entry exists"),
             render_xdg_autostart()
+        );
+        let calls = run.systemctl_calls();
+        assert!(
+            calls.contains("daemon-reload"),
+            "reconcile must reload systemd in the isolated home, not the host"
+        );
+        assert!(
+            calls.contains("enable"),
+            "reconcile must enable the unit via the stub, not host systemctl"
+        );
+        return;
+    }
+
+    reconcile(true);
+}
+
+/// The production-path reconcile test must not reach the host session's
+/// `systemctl --user` — only the stub records calls.
+#[test]
+fn linux_reconcile_does_not_touch_host_systemd() {
+    const TEST: &str = "autostart::linux::tests::linux_reconcile_does_not_touch_host_systemd";
+    if std::env::var_os("OPENLOGI_LINUX_RECONCILE_XDG_CHILD").is_none() {
+        let before = host_openlogi_unit_enabled();
+        let run = run_isolated_linux_reconcile_subprocess(TEST);
+        let after = host_openlogi_unit_enabled();
+        assert_eq!(
+            before, after,
+            "reconcile must not change the host unit state"
+        );
+        let calls = run.systemctl_calls();
+        assert!(
+            !calls.is_empty(),
+            "reconcile must talk only to the stub systemctl"
         );
         return;
     }
