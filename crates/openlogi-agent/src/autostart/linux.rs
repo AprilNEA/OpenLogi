@@ -608,9 +608,21 @@ fn is_generated_xdg_autostart(contents: &str) -> bool {
     contents == render_xdg_autostart()
 }
 
+/// A torn copy at the final path from an old direct write or a crash after
+/// rename — a strict prefix of [`render_xdg_autostart`] that ends mid-line. A
+/// prefix that ends at a complete line boundary but drops trailing directives
+/// is a hand edit, not an interrupted publish.
+fn is_interrupted_generated_xdg_autostart(contents: &str) -> bool {
+    let want = render_xdg_autostart();
+    !contents.is_empty()
+        && contents.len() < want.len()
+        && want.starts_with(contents)
+        && !contents.ends_with('\n')
+}
+
 /// Whether reconcile may overwrite or remove the file at `contents`.
 fn may_replace_xdg_autostart(contents: &str) -> bool {
-    is_generated_xdg_autostart(contents)
+    is_generated_xdg_autostart(contents) || is_interrupted_generated_xdg_autostart(contents)
 }
 
 /// Reconcile the XDG autostart desktop entry with `enabled`.
@@ -632,6 +644,11 @@ fn staged_xdg_autostart_path(path: &Path) -> PathBuf {
 /// unchanged.
 fn publish_xdg_autostart_at(path: &Path, contents: &str) -> io::Result<()> {
     let staged = staged_xdg_autostart_path(path);
+    match std::fs::remove_file(&staged) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+        Ok(()) => {}
+    }
     let write_result = (|| -> io::Result<()> {
         use std::io::Write as _;
         let mut file = std::fs::File::create(&staged)?;

@@ -310,6 +310,20 @@ impl Drop for TempDir {
     }
 }
 
+#[cfg(unix)]
+struct RestoreDirMode<'a>(&'a Path, u32);
+
+#[cfg(unix)]
+impl Drop for RestoreDirMode<'_> {
+    fn drop(&mut self) {
+        if let Ok(meta) = std::fs::metadata(self.0) {
+            let mut perms = meta.permissions();
+            perms.set_mode(self.1);
+            let _ = std::fs::set_permissions(self.0, perms);
+        }
+    }
+}
+
 /// A claim held from an earlier reconcile must survive a transient enable
 /// failure — no session bus yet at login, say. Dropping it would leave an
 /// enablement this app owns with nothing able to withdraw it, so `Launch at
@@ -642,6 +656,22 @@ fn xdg_autostart_reconcile_writes_and_removes_generated_entry() {
 }
 
 #[test]
+fn xdg_autostart_repairs_interrupted_write() {
+    let dir = TempDir::new("xdg-interrupted");
+    let entry = dir.path("autostart/openlogi-agent.desktop");
+    std::fs::create_dir_all(entry.parent().unwrap()).expect("autostart dir");
+    let torn = "[Desktop Entry]\nType=Application\nName=OpenLogi Ag";
+    assert!(is_interrupted_generated_xdg_autostart(torn));
+    std::fs::write(&entry, torn).expect("write torn entry");
+
+    reconcile_xdg_autostart_at(&entry, true).expect("enable repairs torn entry");
+    assert_eq!(
+        std::fs::read_to_string(&entry).expect("entry repaired"),
+        render_xdg_autostart()
+    );
+}
+
+#[test]
 fn xdg_autostart_preserves_removed_trailing_directive() {
     let dir = TempDir::new("xdg-trailing-edit");
     let entry = dir.path("autostart/openlogi-agent.desktop");
@@ -693,21 +723,32 @@ fn xdg_autostart_failed_publication() {
     let before = std::fs::read_to_string(&existing).expect("read generated entry");
     #[cfg(unix)]
     {
-        let mut perms = std::fs::metadata(&keep_dir)
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let original = std::fs::metadata(&keep_dir)
             .expect("keep dir metadata")
-            .permissions();
-        perms.set_mode(0o555);
-        std::fs::set_permissions(&keep_dir, perms).expect("seal keep dir");
+            .permissions()
+            .mode();
+        {
+            let mut perms = std::fs::metadata(&keep_dir)
+                .expect("keep dir metadata")
+                .permissions();
+            perms.set_mode(0o555);
+            std::fs::set_permissions(&keep_dir, perms).expect("seal keep dir");
+            let _restore = RestoreDirMode(&keep_dir, original);
+            assert!(reconcile_xdg_autostart_at(&existing, false).is_err());
+            assert_eq!(
+                std::fs::read_to_string(&existing).expect("entry preserved"),
+                before,
+                "a failed publish must not change the final file"
+            );
+            assert_eq!(std::fs::read_to_string(&existing).unwrap(), generated);
+        }
     }
     #[cfg(not(unix))]
-    return;
-    assert!(reconcile_xdg_autostart_at(&existing, false).is_err());
-    assert_eq!(
-        std::fs::read_to_string(&existing).expect("entry preserved"),
-        before,
-        "a failed publish must not change the final file"
-    );
-    assert_eq!(std::fs::read_to_string(&existing).unwrap(), generated);
+    {
+        let _ = (&existing, &before, generated);
+    }
 }
 
 #[cfg(unix)]
