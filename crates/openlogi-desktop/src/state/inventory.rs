@@ -213,7 +213,9 @@ impl AppState {
         // tracks the now-current device rather than the old one.
         self.pointer.dpi = self.dpi_for_current();
         self.refresh_binding_projections();
-        settings_moved.is_empty().then(|| self.observe_battery_telemetry());
+        settings_moved
+            .is_empty()
+            .then(|| self.observe_battery_telemetry());
         // Display state only — the agent runs its own inventory watcher and
         // rebuilds the live binding/DPI maps itself.
         StateEvent::InventoryChanged.into()
