@@ -295,6 +295,7 @@ fn button_inspector(
                 ActionOffer {
                     extra: data.extra_actions,
                     hidden: data.hidden_actions,
+                    ..ActionOffer::default()
                 },
                 Release::Delivered,
                 &on_pick,
@@ -438,6 +439,7 @@ fn inherited_gesture_inspector(
                 ActionOffer {
                     extra: data.extra_actions,
                     hidden: data.hidden_actions,
+                    ..ActionOffer::default()
                 },
                 Release::Delivered,
                 &on_pick,
@@ -512,8 +514,8 @@ fn gesture_inspector(
                 Some(&current),
                 picker,
                 ActionOffer {
-                    extra: &[],
                     hidden: data.hidden_actions,
+                    ..ActionOffer::default()
                 },
                 Release::Delivered,
                 &on_pick,
