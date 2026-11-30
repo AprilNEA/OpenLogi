@@ -33,14 +33,18 @@ const IDLE_RECHECK: Duration = Duration::from_secs(1);
 /// sample shows that; this bounds how long the published context can lag it.
 /// Dispatch re-reads the target at every press, so a lagging context skips a
 /// pointer-selected press rather than sending it to the wrong window.
+#[cfg(any(not(target_os = "windows"), test))]
 const STILL_CURSOR_REFRESH: Duration = Duration::from_millis(500);
 
+#[cfg(target_os = "linux")]
 #[cfg(test)]
 const SESSION_OPEN_BACKOFF_INITIAL: Duration = Duration::from_millis(1);
 
+#[cfg(target_os = "linux")]
 #[cfg(not(test))]
 const SESSION_OPEN_BACKOFF_INITIAL: Duration = Duration::from_millis(500);
 
+#[cfg(target_os = "linux")]
 const SESSION_OPEN_BACKOFF_MAX: Duration = Duration::from_secs(30);
 
 /// Whether mouse profiles follow the pointer. While they follow focus the
@@ -57,12 +61,14 @@ static WATCHER: Mutex<Option<Thread>> = Mutex::new(None);
 /// Only a moved cursor, an unreadable one, or a still one whose last lookup is
 /// [`STILL_CURSOR_REFRESH`] old needs a lookup, so an idle pointer costs one
 /// position read per sample instead of a lookup.
+#[cfg(any(not(target_os = "windows"), test))]
 #[derive(Debug, Default)]
 struct LookupSchedule {
     /// The cursor and time of the last admitted lookup.
     last: Option<(CursorPosition, Instant)>,
 }
 
+#[cfg(any(not(target_os = "windows"), test))]
 impl LookupSchedule {
     /// Whether the sample `cursor`, taken at `now`, needs a lookup. An admitted
     /// sample becomes the reference later samples are compared against.
@@ -82,13 +88,13 @@ impl LookupSchedule {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 trait PointerPollBackend {
     fn cursor_position(&mut self) -> Option<CursorPosition>;
     fn pointer_context(&mut self) -> PointerContext;
     fn opened_connection_for_cursor_sample(&mut self);
-    fn session_alive(&self) -> bool {
-        true
-    }
+    #[cfg(target_os = "linux")]
+    fn session_alive(&self) -> bool;
 }
 
 #[cfg(target_os = "linux")]
@@ -176,6 +182,7 @@ impl PointerPollBackend for EphemeralBackend {
     fn opened_connection_for_cursor_sample(&mut self) {}
 }
 
+#[cfg(not(target_os = "windows"))]
 fn poll_tick(
     schedule: &mut LookupSchedule,
     backend: &mut dyn PointerPollBackend,
@@ -192,6 +199,7 @@ fn poll_tick(
 
 /// Returns `false` when the receiver closed; `true` when the session broke and
 /// the caller should open a new one.
+#[cfg(target_os = "linux")]
 fn run_poll_loop(
     tx: &watch::Sender<PointerContext>,
     backend: &mut dyn PointerPollBackend,
@@ -325,7 +333,6 @@ fn run(tx: &watch::Sender<PointerContext>, following: &AtomicBool) {
             publish_if_changed(tx, current);
             idle_wait = wait_for_activity(idle_wait, surface);
         }
-        return;
     }
 
     #[cfg(target_os = "linux")]
@@ -430,9 +437,10 @@ fn wait_for_activity(idle_wait: Duration, surface: Surface) -> Duration {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    #[cfg(target_os = "linux")]
+    use std::{cell::Cell, sync::atomic::AtomicUsize};
     use std::{
-        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+        sync::atomic::{AtomicBool, Ordering},
         thread,
         time::{Duration, Instant},
     };
@@ -453,6 +461,7 @@ mod tests {
     const HERE: CursorPosition = CursorPosition { x: 10.0, y: 20.0 };
     const THERE: CursorPosition = CursorPosition { x: 11.0, y: 20.0 };
 
+    #[cfg(target_os = "linux")]
     const DESKTOP: PointerContext = PointerContext {
         app: None,
         target: PointerTarget::Desktop,
@@ -556,6 +565,7 @@ mod tests {
         assert_eq!(budget.context_lookups, 1);
     }
 
+    #[cfg(target_os = "linux")]
     fn run_idle_ticks(
         backend: &mut dyn PointerPollBackend,
         tx: &tokio::sync::watch::Sender<PointerContext>,
