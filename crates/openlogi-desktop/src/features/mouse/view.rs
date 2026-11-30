@@ -189,9 +189,6 @@ pub struct MouseModelView {
     current_device_key: Option<DeviceKey>,
     hovered: Option<MouseControlId>,
     mode: EditorMode,
-    /// The thumb wheel's rotation-preset list. The tap uses `mode`'s action
-    /// picker, so the two disclosures open independently.
-    thumbwheel_preset_open: bool,
     action_search: Entity<InputState>,
     pub(super) custom_shortcut_input: Entity<InputState>,
     pub(super) custom_application_input: Entity<InputState>,
@@ -265,7 +262,6 @@ impl MouseModelView {
             current_device_key: None,
             hovered: None,
             mode: EditorMode::Idle,
-            thumbwheel_preset_open: false,
             action_search,
             custom_shortcut_input,
             custom_application_input,
@@ -279,11 +275,7 @@ impl MouseModelView {
     /// Edit `control` in the inspector, closing the picker; selecting the
     /// control already edited changes nothing. Callers must `cx.notify()`.
     pub(super) fn select(&mut self, control: MouseControlId) {
-        let same = self.mode.control() == Some(control);
         self.mode = mem::take(&mut self.mode).select(control);
-        if !same {
-            self.thumbwheel_preset_open = false;
-        }
     }
 
     /// Show `direction` in the selected button's gesture inspector, closing
@@ -329,19 +321,20 @@ impl MouseModelView {
     }
 
     /// Open or close the thumb wheel's rotation-preset list without touching
-    /// the tap's action picker or its drafts.
+    /// the tap's action picker or its drafts. Idle and a selected button
+    /// ignore it.
     pub(super) fn toggle_thumbwheel_preset_picker(
         &mut self,
         _window: &mut Window,
         _cx: &mut Context<Self>,
         opening: bool,
     ) {
-        self.thumbwheel_preset_open = opening;
+        self.mode = mem::take(&mut self.mode).set_thumbwheel_presets(opening);
     }
 
     /// Close the thumb wheel's rotation-preset list. Callers must `cx.notify()`.
     pub(super) fn close_thumbwheel_preset_picker(&mut self) {
-        self.thumbwheel_preset_open = false;
+        self.mode = mem::take(&mut self.mode).set_thumbwheel_presets(false);
     }
 
     /// Start recording the custom shortcut, or stop the recording in
@@ -399,7 +392,6 @@ impl MouseModelView {
         self.current_device_key = device_key;
         self.hovered = None;
         self.mode = EditorMode::Idle;
-        self.thumbwheel_preset_open = false;
     }
 
     /// Keep the canvas area measured in the last frame, and lay the model out
@@ -627,7 +619,6 @@ impl Render for MouseModelView {
         let inspector = binding_inspector(
             BindingInspectorData {
                 selected: self.mode.selection(),
-                thumbwheel_preset_open: self.thumbwheel_preset_open,
                 bindings,
                 layout,
                 gesture_maps,

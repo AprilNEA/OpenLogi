@@ -141,12 +141,22 @@ impl EditorMode {
         matches!(self, Self::Recording { .. })
     }
 
+    /// Open or close the thumb wheel's rotation-preset list. Idle and any
+    /// other control ignore the request: only the wheel keeps that list, so
+    /// an open list beside a button or an empty inspector cannot exist.
+    pub(super) fn set_thumbwheel_presets(mut self, open: bool) -> Self {
+        if let Some(selection) = self.selection_mut() {
+            selection.set_presets(open);
+        }
+        self
+    }
+
     /// The press-force slider, while the haptic panel is selected and its
     /// inspector shows one.
     pub(super) fn press_force(&self) -> Option<&ForceSensingSlider> {
         match self.selection()? {
             Selection::HapticPanel { press_force, .. } => press_force.as_ref(),
-            Selection::Thumbwheel | Selection::Button { .. } => None,
+            Selection::Thumbwheel { .. } | Selection::Button { .. } => None,
         }
     }
 
@@ -155,17 +165,27 @@ impl EditorMode {
     pub(super) fn press_force_mut(&mut self) -> Option<&mut Option<ForceSensingSlider>> {
         match self.selection_mut()? {
             Selection::HapticPanel { press_force, .. } => Some(press_force),
-            Selection::Thumbwheel | Selection::Button { .. } => None,
+            Selection::Thumbwheel { .. } | Selection::Button { .. } => None,
         }
     }
+}
+
+/// Whether the thumb wheel's rotation-preset list is expanded. The action
+/// picker on that control edits the capacitive tap, so the list has its own
+/// disclosure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum PresetList {
+    #[default]
+    Closed,
+    Open,
 }
 
 /// The control the inspector edits, with what only that control keeps.
 /// [`EditorMode::select`] builds it from the control, so the haptic panel is
 /// always [`Self::HapticPanel`].
 pub(super) enum Selection {
-    /// The thumb wheel, whose two directions take one preset.
-    Thumbwheel,
+    /// The thumb wheel. Its rotation-preset list opens on its own.
+    Thumbwheel { presets: PresetList },
     /// A button, with the direction its gesture inspector shows while the
     /// button is in gesture mode. Whether it is lives in `AppState`.
     Button {
@@ -183,7 +203,9 @@ pub(super) enum Selection {
 impl Selection {
     fn new(control: MouseControlId) -> Self {
         match control {
-            MouseControlId::ThumbwheelRotation => Self::Thumbwheel,
+            MouseControlId::ThumbwheelRotation => Self::Thumbwheel {
+                presets: PresetList::Closed,
+            },
             MouseControlId::Button(ButtonId::HapticPanel) => Self::HapticPanel {
                 direction: GestureDirection::Click,
                 press_force: None,
@@ -206,7 +228,7 @@ impl Selection {
     /// thumb wheel.
     pub(super) fn button(&self) -> Option<(ButtonId, GestureDirection)> {
         match self {
-            Self::Thumbwheel => None,
+            Self::Thumbwheel { .. } => None,
             Self::Button { button, direction } => Some((*button, *direction)),
             Self::HapticPanel { direction, .. } => Some((ButtonId::HapticPanel, *direction)),
         }
@@ -214,7 +236,7 @@ impl Selection {
 
     fn set_gesture_direction(&mut self, direction: GestureDirection) {
         match self {
-            Self::Thumbwheel => {}
+            Self::Thumbwheel { .. } => {}
             Self::Button {
                 direction: kept, ..
             }
@@ -223,6 +245,27 @@ impl Selection {
             } => {
                 *kept = direction;
             }
+        }
+    }
+
+    /// Whether this is the thumb wheel with its rotation-preset list open.
+    pub(super) fn thumbwheel_presets_open(&self) -> bool {
+        matches!(
+            self,
+            Self::Thumbwheel {
+                presets: PresetList::Open
+            }
+        )
+    }
+
+    /// Expand or collapse the rotation-preset list. A button ignores it.
+    fn set_presets(&mut self, open: bool) {
+        if let Self::Thumbwheel { presets } = self {
+            *presets = if open {
+                PresetList::Open
+            } else {
+                PresetList::Closed
+            };
         }
     }
 }
@@ -234,4 +277,51 @@ impl Selection {
 pub(super) struct PickerDrafts {
     pub shortcut_mode: ShortcutMode,
     pub invalid: InvalidDrafts,
+}
+
+#[cfg(test)]
+mod tests {
+    use openlogi_core::binding::ButtonId;
+
+    use super::super::hotspots::MouseControlId;
+    use super::{EditorMode, Selection};
+
+    #[test]
+    fn rotation_presets_open_only_while_the_thumb_wheel_is_selected() {
+        let idle = EditorMode::Idle.set_thumbwheel_presets(true);
+        assert!(matches!(idle, EditorMode::Idle));
+
+        let button = EditorMode::Idle
+            .select(MouseControlId::Button(ButtonId::Forward))
+            .set_thumbwheel_presets(true);
+        assert_eq!(
+            button.control(),
+            Some(MouseControlId::Button(ButtonId::Forward))
+        );
+        assert!(
+            !button
+                .selection()
+                .is_some_and(Selection::thumbwheel_presets_open)
+        );
+
+        let wheel = EditorMode::Idle
+            .select(MouseControlId::ThumbwheelRotation)
+            .set_thumbwheel_presets(true);
+        assert!(
+            wheel
+                .selection()
+                .is_some_and(Selection::thumbwheel_presets_open)
+        );
+
+        let kept = wheel.open_picker().set_thumbwheel_presets(false);
+        assert!(
+            kept.drafts().is_some(),
+            "closing the preset list keeps the tap picker"
+        );
+        assert!(
+            !kept
+                .selection()
+                .is_some_and(Selection::thumbwheel_presets_open)
+        );
+    }
 }

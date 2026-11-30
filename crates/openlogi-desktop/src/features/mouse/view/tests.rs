@@ -31,6 +31,12 @@ fn picker_open(view: &MouseModelView) -> bool {
     view.mode.drafts().is_some()
 }
 
+fn thumbwheel_presets_open(view: &MouseModelView) -> bool {
+    view.mode
+        .selection()
+        .is_some_and(Selection::thumbwheel_presets_open)
+}
+
 /// The open picker's drafts; panics while the picker is closed.
 fn picker_drafts(view: &MouseModelView) -> PickerDrafts {
     *view.mode.drafts().expect("the picker is open")
@@ -560,7 +566,6 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
         binding_inspector(
             BindingInspectorData {
                 selected: view.mode.selection(),
-                thumbwheel_preset_open: false,
                 bindings: &bindings,
                 layout: None,
                 gesture_maps: &gesture_maps,
@@ -622,6 +627,8 @@ fn selecting_another_control_closes_the_action_picker(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn thumbwheel_tap_picker_toggles_independently_of_the_rotation_picker(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
     cx.update(gpui_kit::init);
     install_app_state(cx);
     let (view, cx) = cx.add_window_view(MouseModelView::new);
@@ -630,12 +637,12 @@ fn thumbwheel_tap_picker_toggles_independently_of_the_rotation_picker(cx: &mut T
     view.update_in(cx, |view, window, cx| {
         view.select(MouseControlId::ThumbwheelRotation);
         view.toggle_thumbwheel_preset_picker(window, cx, true);
-        assert!(view.thumbwheel_preset_open);
+        assert!(thumbwheel_presets_open(view));
         assert!(!picker_open(view));
 
         view.toggle_action_picker(window, cx, true);
         assert!(
-            view.thumbwheel_preset_open,
+            thumbwheel_presets_open(view),
             "opening the tap picker must not close the rotation preset picker"
         );
         assert!(picker_open(view));
@@ -650,13 +657,13 @@ fn thumbwheel_tap_picker_toggles_independently_of_the_rotation_picker(cx: &mut T
 
         view.toggle_action_picker(window, cx, false);
         assert!(
-            view.thumbwheel_preset_open,
+            thumbwheel_presets_open(view),
             "closing the tap picker must not close the rotation preset picker"
         );
         assert!(!picker_open(view));
 
         view.select(MouseControlId::Button(ButtonId::Forward));
-        assert!(!view.thumbwheel_preset_open);
+        assert!(!thumbwheel_presets_open(view));
         assert!(!picker_open(view));
     });
     drop(view);
@@ -689,6 +696,51 @@ fn thumbwheel_inspector_renders_a_tap_action_picker_alongside_the_preset_picker(
     );
     assert!(cx.debug_bounds("inspector-current-action").is_some());
     assert!(cx.debug_bounds("inspector-thumbwheel-tap-Copy").is_some());
+    assert!(
+        cx.debug_bounds("inspector-thumbwheel-tap-DpiShift")
+            .is_none(),
+        "a tap releases immediately, so it cannot offer DPI Shift"
+    );
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn clicking_the_rotation_card_keeps_a_typed_tap_draft(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1000.)));
+    view.update(cx, |view, _| {
+        view.select(MouseControlId::ThumbwheelRotation);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    click_picker_control(cx, "inspector-current-action");
+    assert!(cx.debug_bounds("inspector-thumbwheel-tap-Copy").is_some());
+    assert!(
+        cx.debug_bounds("inspector-thumbwheel-tap-DpiShift")
+            .is_none(),
+        "a tap releases immediately, so it cannot offer DPI Shift"
+    );
+    click_picker_control(cx, "inspector-thumbwheel-tap-custom-shortcut-input");
+    cx.simulate_input("Cmd+K");
+
+    click_picker_control(cx, "inspector-current-thumbwheel-preset");
+    assert!(cx.debug_bounds("inspector-thumbwheel-presets").is_some());
+    assert!(
+        cx.debug_bounds("inspector-thumbwheel-tap-custom-shortcut-input")
+            .is_some()
+    );
+    view.read_with(cx, |view, cx| {
+        assert!(thumbwheel_presets_open(view));
+        assert!(picker_open(view));
+        assert_eq!(view.custom_shortcut_input.read(cx).value(), "Cmd+K");
+    });
 
     drop(view);
     cx.update(|window, _| window.remove_window());

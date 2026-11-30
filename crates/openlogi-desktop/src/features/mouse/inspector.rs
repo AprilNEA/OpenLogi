@@ -38,9 +38,6 @@ pub(super) const INSPECTOR_W: f32 = 328.;
 #[derive(Clone, Copy)]
 pub(super) struct BindingInspectorData<'a> {
     pub selected: Option<&'a Selection>,
-    /// The thumb wheel's rotation-preset list is expanded. Independent of the
-    /// action picker, which on this control edits the wheel's capacitive tap.
-    pub thumbwheel_preset_open: bool,
     pub bindings: &'a BTreeMap<ButtonId, Action>,
     /// The device's G-series layout, which names the stock functions of its
     /// G buttons. `None` for a device without one.
@@ -609,7 +606,9 @@ fn thumbwheel_body(
     cx: &Context<MouseModelView>,
 ) -> gpui::Div {
     let preset_picker = ActionPickerContext {
-        open: data.thumbwheel_preset_open,
+        open: data
+            .selected
+            .is_some_and(Selection::thumbwheel_presets_open),
         toggle: MouseModelView::toggle_thumbwheel_preset_picker,
         ..picker
     };
@@ -673,6 +672,7 @@ fn thumbwheel_inspector(
             panel.child(
                 v_flex()
                     .gap_1()
+                    .debug_selector(|| "inspector-thumbwheel-presets".into())
                     .child(editor_section(tr!("common.preset"), pal))
                     .children(ThumbwheelPreset::ALL.into_iter().enumerate().map(
                         |(index, preset)| {
@@ -779,7 +779,10 @@ fn thumbwheel_tap_section(
                 Some(&tap_action),
                 picker,
                 ActionOffer {
-                    extra: data.extra_actions,
+                    // Held actions last for a press. A tap releases immediately,
+                    // so the button-only extras (DPI Shift, G Shift) stay off
+                    // this list. The catalog already leaves them out.
+                    extra: &[],
                     hidden: data.hidden_actions,
                 },
                 &on_pick_tap,
@@ -1176,7 +1179,6 @@ mod tests {
     ) -> BindingInspectorData<'a> {
         BindingInspectorData {
             selected: None,
-            thumbwheel_preset_open: false,
             bindings,
             layout: None,
             gesture_maps,
