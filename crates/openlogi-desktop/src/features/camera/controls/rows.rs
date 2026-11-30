@@ -3,14 +3,15 @@
 use crate::state::AppState;
 use crate::ui::components::{ProfileTab, control_button, segment, segment_track};
 use crate::ui::section::{section_label, settings_group};
-use crate::ui::theme::{self, ACCENT_BLUE, Palette, Typography as _};
+use crate::ui::theme::FocusRingStyle as _;
+use crate::ui::theme::{self, ACCENT_BLUE, Palette, PressableStyle as _, Typography as _};
 use gpui::{
     ClickEvent, Context, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Rems, Role, SharedString, StatefulInteractiveElement as _, Styled, Toggled,
     Window, div, prelude::FluentBuilder as _, rems, rgb,
 };
-use gpui_base::Button as BaseButton;
-use gpui_component::{
+use gpui_kit::base::Button as BaseButton;
+use gpui_kit::component::{
     IconName, Selectable as _, Sizable as _, h_flex, slider::Slider, switch::Switch, v_flex,
 };
 use openlogi_camera::CameraControl;
@@ -286,8 +287,8 @@ fn control_row(
         .text_body()
         .when(dimmed, |s| s.opacity(0.55))
         .text_color(pal.text_muted)
-        .hover(move |s| s.bg(pal.control_hover))
-        .focus_visible(move |s| s.bg(pal.control_hover))
+        .pressable_fill(false, pal)
+        .focus_visible(move |s| s.focus_ring(pal))
         .accessibility_label(tr!("camera.set_value_label", label => slider.label.clone()))
         .child(format!("{value}"))
         .on_click(cx.listener(move |panel, _: &ClickEvent, window, cx| {

@@ -18,7 +18,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString,
     Styled, Subscription, Task, Window, div, px,
 };
-use gpui_component::{WindowExt as _, dialog::DialogButtonProps, input::InputState, v_flex};
+use gpui_kit::component::{WindowExt as _, dialog::DialogButtonProps, input::InputState, v_flex};
 use openlogi_camera::{AutoToggle, CameraControl, ControlRange};
 use openlogi_core::config::CameraControls;
 use tracing::debug;
@@ -615,9 +615,8 @@ impl CameraControlsPanel {
         let (Some(key), Some(uid)) = (self.key.clone(), self.uid.clone()) else {
             return;
         };
-        let custom = AppState::try_read(cx)
-            .map(|s| s.camera_profiles(&key))
-            .unwrap_or_default();
+        let custom =
+            AppState::try_read(cx).map_or_else(Default::default, |s| s.camera_profiles(&key));
 
         // Auto targets: built-ins engage every auto mode except Default, which
         // restores the device's own default states; customs use their snapshot

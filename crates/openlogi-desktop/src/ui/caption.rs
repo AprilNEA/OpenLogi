@@ -9,7 +9,7 @@ use gpui::{
     Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rgba, Styled as _,
     Window, WindowControlArea, div, px, rgb,
 };
-use gpui_component::h_flex;
+use gpui_kit::component::h_flex;
 
 use crate::ui::theme::{CONTROL_H, HEADER_H, Palette, Typography as _};
 

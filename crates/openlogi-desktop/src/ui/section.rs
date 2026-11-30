@@ -14,7 +14,7 @@
 //! heading to match its rows, a panel lets it sit flush.
 
 use gpui::{Div, ParentElement, SharedString, Styled, div};
-use gpui_component::v_flex;
+use gpui_kit::component::v_flex;
 
 use crate::ui::theme::{Palette, Typography as _};
 
