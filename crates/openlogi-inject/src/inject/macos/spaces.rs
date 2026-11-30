@@ -35,8 +35,8 @@ use objc2_foundation::{
 
 use super::super::DesktopSwitch;
 use super::super::space_switch::{
-    self, Backend, CONFIRMATION_POLL, Direction, Failure, Lease, Pace, PostGate, SlideFrame,
-    SlidePhase, SpaceState,
+    self, Backend, Direction, Failure, Lease, Pace, PostGate, PreparationWorker, SlideFrame,
+    SlidePhase, SpaceState, confirmation_wake,
 };
 use super::{app_services, app_services_symbol};
 
@@ -87,10 +87,20 @@ fn start(direction: Direction) {
     let Some(lease) = acquire_post_slot(direction) else {
         return;
     };
+    let Some(worker) = PreparationWorker::begin() else {
+        tracing::debug!(
+            ?direction,
+            "Space switch preparation still in flight — skipped"
+        );
+        drop(lease);
+        return;
+    };
     let result = space_switch::spawn_ordered(move |gate| {
         autoreleasepool(|_| {
-            let result = Native::new(display_id, switch)
-                .and_then(|mut native| space_switch::run(&mut native, direction, gate));
+            let mut preparation = Some(worker);
+            let result = Native::new(display_id, switch).and_then(|mut native| {
+                space_switch::run(&mut native, direction, gate, &mut preparation)
+            });
             match result {
                 Ok(outcome) => {
                     tracing::debug!(
@@ -119,21 +129,45 @@ fn start(direction: Direction) {
     }
 }
 
+trait PostSlotClock {
+    fn now(&self) -> Instant;
+    fn sleep(&self, duration: Duration);
+}
+
+struct SystemClock;
+
+impl PostSlotClock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+}
+
 /// Take the posting slot, waiting for the previous switch's frames to finish.
 fn acquire_post_slot(direction: Direction) -> Option<Lease<'static>> {
-    let deadline = Instant::now() + POST_WAIT;
+    acquire_post_slot_with(direction, &SystemClock)
+}
+
+fn acquire_post_slot_with(
+    direction: Direction,
+    clock: &impl PostSlotClock,
+) -> Option<Lease<'static>> {
+    let deadline = clock.now() + POST_WAIT;
     loop {
         if let Some(lease) = Lease::acquire(&BUSY) {
             return Some(lease);
         }
-        if Instant::now() >= deadline {
+        if clock.now() >= deadline {
             tracing::warn!(
                 ?direction,
                 "Space switch: previous post still in flight — skipped"
             );
             return None;
         }
-        std::thread::sleep(POST_POLL);
+        clock.sleep(POST_POLL);
     }
 }
 
@@ -308,7 +342,7 @@ impl Backend for Native {
         // interval and let the transaction re-read the state. Without this a
         // settled switch parked on the deadline, which also delayed every
         // queued flick behind it by the full timeout.
-        let _ = self.changed.recv_timeout(remaining.min(CONFIRMATION_POLL));
+        let _ = self.changed.recv_timeout(confirmation_wake(remaining));
     }
 }
 

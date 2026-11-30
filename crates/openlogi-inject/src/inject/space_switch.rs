@@ -10,7 +10,12 @@ const CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(2);
 /// active-Space notification is not posted for every switch, so a host that
 /// only waited for it would park on [`CONFIRMATION_TIMEOUT`] after a switch
 /// that already landed.
-pub(super) const CONFIRMATION_POLL: Duration = Duration::from_millis(20);
+const CONFIRMATION_POLL: Duration = Duration::from_millis(20);
+
+/// The wait one confirmation loop iteration may block for.
+pub(super) fn confirmation_wake(remaining: Duration) -> Duration {
+    remaining.min(CONFIRMATION_POLL)
+}
 
 /// Logi Options+ 2.8 drives its three-finger horizontal swipe from a timer of
 /// this period (`injectionPeriodInMs`, 16.6 ms), one frame per tick.
@@ -314,6 +319,7 @@ pub(super) fn run(
     backend: &mut impl Backend,
     direction: Direction,
     gate: PostGate,
+    preparation: &mut Option<PreparationWorker>,
 ) -> Result<Outcome, Failure> {
     let initial = backend.state()?;
     let Some(target) = initial.target(direction)? else {
@@ -335,6 +341,7 @@ pub(super) fn run(
         (settled, target)
     };
     backend.post(direction, gate)?;
+    preparation.take();
     loop {
         let state = backend.state()?;
         if state.display != initial.display || state.ordered != initial.ordered {
@@ -374,6 +381,31 @@ impl Drop for Lease<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }
+}
+
+static PREPARING_WORKER: AtomicBool = AtomicBool::new(false);
+
+/// At most one detached confirmation worker while preparation is unfinished.
+pub(super) struct PreparationWorker;
+
+impl PreparationWorker {
+    pub(super) fn begin() -> Option<Self> {
+        PREPARING_WORKER
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for PreparationWorker {
+    fn drop(&mut self) {
+        PREPARING_WORKER.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+pub(super) fn reset_preparation_worker_for_test() {
+    PREPARING_WORKER.store(false, Ordering::Release);
 }
 
 #[cfg(test)]

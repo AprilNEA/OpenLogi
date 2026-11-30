@@ -1,8 +1,18 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use super::*;
+
+fn run_test(backend: &mut Fake, direction: Direction, gate: PostGate) -> Result<Outcome, Failure> {
+    run(backend, direction, gate, &mut None)
+}
+
+fn reset_preparation() {
+    reset_preparation_worker_for_test();
+}
 
 fn state(current: u64) -> SpaceState {
     SpaceState {
@@ -55,7 +65,7 @@ impl Backend for Fake {
         self.elapsed += if self.waits == 1 {
             Duration::from_millis(10)
         } else {
-            remaining
+            confirmation_wake(remaining)
         };
     }
 }
@@ -81,14 +91,14 @@ fn boundary_or_invalid_snapshot_never_posts() {
     for snapshot in [invalid, state(0), state(999)] {
         let mut backend = Fake::new([snapshot]);
         assert_eq!(
-            run(&mut backend, Direction::Next, PostGate::for_test()),
+            run_test(&mut backend, Direction::Next, PostGate::for_test()),
             Err(Failure::Unavailable)
         );
         assert!(backend.posts.is_empty());
     }
     let mut backend = Fake::new([state(42)]);
     assert_eq!(
-        run(&mut backend, Direction::Next, PostGate::for_test()),
+        run_test(&mut backend, Direction::Next, PostGate::for_test()),
         Ok(Outcome::Boundary)
     );
     assert!(backend.posts.is_empty());
@@ -99,7 +109,7 @@ fn synchronous_completion_before_wait_is_not_lost() {
     let mut backend = Fake::new([state(7), state(7), state(91)]);
     let events = Rc::clone(&backend.events);
     assert_eq!(
-        run(&mut backend, Direction::Previous, PostGate::for_test()),
+        run_test(&mut backend, Direction::Previous, PostGate::for_test()),
         Ok(Outcome::Reached(91))
     );
     assert_eq!(*events.borrow(), ["state", "state", "post", "state"]);
@@ -111,7 +121,7 @@ fn synchronous_completion_before_wait_is_not_lost() {
 fn unrelated_notification_is_not_success_and_final_query_handles_missed_notification() {
     let mut backend = Fake::new([state(7), state(7), state(7), state(7), state(42)]);
     assert_eq!(
-        run(&mut backend, Direction::Next, PostGate::for_test()),
+        run_test(&mut backend, Direction::Next, PostGate::for_test()),
         Ok(Outcome::Reached(42))
     );
     assert_eq!(backend.posts, [Direction::Next]);
@@ -120,9 +130,10 @@ fn unrelated_notification_is_not_success_and_final_query_handles_missed_notifica
 
 #[test]
 fn timeout_never_resends() {
-    let mut backend = Fake::new([state(7), state(7), state(7), state(7), state(7)]);
+    let stuck = std::iter::repeat_n(state(7), 150).collect::<Vec<_>>();
+    let mut backend = Fake::new(stuck);
     assert_eq!(
-        run(&mut backend, Direction::Next, PostGate::for_test()),
+        run_test(&mut backend, Direction::Next, PostGate::for_test()),
         Err(Failure::TimedOut)
     );
     assert_eq!(backend.posts, [Direction::Next]);
@@ -134,20 +145,20 @@ fn preparation_race_follows_the_newest_space_instead_of_abandoning() {
     // gesture, not cancel it.
     let mut backend = Fake::new([state(7), state(91), state(7)]);
     assert_eq!(
-        run(&mut backend, Direction::Next, PostGate::for_test()),
+        run_test(&mut backend, Direction::Next, PostGate::for_test()),
         Ok(Outcome::Reached(7))
     );
     assert_eq!(backend.posts, [Direction::Next]);
     let mut backend = Fake::new([state(7), state(7)]);
     backend.post_result = Err(Failure::ContextChanged);
     assert_eq!(
-        run(&mut backend, Direction::Next, PostGate::for_test()),
+        run_test(&mut backend, Direction::Next, PostGate::for_test()),
         Err(Failure::ContextChanged)
     );
     let mut backend = Fake::new([state(7), state(7)]);
     let (expired, _wait) = PostGate::new(Instant::now());
     assert_eq!(
-        run(&mut backend, Direction::Next, expired),
+        run_test(&mut backend, Direction::Next, expired),
         Err(Failure::TimedOut)
     );
     assert!(backend.posts.is_empty());
@@ -162,7 +173,7 @@ fn wrong_display_topology_change_or_opposite_switch_is_not_success() {
     for observed in [other, reordered, state(91)] {
         let mut backend = Fake::new([state(7), state(7), observed]);
         assert_eq!(
-            run(&mut backend, Direction::Next, PostGate::for_test()),
+            run_test(&mut backend, Direction::Next, PostGate::for_test()),
             Err(Failure::ContextChanged)
         );
         assert_eq!(backend.posts.len(), 1);
@@ -174,14 +185,14 @@ fn native_failure_stops_without_keyboard_fallback() {
     let mut backend = Fake::new([state(7), state(7)]);
     backend.post_result = Err(Failure::PostFailed);
     assert_eq!(
-        run(&mut backend, Direction::Next, PostGate::for_test()),
+        run_test(&mut backend, Direction::Next, PostGate::for_test()),
         Err(Failure::PostFailed)
     );
     assert!(backend.posts.is_empty());
     let mut backend = Fake::new([]);
     backend.states.push_back(Err(Failure::Unavailable));
     assert_eq!(
-        run(&mut backend, Direction::Next, PostGate::for_test()),
+        run_test(&mut backend, Direction::Next, PostGate::for_test()),
         Err(Failure::Unavailable)
     );
     assert!(backend.posts.is_empty());
@@ -223,7 +234,7 @@ fn early_exit_releases_the_caller_without_acknowledging_a_post() {
         let (finished, finish) = mpsc::channel();
         spawn_ordered(move |gate| {
             let mut backend = Fake::new([snapshot]);
-            let result = run(&mut backend, Direction::Next, gate);
+            let result = run_test(&mut backend, Direction::Next, gate);
             finished.send((backend.posts, result)).unwrap();
         })
         .unwrap();
@@ -237,29 +248,115 @@ fn early_exit_releases_the_caller_without_acknowledging_a_post() {
 }
 
 #[test]
-fn preparation_timeout_cancels_late_output_but_keeps_the_worker_lease() {
+fn preparation_timeout_cancels_late_output_and_frees_the_posting_slot() {
+    reset_preparation();
     let busy = AtomicBool::new(false);
     let lease = Lease::acquire(&busy).unwrap();
+    let worker_slot = PreparationWorker::begin().unwrap();
     let deadline = Instant::now() + Duration::from_secs(60);
     let (gate, wait) = PostGate::new(deadline);
     let (resume, blocked) = mpsc::channel();
     std::thread::scope(|scope| {
         let worker = scope.spawn(move || {
-            let _lease = lease;
             blocked.recv().unwrap();
+            let mut preparation = Some(worker_slot);
             let mut backend = Fake::new([state(7), state(7)]);
-            let result = run(&mut backend, Direction::Next, gate);
+            let result = run(&mut backend, Direction::Next, gate, &mut preparation);
             (backend.posts, result)
         });
         // Advance the waiter's clock to its deadline while preparation is held.
         assert_eq!(wait.wait(deadline), Err(Failure::TimedOut));
-        assert!(Lease::acquire(&busy).is_none());
-        // Later actions can proceed now. Releasing the stalled preparation
-        // must never let that stale request emit either swipe phase.
+        drop(lease);
+        assert!(
+            Lease::acquire(&busy).is_some(),
+            "the posting slot must not follow a stalled worker"
+        );
+        // Releasing the stalled preparation must never let that stale request emit.
         resume.send(()).unwrap();
         assert_eq!(worker.join().unwrap(), (vec![], Err(Failure::TimedOut)));
     });
-    assert!(Lease::acquire(&busy).is_some());
+}
+
+#[test]
+fn preparation_timeout_keeps_stalled_workers_bounded() {
+    reset_preparation();
+    let (release, hold) = mpsc::channel();
+    let worker = PreparationWorker::begin().unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let _worker = worker;
+            hold.recv().unwrap();
+        });
+        assert!(
+            PreparationWorker::begin().is_none(),
+            "a stuck preparation worker must block another"
+        );
+        for _ in 0..4 {
+            assert!(PreparationWorker::begin().is_none());
+        }
+        release.send(()).unwrap();
+    });
+    let released = PreparationWorker::begin().expect("the worker slot frees after exit");
+    drop(released);
+}
+
+#[test]
+fn next_switch_posts_before_prior_confirmation() {
+    reset_preparation();
+    let busy = AtomicBool::new(false);
+    let (first_ack, first_ack_rx) = mpsc::channel();
+    let (hold_first, release_first) = mpsc::channel();
+    let lease = Lease::acquire(&busy).unwrap();
+    let first = std::thread::spawn(move || {
+        let preparation = PreparationWorker::begin().unwrap();
+        spawn_ordered(|gate| {
+            gate.commit(|| {}).unwrap();
+        })
+        .unwrap();
+        drop(preparation);
+        first_ack.send(()).unwrap();
+        release_first.recv().unwrap();
+    });
+    first_ack_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the first switch posts");
+    drop(lease);
+
+    let (second_ack, second_ack_rx) = mpsc::channel();
+    let second_lease = Lease::acquire(&busy).expect("the posting slot frees after the post");
+    let _preparation =
+        PreparationWorker::begin().expect("detached confirmation keeps no preparation slot");
+    let _second_lease = second_lease;
+    spawn_ordered(move |gate| {
+        gate.commit(move || second_ack.send(()).unwrap()).unwrap();
+    })
+    .unwrap();
+    second_ack_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the next switch posts before the prior one confirms");
+    hold_first.send(()).unwrap();
+    first.join().unwrap();
+}
+
+#[test]
+fn silent_switch_confirms_on_poll() {
+    let confirmation_timeout = Duration::from_secs(2);
+    let poll = confirmation_wake(confirmation_timeout);
+    let mut backend = Fake::new([state(7), state(7), state(7), state(7), state(42)]);
+    backend.elapsed = confirmation_timeout.saturating_sub(poll);
+    assert_eq!(
+        run_test(&mut backend, Direction::Next, PostGate::for_test()),
+        Ok(Outcome::Reached(42))
+    );
+    assert_eq!(backend.posts, [Direction::Next]);
+    assert!(
+        backend.waits >= 1,
+        "a silent switch must poll instead of parking on the full deadline"
+    );
+    assert!(
+        backend.elapsed <= confirmation_timeout,
+        "polling must not consume the entire confirmation window idle"
+    );
 }
 
 #[test]
