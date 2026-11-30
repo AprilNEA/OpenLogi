@@ -10,7 +10,7 @@ use std::time::Duration;
 use hidpp::feature::{
     CreatableFeature as _, gestures2::Gestures2Feature, hires_wheel::HiResWheelFeature,
 };
-use hidpp::protocol::v20::Hidpp20Error;
+use hidpp::protocol::v20::{ErrorType, Hidpp20Error};
 use hidpp::{channel::HidppChannel, device::Device};
 use openlogi_core::binding::ButtonId;
 use tracing::{debug, info, warn};
@@ -22,7 +22,8 @@ use crate::reprog_controls::{self, ReprogControlsV4};
 use crate::session::capture::{ReportingChangeStream, open_device, subscribe_reporting_changes};
 use crate::session::capture_restore::{
     ArmedReporting, CaptureError, CaptureSessionFailure, HiResWheelRestore, PendingCaptureRestore,
-    PointerDivert, ReprogRestore, ThumbwheelRestore, restore_result, undivert_change,
+    PointerDivert, ReprogRestore, ThumbwheelRestore, release_unowned_diversion_change,
+    restore_result,
 };
 use crate::session::restore::rollback_start;
 use crate::thumbwheel::{
@@ -640,6 +641,20 @@ async fn release_unowned_diversions(
     }
 }
 
+fn definitive_hidpp_error(error: &Hidpp20Error) -> bool {
+    matches!(
+        error,
+        Hidpp20Error::Feature(
+            ErrorType::InvalidArgument
+                | ErrorType::LogitechInternal
+                | ErrorType::InvalidFunctionId
+                | ErrorType::Unsupported
+                | ErrorType::InvalidFeatureIndex
+                | ErrorType::OutOfRange
+        )
+    )
+}
+
 async fn release_one_unowned_diversion(rc: &ReprogControlsV4, cid: u16) {
     const MAX_ATTEMPTS: u32 = 3;
     for attempt in 1..=MAX_ATTEMPTS {
@@ -654,10 +669,14 @@ async fn release_one_unowned_diversion(rc: &ReprogControlsV4, cid: u16) {
                 }
                 info!(cid, "releasing a diversion this session does not own");
                 match rc
-                    .set_cid_reporting_full(cid, undivert_change(reporting))
+                    .set_cid_reporting_full(cid, release_unowned_diversion_change())
                     .await
                 {
                     Ok(_) => return,
+                    Err(error) if definitive_hidpp_error(&error) => {
+                        debug!(cid, ?error, "device refused unowned diversion release");
+                        return;
+                    }
                     Err(error) if attempt < MAX_ATTEMPTS => {
                         debug!(cid, ?error, attempt, "retrying unowned diversion release");
                     }
@@ -668,6 +687,10 @@ async fn release_one_unowned_diversion(rc: &ReprogControlsV4, cid: u16) {
                 }
             }
             Ok(_) => return,
+            Err(error) if definitive_hidpp_error(&error) => {
+                debug!(cid, ?error, "device refused diversion read during release");
+                return;
+            }
             Err(error) if attempt < MAX_ATTEMPTS => {
                 debug!(
                     cid,

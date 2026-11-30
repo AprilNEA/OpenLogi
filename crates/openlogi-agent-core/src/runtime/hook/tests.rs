@@ -702,7 +702,7 @@ fn safari_target_never_relaxes_device_isolation() {
         ]),
         ..HookMaps::default()
     }));
-    let sources = [
+    let attributed_foreign = [
         Some(EventDevice {
             vendor_id: Some(0x045e),
             product_name: Some("Microsoft Mouse".into()),
@@ -712,13 +712,8 @@ fn safari_target_never_relaxes_device_isolation() {
             product_name: Some("Magic Trackpad".into()),
             ..EventDevice::default()
         }),
-        None,
     ];
-    for source in &sources {
-        // Linux/Windows filter attachment upstream and permit unknown senders.
-        if source.is_none() && !cfg!(target_os = "macos") {
-            continue;
-        }
+    for source in &attributed_foreign {
         for id in [ButtonId::Back, ButtonId::Forward] {
             for pressed in [true, false] {
                 assert_eq!(
@@ -726,6 +721,17 @@ fn safari_target_never_relaxes_device_isolation() {
                         Some(417)
                     }),
                     EventDisposition::PassThrough
+                );
+            }
+        }
+    }
+    if cfg!(target_os = "macos") {
+        for id in [ButtonId::Back, ButtonId::Forward] {
+            for pressed in [true, false] {
+                assert_eq!(
+                    handle_button(id, pressed, None, &hooks, &dispatcher, || Some(417)),
+                    EventDisposition::Suppress,
+                    "unattributed auxiliary presses must still reach configured bindings"
                 );
             }
         }

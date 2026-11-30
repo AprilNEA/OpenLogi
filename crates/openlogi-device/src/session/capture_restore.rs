@@ -625,6 +625,17 @@ pub(crate) fn undivert_change(
     }
 }
 
+/// Clear a stale diversion this session does not own. `remap: None` keeps
+/// whatever target another client may have set between the read and this write.
+pub(crate) fn release_unowned_diversion_change() -> reprog_controls::CidReportingChange {
+    reprog_controls::CidReportingChange {
+        diverted: Some(false),
+        raw_xy: Some(false),
+        remap: None,
+        ..Default::default()
+    }
+}
+
 /// [`undivert_change`] for a control armed with raw wheel: also hand the
 /// wheel back, so it scrolls natively again.
 pub(crate) fn undivert_raw_wheel_change(
