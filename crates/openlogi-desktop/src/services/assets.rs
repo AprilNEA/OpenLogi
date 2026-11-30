@@ -224,8 +224,9 @@ pub struct AssetResolver {
     /// release builds never touch the user cache; the user cache comes
     /// second so what [`sync`] writes is visible to the next resolver.
     read_roots: Vec<PathBuf>,
-    /// Where the depots OpenLogi ships itself are read from (see [`local`]).
-    local_roots: Vec<PathBuf>,
+    /// Where the depots OpenLogi ships itself are written out and read from
+    /// (see [`local`]); `None` serves none.
+    local_root: Option<PathBuf>,
     /// Where [`sync`] is allowed to write. Always the per-user dir — the
     /// bundle is read-only inside the signed `.app`.
     write_root: PathBuf,
@@ -247,7 +248,7 @@ impl AssetResolver {
     pub(crate) fn isolated(root: &Path) -> Self {
         Self {
             read_roots: vec![root.to_path_buf()],
-            local_roots: Vec::new(),
+            local_root: None,
             write_root: root.to_path_buf(),
             has_bundle: false,
             index: None,
@@ -268,7 +269,7 @@ impl AssetResolver {
         let index = load_index(&read_roots);
         Self {
             read_roots,
-            local_roots: local::local_roots(),
+            local_root: Some(local::local_root(&write_root)),
             write_root,
             has_bundle,
             index,
@@ -282,7 +283,7 @@ impl AssetResolver {
     pub(crate) fn empty() -> Self {
         Self {
             read_roots: Vec::new(),
-            local_roots: Vec::new(),
+            local_root: None,
             write_root: PathBuf::new(),
             has_bundle: false,
             index: None,
@@ -357,11 +358,16 @@ impl AssetResolver {
     /// Resolve a device the asset index cannot match — a HID++ 1.0 mouse,
     /// which reports no model info — from the depots OpenLogi ships, by its
     /// device-list model key. `None` when no local depot serves the key or
-    /// its files are not on disk.
+    /// its files cannot be written out.
     pub fn resolve_local_model(&self, model_key: &str) -> Option<ResolvedAsset> {
-        let (depot, entry) = local::local_entry(model_key)?;
-        self.remembered(AssetKey::Local { depot }, || {
-            Self::load_files_in(&self.local_roots, depot, &entry, 0)
+        let (local, entry) = local::local_entry(model_key)?;
+        let root = self.local_root.as_ref()?;
+        self.remembered(AssetKey::Local { depot: local.depot }, || {
+            if let Err(error) = local::materialize(root, local) {
+                warn!(%error, depot = local.depot, root = %root.display(), "a shipped depot was not written out");
+                return None;
+            }
+            Self::load_files_in(std::slice::from_ref(root), local.depot, &entry, 0)
         })
     }
 

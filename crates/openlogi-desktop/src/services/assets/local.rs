@@ -4,10 +4,17 @@
 //! A local depot has the layout of a synced one — `core_metadata.json`, a
 //! front render (`front_core.png`) and, for a G-series mouse, a side render
 //! (`side.png`), with markers keyed `<model>_g<slot>_m1` — but no
-//! `index.json` entry: [`LOCAL_DEPOTS`] names the model keys it serves. It is looked up only after the index
-//! found nothing, so a depot the index gains later wins.
+//! `index.json` entry: [`LOCAL_DEPOTS`] names the model keys it serves. It is
+//! looked up only after the index found nothing, so a depot the index gains
+//! later wins.
+//!
+//! The files are compiled into the binary, so every build and every package
+//! carries them without a packaging step of its own, and written out to the
+//! per-user asset cache ([`materialize`]) for the image loader, which reads
+//! renders by path.
 
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use openlogi_assets::{DeviceEntry, FileEntry};
 
@@ -16,32 +23,51 @@ pub(super) struct LocalDepot {
     /// The device-list model keys it serves: a HID++ 1.0 mouse has no model
     /// info, so the gallery keys it on its receiver wpid (`wpid1023`).
     pub(super) model_keys: &'static [&'static str],
-    /// Its directory under each local root.
+    /// Its directory under the local root.
     pub(super) depot: &'static str,
     pub(super) display_name: &'static str,
     /// The registry device type, as the asset index spells it.
     pub(super) kind: &'static str,
+    /// Its files, by name.
+    pub(super) files: &'static [(&'static str, &'static [u8])],
 }
 
-/// The depots OpenLogi ships. A depot whose files are missing resolves to
-/// nothing, so the device keeps the synthetic silhouette.
+macro_rules! depot_file {
+    ($depot:literal, $name:literal) => {
+        (
+            $name,
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/local-assets/",
+                $depot,
+                "/",
+                $name
+            ))
+            .as_slice(),
+        )
+    };
+}
+
+/// The depots OpenLogi ships.
 pub(super) const LOCAL_DEPOTS: &[LocalDepot] = &[LocalDepot {
     model_keys: &["wpid1023"],
     depot: "g700",
     display_name: "G700",
     kind: "mouse",
+    files: &[
+        depot_file!("g700", "core_metadata.json"),
+        depot_file!("g700", "front_core.png"),
+        depot_file!("g700", "side.png"),
+    ],
 }];
 
-/// The files a local depot may hold, in the names the resolver prefers.
-const LOCAL_FILES: [&str; 3] = ["core_metadata.json", "front_core.png", "side.png"];
-
-/// The depot serving `model_key`, as an index entry would describe it.
-pub(super) fn local_entry(model_key: &str) -> Option<(&'static str, DeviceEntry)> {
+/// The depot serving `model_key`, and the index entry that describes it.
+pub(super) fn local_entry(model_key: &str) -> Option<(&'static LocalDepot, DeviceEntry)> {
     let local = LOCAL_DEPOTS
         .iter()
         .find(|local| local.model_keys.contains(&model_key))?;
     Some((
-        local.depot,
+        local,
         DeviceEntry {
             model_id: model_key.to_owned(),
             model_ids: Vec::new(),
@@ -50,36 +76,45 @@ pub(super) fn local_entry(model_key: &str) -> Option<(&'static str, DeviceEntry)
             asset_path: String::new(),
             // The resolver consults the list to tell a depot that publishes
             // hotspot metadata from one that has none; a local depot always
-            // does. Hashes and sizes are for downloads, which never happen.
-            files: LOCAL_FILES
+            // does. Hashes are for downloads, which never happen.
+            files: local
+                .files
                 .iter()
-                .map(|name| FileEntry {
+                .map(|(name, bytes)| FileEntry {
                     name: (*name).to_owned(),
                     sha256: String::new(),
-                    bytes: 0,
+                    bytes: bytes.len() as u64,
                 })
                 .collect(),
         },
     ))
 }
 
-/// Where local depots are read from, in order: beside the macOS bundle's
-/// synced assets (`Contents/Resources/local-assets`), the Linux install's
-/// share directory (`<prefix>/share/openlogi/local-assets`), and in a debug
-/// build the source tree's `crates/openlogi-desktop/local-assets`. Roots
-/// that do not exist are left out.
-pub(super) fn local_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Some(prefix) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.parent()?.to_path_buf()))
-    {
-        roots.push(prefix.join("Resources").join("local-assets"));
-        roots.push(prefix.join("share").join("openlogi").join("local-assets"));
+/// Where this build writes its local depots under the per-user cache at
+/// `cache_root`: a directory of its own version, so a build whose art
+/// changed never reads another build's files.
+pub(super) fn local_root(cache_root: &Path) -> PathBuf {
+    cache_root.join("local").join(env!("CARGO_PKG_VERSION"))
+}
+
+/// Write `depot`'s files under `root`, each one whose size on disk differs
+/// from the embedded bytes, through a temporary file renamed into place so
+/// a reader never sees half a render.
+///
+/// # Errors
+/// The directory or a file cannot be written.
+pub(super) fn materialize(root: &Path, depot: &LocalDepot) -> io::Result<()> {
+    let dir = root.join(depot.depot);
+    std::fs::create_dir_all(&dir)?;
+    for (name, bytes) in depot.files {
+        let path = dir.join(name);
+        let current = std::fs::metadata(&path).map(|meta| meta.len()).ok();
+        if current == Some(bytes.len() as u64) {
+            continue;
+        }
+        let staged = dir.join(format!("{name}.tmp"));
+        std::fs::write(&staged, bytes)?;
+        std::fs::rename(&staged, &path)?;
     }
-    if cfg!(debug_assertions) {
-        roots.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("local-assets"));
-    }
-    roots.retain(|root| root.is_dir());
-    roots
+    Ok(())
 }
