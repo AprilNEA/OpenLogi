@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::application_target::ApplicationTarget;
 use super::category::Category;
 use super::key_combo::KeyCombo;
+use super::modifiers::BareModifiers;
 
 /// What pressing a [`ButtonId`](crate::binding::ButtonId) should do.
 ///
@@ -187,6 +188,97 @@ pub enum Action {
     /// cancellation and shutdown. Dispatchers without a release context must
     /// degrade this action to a balanced tap rather than leave keys held.
     HoldShortcut(KeyCombo),
+    /// Hold the chord's modifiers for the lifetime of the physical press while
+    /// tapping its ordinary key exactly once, the way a hand does on a
+    /// keyboard.
+    ///
+    /// This is the shape an application switcher needs. Cmd+Tab steps one
+    /// window forward and leaves the switcher on screen for as long as Cmd is
+    /// down. Neither existing variant can express it:
+    /// [`Action::CustomShortcut`] releases Cmd immediately, so the switcher
+    /// closes again at once, and [`Action::HoldShortcut`] holds Tab down too,
+    /// so key repeat walks the switcher to its last window and parks there.
+    ///
+    /// Lifecycle-aware runtimes emit the modifier down edges plus one tap of
+    /// the ordinary key when the press starts, and the modifier up edges for
+    /// every terminal outcome. The tap is skipped while another held chord
+    /// keeps that same key down, so the other hold is never released early.
+    /// Dispatchers without a release context degrade
+    /// this to a balanced tap of the whole chord, exactly as they do for
+    /// [`Action::HoldShortcut`].
+    TapKeyHoldingModifiers(KeyCombo),
+    /// Turn precision mode on or off, as the precision button of an MX Ergo
+    /// does in Logi Options+: on, the mouse moves at its slowest speed; off,
+    /// it returns to its saved speed. On a mouse whose speed HID++ `0x2205`
+    /// scales
+    /// ([`Capabilities::pointer_scaling`](crate::device::Capabilities::pointer_scaling))
+    /// the slowest speed is the slowest
+    /// [`PointerSpeed`](crate::hid::PointerSpeed), and with none saved the
+    /// mouse returns to 1×. On a mouse with adjustable DPI
+    /// ([`Capabilities::pointer`](crate::device::Capabilities::pointer)) it
+    /// is the lowest DPI the sensor lists, and with none saved the mouse
+    /// returns to the sensor's default DPI. A DPI LED (HID++ `0x1300`) is
+    /// lit while the mode is on. Does nothing on other devices.
+    TogglePrecisionMode,
+    /// Next DPI preset, without wrapping.
+    NextDpiPreset,
+    /// Previous DPI preset, without wrapping.
+    PreviousDpiPreset,
+    /// Lowest DPI preset while held.
+    DpiShift,
+    /// G-Shift bindings for the other buttons while held.
+    GShift,
+    /// Move the pressing keypad to its previous binding page, wrapping from
+    /// page 1 to the last. The agent owns the keypad's current page; on any
+    /// other device this does nothing. Appended — variant order is wire format.
+    PreviousKeypadPage,
+    /// Move the pressing keypad to its next binding page, wrapping from the
+    /// last page to page 1. Appended — variant order is wire format.
+    NextKeypadPage,
+    /// Hold one or more bare modifiers (Ctrl, Shift, Alt, Cmd, Super, or any
+    /// combination) for the lifetime of the physical button press, with no
+    /// ordinary key. The held state composes with input from other devices:
+    /// a keystroke typed on the keyboard meanwhile arrives modified. On macOS
+    /// that needs the virtual HID keyboard that release builds use.
+    ///
+    /// [`BareModifiers`] names modifiers exactly as [`KeyCombo`] does.
+    ///
+    /// Lifecycle: modifiers down on press start, up on every terminal outcome
+    /// (release, capture cancellation, invalid binding, shutdown). A one-shot
+    /// dispatcher with no release context degrades to a no-op rather than a
+    /// balanced tap: a lone modifier tap is never what the binding means, and
+    /// on its own Alt focuses the menu bar on Windows and Super opens the
+    /// Start menu or the desktop's launcher.
+    HoldModifier(BareModifiers),
+    /// Move the device that fired the action to its first Easy-Switch
+    /// channel, as its own channel key would (HID++ `0x1814`). See
+    /// [`Action::easy_switch_host`].
+    ///
+    /// A channel that has no paired computer is refused before anything is
+    /// sent, but only on a device that reports its channels (`0x1815`
+    /// HostsInfo). One with `0x1814` alone, like the MX Master 3, cannot be
+    /// checked: the request is sent, and the device may leave this computer
+    /// until its own channel key brings it back.
+    EasySwitchChannel1,
+    /// Move the device to its second Easy-Switch channel.
+    EasySwitchChannel2,
+    /// Move the device to its third Easy-Switch channel.
+    EasySwitchChannel3,
+}
+
+/// Which of a held chord's keys stay down for the lifetime of the press.
+///
+/// Both shapes hold the chord's modifiers; they differ in the ordinary key.
+/// See [`Action::held_chord`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldKeys {
+    /// Modifiers and ordinary key alike stay down
+    /// ([`Action::HoldShortcut`]).
+    WholeChord,
+    /// The modifiers stay down and the ordinary key is tapped once as the
+    /// hold starts, unless another hold already keeps that key down
+    /// ([`Action::TapKeyHoldingModifiers`]).
+    ModifiersOnly,
 }
 
 /// One step in a [`Action::Workflow`]. A workflow is a `Vec<WorkflowStep>`
@@ -238,6 +330,7 @@ macro_rules! for_each_unit_action {
             MiddleClick "Middle Click" "actions.middle_click" Mouse Mouse,
             MouseBack "Back (Button 4)" "actions.back_button_4" Mouse MouseBack,
             MouseForward "Forward (Button 5)" "actions.forward_button_5" Mouse MouseForward,
+            GShift "G-Shift (Hold)" "actions.g_shift_hold" Mouse Layers not_pickable,
             // Editing
             Copy "Copy" "common.copy" Editing Copy,
             Paste "Paste" "common.paste" Editing Paste,
@@ -270,6 +363,11 @@ macro_rules! for_each_unit_action {
             CaptureRegion "Capture Region" "actions.capture_region" System Camera,
             Sleep "Sleep" "actions.sleep" System Monitor,
             ShowActionsRing "Actions Ring" "action_ring.actions_ring" System Grid,
+            PreviousKeypadPage "Previous Keypad Page" "actions.previous_keypad_page" System PreviousTab,
+            NextKeypadPage "Next Keypad Page" "actions.next_keypad_page" System NextTab,
+            EasySwitchChannel1 "Easy-Switch Channel 1" "actions.easy_switch_channel_1" System Channel1,
+            EasySwitchChannel2 "Easy-Switch Channel 2" "actions.easy_switch_channel_2" System Channel2,
+            EasySwitchChannel3 "Easy-Switch Channel 3" "actions.easy_switch_channel_3" System Channel3,
             // Media
             PlayPause "Play / Pause" "actions.play_pause" Media Play,
             NextTrack "Next Track" "actions.next_track" Media NextTrack,
@@ -279,7 +377,11 @@ macro_rules! for_each_unit_action {
             MuteVolume "Mute" "actions.mute" Media Mute,
             // DPI
             CycleDpiPresets "Cycle DPI Presets" "pointer.cycle_dpi_presets" Dpi Gauge,
+            NextDpiPreset "Next DPI Preset" "pointer.next_dpi_preset" Dpi ArrowUp,
+            PreviousDpiPreset "Previous DPI Preset" "pointer.previous_dpi_preset" Dpi ArrowDown,
+            DpiShift "DPI Shift (Hold)" "pointer.dpi_shift" Dpi Gauge not_pickable,
             ToggleSmartShift "Toggle SmartShift" "pointer.toggle_smartshift" Dpi Refresh,
+            TogglePrecisionMode "Precision Mode" "pointer.precision_mode" Dpi Gauge,
             // Scroll
             ScrollUp "Scroll Up" "actions.scroll_up" Scroll ArrowUp,
             ScrollDown "Scroll Down" "actions.scroll_down" Scroll ArrowDown,
@@ -314,6 +416,13 @@ macro_rules! derive_action_core {
                     Action::Workflow(steps) => format!("Workflow ({} steps)", steps.len()),
                     Action::OpenApplication(target) => format!("Open {}", target.display_name()),
                     Action::HoldShortcut(combo) => format!("Hold {}", combo.rendered_label()),
+                    Action::TapKeyHoldingModifiers(combo) => match combo.rendered_modifiers() {
+                        Some(modifiers) => {
+                            format!("Hold {modifiers}, tap {}", combo.rendered_key())
+                        }
+                        None => format!("Tap {}", combo.rendered_key()),
+                    },
+                    Action::HoldModifier(mods) => format!("Hold {}", mods.rendered_label()),
                 }
             }
 
@@ -333,7 +442,9 @@ macro_rules! derive_action_core {
                     | Action::RunShellCommand(_)
                     | Action::Workflow(_)
                     | Action::OpenApplication(_)
-                    | Action::HoldShortcut(_) => None,
+                    | Action::HoldShortcut(_)
+                    | Action::TapKeyHoldingModifiers(_)
+                    | Action::HoldModifier(_) => None,
                 }
             }
 
@@ -362,7 +473,9 @@ macro_rules! derive_action_core {
                     | Action::RunAppleScript(_)
                     | Action::RunShellCommand(_)
                     | Action::Workflow(_)
-                    | Action::HoldShortcut(_) => Category::Editing,
+                    | Action::HoldShortcut(_)
+                    | Action::TapKeyHoldingModifiers(_)
+                    | Action::HoldModifier(_) => Category::Editing,
                     Action::SetDpiPreset(_) => Category::Dpi,
                     Action::OpenApplication(_) => Category::System,
                 }
@@ -393,13 +506,62 @@ macro_rules! derive_action_core {
 for_each_unit_action!(derive_action_core);
 
 impl Action {
-    /// The chord whose output must remain down until the originating press
-    /// ends, or `None` for an instantaneous action.
+    /// The zero-based Easy-Switch channel this action moves its device to,
+    /// or `None` for any other action.
     #[must_use]
-    pub fn held_combo(&self) -> Option<&KeyCombo> {
+    pub fn easy_switch_host(&self) -> Option<u8> {
         match self {
-            Self::HoldShortcut(combo) => Some(combo),
+            Self::EasySwitchChannel1 => Some(0),
+            Self::EasySwitchChannel2 => Some(1),
+            Self::EasySwitchChannel3 => Some(2),
             _ => None,
         }
+    }
+
+    /// Whether this action acts on the device that fired it, so a trigger
+    /// that cannot name its device — a global function-key binding, which
+    /// any keyboard may send — must not bind it: the selected device would
+    /// stand in for the keyboard that was pressed.
+    #[must_use]
+    pub fn needs_firing_device(&self) -> bool {
+        Self::NEEDS_FIRING_DEVICE.contains(self)
+    }
+
+    /// Every action [`Self::needs_firing_device`] holds for.
+    pub const NEEDS_FIRING_DEVICE: [Self; 3] = [
+        Self::EasySwitchChannel1,
+        Self::EasySwitchChannel2,
+        Self::EasySwitchChannel3,
+    ];
+
+    /// The chord whose output must remain down until the originating press
+    /// ends, together with which of its keys stay down. `None` for an
+    /// instantaneous action.
+    #[must_use]
+    pub fn held_chord(&self) -> Option<(&KeyCombo, HeldKeys)> {
+        match self {
+            Self::HoldShortcut(combo) => Some((combo, HeldKeys::WholeChord)),
+            Self::TapKeyHoldingModifiers(combo) => Some((combo, HeldKeys::ModifiersOnly)),
+            _ => None,
+        }
+    }
+
+    /// The bare modifiers whose output must remain down until the originating
+    /// press ends, or `None` for actions that hold a chord or nothing.
+    #[must_use]
+    pub fn held_modifier(&self) -> Option<BareModifiers> {
+        match self {
+            Self::HoldModifier(mods) => Some(*mods),
+            _ => None,
+        }
+    }
+
+    /// Whether the action lasts as long as its press. Only a source that
+    /// delivers both edges can run it, so the catalog leaves these out.
+    #[must_use]
+    pub fn is_held(&self) -> bool {
+        self.held_chord().is_some()
+            || self.held_modifier().is_some()
+            || matches!(self, Self::DpiShift | Self::GShift)
     }
 }

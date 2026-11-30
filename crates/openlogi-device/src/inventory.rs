@@ -16,12 +16,14 @@ use tracing::{debug, warn};
 use crate::ChannelRegistry;
 use crate::backend::{BackendError, HidBackend, NodeId, NodeInfo};
 use crate::channel::route::{DeviceRoute, find_receiver};
+use crate::pairing::ReceiverIdentityCache;
 use ledger::{NodeLedger, SettledNode};
 
 mod cache;
 mod channel_cache;
 pub mod events;
 mod features;
+pub mod hid_only;
 pub mod hotplug;
 mod ledger;
 mod mappings;
@@ -48,6 +50,18 @@ pub enum InventoryError {
     AmbiguousRawDevice,
 }
 
+/// How long a successful feature-table probe is reused.
+///
+/// [`probe_cache_is_stale`] stays false through this age and becomes true only
+/// after it. A scan at exactly this age still hits the cache.
+pub const PROBE_CACHE_FRESHNESS: Duration = cache::REFRESH_INTERVAL;
+
+/// Reports whether a probe stamped at `probed_at` must be walked again at `now`.
+#[must_use]
+pub fn probe_cache_is_stale(probed_at: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(probed_at) > PROBE_CACHE_FRESHNESS
+}
+
 /// Stateful device enumerator: owns persistent channels and the per-device
 /// probe cache so the event-first watcher reuses immutable data across
 /// reconciliations. One-shot callers use the [`enumerate`] free function, which
@@ -68,7 +82,9 @@ pub struct Enumerator {
     /// Opening (and tearing down) a device every pass is the churn issue #99 is about —
     /// each open also leaks an `io_service_t` in async-hid's macOS backend — so a
     /// steadily-connected node is opened once here and reused until it
-    /// disconnects.
+    /// disconnects. A channel retired for failing probes stays marked through
+    /// its drain, so the node's reopen can report the replacement (see
+    /// [`Self::replaced_channels_last_tick`]).
     channels: ChannelCache<NodeId, CachedChannel>,
     /// Per-node last-good inventory + consecutive-failure counts: replays a
     /// node's snapshot through transient probe failures and decides when its
@@ -77,6 +93,8 @@ pub struct Enumerator {
     /// Optional publication sink used by the persistent Agent watcher. One-shot
     /// callers keep this `None` and retain the route-opening library behavior.
     registry: Option<ChannelRegistry>,
+    /// Runtime receiver-to-node evidence shared with pairing on this backend.
+    receiver_identities: Option<ReceiverIdentityCache>,
     /// Where the immutable probe cache is kept across restarts, `None` for a
     /// memory-only enumerator (one-shot CLI calls, tests).
     store: Option<Arc<dyn ProbeCacheStore>>,
@@ -119,6 +137,7 @@ fn routes_for_inventories(inventories: &[DeviceInventory]) -> Vec<DeviceRoute> {
             inventory
                 .paired
                 .iter()
+                .filter(|paired| paired.online)
                 .filter_map(|paired| DeviceRoute::for_slot(inventory, paired.slot))
         })
         .collect()
@@ -334,6 +353,21 @@ impl Enumerator {
         self.retry_needed_last_tick
     }
 
+    /// Whether the last pass opened a replacement for a channel it had retired
+    /// for failing probes. The device came back without the published
+    /// inventory ever showing it offline — the ledger replayed it as online
+    /// throughout — so no offline→online transition will prompt a re-apply,
+    /// yet its firmware may have lost its volatile settings. `false` before
+    /// the first pass, for a node whose replay grace expired before the
+    /// reopening pass, and for one the reopening pass publishes nothing for:
+    /// the agent has seen that node go offline and re-applies on its
+    /// offline→online transition, so reporting it would re-apply every online
+    /// device on each retire/reopen cycle of a node that never answers again.
+    #[must_use]
+    pub fn replaced_channels_last_tick(&self) -> bool {
+        self.channels.has_replacement()
+    }
+
     /// An enumerator that walks `backend` — this host's HID stack, a scripted
     /// device tree in tests, or another host's.
     #[must_use]
@@ -346,6 +380,7 @@ impl Enumerator {
             channels: ChannelCache::default(),
             ledger: NodeLedger::default(),
             registry: None,
+            receiver_identities: None,
             store: None,
             cache_dirty: false,
             open_failures_last_tick: false,
@@ -360,6 +395,13 @@ impl Enumerator {
     #[must_use]
     pub fn with_registry(mut self, registry: ChannelRegistry) -> Self {
         self.registry = Some(registry);
+        self
+    }
+
+    /// Share receiver-to-node inventory evidence with pairing on this backend.
+    #[must_use]
+    pub fn with_receiver_identity_cache(mut self, identities: ReceiverIdentityCache) -> Self {
+        self.receiver_identities = Some(identities);
         self
     }
 
@@ -387,15 +429,55 @@ impl Enumerator {
         self
     }
 
+    /// Resolves once a capture session reports a published channel dead, so
+    /// the persistent watcher can run the pass that replaces it. Never
+    /// resolves for an enumerator that publishes into no registry.
+    pub async fn dead_channel_reported(&self) {
+        match &self.registry {
+            Some(registry) => registry.dead_channel_reported().await,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Retire the channels capture reported dead the way a node whose probes
+    /// keep failing is retired, without first waiting for those probes to
+    /// time out. The node replays its last inventory while the channel drains
+    /// and reopens on a later pass, as in that path.
+    fn retire_reported_channels(&mut self) {
+        let Some(registry) = &self.registry else {
+            return;
+        };
+        let reported = registry.take_dead_reports();
+        if reported.is_empty() {
+            return;
+        }
+        let nodes: Vec<NodeId> = self
+            .channels
+            .active_iter()
+            .filter(|(_, cached)| reported.contains(&cached.channel))
+            .map(|(node, _)| node.clone())
+            .collect();
+        for node in nodes {
+            registry.remove_node(&node);
+            if self.channels.evict(&node) {
+                warn!("capture reported the channel dead — retiring it before reopen");
+            }
+        }
+    }
+
     async fn prepare_nodes(
         &mut self,
         backend: &dyn HidBackend,
         candidates: Vec<NodeInfo>,
     ) -> PreparedNodes {
+        self.channels.begin_pass();
+        self.retire_reported_channels();
         let mut active = Vec::new();
         let mut seen_nodes = HashSet::new();
         let mut open_failures = Vec::new();
         let mut retiring = Vec::new();
+        let mut to_open = Vec::new();
+        let mut queued_to_open = HashSet::new();
         for info in candidates {
             let node = info.id.clone();
             seen_nodes.insert(node.clone());
@@ -415,7 +497,34 @@ impl Enumerator {
                 ));
                 continue;
             }
-            match backend.open_hidpp(&info).await {
+            // A backend can report the same node twice in one pass; the cache
+            // stays empty for every occurrence until the concurrent opens
+            // below finish and fold their results back in, so without this
+            // check a duplicate would queue here again and end up open
+            // through two live channels — the exact split-delivery state
+            // `ChannelCache` exists to prevent.
+            if !queued_to_open.insert(node) {
+                continue;
+            }
+            to_open.push(info);
+        }
+
+        // Open every not-yet-cached node concurrently, mirroring the probe
+        // step below: a slow BLE-direct connection handshake for one device
+        // (measured at ~10-15s) must not delay another's.
+        let opened = to_open
+            .into_iter()
+            .map(|info| async move {
+                let result = backend.open_hidpp(&info).await;
+                (info, result)
+            })
+            .collect::<Vec<_>>()
+            .join()
+            .await;
+
+        for (info, result) in opened {
+            let node = info.id.clone();
+            match result {
                 Ok(Some(channel)) => {
                     // A channel that actually opened must not inherit probe or
                     // arrival-replay eviction counts from its predecessor.
@@ -431,13 +540,17 @@ impl Enumerator {
                         ChannelEventSubscriptions::attach(&channel, protocol, notifier.clone())
                     });
                     let event_handle = events.as_ref().map(ChannelEventSubscriptions::handle);
-                    self.channels.insert(
+                    // A reopen that replaces a failed channel asks the ledger
+                    // whether the node was still replayed online; the pass's
+                    // own settle confirms it below.
+                    self.channels.open(
                         node,
                         CachedChannel {
                             info: info.clone(),
                             channel: Arc::clone(&channel),
                             events,
                         },
+                        || self.ledger.contains_last_good(&info.id),
                     );
                     active.push((info, channel, event_handle));
                 }
@@ -457,6 +570,9 @@ impl Enumerator {
 
         if let Some(registry) = &self.registry {
             registry.retain_nodes(&seen_nodes);
+        }
+        if let Some(identities) = &self.receiver_identities {
+            identities.retain_nodes(&seen_nodes);
         }
         self.channels.retire_absent(&seen_nodes);
         self.channels.reap_absent(&seen_nodes, |cached| {
@@ -568,7 +684,20 @@ impl Enumerator {
             all_healthy &= probe.verdict.is_healthy();
             self.hold_or_note_cache_keys(&node, &probe, &mut frozen_keys);
             outcomes.extend(probe.outcomes);
+            if let Some(identities) = &self.receiver_identities
+                && let Some(inventory) = &probe.inventory
+            {
+                identities.observe(&node, &inventory.receiver);
+            }
             let settled = settle_probe(&mut self.ledger, &node, probe.verdict, probe.inventory);
+            // A replacement whose probe exhausted the replay grace with nothing
+            // to show surfaces the node offline in this very snapshot: its
+            // return is an ordinary offline→online transition. A partial live
+            // result still publishes the node's online devices, so it keeps
+            // the wake.
+            if settled.inventory.is_none() {
+                self.channels.surfaced_offline(&node);
+            }
             // Every node waits for the ledger's consecutive-failure threshold,
             // receivers included. One full-budget timeout is not evidence of
             // dead delivery: [`RECEIVER_PROBE_TIMEOUT`] leaves barely a second
@@ -584,7 +713,8 @@ impl Enumerator {
                 if let Some(registry) = &self.registry {
                     registry.remove_node(&node);
                 }
-                if self.channels.retire_node(&node) {
+                if self.channels.evict(&node) {
+                    self.ledger.record_eviction(&node);
                     warn!("node probe keeps failing — retiring its channel before reopen");
                 }
             } else if let Some(registry) = &self.registry {
@@ -594,9 +724,11 @@ impl Enumerator {
                     .map_or_else(Vec::new, |inventory| {
                         routes_for_inventories(std::slice::from_ref(inventory))
                     });
-                if routes.is_empty() {
+                if settled.inventory.is_none() {
                     registry.remove_node(&node);
                 } else {
+                    // A healthy receiver may have no online slots. Keep its
+                    // USB transport published while withdrawing those routes.
                     registry.replace_node(node.clone(), routes, channel);
                 }
             }
@@ -625,7 +757,17 @@ impl Enumerator {
 
         let seen_keys = self.apply_outcomes(outcomes);
         self.evict_unseen(&seen_keys, &frozen_keys);
-        self.retry_needed_last_tick = !all_healthy || !self.misses.is_empty();
+        // A UID read can fail while every paired device remains healthy.
+        // Request bounded repair without classifying the whole receiver as
+        // unhealthy or retiring its working channel. This lets Add Device
+        // recover an identifiable target without choosing a different receiver.
+        let missing_receiver_identity = inventories.iter().any(|inventory| {
+            let receiver = &inventory.receiver;
+            find_receiver(receiver.vendor_id, receiver.product_id).is_some()
+                && receiver.unique_id.as_ref().is_none_or(String::is_empty)
+        });
+        self.retry_needed_last_tick =
+            !all_healthy || !self.misses.is_empty() || missing_receiver_identity;
         self.flush_cache();
         Ok((inventories, all_complete, all_healthy))
     }

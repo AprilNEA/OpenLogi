@@ -32,7 +32,9 @@ pub trait RestorePlan {
 #[derive(Clone, Copy)]
 enum RetiredChannelPolicy {
     /// Inventory declared the transport obsolete; wait for another current
-    /// publication instead of writing underneath its replacement.
+    /// publication instead of writing underneath its replacement. Only
+    /// holds while the retired channel has not yet been seen out of its
+    /// route: see [`PendingRestore::retry`].
     ReplacementOnly,
     /// The session stopped normally but a restore write failed, so retrying
     /// the still-current original transport is safe.
@@ -74,9 +76,33 @@ impl<P> PendingRestore<P> {
         }
     }
 
+    /// Debt aimed at `route` with no retired channel.
+    pub(crate) fn without_channel(route: DeviceRoute, plan: P) -> Self {
+        Self {
+            route,
+            retired_channel: Weak::new(),
+            retired_policy: RetiredChannelPolicy::ReplacementOnly,
+            plan,
+        }
+    }
+
     /// Permit a retry on the original channel after a normal teardown write
     /// failed while that publication was still current.
     pub(crate) fn allow_current_channel(mut self) -> Self {
+        self.retired_policy = RetiredChannelPolicy::CurrentAllowed;
+        self
+    }
+
+    /// The route the next retry looks up.
+    #[must_use]
+    pub fn route(&self) -> &DeviceRoute {
+        &self.route
+    }
+
+    /// Aim later retries at `route` and allow the channel that originally armed
+    /// capture when that route is still the current publication.
+    pub(crate) fn retarget(mut self, route: DeviceRoute) -> Self {
+        self.route = route;
         self.retired_policy = RetiredChannelPolicy::CurrentAllowed;
         self
     }
@@ -89,17 +115,29 @@ impl<P: RestorePlan> PendingRestore<P> {
     /// every awaited restore write. A concurrent replacement returns this
     /// token as pending, with every control still owed, so the new winner is
     /// restored on the next attempt.
-    pub async fn retry(self, registry: &ChannelRegistry) -> RestoreOutcome<P> {
+    ///
+    /// The retired channel is refused only while it has never left its
+    /// route, as after a dead-channel report inventory has yet to act on.
+    /// Once a retry finds the route empty or won by another channel,
+    /// inventory has withdrawn it, and publishing that same connection again
+    /// is a new publication. Inventory does exactly that with a cached
+    /// channel whose node it unpublished for one pass; refusing it then would
+    /// owe the restore, and block the successor, forever (#2674).
+    pub async fn retry(mut self, registry: &ChannelRegistry) -> RestoreOutcome<P> {
         let Some(current) = registry.lookup(&self.route) else {
+            self.retired_policy = RetiredChannelPolicy::CurrentAllowed;
             return RestoreOutcome::RestorePending(self);
         };
-        if matches!(self.retired_policy, RetiredChannelPolicy::ReplacementOnly)
-            && self
-                .retired_channel
-                .upgrade()
-                .is_some_and(|retired| Arc::ptr_eq(current.channel(), &retired))
+        if self
+            .retired_channel
+            .upgrade()
+            .is_some_and(|retired| Arc::ptr_eq(current.channel(), &retired))
         {
-            return RestoreOutcome::RestorePending(self);
+            if matches!(self.retired_policy, RetiredChannelPolicy::ReplacementOnly) {
+                return RestoreOutcome::RestorePending(self);
+            }
+        } else {
+            self.retired_policy = RetiredChannelPolicy::CurrentAllowed;
         }
         let restored = self.plan.restore_on(&current).await;
         if restored && registry.is_current(&current) {
@@ -107,6 +145,18 @@ impl<P: RestorePlan> PendingRestore<P> {
         } else {
             RestoreOutcome::RestorePending(self)
         }
+    }
+
+    /// Retry through a route elected for the same physical device.
+    ///
+    /// The route sticks, so a later retry keeps following the device when the
+    /// first elected transport is not published yet.
+    pub async fn retry_via(
+        self,
+        route: DeviceRoute,
+        registry: &ChannelRegistry,
+    ) -> RestoreOutcome<P> {
+        self.retarget(route).retry(registry).await
     }
 }
 

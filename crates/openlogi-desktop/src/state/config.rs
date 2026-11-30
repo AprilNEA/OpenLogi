@@ -2,7 +2,7 @@
 
 use std::ops::Deref;
 
-use openlogi_core::config::{Config, ConfigFile};
+use openlogi_core::config::{Config, ConfigFile, ConfigRevision};
 use tracing::warn;
 
 /// Where [`super::AppState`] may persist configuration mutations.
@@ -45,6 +45,9 @@ pub(super) struct ConfigState {
     persisted: Config,
     persistence: ConfigPersistence,
     issue: Option<ConfigIssue>,
+    /// The revision of `config.toml` the agent last reported it loaded, or
+    /// `None` before its first report.
+    agent_revision: Option<ConfigRevision>,
 }
 
 impl ConfigState {
@@ -59,6 +62,7 @@ impl ConfigState {
             persisted,
             persistence,
             issue,
+            agent_revision: None,
         }
     }
 
@@ -68,6 +72,51 @@ impl ConfigState {
 
     pub(super) fn should_reload_agent(&self) -> bool {
         self.issue.is_none() && matches!(&self.persistence, ConfigPersistence::UserFile(_))
+    }
+
+    /// The revision of `config.toml` as this process last loaded or saved
+    /// it. Without a user file there is no such file, so the revision matches
+    /// no file the agent reads.
+    pub(super) fn revision(&self) -> ConfigRevision {
+        match &self.persistence {
+            ConfigPersistence::UserFile(file) => file.revision(),
+            ConfigPersistence::ReadOnly(_) | ConfigPersistence::MemoryOnly => {
+                ConfigRevision::default()
+            }
+        }
+    }
+
+    /// Whether another writer saved `config.toml` since this process last
+    /// loaded or saved it, asked when the agent reports it loaded the file
+    /// at `reported`.
+    ///
+    /// The report only says when to look. A report the agent made before,
+    /// or of this process's own revision, needs no look. Any other is read
+    /// from the file, which answers: the agent may only be behind, still at
+    /// an earlier save of this process, and then the file is unchanged. A
+    /// report whose file could not be read is looked at again with the next.
+    pub(super) fn saved_elsewhere(&mut self, reported: ConfigRevision) -> bool {
+        if self.agent_revision == Some(reported) || reported == self.revision() {
+            self.agent_revision = Some(reported);
+            return false;
+        }
+        let ConfigPersistence::UserFile(file) = &self.persistence else {
+            return false;
+        };
+        match file.reload() {
+            Ok((_, on_disk)) => {
+                self.agent_revision = Some(reported);
+                on_disk.revision() != file.revision()
+            }
+            Err(error) => {
+                warn!(%error, "could not read config.toml the agent reloaded");
+                false
+            }
+        }
+    }
+
+    pub(super) fn is_writable(&self) -> bool {
+        !matches!(self.persistence, ConfigPersistence::ReadOnly(_))
     }
 
     /// Scope an uncommitted edit to this rollback boundary. Runtime callers
@@ -98,6 +147,46 @@ impl ConfigState {
             self.issue = None;
         }
         true
+    }
+
+    /// Persist a recoverable feature transaction without replacing the whole
+    /// window with [`ConfigIssue`]. On failure the live config is restored to
+    /// the last persisted revision and the caller retains its recovery token.
+    pub(super) fn persist_feature(&mut self, what: &str) -> Result<(), String> {
+        let result = match &mut self.persistence {
+            ConfigPersistence::UserFile(file) => file.save(&self.current),
+            ConfigPersistence::ReadOnly(error) => {
+                let error = error.clone();
+                self.restore();
+                return Err(error);
+            }
+            ConfigPersistence::MemoryOnly => Ok(()),
+        };
+        if let Err(error) = result {
+            warn!(error = %error, what, "could not persist feature transaction");
+            self.restore();
+            return Err(error.to_string());
+        }
+        self.persisted.clone_from(&self.current);
+        Ok(())
+    }
+
+    /// Refresh the tracked source revision for feature-local conflict retry.
+    pub(super) fn refresh_feature(&mut self) -> Result<(), String> {
+        match &self.persistence {
+            ConfigPersistence::UserFile(file) => {
+                let (config, file) = file.reload().map_err(|error| error.to_string())?;
+                self.current = config.clone();
+                self.persisted = config;
+                self.persistence = ConfigPersistence::UserFile(file);
+                Ok(())
+            }
+            ConfigPersistence::ReadOnly(error) => Err(error.clone()),
+            ConfigPersistence::MemoryOnly => {
+                self.current.clone_from(&self.persisted);
+                Ok(())
+            }
+        }
     }
 
     pub(super) fn apply_reload_result(

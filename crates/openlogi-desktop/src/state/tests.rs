@@ -34,6 +34,7 @@ use crate::services::ipc::SetLightManualPower;
 
 use super::bindings::apply_thumbwheel_pair;
 use super::devices::build_device_list;
+use super::devices::presence::INVENTORY_MISS_GRACE;
 use super::dpi::resolve_dpi;
 use super::scroll::set_scroll_resolution_if_supported;
 use super::smartshift::{
@@ -41,22 +42,34 @@ use super::smartshift::{
     smartshift_write_outcome,
 };
 use super::{
-    AppState, ConfigPersistence, DeviceKey, DeviceRecord, INVENTORY_MISS_GRACE, LightCommandStatus,
-    Load, Sources, StateEvent,
+    AppState, ConfigPersistence, DeviceKey, DeviceRecord, LightCommandStatus, Link, Load, Presence,
+    Sources, StateEvent,
 };
 
 mod asset_targets;
+mod backlight;
 mod bindings;
 mod camera;
 pub(crate) mod device_list;
 mod device_names;
 mod dpi;
+mod easy_switch;
+mod flow;
 mod fn_lock;
+pub(crate) mod force_sensing;
+pub(crate) mod keypad_pages;
+mod light_adoption;
 mod lighting;
+mod os_layout;
+mod pointer_speed;
 mod profile_scope;
 mod reload;
+mod report_rate;
+mod sidetone;
 mod smartshift;
+mod smooth_wheel;
 mod transient_identity;
+mod wheel_hold;
 mod wheel_resolution;
 
 /// Config key of the mouse [`direct_inventory`] builds with a real unit id.
@@ -64,9 +77,9 @@ mod wheel_resolution;
 /// The transport-free identity, not the `direct:046d:b023:…` route it is
 /// reached on: a device whose unit id is known resolves to its identity key,
 /// which is what settings are now written under.
-pub(super) const KNOWN_MOUSE_KEY: &str = "unit:a393cae0";
+pub(crate) const KNOWN_MOUSE_KEY: &str = "unit:a393cae0";
 
-fn direct_inventory(unit_id: [u8; 4]) -> DeviceInventory {
+pub(crate) fn direct_inventory(unit_id: [u8; 4]) -> DeviceInventory {
     DeviceInventory {
         receiver: ReceiverInfo {
             name: "MX Master 3S".to_string(),
@@ -90,6 +103,8 @@ fn direct_inventory(unit_id: [u8; 4]) -> DeviceInventory {
                 extended_model_id: 2,
             }),
             capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Mouse)),
+            settings_revision: 0,
+            hidpp10: false,
         }],
     }
 }

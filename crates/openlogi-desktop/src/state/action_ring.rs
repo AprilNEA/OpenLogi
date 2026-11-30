@@ -1,7 +1,7 @@
 //! Actions Ring settings and editor scope for the selected device.
 
 use openlogi_core::binding::{
-    ActionRingConfig, ActionRingIcon, ActionRingLayout, ActionRingSlot, RingAction,
+    ActionRingConfig, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot, RingAction,
 };
 
 use super::events::StateEvents;
@@ -14,8 +14,7 @@ impl AppState {
     pub fn current_action_ring(&self) -> ActionRingConfig {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(|key| self.config.action_ring(key))
-            .unwrap_or_default()
+            .map_or_else(Default::default, |key| self.config.action_ring(key))
     }
 
     /// Application profile open in the Actions Ring editor, or `None` for the
@@ -47,12 +46,14 @@ impl AppState {
         events
     }
 
-    /// Complete layout shown by the Actions Ring editor. An application with
-    /// no saved profile inherits the default layout until its first edit.
+    /// Complete layout shown by the Actions Ring editor: the layout saved under
+    /// the profile key it edits. A key with no saved layout shows the default,
+    /// which its first edit copies — never another key's layout that an alias
+    /// or `exe:` key would apply to the same application.
     #[must_use]
     pub fn current_action_ring_layout(&self) -> ActionRingLayout {
-        let ring = self.current_action_ring();
-        ring.effective_layout(self.editing_action_ring_app())
+        self.current_action_ring()
+            .profile_layout(self.editing_action_ring_app())
     }
 
     /// Replace or clear one slot in the open Actions Ring layout.
@@ -172,6 +173,22 @@ impl AppState {
         self.config
             .edit(|config| config.set_action_ring_haptics(&key, enabled));
         self.persist_and_reload("Actions Ring haptics");
+        events
+    }
+
+    /// Set how large the active device's ring is drawn.
+    pub fn commit_action_ring_size(&mut self, size: ActionRingSize) -> StateEvents {
+        let events = self.for_current_device(StateEvent::BindingsChanged);
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        self.config
+            .edit(|config| config.set_action_ring_size(&key, size));
+        self.persist_and_reload("Actions Ring size");
         events
     }
 }

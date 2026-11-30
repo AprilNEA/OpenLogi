@@ -19,32 +19,44 @@
 //! re-synthesises scroll from the [`CapturedInput::Scroll`] deltas — the wheel
 //! is therefore only diverted when the user's thumbwheel config leaves its
 //! defaults (click bound, rotation rebound, or sensitivity changed).
+//! The main wheel (`0x2121`) is diverted the same way, but only when the
+//! device's smooth-wheel switch asks for it: the GUI then posts eased scrolling
+//! from the [`CapturedInput::MainWheel`] reports (`main_wheel`).
 
 mod accum;
 mod arm;
+pub(super) mod main_wheel;
+mod spy;
 
+use std::num::NonZeroU8;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use hidpp::feature::hires_wheel::{self, HiResWheelEvent};
 use hidpp::protocol::v20;
 use openlogi_core::binding::{ButtonId, GestureDirection};
 use tokio::sync::mpsc;
-use tracing::info;
+use tracing::{debug, info};
 
 use crate::SharedChannel;
 use crate::channel::route::DeviceRoute;
 
 pub use super::capture::CaptureHost;
-use super::capture::{ArmedCapture, Liveness, run_capture};
+use super::capture::{ArmedCapture, Liveness, ReportingChangeStream, run_capture};
 use accum::CaptureAccum;
 pub(crate) use arm::enumerate_controls;
-use arm::{ArmedControls, ArmedThumbwheel, arm_controls};
+use arm::{ArmedControls, ArmedThumb, ArmedThumbwheel, arm_controls};
+pub use main_wheel::MainWheelDivert;
+pub(crate) use spy::SpyRestore;
+use spy::{ArmedOnboard, SpyEdges};
+pub use spy::{HostMode, OnboardTarget, SlotRoute};
 
+use super::capture_restore::ArmedReporting;
 pub use super::capture_restore::{
     CaptureChannelSlot, CaptureError, CaptureSessionFailure, CaptureSessionOutcome,
-    PendingCaptureRestore,
+    CaptureSessionStop, PendingCaptureRestore,
 };
 use crate::reprog_controls::{self, ReprogControlsV4};
-use crate::thumbwheel::{self, WheelResolution};
+use crate::thumbwheel::{self, RotationStatus, WheelResolution};
 
 /// One input captured from the active device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,19 +81,49 @@ pub enum CapturedInput {
         /// report.
         resolution: WheelResolution,
     },
-    /// The un-inverted polarity learned while arming a thumb wheel. This is a
-    /// one-time session fact rather than user input; the agent records it for
-    /// native horizontal-wheel events that the Windows hook cannot attribute
-    /// to a device.
-    ThumbwheelDirection {
-        /// Whether a positive native delta is physical forward/up.
-        positive_is_forward: bool,
-    },
+    /// A button this session diverted while arming, reported once per button
+    /// before any of its presses. This is a session fact rather than user
+    /// input: once a control is diverted, its presses belong to this session,
+    /// so an OS hook that still sees the control on the same device is seeing
+    /// an echo. Linux 7.3's `hid-logitech-hidpp` re-reports a diverted
+    /// Back/Forward on a Bluetooth Signature M650 as evdev buttons (#2158).
+    ButtonDiverted(ButtonId),
     /// A diverted button's physical up edge.
     ButtonUp(ButtonId),
     /// An instantaneous firmware-reported tap with no observable hold
     /// duration, such as the thumb-wheel touch sensor.
     ButtonPulse(ButtonId),
+    /// Main-wheel movement while a wheel-hold button is held. The firmware
+    /// reports it over `0x1b04` instead of scrolling, so the agent can scroll
+    /// horizontally in its place.
+    HeldWheel {
+        /// The held button the movement belongs to.
+        button: ButtonId,
+        /// Wheel movement; positive is away from the user.
+        delta: i16,
+        /// Units of `delta` per wheel notch: 1 for a low-resolution report,
+        /// the wheel's `0x2121` multiplier for a high-resolution one.
+        per_notch: NonZeroU8,
+    },
+    /// Main-wheel movement the firmware reports over `0x2121` instead of
+    /// scrolling, while the session diverts the wheel so the agent can post
+    /// smoothed scrolling for it.
+    MainWheel {
+        /// Wheel movement; positive is away from the user.
+        delta: i16,
+        /// Units of `delta` per wheel notch: 1 for a low-resolution report,
+        /// the wheel's `0x2121` multiplier for a high-resolution one.
+        per_notch: NonZeroU8,
+    },
+    /// The device power-cycled. Presses still held are over, but nobody let
+    /// go: they end without the action a release would run. State the device
+    /// forgot with the power cycle, such as a keyboard's G-key profile, starts
+    /// over.
+    Interrupted,
+    /// The session put the mouse in host mode. A session it replaced left
+    /// onboard mode, which loads the stored profile's DPI, so the agent
+    /// writes the saved one again.
+    HostModeEntered,
 }
 
 /// HID++-divertable standard buttons: the `0x1b04` control ID and the
@@ -119,14 +161,16 @@ pub const DIVERTABLE_STANDARD_BUTTONS: [(u16, ButtonId); 9] = {
 };
 
 /// HID++ gesture sources: the `0x1b04` control ID and the [`ButtonId`] it
-/// delivers — the dedicated gesture button, its multiplatform variant, and
-/// the haptic panel. Each source in
-/// gesture mode is diverted with raw-XY; one with a non-default single binding
+/// delivers — the dedicated gesture button on most MX mice (and its
+/// multiplatform CID on the M720 Triathlon), and the Haptic
+/// Sense Panel on MX Master 4 (two distinct physical controls). Each source in
+/// gesture mode is diverted with raw-XY, or plainly for its click alone when
+/// the control reports no raw XY; one with a non-default single binding
 /// instead is plain-diverted like a standard button.
 pub const GESTURE_SOURCE_BUTTONS: [(u16, ButtonId); 3] = [
     (reprog_controls::GESTURE_BUTTON_CID, ButtonId::GestureButton),
     (
-        hidpp::feature::reprog_controls::control_ids::MULTIPLATFORM_GESTURE_BUTTON.0,
+        reprog_controls::MULTIPLATFORM_GESTURE_BUTTON_CID,
         ButtonId::GestureButton,
     ),
     (reprog_controls::HAPTIC_PANEL_CID, ButtonId::HapticPanel),
@@ -135,12 +179,13 @@ pub const GESTURE_SOURCE_BUTTONS: [(u16, ButtonId); 3] = [
 /// Which of one device's controls a capture session should divert.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CaptureSpec {
-    /// Divert the thumb wheel over `0x2150` (rotation rebind / sensitivity /
-    /// click bound).
+    /// Divert the thumb wheel over `0x2150`, or Gestures2 gesture 46 on a
+    /// device without it (rotation rebind / sensitivity / click bound).
     pub capture_thumbwheel: bool,
     /// Gesture-source CIDs ([`GESTURE_SOURCE_BUTTONS`] members) to divert
     /// with raw-XY — one per source in gesture mode; empty when no HID++
-    /// control gestures.
+    /// control gestures. A control without raw XY is diverted plainly and
+    /// delivers only its click.
     pub divert_gesture_sources: Vec<u16>,
     /// Standard-button CIDs requested as raw-XY gesture sources. A control is
     /// armed only when its HID++ capability flags advertise raw-XY support.
@@ -149,17 +194,30 @@ pub struct CaptureSpec {
     /// [`DIVERTABLE_STANDARD_BUTTONS`] and non-gesturing
     /// [`GESTURE_SOURCE_BUTTONS`] whose binding leaves the default.
     pub divert_buttons: Vec<(u16, ButtonId)>,
+    /// Standard-button CIDs bound to wheel-hold. A control advertising
+    /// raw-wheel support is diverted with it, so the main wheel reports to the
+    /// agent while the button is held; any other divertable control is
+    /// diverted as a plain press, so its click still works.
+    pub divert_wheel_buttons: Vec<(u16, ButtonId)>,
+    /// Divert the main wheel's movement reports over `0x2121`, writing this
+    /// mode along with the divert; `None` leaves the wheel native. Inert on a
+    /// device without the feature.
+    pub divert_main_wheel: Option<MainWheelDivert>,
+    /// G-series host mode or onboard profile.
+    pub onboard: Option<OnboardTarget>,
 }
 
 /// Capture the controls selected by `spec` on `route` until `host.shutdown`
 /// resolves, forwarding each event to `host.sink`.
 ///
 /// Each gesture source in `spec.divert_gesture_sources` is diverted with
-/// raw-XY. A source not in gesture mode keeps its native behavior — unless a
-/// non-default single binding puts it in `spec.divert_buttons`, in which case
-/// it is diverted as a plain button (the OS hook never sees a gesture-source
-/// CID, so this is the binding's only delivery path). The DPI/ModeShift
-/// capture and the channel-reuse slot are independent of this.
+/// raw-XY, or plainly when the control reports no raw XY: it then cannot
+/// swipe, but its click still replaces the firmware action. A source not in
+/// gesture mode keeps its native behavior — unless a non-default single
+/// binding puts it in `spec.divert_buttons`, in which case it is diverted as
+/// a plain button (the OS hook never sees a gesture-source CID, so this is
+/// the binding's only delivery path). The DPI/ModeShift capture and the
+/// channel-reuse slot are independent of this.
 ///
 /// Runs on the inventory-owned channel `host.registry` currently publishes
 /// for `route`: sharing that connection avoids splitting HID++ replies and
@@ -178,8 +236,15 @@ pub async fn run_capture_session(
 ) -> Result<CaptureSessionOutcome, CaptureSessionFailure> {
     let shared = host.channel_for(&route)?;
     let armed = arm_controls(&shared, &spec, host.registry).await?;
-    if let Some(direction) = armed.thumbwheel_direction() {
-        let _ = host.sink.send(direction);
+    for button in armed.diverted_buttons() {
+        let _ = host.sink.send(CapturedInput::ButtonDiverted(button));
+    }
+    if armed
+        .onboard
+        .as_ref()
+        .is_some_and(|onboard| onboard.spy().is_some())
+    {
+        let _ = host.sink.send(CapturedInput::HostModeEntered);
     }
     Ok(run_capture(shared, GestureCapture::new(armed), host).await)
 }
@@ -191,6 +256,10 @@ struct GestureCapture {
     /// Behind a `Mutex` because the channel's read thread invokes the report
     /// handler by shared reference.
     accum: Arc<Mutex<CaptureAccum>>,
+    /// The status of the last thumb-wheel report, for [`thumbwheel_input`].
+    /// Behind a `Mutex` for the same reason as `accum`.
+    thumb_status: Arc<Mutex<RotationStatus>>,
+    spy_edges: Arc<Mutex<SpyEdges>>,
 }
 
 impl GestureCapture {
@@ -198,6 +267,8 @@ impl GestureCapture {
         Self {
             armed,
             accum: Arc::default(),
+            thumb_status: Arc::new(Mutex::new(RotationStatus::Inactive)),
+            spy_edges: Arc::default(),
         }
     }
 }
@@ -214,7 +285,14 @@ impl ArmedCapture for GestureCapture {
             gesture_buttons = armed.gesture_button_cids.len(),
             dpi_buttons = armed.dpi_cids.len(),
             buttons = armed.button_cids.len(),
+            wheel_buttons = armed.wheel_button_cids.len(),
             thumbwheel = armed.thumb.is_some(),
+            gesture_thumbwheel = matches!(armed.thumb, Some(ArmedThumb::Gesture46(_))),
+            main_wheel = armed.main_wheel.is_some(),
+            spy_buttons = armed
+                .onboard
+                .as_ref()
+                .map_or(0, ArmedOnboard::captured_count),
             wake_rearm,
             "control capture active"
         );
@@ -227,20 +305,46 @@ impl ArmedCapture for GestureCapture {
     ) -> impl Fn(&v20::Message) + Send + Sync + 'static {
         let armed = &self.armed;
         let accum = Arc::clone(&self.accum);
+        let thumb_status = Arc::clone(&self.thumb_status);
         let reprog_index = armed.reprog.as_ref().map(ReprogControlsV4::feature_index);
         let gesture_cids = armed.gesture_cids.clone();
         let gesture_button_set = armed.gesture_button_cids.clone();
-        let thumb_index = armed
-            .thumb
-            .as_ref()
-            .map(|thumb| thumb.wheel.feature_index());
-        let thumb_resolution = armed
-            .thumb
-            .as_ref()
-            .map_or(WheelResolution::UNKNOWN, ArmedThumbwheel::resolution);
+        let thumbwheel = armed.thumb.as_ref().and_then(ArmedThumb::as_thumbwheel);
+        let thumb_index = thumbwheel.map(|thumb| thumb.wheel.feature_index());
+        let thumb_resolution =
+            thumbwheel.map_or(WheelResolution::UNKNOWN, ArmedThumbwheel::resolution);
+        let gesture_thumb_index = armed.thumb.as_ref().and_then(ArmedThumb::gesture46_index);
         let dpi_set = armed.dpi_cids.clone();
-        let button_set = armed.button_cids.clone();
+        // A wheel-hold button's press and release are ordinary button edges;
+        // only the raw wheel it unlocks needs its own attribution.
+        let button_set: Vec<(u16, ButtonId)> = armed
+            .button_cids
+            .iter()
+            .chain(&armed.wheel_button_cids)
+            .copied()
+            .collect();
+        let wheel_set = armed.wheel_button_cids.clone();
+        let hires_per_notch = armed.hires_per_notch;
+        let main_wheel = armed
+            .main_wheel
+            .as_ref()
+            .map(|wheel| (wheel.feature_index, wheel.per_notch));
+        let spy = armed.onboard.as_ref().and_then(ArmedOnboard::spy);
+        let spy_edges = Arc::clone(&self.spy_edges);
+        spy_edges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .attach(sink.clone());
         move |msg| {
+            if let Some((spy_index, captured)) = &spy
+                && let Some(mask) = spy::decode_mask(msg, device_index, *spy_index)
+            {
+                spy_edges
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .on_mask(mask, captured, &sink);
+                return;
+            }
             if let Some(idx) = reprog_index
                 && let Some(event) = reprog_controls::decode_event(msg, device_index, idx)
             {
@@ -257,21 +361,77 @@ impl ArmedCapture for GestureCapture {
                 );
                 return;
             }
+            if let Some(idx) = reprog_index
+                && let Some(event) = reprog_controls::decode_raw_wheel_event(msg, device_index, idx)
+            {
+                accum
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .on_raw_wheel(event, &wheel_set, hires_per_notch, &sink);
+                return;
+            }
             if let Some(idx) = thumb_index
                 && let Some(event) = thumbwheel::decode_event(msg, device_index, idx)
-                && let Some(input) = thumbwheel_input(event, thumb_resolution)
             {
-                let _ = sink.send(input);
+                let previous = std::mem::replace(
+                    &mut *thumb_status.lock().unwrap_or_else(PoisonError::into_inner),
+                    event.rotation_status,
+                );
+                if let Some(input) = thumbwheel_input(event, previous, thumb_resolution) {
+                    let _ = sink.send(input);
+                }
+                return;
+            }
+            if let Some(idx) = gesture_thumb_index
+                && let Some(step) = thumbwheel::decode_gesture46_step(msg, device_index, idx)
+            {
+                // Gesture 46 reports no resolution, so its steps pass through
+                // as increments; the sign already reads positive-is-up.
+                let _ = sink.send(CapturedInput::Scroll {
+                    increments: step,
+                    resolution: WheelResolution::UNKNOWN,
+                });
+                return;
+            }
+            if let Some((idx, per_notch)) = main_wheel
+                && let Some(event) = hires_wheel::decode_event(msg, device_index, idx)
+            {
+                if let HiResWheelEvent::RatchetSwitch(state) = event {
+                    // Not input. The inventory's listener on this channel
+                    // counts it as a setting change, so clients re-read
+                    // SmartShift.
+                    debug!(index = device_index, ?state, "wheel ratchet switched");
+                } else if let Some(input) = main_wheel::movement_input(event, per_notch) {
+                    let _ = sink.send(input);
+                }
             }
         }
     }
 
     fn reset_input_state(&self) {
         *self.accum.lock().unwrap_or_else(PoisonError::into_inner) = CaptureAccum::default();
+        // A power cycle ends any roll in progress; carrying it over would
+        // swallow the first tap after the reconnect.
+        *self
+            .thumb_status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = RotationStatus::Inactive;
+        self.spy_edges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .interrupt();
     }
 
-    async fn rearm(&self) {
-        self.armed.rearm().await;
+    async fn rearm(&self) -> bool {
+        self.armed.rearm().await
+    }
+
+    fn armed_reporting(&self) -> Option<(&ReprogControlsV4, &[ArmedReporting])> {
+        self.armed.armed_reporting()
+    }
+
+    fn take_reporting_changes(&mut self) -> Option<ReportingChangeStream> {
+        self.armed.take_reporting_changes()
     }
 
     fn into_pending(self, retired: &SharedChannel) -> Option<PendingCaptureRestore> {
@@ -292,8 +452,20 @@ impl ArmedCapture for GestureCapture {
 /// through it: both are direct statements that this report is part of a roll,
 /// and taking either keeps the roll recognised on a wheel whose firmware
 /// leaves byte 4 at zero.
+///
+/// `previous` is the status of the report before this one. A report with no
+/// rotation that follows a roll still open (`Start` or `Active`) ends that
+/// roll even when its own status says `Inactive`: the firmware did not report
+/// the roll's `Stop`, and this report is the release in its place, tap bit
+/// included. Logi Options+ reads the same sequence as a `Stop`
+/// (`devio_feature_2150::convert`, "Inconsistent transition from ACTIVE to
+/// INACTIVE. Consider this a STOP.").
+///
+/// A status byte the spec does not define never delivers a tap: only
+/// `Inactive` says the wheel is settled. Its rotation still scrolls.
 fn thumbwheel_input(
     event: thumbwheel::ThumbwheelEvent,
+    previous: RotationStatus,
     resolution: WheelResolution,
 ) -> Option<CapturedInput> {
     if event.rotation != 0 {
@@ -302,7 +474,7 @@ fn thumbwheel_input(
             resolution,
         });
     }
-    if event.rotation_status.is_rolling() {
+    if !event.rotation_status.is_at_rest() || previous.leaves_roll_open() {
         return None;
     }
     event

@@ -45,6 +45,9 @@ pub use pointer::{
     pointer_target_is_focused,
 };
 
+mod probe;
+pub use probe::{DesktopPoint, DisplayBounds, PointerProbe, PointerState, WarpError};
+
 /// Logitech's USB/Bluetooth vendor id (`0x046D`), widened from
 /// [`openlogi_core::hid::LOGITECH_VENDOR_ID`] because the hook's identity
 /// sources (IOKit, evdev) hand it back as a `u32`.
@@ -127,6 +130,9 @@ static INVERT_SCROLL: AtomicBool = AtomicBool::new(false);
 /// always carries `device: None`), so the inversion could not be confined to
 /// the configured mouse. Applying it to every wheel event would reverse a
 /// precision touchpad too, which is the one thing this setting must not do.
+/// A Windows user reverses the wheel with the system's own Scrolling direction
+/// setting instead, which the backend carries into the delta the callback
+/// sees, so a replayed impulse follows it too (#2291).
 pub const SOFTWARE_SCROLL_INVERSION: bool = !cfg!(target_os = "windows");
 
 /// Turn software scroll inversion on or off for the captured pointers.
@@ -140,6 +146,88 @@ pub fn set_scroll_inversion(inverted: bool) {
 #[must_use]
 pub fn scroll_inversion() -> bool {
     INVERT_SCROLL.load(Ordering::Relaxed)
+}
+
+/// Flip the vertical delta of a scroll [`MouseEvent`], leaving every other
+/// variant untouched.
+///
+/// What `Delivery::run` (macOS and Linux) hands the callback when software
+/// scroll inversion applies: the callback must see the same inverted delta
+/// that a pass-through event gets written back with, so a suppressed impulse
+/// (smoothing, non-1x sensitivity) is reversed too instead of only a
+/// forwarded one (#1737).
+/// The Windows backend applies it for the system's reversed Scrolling
+/// direction, for the same reason (#2291).
+pub(crate) fn negate_scroll_y(event: MouseEvent) -> MouseEvent {
+    match event {
+        MouseEvent::Scroll {
+            delta,
+            from_trackpad,
+            device,
+        } => MouseEvent::Scroll {
+            delta: delta.negate_y(),
+            from_trackpad,
+            device,
+        },
+        other => other,
+    }
+}
+
+/// The callback's verdict on one captured event, plus what that verdict means
+/// for software scroll inversion.
+///
+/// Shared by every backend that inverts in software so the rule lives in one
+/// place: the callback always sees the reversed delta, and the native event is
+/// reversed only on its way through.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Delivery {
+    /// What the backend does with the native event.
+    pub(crate) disposition: EventDisposition,
+    /// Whether the backend reverses the native event's vertical scroll before
+    /// forwarding it.
+    ///
+    /// Set only for a pass-through, so the desktop sees the wheel reversed
+    /// exactly once: a suppressed impulse is replayed by the agent from the
+    /// delta the callback received, which is already reversed.
+    pub(crate) invert_native: bool,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl Delivery {
+    /// Hand `event` to `cb`, applying software scroll inversion when `invert`
+    /// is set.
+    ///
+    /// The callback receives the vertical delta already reversed, so an
+    /// impulse the agent intercepts and replays (smoothing, non-1x
+    /// sensitivity) comes out reversed as well, not only a forwarded one
+    /// (#1737).
+    pub(crate) fn run(
+        event: HookEvent,
+        invert: bool,
+        cb: impl FnOnce(HookEvent) -> EventDisposition,
+    ) -> Self {
+        let event = match event {
+            HookEvent::Mouse(mouse) if invert => HookEvent::Mouse(negate_scroll_y(mouse)),
+            other => other,
+        };
+        let disposition = cb(event);
+        Self {
+            disposition,
+            invert_native: invert && disposition == EventDisposition::PassThrough,
+        }
+    }
+
+    /// An event the backend forwards without consulting the callback, because
+    /// it does not translate into a [`MouseEvent`]. Its native form is still
+    /// reversed when `invert` is set, so it agrees with the rest of its report.
+    #[cfg(target_os = "linux")]
+    pub(crate) const fn forwarded(invert: bool) -> Self {
+        Self {
+            disposition: EventDisposition::PassThrough,
+            invert_native: invert,
+        }
+    }
 }
 
 /// Whether the OS hook may suppress/remap a button event from this source.
@@ -180,7 +268,7 @@ pub enum HookEvent {
 }
 
 /// An event captured at the OS layer.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum MouseEvent {
     /// A mouse button was pressed or released.
     Button {
@@ -591,6 +679,41 @@ pub fn frontmost_safari_pid() -> Option<i32> {
     #[cfg(target_os = "macos")]
     {
         macos::frontmost_safari_pid()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Whether macOS Secure Event Input is on in this login session.
+///
+/// While it is, macOS delivers no key presses to any event tap — this crate's
+/// included — so [`HookEvent::Key`] stops arriving and key bindings do not
+/// fire. Mouse events keep arriving. Always `false` off macOS, where no such
+/// mode exists.
+#[must_use]
+pub fn secure_input_enabled() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::secure_input_enabled()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// The app macOS attributes Secure Event Input to.
+///
+/// The attribution is the window server's: a background process that turns
+/// it on is attributed to the frontmost app. `None` when it is off, when the
+/// pid does not resolve to a running app, and always off macOS.
+#[must_use]
+pub fn secure_input_app() -> Option<ForegroundApp> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::secure_input_app()
     }
     #[cfg(not(target_os = "macos"))]
     {
