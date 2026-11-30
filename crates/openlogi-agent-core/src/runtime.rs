@@ -10,13 +10,13 @@ pub mod hook;
 mod pointer;
 pub mod scroll;
 
-use openlogi_core::hid::OnboardMode;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
 use openlogi_core::binding::{Action, Binding, ButtonId};
+use openlogi_hid::ModeMove;
 use tracing::{debug, info, warn};
 
 use self::button::{
@@ -104,8 +104,8 @@ pub enum ActionRequest {
     OnboardModeSet {
         /// The keyboard moved.
         route: DeviceRoute,
-        /// The mode it is in now.
-        mode: OnboardMode,
+        /// The mode it is in now, and the connection it was moved through.
+        moved: ModeMove,
     },
 }
 
@@ -838,12 +838,12 @@ impl ActionDispatcher {
         self.executor.host_mode_entered(device_key);
     }
 
-    /// Tell the agent that the keyboard at `route` moved to `mode`, which
-    /// drops the colour written to it before.
-    pub(crate) fn onboard_mode_set(&self, route: &DeviceRoute, mode: OnboardMode) {
+    /// Tell the agent that the keyboard at `route` moved to another mode,
+    /// which drops the colour written to it before.
+    pub(crate) fn onboard_mode_set(&self, route: &DeviceRoute, moved: ModeMove) {
         let request = ActionRequest::OnboardModeSet {
             route: route.clone(),
-            mode,
+            moved,
         };
         if self.executor.requests.send(request).is_err() {
             debug!("agent runtime unavailable — keyboard mode move not announced");

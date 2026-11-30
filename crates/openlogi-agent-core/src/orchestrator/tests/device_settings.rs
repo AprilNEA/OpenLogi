@@ -1131,6 +1131,86 @@ fn a_mode_move_owes_the_keyboard_its_colour() {
     );
 }
 
+/// A mode move can be handled only after its keyboard was replaced. The
+/// replacement did not move, so it is owed nothing, and a lighting write of
+/// its own must not be superseded.
+#[tokio::test]
+async fn stale_mode_event_does_not_paint_replacement() {
+    use openlogi_core::hid::OnboardMode;
+    use openlogi_hid::ModeMove;
+
+    for mode in [OnboardMode::Host, OnboardMode::Onboard] {
+        let mut device = keyboard("g815", 1, true);
+        device.capabilities = Some(Capabilities {
+            g_keys: true,
+            lighting: true,
+            ..Capabilities::default()
+        });
+        let route = device.route.clone().expect("a routed keyboard");
+        let mut orch = orchestrator(Config::default());
+        orch.devices = vec![device];
+        let registry = orch.shared.channel_registry.clone();
+        let publish = || {
+            openlogi_device::test_support::publish_scripted_channel(
+                &registry,
+                "keyboard",
+                route.clone(),
+                |_| None,
+            )
+        };
+        let (gone, _handle) = publish().await;
+        let (replacement, _handle) = publish().await;
+
+        orch.onboard_mode_set(&route, ModeMove::through(&gone, mode));
+        assert_eq!(orch.shared.lighting_order.requested(&route), 0, "{mode:?}");
+        orch.onboard_mode_set(&route, ModeMove::through(&replacement, mode));
+        assert_eq!(orch.shared.lighting_order.requested(&route), 1, "{mode:?}");
+        openlogi_device::test_support::withdraw_scripted_channel(&registry, "keyboard");
+        orch.onboard_mode_set(&route, ModeMove::through(&replacement, mode));
+        assert_eq!(orch.shared.lighting_order.requested(&route), 1, "{mode:?}");
+    }
+}
+
+/// The keyboard can also be replaced once its repaint is under way.
+#[tokio::test]
+async fn a_waiting_repaint_does_not_reach_a_replacement() {
+    use crate::test_support::{bounded, publish_rgb_keyboard};
+    use openlogi_core::hid::OnboardMode;
+    use openlogi_hid::ModeMove;
+
+    let mut device = keyboard("g815", 1, true);
+    device.capabilities = Some(Capabilities {
+        g_keys: true,
+        lighting: true,
+        ..Capabilities::default()
+    });
+    // The lighting lock is process-wide, so this test has a route of its own.
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "waiting-repaint".to_owned(),
+        slot: 1,
+    };
+    device.route = Some(route.clone());
+    let mut orch = orchestrator(Config::default());
+    orch.devices = vec![device];
+    let registry = orch.shared.channel_registry.clone();
+    let publish = || publish_rgb_keyboard(&registry, route.clone(), || {});
+    let gone = bounded("publishing the keyboard", publish()).await;
+    let moved = ModeMove::through(&registry.lookup(&route).unwrap(), OnboardMode::Host);
+
+    let receivers = orch.shared.receiver_access.clone();
+    let exclusive = receivers.acquire_exclusive(ExclusiveAccessReason::Pairing);
+    let held = bounded("holding the receiver", exclusive).await;
+    orch.onboard_mode_set(&route, moved);
+    let replacement = bounded("publishing the replacement", publish()).await;
+    drop(held);
+
+    // The repaint holds its ticket until it is done.
+    let after = orch.shared.lighting_order.reserve(&route);
+    bounded("the waiting repaint", after.wait()).await;
+    assert_eq!(*gone.lock().unwrap(), []);
+    assert_eq!(*replacement.lock().unwrap(), []);
+}
+
 /// Every bound keyboard-family device captures at once, each on its own
 /// route with its own keys and bindings — asleep or not — so a keyboard and
 /// a keypad never compete for one session.

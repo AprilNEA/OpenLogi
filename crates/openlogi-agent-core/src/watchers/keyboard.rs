@@ -424,8 +424,8 @@ async fn retry_pending_restores(
                 retry_at: tokio::time::Instant::now() + RETRY_DELAY,
             });
         }
-        if let Some(mode) = moves.and_then(|moves| moves.take()) {
-            dispatcher.onboard_mode_set(&route, mode);
+        if let Some(moved) = moves.and_then(|moves| moves.take()) {
+            dispatcher.onboard_mode_set(&route, moved);
         }
         if !recovery.is_empty() {
             slots.insert(route, KeyboardSlot::Recovering(recovery));
@@ -628,8 +628,8 @@ impl KeyboardManagerState {
                     );
                     return false;
                 };
-                if let CapturedInput::OnboardModeSet(mode) = input.input {
-                    self.dispatcher.onboard_mode_set(route, mode);
+                if let CapturedInput::OnboardModeSet(moved) = input.input {
+                    self.dispatcher.onboard_mode_set(route, moved);
                     return false;
                 }
                 let dispatch = running.dispatch();

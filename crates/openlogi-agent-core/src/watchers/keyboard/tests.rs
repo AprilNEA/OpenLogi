@@ -2,7 +2,7 @@ use super::*;
 use crate::receiver_access::ReceiverAccess;
 use crate::test_support::bounded;
 use openlogi_core::binding::Action;
-use openlogi_hid::{CaptureChannelSlot, ChannelRegistry};
+use openlogi_hid::{CaptureChannelSlot, ChannelRegistry, ModeMove};
 
 /// The Search key (`0x1b04` control `0x00d4`).
 const SEARCH_KEY: ButtonId = ButtonId::control(0x00d4);
@@ -446,6 +446,8 @@ async fn a_mode_move_is_handed_to_the_agent() {
     )
     .unwrap();
     let (_specs_tx, specs) = watch::channel(Arc::new(Vec::new()));
+    let (keyboard, _handle) =
+        openlogi_device::test_support::scripted_shared_channel(target().route, |_| None).await;
     for (session, mode) in [
         (live_session(7), OnboardMode::Host),
         (draining_session(7), OnboardMode::Onboard),
@@ -458,7 +460,7 @@ async fn a_mode_move_is_handed_to_the_agent() {
             KeyboardSessionEvent::Input(KeyboardInput {
                 route: target().route,
                 session: session_id(7),
-                input: CapturedInput::OnboardModeSet(mode),
+                input: CapturedInput::OnboardModeSet(ModeMove::through(&keyboard, mode)),
             }),
             true,
             &access.subscribe_requests(),
@@ -468,7 +470,7 @@ async fn a_mode_move_is_handed_to_the_agent() {
             received.try_recv(),
             Ok(ActionRequest::OnboardModeSet {
                 route: target().route,
-                mode,
+                moved: ModeMove::through(&keyboard, mode),
             })
         );
     }
@@ -578,7 +580,10 @@ async fn a_late_restore_hands_its_mode_move_to_the_agent() {
         received.try_recv(),
         Ok(ActionRequest::OnboardModeSet {
             route: target().route,
-            mode: OnboardMode::Onboard,
+            moved: ModeMove::through(
+                &registry.lookup(&target().route).expect("the keyboard"),
+                OnboardMode::Onboard
+            ),
         })
     );
     assert!(

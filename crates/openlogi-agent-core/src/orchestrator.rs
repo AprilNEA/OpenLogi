@@ -33,7 +33,7 @@ use openlogi_core::hid::OnboardMode;
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, GamingWanted, HidppOperation, HostOs, PointerSpeed, ReportRate,
+    ForceSensingInfo, GamingWanted, HidppOperation, HostOs, ModeMove, PointerSpeed, ReportRate,
     ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError, commands_for_light_settings,
     is_reserved_keyboard_control, key_display_for,
 };
@@ -293,24 +293,33 @@ impl SharedHandles {
         lighting: &Lighting,
     ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
         self.device(route)
-            .lighting(lighting, self.lighting_order.request(route))
+            .lighting(lighting, self.lighting_order.request(route), None)
     }
 
-    /// [`Self::set_lighting`] without waiting; the outcome is logged.
-    fn set_lighting_in_background(&self, route: &DeviceRoute, lighting: &Lighting) {
+    /// [`Self::set_lighting`] without waiting, for the mode move `moved` if it
+    /// answers one; the outcome is logged.
+    fn set_lighting_in_background(
+        &self,
+        route: &DeviceRoute,
+        lighting: &Lighting,
+        moved: Option<ModeMove>,
+    ) {
         crate::hardware::set_lighting_in_background(
             self.device(route),
             lighting,
             self.lighting_order.request(route),
+            moved,
         );
     }
 
-    /// Hand the lighting of the device at `route` back to its firmware,
-    /// superseding every write not done yet; the outcome is logged.
-    fn hand_back_lighting_in_background(&self, route: &DeviceRoute) {
+    /// Hand the lighting of the device that made the mode move `moved` at
+    /// `route` back to its firmware, superseding every write not done yet; the
+    /// outcome is logged.
+    fn hand_back_lighting_in_background(&self, route: &DeviceRoute, moved: ModeMove) {
         crate::hardware::hand_back_lighting_in_background(
             self.device(route),
             self.lighting_order.request(route),
+            moved,
         );
     }
 
@@ -1963,13 +1972,24 @@ impl Orchestrator {
         self.forced_reapply = self.forced_reapply.device_reconnected();
     }
 
-    /// The keyboard at `route` moved to `mode`: write the colour it lost.
-    pub fn onboard_mode_set(&self, route: &DeviceRoute, mode: OnboardMode) {
-        match self.lighting_after_mode(route, mode) {
+    /// The keyboard at `route` moved to another mode: write the colour it lost.
+    /// A move made before the keyboard was replaced is ignored before it takes
+    /// a place among the lighting writes, where it would supersede one of the
+    /// replacement's own.
+    pub fn onboard_mode_set(&self, route: &DeviceRoute, moved: ModeMove) {
+        let current = self.shared.channel_registry.lookup(route);
+        if !current.is_some_and(|channel| moved.is_through(&channel)) {
+            debug!(%route, mode = ?moved.mode, "mode move of a keyboard that is gone — ignored");
+            return;
+        }
+        match self.lighting_after_mode(route, moved.mode) {
             Some(AfterMode::Paint(lighting)) => {
-                self.shared.set_lighting_in_background(route, &lighting);
+                self.shared
+                    .set_lighting_in_background(route, &lighting, Some(moved));
             }
-            Some(AfterMode::HandBack) => self.shared.hand_back_lighting_in_background(route),
+            Some(AfterMode::HandBack) => {
+                self.shared.hand_back_lighting_in_background(route, moved);
+            }
             None => {}
         }
     }
@@ -2060,7 +2080,8 @@ impl Orchestrator {
         // whose firmware powers its lighting back on would otherwise ignore the
         // user's "off" after every reconnect.
         if let Some(lighting) = device.and_then(|d| d.effective_lighting(&route_key)) {
-            self.shared.set_lighting_in_background(&route, lighting);
+            self.shared
+                .set_lighting_in_background(&route, lighting, None);
         }
         if let Some(fn_lock) = self.config.fn_lock(key) {
             self.shared.write_fn_lock_in_background(&route, fn_lock);

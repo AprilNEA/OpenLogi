@@ -341,17 +341,49 @@ pub(crate) struct GKeyRow {
 /// session in a restore token, because a mode write lands or fails apart from
 /// the writes around it.
 #[derive(Clone, Debug, Default)]
-pub struct ModeMoves(Arc<Mutex<Option<ReportedMode>>>);
+pub struct ModeMoves(Arc<Mutex<Option<ModeMove>>>);
+
+/// A landed move of a keyboard to `mode`, and the connection it was written
+/// through. Another connection on the same route is another keyboard, or the
+/// same one after a replug, and did not move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModeMove {
+    /// The mode the keyboard is in now.
+    pub mode: ReportedMode,
+    /// The [`HidppChannel::id`] of the connection.
+    connection: u64,
+}
+
+impl ModeMove {
+    /// A move to `mode` written through `channel`.
+    #[must_use]
+    pub fn through(channel: &SharedChannel, mode: ReportedMode) -> Self {
+        Self::written(channel.channel(), mode)
+    }
+
+    fn written(channel: &HidppChannel, mode: ReportedMode) -> Self {
+        Self {
+            mode,
+            connection: channel.id(),
+        }
+    }
+
+    /// Whether `channel` is the connection the move was written through.
+    #[must_use]
+    pub fn is_through(self, channel: &SharedChannel) -> bool {
+        self.connection == channel.channel().id()
+    }
+}
 
 impl ModeMoves {
     /// The unreported move, which is reported from now on.
     #[must_use]
-    pub fn take(&self) -> Option<ReportedMode> {
+    pub fn take(&self) -> Option<ModeMove> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
-    fn landed(&self, mode: ReportedMode) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(mode);
+    fn landed(&self, moved: ModeMove) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(moved);
     }
 }
 
@@ -409,7 +441,7 @@ impl GKeyRow {
                 ReportedMode::Host => OnboardMode::Host,
             })
             .await?;
-        self.moves.landed(mode);
+        self.moves.landed(ModeMove::written(channel, mode));
         Ok(())
     }
 }

@@ -28,7 +28,6 @@ mod arm;
 pub(super) mod main_wheel;
 mod spy;
 
-use openlogi_core::hid::OnboardMode;
 use std::num::NonZeroU8;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -54,7 +53,7 @@ pub use spy::{HostMode, OnboardTarget, SlotRoute};
 use super::capture_restore::ArmedReporting;
 pub use super::capture_restore::{
     CaptureChannelSlot, CaptureError, CaptureSessionFailure, CaptureSessionOutcome,
-    CaptureSessionStop, ModeMoves, PendingCaptureRestore,
+    CaptureSessionStop, ModeMove, ModeMoves, PendingCaptureRestore,
 };
 use crate::reprog_controls::{self, ReprogControlsV4};
 use crate::thumbwheel::{self, RotationStatus, WheelResolution};
@@ -129,7 +128,7 @@ pub enum CapturedInput {
     /// move drops the colour written before it: onboard mode starts the
     /// stored effect and host mode shows nothing until the host writes
     /// (measured on a G815), so the agent writes the saved colour again.
-    OnboardModeSet(OnboardMode),
+    OnboardModeSet(ModeMove),
 }
 
 /// HID++-divertable standard buttons: the `0x1b04` control ID and the

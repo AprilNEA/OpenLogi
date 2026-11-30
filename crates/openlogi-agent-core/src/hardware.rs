@@ -28,9 +28,9 @@ use openlogi_core::config::Lighting;
 use openlogi_hid::DisableKeysMask;
 use openlogi_hid::{
     CaptureChannelSlot, ChannelRegistry, DeviceIoGate, DeviceRoute, Dpi, FollowerLink,
-    FollowerRelease, HidppOperation, HostOs, HostSwitchError, LeadCookie, OsLayoutOutcome,
-    PointerSpeed, ReportRate, ScrollResolution, SharedChannel, SmartShiftStatus, WeakSharedChannel,
-    WriteError,
+    FollowerRelease, HidppOperation, HostOs, HostSwitchError, LeadCookie, ModeMove,
+    OsLayoutOutcome, PointerSpeed, ReportRate, ScrollResolution, SharedChannel, SmartShiftStatus,
+    WeakSharedChannel, WriteError,
 };
 use tokio::time::error::Elapsed;
 use tracing::{debug, info, warn};
@@ -533,10 +533,14 @@ impl DeviceOp {
     /// `order` is the write's place among the route's lighting writes. Taken
     /// when the write is asked for, because workers reach the route lock in
     /// any order: one a newer write has superseded paints nothing.
+    ///
+    /// `moved` names the mode move the write answers: a connection that did
+    /// not make that move is another keyboard, and is not painted.
     pub(crate) fn lighting(
         self,
         lighting: &Lighting,
         order: WriteTicket,
+        moved: Option<ModeMove>,
     ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
         let ticket = rgb_control::SESSION
             .admit()
@@ -560,6 +564,9 @@ impl DeviceOp {
                 return Err(WriteError::DeviceNotFound);
             }
             let channel = authoritative_channel(Some(&capture), &registry, &route)?;
+            if moved.is_some_and(|moved| !moved.is_through(&channel)) {
+                return Err(WriteError::DeviceNotFound);
+            }
             let lease = write
                 .apply_on(
                     &channel,
@@ -576,10 +583,12 @@ impl DeviceOp {
 
     /// Hand the lighting of this device back to the firmware once every write
     /// before `order` is done, so one of them cannot outlive the hand-back. A
-    /// device this session never claimed has nothing to hand back.
+    /// device this session never claimed has nothing to hand back, nor does
+    /// one that did not make the mode move `moved`.
     pub(crate) fn hand_back_lighting(
         self,
         order: WriteTicket,
+        moved: ModeMove,
     ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
         let ticket = rgb_control::SESSION
             .admit()
@@ -591,6 +600,12 @@ impl DeviceOp {
             let Some((connection, lease)) = ticket.held(&route) else {
                 return Ok(());
             };
+            if !connection
+                .upgrade()
+                .is_some_and(|channel| moved.is_through(&channel))
+            {
+                return Err(WriteError::DeviceNotFound);
+            }
             release_lease(&access, &connection, lease).await?;
             ticket.forget(&route, &connection);
             Ok(())
@@ -1757,8 +1772,13 @@ async fn write_native_wheel_mode(
 /// lighting is off) and writes every key over HID++ via
 /// [`openlogi_hid::set_keyboard_color_on`]. A registry miss and write
 /// failures are logged, not surfaced.
-pub(crate) fn set_lighting_in_background(op: DeviceOp, lighting: &Lighting, order: WriteTicket) {
-    match op.lighting(lighting, order) {
+pub(crate) fn set_lighting_in_background(
+    op: DeviceOp,
+    lighting: &Lighting,
+    order: WriteTicket,
+    moved: Option<ModeMove>,
+) {
+    match op.lighting(lighting, order, moved) {
         Ok(job) => job.detach(),
         Err(error) => warn!(?error, "could not start background lighting"),
     }
@@ -1766,8 +1786,8 @@ pub(crate) fn set_lighting_in_background(op: DeviceOp, lighting: &Lighting, orde
 
 /// [`DeviceOp::hand_back_lighting`] on a background thread; the outcome is
 /// logged.
-pub(crate) fn hand_back_lighting_in_background(op: DeviceOp, order: WriteTicket) {
-    match op.hand_back_lighting(order) {
+pub(crate) fn hand_back_lighting_in_background(op: DeviceOp, order: WriteTicket, moved: ModeMove) {
+    match op.hand_back_lighting(order, moved) {
         Ok(job) => job.detach(),
         Err(error) => warn!(?error, "could not start the lighting hand-back"),
     }
@@ -1868,6 +1888,54 @@ mod tests {
         (writes, op, receivers, signal)
     }
 
+    /// A move of the keyboard published at `op`'s route to `mode`.
+    fn moved(op: &DeviceOp, mode: openlogi_core::hid::OnboardMode) -> ModeMove {
+        let keyboard = op.access.registry.lookup(&op.route);
+        ModeMove::through(&keyboard.expect("the keyboard is published"), mode)
+    }
+
+    /// The keyboard that moved can be replaced while its repaint or hand-back
+    /// waits. The replacement did not move, so nothing is written to it, and
+    /// its own lighting stays claimed.
+    #[tokio::test]
+    async fn a_mode_move_writes_nothing_to_a_replacement() {
+        use crate::test_support::RgbWrite;
+        use openlogi_core::hid::OnboardMode;
+        let (gone, op, _receivers, _signal) = rgb_keyboard("move-replaced", || {}).await;
+        let to_host = moved(&op, OnboardMode::Host);
+        let to_onboard = moved(&op, OnboardMode::Onboard);
+        let replacement =
+            crate::test_support::publish_rgb_keyboard(&op.access.registry, op.route.clone(), || {});
+        let replacement = bounded("publishing the replacement", replacement).await;
+        let order = WriteOrder::default();
+        let lighting = |moved| {
+            let order = order.request(&op.route);
+            let keyboard = op.access.op(&op.route);
+            keyboard.lighting(&HOST_WHITE, order, moved).unwrap()
+        };
+        let not_found = Err(WriteError::DeviceNotFound);
+        let repaint = lighting(Some(to_host)).finish();
+        assert_eq!(bounded("the stale repaint", repaint).await, not_found);
+        assert_eq!(*replacement.lock().unwrap(), []);
+
+        bounded("the replacement's own paint", lighting(None).finish())
+            .await
+            .unwrap();
+        let painted = [RgbWrite::Claim, RgbWrite::Paint([255, 255, 255])];
+        assert_eq!(*replacement.lock().unwrap(), painted);
+        let hand_back = op
+            .access
+            .op(&op.route)
+            .hand_back_lighting(order.request(&op.route), to_onboard)
+            .unwrap();
+        assert_eq!(
+            bounded("the stale hand-back", hand_back.finish()).await,
+            not_found
+        );
+        assert_eq!(*replacement.lock().unwrap(), painted);
+        assert_eq!(*gone.lock().unwrap(), []);
+    }
+
     /// The repaint of a keyboard entering host mode still waits when the
     /// keyboard is back in onboard mode: it must not paint over the effect.
     #[tokio::test]
@@ -1880,12 +1948,15 @@ mod tests {
         let repaint = op
             .access
             .op(&op.route)
-            .lighting(&HOST_WHITE, order.request(&op.route))
+            .lighting(&HOST_WHITE, order.request(&op.route), None)
             .unwrap();
         let hand_back = op
             .access
             .op(&op.route)
-            .hand_back_lighting(order.request(&op.route))
+            .hand_back_lighting(
+                order.request(&op.route),
+                moved(&op, openlogi_core::hid::OnboardMode::Onboard),
+            )
             .unwrap();
         drop(held);
         assert_eq!(
@@ -1918,7 +1989,7 @@ mod tests {
         let repaint = op
             .access
             .op(&op.route)
-            .lighting(&HOST_WHITE, order.request(&op.route))
+            .lighting(&HOST_WHITE, order.request(&op.route), None)
             .unwrap();
         tokio::task::spawn_blocking(move || started.recv_timeout(Duration::from_secs(10)))
             .await
@@ -1927,7 +1998,10 @@ mod tests {
         let hand_back = op
             .access
             .op(&op.route)
-            .hand_back_lighting(order.request(&op.route))
+            .hand_back_lighting(
+                order.request(&op.route),
+                moved(&op, openlogi_core::hid::OnboardMode::Onboard),
+            )
             .unwrap();
         go.send(()).unwrap();
         bounded("the repaint", repaint.finish()).await.unwrap();
