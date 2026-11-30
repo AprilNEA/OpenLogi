@@ -29,50 +29,55 @@ impl ActionRingDrop {
             Self::After(slot) => slot.clockwise(1),
         }
     }
+
+    /// The slot that `slot`'s entry ends up in when the entry dragged from
+    /// `from` is dropped here, whether or not either slot holds anything. A
+    /// swap trades `from` with its target; an insert carries `from`'s entry
+    /// to its landing and shifts every slot it passes one step back toward
+    /// `from`. Over all eight slots this is a permutation of the ring.
+    #[must_use]
+    pub fn destination(self, from: ActionRingSlot, slot: ActionRingSlot) -> ActionRingSlot {
+        let landing = self.landing(from);
+        if slot == from {
+            return landing;
+        }
+        match self {
+            Self::Onto(target) if slot == target => from,
+            Self::Onto(_) => slot,
+            Self::After(_) => {
+                let span = from.clockwise_steps_to(landing);
+                let passed = from.clockwise_steps_to(slot);
+                if span <= HALF_TURN && passed <= span {
+                    slot.clockwise(ActionRingSlot::ALL.len() - 1)
+                } else if span > HALF_TURN && passed >= span {
+                    slot.clockwise(1)
+                } else {
+                    slot
+                }
+            }
+        }
+    }
 }
 
 impl ActionRingLayout {
     /// This layout after `from`'s entry, icon and label included, is dropped
-    /// at `target`. Returns `None` when `from` is empty or the drop changes
-    /// nothing, so a caller saves only real changes.
+    /// at `target`, each entry carried to its
+    /// [`destination`](ActionRingDrop::destination). Returns `None` when
+    /// `from` is empty or the drop changes nothing, so a caller saves only
+    /// real changes.
     #[must_use]
     pub fn moved(&self, from: ActionRingSlot, target: ActionRingDrop) -> Option<Self> {
         if !self.slots.contains_key(&from) {
             return None;
         }
-        let mut moved = self.clone();
-        match target {
-            ActionRingDrop::Onto(slot) => moved.swap(from, slot),
-            ActionRingDrop::After(_) => moved.walk(from, target.landing(from)),
-        }
-        (moved != *self).then_some(moved)
-    }
-
-    /// Carry `from`'s entry to `to` one neighbour at a time along the shorter
-    /// arc, so every slot it passes shifts one step back toward `from`.
-    fn walk(&mut self, from: ActionRingSlot, to: ActionRingSlot) {
-        let step = if from.clockwise_steps_to(to) <= HALF_TURN {
-            1
-        } else {
-            ActionRingSlot::ALL.len() - 1
+        let moved = Self {
+            slots: self
+                .slots
+                .iter()
+                .map(|(slot, entry)| (target.destination(from, *slot), entry.clone()))
+                .collect(),
         };
-        let mut at = from;
-        while at != to {
-            let next = at.clockwise(step);
-            self.swap(at, next);
-            at = next;
-        }
-    }
-
-    fn swap(&mut self, a: ActionRingSlot, b: ActionRingSlot) {
-        let first = self.slots.remove(&a);
-        let second = self.slots.remove(&b);
-        if let Some(entry) = first {
-            self.slots.insert(b, entry);
-        }
-        if let Some(entry) = second {
-            self.slots.insert(a, entry);
-        }
+        (moved != *self).then_some(moved)
     }
 }
 
@@ -252,6 +257,28 @@ mod tests {
         for from in ActionRingSlot::ALL {
             for target in ActionRingSlot::ALL {
                 assert_eq!(ActionRingDrop::Onto(target).landing(from), target);
+            }
+        }
+    }
+
+    /// Every drop, from every slot onto every target, moves each entry to a
+    /// different slot than any other entry, and sends the dragged one to its
+    /// landing.
+    #[test]
+    fn every_drop_permutes_the_ring() {
+        for from in ActionRingSlot::ALL {
+            for over in ActionRingSlot::ALL {
+                for target in [ActionRingDrop::Onto(over), ActionRingDrop::After(over)] {
+                    let mut destinations =
+                        ActionRingSlot::ALL.map(|slot| target.destination(from, slot));
+                    assert_eq!(destinations[from.index()], target.landing(from));
+                    destinations.sort_unstable();
+                    assert_eq!(
+                        destinations,
+                        ActionRingSlot::ALL,
+                        "{from:?} dropped {target:?} sends two entries to one slot"
+                    );
+                }
             }
         }
     }
