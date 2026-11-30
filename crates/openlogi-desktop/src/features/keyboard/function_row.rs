@@ -50,8 +50,8 @@ use super::editors::{
 };
 use crate::app::{glow_canvas, keyboard_glow};
 use crate::features::binding_editor::{
-    PickFn, action_icon_path, action_rows, compact_panel, divider, editor_scroll_list,
-    editor_section,
+    ActionOffer, PickFn, action_icon_path, action_rows_with, compact_panel, divider,
+    editor_scroll_list, editor_section,
 };
 use crate::features::mouse::geometry::asset_dimensions_for_png;
 use crate::features::profiles::profile_name;
@@ -1177,7 +1177,7 @@ fn key_slots_from_layouts(
     state: Option<&AppState>,
     scope: KeyEditScope,
 ) -> Vec<KeySlot> {
-    let key_actions = state.map(AppState::keypad_key_actions).unwrap_or_default();
+    let key_actions = state.map_or_else(Default::default, AppState::keypad_key_actions);
     // Nine-button presses run the M1 slots whatever profile was last edited.
     let g_profile = match scope.gaming_mode {
         GamingKeyMode::Profiles => scope.g_profile,
@@ -2066,7 +2066,23 @@ fn panel_action_rows(
     view: &Entity<FunctionRowView>,
     pal: &Palette,
 ) -> Vec<gpui::Div> {
-    let mut children = action_rows("panel-action", current, on_pick, *pal);
+    // A function key binds globally, so the agent cannot tell which keyboard
+    // pressed it; every other target belongs to its device.
+    let hidden: &[Action] = match target {
+        KeyTarget::FunctionKey(_) => &Action::NEEDS_FIRING_DEVICE,
+        _ => &[],
+    };
+    let mut children = action_rows_with(
+        "panel-action",
+        current,
+        "",
+        ActionOffer {
+            hidden,
+            ..ActionOffer::default()
+        },
+        on_pick,
+        *pal,
+    );
 
     let power_user_actions: &[(PowerUserKind, SharedString, &'static str)] = &[
         (
