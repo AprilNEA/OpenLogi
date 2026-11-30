@@ -99,7 +99,7 @@ pub fn load_registry(source: Option<AssetSource>) -> Result<AssetRegistry> {
     // `OPENLOGI_FORCE_DEPOT` names a depot with no device behind it, so it has
     // no target to ride in on. It belongs to whoever loads the registry — and
     // `ext = 0` gets its base PNG.
-    if let Ok(forced) = std::env::var("OPENLOGI_FORCE_DEPOT")
+    if let Ok(forced) = std::env::var(openlogi_core::env::FORCE_DEPOT)
         && let Some(entry) = registry.index().devices.get(&forced).cloned()
         && let Err(e) = sync_depot(registry.client(), &cache_root, &forced, &entry, 0)
     {
@@ -155,7 +155,8 @@ fn sync_depot(
     // Baseline: hotspot metadata + manifest + hero render, in whichever
     // schema this depot ships (`*_core` or the bare names). Manifest is
     // fetched here so the variant lookup below has something to consult.
-    for name in entry.baseline_files() {
+    let mut fetched = entry.baseline_files();
+    for name in &fetched {
         fetch_to_cache(client, &entry.asset_path, &dir, entry, name)?;
     }
 
@@ -163,33 +164,34 @@ fn sync_depot(
     // points `device_buttons_image` at a distinct side view. Fetch it only
     // when the registry lists it so front-only devices don't 404; failure
     // is non-fatal (the GUI falls back to the hero render).
-    if let Some(side) = entry.preferred_file(&BUTTONS_RENDER_FILES)
-        && let Err(e) = fetch_to_cache(client, &entry.asset_path, &dir, entry, side)
-    {
-        warn!(depot, error = %e, "buttons render fetch failed");
+    if let Some(side) = entry.preferred_file(&BUTTONS_RENDER_FILES) {
+        match fetch_to_cache(client, &entry.asset_path, &dir, entry, side) {
+            Ok(()) => fetched.push(side),
+            Err(e) => warn!(depot, error = %e, "buttons render fetch failed"),
+        }
     }
 
-    // Optional second pass: download the manifest-mapped render PNGs — the
+    // Optional second pass: download the manifest-mapped resources — the
     // colour variant matching the device's `extended_model_id` for the front
-    // (carousel) and side / buttons (mouse-model) views, plus the camera hero
+    // (gallery) and side / buttons (mouse-model) views, the camera hero
     // (`device_camera_image` — camera depots ship no bare `front*.png`, so the
-    // baseline fetch above brings no render for them at all). Failure is
-    // non-fatal — `AssetResolver.load_files` falls back to whatever landed.
+    // baseline fetch above brings no render for them at all), and this
+    // variant's hotspot metadata (`image_metadata`, the only place a depot
+    // with handed variants names its metadata file). Failure is non-fatal —
+    // `AssetResolver.load_files` falls back to whatever landed.
     let manifest_path = dir.join("manifest.json");
     for resource_key in [
         "device_image",
         "device_buttons_image",
+        super::SIDE_VIEW_KEY,
         "device_camera_image",
+        "image_metadata",
     ] {
-        let Some(variant) =
-            pick_variant_filename(&manifest_path, &entry.model_id, ext, resource_key)
+        let Some(variant) = pick_variant_filename(&manifest_path, entry, depot, ext, resource_key)
         else {
             continue;
         };
-        if matches!(
-            variant.as_str(),
-            "front_core.png" | "front.png" | "side_core.png" | "side.png"
-        ) {
+        if fetched.contains(&variant.as_str()) {
             continue;
         }
         if let Err(e) = fetch_to_cache(client, &entry.asset_path, &dir, entry, &variant) {
@@ -230,9 +232,14 @@ fn fetch_to_cache(
 /// needed for depots whose base render isn't a baseline `front*.png` (the
 /// caller's skip list keeps already-fetched baseline names from re-fetching).
 /// `None` when the manifest is missing, malformed, or lacks the variant.
+///
+/// Every model id the depot answers to is tried as the variant base, the
+/// same way the resolver does: a manifest is keyed on whichever pid Logi
+/// authored it against, which isn't always the index primary.
 fn pick_variant_filename(
     manifest_path: &Path,
-    base_model_id: &str,
+    entry: &DeviceEntry,
+    depot: &str,
     ext: u8,
     resource_key: &str,
 ) -> Option<String> {
@@ -242,9 +249,13 @@ fn pick_variant_filename(
     let manifest = DepotManifest::load_from(manifest_path)
         .map_err(|e| warn!(error = %e, path = %manifest_path.display(), "manifest unreadable"))
         .ok()?;
-    manifest
-        .resource_for_variant(base_model_id, ext, resource_key)
-        .map(str::to_string)
+    let candidates = super::images::candidate_manifest_bases(entry, depot);
+    for base in candidates {
+        if let Some(src) = manifest.resource_for_variant(&base, ext, resource_key) {
+            return Some(src.to_string());
+        }
+    }
+    None
 }
 
 /// A manual asset action requested from the Settings → Assets tab, pushed to
@@ -267,7 +278,7 @@ impl gpui::Global for AssetControl {}
 /// The source one sync session should use: an `OPENLOGI_ASSETS` override wins,
 /// otherwise the user's saved preference.
 pub(crate) fn selected_source(preference: AssetSourcePreference) -> Option<AssetSource> {
-    let server = std::env::var("OPENLOGI_ASSETS").ok();
+    let server = std::env::var(openlogi_core::env::ASSETS).ok();
     source_for_sync(preference, server.as_deref())
 }
 
@@ -303,6 +314,101 @@ mod tests {
     use super::{AssetTarget, model_key, source_for_sync};
     use openlogi_assets::AssetSource;
     use openlogi_core::config::AssetSourcePreference;
+
+    #[test]
+    fn g512_sync_fetches_metadata_not_in_the_baseline() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+
+        let root = tempfile::tempdir().expect("asset root");
+        let dir = root.path().join("g513");
+        std::fs::create_dir(&dir).unwrap();
+        let metadata = br#"{"images":[]}"#;
+        let mut entry = openlogi_assets::DeviceEntry {
+            model_id: "c33c".into(),
+            model_ids: Vec::new(),
+            display_name: "G513".into(),
+            kind: "keyboard".into(),
+            asset_path: "assets/g513/".into(),
+            files: Vec::new(),
+        };
+        for (name, bytes) in [
+            ("manifest.json", br#"{"devices":[{"modelId":"g512_ext6","resources":[{"key":"image_metadata","src":"metadata.json"}]}]}"#.as_slice()),
+            ("metadata_full.json", br#"{"images":[]}"#.as_slice()),
+            ("metadata.json", metadata.as_slice()),
+        ] {
+            entry.files.push(openlogi_assets::FileEntry {
+                name: name.into(),
+                sha256: openlogi_assets::http::sha256_hex(bytes),
+                bytes: bytes.len() as u64,
+            });
+            if name != "metadata.json" {
+                std::fs::write(dir.join(name), bytes).unwrap();
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while stream.read(&mut byte).unwrap() != 0 {
+                request.push(byte[0]);
+                if request.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            if !request.is_empty() {
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    metadata.len()
+                )
+                .unwrap();
+                stream.write_all(metadata).unwrap();
+            }
+            request
+        });
+        let client = openlogi_assets::http::AssetClient::new(&format!("http://{address}"));
+        super::sync_depot(&client, root.path(), "g513", &entry, 6).unwrap();
+        // Release the server even when a regression skips the HTTP request.
+        drop(TcpStream::connect(address));
+        let request = server.join().unwrap();
+        assert!(request.starts_with(b"GET /assets/g513/metadata.json "));
+        assert_eq!(std::fs::read(dir.join("metadata.json")).unwrap(), metadata);
+    }
+
+    #[test]
+    fn g512_photo_and_metadata_are_selected_for_download() {
+        let root = tempfile::tempdir().expect("asset root");
+        let manifest = root.path().join("manifest.json");
+        std::fs::write(
+            &manifest,
+            r#"{"devices":[{"modelId":"g512_ext6","resources":[{"key":"device_image","src":"front_ext6.png"},{"key":"image_metadata","src":"metadata.json"}]}]}"#,
+        )
+        .unwrap();
+        let entry = openlogi_assets::DeviceEntry {
+            model_id: "c33c".into(),
+            model_ids: Vec::new(),
+            display_name: "G513".into(),
+            kind: "keyboard".into(),
+            asset_path: "assets/g513/".into(),
+            files: Vec::new(),
+        };
+        for (key, expected) in [
+            ("device_image", "front_ext6.png"),
+            ("image_metadata", "metadata.json"),
+        ] {
+            assert_eq!(
+                super::pick_variant_filename(&manifest, &entry, "g513", 6, key).as_deref(),
+                Some(expected)
+            );
+            assert_eq!(
+                super::pick_variant_filename(&manifest, &entry, "g513", 5, key),
+                None
+            );
+        }
+    }
 
     #[test]
     fn automatic_preference_races_the_built_in_sources() {

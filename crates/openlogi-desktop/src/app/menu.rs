@@ -2,18 +2,29 @@
 //!
 //! GPUI's menu support is driven by registered actions + a `Keymap`: the
 //! platform layer reads bindings via `cx.set_menus` and stamps the matching
-//! `keyEquivalent` onto each `NSMenuItem`. App-level actions (Hide, Quit)
-//! get global listeners; window-level actions (Close, Minimize, Zoom) are
-//! attached to window root views.
+//! `keyEquivalent` onto each `NSMenuItem`. Window-level actions wrap the Kit
+//! root, so both application content and overlays dispatch through them.
 //!
 //! On Linux/Windows the menus + key bindings are stored but never surfaced
 //! in a top-of-screen bar — calling `install` there is a harmless no-op.
 
-use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, actions};
+use gpui::{
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, KeyBinding, Menu, MenuItem,
+    OsAction, ParentElement as _, Render, Styled as _, Window, actions, div,
+};
+use gpui_kit::base::{Root, RootPlugin};
+use gpui_kit::component::input;
 use openlogi_core::brand::{HELP_URL, RELEASES_URL, REPO_URL};
 use url::Url;
 
 use crate::state::AppState;
+use crate::ui::battery::value_label;
+
+/// Keymap context installed on the main application surface.
+pub(crate) const APP_KEY_CONTEXT: &str = "OpenLogi";
+/// Key context of the small task windows (Add Device, update consent), where
+/// Escape answers the way their Cancel / Not now button does.
+pub(crate) const DIALOG_KEY_CONTEXT: &str = "OpenLogiDialog";
 
 actions!(
     openlogi,
@@ -24,12 +35,16 @@ actions!(
         BringAllToFront,
         /// Check for an application update.
         CheckForUpdates,
+        /// Dismiss a task window the way its Cancel / Not now button does.
+        Dismiss,
         /// Hide the OpenLogi window (macOS).
         Hide,
         /// Hide every other application (macOS).
         HideOthers,
         /// Minimize the active window.
         Minimize,
+        /// Return from device details to the device gallery.
+        NavigateBack,
         /// Open the About window.
         OpenAbout,
         /// Open the Add Device (pairing) window.
@@ -53,8 +68,34 @@ actions!(
     ]
 );
 
+struct WindowActions;
+
+impl Render for WindowActions {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+impl RootPlugin for WindowActions {
+    fn decorate(
+        &self,
+        surface: AnyElement,
+        _: &Root,
+        _: &mut Window,
+        _: &mut App,
+    ) -> impl IntoElement {
+        div()
+            .size_full()
+            .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_action(|_: &Minimize, window, _| window.minimize_window())
+            .on_action(|_: &Zoom, window, _| window.zoom_window())
+            .child(surface)
+    }
+}
+
 /// Wire global action handlers, key equivalents, and publish the menu bar.
 pub fn install(cx: &mut App) {
+    Root::register_plugin(cx, |_, _| WindowActions);
     #[cfg(target_os = "macos")]
     {
         cx.on_action(|_: &Hide, cx| cx.hide());
@@ -62,14 +103,6 @@ pub fn install(cx: &mut App) {
         cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     }
     cx.on_action(|_: &Quit, cx| cx.quit());
-    // Fallback for future windows that forget to attach a view-level
-    // CloseWindow handler. Existing window roots handle this directly so the
-    // focused window is removed during normal action dispatch.
-    cx.on_action(|_: &CloseWindow, cx| {
-        if let Some(handle) = cx.active_window() {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
-        }
-    });
     cx.on_action(|_: &OpenSettings, cx| crate::windows::settings::open(cx));
     cx.on_action(|_: &OpenAbout, cx| {
         crate::windows::settings::open_at(crate::windows::settings::SettingsPage::About, cx);
@@ -77,32 +110,45 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &OpenAddDevice, cx| crate::windows::add_device::open(cx));
     cx.on_action(|_: &BringAllToFront, cx| cx.activate(true));
     cx.on_action(|_: &CheckForUpdates, cx| check_for_updates(cx));
-    cx.on_action(|_: &OpenConfigFolder, cx| {
-        if let Ok(path) = openlogi_core::paths::config_dir()
-            && let Some(url) = file_url(&path)
-        {
-            cx.open_url(&url);
-        }
-    });
+    cx.on_action(|_: &OpenConfigFolder, cx| open_config_folder(cx));
     cx.on_action(|_: &OpenHelp, cx| cx.open_url(HELP_URL));
     cx.on_action(|_: &OpenLatestRelease, cx| cx.open_url(RELEASES_URL));
     cx.on_action(|_: &OpenRepository, cx| cx.open_url(REPO_URL));
 
+    // `secondary` is Cmd on macOS and Ctrl elsewhere; a bare `cmd` would be
+    // Super on Linux and Windows, which the window manager usually owns.
+    // Kit resolves that alias through the host-aware loader, not `new`.
+    let secondary_bindings: [(&str, Box<dyn gpui::Action>); 10] = [
+        ("secondary-q", Box::new(Quit)),
+        ("secondary-z", Box::new(input::Undo)),
+        ("secondary-shift-z", Box::new(input::Redo)),
+        ("secondary-x", Box::new(input::Cut)),
+        ("secondary-c", Box::new(input::Copy)),
+        ("secondary-v", Box::new(input::Paste)),
+        ("secondary-a", Box::new(input::SelectAll)),
+        ("secondary-m", Box::new(Minimize)),
+        ("secondary-w", Box::new(CloseWindow)),
+        ("secondary-,", Box::new(OpenSettings)),
+    ];
+    #[expect(
+        clippy::expect_used,
+        reason = "the bindings above are fixed, valid literals"
+    )]
+    let secondary_bindings = secondary_bindings
+        .into_iter()
+        .map(|(key, action)| {
+            KeyBinding::load(key, action, None, false, None, cx)
+                .expect("static application shortcuts are valid for the host OS")
+        })
+        .collect::<Vec<_>>();
+    cx.bind_keys(secondary_bindings);
     cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-z", gpui_component::input::Undo, None),
-        KeyBinding::new("cmd-shift-z", gpui_component::input::Redo, None),
-        KeyBinding::new("cmd-x", gpui_component::input::Cut, None),
-        KeyBinding::new("cmd-c", gpui_component::input::Copy, None),
-        KeyBinding::new("cmd-v", gpui_component::input::Paste, None),
-        KeyBinding::new("cmd-a", gpui_component::input::SelectAll, None),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-h", Hide, None),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-alt-h", HideOthers, None),
-        KeyBinding::new("cmd-m", Minimize, None),
-        KeyBinding::new("cmd-w", CloseWindow, None),
-        KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("alt-left", NavigateBack, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("escape", Dismiss, Some(DIALOG_KEY_CONTEXT)),
     ]);
 
     cx.set_menus(menus(cx));
@@ -115,13 +161,17 @@ pub fn rebuild(cx: &mut App) {
     cx.set_menus(menus(cx));
 }
 
-/// Run a manual update check and open Settings → Updates where its status is
-/// rendered. Shared by the app menu and agent tray IPC commands.
+/// Run a manual update check and show its progress: Sparkle in its own window,
+/// the built-in engine on Settings → Updates. Shared by the app menu, agent
+/// tray IPC commands and deep links.
 pub fn check_for_updates(cx: &mut App) {
-    if let Some(updater) = crate::platform::updater::shared(cx) {
+    let updater = crate::platform::updater::shared(cx);
+    if let Some(updater) = &updater {
         updater.update(cx, gpui_updater::Updater::check);
     }
-    crate::windows::settings::open_at(crate::windows::settings::SettingsPage::Updates, cx);
+    if !updater.is_some_and(|updater| updater.read(cx).is_driver_backed()) {
+        crate::windows::settings::open_at(crate::windows::settings::SettingsPage::Updates, cx);
+    }
 }
 
 fn menus(cx: &App) -> Vec<Menu> {
@@ -131,107 +181,110 @@ fn menus(cx: &App) -> Vec<Menu> {
             name: "OpenLogi".into(),
             disabled: false,
             items: vec![
-                MenuItem::action(tr!("About OpenLogi"), OpenAbout),
-                MenuItem::action(tr!("Check for Updates…"), CheckForUpdates),
+                MenuItem::action(tr!("about.about_openlogi"), OpenAbout),
+                MenuItem::action(tr!("updates.check_for_updates_dialog"), CheckForUpdates),
                 MenuItem::separator(),
-                MenuItem::action(tr!("Settings…"), OpenSettings),
-                #[cfg(target_os = "macos")]
-                MenuItem::separator(),
-                #[cfg(target_os = "macos")]
-                MenuItem::os_submenu("Services", gpui::SystemMenuType::Services),
+                MenuItem::action(tr!("app.settings_dialog"), OpenSettings),
                 #[cfg(target_os = "macos")]
                 MenuItem::separator(),
                 #[cfg(target_os = "macos")]
-                MenuItem::action(tr!("Hide OpenLogi"), Hide),
-                #[cfg(target_os = "macos")]
-                MenuItem::action(tr!("Hide Others"), HideOthers),
-                #[cfg(target_os = "macos")]
-                MenuItem::action(tr!("Show All"), ShowAll),
+                MenuItem::os_submenu(tr!("app.services"), gpui::SystemMenuType::Services),
                 #[cfg(target_os = "macos")]
                 MenuItem::separator(),
-                MenuItem::action(tr!("Quit OpenLogi"), Quit),
+                #[cfg(target_os = "macos")]
+                MenuItem::action(tr!("app.hide_openlogi"), Hide),
+                #[cfg(target_os = "macos")]
+                MenuItem::action(tr!("app.hide_others"), HideOthers),
+                #[cfg(target_os = "macos")]
+                MenuItem::action(tr!("common.show_all"), ShowAll),
+                #[cfg(target_os = "macos")]
+                MenuItem::separator(),
+                MenuItem::action(tr!("app.quit_openlogi"), Quit),
             ],
         },
         Menu {
-            name: tr!("Edit"),
+            name: tr!("common.edit"),
             disabled: false,
             items: vec![
-                MenuItem::os_action(tr!("Undo"), gpui_component::input::Undo, OsAction::Undo),
-                MenuItem::os_action(tr!("Redo"), gpui_component::input::Redo, OsAction::Redo),
+                MenuItem::os_action(tr!("common.undo"), input::Undo, OsAction::Undo),
+                MenuItem::os_action(tr!("common.redo"), input::Redo, OsAction::Redo),
                 MenuItem::separator(),
-                MenuItem::os_action(tr!("Cut"), gpui_component::input::Cut, OsAction::Cut),
-                MenuItem::os_action(tr!("Copy"), gpui_component::input::Copy, OsAction::Copy),
-                MenuItem::os_action(tr!("Paste"), gpui_component::input::Paste, OsAction::Paste),
+                MenuItem::os_action(tr!("common.cut"), input::Cut, OsAction::Cut),
+                MenuItem::os_action(tr!("common.copy"), input::Copy, OsAction::Copy),
+                MenuItem::os_action(tr!("common.paste"), input::Paste, OsAction::Paste),
                 MenuItem::separator(),
                 MenuItem::os_action(
-                    tr!("Select All"),
-                    gpui_component::input::SelectAll,
+                    tr!("common.select_all"),
+                    input::SelectAll,
                     OsAction::SelectAll,
                 ),
             ],
         },
         Menu {
-            name: tr!("View"),
+            name: tr!("common.view"),
             disabled: false,
             items: vec![
-                MenuItem::action(tr!("Settings…"), OpenSettings),
-                MenuItem::action(tr!("About OpenLogi"), OpenAbout),
+                MenuItem::action(tr!("app.settings_dialog"), OpenSettings),
+                MenuItem::action(tr!("about.about_openlogi"), OpenAbout),
                 MenuItem::separator(),
-                MenuItem::action(tr!("Open Configuration Folder"), OpenConfigFolder),
+                MenuItem::action(tr!("app.open_configuration_folder"), OpenConfigFolder),
             ],
         },
         Menu {
-            name: tr!("Device"),
+            name: tr!("device.device"),
             disabled: false,
             items: device_menu_items(cx),
         },
         Menu {
-            name: tr!("Window"),
+            name: tr!("app.window"),
             disabled: false,
             items: vec![
-                MenuItem::action(tr!("Close Window"), CloseWindow),
+                MenuItem::action(tr!("common.close_window"), CloseWindow),
                 MenuItem::separator(),
-                MenuItem::action(tr!("Minimize"), Minimize),
-                MenuItem::action(tr!("Zoom"), Zoom),
+                MenuItem::action(tr!("common.minimize"), Minimize),
+                MenuItem::action(tr!("common.zoom"), Zoom),
                 MenuItem::separator(),
-                MenuItem::action(tr!("Bring All to Front"), BringAllToFront),
+                MenuItem::action(tr!("app.bring_all_to_front"), BringAllToFront),
             ],
         },
         Menu {
-            name: tr!("Help"),
+            name: tr!("common.help"),
             disabled: false,
             items: vec![
-                MenuItem::action(tr!("OpenLogi Help"), OpenHelp),
+                MenuItem::action(tr!("about.openlogi_help"), OpenHelp),
                 MenuItem::separator(),
-                MenuItem::action(tr!("Open GitHub Repository"), OpenRepository),
-                MenuItem::action(tr!("Latest Release"), OpenLatestRelease),
+                MenuItem::action(tr!("about.open_github_repository"), OpenRepository),
+                MenuItem::action(tr!("about.latest_release"), OpenLatestRelease),
             ],
         },
     ]
 }
 
 fn device_menu_items(cx: &App) -> Vec<MenuItem> {
+    let state = AppState::try_read(cx);
+    // Pairing runs in the agent: like the window's Add Device buttons, the
+    // item waits for a live link. The menu follows the link because every
+    // `StateEvent::AgentChanged` republishes it.
+    let agent_live = state.is_some_and(super::widgets::agent_live);
     let mut items = vec![
-        MenuItem::action(tr!("Add Device…"), OpenAddDevice),
+        MenuItem::action(tr!("pairing.add_device_dialog"), OpenAddDevice).disabled(!agent_live),
         MenuItem::separator(),
     ];
 
-    match cx.try_global::<AppState>() {
-        Some(state) if !state.device_list.is_empty() => {
-            for record in &state.device_list {
+    match state {
+        Some(state) if !state.devices().is_empty() => {
+            for record in state.devices() {
                 let title = match &record.battery {
-                    Some(battery) if crate::app::battery_charging_no_reading(battery) => {
-                        format!("{} · {}", record.display_name, tr!("Charging"))
-                    }
-                    Some(battery) => format!("{} · {}%", record.display_name, battery.percentage),
+                    Some(battery) => format!("{} · {}", record.display_name, value_label(battery)),
                     None => record.display_name.clone(),
                 };
                 items.push(MenuItem::action(title, gpui::NoAction).disabled(true));
             }
         }
         _ => {
-            items
-                .push(MenuItem::action(tr!("No devices connected"), gpui::NoAction).disabled(true));
+            items.push(
+                MenuItem::action(tr!("device.no_devices_connected"), gpui::NoAction).disabled(true),
+            );
         }
     }
 
@@ -240,4 +293,21 @@ fn device_menu_items(cx: &App) -> Vec<MenuItem> {
 
 pub(crate) fn file_url(path: &std::path::Path) -> Option<String> {
     Url::from_file_path(path).ok().map(Into::into)
+}
+
+/// Reveal the user's configuration directory in the OS file manager.
+///
+/// Every in-window button that offers this calls here directly instead of
+/// dispatching [`OpenConfigFolder`]. `App::dispatch_action` routes through
+/// the *active* window and drops the action when that window cannot be
+/// resolved — it logs "window not found" and swallows the error — which left
+/// the button on the fail-closed configuration-error screen doing nothing at
+/// all. Only the menu bar, which has no view to call from, goes through the
+/// action.
+pub(crate) fn open_config_folder(cx: &mut App) {
+    if let Ok(path) = openlogi_core::paths::config_dir()
+        && let Some(url) = file_url(&path)
+    {
+        cx.open_url(&url);
+    }
 }
