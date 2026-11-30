@@ -608,22 +608,9 @@ fn is_generated_xdg_autostart(contents: &str) -> bool {
     contents == render_xdg_autostart()
 }
 
-/// A torn copy at the final path before staging landed — a strict prefix of
-/// [`render_xdg_autostart`] that still carries our markers, not a generic
-/// `[Desktop Entry]` stub another tool might write.
-fn is_truncated_generated_xdg_autostart(contents: &str) -> bool {
-    let want = render_xdg_autostart();
-    !contents.is_empty()
-        && contents.len() < want.len()
-        && want.starts_with(contents)
-        && (contents.contains("OpenLogi Agent")
-            || contents.contains(UNIT_NAME)
-            || contents.contains("systemctl --user start"))
-}
-
 /// Whether reconcile may overwrite or remove the file at `contents`.
 fn may_replace_xdg_autostart(contents: &str) -> bool {
-    is_generated_xdg_autostart(contents) || is_truncated_generated_xdg_autostart(contents)
+    is_generated_xdg_autostart(contents)
 }
 
 /// Reconcile the XDG autostart desktop entry with `enabled`.

@@ -642,21 +642,29 @@ fn xdg_autostart_reconcile_writes_and_removes_generated_entry() {
 }
 
 #[test]
-fn xdg_autostart_repairs_truncated_generated_entry() {
-    let dir = TempDir::new("xdg-truncated");
+fn xdg_autostart_preserves_removed_trailing_directive() {
+    let dir = TempDir::new("xdg-trailing-edit");
     let entry = dir.path("autostart/openlogi-agent.desktop");
     std::fs::create_dir_all(entry.parent().unwrap()).expect("autostart dir");
     let generated = render_xdg_autostart();
-    let torn = generated
+    let edited = generated
         .strip_suffix("NoDisplay=true\n")
         .expect("trim final line");
-    assert!(is_truncated_generated_xdg_autostart(torn));
-    std::fs::write(&entry, torn).expect("write torn entry");
+    assert!(!is_generated_xdg_autostart(edited));
+    std::fs::write(&entry, edited).expect("write edited entry");
 
-    reconcile_xdg_autostart_at(&entry, true).expect("enable repairs torn entry");
+    reconcile_xdg_autostart_at(&entry, true).expect("enable leaves hand-edited entry");
     assert_eq!(
-        std::fs::read_to_string(&entry).expect("entry repaired"),
-        render_xdg_autostart()
+        std::fs::read_to_string(&entry).expect("entry preserved"),
+        edited,
+        "reconcile while enabled must not overwrite a hand-edited entry"
+    );
+
+    reconcile_xdg_autostart_at(&entry, false).expect("disable leaves hand-edited entry");
+    assert_eq!(
+        std::fs::read_to_string(&entry).expect("entry still present"),
+        edited,
+        "reconcile while disabled must not remove a hand-edited entry"
     );
 }
 
