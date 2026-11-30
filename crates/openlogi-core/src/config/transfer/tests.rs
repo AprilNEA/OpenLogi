@@ -277,6 +277,70 @@ fn unmeasured_controls_leave_every_hardware_setting_out() {
     assert_eq!(transfer.settings.smartshift, None);
 }
 
+/// Back held to scroll sideways, the way the editor saves it.
+const WHEEL_HOLD_BACK: &str = r#"
+[bindings.Back]
+click = "Copy"
+wheel = "HorizontalScroll"
+"#;
+
+#[test]
+fn transfer_leaves_out_wheel_hold_without_measured_support() {
+    let source = device(WHEEL_HOLD_BACK);
+    // An MX Master 3 whose Back and Forward report no raw wheel.
+    let without_raw_wheel = mouse(mx_master());
+    let unmeasured = TransferTarget {
+        kind: Some(DeviceKind::Mouse),
+        capabilities: None,
+        invertible_wheel: false,
+    };
+
+    for (target, reason) in [
+        (without_raw_wheel, SkipReason::NoWheelHold),
+        (unmeasured, SkipReason::NotMeasured),
+    ] {
+        let transfer = transfer_settings(&source, &DeviceConfig::default(), target);
+
+        assert!(transfer.is_empty(), "{:?}", transfer.changed);
+        assert_eq!(
+            transfer.skipped,
+            [SkippedItem {
+                item: TransferItem::Button(ButtonId::Back),
+                reason,
+            }]
+        );
+        assert_eq!(transfer.settings.bindings.get(&ButtonId::Back), None);
+    }
+}
+
+#[test]
+fn wheel_hold_needs_back_or_forward_with_raw_wheel() {
+    // A hand-edited file can store a wheel hold on any button; only Back and
+    // Forward can hold the wheel.
+    let source = device(&format!(
+        "{WHEEL_HOLD_BACK}\n[bindings.MiddleClick]\nclick = \"Paste\"\nwheel = \"HorizontalScroll\""
+    ));
+    let target = mouse(Capabilities {
+        virtual_thumbwheel: true,
+        ..mx_master()
+    });
+    let transfer = transfer_settings(&source, &DeviceConfig::default(), target);
+
+    assert_eq!(transfer.changed, [TransferItem::Button(ButtonId::Back)]);
+    assert_eq!(
+        transfer.skipped,
+        [SkippedItem {
+            item: TransferItem::Button(ButtonId::MiddleClick),
+            reason: SkipReason::NoWheelHold,
+        }]
+    );
+    assert_eq!(
+        transfer.settings.bindings.get(&ButtonId::Back),
+        device(WHEEL_HOLD_BACK).bindings.get(&ButtonId::Back)
+    );
+    assert_eq!(transfer.settings.bindings.get(&ButtonId::MiddleClick), None);
+}
+
 #[test]
 fn a_source_that_only_binds_a_button_keeps_the_targets_scroll_options() {
     let target = device(

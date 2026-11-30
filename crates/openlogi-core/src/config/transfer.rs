@@ -64,6 +64,8 @@ pub enum SkipReason {
     NoThumbwheel,
     /// The target's DPI button has no gestures.
     NoDpiGestures,
+    /// The target cannot scroll sideways while Back or Forward is held.
+    NoWheelHold,
     /// The target cannot reverse its wheel.
     NoScrollInversion,
     /// The target's wheel has no high-resolution mode.
@@ -404,6 +406,14 @@ impl Transfer<'_> {
         let is_mouse = self.facts.kind == Some(DeviceKind::Mouse);
         if is_mouse && !is_mouse_control(button) {
             return Some(SkipReason::NotOnAMouse);
+        }
+        // Holding the wheel needs Back or Forward with measured raw-wheel
+        // reporting, the same test the editor applies before offering it.
+        if binding.is_some_and(Binding::is_wheel_hold) {
+            return self.gap(
+                |c| button.supports_wheel_hold() && c.virtual_thumbwheel,
+                SkipReason::NoWheelHold,
+            );
         }
         match button {
             ButtonId::HapticPanel => self.gap(|c| c.haptic_panel, SkipReason::NoHapticPanel),

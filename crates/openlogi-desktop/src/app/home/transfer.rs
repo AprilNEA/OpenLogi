@@ -377,6 +377,7 @@ fn skipped_label(skipped: &SkippedItem) -> SharedString {
         SkipReason::NoHapticPanel => tr!("device.copy_settings_no_haptic_panel"),
         SkipReason::NoThumbwheel => tr!("device.copy_settings_no_thumbwheel"),
         SkipReason::NoDpiGestures => tr!("device.copy_settings_no_dpi_gestures"),
+        SkipReason::NoWheelHold => tr!("device.copy_settings_no_wheel_hold"),
         SkipReason::NoScrollInversion => tr!("device.copy_settings_no_scroll_inversion"),
         SkipReason::NoHiresWheel => tr!("device.copy_settings_no_hires_wheel"),
         SkipReason::NoDpi => tr!("device.copy_settings_no_dpi"),
