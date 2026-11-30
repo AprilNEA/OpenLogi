@@ -422,7 +422,6 @@ fn record_posted_cg_event(event: &CGEvent) {
     let keycode = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
     let down = match event.get_type() {
         CGEventType::KeyDown => true,
-        CGEventType::KeyUp => false,
         CGEventType::FlagsChanged => event.get_flags().contains(match keycode {
             0x37 => CGEventFlags::CGEventFlagCommand,
             0x38 => CGEventFlags::CGEventFlagShift,

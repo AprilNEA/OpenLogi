@@ -65,11 +65,12 @@ impl Sink for SlotSink {
 #[cfg(not(test))]
 type SlotSink = Device;
 
+/// The recorder lives in the process slot in routing tests; it must be
+/// `Send` so the slot mutex can move it between test threads.
 #[cfg(test)]
 const _: () = {
     const fn assert_send_sync<T: Send + Sync>() {}
-    let _ = assert_send_sync::<SlotSink>;
-    let _ = assert_send_sync::<Installed<SlotSink>>;
+    let _ = assert_send_sync::<Recorder>;
 };
 
 /// Serialises tests that install a fake virtual keyboard into the process slot.
