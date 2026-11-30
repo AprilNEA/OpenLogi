@@ -49,6 +49,7 @@ fn g700_key() -> String {
         .pop()
         .expect("the G700 is a flash-bindings mouse")
         .config_key
+        .expect("a receiver G700 is keyed")
 }
 
 /// The page of the profile the settings app edits in these tests.
@@ -317,4 +318,40 @@ async fn a_profile_switched_on_the_mouse_is_synced_and_announced() {
     orch.follow_played_profile(&route, Some(1));
     assert_eq!(epoch(&orch), before + 1, "announced once");
     orch.shared.flash_writes.shutdown().await;
+}
+
+/// A G700 on its cable as the probe lists it: no model info, no receiver
+/// identity.
+fn wired_g700_inventory() -> DeviceInventory {
+    let mut inventory = g700_inventory(true);
+    inventory.receiver = ReceiverInfo {
+        name: "G700".into(),
+        vendor_id: 0x046d,
+        product_id: 0xc06b,
+        unique_id: None,
+    };
+    inventory.paired[0].slot = 0xff;
+    inventory.paired[0].wpid = None;
+    inventory
+}
+
+/// Nothing identifies a G700 on its cable beyond its route, so no bindings
+/// are kept for it — but it is a flash mouse all the same: its profiles,
+/// DPI and report rate, which live on the mouse, are served.
+#[test]
+fn a_wired_g700_is_a_flash_mouse_without_bindings() {
+    let mut orch = orchestrator(Config::default());
+    orch.refresh_inventory(&[wired_g700_inventory()], &[], false);
+    let [device] = orch.flash_devices.as_slice() else {
+        panic!("one flash mouse: {:?}", orch.flash_devices);
+    };
+    assert_eq!(device.config_key, None);
+    let route = device.route.clone();
+    assert!(matches!(route, openlogi_hid::DeviceRoute::Direct { .. }));
+    assert!(orch.is_flash_device(&route));
+    orch.read_flash_bindings(&route)
+        .expect("its flash state is served");
+    assert_eq!(orch.online_flash_routes(), std::slice::from_ref(&route));
+    assert!(orch.flash_requested.is_empty(), "no bindings to sync");
+    assert!(orch.flash_hook_bindings().is_empty());
 }
