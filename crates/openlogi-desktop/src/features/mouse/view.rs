@@ -694,7 +694,8 @@ fn held_on_mouse_label(flash: Option<&FlashView>, control: MouseControlId) -> Op
         | SlotNote::ByOpenLogi(_)
         | SlotNote::NoFreeButton
         | SlotNote::PrimaryKept
-        | SlotNote::Unavailable => return None,
+        | SlotNote::Unavailable
+        | SlotNote::DeviceAction => return None,
     };
     Some(BindingLabel::held_on_mouse(text))
 }

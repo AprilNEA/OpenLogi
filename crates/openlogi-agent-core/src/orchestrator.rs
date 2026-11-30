@@ -1065,13 +1065,18 @@ impl Orchestrator {
         // its events through untouched instead of applying remaps to a device
         // the user asked OpenLogi to leave alone.
         let flash_slot_bindings = self.flash_hook_bindings();
+        let flash_unlike_focus = self.flash_unlike_focus();
+        let (app, pointer_target) = self.mouse_context();
         if key.is_some_and(|k| !self.config.device_enabled(k)) {
             return HookMaps {
                 flash_slot_bindings,
+                flash_unlike_focus,
+                // A flash press still carries the pointer context its
+                // bindings were chosen for.
+                pointer: self.pointer_selection(None, app, pointer_target),
                 ..HookMaps::default()
             };
         }
-        let (app, pointer_target) = self.mouse_context();
         let pointer = self.pointer_selection(key, app, pointer_target);
         // The OS hook only sees standard HID buttons, whose defaults no
         // G-series layout changes, so this map needs no layout.
@@ -1106,6 +1111,7 @@ impl Orchestrator {
             selected_route: selected.and_then(|device| device.route.clone()),
             shift_bindings,
             flash_slot_bindings,
+            flash_unlike_focus,
             ..HookMaps::default()
         }
     }

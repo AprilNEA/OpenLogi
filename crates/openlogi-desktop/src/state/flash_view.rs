@@ -39,6 +39,10 @@ pub(crate) enum SlotNote {
     /// input hook cannot see the button the mouse would press for it, so
     /// the slot keeps what the mouse holds.
     Unavailable,
+    /// The configured action acts on the device OpenLogi selects, never this
+    /// mouse, and its flash cannot run it, so the slot keeps what the mouse
+    /// holds.
+    DeviceAction,
 }
 
 /// Where the mouse's flash stands, for the panel's status line.
@@ -117,6 +121,7 @@ fn flash_view(
             SlotIntent::Agent => Some(agent_note(button, state)),
             SlotIntent::Refused(RefusedSlot::PrimaryButton) => Some(SlotNote::PrimaryKept),
             SlotIntent::Refused(RefusedSlot::HookBlind) => Some(SlotNote::Unavailable),
+            SlotIntent::Refused(RefusedSlot::DeviceAction) => Some(SlotNote::DeviceAction),
             SlotIntent::Keep => held.map(|held| match held.action(host.modifiers) {
                 Some(action) => {
                     view.shown.insert(button, action);
@@ -284,6 +289,13 @@ mod tests {
             view.notes.get(&ButtonId::G7),
             Some(&SlotNote::ByOpenLogi(None))
         );
+    }
+
+    #[test]
+    fn an_action_on_the_selected_device_says_why_the_mouse_keeps_its_slot() {
+        let config = config(&[(ButtonId::G8, Action::ToggleSmartShift)]);
+        let view = flash_view(&config, Some(KEY), &G700, Some(&factory_state()), LINUX);
+        assert_eq!(view.notes.get(&ButtonId::G8), Some(&SlotNote::DeviceAction));
     }
 
     #[test]

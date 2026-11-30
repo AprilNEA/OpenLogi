@@ -339,11 +339,52 @@ pub const MOUSE_ONLY_FUNCTIONS: [Action; 4] = [
     Action::CycleOnboardProfiles,
 ];
 
-/// Whether the host can run `action` at all: neither a
+/// Whether the agent runs `action` against the device it selects rather
+/// than the one pressed: the DPI, pointer-speed and wheel-mode actions, the
+/// G-Shift layer, the keypad pages and the Easy-Switch channels. A flash
+/// mouse is never the device the agent selects — it reports no HID++ 2.0
+/// identity — so on its slots such an action would act on another device;
+/// it runs only where the flash runs it itself ([`FlashBinding::of_action`]).
+#[must_use]
+pub fn acts_on_selected_device(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::NextDpiPreset
+            | Action::PreviousDpiPreset
+            | Action::CycleDpiPresets
+            | Action::SetDpiPreset(_)
+            | Action::DpiShift
+            | Action::TogglePrecisionMode
+            | Action::ToggleSmartShift
+            | Action::GShift
+            | Action::NextKeypadPage
+            | Action::PreviousKeypadPage
+            | Action::EasySwitchChannel1
+            | Action::EasySwitchChannel2
+            | Action::EasySwitchChannel3
+    )
+}
+
+/// `binding` as the agent runs it for a flash slot: an action that would act
+/// on the selected device ([`acts_on_selected_device`]) does nothing.
+#[must_use]
+pub fn flash_hook_binding(binding: Binding) -> Binding {
+    binding.map_actions(|action| {
+        if acts_on_selected_device(&action) {
+            Action::None
+        } else {
+            action
+        }
+    })
+}
+
+/// Whether the host can run `action` for a flash slot: neither a
 /// [`MOUSE_ONLY_FUNCTIONS`] function nor a press of a numbered mouse button,
-/// which only the flash makes.
+/// which only the flash makes, nor an action on the selected device.
 fn host_runs(action: &Action) -> bool {
-    !(MOUSE_ONLY_FUNCTIONS.contains(action) || matches!(action, Action::MouseButton(_)))
+    !(MOUSE_ONLY_FUNCTIONS.contains(action)
+        || matches!(action, Action::MouseButton(_))
+        || acts_on_selected_device(action))
 }
 
 /// Whether a host's OS input hook sees the [`AGENT_BUTTONS`], so the agent
@@ -395,6 +436,10 @@ pub enum RefusedSlot {
     /// This host's hook cannot see agent buttons ([`AgentButtonHook::Blind`]),
     /// so nothing would run the action; the slot keeps what the mouse holds.
     HookBlind,
+    /// The action acts on the device the agent selects, never the flash
+    /// mouse ([`acts_on_selected_device`]); the slot keeps what the mouse
+    /// holds.
+    DeviceAction,
 }
 
 /// What the configuration wants of one flash slot.
@@ -426,7 +471,8 @@ const PRIMARY_SLOTS: [ButtonId; 2] = [ButtonId::LeftClick, ButtonId::RightClick]
 /// the agent's. An app override of a slot with no stored binding, or of one
 /// bound to a function only the mouse runs, has nothing to run in the
 /// other apps and is not applied. A primary button is never handed to the
-/// agent ([`RefusedSlot::PrimaryButton`]).
+/// agent ([`RefusedSlot::PrimaryButton`]), and nor is an action on the
+/// selected device the flash cannot run ([`RefusedSlot::DeviceAction`]).
 #[must_use]
 pub fn flash_intents(
     config: &Config,
@@ -444,9 +490,11 @@ pub fn flash_intents(
                 .any(|bindings| bindings.contains_key(&button))
         })
     };
-    let agent_for = |button: ButtonId| {
+    let agent_for = |button: ButtonId, action: Option<&Action>| {
         if PRIMARY_SLOTS.contains(&button) {
             SlotIntent::Refused(RefusedSlot::PrimaryButton)
+        } else if action.is_some_and(acts_on_selected_device) {
+            SlotIntent::Refused(RefusedSlot::DeviceAction)
         } else if flash_host.hook == AgentButtonHook::Blind {
             SlotIntent::Refused(RefusedSlot::HookBlind)
         } else {
@@ -463,7 +511,7 @@ pub fn flash_intents(
                     Some(native) if app_overridden(button) && host_runs(action) => {
                         // A primary button the agent may not take keeps its
                         // native action everywhere rather than losing it.
-                        match agent_for(button) {
+                        match agent_for(button, None) {
                             SlotIntent::Refused(RefusedSlot::PrimaryButton) => {
                                 SlotIntent::Native(native)
                             }
@@ -471,9 +519,9 @@ pub fn flash_intents(
                         }
                     }
                     Some(native) => SlotIntent::Native(native),
-                    None => agent_for(button),
+                    None => agent_for(button, Some(action)),
                 },
-                Some(_) => agent_for(button),
+                Some(_) => agent_for(button, None),
             },
         )
         .collect()
@@ -579,7 +627,8 @@ pub fn plan_flash_bindings(
                     *binding = *default;
                 }
             }
-            SlotIntent::Agent | SlotIntent::Refused(RefusedSlot::HookBlind) => {}
+            SlotIntent::Agent
+            | SlotIntent::Refused(RefusedSlot::HookBlind | RefusedSlot::DeviceAction) => {}
         }
     }
     let agent_slots: Vec<usize> = intents
