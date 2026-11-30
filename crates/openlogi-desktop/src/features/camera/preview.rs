@@ -436,12 +436,12 @@ impl Render for CameraPreview {
             .h(PREVIEW_H)
             .items_center()
             .justify_center()
-            .rounded_md()
+            .rounded(pal.card_radius)
             .border_1()
             .border_color(pal.border)
             .bg(pal.panel)
             .when_some(image, |surface, image| {
-                surface.child(img(image).w(PREVIEW_W).h(PREVIEW_H).rounded_md())
+                surface.child(preview_image(image, pal))
             })
             .when(show_placeholder && !capture_supported, |surface| {
                 surface.child(note(tr!("camera.camera_preview_platform_unavailable"), pal))
@@ -575,6 +575,13 @@ impl CameraPreview {
 fn build_image(frame: Frame) -> Option<Arc<RenderImage>> {
     let buffer = RgbaImage::from_raw(frame.width, frame.height, frame.bgra)?;
     Some(Arc::new(RenderImage::new(vec![ImageFrame::new(buffer)])))
+}
+
+fn preview_image(image: Arc<RenderImage>, pal: Palette) -> impl IntoElement {
+    img(image)
+        .w(PREVIEW_W)
+        .h(PREVIEW_H)
+        .rounded(pal.card_radius)
 }
 
 fn note(text: impl Into<SharedString>, pal: Palette) -> gpui::Div {

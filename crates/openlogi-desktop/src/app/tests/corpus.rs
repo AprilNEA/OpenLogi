@@ -10,8 +10,11 @@ fn contributed_corpus_projects_identity_battery_capabilities_and_detail_tabs() {
     let Some(corpus) = openlogi_fixture::fs::repository_corpus().expect("valid corpus") else {
         return;
     };
+    // No downloaded depots: a keyboard without HID++ controls gets its Keys
+    // tab from one, and the developer's cache must not decide the result.
+    let assets = tempfile::tempdir().expect("asset root");
     for fixture in corpus {
-        let resolver = AssetResolver::new();
+        let resolver = AssetResolver::isolated(assets.path());
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
         let mut snapshot = snapshot_candidate(fixture.profile());
@@ -118,25 +121,50 @@ fn reviewed_detail_tabs(id: &str) -> Vec<DetailTab> {
             DetailTab::Pointer,
             DetailTab::Device,
         ],
+        // The G604 exposes pointer and lighting capabilities, but no mapped
+        // reprogrammable controls yet.
+        "g604-001" => vec![DetailTab::Pointer, DetailTab::Lighting, DetailTab::Device],
         // A keyboard with HID++ controls and no pointer sensor gets Keys and
         // the ring editor. Its Fn lock, OS layout, backlight, Easy-Switch, and
         // disabled-key settings are cards on the Device tab, not extra tabs.
         // The keypad (kind Numpad, a measured 0x1b04 table, no pointer
         // sensor) is configured on Keys too, and a key can open the Actions
         // Ring, so the ring editor follows it.
-        "mx-mechanical-mini-mac-001" | "mx-keys-s-001" | "mx-creative-keypad-001" => {
+        "mx-mechanical-mini-mac-001"
+        | "mx-keys-s-001"
+        | "mx-keys-mac-001"
+        | "pop-icon-keys-001"
+        | "mx-creative-keypad-001" => {
             vec![DetailTab::Keys, DetailTab::ActionsRing, DetailTab::Device]
         }
-        // The G915 and G512 are the same kind of keyboard. The G915's RGB
-        // effect engine (0x8071) and per-key lighting (0x8081) add the
-        // Lighting tab; the G512 reaches it through the older 0x8070 and
-        // 0x8080 pair.
-        "g512-001" | "g915-001" => vec![
+        // The G305 has no ReprogControls, so it is a gaming mouse with the
+        // standard buttons: the OS hook remaps them, and it gets no Actions
+        // Ring. Its DPI (0x2201) adds Pointer and its DPI LED (0x8070) adds
+        // Lighting.
+        "g305-001" => vec![
+            DetailTab::Buttons,
+            DetailTab::Pointer,
+            DetailTab::Lighting,
+            DetailTab::Device,
+        ],
+        // The G915, G915 TKL and G512 are the same kind of keyboard. The
+        // RGB effect engine (0x8071) and per-key lighting (0x8081) of the
+        // G915 and G915 TKL add the Lighting tab; the G512 reaches it
+        // through the older 0x8070 and 0x8080 pair.
+        "g512-001" | "g915-001" | "g915-tkl-001" => vec![
             DetailTab::Keys,
             DetailTab::ActionsRing,
             DetailTab::Lighting,
             DetailTab::Device,
         ],
+        // The G502 X has no 0x1b04, but its 0x8100/0x8110 gaming tables give
+        // it the Buttons panel (the OS hook remaps middle, back and forward)
+        // and, being a gaming mouse, no ring. Its DPI feature adds Pointer.
+        "g502-x-lightspeed-001" => vec![DetailTab::Buttons, DetailTab::Pointer, DetailTab::Device],
+        // The PRO keyboard has the G512's 0x8070/0x8080 lighting pair but no
+        // 0x1b04, so it has no HID++ controls for a Keys tab. Once its asset
+        // depot is downloaded, Keys (the OS-hook F-row) and the ring follow.
+        "pro-gaming-keyboard-001" => vec![DetailTab::Lighting, DetailTab::Device],
         id => panic!("{id}: add reviewed desktop panel expectations"),
     }
 }

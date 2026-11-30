@@ -459,6 +459,13 @@ fn run_workflow(steps: &[WorkflowStep]) {
 pub fn execute(action: &Action) {
     if let Action::OpenApplication(target) = action {
         let expanded = shellexpand::tilde(target.path());
+        // On Linux an executable path or a bare command name has to be
+        // spawned; `xdg-open` would only try to *open* it. Everything the
+        // desktop can genuinely open falls through to the opener below.
+        #[cfg(target_os = "linux")]
+        if linux::launch_program(expanded.as_ref()) {
+            return;
+        }
         if let Err(error) = opener::open(expanded.as_ref()) {
             tracing::warn!(
                 %error,
@@ -510,6 +517,21 @@ pub fn set_desktop_switch(switch: DesktopSwitch) {
         }
         _ => {
             let _ = switch;
+        }
+    }
+}
+
+/// Wait up to `timeout` for media actions that [`execute`] handed to a
+/// background thread (Linux sends MPRIS commands off the caller's thread).
+/// A short-lived process calls this before it exits; elsewhere it returns at
+/// once.
+pub fn flush_media(timeout: std::time::Duration) {
+    cfg_select! {
+        target_os = "linux" => {
+            linux::flush_media(timeout);
+        }
+        _ => {
+            let _ = timeout;
         }
     }
 }

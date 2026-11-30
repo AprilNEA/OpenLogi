@@ -58,7 +58,7 @@ use crate::receiver_access::ReceiverAccess;
 use crate::runtime::hook::{HookMaps, SharedHookMaps};
 use crate::runtime::scroll::ScrollPreferences;
 use crate::runtime::{PageTurn, PointerSelection};
-use crate::watchers::host_switch::{HostSwitchLink, HostSwitchLinks};
+use crate::watchers::host_switch::{HostSwitchLink, HostSwitchLinks, LinkedHostSwitch};
 use crate::watchers::inventory::InventoryRefresh;
 use crate::watchers::key_display::{KeyDisplaySpec, KeyFace, SharedKeyDisplaySpecs};
 use crate::watchers::keyboard::{KeyboardSpec, SharedKeyboardSpecs};
@@ -218,6 +218,9 @@ pub struct SharedHandles {
     transport_turns: crate::hardware::TransportTurns,
     /// Keyboard → pointing-device routes resolved from `config.toml`.
     pub host_switch_links: HostSwitchLinks,
+    /// Moves a linked keyboard and its pointing devices together, for an
+    /// Easy-Switch action fired on either.
+    pub linked_host_switch: LinkedHostSwitch,
     /// The online lights to watch for changes made on the light itself.
     pub watched_lights: WatchedLights,
     /// Orders every path's Fn-lock writes per keyboard.
@@ -236,6 +239,9 @@ pub struct SharedHandles {
     backlight_order: WriteOrder,
     /// Orders host renames per device.
     host_name_order: WriteOrder,
+    /// Orders the Easy-Switch actions' channel switches per device, so a
+    /// later request never lands before an earlier one.
+    host_switch_order: WriteOrder,
     /// Orders the `ChangeHost` cookie writes per linked device.
     follower_cookie_order: WriteOrder,
     /// Saved policy and manual writes share intent identity, not retry order.
@@ -943,6 +949,7 @@ impl Orchestrator {
             receiver_access,
             flow,
             transport_turns: crate::hardware::TransportTurns::default(),
+            linked_host_switch: LinkedHostSwitch::new(&host_switch_links),
             host_switch_links,
             watched_lights,
             fn_lock_order: WriteOrder::default(),
@@ -952,6 +959,7 @@ impl Orchestrator {
             sidetone_order: WriteOrder::default(),
             backlight_order: WriteOrder::default(),
             host_name_order: WriteOrder::default(),
+            host_switch_order: WriteOrder::default(),
             follower_cookie_order: WriteOrder::default(),
             disabled_keys_order: WriteOrder::default(),
             inventory_refresh: Arc::new(RwLock::new(None)),
@@ -996,6 +1004,7 @@ impl Orchestrator {
         orch.rebuild();
         orch.observable
             .set_launch_at_login(orch.config.app_settings.launch_at_login);
+        crate::watchers::pointer::set_profile_target(orch.config.app_settings.mouse_profile_target);
         orch
     }
 
@@ -1092,9 +1101,9 @@ impl Orchestrator {
                 gestures.remove(button);
             }
         }
-        let shift_bindings = key
-            .map(|key| shift_bindings_for(&self.config, key))
-            .unwrap_or_default();
+        let shift_bindings = key.map_or_else(Default::default, |key| {
+            shift_bindings_for(&self.config, key)
+        });
         HookMaps {
             bindings,
             gestures,
@@ -1292,6 +1301,46 @@ impl Orchestrator {
         self.publish_device_runtime();
     }
 
+    /// Move the device that fired an Easy-Switch action to `slot`, as its own
+    /// channel key would. A keyboard with linked pointing devices, or a
+    /// device linked to a keyboard, moves with the rest of its link, as when
+    /// the keyboard's host key is pressed: `slot` is then the keyboard's.
+    ///
+    /// A press the OS input hook delivers names no device: the hook's maps
+    /// are the selected device's, so the selected device is the one that
+    /// fired. A global function key reaches the hook too, but its binding
+    /// never carries these actions (`Action::needs_firing_device`).
+    pub fn switch_host_for_action(&self, device_key: Option<&str>, slot: u8) {
+        let Some(key) = device_key.or_else(|| self.current_key()) else {
+            debug!(slot, "Easy-Switch action without a device — ignored");
+            return;
+        };
+        let Some((route, unit_id)) = self
+            .devices
+            .iter()
+            .find(|device| device.config_key == key && device.online)
+            .and_then(|device| Some((device.route.clone()?, device.unit_id)))
+        else {
+            debug!(
+                key,
+                slot, "Easy-Switch action for an offline device — ignored"
+            );
+            return;
+        };
+        if self.shared.linked_host_switch.request(&route, slot) {
+            info!(key, slot, "Easy-Switch action → switching linked devices");
+            return;
+        }
+        debug!(key, slot, "Easy-Switch action → switching host");
+        let ticket = self.shared.host_switch_order.request(&route);
+        crate::hardware::switch_host_in_background(
+            self.shared.device(&route),
+            ticket,
+            slot,
+            unit_id,
+        );
+    }
+
     /// Rewrite every shared map from the current config + selected device.
     fn rebuild(&self) {
         let key = self.current_key();
@@ -1458,8 +1507,7 @@ impl Orchestrator {
             let before_shift = guard
                 .by_key
                 .get(&dev.config_key)
-                .map(|state| state.before_shift.clone())
-                .unwrap_or_default();
+                .map_or_else(Default::default, |state| state.before_shift.clone());
             let nearest = current.and_then(|dpi| crate::dpi::nearest_preset(&presets, dpi));
             let same_presets = previous.filter(|state| state.presets == presets);
             by_key.insert(
@@ -1809,10 +1857,19 @@ impl Orchestrator {
             ) {
                 continue;
             }
+            // The same precedence the tray and the GUI use: a user-assigned
+            // name, then the product name the settings app persisted, then the
+            // firmware codename.
             let name = self
                 .config
                 .device_custom_name(&device.config_key)
                 .map(str::to_owned)
+                .or_else(|| {
+                    self.config
+                        .device_identity(&device.config_key)
+                        .map(|identity| identity.display_name.trim().to_owned())
+                        .filter(|name| !name.is_empty())
+                })
                 .or_else(|| device.codename.as_deref().map(prettify_codename));
             info!(device = %device.config_key, ?battery, "announcing a low battery");
             self.observable.notices().post(
@@ -2425,6 +2482,9 @@ impl Orchestrator {
             &mut self.follower_cookies(),
         );
         self.write_follower_cookies(writes);
+        // Focused mode ignores pointer contexts, so the watcher parks; a
+        // switch back to pointer mode resumes it with an immediate query.
+        crate::watchers::pointer::set_profile_target(self.config.app_settings.mouse_profile_target);
         self.changed_lights(&previous_lights)
     }
 

@@ -268,6 +268,7 @@ couldnt_read_smartshift_click_to_retry = "Не удалось прочитать
 this_device_does_not_support_smartshift = "Это устройство не поддерживает SmartShift."
 dpi_preset = "Пресет DPI %{index}"
 thumb_wheel = "Колесо под большой палец"
+thumb_wheel_tap = "Нажатие на колесо под большой палец"
 back_forward = "Назад / Вперёд"
 undo_redo = "Отменить / Повторить"
 browser_back_forward = "Назад / вперёд в браузере"
@@ -293,6 +294,8 @@ onboard_openlogi = "OpenLogi"
 onboard_profile_number = "Профиль %{number}"
 onboard_host_description = "OpenLogi управляет всеми кнопками, DPI и частотой опроса."
 onboard_profile_description = "Мышь использует сохранённый профиль. G6–G9 и наклон колеса сохраняют его функции."
+onboard_host_unmapped_description = "OpenLogi задаёт DPI и частоту опроса. Кнопки смены DPI и профилей не работают."
+onboard_profile_unmapped_description = "Мышь использует сохранённый профиль, который задаёт DPI, частоту опроса и кнопки."
 report_rate_onboard = "Задаётся встроенным профилем."
 toggle_smartshift = "Переключить SmartShift"
 precision_mode = "Режим точности"
@@ -357,7 +360,6 @@ smooth_wheel_unsupported = "Это устройство не поддержив�
 smooth_wheel_other_connection = "Устройство поддерживает плавное колесо при другом типе подключения, но не при текущем."
 smartshift = "SmartShift"
 momentum_title = "Инерционная прокрутка"
-momentum_macos_only = "Проверено только в macOS"
 momentum = "Скольжение при свободном вращении"
 momentum_description = "Когда SmartShift позволяет колесу вращаться свободно, страница скользит вместе с ним и останавливается, как только вы касаетесь колеса."
 momentum_needs_smooth_wheel = "Включите «Плавное колесо» для этой мыши, чтобы использовать эту функцию."
@@ -507,6 +509,9 @@ workflow_step_delay = "Delay"
 workflow_step_applescript = "AppleScript"
 workflow_step_shell = "Shell"
 open_named_target = "Открыть %{name}"
+easy_switch_channel_1 = "Easy-Switch: канал 1"
+easy_switch_channel_2 = "Easy-Switch: канал 2"
+easy_switch_channel_3 = "Easy-Switch: канал 3"
 
 [pairing]
 choose_receiver = "Choose a receiver"
@@ -743,6 +748,7 @@ applying_light_setting = "Применение настройки освещен
 auto_on_with_camera = "Автовключение с камерой"
 camera_light_auto_description = "Включать свет при использовании любой камеры и выключать, когда камеры неактивны."
 keyboard_lighting_description = "Применяется OpenLogi, пока он запущен, и не сохраняется в клавиатуре."
+custom_color = "Свой цвет"
 
 [action_ring]
 actions_ring = "Кольцо действий"
@@ -1057,3 +1063,9 @@ change_not_reloaded = "Сохранено, но ещё не применено �
 camera_in_use = "Используется"
 camera_idle = "Не используется"
 open_camera_preview = "Открыть предпросмотр…"
+
+[overlay]
+actions_ring_window_title = "OpenLogi Кольцо действий"
+backlight_window_title = "OpenLogi Подсветка"
+lock_keys_window_title = "OpenLogi Клавиши блокировки"
+notice_window_title = "OpenLogi Уведомление"
