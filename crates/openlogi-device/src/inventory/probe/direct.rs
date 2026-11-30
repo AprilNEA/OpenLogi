@@ -14,7 +14,8 @@ use crate::channel::route::DIRECT_DEVICE_INDEX;
 use crate::inventory::cache::{CacheKey, CacheOutcome, ProbeTarget, probe_or_reuse, seen};
 use crate::inventory::features::Refresh;
 use crate::inventory::mappings::{
-    direct_identity_kind, normalize_serial_number, resolve_device_kind, unit_id_is_physical,
+    direct_identity_kind, direct_receiver_hid_ids, normalize_serial_number, resolve_device_kind,
+    unit_id_is_physical,
 };
 
 /// Prefer the device's own HID++ marketing name over the host HID collection
@@ -180,11 +181,13 @@ pub(super) async fn probe_direct(
         &mut outcome,
         info.serial_number.as_deref(),
     );
+    let (vendor_id, product_id) =
+        direct_receiver_hid_ids(info.vendor_id, info.product_id, probe.model_info.as_ref());
     let inventory = DeviceInventory {
         receiver: ReceiverInfo {
             name: info.name.clone(),
-            vendor_id: info.vendor_id,
-            product_id: info.product_id,
+            vendor_id,
+            product_id,
             unique_id: None,
         },
         paired: vec![PairedDevice {

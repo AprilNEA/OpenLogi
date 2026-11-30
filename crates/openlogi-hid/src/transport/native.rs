@@ -17,6 +17,7 @@ use openlogi_device::backend::{
     BackendError, HidBackend, HotplugEvent, HotplugStream, NodeId, NodeInfo, RawWriter,
 };
 
+use crate::LOGITECH_VENDOR_ID;
 use crate::recording::{
     RecordedChannelOpenOutcome, RecordedRawWriterOpenOutcome, RecordingRawWriter, RecordingSink,
 };
@@ -133,11 +134,13 @@ impl NativeBackend {
             .map(|device| (HandleKey::for_device(device), Arc::clone(device)))
             .collect();
         *self.nodes.lock().unwrap_or_else(PoisonError::into_inner) = handles;
-        self.logitech_nodes.enumerated(
-            devices
-                .iter()
-                .map(|device| (device.id.clone(), device.vendor_id)),
-        );
+        self.logitech_nodes.enumerated(devices.iter().map(|device| {
+            (
+                device.id.clone(),
+                device.vendor_id == LOGITECH_VENDOR_ID
+                    || (device.vendor_id == 0 && super::is_hidpp_node(device)),
+            )
+        }));
         Ok(devices)
     }
 

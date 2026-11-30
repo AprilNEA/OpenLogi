@@ -94,18 +94,23 @@ impl EventDevice {
     /// Whether this is a Logitech product OpenLogi may remap buttons for.
     #[must_use]
     pub fn is_logitech(&self) -> bool {
-        if self.vendor_id == Some(LOGITECH_VENDOR_ID) {
-            return true;
-        }
-        self.product_name.as_deref().is_some_and(|n| {
-            let n = n.to_ascii_lowercase();
-            // "mx " covers Bluetooth-direct Logitech mice whose Device
-            // Information Service never reached the HID stack, so the vendor
-            // id stays 0 ("MX Master 3S") — same reason is_logitech_node in
-            // the Linux hook accepts a zeroed vendor on a known name.
-            n.contains("logitech") || n.starts_with("logi ") || n.starts_with("mx ")
-        })
+        self.vendor_id == Some(LOGITECH_VENDOR_ID)
+            || self
+                .product_name
+                .as_deref()
+                .is_some_and(logitech_like_product_name)
     }
+}
+
+/// Whether an evdev/HID product name identifies Logitech hardware on hosts
+/// where Bluetooth HoG nodes report vendor id 0.
+#[must_use]
+pub(crate) fn logitech_like_product_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.contains("logitech")
+        || n.starts_with("logi ")
+        || n.starts_with("mx ")
+        || n.starts_with("lift")
 }
 
 /// Whether the capture layer is currently inverting the vertical wheel.

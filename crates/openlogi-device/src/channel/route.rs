@@ -27,6 +27,20 @@ use crate::backend::{BackendError, HidBackend, NodeInfo};
 use crate::host_lock::{RECEIVER_REGISTER_TIMEOUT, lock_receiver_registers};
 use crate::write::WriteError;
 
+/// Whether an enumerated node answers a [`DeviceRoute::Direct`] lookup.
+fn direct_node_matches_route(node: &NodeInfo, vendor_id: u16, product_id: u16) -> bool {
+    if node.vendor_id == vendor_id && node.product_id == product_id {
+        return true;
+    }
+    // BlueZ HoG: the HID node stays at 0:0 while inventory routes use probed
+    // model PIDs (see `direct_receiver_hid_ids`). Only match when the route
+    // names Logitech with a concrete product id.
+    node.vendor_id == 0
+        && node.product_id == 0
+        && vendor_id == LOGITECH_VENDOR_ID
+        && product_id != 0
+}
+
 /// Enumerate HID++ candidates and open the channel that reaches `route`.
 ///
 /// For a Bolt route this is the receiver channel (the caller addresses the
@@ -58,7 +72,7 @@ pub(crate) async fn open_route_channel(
             vendor_id,
             product_id,
         } = route
-            && (node.vendor_id != *vendor_id || node.product_id != *product_id)
+            && !direct_node_matches_route(&node, *vendor_id, *product_id)
         {
             continue;
         }

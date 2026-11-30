@@ -153,6 +153,13 @@ fn source_is_remappable_policy() {
         product_name: Some("Logitech USB Receiver".into()),
     };
     assert!(source_is_remappable(Some(&logi_by_name)));
+
+    let mx_zero_vid = EventDevice {
+        vendor_id: Some(LOGITECH_VENDOR_ID),
+        product_id: Some(0),
+        product_name: Some("MX Master 3S".to_owned()),
+    };
+    assert!(source_is_remappable(Some(&mx_zero_vid)));
 }
 
 /// On unsupported targets (not macOS, Linux, or Windows), `Hook::start`

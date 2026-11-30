@@ -34,6 +34,28 @@ appears only on some Macs.
 - **With distinct IDs, Karabiner-Elements users can ignore the device.** It
   appears as its own keyboard (`vendor_id` 1452, `product_id` 20300).
 
+## 2026-11: Linux Bluetooth HoG nodes with zero VID/PID
+
+On Linux, BlueZ can create a HID-over-GATT (`uhid`) device before the Device
+Information Service plug-and-play ID reaches the kernel, so the node reports
+`HID_ID=0005:0000:0000` (bus 5, vendor and product both zero). macOS and
+Windows still expose Logitech's USB vendor id on Bluetooth-direct devices in
+normal cases, so no extra name filter is applied there.
+
+- **HID++ discovery** accepts a zero vendor id when the node carries a
+  Logitech HID++ vendor collection (`0xFF43` with a known usage). The collection
+  alone identifies Logitech hardware; Litra tuples stay excluded.
+- **Inventory routes** keep probed model PIDs (`0x0003` `model_ids`) after
+  connect so two different zero-enumeration peripherals do not share one
+  `DeviceRoute::Direct { vendor_id: 0, product_id: 0 }`.
+- **The evdev hook** accepts a zero-vendor pointer only when its evdev name is
+  Logitech-like (`logitech`, `mx `, `lift` prefixes) and passes button events
+  with that name so remaps apply.
+- **Udev**: the bundled `70-openlogi.rules` still matches Logitech vendor `046d`
+  in `HID_ID` / sysfs `idVendor`. Zero-enumeration HoG nodes need the same
+  `uaccess` tagging via an updated rule set; until that ships, grant access
+  manually (see `docs/INSTALL-linux.md`).
+
 ## 2026-11: Only Logitech nodes raise hotplug events
 
 The native backend's `watch` used to report every HID node the host added or
