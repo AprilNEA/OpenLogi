@@ -150,14 +150,40 @@ impl Shared {
         }
     }
 
-    /// Register (or clear) the observer callback, publishing the current
-    /// snapshot under the same lock receiver pushes take.
+    /// Register (or clear) the observer callback and announce the current window.
     fn set_publish(&self, publish: Option<PublishAppId>) {
-        let mut state = self.lock();
-        if let Some(publish) = &publish {
-            publish(state.focus.app_id());
+        self.register_observer(publish, || {});
+    }
+
+    /// Run `interleave`, install `publish`, then announce until the announcement
+    /// matches the cache.
+    ///
+    /// `interleave` is the gap where focus can change after a snapshot was
+    /// readable and before that snapshot is announced. The announcement is the
+    /// class current *after* the gap, repeated until a later push no longer
+    /// changes it. Announcing the pre-gap snapshot instead would give that
+    /// stale class the higher version and replace the window the user just
+    /// focused.
+    fn register_observer(&self, publish: Option<PublishAppId>, interleave: impl FnOnce()) {
+        interleave();
+        {
+            let mut state = self.lock();
+            state.publish.clone_from(&publish);
         }
-        state.publish = publish;
+        let Some(publish) = publish else {
+            return;
+        };
+        let mut announced = None;
+        let mut settled = false;
+        loop {
+            let current = self.app_id();
+            if settled && announced == current {
+                return;
+            }
+            settled = true;
+            announced.clone_from(&current);
+            publish(current);
+        }
     }
 }
 
@@ -248,6 +274,35 @@ fn companion_alive(connection: &zbus::blocking::Connection) -> bool {
         .unwrap_or(false)
 }
 
+/// What one watchdog poll learned about the companion.
+#[derive(Clone, Copy)]
+enum CompanionLiveness {
+    /// KWin still has the script loaded.
+    Running,
+    /// The script is gone, or the call that would have said so failed.
+    Lost,
+}
+
+/// One watchdog poll, shared by the background thread and the tests.
+///
+/// A companion that is still loaded and has already pushed is left alone.
+/// Silence, or a companion KWin is no longer running, forgets the last window
+/// before reloading: no further push will arrive for it, and keeping it would
+/// pin that app's bindings. `None` means this poll changed nothing.
+fn recover_companion(
+    cached: &Cached,
+    liveness: CompanionLiveness,
+    reload: impl FnOnce(&Cached) -> Result<(), ReloadError>,
+) -> Option<Result<(), ReloadError>> {
+    let silent = cached.lock().focus == Focus::Silent;
+    if !silent && matches!(liveness, CompanionLiveness::Running) {
+        return None;
+    }
+    debug!(silent, "kwin-script: companion script lost");
+    cached.set_focus(Focus::Silent);
+    Some(reload(cached))
+}
+
 /// Keep the companion alive for as long as the source exists, whether or not
 /// an observer is running: a stopped script or a KWin restart sends nothing,
 /// and neither does a reloaded script whose load-time push never arrived, so
@@ -262,15 +317,20 @@ fn spawn_watchdog(
     let (sender, receiver) = mpsc::channel::<()>();
     thread::spawn(move || {
         while let Err(RecvTimeoutError::Timeout) = receiver.recv_timeout(RECONNECT_DELAY) {
-            let silent = cached.lock().focus == Focus::Silent;
-            if !silent && companion_alive(&connection) {
-                continue;
-            }
-            debug!(silent, "kwin-script: companion script lost");
-            cached.set_focus(Focus::Silent);
-            match reload_script(&connection, &path, &cached) {
-                Ok(()) => debug!("kwin-script: companion script reloaded"),
-                Err(error) => debug!(%error, "kwin-script: companion script still unavailable"),
+            let liveness = if companion_alive(&connection) {
+                CompanionLiveness::Running
+            } else {
+                CompanionLiveness::Lost
+            };
+            if let Some(result) = recover_companion(&cached, liveness, |cached| {
+                reload_script(&connection, &path, cached)
+            }) {
+                match result {
+                    Ok(()) => debug!("kwin-script: companion script reloaded"),
+                    Err(error) => {
+                        debug!(%error, "kwin-script: companion script still unavailable");
+                    }
+                }
             }
         }
     });
@@ -378,7 +438,56 @@ fn reload_script(
         thread::sleep(FIRST_PUSH_POLL);
     }
     scripting.start()?;
-    await_first_push(cached)
+    await_first_push(cached, &LivePace)
+}
+
+/// Clock and wait used while a companion is loading. Production sleeps; tests
+/// advance a fake clock so a deadline can be reached without waiting it out.
+trait Pace {
+    fn now(&self) -> Instant;
+    fn wait(&self, duration: Duration);
+}
+
+struct LivePace;
+
+impl Pace for LivePace {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn wait(&self, duration: Duration) {
+        thread::sleep(duration);
+    }
+}
+
+/// Whether the script's load-time push has arrived before its deadline.
+#[derive(Debug, PartialEq, Eq)]
+enum FirstPush {
+    Heard,
+    Waiting,
+    TimedOut,
+}
+
+struct FirstPushWait {
+    deadline: Instant,
+}
+
+impl FirstPushWait {
+    fn start(now: Instant) -> Self {
+        Self {
+            deadline: now + FIRST_PUSH_TIMEOUT,
+        }
+    }
+
+    fn poll(&self, now: Instant, heard: bool) -> FirstPush {
+        if heard {
+            FirstPush::Heard
+        } else if now >= self.deadline {
+            FirstPush::TimedOut
+        } else {
+            FirstPush::Waiting
+        }
+    }
 }
 
 /// Block until the script pushes, or [`FIRST_PUSH_TIMEOUT`] elapses.
@@ -386,16 +495,15 @@ fn reload_script(
 /// This is what keeps a broken or absent companion from capturing the backend
 /// slot: without proof that pushes arrive, the candidate must decline so that
 /// selection falls through to X11/XWayland.
-fn await_first_push(cached: &Cached) -> Result<(), ReloadError> {
-    let deadline = Instant::now() + FIRST_PUSH_TIMEOUT;
+fn await_first_push(cached: &Cached, pace: &impl Pace) -> Result<(), ReloadError> {
+    let wait = FirstPushWait::start(pace.now());
     loop {
-        if cached.lock().focus != Focus::Silent {
-            return Ok(());
+        let heard = cached.lock().focus != Focus::Silent;
+        match wait.poll(pace.now(), heard) {
+            FirstPush::Heard => return Ok(()),
+            FirstPush::TimedOut => return Err(ReloadError::Silent),
+            FirstPush::Waiting => pace.wait(FIRST_PUSH_POLL),
         }
-        if Instant::now() >= deadline {
-            return Err(ReloadError::Silent);
-        }
-        thread::sleep(FIRST_PUSH_POLL);
     }
 }
 
@@ -443,7 +551,37 @@ pub(super) fn candidate() -> Option<Box<dyn FrontmostSource>> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
+
+    /// A clock whose `wait` moves `now` forward instead of sleeping.
+    struct ManualPace {
+        now: Mutex<Instant>,
+    }
+
+    impl ManualPace {
+        fn new(now: Instant) -> Self {
+            Self {
+                now: Mutex::new(now),
+            }
+        }
+    }
+
+    impl Pace for ManualPace {
+        fn now(&self) -> Instant {
+            *self.now.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        fn wait(&self, duration: Duration) {
+            let mut now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
+            *now += duration;
+        }
+    }
+
+    fn manual_pace() -> ManualPace {
+        ManualPace::new(Instant::now())
+    }
 
     /// Build a receiver plus the cache it writes into, without touching D-Bus.
     fn receiver() -> (Receiver, Cached) {
@@ -515,6 +653,65 @@ mod tests {
         assert_eq!(frontmost(&cached), None);
     }
 
+    /// The hub versions each publish in call order, so announcing a snapshot
+    /// read *before* a focus change replaces the newer window. The interleave
+    /// is that gap: `org.kde.kcalc` becomes focused before the callback is
+    /// installed, and the announcement is the only publish.
+    ///
+    /// Announcing the pre-gap class (`org.kde.konsole`) instead of the class
+    /// current after the gap leaves Konsole as the frontmost app.
+    #[test]
+    fn observer_start_vs_focus_push() {
+        let (_receiver, cached) = receiver();
+        cached.set_focus(Focus::Window("org.kde.konsole".to_owned()));
+        let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let during = Arc::clone(&cached);
+        cached.register_observer(
+            Some(Arc::new(move |app| sink.lock().unwrap().push(app))),
+            || {
+                Receiver {
+                    cached: Arc::clone(&during),
+                }
+                .set_focused_window_class("org.kde.kcalc");
+            },
+        );
+
+        assert_eq!(
+            seen.lock().unwrap().last().cloned(),
+            Some(Some("org.kde.kcalc".to_owned()))
+        );
+        assert_eq!(frontmost(&cached), Some("org.kde.kcalc".to_owned()));
+    }
+
+    /// Loss goes through the watchdog poll the background thread runs: the
+    /// last window is forgotten and the script is reloaded. A companion that
+    /// is still loaded, and has already pushed, is not touched.
+    ///
+    /// Skipping `set_focus(Focus::Silent)` in [`recover_companion`] leaves
+    /// `org.kde.konsole` as the frontmost app after the lost poll.
+    #[test]
+    fn watchdog_forgets_the_window_and_reloads_a_lost_companion() {
+        let (receiver, cached) = receiver();
+        receiver.set_focused_window_class("org.kde.konsole");
+        let reloads = Cell::new(0);
+        let outcome = recover_companion(&cached, CompanionLiveness::Lost, |_| {
+            reloads.set(reloads.get() + 1);
+            Ok(())
+        });
+
+        assert!(outcome.is_some_and(|result| result.is_ok()));
+        assert_eq!(reloads.get(), 1);
+        assert_eq!(frontmost(&cached), None);
+
+        receiver.set_focused_window_class("org.kde.kcalc");
+        let outcome = recover_companion(&cached, CompanionLiveness::Running, |_| {
+            panic!("a live companion that has already pushed must not be reloaded")
+        });
+        assert!(outcome.is_none());
+        assert_eq!(frontmost(&cached), Some("org.kde.kcalc".to_owned()));
+    }
+
     /// The script sends `""` when KWin activated no window — focus on the
     /// desktop, or the last window closing. That is "no frontmost app", not an
     /// app whose name happens to be blank, which would otherwise become a
@@ -533,9 +730,10 @@ mod tests {
     #[test]
     fn an_empty_push_still_counts_as_having_been_heard() {
         let (receiver, cached) = receiver();
-        await_first_push(&cached).expect_err("silence must not count as heard");
+        let pace = manual_pace();
+        await_first_push(&cached, &pace).expect_err("silence must not count as heard");
         receiver.set_focused_window_class("");
-        await_first_push(&cached).expect("an empty push is still a push");
+        await_first_push(&cached, &pace).expect("an empty push is still a push");
     }
 
     /// Activations overwrite rather than accumulate — the cache is the *last*
@@ -556,8 +754,24 @@ mod tests {
     #[test]
     fn a_script_that_never_pushes_is_rejected() {
         let (_receiver, cached) = receiver();
-        let error = await_first_push(&cached).expect_err("silence must not pass");
+        let error = await_first_push(&cached, &manual_pace()).expect_err("silence must not pass");
         assert!(matches!(error, ReloadError::Silent));
+    }
+
+    /// The deadline is the first instant silence counts as failure. One
+    /// nanosecond earlier the wait is still open, including when a push has
+    /// already arrived.
+    #[test]
+    fn first_push_deadline() {
+        let start = Instant::now();
+        let wait = FirstPushWait::start(start);
+        let just_before = wait
+            .deadline
+            .checked_sub(Duration::from_nanos(1))
+            .expect("the first-push deadline is at least 1ns");
+        assert_eq!(wait.poll(just_before, false), FirstPush::Waiting);
+        assert_eq!(wait.poll(wait.deadline, false), FirstPush::TimedOut);
+        assert_eq!(wait.poll(just_before, true), FirstPush::Heard);
     }
 
     /// Not finding the script is the signal that this is not a KWin session
