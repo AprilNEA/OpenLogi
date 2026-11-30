@@ -272,13 +272,29 @@ impl SharedHandles {
         route: &DeviceRoute,
         profile: ProfileIndex,
     ) -> Result<(), WriteError> {
+        let ticket = self.flash_order.request(route);
         self.device(route)
-            .run(HidppOperation::SelectOnboardProfile, |c| async move {
-                openlogi_hid::activate_g700_profile_on(&c, profile)
-                    .await
-                    .map_err(WriteError::from)
-            })
+            .run_in_order(
+                HidppOperation::SelectOnboardProfile,
+                ticket,
+                |c| async move {
+                    openlogi_hid::activate_g700_profile_on(&c, profile)
+                        .await
+                        .map_err(WriteError::from)
+                },
+            )
             .await
+    }
+
+    /// The flash-write task's executor for this agent's devices, ordered
+    /// with the profile selections it makes ([`Self::edit_flash_profiles`]).
+    #[must_use]
+    pub fn flash_executor(&self) -> crate::flash_writes::G700FlashExecutor {
+        crate::flash_writes::G700FlashExecutor {
+            device: self.device_access(),
+            hook_maps: self.hook_maps.clone(),
+            order: self.flash_order.clone(),
+        }
     }
 
     /// Set the flash mouse at `route` to `dpi` live, then save it to the

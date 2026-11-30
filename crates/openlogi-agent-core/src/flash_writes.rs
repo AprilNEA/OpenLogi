@@ -43,7 +43,7 @@ use tokio::time::Instant;
 use tracing::{info, warn};
 
 use self::records::FlashRecords;
-use crate::hardware::DeviceAccess;
+use crate::hardware::{DeviceAccess, WriteOrder};
 use crate::runtime::hook::{FlashRoute, SharedHookMaps};
 
 /// How long a request waits for the next before its job starts.
@@ -234,11 +234,17 @@ const NOT_ADMITTED: &str = "called off before it reached the mouse";
 /// buttons routed. Agent buttons are distinct across profiles
 /// ([`openlogi_core::binding::flash::plan_flash_bindings`]), so each names
 /// one slot of one profile.
+///
+/// Built by [`crate::orchestrator::SharedHandles::flash_executor`], which
+/// hands it the device's flash write order.
 pub struct G700FlashExecutor {
     /// The channels every device write goes through.
-    pub device: DeviceAccess,
+    pub(crate) device: DeviceAccess,
     /// Where the hook reads the agent buttons from.
-    pub hook_maps: SharedHookMaps,
+    pub(crate) hook_maps: SharedHookMaps,
+    /// The order of every write to a mouse's onboard profiles: these jobs
+    /// and the profile selections.
+    pub(crate) order: WriteOrder,
 }
 
 impl FlashExecutor for G700FlashExecutor {
@@ -255,6 +261,7 @@ impl FlashExecutor for G700FlashExecutor {
             .device
             .op(route)
             .run_to_completion(
+                self.order.request(route),
                 || admission.admit(),
                 |shared| async move { Box::pin(openlogi_hid::sync_g700_on(&shared, job)).await },
             )
