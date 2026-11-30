@@ -194,6 +194,10 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
+///      `Action::{CycleModes, SetMode, ToggleMode}`, `AgentSnapshot::active_modes`,
+///      `NoticeKind::ModeChanged`, [`DeviceModeState`], [`ModeCommandError`],
+///      and `Agent::{get_device_mode, set_device_mode, cycle_device_mode}`
+///      appended — manual per-device binding modes and OSD feedback.
 pub const PROTOCOL_VERSION: u32 = 46;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -347,6 +351,10 @@ pub struct AgentSnapshot {
     /// file at another revision reads the file to tell whether it is the one
     /// behind.
     pub config_revision: ConfigRevision,
+    /// Active manual binding mode per device config key (`config_key` → mode
+    /// name). Populated for devices with manual modes configured or an active
+    /// mode override.
+    pub active_modes: BTreeMap<String, String>,
 }
 
 /// A standalone light as it reported itself to the agent.
@@ -908,6 +916,48 @@ pub enum NoticeKind {
         /// The reading that made the battery low.
         battery: BatteryInfo,
     },
+    /// A device switched its active manual binding mode.
+    ModeChanged {
+        /// What to call the device: the user's custom name, else its model name.
+        /// `None` falls back to the device's kind.
+        name: Option<String>,
+        /// The device's kind, for that fallback name.
+        kind: DeviceKind,
+        /// The newly active mode name.
+        mode: String,
+    },
+}
+
+/// A device's manual binding mode state, returned by the agent's mode RPCs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceModeState {
+    /// Currently active mode name (the base mode name when no named override is
+    /// active).
+    pub active: String,
+    /// Base/default mode name for this device.
+    pub default_mode: String,
+    /// All selectable mode names for this device (base mode first, then named
+    /// modes in sorted order).
+    pub available: Vec<String>,
+}
+
+/// Why a device mode RPC was refused.
+///
+/// Variants are append-only because this enum crosses bincode IPC.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum ModeCommandError {
+    /// The route does not match any known device.
+    #[error("device not found")]
+    DeviceNotFound,
+    /// The requested mode name is not defined for the device.
+    #[error("unknown mode '{mode}'")]
+    UnknownMode {
+        /// The unrecognized mode name.
+        mode: String,
+    },
+    /// The device has no switchable modes configured.
+    #[error("no modes configured for device")]
+    NoModesConfigured,
 }
 
 /// One notice the overlay is showing.
@@ -1263,4 +1313,18 @@ pub trait Agent {
     /// held trigger cancels instead of choosing the slot last reported by
     /// [`Agent::action_ring_hover`].
     async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
+
+    /// Read the active and available manual binding modes of the device at `route`.
+    async fn get_device_mode(route: DeviceRoute) -> Result<DeviceModeState, ModeCommandError>;
+    /// Switch the device at `route` to manual binding mode `mode`.
+    async fn set_device_mode(
+        route: DeviceRoute,
+        mode: String,
+    ) -> Result<DeviceModeState, ModeCommandError>;
+    /// Cycle the device at `route` to the next mode in `modes` (or all
+    /// configured modes when `modes` is empty).
+    async fn cycle_device_mode(
+        route: DeviceRoute,
+        modes: Vec<String>,
+    ) -> Result<DeviceModeState, ModeCommandError>;
 }

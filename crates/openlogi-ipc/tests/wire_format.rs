@@ -57,13 +57,13 @@ use openlogi_core::hid::{
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
     AgentResponse, AgentSnapshot, AgentStatus, BacklightObservation, ChosenLight, ClientKind,
-    ConfigReloadError, FlowIdentity, FlowLinkState, FlowPairTarget, FlowPairingCommandError,
-    FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus, FlowPlatform,
-    FlowStatus, ForegroundApps, FoundDevice, Identity, InventoryHealth, LockKeyChange,
-    LockKeyObservation, MonitorEvent, Notice, NoticeKind, NoticeObservation, Observation,
-    ObservedLight, PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingPhase,
-    PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, SecureInput,
-    VirtualKeyboardStatus,
+    ConfigReloadError, DeviceModeState, FlowIdentity, FlowLinkState, FlowPairTarget,
+    FlowPairingCommandError, FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus,
+    FlowPlatform, FlowStatus, ForegroundApps, FoundDevice, Identity, InventoryHealth,
+    LockKeyChange, LockKeyObservation, ModeCommandError, MonitorEvent, Notice, NoticeKind,
+    NoticeObservation, Observation, ObservedLight, PROTOCOL_VERSION, PairingCommandError,
+    PairingFailure, PairingPhase, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
+    SecureInput, VirtualKeyboardStatus,
 };
 use succession::{Compat, Run};
 
@@ -711,11 +711,13 @@ fn agent_snapshot() {
         flow: FlowStatus::default(),
         // A digest: 32 bytes as they are, with no length in front.
         config_revision: ConfigRevision::of(""),
+        // Pinned populated in `manual_modes_wire_format` below.
+        active_modes: BTreeMap::new(),
     };
     assert_wire(
         &snapshot,
         "010001010705302e362e360100000000000000000000000000\
-         e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+         e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b85500",
     );
 
     // The observation is the snapshot with its generation in front.
@@ -726,7 +728,7 @@ fn agent_snapshot() {
     assert_wire(
         &observed,
         "03010001010705302e362e360100000000000000000000000000\
-         e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+         e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b85500",
     );
 }
 
@@ -1513,5 +1515,70 @@ fn disable_keys_requests_are_appended() {
             desired: DisableKeysMask::CAPS_LOCK,
         },
         "2d000846303044434146450101",
+    );
+}
+
+#[test]
+fn manual_modes_wire_format() {
+    // Appended after EasySwitchChannel3 (0x40).
+    assert_wire(
+        &Action::CycleModes(vec!["a".into(), "b".into()]),
+        "410201610162",
+    );
+    assert_wire(&Action::SetMode("media".into()), "42056d65646961");
+    assert_wire(
+        &Action::ToggleMode {
+            from: "a".into(),
+            to: "b".into(),
+        },
+        "4301610162",
+    );
+
+    // Appended after NoticeKind::LowBattery (0x00).
+    assert_wire(
+        &NoticeKind::ModeChanged {
+            name: Some("MX".into()),
+            kind: DeviceKind::Mouse,
+            mode: "media".into(),
+        },
+        "0101024d5800056d65646961",
+    );
+
+    let state = DeviceModeState {
+        active: "media".into(),
+        default_mode: "work".into(),
+        available: vec!["work".into(), "media".into()],
+    };
+    assert_wire(&state, "056d6564696104776f726b0204776f726b056d65646961");
+    assert_wire(&ModeCommandError::DeviceNotFound, "00");
+    assert_wire(
+        &ModeCommandError::UnknownMode { mode: "foo".into() },
+        "0103666f6f",
+    );
+    assert_wire(&ModeCommandError::NoModesConfigured, "02");
+
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "F00DCAFE".into(),
+        slot: 1,
+    };
+    assert_wire(
+        &AgentRequest::GetDeviceMode {
+            route: route.clone(),
+        },
+        "3a0008463030444341464501",
+    );
+    assert_wire(
+        &AgentRequest::SetDeviceMode {
+            route: route.clone(),
+            mode: "media".into(),
+        },
+        "3b0008463030444341464501056d65646961",
+    );
+    assert_wire(
+        &AgentRequest::CycleDeviceMode {
+            route,
+            modes: vec!["a".into()],
+        },
+        "3c0008463030444341464501010161",
     );
 }
