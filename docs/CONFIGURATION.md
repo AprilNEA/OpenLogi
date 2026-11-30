@@ -367,6 +367,50 @@ Common device fields are:
 `shift+command+f5`. Supported trigger modifiers are `shift`, `control`,
 `option`, and `command`; aliases such as `ctrl`, `alt`, and `cmd` are accepted.
 
+### G700 onboard profiles
+
+A Logitech G700 keeps five onboard profiles in its own flash, and the mouse is
+their source of truth: the profiles card on the Pointer tab reads them from the
+mouse and every change there — switching, renaming, copying, disabling or
+enabling a profile, a DPI preset, the report rate — is written to the mouse,
+never to this file. Each write takes a few seconds, during which the mouse
+plays its factory profile.
+
+What this file keeps is each profile's button bindings. The Buttons tab edits
+the profile the mouse plays; switching profiles, from the app or with the
+mouse's own profile button, switches the bindings with it. A binding the mouse
+can run itself is written to that profile's flash and works without OpenLogi;
+any other action makes the button press an otherwise unused mouse button (9 to
+16) that the agent catches. Windows reports no such button, so there such a
+button keeps what the mouse holds.
+
+Profiles are kept by the flash page they are stored on, which stays the same
+when another profile is disabled:
+
+- `flash_page` names the page whose bindings the device entry's own `bindings`
+  and `per_app_bindings` hold — the profile the Buttons tab edited last
+- `flash_profiles` holds every other profile's bindings, one entry per page,
+  each with its own `page`, `bindings` and `per_app_bindings`
+
+Each page has one owner: when this file names a page twice, the device entry's
+own maps win, then the first `flash_profiles` entry. A G700 on its cable
+reports nothing that identifies it, so no bindings are kept for it there; its
+profiles, DPI and report rate still work.
+
+```toml
+[devices."receiver:aabbccdd:slot:1"]
+flash_page = 4
+
+[devices."receiver:aabbccdd:slot:1".bindings]
+G6 = "Copy"
+
+[[devices."receiver:aabbccdd:slot:1".flash_profiles]]
+page = 2
+
+[devices."receiver:aabbccdd:slot:1".flash_profiles.bindings]
+G6 = "Paste"
+```
+
 ### Disabled keys
 
 The Device tab shows a **Disabled keys** card only when the device advertises

@@ -89,6 +89,7 @@ Things OpenLogi does that Options+ won't:
 - **Settings → Receivers** lists every pairing slot on each connected receiver, shows which are empty or old pairings of a device, and lets you remove one leftover slot at a time
 - Low-battery notices at the bottom of the screen, once per discharge, with no OS notification permission
 - An on-screen indicator when a keyboard turns Caps Lock on or off, plus Num Lock and Scroll Lock on Windows and Linux
+- The Logitech G700 / G700s, a HID++ 1.0 mouse with five onboard profiles: switch, rename, copy, disable and re-enable profiles, and keep each profile's DPI modes, report rate and button bindings on the mouse itself. Actions the mouse cannot run go to OpenLogi, except on Windows
 - On macOS, a menu-bar menu that lists each device with its battery or light state, flags a missing permission, and changes the settings you reach for most without opening the app: DPI preset, wheel mode, Fn lock, backlight, disabled keys, headset sidetone, and a light's power, brightness, and color temperature. Hold ⌥ to see how each device connects
 
 <table>
