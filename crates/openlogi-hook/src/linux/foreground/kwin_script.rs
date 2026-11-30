@@ -553,7 +553,7 @@ pub(super) fn candidate() -> Option<Box<dyn FrontmostSource>> {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
 
@@ -657,41 +657,45 @@ mod tests {
 
     /// The hub versions each publish in call order. The interleave is the gap
     /// after the callback is installed and after Konsole is read, before that
-    /// snapshot is announced. The push publishes KCalc first (version 1).
-    /// Announcing the pre-gap snapshot afterwards would give Konsole the higher
-    /// version and leave it as the frontmost app.
+    /// snapshot is announced. The push publishes KCalc while the callback is
+    /// already live. Announcing the pre-gap snapshot afterwards would give
+    /// Konsole the higher version and leave it as the frontmost app. Running
+    /// the gap before the callback is installed would not publish KCalc at all.
     #[test]
     fn observer_start_vs_focus_push() {
         let (_receiver, cached) = receiver();
         cached.set_focus(Focus::Window("org.kde.konsole".to_owned()));
-        let version = Arc::new(AtomicU64::new(0));
-        let seen: Arc<Mutex<Vec<(u64, Option<String>)>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&seen);
-        let numbers = Arc::clone(&version);
+        let published_during_gap = Arc::new(AtomicBool::new(false));
+        let gap_flag = Arc::clone(&published_during_gap);
         let during = Arc::clone(&cached);
+        let gap_seen = Arc::clone(&seen);
         cached.register_observer(
-            Some(Arc::new(move |app| {
-                let assigned = numbers.fetch_add(1, Ordering::Relaxed) + 1;
-                sink.lock().unwrap().push((assigned, app));
-            })),
+            Some(Arc::new(move |app| sink.lock().unwrap().push(app))),
             || {
                 Receiver {
                     cached: Arc::clone(&during),
                 }
                 .set_focused_window_class("org.kde.kcalc");
+                gap_flag.store(
+                    gap_seen
+                        .lock()
+                        .unwrap()
+                        .last()
+                        .is_some_and(|app| app.as_deref() == Some("org.kde.kcalc")),
+                    Ordering::Relaxed,
+                );
             },
         );
 
-        let published = seen.lock().unwrap();
-        let winning = published.iter().max_by_key(|(assigned, _)| *assigned);
-        assert_eq!(
-            winning.map(|(_, app)| app.clone()),
-            Some(Some("org.kde.kcalc".to_owned()))
-        );
         assert!(
-            published
-                .iter()
-                .any(|(_, app)| app.as_deref() == Some("org.kde.kcalc"))
+            published_during_gap.load(Ordering::Relaxed),
+            "the focus push in the gap must publish through the installed callback"
+        );
+        assert_eq!(
+            seen.lock().unwrap().last().cloned(),
+            Some(Some("org.kde.kcalc".to_owned()))
         );
         assert_eq!(frontmost(&cached), Some("org.kde.kcalc".to_owned()));
     }
