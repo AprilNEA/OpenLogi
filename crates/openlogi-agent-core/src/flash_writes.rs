@@ -607,7 +607,8 @@ impl FlashWrites {
 /// the agent is leaving. A profile edit that failed is not tried again — it
 /// may have half happened, and the edits after it were asked of a state it
 /// did not reach — so the retry carries the job's remaining state: the
-/// pointer saves and the bindings. Its error is still the one reported.
+/// pointer saves and the bindings. Its error is still the one reported, as
+/// it is when the retry finds the mouse on its factory profile.
 ///
 /// The record is [`Settled`]: a failure keeps what the last attempt found,
 /// if it got that far.
@@ -633,7 +634,11 @@ async fn run_with_retry<E: FlashExecutor>(
         return Settled::Failed { error, last: None };
     }
     match executor.execute(route, job).await {
-        Ok(outcome) if failed_edit => Settled::Failed {
+        // A write that failed after its erase leaves the mouse on its
+        // factory profile, where the retry finds nothing to write and would
+        // pass for a success; the page may still be half-written, so the
+        // first error stands until a job finds a played profile again.
+        Ok(outcome) if failed_edit || outcome.page.is_none() => Settled::Failed {
             error,
             last: Some(outcome),
         },
