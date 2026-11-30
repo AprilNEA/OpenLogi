@@ -32,8 +32,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use openlogi_core::binding::{
-    FlashBindingsState, FlashPlan, FlashSync, FlashWrite, MouseButtonNumber, ProfileRequest,
-    SlotIntent,
+    ButtonId, FlashBinding, FlashBindingsState, FlashPlan, FlashSync, FlashWrite, G700,
+    MouseButtonNumber, ProfileRequest, SlotIntent,
 };
 use openlogi_core::hid::ReportRate;
 use openlogi_hid::{DeviceRoute, G700DpiSave, G700Edit, G700Job};
@@ -214,7 +214,7 @@ impl FlashExecutor for G700FlashExecutor {
         if synced.written {
             info!(profile = ?synced.profile, page = ?synced.page, "the G700's flash is written");
         }
-        let routes = hook_routes(&requests, synced.page, &synced.plan);
+        let routes = hook_routes(&requests, &synced.others, synced.page, &synced.plan);
         match self.hook_maps.write() {
             Ok(mut maps) => maps.flash_routes = routes,
             Err(error) => {
@@ -230,14 +230,33 @@ impl FlashExecutor for G700FlashExecutor {
 }
 
 /// The agent buttons the hook routes after a job that found the mouse on
-/// `played`: those the agent gave the other profiles, then the played
-/// profile's as it holds them now, which win a button both press — a copy
-/// of a profile not yet written on its own.
+/// `played`: those the agent gave the other profiles, where each still holds
+/// them as `others` read them, then the played profile's as it holds them
+/// now, which win a button both press — a copy of a profile not yet written
+/// on its own. A button another tool has since bound on a profile, natively
+/// or to another slot, is not routed there: the hook would run an action
+/// over the press that profile means.
 fn hook_routes(
     requests: &BTreeMap<u8, ProfileRequest>,
+    others: &BTreeMap<u8, Vec<FlashBinding>>,
     played: Option<u8>,
     plan: &FlashPlan,
 ) -> BTreeMap<MouseButtonNumber, FlashRoute> {
+    let still_held = |page: u8, button: MouseButtonNumber, slot: ButtonId| {
+        let Some(bindings) = others.get(&page) else {
+            return false;
+        };
+        let pressing: Vec<usize> = bindings
+            .iter()
+            .enumerate()
+            .filter(|(_, binding)| binding.buttons().any(|pressed| pressed == button))
+            .map(|(index, _)| index)
+            .collect();
+        let at = G700.slot_of(slot).map(usize::from);
+        pressing.len() == 1
+            && Some(pressing[0]) == at
+            && bindings[pressing[0]].single_button() == Some(button)
+    };
     let mut routes: BTreeMap<_, _> = requests
         .iter()
         .filter(|(page, _)| Some(**page) != played)
@@ -245,6 +264,7 @@ fn hook_routes(
             request
                 .owned
                 .iter()
+                .filter(move |(button, slot)| still_held(page, **button, **slot))
                 .map(move |(&button, &slot)| (button, FlashRoute { page, slot }))
         })
         .collect();

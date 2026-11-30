@@ -186,7 +186,9 @@ fn the_hook_routes_every_profiles_agent_buttons_the_played_one_winning() {
             },
         ),
     ]);
-    let routes = hook_routes(&requests, Some(PLAYED), &outcome(1).plan);
+    let page_two = holding(&[(ButtonId::G7, 15), (ButtonId::G6, 16)]);
+    let others = BTreeMap::from([(2, page_two)]);
+    let routes = hook_routes(&requests, &others, Some(PLAYED), &outcome(1).plan);
     assert_eq!(
         routes,
         BTreeMap::from([
@@ -206,6 +208,68 @@ fn the_hook_routes_every_profiles_agent_buttons_the_played_one_winning() {
             ),
         ]),
         "the played profile's record gives way to what it holds now"
+    );
+}
+
+/// The G700's factory bindings with each of `slots` pressing its button.
+fn holding(slots: &[(ButtonId, u8)]) -> Vec<FlashBinding> {
+    let mut bindings = G700.flash_defaults.to_vec();
+    for &(slot, button) in slots {
+        let at = usize::from(G700.slot_of(slot).expect("a G700 slot"));
+        bindings[at] = FlashBinding::MouseButtons(
+            MouseButtonNumber::try_new(button)
+                .expect("a mouse button number")
+                .mask(),
+        );
+    }
+    bindings
+}
+
+/// A button the agent once gave another profile's slot is routed only while
+/// that profile still presses it there and nowhere else: another tool may
+/// have bound it since, and the hook must not run an action over a press the
+/// profile means natively.
+#[test]
+fn a_sibling_record_is_routed_only_where_its_flash_still_holds_it() {
+    let number = |n| MouseButtonNumber::try_new(n).expect("a mouse button number");
+    let requests = BTreeMap::from([(
+        2,
+        ProfileRequest {
+            owned: BTreeMap::from([
+                (number(15), ButtonId::G7),
+                (number(16), ButtonId::G6),
+                (number(14), ButtonId::G8),
+            ]),
+            ..ProfileRequest::default()
+        },
+    )]);
+    // G7 still presses 15; G6 was rebound to a key; 14 is now pressed by G9
+    // as well as by G8.
+    let mut page_two = holding(&[(ButtonId::G7, 15), (ButtonId::G8, 14), (ButtonId::G9, 14)]);
+    page_two[usize::from(G700.slot_of(ButtonId::G6).expect("G6"))] = FlashBinding::Disabled;
+    let others = BTreeMap::from([(2, page_two)]);
+
+    let routes = hook_routes(&requests, &others, Some(PLAYED), &FlashPlan::default());
+
+    assert_eq!(
+        routes,
+        BTreeMap::from([(
+            number(15),
+            FlashRoute {
+                page: 2,
+                slot: ButtonId::G7
+            }
+        )])
+    );
+    assert!(
+        hook_routes(
+            &requests,
+            &BTreeMap::new(),
+            Some(PLAYED),
+            &FlashPlan::default()
+        )
+        .is_empty(),
+        "a profile no longer listed routes nothing"
     );
 }
 

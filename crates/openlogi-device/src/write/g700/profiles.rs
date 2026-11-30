@@ -163,6 +163,9 @@ pub struct G700Sync {
     pub plan: FlashPlan,
     /// Whether any page was rewritten.
     pub written: bool,
+    /// The bindings every other listed profile holds, by its page, as this
+    /// sync read them.
+    pub others: BTreeMap<u8, Vec<FlashBinding>>,
 }
 
 /// Checks `edit` before it is queued: what can be refused without reading
@@ -516,22 +519,28 @@ pub async fn sync_g700_on(
             page: None,
             plan: FlashPlan::default(),
             written,
+            others: BTreeMap::new(),
         });
     };
     let entry = entries[played];
     let base = read_trusted(chan, index, entry.page).await?;
     let mut profile = G700Profile::parse(&base);
     let held: Vec<FlashBinding> = profile.bindings.iter().map(|b| flash_binding(*b)).collect();
-    let mut reserved = BTreeSet::new();
+    let mut others = BTreeMap::new();
     for other in entries.iter().filter(|other| other.page != entry.page) {
         let page = read(chan, index, other.page).await?;
-        reserved.extend(
-            G700Profile::parse(&page)
-                .bindings
-                .iter()
-                .flat_map(|binding| flash_binding(*binding).buttons()),
-        );
+        let bindings: Vec<FlashBinding> = G700Profile::parse(&page)
+            .bindings
+            .iter()
+            .map(|binding| flash_binding(*binding))
+            .collect();
+        others.insert(other.page, bindings);
     }
+    let reserved: BTreeSet<_> = others
+        .values()
+        .flatten()
+        .flat_map(FlashBinding::buttons)
+        .collect();
     let request = job.bindings.get(&entry.page).cloned().unwrap_or_default();
     let plan = plan_flash_bindings(&G700, &held, &reserved, &request);
     for (slot, binding) in profile.bindings.iter_mut().zip(&plan.bindings) {
@@ -572,6 +581,7 @@ pub async fn sync_g700_on(
         page: Some(entry.page),
         plan,
         written,
+        others,
     })
 }
 
