@@ -746,6 +746,7 @@ applying_light_setting = "Používání nastavení světla…"
 auto_on_with_camera = "Automaticky zapínat s kamerou"
 camera_light_auto_description = "Zapnout světlo, když se používá některá kamera, a vypnout ho, když jsou všechny kamery neaktivní."
 keyboard_lighting_description = "Platí, dokud běží OpenLogi; do klávesnice se neukládá."
+custom_color = "Vlastní barva"
 
 [action_ring]
 actions_ring = "Kruh akcí"
@@ -1060,3 +1061,9 @@ change_not_reloaded = "Uloženo, ale OpenLogi změnu zatím nepoužilo."
 camera_in_use = "Používá se"
 camera_idle = "Nepoužívá se"
 open_camera_preview = "Otevřít náhled…"
+
+[overlay]
+actions_ring_window_title = "OpenLogi Kruh akcí"
+backlight_window_title = "OpenLogi Podsvícení"
+lock_keys_window_title = "OpenLogi Zámkové klávesy"
+notice_window_title = "OpenLogi Upozornění"
