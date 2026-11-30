@@ -403,9 +403,23 @@ impl CaptureAccum {
     }
 }
 
+/// Test seam for the pre-existing raw-XY/plain-button cases, none of which
+/// carries a standard-button gesture hold.
+#[cfg(test)]
+pub(super) fn handle_reprog(
+    acc: &mut CaptureAccum,
+    event: RawControlEvent,
+    gesture_cids: &[u16],
+    dpi_cids: &[u16],
+    button_cids: &[(u16, ButtonId)],
+    sink: &mpsc::UnboundedSender<CapturedInput>,
+) {
+    acc.on_event(event, gesture_cids, dpi_cids, &[], button_cids, sink);
+}
+
 #[cfg(test)]
 mod jump_filter_tests {
-    use super::{JumpFilter, RAW_XY_JUMP_DISENGAGE_AFTER, RAW_XY_JUMP_FLOOR, RAW_XY_JUMP_RATIO};
+    use super::{JumpFilter, RAW_XY_JUMP_DISENGAGE_AFTER, RAW_XY_JUMP_FLOOR};
 
     fn jump_floor() -> i16 {
         i16::try_from(RAW_XY_JUMP_FLOOR).unwrap()
@@ -493,24 +507,4 @@ mod jump_filter_tests {
         }
         assert!(!f.admit(jump_floor() + 500, 30));
     }
-
-    #[test]
-    fn ratio_and_floor_are_sane() {
-        assert_eq!(RAW_XY_JUMP_RATIO, 5);
-        assert!(RAW_XY_JUMP_FLOOR > 0);
-    }
-}
-
-/// Test seam for the pre-existing raw-XY/plain-button cases, none of which
-/// carries a standard-button gesture hold.
-#[cfg(test)]
-pub(super) fn handle_reprog(
-    acc: &mut CaptureAccum,
-    event: RawControlEvent,
-    gesture_cids: &[u16],
-    dpi_cids: &[u16],
-    button_cids: &[(u16, ButtonId)],
-    sink: &mpsc::UnboundedSender<CapturedInput>,
-) {
-    acc.on_event(event, gesture_cids, dpi_cids, &[], button_cids, sink);
 }

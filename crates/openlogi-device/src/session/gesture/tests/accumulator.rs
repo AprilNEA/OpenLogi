@@ -140,6 +140,16 @@ fn a_still_held_second_source_takes_over_when_the_holder_releases() {
     );
 
     acc.backdate_hold_for_test();
+    // Takeover starts a fresh JumpFilter for the panel; its first report is
+    // the contact artifact and must be dropped before real motion accumulates.
+    handle_reprog(
+        &mut acc,
+        RawControlEvent::RawXy { dx: -3000, dy: 40 },
+        BOTH,
+        &[],
+        &[],
+        &tx,
+    );
     handle_reprog(
         &mut acc,
         RawControlEvent::RawXy { dx: 120, dy: 5 },
