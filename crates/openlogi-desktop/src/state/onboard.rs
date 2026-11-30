@@ -129,6 +129,15 @@ impl AppState {
         });
     }
 
+    /// Whether an edit can reach the selected flash mouse now: it is online
+    /// on a route (see [`DeviceRecord::addressable_route`]). A sleeping
+    /// G700 keeps its receiver route and its last reading.
+    #[must_use]
+    pub fn current_flash_profiles_reachable(&self) -> bool {
+        self.current_record()
+            .is_some_and(|record| record.addressable_route().is_some())
+    }
+
     /// Whether the selected mouse keeps its settings in flash profiles
     /// OpenLogi edits (the G700).
     #[must_use]
@@ -207,7 +216,9 @@ impl AppState {
             let Some((key, route)) = state
                 .current_record()
                 .filter(|_| state.current_flash_profiles_supported())
-                .and_then(|record| Some((record.device_key(), record.route.clone()?)))
+                .and_then(|record| {
+                    Some((record.device_key(), record.addressable_route()?.clone()))
+                })
             else {
                 debug!("no reachable flash mouse selected — profile edit dropped");
                 return;
