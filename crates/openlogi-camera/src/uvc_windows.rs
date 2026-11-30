@@ -224,22 +224,34 @@ pub fn apply_settings(
             first_err.get_or_insert(e);
         }
     }
-    for (control, value) in values {
-        if let Err(e) = dev.set(control.prop(), *value, value_flags(*control, autos)) {
+    for (control, value, flags) in batched_value_writes(autos, values) {
+        if let Err(e) = dev.set(control.prop(), value, flags) {
             first_err.get_or_insert(e);
         }
     }
     first_err.map_or(Ok(()), Err)
 }
 
+/// Planned value writes for [`apply_settings`]: each control, value, and the
+/// DirectShow auto/manual flag the batch must send with it.
+fn batched_value_writes(
+    autos: &[(AutoToggle, bool)],
+    values: &[(CameraControl, i32)],
+) -> impl Iterator<Item = (CameraControl, i32, i32)> + '_ {
+    values
+        .iter()
+        .map(|&(control, value)| (control, value, value_flags(control, autos)))
+}
+
 /// The mode to write a batched value under. DirectShow carries auto/manual on
 /// every write, so a manual flag here would undo the auto mode the same batch
 /// just engaged.
 fn value_flags(control: CameraControl, autos: &[(AutoToggle, bool)]) -> i32 {
-    let engaged = control
-        .auto_toggle()
-        .is_some_and(|toggle| autos.contains(&(toggle, true)));
-    if engaged { FLAG_AUTO } else { FLAG_MANUAL }
+    if control.handed_to_auto(autos) {
+        FLAG_AUTO
+    } else {
+        FLAG_MANUAL
+    }
 }
 
 /// A camera's bound capture filter, with the two control interfaces it may
@@ -493,9 +505,25 @@ fn parse_device_path_ids(path: &str) -> Option<(u16, u16)> {
 mod tests {
     use super::{
         CC_AE_PRIORITY, FLAG_AUTO, FLAG_MANUAL, Prop, VPA_POWER_LINE_FREQUENCY,
-        usb_serial_from_device_path, value_flags,
+        batched_value_writes, usb_serial_from_device_path, value_flags,
     };
     use crate::controls::{AutoToggle, CameraControl};
+
+    /// Counter-proof: restoring `FLAG_MANUAL` in [`apply_settings`]'s value loop
+    /// leaves this passing only for non-gated controls while auto focus breaks.
+    #[test]
+    fn batch_write_preserves_auto_flags() {
+        let autos = [(AutoToggle::Focus, true), (AutoToggle::Exposure, false)];
+        let values = [
+            (CameraControl::Focus, 42),
+            (CameraControl::Exposure, -5),
+            (CameraControl::Brightness, 128),
+        ];
+        let sent: Vec<_> = batched_value_writes(&autos, &values)
+            .map(|(_, _, flags)| flags)
+            .collect();
+        assert_eq!(sent, [FLAG_AUTO, FLAG_MANUAL, FLAG_MANUAL]);
+    }
 
     #[test]
     fn a_batched_value_keeps_the_auto_mode_its_batch_engaged() {

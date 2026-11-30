@@ -271,6 +271,13 @@ Common device fields are:
   carry, so on macOS and Windows the tab also says when a camera is on a slower
   link than it supports (for example a USB 3 camera on a USB 2 port, hub, or
   cable), which is when the list is shorter than the camera can offer
+- on Windows, the Camera tab also offers **Anti-flicker** (powerline frequency,
+  typically 50 Hz or 60 Hz) and **Low light compensation** for UVC webcams the
+  DirectShow stack exposes. Low light compensation has no factory default from
+  the driver; **Reset** uses the value read when the page opened. A batched save
+  that turns an auto mode on keeps that auto mode on each value write, so a
+  profile or reset does not silently drop Auto on focus, exposure, or white
+  balance
 - standalone `light`: the agent writes it when the light connects, when a save
   changes it, and, with `auto_camera` on, when camera use starts or stops.
   Saving another setting leaves a change made with the light's own buttons in
