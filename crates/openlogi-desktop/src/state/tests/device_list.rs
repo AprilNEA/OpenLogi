@@ -1174,14 +1174,13 @@ fn bolt_probe_to_receiver_slots_preserves_old_pairings() {
     };
     assert_eq!(receiver.used(), 2);
     assert!(
-        receiver
-            .slots
-            .iter()
-            .any(|slot| slot.slot == 2 && slot.occupant == SlotOccupant::OldPairing {
-                record_key: record_key.clone(),
-                reported_name: "MX MCHNCL".to_string(),
-                route: bolt_slot(2),
-            }),
+        receiver.slots.iter().any(|slot| slot.slot == 2
+            && slot.occupant
+                == SlotOccupant::OldPairing {
+                    record_key: record_key.clone(),
+                    reported_name: "MX MCHNCL".to_string(),
+                    route: bolt_slot(2),
+                }),
         "slot 2 must stay visible as a leftover pairing"
     );
 }
