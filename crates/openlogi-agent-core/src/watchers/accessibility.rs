@@ -7,12 +7,14 @@ use tokio::sync::mpsc;
 
 use super::poll::{self, Cause, Poll};
 
-/// The heartbeats a denied grant waits before the watcher probes again.
-/// Recovery must not wait forever for a notification that was missed, and
-/// every retry of a still-denied probe leaks a throwaway event tap's worth
-/// (#2623) — so the retry is the shortest wait that keeps the leak at twelve
-/// probes an hour at the 5 s heartbeat, against 720 for one per heartbeat.
-const DENIED_RETRY_TICKS: u32 = 60;
+/// The heartbeats a probe's verdict is trusted before the sampler re-probes.
+/// Recovery must not wait forever for a notification that was missed, and every
+/// re-probe that finds the grant gone leaks a throwaway event tap's worth
+/// (#2623) — so this is the shortest wait that keeps that leak at twelve probes
+/// an hour at the 5 s heartbeat, against 720 for one per heartbeat. One bound
+/// covers both directions: the denied state retrying for a grant, and the
+/// granted state catching a revocation nobody announced.
+const PROBE_TTL_TICKS: u32 = 60;
 
 /// Where the watcher stands with the grant. The point of the state, not just
 /// two booleans: `Granted` is reachable only through a successful full probe,
@@ -26,7 +28,9 @@ enum GrantState {
     /// stale-`true` shape a row deletion leaves (#674), or a grant that
     /// failed some other way. A notification or the bounded retry probes.
     ProbeDenied,
-    /// The last full probe passed.
+    /// The last full probe passed and its verdict is still fresh. The expiry is
+    /// what notices a revocation whose notification was missed: the bit stays
+    /// `true` across a row deletion (#674), so nothing cheaper can.
     Granted,
 }
 
@@ -62,8 +66,9 @@ impl GrantReads for HookReads {
 struct GrantSampler<R> {
     state: GrantState,
     reads: R,
-    /// Heartbeats left before a [`GrantState::ProbeDenied`] earns a retry.
-    denied_ticks: u32,
+    /// Heartbeats left before the last verdict expires and the sampler probes
+    /// again; armed by every probe and read by both states that hold one.
+    probe_ticks: u32,
 }
 
 impl<R: GrantReads> GrantSampler<R> {
@@ -71,7 +76,7 @@ impl<R: GrantReads> GrantSampler<R> {
         Self {
             state: GrantState::Untrusted,
             reads,
-            denied_ticks: 0,
+            probe_ticks: 0,
         }
     }
 
@@ -96,14 +101,14 @@ impl<R: GrantReads> GrantSampler<R> {
         self.probe()
     }
 
-    /// Run the full check's second half and record its verdict.
+    /// Run the full check's second half, record its verdict and arm its expiry.
     fn probe(&mut self) -> bool {
+        self.probe_ticks = PROBE_TTL_TICKS;
         if self.reads.probe() {
             self.state = GrantState::Granted;
             true
         } else {
             self.state = GrantState::ProbeDenied;
-            self.denied_ticks = DENIED_RETRY_TICKS;
             false
         }
     }
@@ -122,26 +127,19 @@ impl<R: GrantReads> GrantSampler<R> {
                     false
                 }
             }
-            GrantState::Granted => {
-                if self.reads.trust() {
-                    // Still trusted; only a notification or a falling bit
-                    // can question a grant the probe already passed.
-                    true
-                } else {
-                    self.state = GrantState::Untrusted;
-                    false
-                }
-            }
-            GrantState::ProbeDenied => {
+            // Both states hold a verdict, and the rule that keeps it is the
+            // same: the cheap bit first, because its `false` is authoritative,
+            // and the costly truth only once the verdict has aged out.
+            GrantState::Granted | GrantState::ProbeDenied => {
                 if !self.reads.trust() {
                     self.state = GrantState::Untrusted;
                     return false;
                 }
-                if self.denied_ticks == 0 {
+                if self.probe_ticks == 0 {
                     return self.probe();
                 }
-                self.denied_ticks -= 1;
-                false
+                self.probe_ticks -= 1;
+                matches!(self.state, GrantState::Granted)
             }
         }
     }
@@ -158,12 +156,14 @@ impl<R: GrantReads> GrantSampler<R> {
 /// capability by creating a throwaway event tap, and creating a *denied* tap
 /// leaks inside CoreGraphics/TCC — a probe every heartbeat grew the agent past
 /// 3 GB in days (#2623). So `GrantSampler` probes only on start, on a privacy
-/// notification, on the trust bit's rising edge, and — while the bit reads
-/// `true` but the grant is denied — once every `DENIED_RETRY_TICKS`
-/// heartbeats. The retry is what makes recovery not depend on notifications:
-/// the trust bit stays `true` across a row deletion (#674), so a user who
-/// deletes the row and re-grants without either edit's notification reaching
-/// this watcher would otherwise be told "denied" forever.
+/// notification, on the trust bit's rising edge, and once every
+/// `PROBE_TTL_TICKS` heartbeats while it holds a verdict at all. That expiry is
+/// what makes recovery independent of notifications in both directions: the bit
+/// stays `true` across a row deletion (#674), so a watcher the deletion's
+/// notification missed would otherwise keep reporting a grant whose tap is
+/// dead — and since only a *changed* value reaches the consumer, a later
+/// re-grant would never restart the hook. The same expiry brings back a
+/// re-grant whose notifications never arrived after the denial was seen.
 #[must_use]
 pub fn spawn(heartbeat: Duration) -> mpsc::UnboundedReceiver<bool> {
     if !cfg!(target_os = "macos") {
@@ -278,7 +278,7 @@ mod tests {
         assert!(!sampler.sample(Cause::Notification));
         assert_eq!(sampler.state, GrantState::ProbeDenied);
         // The denied heartbeats in between cost nothing.
-        for _ in 0..DENIED_RETRY_TICKS {
+        for _ in 0..PROBE_TTL_TICKS {
             assert!(!sampler.sample(Cause::Heartbeat));
         }
         assert_eq!(sampler.reads.probes, 2);
@@ -286,12 +286,38 @@ mod tests {
         assert!(!sampler.sample(Cause::Heartbeat));
         assert_eq!(sampler.reads.probes, 3);
         assert_eq!(sampler.state, GrantState::ProbeDenied);
-        for _ in 0..DENIED_RETRY_TICKS {
+        for _ in 0..PROBE_TTL_TICKS {
             assert!(!sampler.sample(Cause::Heartbeat));
         }
         // The second retry finds the re-grant.
         assert!(sampler.sample(Cause::Heartbeat));
         assert_eq!(sampler.state, GrantState::Granted);
+    }
+
+    #[test]
+    fn missed_deletion_then_silent_regrant_restarts_capture() {
+        // Neither edit posts a notification the watcher sees. The stale-`true`
+        // bit (#674) holds the verdict until it ages out, so the expiry is the
+        // only thing that can turn the reported value: `true → false → true`,
+        // which is what lets the consumer retire the dead hook and install a
+        // live one on the re-grant. Without the granted-state expiry the first
+        // transition never happens and the watcher reports a grant forever.
+        let mut sampler = GrantSampler::new(FakeReads::new([true], [true, false, true]));
+        assert!(sampler.sample(Cause::Start));
+        for _ in 0..PROBE_TTL_TICKS {
+            assert!(sampler.sample(Cause::Heartbeat));
+        }
+        assert_eq!(sampler.reads.probes, 1);
+        // The verdict expires and the re-probe finds the row gone.
+        assert!(!sampler.sample(Cause::Heartbeat));
+        assert_eq!(sampler.state, GrantState::ProbeDenied);
+        // The re-grant costs nothing until the next expiry.
+        for _ in 0..PROBE_TTL_TICKS {
+            assert!(!sampler.sample(Cause::Heartbeat));
+        }
+        assert!(sampler.sample(Cause::Heartbeat));
+        assert_eq!(sampler.state, GrantState::Granted);
+        assert_eq!(sampler.reads.probes, 3);
     }
 
     #[test]
@@ -310,7 +336,7 @@ mod tests {
         assert!(!sampler.sample(Cause::Start));
         assert_eq!(sampler.state, GrantState::ProbeDenied);
         // Before the retry is due, heartbeats hold the denial without probing.
-        for _ in 0..DENIED_RETRY_TICKS {
+        for _ in 0..PROBE_TTL_TICKS {
             assert!(!sampler.sample(Cause::Heartbeat));
         }
         assert_eq!(sampler.reads.probes, 1);

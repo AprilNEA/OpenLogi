@@ -707,10 +707,14 @@ switching it on post both; removing the row posts only the Darwin one.
   `CGEventTapCreate` leaks inside CoreGraphics/TCC, and one probe per heartbeat
   grew the agent past 3 GB in days (#2623). Its heartbeat reads the trust bit
   alone, and the full check runs on start, on a notification, on the bit's
-  rising edge, and once per bounded retry of the denied state — the retry is
-  what recovers a re-grant whose notifications never arrived, since the bit
-  stays `true` across a row deletion (#674). The Input Monitoring watcher
-  bounds its costly read (a fresh process launch) to once a minute instead.
+  rising edge, and once every 60 heartbeats for as long as it holds a verdict —
+  granted or denied. Because the bit stays `true` across a row deletion (#674),
+  that expiry is the only thing that can catch either edit whose notification
+  was missed: it demotes a watcher a silent deletion left `Granted`, which
+  otherwise reports a grant whose tap is dead and never restarts the hook (only
+  a *changed* value reaches the consumer), and it recovers a re-grant nobody
+  announced. The Input Monitoring watcher bounds its costly read (a fresh
+  process launch) to once a minute instead.
   A watch that cannot start falls back to the heartbeat cadence with a warning,
   never silently.
 - **Rejected: `AXIsProcessTrusted` alone on wake.** It stays `true` after the
