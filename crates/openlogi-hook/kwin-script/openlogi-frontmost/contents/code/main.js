@@ -22,7 +22,30 @@ function push(window) {
     callDBus(SERVICE, PATH, IFACE, "SetFocusedWindowClass", cls);
 }
 
-// Push once at load so a session that starts with a window already focused
-// does not wait for the next activation to report anything.
-push(workspace.activeWindow);
-workspace.windowActivated.connect(push);
+// XWayland apps such as LibreOffice can rewrite WM_CLASS on the focused window
+// without another activation (#2078). The X11 backend watches that property;
+// here we listen for KWin's windowClassChanged on whichever window is active.
+let watched = null;
+
+function watchActive(window) {
+    if (watched === window) {
+        return;
+    }
+    watched = window;
+    if (!window) {
+        return;
+    }
+    window.windowClassChanged.connect(function () {
+        if (workspace.activeWindow === window) {
+            push(window);
+        }
+    });
+}
+
+function onActivate(window) {
+    watchActive(window);
+    push(window);
+}
+
+onActivate(workspace.activeWindow);
+workspace.windowActivated.connect(onActivate);

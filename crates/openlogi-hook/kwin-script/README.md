@@ -16,7 +16,10 @@ XWayland and Plasma Wayland. No titles, no window contents, no input, no UI.
 
 This runs the opposite way from the GNOME Shell extension. A KWin script can
 *call* D-Bus but cannot *export* a service, so **OpenLogi serves and the script
-pushes**: on every `workspace.windowActivated` the script calls
+pushes**: on every `workspace.windowActivated`, and again when the focused
+window's class changes in place (XWayland apps such as LibreOffice can rewrite
+`WM_CLASS` without losing focus — the same case the X11 backend watches), the
+script calls
 
 - name: `org.openlogi.KWinFrontmost`
 - path: `/org/openlogi/KWinFrontmost`

@@ -752,6 +752,17 @@ mod tests {
         await_first_push(&cached, &pace).expect("an empty push is still a push");
     }
 
+    /// LibreOffice's XWayland backend replaces a provisional class on the
+    /// still-focused window (#2078). The KWin script must publish that rewrite
+    /// without a new activation.
+    #[test]
+    fn focused_window_class_changes_without_activation() {
+        let (receiver, cached) = receiver();
+        receiver.set_focused_window_class("soffice.bin");
+        receiver.set_focused_window_class("libreoffice-calc");
+        assert_eq!(frontmost(&cached), Some("libreoffice-calc".to_owned()));
+    }
+
     /// Activations overwrite rather than accumulate — the cache is the *last*
     /// focused window, so switching back and forth stays correct.
     #[test]
