@@ -25,6 +25,8 @@ mod paths;
 pub(crate) mod queries;
 pub mod sync;
 
+pub(crate) use images::device_image;
+
 pub(crate) use self::glow::GlowGeometry;
 
 use std::cell::RefCell;
@@ -233,6 +235,20 @@ pub struct AssetResolver {
 }
 
 impl AssetResolver {
+    /// A resolver that reads and writes only `root`: no bundle and no user
+    /// cache, so a test's outcome does not depend on what the machine has
+    /// downloaded.
+    #[cfg(test)]
+    pub(crate) fn isolated(root: &Path) -> Self {
+        Self {
+            read_roots: vec![root.to_path_buf()],
+            write_root: root.to_path_buf(),
+            has_bundle: false,
+            index: None,
+            resolved: RefCell::default(),
+        }
+    }
+
     pub fn new() -> Self {
         let write_root = user_cache_root();
         let bundle = bundle_assets_root();
@@ -249,6 +265,20 @@ impl AssetResolver {
             write_root,
             has_bundle,
             index,
+            resolved: RefCell::default(),
+        }
+    }
+
+    /// A resolver with no loaded index or cache roots, modelling the window
+    /// before the asset catalog answers regardless of what is cached on disk.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn empty() -> Self {
+        Self {
+            read_roots: Vec::new(),
+            write_root: PathBuf::new(),
+            has_bundle: false,
+            index: None,
             resolved: RefCell::default(),
         }
     }
