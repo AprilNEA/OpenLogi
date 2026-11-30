@@ -41,6 +41,42 @@ use super::KeyPhase;
 use super::keycode::{hid_usage_to_macos, macos_to_hid_usage};
 use device::Device;
 
+#[cfg(test)]
+use tests::Recorder;
+
+/// Where key reports go in the installed slot: the real device, or a recorder
+/// in tests that need an installed virtual keyboard without IOKit.
+#[cfg(test)]
+enum SlotSink {
+    Device(Device),
+    Recorder(Recorder),
+}
+
+#[cfg(test)]
+impl Sink for SlotSink {
+    fn send(&self, report: Report) -> Result<(), SendError> {
+        match self {
+            Self::Device(device) => device.send(report),
+            Self::Recorder(recorder) => recorder.send(report),
+        }
+    }
+}
+
+#[cfg(not(test))]
+type SlotSink = Device;
+
+/// The recorder lives in the process slot in routing tests; it must be
+/// `Send` so the slot mutex can move it between test threads.
+#[cfg(test)]
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    let _ = assert_send_sync::<Recorder>;
+};
+
+/// Serialises tests that install a fake virtual keyboard into the process slot.
+#[cfg(test)]
+static FAKE_VK_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 /// The device's `Product` property. The hook reads it to recognise the
 /// device's keys as OpenLogi's own output.
 const PRODUCT: &str = "OpenLogi Virtual Keyboard";
@@ -158,7 +194,7 @@ impl VirtualKeyboard {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         *slot = Some(Installed {
             id,
-            keyboard: Keyboard::new(device),
+            keyboard: Keyboard::new(slot_sink(device)),
         });
         tracing::info!("virtual HID keyboard installed; synthesized keys use it");
         Some(Self { id })
@@ -218,7 +254,7 @@ pub(super) fn tap(vk: u16, flags: CGEventFlags) -> bool {
 /// Press the keys `offered` stranded again as `CGEvent`s, then release the
 /// slot. Holding the slot until then keeps every other edge, including the
 /// release of a stranded key, behind the press it must follow.
-fn settle(offered: Offer, slot: MutexGuard<'_, Option<Installed<Device>>>) -> bool {
+fn settle(offered: Offer, slot: MutexGuard<'_, Option<Installed<SlotSink>>>) -> bool {
     for (vk, flags) in repress_edges(offered.stranded) {
         super::post_cg_key_phase(vk, flags, KeyPhase::Down);
     }
@@ -245,12 +281,22 @@ fn repress_edges(stranded: Pressed) -> Vec<(u16, CGEventFlags)> {
 }
 
 /// The process's device, while one is installed.
-static SLOT: Mutex<Option<Installed<Device>>> = Mutex::new(None);
+static SLOT: Mutex<Option<Installed<SlotSink>>> = Mutex::new(None);
+
+#[cfg(test)]
+fn slot_sink(device: Device) -> SlotSink {
+    SlotSink::Device(device)
+}
+
+#[cfg(not(test))]
+fn slot_sink(device: Device) -> SlotSink {
+    device
+}
 
 /// The identity the next installation takes.
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
-fn lock_slot() -> MutexGuard<'static, Option<Installed<Device>>> {
+fn lock_slot() -> MutexGuard<'static, Option<Installed<SlotSink>>> {
     // The slot only records which keys the device reports down; a panic
     // elsewhere leaves that record as consistent as the device.
     SLOT.lock().unwrap_or_else(PoisonError::into_inner)
@@ -565,5 +611,53 @@ impl<S: Sink> Drop for Keyboard<S> {
                 "virtual HID keyboard could not report its keys released before removal"
             );
         }
+    }
+}
+
+/// A fake installed virtual keyboard that records HID reports for tests.
+///
+/// Holds [`FAKE_VK_TEST_LOCK`] for its whole lifetime so parallel routing
+/// tests cannot contend for the process slot.
+#[cfg(test)]
+pub(super) struct FakeVirtualKeyboard {
+    recorder: Recorder,
+    /// Dropped after the slot is cleared in [`Drop`], so only one fake install
+    /// runs at a time across test threads.
+    _test_lock: MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl FakeVirtualKeyboard {
+    pub(super) fn install() -> Self {
+        let test_lock = FAKE_VK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let recorder = Recorder::default();
+        let mut slot = lock_slot();
+        assert!(
+            slot.is_none(),
+            "only one virtual keyboard installation at a time"
+        );
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        *slot = Some(Installed {
+            id,
+            keyboard: Keyboard::new(SlotSink::Recorder(recorder.clone())),
+        });
+        drop(slot);
+        Self {
+            recorder,
+            _test_lock: test_lock,
+        }
+    }
+
+    pub(super) fn hid_report_count(&self) -> usize {
+        self.recorder.report_count()
+    }
+}
+
+#[cfg(test)]
+impl Drop for FakeVirtualKeyboard {
+    fn drop(&mut self) {
+        drop(lock_slot().take());
     }
 }
