@@ -337,9 +337,9 @@ impl ReportRoutes {
                 .thumb
                 .as_ref()
                 .map_or(WheelResolution::UNKNOWN, |thumb| {
-                thumb
-                    .as_thumbwheel()
-                    .map_or(WheelResolution::UNKNOWN, ArmedThumbwheel::resolution)
+                    thumb
+                        .as_thumbwheel()
+                        .map_or(WheelResolution::UNKNOWN, ArmedThumbwheel::resolution)
                 }),
             dpi_set: armed.dpi_cids.clone(),
             // A wheel-hold button's press and release are ordinary button
