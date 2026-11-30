@@ -1,30 +1,34 @@
 //! The device-detail screen: the header (back + name + section tabs), and the
 //! section bodies (Buttons, Keys, Pointer, Lighting, Camera, Device).
 
+use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, Rems, Role, SharedString,
     StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px, rems,
 };
-use gpui_base::Button as BaseButton;
-use gpui_component::{
+use gpui_kit::base::Button as BaseButton;
+use gpui_kit::component::{
     Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
     button::{Button, ButtonGroup},
     description_list::{DescriptionItem, DescriptionList},
     h_flex,
     scroll::ScrollableElement as _,
-    tag::Tag,
+    tooltip::Tooltip,
     v_flex,
 };
 use openlogi_core::config::{OnboardMemory, ScrollResolution};
 use openlogi_core::device::DeviceKind;
 
-use super::widgets::{back_button, connection_summary, kind_label, sidebar_action, status_badge};
+use super::widgets::{
+    Connectivity, agent_live, back_button, bar_action, connection_summary, kind_label,
+    sidebar_action, status_badge, top_bar,
+};
 use super::{AppView, DetailTab};
 use crate::app::menu::open_config_folder;
 use crate::features::action_ring::ActionRingPanel;
 use crate::features::audio::{AUDIO_ICON, AudioPanel};
-use crate::features::camera::controls::CameraControlsPanel;
-use crate::features::camera::preview::CameraPreview;
+use crate::features::camera::controls::{CameraControlsPanel, CameraPanelPart};
+use crate::features::camera::preview::{CameraPreview, PREVIEW_W};
 use crate::features::keyboard::disable_keys::DisableKeysPanel;
 use crate::features::keyboard::function_row::FunctionRowView;
 use crate::features::lighting::keyboard_rgb::LightingPanel;
@@ -40,8 +44,10 @@ use crate::features::profiles::{
 use crate::state::{AppState, BindingLayer, DeviceRecord, Load, StateEvents};
 use crate::ui::battery::BatteryIndicator;
 use crate::ui::components::{PanelCard, Toggle, toggle_row};
+use crate::ui::section::section_label;
 use crate::ui::theme::{
-    self, ContentWidth, DETAIL_RAIL_W, HEADER_H, Palette, SCREEN_PAD, Typography as _,
+    self, ContentWidth, DETAIL_RAIL_W, Palette, PressableStyle as _, SCREEN_PAD,
+    SelectableStyle as _, Typography as _,
 };
 
 mod backlight;
@@ -49,8 +55,6 @@ mod easy_switch;
 
 /// The preview plus the card's padding and its 1 px border. The border stays
 /// one pixel at every interface scale, so keep a little slack for it below 100 %.
-const CAMERA_PREVIEW_W: Rems = rems(32.25);
-const CAMERA_CONTROLS_W: Rems = rems(31.25);
 const LIGHT_CONTROLS_W: Rems = rems(25.);
 const LIGHT_CONTROLS_MIN_W: Rems = rems(22.5);
 const POINTER_CARD_MIN_W: Rems = rems(20.75);
@@ -67,31 +71,35 @@ pub(super) fn detail_header(
         || tr!("device.device").to_string(),
         |r| r.display_name.clone(),
     );
-    let online = record.map(|r| r.online);
+    let online = record.map(DeviceRecord::is_online);
+    // Connected is the usual case and stays quiet. Offline and a lost agent
+    // (the device still reads online) are the exceptions the badge exists for.
+    let agent_live = AppState::try_read(cx).is_some_and(agent_live);
     let battery = record
         .and_then(|r| r.battery.as_ref())
         .map(BatteryIndicator::inline);
-    h_flex()
-        .h(px(HEADER_H))
-        .flex_shrink_0()
-        .w_full()
-        .px_5()
-        .gap_3()
-        .items_center()
-        .border_b_1()
-        .border_color(pal.border)
-        .child(back_button(cx))
+    // The name takes the room the status leaves and truncates only when
+    // that runs out, at any interface scale.
+    top_bar(pal)
+        .child(bar_action().child(back_button(cx)))
         .child(
             div()
+                .flex_1()
                 .min_w_0()
-                .max_w(px(220.))
                 .truncate()
                 .text_heading()
                 .child(name),
         )
-        .child(div().flex_1())
         .children(battery)
-        .when_some(online, |this, online| this.child(status_badge(online, pal)))
+        // Only the exception earns a badge: a device on this page is usually
+        // connected, and saying so on every page is noise. A lost agent still
+        // reports the device online, so that case has to be named too.
+        .when(
+            online.is_some_and(|online| {
+                Connectivity::new(online, agent_live) != Connectivity::Connected
+            }),
+            |this| this.child(status_badge(online == Some(true), pal)),
+        )
 }
 
 /// Long-lived child panels rendered by the device workspace.
@@ -106,6 +114,8 @@ pub(super) struct DetailPanels<'a> {
     pub lighting_panel: &'a gpui::Entity<LightingPanel>,
     pub camera_preview: &'a gpui::Entity<CameraPreview>,
     pub camera_controls: &'a gpui::Entity<CameraControlsPanel>,
+    pub camera_presets: &'a gpui::Entity<CameraPanelPart>,
+    pub camera_lens: &'a gpui::Entity<CameraPanelPart>,
     pub light_panel: &'a gpui::Entity<LightPanel>,
     pub audio_panel: &'a gpui::Entity<AudioPanel>,
 }
@@ -124,7 +134,7 @@ pub(super) fn detail_content(
     let pal = theme::palette(cx);
     let online = AppState::try_read(cx)
         .and_then(AppState::current_record)
-        .is_some_and(|record| record.online);
+        .is_some_and(DeviceRecord::is_online);
     let content = match active {
         DetailTab::Buttons => {
             buttons_tab(panels.mouse_model, profile_icons, app_catalog, cx).into_any_element()
@@ -143,9 +153,14 @@ pub(super) fn detail_content(
         )
         .into_any_element(),
         DetailTab::Lighting => lighting_tab(panels.lighting_panel).into_any_element(),
-        DetailTab::Camera => {
-            camera_tab(panels.camera_preview, panels.camera_controls).into_any_element()
-        }
+        DetailTab::Camera => camera_tab(
+            panels.camera_preview,
+            panels.camera_presets,
+            panels.camera_lens,
+            panels.camera_controls,
+            cx,
+        )
+        .into_any_element(),
         DetailTab::Light => light_tab(panels.light_panel, cx).into_any_element(),
         DetailTab::Audio => audio_tab(panels.audio_panel).into_any_element(),
         DetailTab::Device => device_tab(panels.disable_keys_panel, cx).into_any_element(),
@@ -205,12 +220,17 @@ fn detail_navigation(
         .p_3()
         .children(tabs.iter().copied().enumerate().map(|(index, tab)| {
             let selected = tab == active;
+            let label = tab.label();
+            let tip = label.clone();
             BaseButton::new(("detail-navigation", index))
                 .debug_selector(move || format!("detail-navigation-{tab:?}"))
                 .role(Role::Tab)
                 .selected(selected)
-                .accessibility_label(tab.label())
+                .accessibility_label(label.clone())
                 .aria_selected(selected)
+                // A long localized name at a large scale clips; the tip
+                // carries the whole word.
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .w_full()
                 .flex()
                 .items_center()
@@ -226,28 +246,19 @@ fn detail_navigation(
                 } else {
                     pal.text_muted
                 })
-                .when(selected, |row| row.bg(crate::ui::theme::accent_tint()))
-                .hover(move |row| {
-                    row.bg(if selected {
-                        crate::ui::theme::accent_tint_hover()
-                    } else {
-                        pal.control_hover
-                    })
-                })
-                .focus_visible(move |row| {
-                    row.bg(if selected {
-                        crate::ui::theme::accent_tint_hover()
-                    } else {
-                        pal.control_hover
-                    })
-                })
+                // Neutral lift, the same idea as a segment: the accent stays
+                // for what is switched on. Press and focus still come from
+                // the shared owners.
+                .when(selected, |row| row.bg(pal.control))
+                .pressable_fill(false, pal)
+                .focus_visible(move |style| style.focus_ring(pal))
                 .child(
                     Icon::empty()
                         .path(detail_tab_icon(tab))
                         .size_4()
                         .flex_none(),
                 )
-                .child(tab.label())
+                .child(div().flex_1().min_w_0().truncate().child(label))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.active_tab = tab;
                     if tab == DetailTab::Pointer {
@@ -282,6 +293,7 @@ fn buttons_tab(
     v_flex()
         .flex_1()
         .w_full()
+        .min_w_0()
         .min_h_0()
         .children(button_profile_scope_bar(profile_icons, app_catalog, cx))
         .children(gshift_layer_bar(cx))
@@ -315,12 +327,14 @@ fn gshift_layer_bar(cx: &mut Context<AppView>) -> Option<impl IntoElement> {
                     .child(
                         Button::new("gshift-layer-normal")
                             .label(tr!("actions.g_shift_normal"))
-                            .selected(!gshift),
+                            .selected(!gshift)
+                            .selected_segment(!gshift, cx),
                     )
                     .child(
                         Button::new("gshift-layer-shift")
                             .label(tr!("actions.g_shift"))
-                            .selected(gshift),
+                            .selected(gshift)
+                            .selected_segment(gshift, cx),
                     )
                     .on_click(|indices, _window, cx| {
                         let layer = if indices.first() == Some(&1) {
@@ -342,10 +356,11 @@ fn tab_body(
     tab: DetailTab,
     width: ContentWidth,
     content: impl IntoElement,
-) -> gpui_component::scroll::Scrollable<gpui::Div> {
+) -> gpui_kit::component::scroll::Scrollable<gpui::Div> {
     v_flex()
         .flex_1()
         .w_full()
+        .min_w_0()
         .min_h_0()
         .items_center()
         .overflow_y_scrollbar()
@@ -355,23 +370,23 @@ fn tab_body(
         .child(div().w_full().max_w(width.rems()).child(content))
 }
 
-/// Keys tab: the function-row remapper for a keyboard. A keypad's keys all
-/// bind per app profile, so it gets the Buttons tab's profile selector; a
-/// keyboard's F-row binds globally and a selector there would mislead.
+/// Keys tab: the function-row remapper for a keyboard, with the Buttons tab's
+/// profile selector when [`DetailTab::edits_app_profiles`] says a keypad's
+/// keys bind per app.
 fn keys_tab(
     keyboard_model: &gpui::Entity<FunctionRowView>,
     profile_icons: &ProfileIconCache,
     app_catalog: &gpui::Entity<AppCatalogPicker>,
     cx: &mut Context<AppView>,
 ) -> impl IntoElement {
-    let keypad = AppState::try_read(cx)
-        .and_then(AppState::current_keypad)
-        .is_some();
+    let profiles =
+        AppState::try_read(cx).is_some_and(|state| DetailTab::Keys.edits_app_profiles(state));
     v_flex()
         .flex_1()
         .w_full()
+        .min_w_0()
         .min_h_0()
-        .when(keypad, |tab| {
+        .when(profiles, |tab| {
             tab.children(button_profile_scope_bar(profile_icons, app_catalog, cx))
         })
         .child(
@@ -393,6 +408,7 @@ fn action_ring_tab(
     v_flex()
         .flex_1()
         .w_full()
+        .min_w_0()
         .min_h_0()
         .children(action_ring_profile_scope_bar(
             profile_icons,
@@ -456,11 +472,6 @@ fn pointer_tab(
                         tr!("pointer.momentum_title"),
                         Icon::empty().path("action-icons/mouse.svg"),
                         momentum_panel.clone().into_any_element(),
-                    )
-                    .title_suffix(
-                        Tag::secondary()
-                            .small()
-                            .child(tr!("pointer.momentum_macos_only")),
                     ),
                 ),
             ),
@@ -478,13 +489,7 @@ fn onboard_card(pal: Palette, cx: &mut Context<AppView>) -> Option<impl IntoElem
     };
     let memory = state.current_onboard_active();
     let host = memory == Some(OnboardMemory::Off);
-    // The agent takes control only of a model whose buttons it knows.
-    let openlogi = state.current_gaming_layout().map(|_| {
-        (
-            OnboardMemory::Off,
-            tr!("pointer.onboard_openlogi").to_string(),
-        )
-    });
+    let mapped = state.current_gaming_layout().is_some();
     let profiles = reading.as_ref().map_or_else(Vec::new, |r| {
         r.profiles
             .iter()
@@ -498,11 +503,17 @@ fn onboard_card(pal: Palette, cx: &mut Context<AppView>) -> Option<impl IntoElem
             .collect()
     });
 
-    let memory_description = if host {
-        tr!("pointer.onboard_host_description")
-    } else {
-        tr!("pointer.onboard_profile_description")
+    // Without a known layout, host mode captures no buttons.
+    let memory_description = match (host, mapped) {
+        (true, true) => tr!("pointer.onboard_host_description"),
+        (true, false) => tr!("pointer.onboard_host_unmapped_description"),
+        (false, true) => tr!("pointer.onboard_profile_description"),
+        (false, false) => tr!("pointer.onboard_profile_unmapped_description"),
     };
+    let openlogi = (
+        OnboardMemory::Off,
+        tr!("pointer.onboard_openlogi").to_string(),
+    );
     Some(
         PanelCard::new(
             tr!("pointer.onboard_memory"),
@@ -510,7 +521,11 @@ fn onboard_card(pal: Palette, cx: &mut Context<AppView>) -> Option<impl IntoElem
             v_flex().gap_4().child(setting_row(
                 tr!("pointer.onboard_active"),
                 memory_description,
-                onboard_memory_control(memory, openlogi.into_iter().chain(profiles).collect()),
+                onboard_memory_control(
+                    memory,
+                    std::iter::once(openlogi).chain(profiles).collect(),
+                    cx,
+                ),
                 pal,
             )),
         )
@@ -547,21 +562,23 @@ fn setting_row(
 fn onboard_memory_control(
     selected: Option<OnboardMemory>,
     choices: Vec<(OnboardMemory, String)>,
+    cx: &gpui::App,
 ) -> impl IntoElement {
     let values: Vec<OnboardMemory> = choices.iter().map(|(value, _)| *value).collect();
-    choices
-        .into_iter()
-        .enumerate()
-        .fold(
-            ButtonGroup::new("onboard-memory").w_full().outline(),
-            |group, (index, (value, label))| {
-                group.child(
+    ButtonGroup::new("onboard-memory")
+        .w_full()
+        .outline()
+        .children(
+            choices
+                .into_iter()
+                .enumerate()
+                .map(|(index, (value, label))| {
                     Button::new(("onboard-memory", index))
                         .flex_1()
                         .label(label)
-                        .selected(selected == Some(value)),
-                )
-            },
+                        .selected(selected == Some(value))
+                        .selected_segment(selected == Some(value), cx)
+                }),
         )
         .on_click(move |indices, _window, cx| {
             if let Some(value) = indices.first().and_then(|i| values.get(*i)) {
@@ -677,6 +694,7 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
             Toggle::new("invert-scroll-toggle")
                 .selected(inverted)
                 .disabled(!inversion_supported)
+                .accessibility_label(tr!("pointer.invert_scroll_direction"))
                 .label((!inversion_supported).then(|| tr!("common.unavailable")))
                 .on_change(|inverted, _window, cx| {
                     AppState::apply(cx, |state| state.commit_invert_scroll(*inverted));
@@ -771,8 +789,6 @@ fn wheel_resolution_control(
     enabled: bool,
     cx: &gpui::App,
 ) -> impl IntoElement {
-    use crate::ui::theme::SelectableStyle as _;
-
     let values = [
         None,
         Some(ScrollResolution::Low),
@@ -841,50 +857,59 @@ fn lighting_tab(lighting_panel: &gpui::Entity<LightingPanel>) -> impl IntoElemen
     )
 }
 
-/// Camera tab: the live webcam preview beside the device-level image controls,
-/// each in a titled card. Side by side at the default window width so every
-/// control is visible without scrolling; the cards wrap to a stacked column
-/// when the window is too narrow. The preview drives the capture session via
+/// Camera tab: the live webcam preview over the lens controls that frame it,
+/// beside the presets and the controls that shape its light and colour. Side by side at the default window width so every
+/// control is visible without scrolling; the columns wrap to a stack when the
+/// window is too narrow. The preview drives the capture session via
 /// [`CameraPreview::set_target`] (called from `AppView`'s [`Render::render`](gpui::Render::render));
-/// the controls
-/// panel reads/writes UVC settings directly on the device.
+/// the controls panel reads/writes UVC settings directly on the device.
 fn camera_tab(
     camera_preview: &gpui::Entity<CameraPreview>,
+    camera_presets: &gpui::Entity<CameraPanelPart>,
+    camera_lens: &gpui::Entity<CameraPanelPart>,
     camera_controls: &gpui::Entity<CameraControlsPanel>,
+    cx: &gpui::App,
 ) -> impl IntoElement {
-    tab_body(
-        DetailTab::Camera,
-        ContentWidth::DoubleExtraLarge,
-        h_flex()
-            .w_full()
-            .flex_wrap()
-            .justify_center()
-            .items_start()
-            .gap_3()
-            .child(
-                div()
-                    .w(CAMERA_PREVIEW_W)
-                    .flex_shrink_0()
-                    .child(PanelCard::new(
-                        tr!("camera.camera"),
-                        Icon::new(IconName::Eye),
-                        camera_preview.clone().into_any_element(),
-                    )),
-            )
-            .child(
-                div()
-                    .w(CAMERA_CONTROLS_W)
-                    .flex_shrink_0()
-                    .child(PanelCard::new(
-                        tr!("camera.camera_controls"),
-                        Icon::new(IconName::Settings),
-                        camera_controls.clone().into_any_element(),
-                    )),
-            ),
-    )
+    let pal = theme::palette(cx);
+    v_flex()
+        .flex_1()
+        .w_full()
+        .min_h_0()
+        .child(camera_presets.clone())
+        .child(tab_body(
+            DetailTab::Camera,
+            ContentWidth::DoubleExtraLarge,
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .justify_center()
+                .items_start()
+                .gap_6()
+                .child(
+                    v_flex()
+                        .w(PREVIEW_W)
+                        .flex_shrink_0()
+                        .gap_6()
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .gap_2()
+                                .child(section_label(tr!("camera.camera"), pal).px_4())
+                                .child(camera_preview.clone()),
+                        )
+                        .child(camera_lens.clone()),
+                )
+                .child(
+                    div()
+                        .w(PREVIEW_W)
+                        .flex_shrink_0()
+                        .child(camera_controls.clone()),
+                ),
+        ))
 }
 
-/// Standalone-light controls in a separate panel from HID++ keyboard RGB.
+/// Standalone-light controls in a separate panel from HID++ keyboard RGB. The
+/// controls card is untitled for the same reason as [`lighting_tab`]'s.
 fn light_tab(
     light_panel: &gpui::Entity<LightPanel>,
     cx: &mut Context<AppView>,
@@ -903,7 +928,7 @@ fn light_tab(
             let record = state.current_record();
             (
                 record.and_then(|record| record.asset.as_ref()),
-                record.is_some_and(|record| record.online),
+                record.is_some_and(DeviceRecord::is_online),
                 state.light_enabled(),
                 state.light(),
             )
@@ -928,7 +953,7 @@ fn light_tab(
                     .w(LIGHT_CONTROLS_W)
                     .min_w(LIGHT_CONTROLS_MIN_W)
                     .child(PanelCard::new(
-                        tr!("device.lighting"),
+                        SharedString::default(),
                         Icon::new(IconName::Sun),
                         light_panel.clone().into_any_element(),
                     )),
@@ -945,6 +970,9 @@ fn device_tab(
     let keyboard = AppState::try_read(cx)
         .and_then(AppState::current_record)
         .is_some_and(|record| record.kind == DeviceKind::Keyboard);
+    let host_switch_keyboard = AppState::try_read(cx)
+        .and_then(AppState::current_record)
+        .is_some_and(DeviceRecord::is_host_switch_keyboard);
     let show_disable_keys = AppState::try_read(cx)
         .and_then(AppState::current_record)
         .and_then(|record| record.capabilities)
@@ -965,6 +993,13 @@ fn device_tab(
                 easy_switch::EasySwitchFacts::current(cx),
                 pal,
             ))
+            .when(host_switch_keyboard, |column| {
+                column.child(PanelCard::new(
+                    tr!("device.switch_together"),
+                    Icon::empty().path("action-icons/refresh-cw.svg"),
+                    crate::features::keyboard::host_switch::target_table(cx),
+                ))
+            })
             .child(configuration_card(pal, cx))
             .children(show_disable_keys.then(|| disable_keys_panel.clone())),
     )
@@ -1060,7 +1095,7 @@ fn device_details_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElem
                         &record.display_name,
                         &record.model_name,
                         record.kind,
-                        record.online,
+                        record.is_online(),
                         pal,
                     ))
                     .when_some(record.battery.as_ref(), |this, battery| {
@@ -1264,12 +1299,12 @@ fn elided_key(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use gpui::{
-        Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div,
-        px, size,
+        Context, IntoElement, ParentElement as _, Render, ScrollDelta, ScrollEvent, Styled as _,
+        TestAppContext, Window, div, point, px, size,
     };
 
     use gpui::{AppContext as _, Modifiers, VisualTestContext};
-    use gpui_component::WindowExt;
+    use gpui_kit::component::WindowExt;
     use openlogi_core::config::{Config, MomentumScrolling};
 
     use super::{
@@ -1281,19 +1316,190 @@ mod tests {
     use crate::state::{AppState, Sources};
     use crate::ui::theme;
 
-    #[test]
-    fn camera_preview_fits_its_card_at_every_interface_scale() {
-        for scale in openlogi_core::config::UiScale::ALL {
-            let rem = theme::rem_size(scale);
-            let column = super::CAMERA_PREVIEW_W.to_pixels(rem);
-            let card = crate::features::camera::preview::PREVIEW_W.to_pixels(rem)
-                + theme::CARD_PAD.rems().to_pixels(rem) * 2.
-                + px(2.);
-            assert!(
-                card <= column,
-                "{scale:?}: card {card:?} > column {column:?}"
-            );
+    /// The camera page, as the window root: presets, preview, and every control.
+    struct CameraPage {
+        preview: gpui::Entity<crate::features::camera::preview::CameraPreview>,
+        presets: gpui::Entity<crate::features::camera::controls::CameraPanelPart>,
+        lens: gpui::Entity<crate::features::camera::controls::CameraPanelPart>,
+        controls: gpui::Entity<crate::features::camera::controls::CameraControlsPanel>,
+    }
+
+    impl Render for CameraPage {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            theme::apply_ui_scale(window, cx);
+            gpui_kit::component::v_flex()
+                .size_full()
+                .child(super::camera_tab(
+                    &self.preview,
+                    &self.presets,
+                    &self.lens,
+                    &self.controls,
+                    cx,
+                ))
         }
+    }
+
+    /// The main window's minimum size. At 125% the two camera columns wrap, so
+    /// the last control starts below the fold and has to be scrolled into view.
+    const MIN_WINDOW: gpui::Size<gpui::Pixels> = size(px(720.), px(680.));
+
+    #[gpui::test]
+    fn the_camera_page_scrolls_to_its_last_control_in_the_minimum_window(cx: &mut TestAppContext) {
+        use openlogi_camera::Camera;
+        use openlogi_core::config::{CameraControls, UiScale};
+
+        use crate::features::camera::controls::{CameraControlsPanel, CameraPanelPart};
+        use crate::features::camera::preview::CameraPreview;
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(gpui_kit::init);
+        let camera = Camera {
+            name: "Logitech BRIO".into(),
+            unique_id: "0x1123000046d0893".into(),
+            serial_number: None,
+            vendor_id: 0x046d,
+            product_id: 0x0893,
+            max_resolution: None,
+            max_fps: None,
+        };
+        let key = camera.config_key();
+        cx.update(|cx| {
+            let resolver = AssetResolver::new();
+            let (commands, _sent) = tokio::sync::mpsc::unbounded_channel();
+            let mut config = Config::ephemeral();
+            config.app_settings.ui_scale = UiScale::ExtraLarge;
+            let state = cx.new(|_| {
+                let mut state = AppState::new(Sources {
+                    cameras: std::slice::from_ref(&camera),
+                    ..Sources::in_memory(config, &resolver, commands)
+                });
+                let _ = state.select_device(0);
+                state
+            });
+            AppState::set_global(state, cx);
+            // Enough saved presets to fill a narrow window if their bar cannot
+            // shrink. The bar has to scroll instead of hiding the controls.
+            for index in 0..80 {
+                AppState::apply(cx, |state| {
+                    state.save_camera_profile(
+                        &key,
+                        &format!("Conference lighting {index:02}"),
+                        CameraControls::default(),
+                    )
+                });
+            }
+        });
+        let (_view, cx) = cx.add_window_view(|_window, cx| {
+            let controls = cx.new(|cx| CameraControlsPanel::reporting(reported_camera(), cx));
+            CameraPage {
+                presets: cx.new(|cx| CameraPanelPart::presets(controls.clone(), cx)),
+                lens: cx.new(|cx| CameraPanelPart::lens(controls.clone(), cx)),
+                preview: cx.new(CameraPreview::new),
+                controls,
+            }
+        });
+        cx.simulate_resize(MIN_WINDOW);
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+
+        let last = "camera-control-row-14";
+        let before = cx.debug_bounds(last).expect("the last control renders");
+        let body_before = cx.debug_bounds("detail-tab-body");
+        assert!(
+            before.bottom() > MIN_WINDOW.height,
+            "the last control starts on screen, so scrolling proves nothing: {before:?} body {body_before:?}"
+        );
+        scroll_camera_page(cx);
+        let after = cx
+            .debug_bounds(last)
+            .expect("the last control stays rendered");
+        let body_after = cx.debug_bounds("detail-tab-body");
+        assert!(
+            after.top() >= px(0.) && after.bottom() <= MIN_WINDOW.height + px(1.),
+            "scrolling the camera page did not reach the last control: {after:?} from {before:?} body {body_before:?} -> {body_after:?}"
+        );
+    }
+
+    fn reported_camera() -> openlogi_camera::CameraState {
+        use openlogi_camera::{CameraControl, CameraState, ControlRange};
+        let range = ControlRange {
+            min: 0,
+            max: 255,
+            default: 128,
+            current: 40,
+            value_mask: None,
+        };
+        CameraState {
+            controls: CameraControl::ALL
+                .into_iter()
+                .map(|control| (control, range))
+                .collect(),
+            autos: Vec::new(),
+        }
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn scroll_camera_page(cx: &mut VisualTestContext) {
+        for _ in 0..2 {
+            let body = cx
+                .debug_bounds("detail-tab-body")
+                .expect("the camera page scrolls");
+            // A point inside the window, on the scrolling body. The body's
+            // center can sit past the window once the columns have wrapped.
+            cx.simulate_event(ScrollEvent {
+                position: point(body.left() + px(8.), px(300.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+                ..Default::default()
+            });
+            draw(cx);
+        }
+    }
+
+    /// The workspace row: the rail beside a tab body whose card holds a
+    /// caption long enough to wrap, as the Device tab's does.
+    struct TabBodyBesideRailHost;
+
+    impl Render for TabBodyBesideRailHost {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            gpui_kit::component::h_flex()
+                .size_full()
+                .child(div().w(px(super::DETAIL_RAIL_W)).flex_shrink_0())
+                .child(super::tab_body(
+                    super::DetailTab::Device,
+                    super::ContentWidth::Small,
+                    device_enabled_row(true, theme::palette(cx)),
+                ))
+        }
+    }
+
+    #[gpui::test]
+    fn a_tab_body_ends_inside_a_narrow_window(cx: &mut TestAppContext) {
+        // Without a zero minimum width the body took the whole row's width
+        // and ran its right side, past the rail's width, out of the window.
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(gpui_kit::init);
+        let (_view, cx) = cx.add_window_view(|_, _| TabBodyBesideRailHost);
+        // The main window's minimum width.
+        let window_w = px(720.);
+        cx.simulate_resize(size(window_w, px(600.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let body = cx
+            .debug_bounds("detail-tab-body")
+            .expect("the tab body renders");
+        let switch = cx
+            .debug_bounds("device-enabled-row-control")
+            .expect("the card renders its switch");
+        assert!(
+            body.right() <= window_w && switch.right() <= window_w,
+            "body {body:?} and switch {switch:?} must end inside the {window_w:?} window"
+        );
     }
 
     /// Hosts the row at a card-like width so a long caption has to wrap.
@@ -1314,7 +1520,7 @@ mod tests {
         // row's right edge, out of the Configuration card.
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("fr");
-        cx.update(gpui_component::init);
+        cx.update(gpui_kit::init);
         let (_view, cx) = cx.add_window_view(|_, _| DeviceEnabledRowHost);
         cx.simulate_resize(size(px(800.), px(600.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -1362,7 +1568,7 @@ mod tests {
         link_hires: bool,
         config: Config,
     ) -> &mut VisualTestContext {
-        cx.update(gpui_component::init);
+        cx.update(gpui_kit::init);
         cx.update(|cx| {
             let resolver = AssetResolver::new();
             let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -1383,7 +1589,7 @@ mod tests {
         // Rooted, so the row's confirmation dialog has somewhere to open.
         let (_view, cx) = cx.add_window_view(move |window, cx| {
             let host = cx.new(|_| SmoothWheelRowHost { hires });
-            gpui_component::Root::new(host, window, cx)
+            gpui_kit::component::Root::new(host, window, cx)
         });
         cx.simulate_resize(size(px(800.), px(600.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));

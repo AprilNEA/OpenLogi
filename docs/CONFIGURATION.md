@@ -31,6 +31,19 @@ refused rather than overwriting the external edit. Relaunch to load that
 revision. Opening the GUI also tells the resident agent to reload the current
 file, so hand edits and runtime behavior converge immediately.
 
+On macOS, a change made from the menu-bar menu is saved by the agent, the way
+`openlogi api --save` saves: an online device takes the change first, so a
+value it refuses is never saved, and the file is saved only while it is still
+at the revision the agent read. When another writer saved in between, nothing
+is saved and the device's submenu says so; choose the change again. The agent
+then reloads the file, and an open GUI picks up the change without a relaunch.
+A sleeping mouse's DPI preset and wheel mode, and whether OpenLogi manages a
+device, are saved and applied when the device reconnects; the other menu
+controls need the device online. The backlight and sidetone stay on the device
+and are not saved. The sidetone submenu offers fixed steps; a level the app set
+between them, such as 40%, shows checked in its place but greyed out, because
+choosing the level the headset already holds would change nothing.
+
 Schema versions newer than the running build are rejected before their fields
 are parsed. v1 binding maps and the v2–v3 gesture-owner layout migrate on load.
 The v3 physical-device-key transition cannot safely assign older model-scoped
@@ -41,10 +54,12 @@ profiles so they keep their native direction. v9 adds the `[apps]` alias table;
 v8 files load unchanged.
 v10 adds the per-device `disabled_keys` policy. Older readers reject a v10
 header before parsing its fields. A v9 file without the policy still loads.
+v11 adds the `[flow]` section. Older readers reject a v11 header before
+parsing its fields. A v10 file without the section loads with Flow disabled.
 
 ## Shape
 
-`schema_version` is required and currently `10`. `selected_device` is an
+`schema_version` is required and currently `11`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
@@ -67,8 +82,10 @@ optional physical device key.
   spin freely, the page glides off at the speed it was spun, slows along the
   chosen shape, and stops the moment a finger stops the wheel. Ratchet scrolling
   keeps its steps. A glide's speed is `(1 − t/T)^p` of its start speed over
-  `T = τ·(p + 1)`, so every shape covers start speed × τ. Each value is clamped
-  into its range when the agent reads it:
+  `T = τ·(p + 1)`, so every shape covers start speed × τ. On Windows, the curve
+  boosts incoming wheel reports and the page keeps moving while those reports
+  arrive, even after the curve ends. Each value is clamped into its range when
+  the agent reads it:
   - `enabled` (default `false`)
   - `pixels_per_notch`, `10` through `60` (default `28`): reference pixels per
     wheel notch, for ratchet steps and for the speed a spin launches the glide
@@ -134,6 +151,16 @@ optional physical device key.
 `receiver:<receiver-id>:slot:<number>`; direct, raw-HID, and camera devices use
 other generated keys. Do not substitute a model id such as `2b042`.
 
+Direct peripherals keyed as `unit:<hex>` or `serial:<s>` follow the usual
+schema-5 rule: the HID++ serial from `0x0003` wins when present. When it does
+not, a non-zero HID++ unit id keeps the `unit:` entry you already have.
+OpenLogi only copies the host transport's stable serial (Bluetooth address,
+USB descriptor serial, and similar) into the inventory identity when the unit
+id is all zero, so reconnects that used to mint a new `unit:` key each time can
+settle on one `serial:` key instead. Moving settings between machines still
+requires the same identity the file already uses; hand-editing route-only keys
+does not rename an existing `unit:` block to `serial:`.
+
 A camera without a USB serial has no unique port-stable identity. Its
 `custom_name` key therefore follows the OS capture id so two same-model cameras
 remain distinguishable; moving it to another USB port may require naming it
@@ -166,9 +193,20 @@ Common device fields are:
   set back to the Settings › General value
 - `bindings`: a button maps to one action, an independent short/long action
   pair, or a gesture-direction map.
-  `Thumbwheel` is the thumb wheel's capacitive tap — it has no GUI control and
-  stays inert unless bound here, because the wheel reports taps from incidental
-  thumb contact as well as from deliberate ones.
+  `Thumbwheel` is the thumb wheel's capacitive tap, bindable from the wheel's
+  entry in the Buttons panel alongside its rotation preset; it stays inert
+  (`None`) by default, because the wheel reports taps from incidental thumb
+  contact as well as from deliberate ones.
+  `ThumbwheelScrollUp` and `ThumbwheelScrollDown` are the thumb wheel's two
+  directions and take any one-shot action each, e.g.
+  `ThumbwheelScrollUp = { CustomShortcut = "Tab" }`; a turn past the
+  sensitivity threshold fires it once. In the desktop's Buttons tab, the thumb
+  wheel's picker offers the pairs as presets, and its **Custom** section binds
+  one direction at a time: pick **Thumb Wheel Up** or **Thumb Wheel Down**,
+  then an action. In an app profile the pick is that app's override of that
+  direction only; the other direction keeps inheriting the default profile.
+  Actions that last as long as a press (**DPI Shift**, **G-Shift**, a held
+  shortcut) are not offered there, because a wheel turn has no release.
   Keyboard keys are named by their HID++ `0x1b04` control: a catalog name such
   as `KeyScreenCapture`, `KeyCalculator` or `KeyLock`, or `control:0x<cid>` for
   any control `openlogi diag controls` reports as divertable. A bound key is
@@ -203,8 +241,10 @@ Common device fields are:
   a button in this layer runs its layer action; a button the layer leaves out
   keeps its normal binding
 - `onboard_memory` for G-series mice with HID++ `0x8100` onboard profiles:
-  `"off"` puts the mouse in host mode, where OpenLogi owns its buttons, DPI and
-  report rate. `{ profile = <n> }` selects onboard profile `<n>` (from 1), and
+  `"off"` puts the mouse in host mode. When OpenLogi knows the mouse's button
+  layout, host mode hands OpenLogi its buttons, DPI and report rate. Without a
+  known layout, host mode sets only DPI and report rate; onboard profile and DPI
+  buttons stay inactive. `{ profile = <n> }` selects onboard profile `<n>` (from 1), and
   the mouse uses the buttons and DPI levels stored in that profile. When the
   field is absent, the agent selects host mode only if a setting needs it: a
   `report_rate`, a G-Shift binding, or a remapped button that the mouse
@@ -212,7 +252,13 @@ Common device fields are:
 - `action_ring`: default and complete per-application eight-slot layouts;
   `action_ring.per_app` takes the same selectors as `per_app_bindings`,
   including the Windows `exe:<filename>` fallback and `app:<alias>` keys
-- `lighting`, `smartshift`, and camera controls / profiles
+- `lighting`: `enabled`, `color` as `"RRGGBB"`, and `brightness` from 0 to 100.
+  The Lighting tab sets `color` from its nine presets or from the custom-color
+  control after them, which opens a color picker with a palette, sliders and a
+  hex field. A palette pick applies at once, a slider drag when you let go of
+  the slider, and a typed hex value on Enter, when the picker closes, or when
+  you leave the hex field
+- `smartshift` and camera controls / profiles
 - `camera_stream_mode`: the live preview's mode, a table of `width`, `height`
   (pixels) and `fps`. All three are required and must be positive, or the file
   does not load. Without the table, or when the camera no longer offers that
@@ -248,7 +294,8 @@ Common device fields are:
   in the settings app
 - `host_switch_targets` for keyboards with Easy-Switch keys (HID++ `0x1814`):
   the config keys of the mice and other devices that move with the keyboard
-  when it switches hosts. A linked device moves to its slot whose host name
+  when it switches hosts. The desktop app edits the list from the keyboard's
+  Device tab (**Switch together**). A linked device moves to its slot whose host name
   (HID++ `0x1815`) matches the keyboard's new slot, and otherwise to the slot
   with the same number. The agent also writes the linked device's `0x1814`
   cookies, so that Logi Options+ on the keyboard's other hosts moves the same
@@ -286,6 +333,19 @@ Common device fields are:
   own force, and the agent never writes one. The desktop app sets it with the
   Press force slider in the Haptic Sense Panel's inspector on the mouse page,
   which saves the force the device reads back
+- `g_key_owner` for G-series keyboards with HID++ `0x8010` G-keys:
+  `"openlogi"` hands the whole G1–G5 row to OpenLogi, so every G-key runs its
+  binding and an unbound one does nothing; absent or `"keyboard"` leaves the
+  keyboard's onboard actions. While it is on, `gaming_key_mode` says what the
+  keys above the row do. `"profiles"` (the default) makes M1–M3 switch G1–G5
+  between three sets of bindings, starting on M1 whenever capture starts, and
+  leaves MR recording macros on the keyboard. `"nine_buttons"` makes G1–G5,
+  M1–M3 and MR nine keys with a binding each, where G1–G5 use their M1
+  bindings. G-key bindings live in the device's `bindings` as `KeyG1` …
+  `KeyG5` for M1 and `M2:KeyG1` … `M3:KeyG5` for the later profiles; M1–M3
+  and MR are `KeyM1` … `KeyM3` and `KeyMR`. Changing the mode keeps them all.
+  `g_key_profile_names` optionally names the profiles (`M2 = "Work"`); the
+  names only label them in the desktop app
 - `identity` and `disabled_gestures`, which are application-managed metadata
 
 `[keyboard.bindings]` contains global key triggers such as `f1` or
@@ -426,10 +486,67 @@ its first identifier on this platform. It does not offer an application in
 Recent applications or All applications when that application already runs
 under a profile. The desktop app does not create aliases; write them here.
 
+### Flow
+
+`[flow]` holds the cross-machine device handoff settings. Without it, Flow is
+disabled. Pairing writes each peer with its pinned public key; write the layout
+and devices here. Its fields are:
+
+- `enabled` and `require_modifier` (both default `false`). With
+  `require_modifier` on, the cursor crosses a configured screen edge only while
+  Control is held.
+- `[[flow.peers]]`: one trusted machine each, with a `name`, its
+  `public_key` (`ed25519:` and 64 lower-case hex digits), and optional
+  `addresses`. Each address is an IP, a hostname, or `host:port`, tried
+  alongside mDNS results; a bare value uses Flow's default port.
+- `[[flow.layout]]`: the `edge` of this machine's screen (`left`, `right`,
+  `top`, or `bottom`) that leads to `peer`.
+- `[[flow.devices]]`: a device Flow may move. `key` is its identity key,
+  `serial:` or `unit:`; a route key such as
+  `receiver:<receiver-id>:slot:<number>` is rejected. `peer_channels` maps
+  `self` and each peer name to the 0-based Easy-Switch slot, `0` to `2`, that
+  the device uses for that machine.
+
+```toml
+[flow]
+enabled = true
+
+[[flow.peers]]
+name = "work-laptop"
+public_key = "ed25519:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+addresses = ["work-laptop.tailnet.example", "10.0.0.7"]
+
+[[flow.layout]]
+edge = "right"
+peer = "work-laptop"
+
+[[flow.devices]]
+key = "unit:0f1e2d3c"
+peer_channels = { self = 0, "work-laptop" = 1 }
+```
+
+The config stops loading when a peer name is empty, `self`, or has surrounding
+whitespace or control characters, two peers share a name or public key, two
+layout entries use the same edge, a layout entry or `peer_channels` names a
+peer that `[[flow.peers]]` does not define, two device entries share a key, a
+device has no `self` slot, or two machines share one slot.
+
+After a Flow handoff to Windows, the first wheel notch can scroll in the opposite
+direction if you scroll before the mouse accepts its saved scroll direction.
+See [Windows wheel direction after handoff](FLOW-PROTOCOL.md#windows-wheel-direction-after-handoff).
+
 ## Actions
 
 Action names are the serialized Rust variant names, including `Copy`,
 `BrowserBack`, `PlayPause`, `CycleDpiPresets`, and `ShowActionsRing`.
+
+On Linux, `PlayPause`, `NextTrack`, and `PrevTrack` go over D-Bus MPRIS to
+the player in use: the first one playing, else the only paused one, else the
+only player on the bus. When several players are paused or stopped, the bus
+cannot tell which one was used last, so OpenLogi presses the media key instead
+and the desktop's media-key daemon picks the player. A player that does not
+report its status within 250 ms counts as unknown, and the D-Bus calls run on
+their own thread, so a hung player never delays other buttons.
 
 `TogglePrecisionMode` switches a mouse between its saved speed and its
 slowest speed, as in Logi Options+:
@@ -458,6 +575,32 @@ and the mouse reconnects at its saved speed, or at the speed for none saved.
 After an agent restart, precision mode is off. A mouse with a saved speed gets
 that speed when the agent connects to it. A mouse without one keeps the
 slowest speed until precision mode is switched on and off again.
+
+`EasySwitchChannel1`, `EasySwitchChannel2` and `EasySwitchChannel3` (shown as
+**Easy-Switch Channel 1** to **3** in the action list) move a device to one of
+its Easy-Switch channels, as its own channel key does (HID++ `0x1814`). Bind
+one to a mouse button, a keyboard control or an Actions Ring slot; the device
+that fires it is the one that moves.
+
+- The device disconnects from this computer once the request is out, and
+  returns when its own channel key is pressed. A channel with no paired
+  computer is refused before anything is sent, but only on a device that
+  reports its channels (HID++ `0x1815`). A device with `0x1814` alone, such
+  as the MX Master 3, cannot be checked: the request is sent to whatever the
+  channel holds.
+- A keyboard with `host_switch_targets`, or a device listed there, moves with
+  the rest of its link, as when the keyboard's own host key is pressed. The
+  channel number is then the keyboard's: Channel 2 on the mouse moves the
+  keyboard to its channel 2, and the mouse to the slot for the same computer.
+- A function key (F1–F12) binds across every keyboard, so the agent cannot tell
+  which keyboard pressed it. The editor does not offer these actions there, and
+  the agent passes such a key through if a hand edit binds one.
+- A button that the OS input hook delivers, rather than HID++ diversion, names
+  no device. Its bindings belong to the selected device, so the action moves
+  the selected one.
+- If the device's receiver slot is paired to another device before the request
+  runs, the request is refused.
+
 Payload actions use a one-key inline table:
 
 ```toml
@@ -467,6 +610,21 @@ GestureButton = { TapKeyHoldingModifiers = "Cmd+Tab" }
 MiddleClick = { OpenApplication = { path = "~/Downloads", display_name = "Downloads" } }
 DpiToggle = { short = "ShowDesktop", long = "MissionControl" }
 ```
+
+On Linux, `OpenApplication` decides how to run `path` in this order:
+
+- A URL (`scheme://…`) goes to `xdg-open`.
+- A `.desktop` file is activated with the first launcher installed: `gio
+  launch`, then `kioclient exec`, then `kioclient5 exec`. With none
+  installed it goes to `xdg-open`.
+- A path containing `/` runs directly when it is an executable file;
+  anything else, such as a folder or a document, goes to `xdg-open`.
+- A bare name runs the program of that name on `PATH`. When there is none,
+  it is matched, ignoring case, against the desktop entries in
+  `$XDG_DATA_HOME/applications` and each `$XDG_DATA_DIRS/applications`, by
+  file name (`dolphin` for `org.kde.dolphin.desktop`) or untranslated
+  `Name=`; the first match is activated as above. With no match it goes to
+  `xdg-open`.
 
 Chord modifiers are `Cmd`, `Ctrl`, `Alt`, `Shift`, and `Super`. `Cmd` is the
 cross-platform primary modifier: Command on macOS, Control on Linux and Windows,
@@ -489,6 +647,19 @@ Print Screen, such as ShareX or Greenshot, receives it. On Windows and macOS,
 the `Screenshot` and `CaptureRegion` actions press the system's own screenshot
 shortcuts instead.
 
+Keypad keys have their own names, since `+` separates chord tokens and a keypad
+digit is a different key from the top-row one: `Numpad0`–`Numpad9`,
+`NumpadPlus`, `NumpadMinus`, `NumpadMultiply`, `NumpadDivide`, `NumpadDecimal`,
+`NumpadEnter`, and `NumpadEquals` (the `=` key on Mac keypads), as in
+`Ctrl+Alt+Shift+NumpadMinus`. `NumpadEnter` stays distinct from `Enter`.
+Num Lock and Clear are not shortcut keys: HID usage `0x53` means Num Lock on
+PC keyboards and Clear on Mac keyboards, and the separate Keypad Clear usage
+`0xD8` has no portable mapping. OpenLogi does not toggle Num Lock to send a
+keypad shortcut. As on a physical keypad, Linux and Windows may read a keypad
+digit as its navigation key while Num Lock is off. On Windows, `NumpadEquals`
+uses the OEM keypad-equals virtual key; support depends on the keyboard layout
+and receiving application.
+
 `CustomShortcut` emits an immediate key-down/key-up pair. `HoldShortcut` keeps
 the chord down until the originating physical button is released, and also
 releases it if capture is interrupted, the binding becomes invalid, or the
@@ -504,6 +675,22 @@ and dismiss it. The same shape covers ``Cmd+` ``, `Alt+Tab`, and an IDE's
 `Ctrl+Tab`. A chord with no modifier degrades to a plain tap of its key. If
 another button is already holding the same key through `HoldShortcut`, the tap
 is skipped and only the modifiers go down, so that button keeps its key held.
+
+`HoldModifier` holds one or more bare modifiers with no ordinary key, under
+those same lifetime and release rules. The shortcut actions all require a key
+and reject a bare modifier string, so this is the shape that binds a button to
+Ctrl, Shift, Alt, Cmd, or Super alone. The held modifier composes with input
+from other devices: hold it on the mouse, type on the keyboard, and the
+keystroke arrives modified. Combine modifiers with `+`, as in `HoldModifier =
+"Ctrl+Shift"`, using the chord modifier names above.
+
+On macOS the held modifier composes through the virtual HID keyboard that
+release builds type synthesized keys on: a modifier it holds is part of the
+hardware modifier state, exactly like one held on a real keyboard. Builds
+without that keyboard, such as local and development builds, post keys as
+`CGEvent`s instead. There the modifier is still held, so menus switch to their
+alternate items, but keys typed on another keyboard do not pick it up, as with
+every other synthesized key.
 
 A `{ short = ..., long = ... }` binding waits for the button's outcome instead
 of firing on press. Releasing before 500 ms fires `short`; keeping the button
@@ -559,3 +746,10 @@ Top = { action = { CustomShortcut = "Cmd+Shift+P" }, icon = "Keyboard", label = 
 ```
 
 `ShowActionsRing` is rejected inside a ring slot to prevent recursive rings.
+
+The ring chooses a slot by direction. A slot lights up as soon as the pointer
+leaves the centre circle. Inside the circle nothing is chosen: a click there,
+or a held trigger released there, closes the ring. While the ring is open, aim
+at a slot and click the primary button to run that action, or click the centre
+cancel mark to close it without an action. A right click anywhere on the ring
+also closes it without running the slot it is aimed at.

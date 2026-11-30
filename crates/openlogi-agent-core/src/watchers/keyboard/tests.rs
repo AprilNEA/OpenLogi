@@ -22,6 +22,8 @@ fn spec_at(config_key: &str, route: DeviceRoute) -> KeyboardSpec {
         route,
         wanted: dispatch(Action::MissionControl).keys.controls,
         grid: dispatch(Action::MissionControl).keys.grid,
+        gaming: GamingWanted::default(),
+        gaming_mode: GamingKeyMode::default(),
         bindings: dispatch(Action::MissionControl).bindings,
     }
 }
@@ -48,9 +50,11 @@ fn dispatch(action: Action) -> KeyboardDispatchPlan {
     KeyboardDispatchPlan {
         config_key: "keyboard-a".to_owned(),
         bindings: BTreeMap::from([(SEARCH_KEY, Binding::Single(action))]),
+        gaming_mode: GamingKeyMode::default(),
         keys: KeyboardWanted {
             controls: BTreeMap::from([(0x00d4, SEARCH_KEY)]),
             grid: BTreeMap::new(),
+            gaming: GamingWanted::default(),
         },
     }
 }
@@ -189,12 +193,13 @@ async fn divert_set_changes_reach_the_running_session_in_place() {
         .insert(grid_key, Binding::Single(Action::Paste));
     per_app.keys.grid.insert(1, grid_key);
 
-    reconcile_session(
+    let resets_profile = reconcile_session(
         &mut session,
         Some((&target(), &per_app)),
         &actions.dispatcher(),
         &keys,
     );
+    assert!(!resets_profile, "the gaming cluster did not change");
     assert!(session.is_active(), "a divert-set change must not restart");
     assert_eq!(session.dispatch(), &per_app);
     assert!(session_view.has_changed().unwrap());
@@ -214,6 +219,30 @@ async fn divert_set_changes_reach_the_running_session_in_place() {
         !session_view.has_changed().unwrap(),
         "an action-only change must not write firmware"
     );
+
+    // Handing the G-key row over or back, or changing what M1–M3 do, leaves
+    // the M profile the agent selected stale: the keyboard's own M keys may
+    // have run in between.
+    let mut taken = same_keys.clone();
+    taken.keys.gaming.take_g_row = true;
+    let mut nine = taken.clone();
+    nine.gaming_mode = GamingKeyMode::NineButtons;
+    for (plan, why) in [
+        (&taken, "taking the row"),
+        (&nine, "changing the mode"),
+        (&same_keys, "handing the row back"),
+    ] {
+        assert!(
+            reconcile_session(
+                &mut session,
+                Some((&target(), plan)),
+                &actions.dispatcher(),
+                &keys
+            ),
+            "{why} resets the selected profile"
+        );
+        assert!(session.is_active(), "{why} must not restart");
+    }
     actions.shutdown();
 }
 
@@ -456,6 +485,173 @@ async fn each_published_keyboard_runs_its_own_session() {
     actions.shutdown();
 }
 
+/// `0x1b04` index of the keyboard [`publish_search_keyboard`] scripts.
+const REPROG: u8 = 2;
+
+/// A keyboard at `route` whose only `0x1b04` control is the divertable
+/// Search key. `setCidReporting` writes are echoed.
+async fn publish_search_keyboard(
+    registry: &ChannelRegistry,
+    node_id: &str,
+    route: DeviceRoute,
+) -> (
+    openlogi_device::SharedChannel,
+    openlogi_device::replay::ReplayChannelHandle,
+) {
+    let [cid_high, cid_low] = 0x00d4u16.to_be_bytes();
+    openlogi_device::test_support::publish_scripted_channel(
+        registry,
+        node_id,
+        route,
+        move |request| {
+            if request.len() < 7 {
+                return None;
+            }
+            let mut response = vec![0; 20];
+            response[..4].copy_from_slice(&request[..4]);
+            response[0] = 0x11;
+            match (request[2], request[3] >> 4) {
+                (0, 1) => response[4] = 4,
+                (0, 0) if request[4..6] == [0x1b, 0x04] => response[4] = REPROG,
+                (REPROG, 0) => response[4] = 1,
+                (REPROG, 1) => {
+                    response[4..6].copy_from_slice(&[cid_high, cid_low]);
+                    // Flags: divertable.
+                    response[8] = 0x20;
+                }
+                (REPROG, 2) => response[4..6].copy_from_slice(&[cid_high, cid_low]),
+                (REPROG, 3) => return Some(request.to_vec()),
+                _ => {}
+            }
+            Some(response)
+        },
+    )
+    .await
+}
+
+/// The diversion bit of every `setCidReporting` written to the Search key.
+fn search_key_writes(handle: &openlogi_device::replay::ReplayChannelHandle) -> Vec<bool> {
+    handle
+        .written_reports()
+        .into_iter()
+        .filter(|report| report[2] == REPROG && report[3] >> 4 == 3)
+        .map(|report| report[6] & 0x01 != 0)
+        .collect()
+}
+
+/// #2674: inventory unpublishes the keyboard's node for one pass (a probe
+/// with nothing to show after resume) and then publishes the same open
+/// channel again. The session stops on the withdrawal with its restore owed;
+/// that restore must land on the republished channel and let the keyboard
+/// re-arm, instead of waiting forever for a "replacement" that never comes.
+#[tokio::test]
+async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
+    use openlogi_device::test_support::{republish_scripted_channel, withdraw_scripted_channel};
+    use std::time::Duration;
+
+    let route = target().route;
+    let registry = ChannelRegistry::default();
+    let (shared, handle) = tokio::time::timeout(
+        Duration::from_secs(5),
+        publish_search_keyboard(&registry, "keyboard", route.clone()),
+    )
+    .await
+    .expect("the scripted keyboard publishes");
+    let access = ReceiverAccess::default();
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let device_access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry: registry.clone(),
+        receiver_access: access.clone(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let (ring, _ring_rx) = mpsc::unbounded_channel();
+    let mut actions = crate::runtime::ActionRuntime::new(
+        Arc::default(),
+        Arc::default(),
+        device_access.clone(),
+        ring,
+    )
+    .unwrap();
+    let (events, mut event_rx) = mpsc::unbounded_channel();
+    let channels = KeyboardSessionChannels {
+        access: device_access,
+        events,
+    };
+    let published = [spec_at("keyboard-a", route.clone())];
+    let (_spec_tx, specs) = watch::channel(Arc::new(published.to_vec()));
+    let requests = access.subscribe_requests();
+    let mut state = KeyboardManagerState::new(actions.dispatcher());
+    let wait = Duration::from_secs(5);
+
+    tokio::time::timeout(
+        wait,
+        state.reconcile(ReceiverRequestState::default(), true, &published, &channels),
+    )
+    .await
+    .expect("the first reconcile arms the keyboard");
+    tokio::time::timeout(wait, async {
+        while search_key_writes(&handle).is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the session diverts the Search key");
+    assert_eq!(search_key_writes(&handle), [true]);
+
+    withdraw_scripted_channel(&registry, "keyboard");
+    let done = tokio::time::timeout(wait, async {
+        loop {
+            match event_rx.recv().await {
+                Some(KeyboardSessionEvent::Done(done)) => break done,
+                Some(KeyboardSessionEvent::Input(_)) => {}
+                None => panic!("the manager keeps its event channel"),
+            }
+        }
+    })
+    .await
+    .expect("the withdrawal stops the session");
+    assert!(
+        done.pending_restore.is_some(),
+        "a withdrawn channel cannot take the restore yet"
+    );
+    assert!(state.handle_session_event(KeyboardSessionEvent::Done(done), true, &requests, &specs,));
+
+    // The production loop expedites owed restores on a registry change.
+    republish_scripted_channel(&registry, "keyboard", &shared);
+    state.expedite_pending_restores();
+    tokio::time::timeout(
+        wait,
+        state.reconcile(ReceiverRequestState::default(), true, &published, &channels),
+    )
+    .await
+    .expect("the reconcile after the republish finishes its restore");
+    assert!(
+        !state.has_pending_restores(),
+        "the restore lands on the republished channel"
+    );
+    assert_eq!(search_key_writes(&handle), [true, false]);
+
+    // Only the restart pacing remains; once it elapses the keyboard re-arms.
+    tokio::time::sleep(RETRY_DELAY).await;
+    tokio::time::timeout(
+        wait,
+        state.reconcile(ReceiverRequestState::default(), true, &published, &channels),
+    )
+    .await
+    .expect("the reconcile after the restart pacing finishes");
+    assert!(
+        state
+            .slots
+            .get(&route)
+            .and_then(KeyboardSlot::session)
+            .is_some_and(CaptureSession::is_active),
+        "a successor session captures the keyboard again"
+    );
+    actions.shutdown();
+}
+
 /// A session body that panics used to take its completion report down with
 /// it, leaving the keyboard slot `Running` and the keys never re-armed.
 #[tokio::test]
@@ -495,4 +691,80 @@ async fn a_session_body_that_panics_still_reports_done_after_its_inputs() {
         }
         _ => panic!("Done must follow the last input even when the body panicked"),
     }
+}
+
+#[test]
+fn a_selected_g_key_profile_belongs_to_the_session_that_selected_it() {
+    use openlogi_core::binding::{GKey, GKeySlot, ModeKey};
+    let mode = GamingKeyMode::Profiles;
+    let g1 = ButtonId::g_key(GKey::G1);
+    let g1_on = |profile| {
+        Resolved::Dispatch(CapturedInput::ButtonDown(ButtonId::GKey(GKeySlot {
+            profile,
+            key: GKey::G1,
+        })))
+    };
+    let m2 = CapturedInput::ButtonDown(ButtonId::ModeKey(ModeKey::M2));
+    let mut profiles = GKeyProfiles::default();
+    let keyboard = target().route;
+
+    assert_eq!(
+        profiles.resolve(&keyboard, 7, mode, CapturedInput::ButtonDown(g1)),
+        g1_on(GKeyProfile::M1)
+    );
+    assert_eq!(
+        profiles.resolve(&keyboard, 7, mode, m2),
+        Resolved::SelectedProfile
+    );
+    assert_eq!(
+        profiles.resolve(
+            &keyboard,
+            7,
+            mode,
+            CapturedInput::ButtonUp(ButtonId::ModeKey(ModeKey::M2))
+        ),
+        Resolved::Ignored
+    );
+    assert_eq!(
+        profiles.resolve(&keyboard, 7, mode, CapturedInput::ButtonDown(g1)),
+        g1_on(GKeyProfile::M2)
+    );
+    // Pressing the profile already running changes nothing, so it ends no
+    // held G-key.
+    assert_eq!(profiles.resolve(&keyboard, 7, mode, m2), Resolved::Ignored);
+    // A reconnect is a new session: it starts on M1 like the firmware.
+    assert_eq!(
+        profiles.resolve(&keyboard, 8, mode, CapturedInput::ButtonDown(g1)),
+        g1_on(GKeyProfile::M1)
+    );
+    // A wake inside the same session puts the keyboard back on M1 too.
+    profiles.resolve(&keyboard, 8, mode, m2);
+    assert_eq!(
+        profiles.resolve(&keyboard, 8, mode, CapturedInput::Interrupted),
+        Resolved::Dispatch(CapturedInput::Interrupted)
+    );
+    assert_eq!(
+        profiles.resolve(&keyboard, 8, mode, CapturedInput::ButtonDown(g1)),
+        g1_on(GKeyProfile::M1)
+    );
+    // Another keyboard never runs this one's profile.
+    profiles.resolve(&keyboard, 9, mode, m2);
+    assert_eq!(
+        profiles.resolve(&keypad_route(), 9, mode, CapturedInput::ButtonDown(g1)),
+        g1_on(GKeyProfile::M1)
+    );
+    // Nine keys: M2 is a key of its own and G1 stays on its M1 binding.
+    assert_eq!(
+        profiles.resolve(&keyboard, 9, GamingKeyMode::NineButtons, m2),
+        Resolved::Dispatch(m2)
+    );
+    assert_eq!(
+        profiles.resolve(
+            &keyboard,
+            9,
+            GamingKeyMode::NineButtons,
+            CapturedInput::ButtonDown(g1)
+        ),
+        g1_on(GKeyProfile::M1)
+    );
 }
