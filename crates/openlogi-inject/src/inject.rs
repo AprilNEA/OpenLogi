@@ -861,14 +861,19 @@ fn with_mouse_owners<R>(
         session.edges.extend(edges);
         Some(result)
     } else {
-        apply_mouse_owners(body)
+        #[cfg(target_os = "windows")]
+        {
+            Some(apply_mouse_owners(body))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            apply_mouse_owners(body)
+        }
     }
 }
 
 #[cfg(target_os = "windows")]
-fn apply_mouse_owners<R>(
-    body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>),
-) -> Option<R> {
+fn apply_mouse_owners<R>(body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>)) -> R {
     let mut owners = HELD_MOUSE_BUTTONS
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
@@ -876,7 +881,7 @@ fn apply_mouse_owners<R>(
     for edge in edges {
         emit_mouse_edge(edge);
     }
-    Some(result)
+    result
 }
 
 #[cfg(not(target_os = "windows"))]
