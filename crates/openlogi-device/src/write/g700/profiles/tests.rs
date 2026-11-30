@@ -698,3 +698,31 @@ async fn activating_selects_an_enabled_profile_and_refuses_an_empty_slot() {
     );
     assert_eq!(flash.lock().unwrap().current, [0x00, 0x00, 0x00]);
 }
+
+#[tokio::test]
+async fn a_dpi_save_finds_a_mode_stored_at_another_step_of_the_same_dpi() {
+    let mut flash = dumped();
+    // Mode 0 holds raw step 9, which runs at 200 dpi like step 8.
+    flash.pages[4][0] = 9;
+    flash.pages[4][1] = 9;
+    let mut stored = Page::from_bytes(flash.pages[4]);
+    stored.update_crc();
+    flash.pages[4] = *stored.as_bytes();
+    let (shared, _handle, flash) = g700(flash).await;
+
+    let synced = sync_g700_on(
+        &shared,
+        &mut G700Job {
+            dpi: Some(DpiSave {
+                from: dpi(200),
+                to: dpi(1000),
+            }),
+            ..G700Job::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(synced.written);
+    assert_eq!(page(&flash, 4).dpi_modes[0].x, raw_from_dpi(1000));
+}

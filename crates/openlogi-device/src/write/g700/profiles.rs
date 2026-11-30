@@ -514,13 +514,25 @@ async fn restore_live(link: &G700Link, resolution: Resolution, interval: ReportI
 /// mode holds `from` and one already holds `to`, an earlier attempt of the
 /// same save got there; when neither, the mouse was in no mode of its
 /// profile and nothing is saved.
+///
+/// Modes are matched by the DPI they run at, not by their raw step: two
+/// steps can name one DPI (8 and 9 are both 200).
 fn save_dpi(profile: &mut G700Profile, save: DpiSave) {
-    let from = raw_from_dpi(save.from.into_inner());
+    let runs_at =
+        |raw: u8, dpi: Dpi| dpi_from_raw(raw).is_some_and(|d| d.get() == dpi.into_inner());
     let to = raw_from_dpi(save.to.into_inner());
-    if let Some(mode) = profile.dpi_modes.iter_mut().find(|mode| mode.x == from) {
+    if let Some(mode) = profile
+        .dpi_modes
+        .iter_mut()
+        .find(|mode| runs_at(mode.x, save.from))
+    {
         mode.x = to;
         mode.y = to;
-    } else if !profile.dpi_modes.iter().any(|mode| mode.x == to) {
+    } else if !profile
+        .dpi_modes
+        .iter()
+        .any(|mode| runs_at(mode.x, save.to))
+    {
         debug!(
             from = %save.from,
             to = %save.to,
