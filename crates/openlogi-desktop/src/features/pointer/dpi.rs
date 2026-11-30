@@ -53,25 +53,30 @@ pub struct DpiPanel {
 struct DpiNumericInput {
     key: DeviceKey,
     state: Entity<InputState>,
-    text: FieldText,
-    /// While a commit rewrites the field, ignore the `Change` that follows.
-    syncing_commit: bool,
+    phase: NumericFieldPhase,
     _sub: Subscription,
 }
 
-/// What the numeric field's text holds.
-///
-/// Focus alone cannot protect an edit: GPUI moves focus before it draws and
-/// reports the blur after the draw, so the render in between already sees
-/// the field unfocused. This state keeps that render from replacing the
-/// typed text before the blur commits it.
+/// Whether the numeric field mirrors the device, holds an edit, or rewrites
+/// after a commit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum FieldText {
+enum NumericFieldPhase {
     /// The device's DPI. Unfocused renders keep it current.
     #[default]
     Device,
     /// The user's edit, not committed yet by Enter or blur.
     Draft,
+    /// The field is being rewritten to the committed DPI; edits are ignored.
+    Syncing,
+}
+
+impl NumericFieldPhase {
+    fn on_user_edit(self) -> Self {
+        match self {
+            Self::Syncing => Self::Syncing,
+            Self::Device | Self::Draft => Self::Draft,
+        }
+    }
 }
 
 impl DpiNumericInput {
@@ -79,9 +84,9 @@ impl DpiNumericInput {
     /// typed DPI, or `None` when nothing was typed since the last commit or
     /// the text is not a number.
     fn take_draft(&mut self, cx: &App) -> Option<Dpi> {
-        match std::mem::take(&mut self.text) {
-            FieldText::Draft => parse_dpi_input(&self.state.read(cx).value()),
-            FieldText::Device => None,
+        match std::mem::replace(&mut self.phase, NumericFieldPhase::Device) {
+            NumericFieldPhase::Draft => parse_dpi_input(&self.state.read(cx).value()),
+            NumericFieldPhase::Device | NumericFieldPhase::Syncing => None,
         }
     }
 }
@@ -210,7 +215,7 @@ impl DpiPanel {
 
         if let Some(field) = current.as_ref().filter(|field| field.key == *key) {
             let focused = field.state.focus_handle(cx).is_focused(window);
-            if field.text == FieldText::Device
+            if field.phase == NumericFieldPhase::Device
                 && !focused
                 && field.state.read(cx).value().as_ref() != text.as_str()
             {
@@ -240,8 +245,7 @@ impl DpiPanel {
         *current = Some(DpiNumericInput {
             key: key.clone(),
             state,
-            text: FieldText::Device,
-            syncing_commit: false,
+            phase: NumericFieldPhase::Device,
             _sub: sub,
         });
     }
@@ -336,10 +340,7 @@ impl DpiPanel {
     /// The user changed the field's text: keep it until Enter or blur.
     fn edit_numeric(&mut self, input: &Entity<InputState>) {
         if let Some(field) = self.numeric_for(input) {
-            if field.syncing_commit {
-                return;
-            }
-            field.text = FieldText::Draft;
+            field.phase = field.phase.on_user_edit();
         }
     }
 
@@ -379,18 +380,16 @@ impl DpiPanel {
             return;
         };
         if already {
-            field.syncing_commit = true;
+            field.phase = NumericFieldPhase::Syncing;
             input.update(cx, |state, cx| state.set_value(dpi.to_string(), window, cx));
-            field.syncing_commit = false;
-            field.text = FieldText::Device;
+            field.phase = NumericFieldPhase::Device;
             return;
         }
         debug!(%dpi, "numeric field commit → AppState.dpi");
         AppState::apply(cx, |state| state.commit_dpi(dpi));
-        field.syncing_commit = true;
+        field.phase = NumericFieldPhase::Syncing;
         input.update(cx, |state, cx| state.set_value(dpi.to_string(), window, cx));
-        field.syncing_commit = false;
-        field.text = FieldText::Device;
+        field.phase = NumericFieldPhase::Device;
     }
 }
 
@@ -761,23 +760,41 @@ mod tests {
         assert_eq!(parse_dpi_input("999999"), Some(Dpi::new(u16::MAX)));
     }
 
+    /// Pre-fix parsing: any `u16::parse` error, including overflow, is dropped.
+    fn parse_dpi_input_if_overflow_is_ignored(text: &str) -> Option<Dpi> {
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        text.parse::<u16>().ok().map(Dpi::new)
+    }
+
     /// A digit string far beyond any machine integer must still saturate
     /// rather than silently fail to commit.
+    ///
+    /// Counter-proof: revert `PosOverflow => Some(Dpi::new(u16::MAX))` to `None`
+    /// in [`parse_dpi_input`] and this test fails on the equality assertion below.
     #[test]
     fn saturates_a_value_that_overflows_any_integer_width() {
+        const HUGE: &str = "99999999999999999999";
+        assert_eq!(parse_dpi_input(HUGE), Some(Dpi::new(u16::MAX)));
         assert_eq!(
-            parse_dpi_input("99999999999999999999"),
-            Some(Dpi::new(u16::MAX))
+            parse_dpi_input_if_overflow_is_ignored(HUGE),
+            None,
+            "without the u16 overflow branch this digit string is dropped"
         );
     }
 
-    /// `u32::parse` fails on this string; without the `u16` overflow branch
-    /// [`parse_dpi_input`] would return `None` and the commit would be dropped.
     #[test]
-    fn only_u16_parsing_applies_an_overflowing_digit_string() {
-        const HUGE: &str = "99999999999999999999";
-        let _ = HUGE.parse::<u32>().unwrap_err();
-        assert_eq!(parse_dpi_input(HUGE), Some(Dpi::new(u16::MAX)));
+    fn syncing_refuses_an_incoming_draft_edit() {
+        assert_eq!(
+            NumericFieldPhase::Syncing.on_user_edit(),
+            NumericFieldPhase::Syncing
+        );
+        assert_eq!(
+            NumericFieldPhase::Device.on_user_edit(),
+            NumericFieldPhase::Draft
+        );
     }
 
     #[test]
