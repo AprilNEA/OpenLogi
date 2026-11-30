@@ -706,6 +706,25 @@ fn show_phase(cx: &mut gpui::VisualTestContext, phase: PairingPhase) {
     redraw(cx);
 }
 
+/// Store the largest interface scale. Setting it on the window alone would not
+/// last: the view applies the stored one in every frame.
+fn enlarge(cx: &mut gpui::VisualTestContext) {
+    let normal = cx.update(|window, _| window.rem_size());
+    cx.update(|_, cx| {
+        AppState::update(cx, |state, cx| {
+            state
+                .commit_ui_scale(openlogi_core::config::UiScale::ExtraLarge)
+                .emit(cx);
+        });
+    });
+    redraw(cx);
+    assert_eq!(
+        cx.update(|window, _| window.rem_size()),
+        normal * 1.25,
+        "the window draws at 125%"
+    );
+}
+
 /// Press and release each key: a button acts when the key comes up.
 fn press(cx: &mut gpui::VisualTestContext, keys: &str) {
     for key in keys.split(' ') {
@@ -921,11 +940,7 @@ fn keyboard_focus_stays_in_view_in_a_long_receiver_list(cx: &mut TestAppContext)
 fn keyboard_reaches_the_last_device_and_cancel_at_extra_large_scale(cx: &mut TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (mut cx, mut commands) = opened_window(cx, Some(PairingPhase::Found(long_device_list())));
-    cx.update(|window, cx| {
-        crate::ui::theme::apply_scale(window, openlogi_core::config::UiScale::ExtraLarge);
-        window.draw(cx).clear(cx);
-    });
-    redraw(&mut cx);
+    enlarge(&mut cx);
 
     press(&mut cx, "end");
     let list = cx.debug_bounds("scrollbar-overlay").expect("a scrollbar");
@@ -940,6 +955,10 @@ fn keyboard_reaches_the_last_device_and_cancel_at_extra_large_scale(cx: &mut Tes
     press(&mut cx, "tab");
     let viewport = Bounds::new(point(px(0.), px(0.)), size(px(520.), px(400.)));
     let cancel = cx.debug_bounds("pairing-cancel").expect("Cancel is listed");
+    assert!(
+        list.bottom() <= cancel.top(),
+        "the list ends above Cancel: {list:?}, {cancel:?}"
+    );
     assert!(
         viewport.contains(&cancel.origin) && viewport.contains(&cancel.bottom_right()),
         "Cancel stays in the minimum window at 125%: {cancel:?} vs {viewport:?}"
@@ -961,11 +980,7 @@ fn keyboard_reaches_the_last_receiver_at_extra_large_scale(cx: &mut TestAppConte
         .map(|n| receiver("Bolt", 0xc548, Some(&format!("{n:016X}"))))
         .collect();
     cx.update(|_, cx| show_receivers(cx, receivers));
-    cx.update(|window, cx| {
-        crate::ui::theme::apply_scale(window, openlogi_core::config::UiScale::ExtraLarge);
-        window.draw(cx).clear(cx);
-    });
-    redraw(&mut cx);
+    enlarge(&mut cx);
 
     press(&mut cx, "end");
     let list = cx.debug_bounds("scrollbar-overlay").expect("a scrollbar");
@@ -979,6 +994,10 @@ fn keyboard_reaches_the_last_receiver_at_extra_large_scale(cx: &mut TestAppConte
 
     let viewport = Bounds::new(point(px(0.), px(0.)), size(px(520.), px(400.)));
     let cancel = cx.debug_bounds("pairing-cancel").expect("Cancel is listed");
+    assert!(
+        list.bottom() <= cancel.top(),
+        "the list ends above Cancel: {list:?}, {cancel:?}"
+    );
     assert!(
         viewport.contains(&cancel.origin) && viewport.contains(&cancel.bottom_right()),
         "Cancel stays in the minimum window at 125%: {cancel:?} vs {viewport:?}"
