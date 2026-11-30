@@ -9,9 +9,9 @@
 //! [`crate::flash_writes`]'s. This module only connects the two to the
 //! inventory and the configuration.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use openlogi_core::binding::flash::flash_intents;
+use openlogi_core::binding::flash::{flash_hook_binding, flash_intents};
 use openlogi_core::binding::{
     Binding, ButtonId, FlashBindingsState, FlashHost, GamingButtons, GamingLayout, RefusedSlot,
     SlotIntent,
@@ -26,7 +26,9 @@ use openlogi_hid::{DeviceRoute, G700DpiSave, HidppOperation, WriteError};
 
 use super::devices::paired_config_key;
 use super::{InventoryState, Orchestrator, SharedHandles};
+use crate::capture_plan::buttons_unlike_focus;
 use crate::flash_writes::{FlashBindingsRequest, FlashJob};
+use crate::runtime::hook::FlashRoute;
 
 /// One mouse whose flash holds its bindings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,10 +212,7 @@ impl Orchestrator {
     /// page, for the app in front. The hook cannot tell two such mice
     /// apart, so a second one shares the first's.
     pub(super) fn flash_hook_bindings(&self) -> BTreeMap<u8, BTreeMap<ButtonId, Binding>> {
-        let Some((device, key)) = self.flash_devices.iter().find_map(|device| {
-            let key = device.config_key.as_deref()?;
-            self.flash_device_live(device).then_some((device, key))
-        }) else {
+        let Some((device, key)) = self.hooked_flash_device() else {
             return BTreeMap::new();
         };
         let (app, _) = self.mouse_context();
@@ -222,18 +221,48 @@ impl Orchestrator {
             .into_iter()
             .map(|page| {
                 let profile = self.config.flash_profile_config(key, page);
-                let mut bindings =
-                    button_bindings_for(&profile, Some(key), app, Some(device.layout));
-                bindings.retain(|button, _| {
-                    device
-                        .layout
-                        .slots
-                        .iter()
-                        .any(|slot| slot.button == *button)
-                });
+                let bindings = button_bindings_for(&profile, Some(key), app, Some(device.layout))
+                    .into_iter()
+                    .filter(|(button, _)| device.layout.slot_of(*button).is_some())
+                    .map(|(button, binding)| (button, flash_hook_binding(binding)))
+                    .collect();
                 (page, bindings)
             })
             .collect()
+    }
+
+    /// The slots of each profile of the flash mouse [`Self::flash_hook_bindings`]
+    /// serves that the app under the pointer binds otherwise than the focused
+    /// app: a press of one runs its keystrokes only while that window has
+    /// focus. Empty when bindings follow focus.
+    pub(super) fn flash_unlike_focus(&self) -> BTreeSet<FlashRoute> {
+        let Some((device, key)) = self.hooked_flash_device() else {
+            return BTreeSet::new();
+        };
+        let (app, Some(_)) = self.mouse_context() else {
+            return BTreeSet::new();
+        };
+        self.config
+            .flash_profile_pages(key)
+            .into_iter()
+            .flat_map(|page| {
+                let profile = self.config.flash_profile_config(key, page);
+                buttons_unlike_focus(&profile, Some(key), app, self.current_app.as_deref())
+                    .into_iter()
+                    .filter(|slot| device.layout.slot_of(*slot).is_some())
+                    .map(move |slot| FlashRoute { page, slot })
+            })
+            .collect()
+    }
+
+    /// The flash mouse whose slots the hook runs, and its configuration key:
+    /// the first online, enabled one. The hook cannot tell two such mice
+    /// apart, so a second one shares the first's.
+    fn hooked_flash_device(&self) -> Option<(&FlashDevice, &str)> {
+        self.flash_devices.iter().find_map(|device| {
+            let key = device.config_key.as_deref()?;
+            self.flash_device_live(device).then_some((device, key))
+        })
     }
 }
 
@@ -459,6 +488,10 @@ fn log_refused_slots(layout: &GamingLayout, intents: &[SlotIntent]) {
             SlotIntent::Refused(RefusedSlot::HookBlind) => tracing::info!(
                 ?button,
                 "this platform's hook cannot see agent buttons — the slot keeps its flash binding"
+            ),
+            SlotIntent::Refused(RefusedSlot::DeviceAction) => tracing::info!(
+                ?button,
+                "an action on the selected device cannot run for a flash slot — the slot keeps its flash binding"
             ),
             SlotIntent::Keep | SlotIntent::Native(_) | SlotIntent::Agent => {}
         }

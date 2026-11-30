@@ -32,7 +32,15 @@ impl PointerSelection {
 
     /// The pointer identity that one press of `button` carries to the worker.
     pub(crate) fn press(&self, button: ButtonId) -> PointerPress {
-        let focus = if self.unlike_focus.contains(&button) {
+        self.press_bound(self.unlike_focus.contains(&button))
+    }
+
+    /// The pointer identity of a press of a control the selection's own
+    /// buttons do not name — a flash mouse's profile slot — whose binding the
+    /// hovered context gives otherwise than the focused application when
+    /// `unlike_focus`.
+    pub(crate) fn press_bound(&self, unlike_focus: bool) -> PointerPress {
+        let focus = if unlike_focus {
             FocusBinding::Distinct
         } else {
             FocusBinding::Shared

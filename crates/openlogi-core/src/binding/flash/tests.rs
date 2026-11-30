@@ -750,3 +750,63 @@ fn an_owned_button_stays_with_its_profile_where_a_copy_presses_it_too() {
         "the copy moves"
     );
 }
+
+/// The agent runs DPI and wheel-mode actions on the device it selects, which
+/// is never the flash mouse. On a flash slot one the flash runs stays there,
+/// app overrides or not; one it cannot run is refused; and the agent runs
+/// none of them for the slot.
+#[test]
+fn flash_device_action_target_boundary() {
+    let key = "receiver:C531:slot:1";
+    let mut config = Config::default();
+    config.set_binding(key, ButtonId::Back, Binding::Single(Action::NextDpiPreset));
+    config.set_per_app_binding(
+        key,
+        "org.mozilla.firefox",
+        ButtonId::Back,
+        Some(Action::Copy),
+    );
+    config.set_binding(key, ButtonId::G6, Binding::Single(Action::SetDpiPreset(1)));
+    config.set_binding(key, ButtonId::G7, Binding::Single(Action::ToggleSmartShift));
+    config.set_binding(key, ButtonId::G8, Binding::Single(Action::Copy));
+    config.set_per_app_binding(
+        key,
+        "org.mozilla.firefox",
+        ButtonId::G8,
+        Some(Action::NextDpiPreset),
+    );
+
+    let intents = flash_intents(&config, key, &G700, LINUX);
+
+    let at = |button: ButtonId| &intents[usize::from(G700.slot_of(button).unwrap())];
+    assert_eq!(
+        at(ButtonId::Back),
+        &SlotIntent::Native(FlashBinding::Function(FlashFunction::ResolutionUp)),
+        "the flash steps its own DPI; the app override has no agent to run it"
+    );
+    for button in [ButtonId::G6, ButtonId::G7] {
+        assert_eq!(
+            at(button),
+            &SlotIntent::Refused(RefusedSlot::DeviceAction),
+            "{button:?}"
+        );
+    }
+    assert_eq!(at(ButtonId::G8), &SlotIntent::Agent);
+
+    let swipes = Binding::Gesture(BTreeMap::from([
+        (crate::binding::GestureDirection::Click, Action::Copy),
+        (crate::binding::GestureDirection::Up, Action::NextDpiPreset),
+    ]));
+    assert_eq!(
+        flash_hook_binding(swipes),
+        Binding::Gesture(BTreeMap::from([
+            (crate::binding::GestureDirection::Click, Action::Copy),
+            (crate::binding::GestureDirection::Up, Action::None),
+        ])),
+        "the agent runs no device action for a flash slot"
+    );
+    assert_eq!(
+        flash_hook_binding(Binding::Single(Action::NextDpiPreset)),
+        Binding::Single(Action::None)
+    );
+}

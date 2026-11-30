@@ -329,6 +329,7 @@ fn flash_note_row(button: ButtonId, flash: Option<&FlashView>, pal: Palette) -> 
         SlotNote::Unknown => tr!("actions.flash_unknown"),
         SlotNote::PrimaryKept => tr!("actions.flash_primary_kept"),
         SlotNote::Unavailable => tr!("actions.flash_unavailable_here"),
+        SlotNote::DeviceAction => tr!("actions.flash_device_action"),
     };
     Some(
         div()

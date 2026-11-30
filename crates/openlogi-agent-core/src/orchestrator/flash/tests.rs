@@ -365,3 +365,39 @@ fn a_wired_g700_is_a_flash_mouse_without_bindings() {
     assert!(orch.flash_requested.is_empty(), "no bindings to sync");
     assert!(orch.flash_hook_bindings().is_empty());
 }
+
+/// The hook's flash slots carry the pointer context their bindings were
+/// chosen for: a slot the app under the pointer binds otherwise than the
+/// focused app is marked so, on its own profile's page, and no other.
+#[test]
+fn flash_pointer_profile_focus_boundary() {
+    use openlogi_core::app::ForegroundApp;
+    use openlogi_hook::{PointerContext, PointerTarget};
+
+    let mut config = config_binding(ButtonId::G6, Action::Copy);
+    config.set_per_app_binding(&g700_key(), "browser", ButtonId::G6, Some(Action::Undo));
+    let mut orch = orchestrator(config);
+    orch.refresh_inventory(&[g700_inventory(true)], &[], false);
+    orch.set_current_app(Some(ForegroundApp::unnamed("editor".into())));
+    orch.set_pointer_context(PointerContext {
+        app: Some(ForegroundApp::unnamed("browser".into())),
+        target: PointerTarget::Window {
+            process_id: 41,
+            window_id: 7,
+        },
+    });
+
+    let maps = orch.shared.hook_maps.read().expect("maps");
+    assert_eq!(
+        maps.flash_unlike_focus,
+        std::collections::BTreeSet::from([crate::runtime::hook::FlashRoute {
+            page: EDITED,
+            slot: ButtonId::G6,
+        }])
+    );
+    assert_eq!(
+        maps.flash_slot_bindings[&EDITED].get(&ButtonId::G6),
+        Some(&Binding::Single(Action::Undo)),
+        "the hovered browser's binding"
+    );
+}
