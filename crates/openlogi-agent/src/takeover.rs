@@ -174,7 +174,9 @@ mod tests {
         assert_eq!(name, format!("{base}{}", std::env::consts::EXE_SUFFIX));
         #[cfg(windows)]
         assert!(
-            name.ends_with(".exe"),
+            std::path::Path::new(&name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
             "sysinfo names Windows processes with .exe"
         );
     }
