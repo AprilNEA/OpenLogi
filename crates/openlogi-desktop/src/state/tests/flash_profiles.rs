@@ -179,6 +179,21 @@ fn enabling_a_disabled_profile_is_no_copy_and_a_failed_copy_is_forgotten() {
     assert!(!state.pointer.flash_edits[&key].busy());
 }
 
+/// The agent left with the copy still queued: once the agent answers again,
+/// its idle reading frees the profile controls.
+#[test]
+fn a_copy_lost_with_the_agent_frees_the_profile_controls() {
+    let (mut state, key, _config_key) = g700_state(Config::ephemeral());
+    let before = listing(&[2, 3, 4], &[5], FlashWrite::Idle);
+    let copy = PendingCopy::of(&before, profile(2)).expect("listed");
+    ask_copy(&mut state, &key, copy);
+
+    let _ = state.agent_link_lost();
+    state.settle_flash_copy(&key, &before);
+
+    assert!(!state.pointer.flash_edits[&key].busy());
+}
+
 #[test]
 fn a_sleeping_g700_offers_no_profile_edit() {
     let resolver = AssetResolver::new();

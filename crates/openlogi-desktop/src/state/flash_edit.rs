@@ -62,9 +62,9 @@ enum State {
     /// The agent queued a copy; it waits for the copy's page to show.
     AwaitingCopy {
         copy: PendingCopy,
-        /// Whether a reading has shown the copy's write queued or running,
-        /// so an idle reading after it means the write ended.
-        seen_write: bool,
+        /// Whether an idle reading means the copy's write is over: a reading
+        /// showed it queued or running, or the agent that queued it left.
+        over_when_idle: bool,
     },
     /// The agent refused the last edit, and why.
     Refused(String),
@@ -115,22 +115,35 @@ impl FlashEdits {
             (Err(error), _) => State::Refused(error),
             (Ok(()), Some(copy)) => State::AwaitingCopy {
                 copy,
-                seen_write: false,
+                over_when_idle: false,
             },
             (Ok(()), None) => State::Idle,
         };
+    }
+
+    /// The agent the copy was asked of left. It drops a queued write and
+    /// ends a running one before it goes, so the next idle reading, from
+    /// whichever agent answers next, says whether the copy landed.
+    pub(crate) fn agent_left(&mut self) {
+        if let State::AwaitingCopy { over_when_idle, .. } = &mut self.state {
+            *over_when_idle = true;
+        }
     }
 
     /// A reading of the mouse's profiles. Returns the copy it shows landed,
     /// whose page takes its source's OpenLogi bindings. A copy whose write
     /// failed, or ended without a page to show for it, is given up.
     pub(crate) fn reading(&mut self, profiles: &FlashProfiles) -> Option<LandedCopy> {
-        let State::AwaitingCopy { copy, seen_write } = &mut self.state else {
+        let State::AwaitingCopy {
+            copy,
+            over_when_idle,
+        } = &mut self.state
+        else {
             return None;
         };
         match &profiles.write {
             FlashWrite::Pending | FlashWrite::Writing => {
-                *seen_write = true;
+                *over_when_idle = true;
                 None
             }
             FlashWrite::Failed(_) => {
@@ -142,7 +155,7 @@ impl FlashEdits {
                     from: copy.from,
                     to,
                 });
-                if landed.is_some() || *seen_write {
+                if landed.is_some() || *over_when_idle {
                     self.state = State::Idle;
                 }
                 landed

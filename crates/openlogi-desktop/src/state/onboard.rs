@@ -300,6 +300,29 @@ impl AppState {
         }
     }
 
+    /// The agent left: a copy it queued is decided by the next idle reading
+    /// (see [`super::flash_edit::FlashEdits::agent_left`]).
+    pub(super) fn agent_left_flash_edits(&mut self) {
+        for edits in self.pointer.flash_edits.values_mut() {
+            edits.agent_left();
+        }
+    }
+
+    /// Read again the profiles of each flash mouse an edit still waits on,
+    /// once an agent answers again: the reading that decides it.
+    pub(super) fn reread_awaited_flash_profiles(&mut self) {
+        let awaited: Vec<DeviceKey> = self
+            .pointer
+            .flash_edits
+            .iter()
+            .filter(|(_, edits)| edits.busy())
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in awaited {
+            self.pointer.reads.refresh_flash_profiles(&key);
+        }
+    }
+
     /// The configuration key of the flash mouse `key`, when settings may be
     /// stored for it.
     fn flash_config_key(&self, key: &DeviceKey) -> Option<String> {

@@ -113,6 +113,34 @@ fn a_failed_or_landless_copy_is_given_up() {
     assert!(!edits.busy(), "the write ended without a copy to show");
 }
 
+/// The agent queued the copy and left before its debounce ran out, so no
+/// reading ever showed the write. The next agent's idle reading without a
+/// new page ends the wait; one that shows the page still lands it.
+#[test]
+fn copy_interrupted_before_debounce_boundary() {
+    let mut edits = FlashEdits::default();
+    let attempt = edits.begin(Some(copy_of_profile_2())).expect("idle");
+    edits.answered(attempt, Ok(()));
+    edits.agent_left();
+    assert!(edits.busy(), "the next agent's reading decides");
+    assert_eq!(
+        edits.reading(&listing(&[2, 3, 4], &[5], FlashWrite::Idle)),
+        None
+    );
+    assert!(!edits.busy(), "the copy was dropped with the agent");
+    assert!(edits.begin(None).is_some(), "the card is free again");
+
+    let mut edits = FlashEdits::default();
+    let attempt = edits.begin(Some(copy_of_profile_2())).expect("idle");
+    edits.answered(attempt, Ok(()));
+    edits.agent_left();
+    assert_eq!(
+        edits.reading(&listing(&[2, 3, 4, 8], &[5], FlashWrite::Idle)),
+        Some(LandedCopy { from: 3, to: 8 }),
+        "a write the agent finished before leaving still lands"
+    );
+}
+
 #[test]
 fn a_send_that_fails_is_a_refusal_and_frees_the_card() {
     let mut edits = FlashEdits::default();
