@@ -17,6 +17,34 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tracing::{debug, warn};
 
+/// The window-system choice captured before opening a transient indicator.
+#[derive(Clone, Copy)]
+pub(crate) enum IndicatorBackend {
+    #[cfg(target_os = "linux")]
+    WaylandLayerShell,
+    Plain,
+}
+
+impl IndicatorBackend {
+    /// Prefer layer-shell only on Wayland and until the compositor refuses it.
+    pub(crate) fn current() -> Self {
+        #[cfg(target_os = "linux")]
+        if placement::on_wayland() && !layer_shell_refused() {
+            return Self::WaylandLayerShell;
+        }
+        Self::Plain
+    }
+
+    /// Window options in preference order, retaining the original as fallback.
+    pub(crate) fn windows(self, plain: gpui::WindowOptions) -> Vec<gpui::WindowOptions> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::WaylandLayerShell => placement::wayland_indicator_windows(plain),
+            Self::Plain => vec![plain],
+        }
+    }
+}
+
 /// Open the first of `alternatives` that shows a window, returning the first
 /// window it opened.
 ///
@@ -106,16 +134,27 @@ pub fn configure_application() {
     }
 }
 
-/// Make the transparent ring panel borderless and remove its native shadow.
+/// Make the transparent ring panel borderless, remove its native shadow, and
+/// keep a click on it from making it the key window.
+///
+/// A panel becomes key when it is clicked unless it becomes key only if
+/// needed, and a key non-activating panel takes the keyboard from the
+/// frontmost app. The agent posts a slot's shortcut while the clicked ring is
+/// still closing, so the keys reached the ring, which beeped, instead of the
+/// app (#1625). The overlay reads no keyboard input, and GPUI's view does not
+/// claim `needsPanelToBecomeKey`, so the panel never becomes key.
 #[cfg(target_os = "macos")]
 pub fn configure_windows() {
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSWindowStyleMask};
+    use objc2_app_kit::{NSApplication, NSPanel, NSWindowStyleMask};
 
     if let Some(marker) = MainThreadMarker::new() {
         for window in NSApplication::sharedApplication(marker).windows() {
             window.setStyleMask(NSWindowStyleMask::NonactivatingPanel);
             window.setHasShadow(false);
+            if let Some(panel) = window.downcast_ref::<NSPanel>() {
+                panel.setBecomesKeyOnlyIfNeeded(true);
+            }
         }
     }
 }

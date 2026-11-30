@@ -1,20 +1,23 @@
+use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    MouseButton, NavigationDirection, ParentElement, Render, Styled, Subscription, Window, div,
-    prelude::FluentBuilder as _, rgb,
+    App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, MouseButton, NavigationDirection, ParentElement, Render, Styled, Subscription,
+    Window, div, prelude::FluentBuilder as _, rgb,
 };
-use gpui_base::Button as BaseButton;
-use gpui_component::{
+use gpui_kit::base::Button as BaseButton;
+use gpui_kit::component::{
     Icon, IconName, TitleBar,
     button::{Button, ButtonVariants as _},
     v_flex,
 };
-use openlogi_core::device::{Capabilities, DeviceKind};
+use openlogi_core::binding::GamingButtons;
+use openlogi_core::device::DeviceKind;
 use openlogi_ipc::InventoryHealth;
 use tracing::info;
 
-use self::menu::{APP_KEY_CONTEXT, CloseWindow, Minimize, NavigateBack, Zoom};
+use self::menu::{APP_KEY_CONTEXT, NavigateBack};
 use crate::features::action_ring::ActionRingPanel;
+use crate::features::audio::AudioPanel;
 use crate::features::camera::controls::CameraControlsPanel;
 use crate::features::camera::preview::CameraPreview;
 use crate::features::keyboard::disable_keys::DisableKeysPanel;
@@ -23,6 +26,7 @@ use crate::features::lighting::keyboard_rgb::LightingPanel;
 use crate::features::lighting::standalone::LightPanel;
 use crate::features::mouse::view::MouseModelView;
 use crate::features::pointer::dpi::DpiPanel;
+use crate::features::pointer::momentum::{MomentumPanel, MomentumScope};
 use crate::features::pointer::smartshift::SmartShiftPanel;
 use crate::features::profiles::{AppCatalogPicker, ProfileIconCache};
 use crate::services::assets::user_cache_root;
@@ -84,8 +88,16 @@ enum DetailTab {
     Camera,
     /// Standalone light controls driven by a raw-HID device driver.
     Light,
+    /// Headset audio — sidetone.
+    Audio,
     /// Device info and configuration.
     Device,
+}
+
+/// Whether `record` has an Actions Ring to open: binding the action anywhere
+/// else would open a ring nothing can configure.
+pub(crate) fn offers_actions_ring(record: &DeviceRecord) -> bool {
+    DetailTab::tabs_for(record).contains(&DetailTab::ActionsRing)
 }
 
 impl DetailTab {
@@ -97,15 +109,17 @@ impl DetailTab {
     /// device can do that thing, so a misclassified device can't lose its
     /// panels (issue #127). Devices we never probed (offline at startup) have no
     /// measured capabilities; we presume a set from their kind so a sleeping
-    /// mouse still shows its (host-side) button bindings.
+    /// mouse still shows its (host-side) button bindings. A HID++ 1.0 device
+    /// has no table at all; it is presumed only the host-side set, so it gets
+    /// no Pointer tab whose DPI control would have no effect (#2161).
     ///
     /// The Buttons panel renders a mouse-model silhouette with hotspots. It is
     /// only useful for pointer-type devices; keyboards get the Keys panel
     /// instead, even when they expose ReprogControls over HID++.
+    ///
+    /// [`Capabilities`]: openlogi_core::device::Capabilities
     fn tabs_for(record: &DeviceRecord) -> Vec<Self> {
-        let caps = record
-            .capabilities
-            .unwrap_or_else(|| Capabilities::presumed_from_kind(record.kind));
+        let caps = record.capabilities_or_presumed();
         // Buttons panel is a mouse-model silhouette — only for pointer devices.
         // Keyboards get the Keys panel instead, even when they expose ReprogControls.
         // `caps.pointer` (a measured HID++ DPI feature) settles it on its own
@@ -123,7 +137,12 @@ impl DetailTab {
         if matches!(record.kind, DeviceKind::Camera) {
             tabs.push(Self::Camera);
         }
-        if caps.buttons && can_show_mouse_model {
+        // A G-series mouse has no ReprogControls, but the OS hook still remaps
+        // its middle/back/forward, so it gets the panel too. The model draws
+        // only what such a mouse can deliver (#392, #730, #877).
+        let gaming = GamingButtons::for_device(&record.model_key, Some(&caps)).is_some();
+        let buttons = caps.buttons || gaming;
+        if buttons && can_show_mouse_model {
             tabs.push(Self::Buttons);
         }
         // The Keys tab needs something to bind: HID++ controls (measured, or
@@ -134,7 +153,7 @@ impl DetailTab {
         // rules out Keys even for a kind=Keyboard record — see
         // `can_show_mouse_model` above — so a misclassified mouse gets only
         // the Buttons panel, not both.
-        let shows_keys_tab = matches!(record.kind, DeviceKind::Keyboard)
+        let shows_keys_tab = record.kind.is_keyboard_family()
             && !caps.pointer
             && (caps.buttons || record.asset.is_some());
         // Keys goes first for a keyboard: it's the main screen for that device
@@ -148,7 +167,8 @@ impl DetailTab {
         // mouse model), so any keyboard that gets a Keys tab needs the ring
         // editor too — otherwise the ring opens but has nothing configured
         // in it and no way to configure it (#1833).
-        if caps.haptic_panel || (caps.buttons && can_show_mouse_model) || shows_keys_tab {
+        // A G-series mouse gets no ring: its buttons are for games.
+        if caps.haptic_panel || (buttons && can_show_mouse_model && !gaming) || shows_keys_tab {
             tabs.push(Self::ActionsRing);
         }
         let has_software_scroll = openlogi_hook::SOFTWARE_SCROLL_INVERSION
@@ -168,6 +188,9 @@ impl DetailTab {
         if record.light_capabilities.is_some() {
             tabs.push(Self::Light);
         }
+        if caps.sidetone {
+            tabs.push(Self::Audio);
+        }
         tabs.push(Self::Device);
         tabs
     }
@@ -180,6 +203,23 @@ impl DetailTab {
             .unwrap_or(Self::Device)
     }
 
+    /// Whether this tab, on `state`'s selected device, edits per-application
+    /// profiles.
+    fn edits_app_profiles(self, state: &AppState) -> bool {
+        match self {
+            Self::Buttons | Self::ActionsRing => true,
+            // A keypad's keys all bind per app profile; a keyboard's F-row
+            // binds globally, and a profile selector there would mislead.
+            Self::Keys => state.current_keypad().is_some(),
+            Self::Pointer
+            | Self::Lighting
+            | Self::Camera
+            | Self::Light
+            | Self::Audio
+            | Self::Device => false,
+        }
+    }
+
     fn label(self) -> gpui::SharedString {
         match self {
             Self::Buttons => tr!("device.buttons"),
@@ -188,6 +228,7 @@ impl DetailTab {
             Self::Pointer => tr!("device.pointer"),
             Self::Lighting | Self::Light => tr!("device.lighting"),
             Self::Camera => tr!("camera.camera"),
+            Self::Audio => tr!("device.audio"),
             Self::Device => tr!("device.device"),
         }
     }
@@ -203,10 +244,12 @@ pub struct AppView {
     disable_keys_panel: Entity<DisableKeysPanel>,
     dpi_panel: Entity<DpiPanel>,
     smartshift_panel: Entity<SmartShiftPanel>,
+    momentum_panel: Entity<MomentumPanel>,
     lighting_panel: Entity<LightingPanel>,
     camera_preview: Entity<CameraPreview>,
     camera_controls: Entity<CameraControlsPanel>,
     light_panel: Entity<LightPanel>,
+    audio_panel: Entity<AudioPanel>,
     profile_icons: ProfileIconCache,
     app_catalog: Entity<AppCatalogPicker>,
     /// Redraw the profile picker after discovery, filtering, or expansion changes.
@@ -286,10 +329,12 @@ impl AppView {
         let disable_keys_panel = cx.new(DisableKeysPanel::new);
         let dpi_panel = cx.new(DpiPanel::new);
         let smartshift_panel = cx.new(SmartShiftPanel::new);
-        let lighting_panel = cx.new(LightingPanel::new);
+        let momentum_panel = cx.new(|cx| MomentumPanel::new(MomentumScope::SelectedDevice, cx));
+        let lighting_panel = cx.new(|cx| LightingPanel::new(window, cx));
         let camera_preview = cx.new(CameraPreview::new);
         let camera_controls = cx.new(CameraControlsPanel::new);
         let light_panel = cx.new(LightPanel::new);
+        let audio_panel = cx.new(AudioPanel::new);
         let profile_icons = ProfileIconCache::default();
         let app_catalog = cx.new(|cx| AppCatalogPicker::new(profile_icons.clone(), window, cx));
         let app_catalog_obs = cx.observe(&app_catalog, |_, _, cx| cx.notify());
@@ -308,10 +353,12 @@ impl AppView {
             disable_keys_panel,
             dpi_panel,
             smartshift_panel,
+            momentum_panel,
             lighting_panel,
             camera_preview,
             camera_controls,
             light_panel,
+            audio_panel,
             profile_icons,
             app_catalog,
             _app_catalog_obs: app_catalog_obs,
@@ -366,7 +413,12 @@ impl AppView {
                     || (matches!(self.active_tab, DetailTab::Pointer | DetailTab::Device)
                         && is_current(key))
             }
+            StateEvent::OnboardChanged(key) => {
+                !on_home && self.active_tab == DetailTab::Pointer && is_current(key)
+            }
             StateEvent::CameraChanged => on_home || self.active_tab == DetailTab::Light,
+            // The Home header's Flow button shows Flow's status.
+            StateEvent::FlowChanged => on_home,
             // Child entities own these surfaces and subscribe directly. A
             // language switch already refreshes every window, and the root
             // caches no localized text. A refused removal is a dialog,
@@ -375,6 +427,7 @@ impl AppView {
             | StateEvent::DisableKeysChanged(_)
             | StateEvent::ReportRateChanged(_)
             | StateEvent::PointerSpeedChanged(_)
+            | StateEvent::SidetoneChanged(_)
             | StateEvent::ForceSensingChanged(_)
             | StateEvent::DeviceRemovalFailed { .. }
             | StateEvent::StalePairingRemovalFailed { .. }
@@ -487,7 +540,7 @@ impl AppView {
                     .primary()
                     .icon(IconName::Settings)
                     .label(tr!("permissions.open_system_settings_to_grant_access"))
-                    .on_click(|_, _, cx| request_accessibility(cx)),
+                    .on_click(request_accessibility),
             )
             .child(
                 div()
@@ -502,7 +555,7 @@ impl AppView {
                     .text_color(pal.text_muted)
                     .cursor_pointer()
                     .hover(|s| s.text_color(pal.text_primary))
-                    .focus_visible(|s| s.text_color(pal.text_primary))
+                    .focus_visible(move |s| s.focus_ring(pal))
                     .child(tr!("permissions.not_now_use_dpi_and_other_features_only"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.accessibility_dismissed = true;
@@ -512,16 +565,25 @@ impl AppView {
     }
 }
 
-fn request_accessibility(cx: &mut App) {
-    use openlogi_permissions::{self as permissions, Permission};
+fn request_accessibility(origin: &ClickEvent, window: &mut Window, cx: &mut App) {
     // Ask the *agent* to fire the prompt (it owns the hook, so the system dialog
     // must name and authorize openlogi-agent — prompting in the GUI would grant
     // the wrong binary), then open the System Settings pane so the user can flip
-    // the switch. Shared by the gate button, the footer, and the Settings window.
+    // the switch, or drag the agent in when its row is missing. Shared by the
+    // gate button, the footer, and the Settings window.
     if let Some(state) = AppState::try_global(cx) {
         state.read(cx).request_accessibility_prompt();
     }
-    permissions::open_pane(Permission::Accessibility);
+    #[cfg(target_os = "macos")]
+    crate::platform::permission_guide::open(
+        openlogi_permissions::Permission::Accessibility,
+        origin,
+        window,
+        cx,
+    );
+    // No other platform has a pane to open.
+    #[cfg(not(target_os = "macos"))]
+    let _ = (origin, window);
 }
 
 /// Client-side main-window titlebar: window controls (minimize / maximize /
@@ -546,14 +608,7 @@ fn app_title_bar(cx: &App) -> impl IntoElement {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = self.render_content(window, cx);
-        // Root owns dialog state but the application must mount its layer.
-        // Keep it present across connecting, permission, and error screens too.
-        div()
-            .relative()
-            .size_full()
-            .child(content)
-            .children(gpui_component::Root::render_dialog_layer(window, cx))
+        self.render_content(window, cx)
     }
 }
 
@@ -566,9 +621,6 @@ impl AppView {
         theme::apply_ui_scale(window, cx);
         let pal = theme::palette(cx);
 
-        // Every frame — including the pre-connection and error frames — hangs
-        // off this root, so the window actions (⌘W / ⌘M / zoom) work from the
-        // first frame on, not only once the full UI is up.
         let root = v_flex()
             .size_full()
             .bg(pal.page)
@@ -576,9 +628,6 @@ impl AppView {
             .tab_group()
             .track_focus(&self.focus_handle)
             .key_context(APP_KEY_CONTEXT)
-            .on_action(|_: &CloseWindow, window, _| window.remove_window())
-            .on_action(|_: &Minimize, window, _| window.minimize_window())
-            .on_action(|_: &Zoom, window, _| window.zoom_window())
             // Drawn only where the compositor left the chrome to us — as the
             // first row of every frame, including the pre-connection and error
             // frames, so it is present from the first frame on. A compositor
@@ -611,20 +660,27 @@ impl AppView {
         let link = AppState::try_global(cx)
             .map(|state| state.read(cx))
             .map_or(AgentLink::Connecting, |s| s.agent_link().clone());
-        let status = match link {
+        // A lost connection keeps the last status on screen, marked as not
+        // live by the reconnecting bar; an unreachable agent replaces only the
+        // content, so the header's Settings stays reachable.
+        let (status, reconnecting) = match link {
             AgentLink::Connecting => {
                 window.set_window_title("OpenLogi");
                 return root.child(status::connecting_body(cx)).into_any_element();
             }
-            AgentLink::Unreachable => {
+            AgentLink::Unreachable { retrying } => {
                 window.set_window_title("OpenLogi");
-                return root.child(status::unreachable_body(cx)).into_any_element();
+                return root
+                    .child(home::home_header(cx))
+                    .child(status::unreachable_body(retrying, cx))
+                    .into_any_element();
             }
             AgentLink::OutdatedGui => {
                 window.set_window_title("OpenLogi");
                 return root.child(status::outdated_gui_body(cx)).into_any_element();
             }
-            AgentLink::Ready(status) => status,
+            AgentLink::Reconnecting(status) => (status, true),
+            AgentLink::Ready(status) => (status, false),
         };
 
         let granted = status.accessibility_granted;
@@ -694,10 +750,12 @@ impl AppView {
                         disable_keys_panel: &self.disable_keys_panel,
                         dpi_panel: &self.dpi_panel,
                         smartshift_panel: &self.smartshift_panel,
+                        momentum_panel: &self.momentum_panel,
                         lighting_panel: &self.lighting_panel,
                         camera_preview: &self.camera_preview,
                         camera_controls: &self.camera_controls,
                         light_panel: &self.light_panel,
+                        audio_panel: &self.audio_panel,
                     },
                     &self.profile_icons,
                     &self.app_catalog,
@@ -713,7 +771,7 @@ impl AppView {
             (
                 home::home_header(cx).into_any_element(),
                 if has_device {
-                    home::device_gallery(cx).into_any_element()
+                    home::device_gallery(window, cx).into_any_element()
                 } else {
                     match status.inventory {
                         InventoryHealth::Scanning => home::device_scanning_state(cx),
@@ -727,7 +785,11 @@ impl AppView {
 
         let has_key_bindings =
             AppState::try_read(cx).is_some_and(|state| !state.keyboard_bindings().is_empty());
-        let attention = status::Attention::for_status(&status, has_key_bindings);
+        let attention = if reconnecting {
+            Some(status::Attention::Reconnecting)
+        } else {
+            status::Attention::for_status(&status, has_key_bindings)
+        };
         root.child(header_el)
             .child(content_el)
             .when_some(attention, |this, attention| {
