@@ -388,6 +388,54 @@ fn an_identified_press_released_queued_contests_the_next_holder() {
 }
 
 #[test]
+fn disconnecting_one_released_mouse_does_not_swallow_the_other_release() {
+    // Two foreign mice have identified Back presses that read released, their
+    // releases still queued. A sender-less Logitech press begins. The first
+    // foreign release arrives while Logitech still reads pressed. One foreign
+    // mouse then disconnects. The remaining release, arriving once Logitech
+    // already reads released, must not take Logitech's identity.
+    let mut resolver = SenderlessButtonResolver::unavailable();
+    let foreign = |product_id| EventDevice {
+        vendor_id: Some(0x4f53),
+        product_id: Some(product_id),
+        ..EventDevice::default()
+    };
+    let first = foreign(1);
+    let second = foreign(2);
+    resolver.resolve(BACK, true, identified(11, first.clone()));
+    resolver.resolve(BACK, true, identified(22, second.clone()));
+
+    let released = |device: &EventDevice| ButtonCandidate {
+        device: device.clone(),
+        state: ButtonState::Released,
+    };
+    let logitech_down = [
+        candidate(0x046d, ButtonState::Pressed),
+        released(&first),
+        released(&second),
+    ];
+    assert_eq!(
+        press(&mut resolver, BACK, Some(&logitech_down)),
+        Some(logitech())
+    );
+
+    let still_held = [
+        candidate(0x046d, ButtonState::Pressed),
+        released(&first),
+        released(&second),
+    ];
+    assert!(release(&mut resolver, Some(&still_held)).is_none());
+    assert!(!resolver.take_invalidated_sources().contains(&logitech()));
+
+    let after_disconnect = [candidate(0x046d, ButtonState::Released), released(&second)];
+    assert!(
+        release(&mut resolver, Some(&after_disconnect)).is_none(),
+        "the remaining foreign release must not end the Logitech hold"
+    );
+    assert!(resolver.take_invalidated_sources().contains(&logitech()));
+}
+
+#[test]
 fn an_identified_press_anew_is_not_cancelled_by_other_releases() {
     // The identified Logitech read released while another mouse pressed,
     // then pressed again: its earlier release has arrived, so the other

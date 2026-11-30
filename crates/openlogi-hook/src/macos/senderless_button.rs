@@ -285,7 +285,14 @@ impl ButtonHolds {
                 self.released_identified.insert(sender_id, held);
             }
         }
+        // An unplugged mouse's release will never arrive. Dropping it without
+        // shrinking `ended_released` spends a release that already arrived on
+        // a mouse that is gone, so the next queued release looks accounted
+        // for and can be credited to a different holder.
+        let before = self.released_identified.len();
         self.released_identified.retain(|_, held| plugged_in(held));
+        let dropped = before - self.released_identified.len();
+        self.ended_released = self.ended_released.saturating_sub(dropped);
         if self
             .contested_holder
             .take_if(|held| !plugged_in(held))
