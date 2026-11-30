@@ -333,6 +333,44 @@ fn releasing_in_the_hub_leaves_the_ring_as_it_was(cx: &mut TestAppContext) {
     assert_eq!(cx.update(|_, cx| panel.read(cx).drag.clone()), None);
 }
 
+/// A layout replaced mid-drag ends the preview, and releasing over the old
+/// target moves nothing: the slot the drag lifted now holds another action.
+#[gpui::test]
+fn a_drop_onto_a_layout_replaced_mid_drag_moves_nothing(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (panel, cx) = draw_panel_for_a_mouse(cx);
+    lift(cx, "ring-slot-Top");
+    let target = on_ring(cx, 4.0, PREVIEW_RADIUS);
+    hover(cx, target);
+    assert!(
+        cx.debug_bounds("ring-drop-hint").is_some(),
+        "the swap is previewed"
+    );
+
+    cx.update(|window, cx| {
+        let paste = RingAction::new(Action::Paste).expect("a valid ring action");
+        AppState::apply(cx, |state| {
+            state.commit_action_ring_slot(ActionRingSlot::Top, Some(paste))
+        });
+        window.draw(cx).clear(cx);
+    });
+    let replaced = ring_actions(cx);
+    assert_eq!(replaced[0], Some(Action::Paste));
+    assert!(
+        cx.debug_bounds("ring-drop-hint").is_none(),
+        "a preview of the old layout is gone"
+    );
+
+    release(cx, target);
+
+    assert_eq!(ring_actions(cx), replaced, "the replacement stays put");
+    assert_eq!(
+        cx.update(|_, cx| panel.read(cx).selected_slot),
+        ActionRingSlot::Top,
+        "the editor does not follow a drop that did not land"
+    );
+}
+
 #[gpui::test]
 fn the_drop_hint_appears_in_the_ring_hub_only_over_a_target_that_moves_something(
     cx: &mut TestAppContext,

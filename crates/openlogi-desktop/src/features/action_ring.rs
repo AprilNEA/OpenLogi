@@ -118,10 +118,14 @@ impl ActionRingPanel {
         window: &mut Window,
         cx: &App,
     ) -> RingFrame {
+        let state = AppState::try_read(cx);
         let drag = self
             .drag
             .as_ref()
             .filter(|_| cx.has_active_drag())
+            .filter(|lifted| {
+                state.is_some_and(|state| state.action_ring_source_holds(&lifted.source))
+            })
             .map(|lifted| lifted.drag);
         let preview = drag.and_then(|drag| DropPreview::new(layout, drag));
         let target = |slot| {
