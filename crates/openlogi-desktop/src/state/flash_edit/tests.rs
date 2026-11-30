@@ -3,7 +3,29 @@ use openlogi_core::hid::{
     DisabledProfile, FlashProfiles, OnboardMode, OnboardProfile, OnboardState, ProfileIndex,
 };
 
+use std::cell::Cell;
+use std::time::Duration;
+
+use swr_core::Instant;
+
 use super::{FlashEdits, LandedCopy, PendingCopy};
+
+thread_local! {
+    static CLOCK: (Instant, Cell<u64>) = (Instant::now(), Cell::new(0));
+}
+
+/// A moment later than every one asked for before on this thread.
+fn later() -> Instant {
+    CLOCK.with(|(base, ticks)| {
+        ticks.set(ticks.get() + 1);
+        *base + Duration::from_millis(ticks.get())
+    })
+}
+
+/// `edits` given a completed reading `profiles`, taken now.
+fn read(edits: &mut FlashEdits, profiles: &FlashProfiles) -> Option<LandedCopy> {
+    edits.reading(profiles, later())
+}
 
 fn profile(n: u8) -> ProfileIndex {
     ProfileIndex::new(n).expect("a profile number")
@@ -47,16 +69,16 @@ fn a_copy_lands_once_its_page_shows_after_the_write() {
 
     // A reading from before the copy was queued changes nothing.
     assert_eq!(
-        edits.reading(&listing(&[2, 3, 4], &[5], FlashWrite::Idle)),
+        read(&mut edits, &listing(&[2, 3, 4], &[5], FlashWrite::Idle)),
         None
     );
     assert!(edits.busy());
     assert_eq!(
-        edits.reading(&listing(&[2, 3, 4], &[5], FlashWrite::Writing)),
+        read(&mut edits, &listing(&[2, 3, 4], &[5], FlashWrite::Writing)),
         None
     );
     assert_eq!(
-        edits.reading(&listing(&[2, 3, 4, 8], &[5], FlashWrite::Idle)),
+        read(&mut edits, &listing(&[2, 3, 4, 8], &[5], FlashWrite::Idle)),
         Some(LandedCopy { from: 3, to: 8 })
     );
     assert!(!edits.busy());
@@ -95,19 +117,18 @@ fn a_failed_or_landless_copy_is_given_up() {
     let mut edits = FlashEdits::default();
     let attempt = edits.begin(Some(copy_of_profile_2())).expect("idle");
     edits.answered(attempt, Ok(()));
-    edits.reading(&listing(
-        &[2, 3, 4],
-        &[5],
-        FlashWrite::Failed("gone".into()),
-    ));
+    read(
+        &mut edits,
+        &listing(&[2, 3, 4], &[5], FlashWrite::Failed("gone".into())),
+    );
     assert!(!edits.busy());
 
     let attempt = edits.begin(Some(copy_of_profile_2())).expect("idle");
     edits.answered(attempt, Ok(()));
-    edits.reading(&listing(&[2, 3, 4], &[5], FlashWrite::Pending));
+    read(&mut edits, &listing(&[2, 3, 4], &[5], FlashWrite::Pending));
     // Page 5 was stored before: enabled, not copied to.
     assert_eq!(
-        edits.reading(&listing(&[2, 3, 4, 5], &[], FlashWrite::Idle)),
+        read(&mut edits, &listing(&[2, 3, 4, 5], &[], FlashWrite::Idle)),
         None
     );
     assert!(!edits.busy(), "the write ended without a copy to show");
@@ -124,7 +145,7 @@ fn copy_interrupted_before_debounce_boundary() {
     edits.agent_left();
     assert!(edits.busy(), "the next agent's reading decides");
     assert_eq!(
-        edits.reading(&listing(&[2, 3, 4], &[5], FlashWrite::Idle)),
+        read(&mut edits, &listing(&[2, 3, 4], &[5], FlashWrite::Idle)),
         None
     );
     assert!(!edits.busy(), "the copy was dropped with the agent");
@@ -135,10 +156,37 @@ fn copy_interrupted_before_debounce_boundary() {
     edits.answered(attempt, Ok(()));
     edits.agent_left();
     assert_eq!(
-        edits.reading(&listing(&[2, 3, 4, 8], &[5], FlashWrite::Idle)),
+        read(&mut edits, &listing(&[2, 3, 4, 8], &[5], FlashWrite::Idle)),
         Some(LandedCopy { from: 3, to: 8 }),
         "a write the agent finished before leaving still lands"
     );
+}
+
+/// The agent left after finishing the copy. On reconnect the cached listing
+/// from before it left comes back first, and a reading of it again while the
+/// fresh one is under way: neither ends the wait, and the fresh reading
+/// lands the copy.
+#[test]
+fn reconnect_copy_ignores_cached_idle_boundary() {
+    let mut edits = FlashEdits::default();
+    let cached = listing(&[2, 3, 4], &[5], FlashWrite::Idle);
+    let cached_at = later();
+    edits.reading(&cached, cached_at);
+    let attempt = edits.begin(Some(copy_of_profile_2())).expect("idle");
+    edits.answered(attempt, Ok(()));
+    edits.agent_left();
+
+    assert_eq!(edits.reading(&cached, cached_at), None);
+    assert!(
+        edits.busy(),
+        "the cached listing predates the agent's leaving"
+    );
+    assert_eq!(
+        read(&mut edits, &listing(&[2, 3, 4, 8], &[5], FlashWrite::Idle)),
+        Some(LandedCopy { from: 3, to: 8 }),
+        "the fresh reading lands it"
+    );
+    assert!(!edits.busy());
 }
 
 #[test]

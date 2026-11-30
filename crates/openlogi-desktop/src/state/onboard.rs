@@ -275,16 +275,22 @@ impl AppState {
         true
     }
 
-    /// Give a profile copy that landed, as `profiles` — the mouse `key`'s
-    /// latest reading — shows it, the OpenLogi bindings of the profile it
-    /// copied. A copy whose write failed is forgotten; one still writing
-    /// waits.
-    pub(crate) fn settle_flash_copy(&mut self, key: &DeviceKey, profiles: &FlashProfiles) {
+    /// Give a profile copy that landed, as `profiles` — a completed reading
+    /// of the mouse `key`, taken at `read_at` — shows it, the OpenLogi
+    /// bindings of the profile it copied. A copy whose write failed is
+    /// forgotten; one still writing waits.
+    pub(crate) fn settle_flash_copy(
+        &mut self,
+        key: &DeviceKey,
+        profiles: &FlashProfiles,
+        read_at: swr_core::Instant,
+    ) {
         let Some(landed) = self
             .pointer
             .flash_edits
-            .get_mut(key)
-            .and_then(|edits| edits.reading(profiles))
+            .entry(key.clone())
+            .or_default()
+            .reading(profiles, read_at)
         else {
             return;
         };

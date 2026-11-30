@@ -6,6 +6,7 @@
 
 use openlogi_core::binding::FlashWrite;
 use openlogi_core::hid::{FlashProfiles, ProfileIndex};
+use swr_core::Instant;
 
 /// A copy of a flash profile asked of the mouse, until its new page shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,14 +61,26 @@ enum State {
         copy: Option<PendingCopy>,
     },
     /// The agent queued a copy; it waits for the copy's page to show.
-    AwaitingCopy {
-        copy: PendingCopy,
-        /// Whether an idle reading means the copy's write is over: a reading
-        /// showed it queued or running, or the agent that queued it left.
-        over_when_idle: bool,
-    },
+    AwaitingCopy { copy: PendingCopy, end: CopyEnd },
     /// The agent refused the last edit, and why.
     Refused(String),
+}
+
+/// Which idle reading of the mouse ends the wait for a copy that does not
+/// show: one taken after the copy's write is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CopyEnd {
+    /// No reading has shown the write yet: an idle one may be from before
+    /// the agent queued it.
+    Unseen,
+    /// A reading showed the write queued or running: the next idle one
+    /// comes after it.
+    Seen,
+    /// The agent that queued the write left, dropping it or ending it
+    /// first: an idle reading taken after `after`, the last reading seen
+    /// before it left, decides. One from before, which a reconnect may
+    /// hand back while the fresh one is read, does not.
+    AgentLeft { after: Option<Instant> },
 }
 
 /// A copy that landed: the page it copied and the page it landed on.
@@ -82,6 +95,8 @@ pub(crate) struct LandedCopy {
 pub(crate) struct FlashEdits {
     last: u64,
     state: State,
+    /// When the latest completed reading of the mouse's profiles was taken.
+    last_read: Option<Instant>,
 }
 
 impl FlashEdits {
@@ -115,35 +130,48 @@ impl FlashEdits {
             (Err(error), _) => State::Refused(error),
             (Ok(()), Some(copy)) => State::AwaitingCopy {
                 copy,
-                over_when_idle: false,
+                end: CopyEnd::Unseen,
             },
             (Ok(()), None) => State::Idle,
         };
     }
 
     /// The agent the copy was asked of left. It drops a queued write and
-    /// ends a running one before it goes, so the next idle reading, from
-    /// whichever agent answers next, says whether the copy landed.
+    /// ends a running one before it goes, so the first idle reading taken
+    /// after this, from whichever agent answers next, says whether the copy
+    /// landed.
     pub(crate) fn agent_left(&mut self) {
-        if let State::AwaitingCopy { over_when_idle, .. } = &mut self.state {
-            *over_when_idle = true;
+        if let State::AwaitingCopy { end, .. } = &mut self.state
+            && *end == CopyEnd::Unseen
+        {
+            *end = CopyEnd::AgentLeft {
+                after: self.last_read,
+            };
         }
     }
 
-    /// A reading of the mouse's profiles. Returns the copy it shows landed,
-    /// whose page takes its source's OpenLogi bindings. A copy whose write
-    /// failed, or ended without a page to show for it, is given up.
-    pub(crate) fn reading(&mut self, profiles: &FlashProfiles) -> Option<LandedCopy> {
-        let State::AwaitingCopy {
-            copy,
-            over_when_idle,
-        } = &mut self.state
-        else {
+    /// A completed reading of the mouse's profiles, taken at `read_at`.
+    /// Returns the copy it shows landed, whose page takes its source's
+    /// OpenLogi bindings. A copy whose write failed, or ended without a page
+    /// to show for it, is given up.
+    pub(crate) fn reading(
+        &mut self,
+        profiles: &FlashProfiles,
+        read_at: Instant,
+    ) -> Option<LandedCopy> {
+        let fresh = |after: Option<Instant>| after.is_none_or(|after| read_at > after);
+        self.last_read = self.last_read.max(Some(read_at));
+        let State::AwaitingCopy { copy, end } = &mut self.state else {
             return None;
         };
+        if let CopyEnd::AgentLeft { after } = *end
+            && !fresh(after)
+        {
+            return None;
+        }
         match &profiles.write {
             FlashWrite::Pending | FlashWrite::Writing => {
-                *over_when_idle = true;
+                *end = CopyEnd::Seen;
                 None
             }
             FlashWrite::Failed(_) => {
@@ -155,7 +183,7 @@ impl FlashEdits {
                     from: copy.from,
                     to,
                 });
-                if landed.is_some() || *over_when_idle {
+                if landed.is_some() || *end != CopyEnd::Unseen {
                     self.state = State::Idle;
                 }
                 landed

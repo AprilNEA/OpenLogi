@@ -607,14 +607,18 @@ impl DeviceReads {
         let load = project_load(query.read(cx), fn_lock_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
-            let load = project_load(query_state.read(cx), fn_lock_error_is_permanent);
+            let snapshot = query_state.read(cx);
+            let load = project_load(snapshot, fn_lock_error_is_permanent);
+            // A reading still in flight shows what was cached before it: only
+            // a completed one tells where a profile copy stands.
+            let read_at = snapshot.updated_at.filter(|_| !snapshot.is_validating);
             let writing = matches!(
                 &load,
                 Load::Ready(reading)
                     if matches!(reading.write, FlashWrite::Pending | FlashWrite::Writing)
             );
-            if let Load::Ready(reading) = &load {
-                state.settle_flash_copy(&observed_key, reading);
+            if let (Load::Ready(reading), Some(read_at)) = (&load, read_at) {
+                state.settle_flash_copy(&observed_key, reading, read_at);
             }
             let reads = state.device_reads_mut();
             let played_before = reads.played_flash_profile(&observed_key);
