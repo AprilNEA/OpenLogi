@@ -943,9 +943,7 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use gpui::{
-        AppContext as _, Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle,
-    };
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle};
     use openlogi_core::binding::ActionRingIcon;
     use openlogi_ipc::ActionRingPresentation;
 
