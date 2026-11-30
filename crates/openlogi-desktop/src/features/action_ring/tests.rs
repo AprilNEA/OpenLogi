@@ -113,7 +113,7 @@ fn scroll_until_visible(
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
     }
-    cx.debug_bounds(selector).expect("the element renders")
+    panic!("{selector} never scrolled into the window")
 }
 
 /// At the main window's minimum size and 125% scale, with the header
@@ -148,9 +148,12 @@ fn ring_arrangement_reaches_controls_in_scaled_minimum_window(cx: &mut TestAppCo
     });
 
     let bottom_slot = scroll_until_visible(cx, "ring-slot-Bottom");
+    let top_slot = cx
+        .debug_bounds("ring-slot-Top")
+        .expect("the top slot renders");
     assert!(
-        bottom_slot.top() >= px(0.),
-        "the whole ring fits the window"
+        top_slot.top() >= px(0.) && bottom_slot.bottom() <= px(MIN_WINDOW_H),
+        "the whole ring fits the window: Top {top_slot:?}, Bottom {bottom_slot:?}"
     );
     drag(cx, "ring-slot-Top", 2.0, PREVIEW_RADIUS);
     let actions = ring_actions(cx);
