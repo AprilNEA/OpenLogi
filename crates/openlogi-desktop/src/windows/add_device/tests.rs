@@ -915,6 +915,76 @@ fn keyboard_focus_stays_in_view_in_a_long_receiver_list(cx: &mut TestAppContext)
     );
 }
 
+/// At the window minimum and 125% scale, keyboard focus reaches the last
+/// device row and the bottom Cancel action.
+#[gpui::test]
+fn keyboard_reaches_the_last_device_and_cancel_at_extra_large_scale(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (mut cx, mut commands) = opened_window(cx, Some(PairingPhase::Found(long_device_list())));
+    cx.update(|window, cx| {
+        crate::ui::theme::apply_scale(window, openlogi_core::config::UiScale::ExtraLarge);
+        window.draw(cx).clear(cx);
+    });
+    redraw(&mut cx);
+
+    press(&mut cx, "end");
+    let list = cx.debug_bounds("scrollbar-overlay").expect("a scrollbar");
+    let last_row = cx
+        .debug_bounds("pairing-device-00000000000b")
+        .expect("the last device is listed");
+    assert!(
+        list.top() <= last_row.top() && last_row.bottom() <= list.bottom(),
+        "{last_row:?} after End is outside {list:?}"
+    );
+
+    press(&mut cx, "tab");
+    let viewport = Bounds::new(point(px(0.), px(0.)), size(px(520.), px(400.)));
+    let cancel = cx.debug_bounds("pairing-cancel").expect("Cancel is listed");
+    assert!(
+        viewport.contains(&cancel.origin) && viewport.contains(&cancel.bottom_right()),
+        "Cancel stays in the minimum window at 125%: {cancel:?} vs {viewport:?}"
+    );
+    press(&mut cx, "enter");
+    assert!(
+        matches!(commands.try_recv(), Ok(Command::CancelPairing(_))),
+        "Enter on Cancel ends the search"
+    );
+}
+
+/// At the window minimum and 125% scale, keyboard focus reaches the last
+/// receiver row while Cancel stays on screen.
+#[gpui::test]
+fn keyboard_reaches_the_last_receiver_at_extra_large_scale(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (mut cx, _commands) = opened_window(cx, None);
+    let receivers = (0..12u8)
+        .map(|n| receiver("Bolt", 0xc548, Some(&format!("{n:016X}"))))
+        .collect();
+    cx.update(|_, cx| show_receivers(cx, receivers));
+    cx.update(|window, cx| {
+        crate::ui::theme::apply_scale(window, openlogi_core::config::UiScale::ExtraLarge);
+        window.draw(cx).clear(cx);
+    });
+    redraw(&mut cx);
+
+    press(&mut cx, "end");
+    let list = cx.debug_bounds("scrollbar-overlay").expect("a scrollbar");
+    let row = cx
+        .debug_bounds("pairing-receiver-c548-000000000000000B")
+        .expect("the last receiver is listed");
+    assert!(
+        list.top() <= row.top() && row.bottom() <= list.bottom(),
+        "{row:?} after End is outside {list:?}"
+    );
+
+    let viewport = Bounds::new(point(px(0.), px(0.)), size(px(520.), px(400.)));
+    let cancel = cx.debug_bounds("pairing-cancel").expect("Cancel is listed");
+    assert!(
+        viewport.contains(&cancel.origin) && viewport.contains(&cancel.bottom_right()),
+        "Cancel stays in the minimum window at 125%: {cancel:?} vs {viewport:?}"
+    );
+}
+
 #[gpui::test]
 fn the_wheel_still_scrolls_away_from_the_focused_row(cx: &mut TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
