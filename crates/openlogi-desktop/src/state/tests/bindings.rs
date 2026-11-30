@@ -325,6 +325,34 @@ fn a_ring_move_that_changes_nothing_does_not_create_an_application_layout() {
 }
 
 #[test]
+fn a_ring_move_lifted_on_another_app_layout_is_cancelled() {
+    let mut state = state_with_a_known_mouse();
+    let lifted = state.action_ring_source().unwrap();
+    let default_layout = state.current_action_ring_layout();
+
+    let _ = state.set_editing_action_ring_app(Some("com.apple.Safari".into()));
+
+    assert_eq!(
+        state.current_action_ring_layout(),
+        default_layout,
+        "the application inherits Default, so the layouts are identical"
+    );
+    assert!(!state.action_ring_source_holds(&lifted));
+
+    let events = state.commit_action_ring_move(
+        &lifted,
+        ActionRingSlot::Top,
+        ActionRingDrop::Onto(ActionRingSlot::Bottom),
+    );
+
+    assert!(events.is_empty(), "a cancelled drop announces nothing");
+    assert!(
+        state.current_action_ring().per_app.is_empty(),
+        "a drop lifted elsewhere must not create the application's layout"
+    );
+}
+
+#[test]
 fn removing_an_action_ring_profile_leaves_button_overrides_untouched() {
     let mut state = state_with_a_known_mouse();
     let _ = state.set_editing_app(Some("com.apple.Safari".into()));
