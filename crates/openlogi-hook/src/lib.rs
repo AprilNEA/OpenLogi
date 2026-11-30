@@ -40,12 +40,12 @@ pub use openlogi_core::config::KeyModifiers;
 pub use openlogi_core::scroll::ScrollDelta;
 
 mod pointer;
-#[cfg(target_os = "linux")]
-pub use pointer::PointerPollSession;
 pub use pointer::{
     PointerContext, PointerTarget, pointer_context, pointer_context_supported,
     pointer_poll_session, pointer_target_is_focused,
 };
+#[cfg(target_os = "linux")]
+pub use pointer::{PointerPollBudget, PointerPollSession};
 
 mod probe;
 pub use probe::{DesktopPoint, DisplayBounds, PointerProbe, PointerState, WarpError};

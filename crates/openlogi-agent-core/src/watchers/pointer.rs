@@ -62,27 +62,67 @@ impl LookupSchedule {
 trait PointerPollBackend {
     fn cursor_position(&mut self) -> Option<CursorPosition>;
     fn pointer_context(&mut self) -> PointerContext;
-    /// `true` when this sample paid for a new connection (ephemeral path).
     fn opened_connection_for_cursor_sample(&mut self);
 }
 
 #[cfg(target_os = "linux")]
-struct HookSessionBackend(openlogi_hook::PointerPollSession);
+trait X11SharedSession {
+    fn opened_connection_for_cursor_sample(&mut self);
+    fn cursor_position(&mut self) -> Option<CursorPosition>;
+    fn pointer_context(&mut self) -> PointerContext;
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "xvfb and regression tests read the idle budget")
+    )]
+    fn budget(&self) -> openlogi_hook::PointerPollBudget;
+}
 
 #[cfg(target_os = "linux")]
-impl PointerPollBackend for HookSessionBackend {
+struct HookSessionBackend<S>(S);
+
+#[cfg(target_os = "linux")]
+impl<S: X11SharedSession> PointerPollBackend for HookSessionBackend<S> {
     fn cursor_position(&mut self) -> Option<CursorPosition> {
         self.0.cursor_position()
     }
 
     fn pointer_context(&mut self) -> PointerContext {
-        self.0.pointer_context().unwrap_or(PointerContext {
+        self.0.pointer_context()
+    }
+
+    fn opened_connection_for_cursor_sample(&mut self) {
+        self.0.opened_connection_for_cursor_sample();
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl X11SharedSession for openlogi_hook::PointerPollSession {
+    fn opened_connection_for_cursor_sample(&mut self) {
+        openlogi_hook::PointerPollSession::charge_cursor_sample_connection(self);
+    }
+
+    fn cursor_position(&mut self) -> Option<CursorPosition> {
+        openlogi_hook::PointerPollSession::cursor_position(self)
+    }
+
+    fn pointer_context(&mut self) -> PointerContext {
+        openlogi_hook::PointerPollSession::pointer_context(self).unwrap_or(PointerContext {
             app: None,
             target: PointerTarget::Unavailable,
         })
     }
 
-    fn opened_connection_for_cursor_sample(&mut self) {}
+    fn budget(&self) -> openlogi_hook::PointerPollBudget {
+        openlogi_hook::PointerPollSession::budget(self)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl<S: X11SharedSession> HookSessionBackend<S> {
+    #[cfg(test)]
+    fn session_budget(&self) -> openlogi_hook::PointerPollBudget {
+        self.0.budget()
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -127,7 +167,7 @@ fn run_poll_loop(
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn await_pointer_session(
     tx: &watch::Sender<PointerContext>,
     open_session: &mut impl FnMut() -> Option<Box<dyn PointerPollBackend>>,
@@ -218,12 +258,14 @@ mod tests {
 
     use openlogi_hook::CursorPosition;
 
-    #[cfg(any(target_os = "linux", test))]
-    use super::await_pointer_session;
+    #[cfg(target_os = "linux")]
+    use super::{HookSessionBackend, X11SharedSession, await_pointer_session};
     use super::{
         LookupSchedule, PointerContext, PointerPollBackend, PointerTarget, STILL_CURSOR_REFRESH,
         poll_tick,
     };
+    #[cfg(target_os = "linux")]
+    use openlogi_hook::PointerPollBudget;
 
     const HERE: CursorPosition = CursorPosition { x: 10.0, y: 20.0 };
     const THERE: CursorPosition = CursorPosition { x: 11.0, y: 20.0 };
@@ -233,21 +275,23 @@ mod tests {
         target: PointerTarget::Desktop,
     };
 
+    #[cfg(target_os = "linux")]
     #[derive(Debug)]
-    struct RecordingBackend {
-        connection_opens: u32,
-        cursor_samples: u32,
-        context_lookups: u32,
+    struct TestSharedSession {
+        budget: PointerPollBudget,
         open_connection_per_cursor_sample: bool,
         position: CursorPosition,
     }
 
-    impl RecordingBackend {
-        fn persistent_session() -> Self {
+    #[cfg(target_os = "linux")]
+    impl TestSharedSession {
+        fn shared_connection() -> Self {
             Self {
-                connection_opens: 1,
-                cursor_samples: 0,
-                context_lookups: 0,
+                budget: PointerPollBudget {
+                    connection_opens: 1,
+                    cursor_samples: 0,
+                    context_lookups: 0,
+                },
                 open_connection_per_cursor_sample: false,
                 position: HERE,
             }
@@ -255,44 +299,52 @@ mod tests {
 
         fn ephemeral_cursor_samples() -> Self {
             Self {
-                connection_opens: 0,
-                cursor_samples: 0,
-                context_lookups: 0,
+                budget: PointerPollBudget {
+                    connection_opens: 0,
+                    cursor_samples: 0,
+                    context_lookups: 0,
+                },
                 open_connection_per_cursor_sample: true,
                 position: HERE,
             }
         }
     }
 
-    impl PointerPollBackend for RecordingBackend {
+    #[cfg(target_os = "linux")]
+    impl X11SharedSession for TestSharedSession {
+        fn opened_connection_for_cursor_sample(&mut self) {
+            if self.open_connection_per_cursor_sample {
+                self.budget.connection_opens = self.budget.connection_opens.saturating_add(1);
+            }
+        }
+
         fn cursor_position(&mut self) -> Option<CursorPosition> {
-            self.cursor_samples += 1;
+            self.budget.cursor_samples = self.budget.cursor_samples.saturating_add(1);
             Some(self.position)
         }
 
         fn pointer_context(&mut self) -> PointerContext {
-            self.context_lookups += 1;
+            self.budget.context_lookups = self.budget.context_lookups.saturating_add(1);
             DESKTOP
         }
 
-        fn opened_connection_for_cursor_sample(&mut self) {
-            if self.open_connection_per_cursor_sample {
-                self.connection_opens += 1;
-            }
+        fn budget(&self) -> PointerPollBudget {
+            self.budget
         }
     }
 
-    fn assert_idle_desktop_budget(backend: &RecordingBackend) {
+    #[cfg(target_os = "linux")]
+    fn assert_idle_desktop_budget(budget: PointerPollBudget) {
         assert_eq!(
-            backend.connection_opens, 1,
+            budget.connection_opens, 1,
             "idle desktop should reuse one X11 connection for sampling"
         );
-        assert_eq!(backend.cursor_samples, 10);
-        assert_eq!(backend.context_lookups, 1);
+        assert_eq!(budget.cursor_samples, 10);
+        assert_eq!(budget.context_lookups, 1);
     }
 
     fn run_idle_ticks(
-        backend: &mut RecordingBackend,
+        backend: &mut dyn PointerPollBackend,
         tx: &tokio::sync::watch::Sender<PointerContext>,
         ticks: u32,
     ) {
@@ -341,32 +393,36 @@ mod tests {
         assert!(!schedule.admit(Some(THERE), start + Duration::from_millis(100)));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn idle_desktop_lookup_budget() {
         let (tx, _rx) = tokio::sync::watch::channel(PointerContext {
             app: None,
             target: PointerTarget::Unavailable,
         });
-        let mut backend = RecordingBackend::persistent_session();
+        let mut backend = HookSessionBackend(TestSharedSession::shared_connection());
         run_idle_ticks(&mut backend, &tx, 10);
-        assert_idle_desktop_budget(&backend);
+        assert_idle_desktop_budget(backend.session_budget());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn idle_desktop_lookup_budget_rejects_ephemeral_cursor_connections() {
         let (tx, _rx) = tokio::sync::watch::channel(PointerContext {
             app: None,
             target: PointerTarget::Unavailable,
         });
-        let mut backend = RecordingBackend::ephemeral_cursor_samples();
+        let mut backend = HookSessionBackend(TestSharedSession::ephemeral_cursor_samples());
         run_idle_ticks(&mut backend, &tx, 10);
+        let budget = backend.session_budget();
         assert_ne!(
-            backend.connection_opens, 1,
+            budget.connection_opens, 1,
             "per-sample connections should violate the idle-desktop budget"
         );
-        assert_eq!(backend.connection_opens, 10);
+        assert_eq!(budget.connection_opens, 10);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn pointer_session_open_failure_recovers() {
         let (tx, rx) = tokio::sync::watch::channel(PointerContext {
@@ -374,20 +430,37 @@ mod tests {
             target: PointerTarget::Unavailable,
         });
         let attempts = AtomicUsize::new(0);
-        let mut backend =
-            await_pointer_session(&tx, &mut || {
-                if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
-                    None
-                } else {
-                    Some(Box::new(RecordingBackend::persistent_session())
-                        as Box<dyn PointerPollBackend>)
-                }
-            })
-            .expect("watcher did not recover from open failure");
+        let mut backend = await_pointer_session(&tx, &mut || {
+            if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+                None
+            } else {
+                Some(
+                    Box::new(HookSessionBackend(TestSharedSession::shared_connection()))
+                        as Box<dyn PointerPollBackend>,
+                )
+            }
+        })
+        .expect("watcher did not recover from open failure");
         assert_eq!(attempts.load(Ordering::Relaxed), 2);
         let mut schedule = LookupSchedule::default();
         poll_tick(&mut schedule, backend.as_mut(), &tx, Instant::now());
         assert_eq!(rx.borrow().target, PointerTarget::Desktop);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires Xvfb; starts its own isolated X server, never uses DISPLAY"]
+    fn idle_desktop_lookup_budget_hooks_session() {
+        let Some(session) = openlogi_hook::pointer_poll_session() else {
+            return;
+        };
+        let (tx, _) = tokio::sync::watch::channel(PointerContext {
+            app: None,
+            target: PointerTarget::Unavailable,
+        });
+        let mut backend = HookSessionBackend(session);
+        run_idle_ticks(&mut backend, &tx, 10);
+        assert_idle_desktop_budget(backend.session_budget());
     }
 
     #[test]

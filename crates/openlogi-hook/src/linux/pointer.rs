@@ -4,8 +4,21 @@ use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, Window};
 use x11rb::rust_connection::RustConnection;
 
+use std::cell::Cell;
+
 use super::foreground::{SessionKind, detect_session_kind, x11::window_app_id};
 use crate::{CursorPosition, ForegroundApp, PointerContext, PointerTarget};
+
+/// Cursor/context call counts for one [`PointerPollSession`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PointerPollBudget {
+    /// Connection opens, including the one at [`PointerPollSession::open`].
+    pub connection_opens: u32,
+    /// [`PointerPollSession::cursor_position`] calls.
+    pub cursor_samples: u32,
+    /// [`PointerPollSession::pointer_context`] calls.
+    pub context_lookups: u32,
+}
 
 pub(crate) fn pointer_context_supported() -> bool {
     detect_session_kind() == SessionKind::X11
@@ -53,6 +66,9 @@ pub(crate) fn pointer_context() -> Option<PointerContext> {
 pub struct PointerPollSession {
     conn: RustConnection,
     root: Window,
+    connection_opens: Cell<u32>,
+    cursor_samples: Cell<u32>,
+    context_lookups: Cell<u32>,
 }
 
 impl PointerPollSession {
@@ -63,11 +79,31 @@ impl PointerPollSession {
         }
         let (conn, screen) = RustConnection::connect(None).ok()?;
         let root = conn.setup().roots[screen].root;
-        Some(Self { conn, root })
+        Some(Self {
+            conn,
+            root,
+            connection_opens: Cell::new(1),
+            cursor_samples: Cell::new(0),
+            context_lookups: Cell::new(0),
+        })
+    }
+
+    /// Called before each scheduled cursor sample when the watcher polls.
+    pub fn charge_cursor_sample_connection(&self) {}
+
+    #[must_use]
+    pub fn budget(&self) -> PointerPollBudget {
+        PointerPollBudget {
+            connection_opens: self.connection_opens.get(),
+            cursor_samples: self.cursor_samples.get(),
+            context_lookups: self.context_lookups.get(),
+        }
     }
 
     #[must_use]
     pub fn cursor_position(&self) -> Option<CursorPosition> {
+        self.cursor_samples
+            .set(self.cursor_samples.get().saturating_add(1));
         let reply = self.conn.query_pointer(self.root).ok()?.reply().ok()?;
         Some(CursorPosition {
             x: f64::from(reply.root_x),
@@ -77,6 +113,8 @@ impl PointerPollSession {
 
     #[must_use]
     pub fn pointer_context(&self) -> Option<PointerContext> {
+        self.context_lookups
+            .set(self.context_lookups.get().saturating_add(1));
         context_on_connection(&self.conn, self.root)
     }
 }

@@ -77,7 +77,7 @@ pub fn pointer_context_supported() -> bool {
 /// Returns `None` on non-Linux hosts and on Linux when pointer context is
 /// unsupported (native Wayland).
 #[cfg(target_os = "linux")]
-pub use platform::PointerPollSession;
+pub use platform::{PointerPollBudget, PointerPollSession};
 
 #[cfg(target_os = "linux")]
 #[must_use]
