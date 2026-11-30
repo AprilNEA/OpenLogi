@@ -191,9 +191,10 @@ Common device fields are:
   set back to the Settings › General value
 - `bindings`: a button maps to one action, an independent short/long action
   pair, or a gesture-direction map.
-  `Thumbwheel` is the thumb wheel's capacitive tap — it has no GUI control and
-  stays inert unless bound here, because the wheel reports taps from incidental
-  thumb contact as well as from deliberate ones.
+  `Thumbwheel` is the thumb wheel's capacitive tap, bindable from the wheel's
+  entry in the Buttons panel alongside its rotation preset; it stays inert
+  (`None`) by default, because the wheel reports taps from incidental thumb
+  contact as well as from deliberate ones.
   `ThumbwheelScrollUp` and `ThumbwheelScrollDown` are the thumb wheel's two
   directions and take any one-shot action each, e.g.
   `ThumbwheelScrollUp = { CustomShortcut = "Tab" }`; a turn past the
