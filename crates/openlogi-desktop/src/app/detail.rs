@@ -21,7 +21,8 @@ use openlogi_core::config::{OnboardMemory, ScrollResolution};
 use openlogi_core::device::DeviceKind;
 
 use super::widgets::{
-    back_button, bar_action, connection_summary, kind_label, sidebar_action, status_badge, top_bar,
+    Connectivity, agent_live, back_button, bar_action, connection_summary, kind_label,
+    sidebar_action, status_badge, top_bar,
 };
 use super::{AppView, DetailTab};
 use crate::app::menu::open_config_folder;
@@ -72,6 +73,9 @@ pub(super) fn detail_header(
         |r| r.display_name.clone(),
     );
     let online = record.map(DeviceRecord::is_online);
+    // Connected is the usual case and stays quiet. Offline and a lost agent
+    // (the device still reads online) are the exceptions the badge exists for.
+    let agent_live = AppState::try_read(cx).is_some_and(agent_live);
     let battery = record
         .and_then(|r| r.battery.as_ref())
         .map(BatteryIndicator::inline);
@@ -89,10 +93,14 @@ pub(super) fn detail_header(
         )
         .children(battery)
         // Only the exception earns a badge: a device on this page is usually
-        // connected, and saying so on every page is noise.
-        .when(online == Some(false), |this| {
-            this.child(status_badge(false, pal))
-        })
+        // connected, and saying so on every page is noise. A lost agent still
+        // reports the device online, so that case has to be named too.
+        .when(
+            online.is_some_and(|online| {
+                Connectivity::new(online, agent_live) != Connectivity::Connected
+            }),
+            |this| this.child(status_badge(online == Some(true), pal)),
+        )
 }
 
 /// Long-lived child panels rendered by the device workspace.
