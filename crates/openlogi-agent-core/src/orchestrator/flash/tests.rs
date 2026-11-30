@@ -256,3 +256,65 @@ async fn a_profile_selection_waits_for_the_flash_write_asked_before_it() {
         "then it runs, and finds no mouse here: {result:?}"
     );
 }
+
+/// Stands in for the G700: every job finds it playing directory profile `0`.
+struct Plays(u8);
+
+impl crate::flash_writes::FlashExecutor for Plays {
+    fn execute(
+        &self,
+        _route: &openlogi_hid::DeviceRoute,
+        job: &mut openlogi_hid::G700Job,
+        admission: &crate::flash_writes::Admission<'_>,
+    ) -> impl Future<Output = Result<crate::flash_writes::FlashOutcome, String>> + Send {
+        let outcome = if admission.admit() {
+            job.edits.clear();
+            Ok(crate::flash_writes::FlashOutcome {
+                profile: Some(self.0),
+                page: Some(OTHER),
+                plan: openlogi_core::binding::FlashPlan::default(),
+            })
+        } else {
+            Err("not admitted".into())
+        };
+        std::future::ready(outcome)
+    }
+}
+
+/// A press of the mouse's profile button reaches the host only through a
+/// read of its current profile: the agent syncs the new profile and asks
+/// clients to read its settings again, once.
+#[tokio::test(start_paused = true)]
+async fn a_profile_switched_on_the_mouse_is_synced_and_announced() {
+    let mut orch = orchestrator(config_binding(ButtonId::G6, Action::Copy));
+    orch.refresh_inventory(&[g700_inventory(true)], &[], false);
+    let route = route(&orch);
+    assert_eq!(orch.online_flash_routes(), std::slice::from_ref(&route));
+    orch.shared.flash_writes.start(Plays(0));
+    tokio::time::sleep(crate::flash_writes::DEBOUNCE * 2).await;
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(orch.shared.flash_writes.played(&route), Some(Some(0)));
+    let epoch = |orch: &Orchestrator| {
+        orch.settings_epochs
+            .iter()
+            .find(|(known, _)| *known == route)
+            .map_or(0, |(_, epoch)| *epoch)
+    };
+    let before = epoch(&orch);
+
+    orch.follow_played_profile(&route, Some(0));
+    assert_eq!(epoch(&orch), before, "the same profile: nothing to say");
+
+    orch.follow_played_profile(&route, Some(1));
+    assert_eq!(epoch(&orch), before + 1, "clients read the new profile");
+    assert_eq!(
+        orch.shared.flash_writes.state(&route).write,
+        FlashWrite::Pending,
+        "and its buttons are synced"
+    );
+    orch.follow_played_profile(&route, Some(1));
+    assert_eq!(epoch(&orch), before + 1, "announced once");
+    orch.shared.flash_writes.shutdown().await;
+}

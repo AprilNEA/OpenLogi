@@ -67,6 +67,7 @@ use crate::{DpiCycleState, DpiCycles, PointerSpeeds};
 
 mod devices;
 mod flash;
+pub use flash::{FLASH_PROFILE_POLL, watch_played_flash_profiles};
 mod lights;
 mod settings;
 

@@ -135,9 +135,11 @@ impl Orchestrator {
     /// again: it reads the new profile, whose own configuration it writes
     /// only if that changed since it was last applied, and the hook's agent
     /// buttons and the Buttons panel follow the profile it plays.
-    pub fn note_played_profile(&self, route: &DeviceRoute, played: Option<u8>) {
+    ///
+    /// Returns whether it plays another profile than the job left it on.
+    pub fn note_played_profile(&self, route: &DeviceRoute, played: Option<u8>) -> bool {
         if !self.is_flash_device(route) {
-            return;
+            return false;
         }
         match self.shared.flash_writes.played(route) {
             Some(last) if last != played => {
@@ -149,9 +151,29 @@ impl Orchestrator {
                 self.shared
                     .flash_writes
                     .request(route.clone(), FlashJob::default());
+                true
             }
-            _ => {}
+            _ => false,
         }
+    }
+
+    /// [`Self::note_played_profile`], and when the mouse plays another
+    /// profile, ask clients to read its settings again: its DPI, report rate
+    /// and buttons are that profile's.
+    pub fn follow_played_profile(&mut self, route: &DeviceRoute, played: Option<u8>) {
+        if self.note_played_profile(route, played) {
+            self.announce_settings_changed(route);
+        }
+    }
+
+    /// The routes of the online, enabled flash mice.
+    #[must_use]
+    pub fn online_flash_routes(&self) -> Vec<DeviceRoute> {
+        self.flash_devices
+            .iter()
+            .filter(|device| device.online && self.config.device_enabled(&device.config_key))
+            .map(|device| device.route.clone())
+            .collect()
     }
 
     /// What `route`'s flash bindings were last found to be and where their
@@ -203,6 +225,38 @@ impl Orchestrator {
                 (page, bindings)
             })
             .collect()
+    }
+}
+
+/// How often the agent looks at the profile each online flash mouse plays.
+/// Its profile button tells the host nothing, and with no settings app open
+/// nothing else reads the mouse: one register read per mouse per tick.
+pub const FLASH_PROFILE_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Follow the profile each online flash mouse plays, for as long as the task
+/// runs ([`Orchestrator::follow_played_profile`]). A mouse whose flash job
+/// is queued or running is left to it: the job reads the profile itself.
+pub async fn watch_played_flash_profiles(
+    orchestrator: std::sync::Arc<tokio::sync::Mutex<Orchestrator>>,
+    shared: SharedHandles,
+) {
+    let mut tick = tokio::time::interval(FLASH_PROFILE_POLL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let routes = orchestrator.lock().await.online_flash_routes();
+        for route in routes {
+            if shared.flash_writes.played(&route).is_none() {
+                continue;
+            }
+            match shared.read_played_flash_profile(&route).await {
+                Ok(played) => orchestrator
+                    .lock()
+                    .await
+                    .follow_played_profile(&route, played),
+                Err(error) => tracing::debug!(%error, "the G700's played profile did not read"),
+            }
+        }
     }
 }
 
