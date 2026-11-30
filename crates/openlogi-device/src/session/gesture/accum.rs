@@ -405,9 +405,7 @@ impl CaptureAccum {
 
 #[cfg(test)]
 mod jump_filter_tests {
-    use super::{
-        JumpFilter, RAW_XY_JUMP_DISENGAGE_AFTER, RAW_XY_JUMP_FLOOR, RAW_XY_JUMP_RATIO,
-    };
+    use super::{JumpFilter, RAW_XY_JUMP_DISENGAGE_AFTER, RAW_XY_JUMP_FLOOR, RAW_XY_JUMP_RATIO};
 
     fn jump_floor() -> i16 {
         i16::try_from(RAW_XY_JUMP_FLOOR).unwrap()
