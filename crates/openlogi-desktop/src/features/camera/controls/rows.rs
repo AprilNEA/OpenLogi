@@ -12,7 +12,8 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    IconName, Selectable as _, Sizable as _, h_flex, slider::Slider, switch::Switch, v_flex,
+    IconName, Selectable as _, Sizable as _, h_flex, scroll::ScrollableElement as _,
+    slider::Slider, switch::Switch, v_flex,
 };
 use openlogi_camera::CameraControl;
 
@@ -25,6 +26,9 @@ const LABEL_W: Rems = rems(9.5);
 const VALUE_W: Rems = rems(3.);
 /// One row of a group, whatever control it holds.
 const ROW_H: Rems = rems(2.5);
+/// Two wrapped rows of preset tabs. A longer list scrolls inside the bar
+/// instead of growing it until the camera controls leave the window.
+const PRESET_TABS_MAX_H: Rems = rems(4.5);
 
 /// The groups the controls read in. Lens sits under the preview because it
 /// changes what the preview frames; the other two shape the light and colour.
@@ -82,12 +86,7 @@ pub(super) fn presets_bar(
         .map(|s| s.camera_profiles(&key).keys().cloned().collect())
         .unwrap_or_default();
 
-    let mut tabs = h_flex()
-        .flex_1()
-        .min_w_0()
-        .flex_wrap()
-        .items_center()
-        .gap_1();
+    let mut tabs = h_flex().w_full().flex_wrap().items_center().gap_1();
     for (ix, builtin) in BUILTIN_PROFILES.iter().enumerate() {
         let id = builtin.id;
         tabs = tabs.child(
@@ -122,6 +121,15 @@ pub(super) fn presets_bar(
                 panel.save_profile(cx);
             })),
     );
+    // The bar sits outside the tab's scroll, so its tabs have to scroll on
+    // their own once they wrap past two rows.
+    let tabs = v_flex()
+        .id("camera-preset-tabs")
+        .flex_1()
+        .min_w_0()
+        .max_h(PRESET_TABS_MAX_H)
+        .overflow_y_scrollbar()
+        .child(tabs);
     h_flex()
         .flex_shrink_0()
         .w_full()
