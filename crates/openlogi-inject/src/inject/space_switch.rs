@@ -278,6 +278,7 @@ impl PostGate {
             )
             .map_err(|_| Failure::TimedOut)?;
         emit();
+        release_preparation_before_post_ack();
         let _ = self.posted.send(());
         Ok(())
     }
@@ -319,7 +320,6 @@ pub(super) fn run(
     backend: &mut impl Backend,
     direction: Direction,
     gate: PostGate,
-    preparation: &mut Option<PreparationWorker>,
 ) -> Result<Outcome, Failure> {
     let initial = backend.state()?;
     let Some(target) = initial.target(direction)? else {
@@ -341,7 +341,6 @@ pub(super) fn run(
         (settled, target)
     };
     backend.post(direction, gate)?;
-    preparation.take();
     loop {
         let state = backend.state()?;
         if state.display != initial.display || state.ordered != initial.ordered {
@@ -365,8 +364,115 @@ pub(super) fn run(
     }
 }
 
-/// Single in-flight transaction; no queue of relative actions that can run
-/// later on a different display. The owned lease also releases on spawn failure.
+/// Sole owner of the desktop-switch lifecycle (`Idle` / posting / preparation).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DesktopSwitchPhase {
+    Idle = 0,
+    /// Frames may still post; preparation has not acknowledged yet.
+    PostingPreparing = 1,
+    /// Preparation released; the posting slot stays until [`SwitchSession`] drops.
+    Posting = 2,
+    /// A preparation worker survived a posting-slot timeout without output.
+    StalledPreparation = 3,
+}
+
+static DESKTOP_SWITCH_PHASE: AtomicU8 = AtomicU8::new(DesktopSwitchPhase::Idle as u8);
+
+fn load_desktop_switch_phase() -> DesktopSwitchPhase {
+    match DESKTOP_SWITCH_PHASE.load(Ordering::Acquire) {
+        0 => DesktopSwitchPhase::Idle,
+        1 => DesktopSwitchPhase::PostingPreparing,
+        2 => DesktopSwitchPhase::Posting,
+        _ => DesktopSwitchPhase::StalledPreparation,
+    }
+}
+
+pub(super) trait DesktopSwitchClock {
+    fn now(&self) -> Instant;
+    fn sleep(&self, duration: Duration);
+}
+
+/// Claims the desktop-switch slot after any in-flight post finishes.
+pub(super) fn claim_desktop_switch(
+    clock: &impl DesktopSwitchClock,
+    post_wait: Duration,
+    post_poll: Duration,
+) -> Option<SwitchSession> {
+    if load_desktop_switch_phase() == DesktopSwitchPhase::StalledPreparation {
+        return None;
+    }
+    let deadline = clock.now() + post_wait;
+    loop {
+        match load_desktop_switch_phase() {
+            DesktopSwitchPhase::Posting | DesktopSwitchPhase::PostingPreparing => {
+                if clock.now() >= deadline {
+                    return None;
+                }
+                clock.sleep(post_poll);
+            }
+            DesktopSwitchPhase::StalledPreparation => return None,
+            DesktopSwitchPhase::Idle => {
+                if DESKTOP_SWITCH_PHASE
+                    .compare_exchange(
+                        DesktopSwitchPhase::Idle as u8,
+                        DesktopSwitchPhase::PostingPreparing as u8,
+                        Ordering::Acquire,
+                        Ordering::Relaxed,
+                    )
+                    .is_ok()
+                {
+                    return Some(SwitchSession);
+                }
+            }
+        }
+    }
+}
+
+/// Posting acknowledgement path: preparation must clear before the caller wakes.
+pub(super) fn release_preparation_before_post_ack() {
+    let _ = DESKTOP_SWITCH_PHASE.compare_exchange(
+        DesktopSwitchPhase::PostingPreparing as u8,
+        DesktopSwitchPhase::Posting as u8,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    );
+}
+
+/// A timed-out preparation that never posted still counts as unfinished work.
+pub(super) fn stall_unfinished_preparation() {
+    let _ = DESKTOP_SWITCH_PHASE.compare_exchange(
+        DesktopSwitchPhase::PostingPreparing as u8,
+        DesktopSwitchPhase::StalledPreparation as u8,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    );
+}
+
+/// End of a stalled worker; frees another gesture to try again.
+pub(super) fn clear_stalled_preparation() {
+    let _ = DESKTOP_SWITCH_PHASE.compare_exchange(
+        DesktopSwitchPhase::StalledPreparation as u8,
+        DesktopSwitchPhase::Idle as u8,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    );
+}
+
+pub(super) struct SwitchSession;
+
+impl Drop for SwitchSession {
+    fn drop(&mut self) {
+        if matches!(
+            load_desktop_switch_phase(),
+            DesktopSwitchPhase::Posting | DesktopSwitchPhase::PostingPreparing
+        ) {
+            DESKTOP_SWITCH_PHASE.store(DesktopSwitchPhase::Idle as u8, Ordering::Release);
+        }
+    }
+}
+
+/// Generic single-flight guard for tests that model their own busy flag.
 pub(super) struct Lease<'a>(&'a AtomicBool);
 
 impl<'a> Lease<'a> {
@@ -383,29 +489,25 @@ impl Drop for Lease<'_> {
     }
 }
 
-static PREPARING_WORKER: AtomicBool = AtomicBool::new(false);
-
-/// At most one detached confirmation worker while preparation is unfinished.
-pub(super) struct PreparationWorker;
-
-impl PreparationWorker {
-    pub(super) fn begin() -> Option<Self> {
-        PREPARING_WORKER
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .ok()
-            .map(|_| Self)
-    }
-}
-
-impl Drop for PreparationWorker {
-    fn drop(&mut self) {
-        PREPARING_WORKER.store(false, Ordering::Release);
-    }
+#[cfg(test)]
+pub(super) fn reset_desktop_switch_for_test() {
+    DESKTOP_SWITCH_PHASE.store(DesktopSwitchPhase::Idle as u8, Ordering::Release);
 }
 
 #[cfg(test)]
-pub(super) fn reset_preparation_worker_for_test() {
-    PREPARING_WORKER.store(false, Ordering::Release);
+pub(super) fn desktop_switch_phase_for_test() -> DesktopSwitchPhase {
+    load_desktop_switch_phase()
+}
+
+#[cfg(test)]
+#[expect(
+    dead_code,
+    reason = "exercised by the macOS post-slot wait regression test"
+)]
+pub(super) fn seize_posting_slot_for_test() -> SwitchSession {
+    reset_desktop_switch_for_test();
+    DESKTOP_SWITCH_PHASE.store(DesktopSwitchPhase::Posting as u8, Ordering::Release);
+    SwitchSession
 }
 
 #[cfg(test)]

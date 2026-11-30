@@ -1,5 +1,4 @@
 use std::cell::Cell;
-use std::sync::atomic::Ordering;
 
 use objc2_foundation::NSArray;
 
@@ -22,14 +21,13 @@ impl PostSlotClock for StepClock {
 
 #[test]
 fn acquire_post_slot_expires_when_the_previous_post_never_finishes() {
-    BUSY.store(true, Ordering::Release);
+    let _posting = space_switch::seize_posting_slot_for_test();
     let start = Instant::now();
     let clock = StepClock {
         now: Cell::new(start),
     };
     assert!(acquire_post_slot_with(Direction::Next, &clock).is_none());
     assert!(clock.now.get() >= start + POST_WAIT);
-    BUSY.store(false, Ordering::Release);
 }
 
 #[test]
@@ -408,14 +406,8 @@ fn interactive_space_round_trip() {
             let display_id = cursor_display().expect("one unambiguous pointer display");
             let mut backend = Native::new(display_id, switch).expect("Space SPI available");
             let before = backend.state().expect("read initial display state");
-            let mut preparation = None;
-            let result = space_switch::run(
-                &mut backend,
-                Direction::Next,
-                PostGate::for_test(),
-                &mut preparation,
-            )
-            .expect("Space switch confirmed");
+            let result = space_switch::run(&mut backend, Direction::Next, PostGate::for_test())
+                .expect("Space switch confirmed");
             let Outcome::Reached(target) = result else {
                 panic!("move to a Space with a right-hand neighbor before running this test");
             };
@@ -428,13 +420,8 @@ fn interactive_space_round_trip() {
             // expectation is the original native ID, not the direction encoder.
             let mut reverse = Native::new(display_id, switch).expect("Space SPI available");
             assert_eq!(
-                space_switch::run(
-                    &mut reverse,
-                    Direction::Previous,
-                    PostGate::for_test(),
-                    &mut None,
-                )
-                .expect("reverse Space switch confirmed"),
+                space_switch::run(&mut reverse, Direction::Previous, PostGate::for_test())
+                    .expect("reverse Space switch confirmed"),
                 Outcome::Reached(before.current)
             );
             assert_eq!(

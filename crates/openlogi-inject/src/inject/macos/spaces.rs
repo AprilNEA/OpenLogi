@@ -12,7 +12,7 @@
 
 use std::ffi::{c_int, c_void};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{LazyLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -35,12 +35,12 @@ use objc2_foundation::{
 
 use super::super::DesktopSwitch;
 use super::super::space_switch::{
-    self, Backend, Direction, Failure, Lease, Pace, PostGate, PreparationWorker, SlideFrame,
-    SlidePhase, SpaceState, confirmation_wake,
+    self, Backend, DesktopSwitchClock, Direction, Failure, Pace, PostGate, SlideFrame, SlidePhase,
+    SpaceState, SwitchSession, claim_desktop_switch, clear_stalled_preparation, confirmation_wake,
+    stall_unfinished_preparation,
 };
 use super::{app_services, app_services_symbol};
 
-static BUSY: AtomicBool = AtomicBool::new(false);
 /// How long a new switch waits for the previous one's frames to finish posting.
 /// Two switches must not interleave their frames, but their *animations* may
 /// overlap: the wait is tens of milliseconds, not the slide it belongs to.
@@ -84,23 +84,14 @@ fn start(direction: Direction) {
     // and moves on from wherever the Dock has got to, the way pressing the
     // Space shortcut again mid-slide does. Waiting for its confirmation here is
     // what made a second flick do nothing until the animation ended.
-    let Some(lease) = acquire_post_slot(direction) else {
-        return;
-    };
-    let Some(worker) = PreparationWorker::begin() else {
-        tracing::debug!(
-            ?direction,
-            "Space switch preparation still in flight — skipped"
-        );
-        drop(lease);
+    let Some(session) = acquire_post_slot(direction) else {
         return;
     };
     let result = space_switch::spawn_ordered(move |gate| {
         autoreleasepool(|_| {
-            let mut preparation = Some(worker);
-            let result = Native::new(display_id, switch).and_then(|mut native| {
-                space_switch::run(&mut native, direction, gate, &mut preparation)
-            });
+            let _stalled = StalledRecovery;
+            let result = Native::new(display_id, switch)
+                .and_then(|mut native| space_switch::run(&mut native, direction, gate));
             match result {
                 Ok(outcome) => {
                     tracing::debug!(
@@ -120,19 +111,31 @@ fn start(direction: Direction) {
             }
         });
     });
+    if matches!(result, Err(Failure::TimedOut)) {
+        stall_unfinished_preparation();
+    }
     // The frames are out by the time `spawn_ordered` returns, so the slot is
     // free for the next flick even though this switch still has to be
     // confirmed. Confirmation stays detached.
-    drop(lease);
-    if let Err(error) = result {
-        tracing::warn!(?error, "Space switch preparation failed — no retry");
+    drop(session);
+    match result {
+        Err(Failure::TimedOut) => {
+            tracing::warn!("Space switch preparation timed out — no retry");
+        }
+        Err(error) => tracing::warn!(?error, "Space switch preparation failed — no retry"),
+        Ok(_) => {}
     }
 }
 
-trait PostSlotClock {
-    fn now(&self) -> Instant;
-    fn sleep(&self, duration: Duration);
+struct StalledRecovery;
+
+impl Drop for StalledRecovery {
+    fn drop(&mut self) {
+        clear_stalled_preparation();
+    }
 }
+
+trait PostSlotClock: DesktopSwitchClock {}
 
 struct SystemClock;
 
@@ -147,28 +150,21 @@ impl PostSlotClock for SystemClock {
 }
 
 /// Take the posting slot, waiting for the previous switch's frames to finish.
-fn acquire_post_slot(direction: Direction) -> Option<Lease<'static>> {
+fn acquire_post_slot(direction: Direction) -> Option<SwitchSession> {
     acquire_post_slot_with(direction, &SystemClock)
 }
 
 fn acquire_post_slot_with(
     direction: Direction,
     clock: &impl PostSlotClock,
-) -> Option<Lease<'static>> {
-    let deadline = clock.now() + POST_WAIT;
-    loop {
-        if let Some(lease) = Lease::acquire(&BUSY) {
-            return Some(lease);
-        }
-        if clock.now() >= deadline {
-            tracing::warn!(
-                ?direction,
-                "Space switch: previous post still in flight — skipped"
-            );
-            return None;
-        }
-        clock.sleep(POST_POLL);
-    }
+) -> Option<SwitchSession> {
+    claim_desktop_switch(clock, POST_WAIT, POST_POLL).or_else(|| {
+        tracing::warn!(
+            ?direction,
+            "Space switch: previous post still in flight — skipped"
+        );
+        None
+    })
 }
 
 fn cursor_display() -> Option<u32> {

@@ -1,17 +1,23 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
 use super::*;
 
-fn run_test(backend: &mut Fake, direction: Direction, gate: PostGate) -> Result<Outcome, Failure> {
-    run(backend, direction, gate, &mut None)
+static DESKTOP_SWITCH_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn with_desktop_switch_tests(f: impl FnOnce()) {
+    let _guard = DESKTOP_SWITCH_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    reset_desktop_switch_for_test();
+    f();
 }
 
-fn reset_preparation() {
-    reset_preparation_worker_for_test();
+fn run_test(backend: &mut Fake, direction: Direction, gate: PostGate) -> Result<Outcome, Failure> {
+    run(backend, direction, gate)
 }
 
 fn state(current: u64) -> SpaceState {
@@ -249,93 +255,158 @@ fn early_exit_releases_the_caller_without_acknowledging_a_post() {
 
 #[test]
 fn preparation_timeout_cancels_late_output_and_frees_the_posting_slot() {
-    reset_preparation();
-    let busy = AtomicBool::new(false);
-    let lease = Lease::acquire(&busy).unwrap();
-    let worker_slot = PreparationWorker::begin().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let (gate, wait) = PostGate::new(deadline);
-    let (resume, blocked) = mpsc::channel();
-    std::thread::scope(|scope| {
-        let worker = scope.spawn(move || {
-            blocked.recv().unwrap();
-            let mut preparation = Some(worker_slot);
-            let mut backend = Fake::new([state(7), state(7)]);
-            let result = run(&mut backend, Direction::Next, gate, &mut preparation);
-            (backend.posts, result)
+    with_desktop_switch_tests(|| {
+        let session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let (gate, wait) = PostGate::new(deadline);
+        let (resume, blocked) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(move || {
+                blocked.recv().unwrap();
+                let mut backend = Fake::new([state(7), state(7)]);
+                let result = run(&mut backend, Direction::Next, gate);
+                (backend.posts, result)
+            });
+            assert_eq!(wait.wait(deadline), Err(Failure::TimedOut));
+            stall_unfinished_preparation();
+            drop(session);
+            assert_eq!(
+                desktop_switch_phase_for_test(),
+                DesktopSwitchPhase::StalledPreparation
+            );
+            resume.send(()).unwrap();
+            assert_eq!(worker.join().unwrap(), (vec![], Err(Failure::TimedOut)));
         });
-        // Advance the waiter's clock to its deadline while preparation is held.
-        assert_eq!(wait.wait(deadline), Err(Failure::TimedOut));
-        drop(lease);
-        assert!(
-            Lease::acquire(&busy).is_some(),
-            "the posting slot must not follow a stalled worker"
-        );
-        // Releasing the stalled preparation must never let that stale request emit.
-        resume.send(()).unwrap();
-        assert_eq!(worker.join().unwrap(), (vec![], Err(Failure::TimedOut)));
+        clear_stalled_preparation();
     });
 }
 
 #[test]
 fn preparation_timeout_keeps_stalled_workers_bounded() {
-    reset_preparation();
-    let (release, hold) = mpsc::channel();
-    let worker = PreparationWorker::begin().unwrap();
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            let _worker = worker;
-            hold.recv().unwrap();
+    with_desktop_switch_tests(|| {
+        let (release, hold) = mpsc::channel();
+        let session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        stall_unfinished_preparation();
+        drop(session);
+        let waiter = std::thread::spawn(move || {
+            assert!(
+                hold.recv_timeout(Duration::from_secs(5)).is_ok(),
+                "the stalled worker must exit"
+            );
         });
-        assert!(
-            PreparationWorker::begin().is_none(),
-            "a stuck preparation worker must block another"
+        assert_eq!(
+            desktop_switch_phase_for_test(),
+            DesktopSwitchPhase::StalledPreparation
         );
         for _ in 0..4 {
-            assert!(PreparationWorker::begin().is_none());
+            assert!(
+                claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).is_none()
+            );
         }
         release.send(()).unwrap();
+        waiter.join().unwrap();
+        clear_stalled_preparation();
+        assert_eq!(desktop_switch_phase_for_test(), DesktopSwitchPhase::Idle);
     });
-    let released = PreparationWorker::begin().expect("the worker slot frees after exit");
-    drop(released);
+}
+
+#[test]
+fn post_ack_releases_preparation_before_next_switch() {
+    with_desktop_switch_tests(|| {
+        let (posted, posted_rx) = mpsc::channel();
+        let (hold, release) = mpsc::channel();
+        let (done, done_rx) = mpsc::channel();
+        let first_session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        let worker = std::thread::spawn(move || {
+            spawn_ordered(move |gate| {
+                gate.commit(move || posted.send(()).unwrap()).unwrap();
+            })
+            .unwrap();
+            release.recv().unwrap();
+            done.send(()).unwrap();
+        });
+        posted_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the post acknowledgement arrived");
+        assert_eq!(desktop_switch_phase_for_test(), DesktopSwitchPhase::Posting);
+        drop(first_session);
+        assert_eq!(desktop_switch_phase_for_test(), DesktopSwitchPhase::Idle);
+        let second_session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO)
+                .expect("preparation must not block the next gesture after the ack");
+        drop(second_session);
+        hold.send(()).unwrap();
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the first worker finishes");
+        worker.join().unwrap();
+    });
+}
+
+#[test]
+fn preparation_tests_do_not_share_reservations() {
+    with_desktop_switch_tests(|| {
+        assert!(
+            DESKTOP_SWITCH_TEST_LOCK.try_lock().is_err(),
+            "parallel preparation tests must take the shared lock first"
+        );
+    });
 }
 
 #[test]
 fn next_switch_posts_before_prior_confirmation() {
-    reset_preparation();
-    let busy = AtomicBool::new(false);
-    let (first_ack, first_ack_rx) = mpsc::channel();
-    let (hold_first, release_first) = mpsc::channel();
-    let lease = Lease::acquire(&busy).unwrap();
-    let first = std::thread::spawn(move || {
-        let preparation = PreparationWorker::begin().unwrap();
-        spawn_ordered(|gate| {
-            gate.commit(|| {}).unwrap();
+    with_desktop_switch_tests(|| {
+        let (first_ack, first_ack_rx) = mpsc::channel();
+        let (hold_first, release_first) = mpsc::channel();
+        let session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        let first = std::thread::spawn(move || {
+            spawn_ordered(|gate| {
+                gate.commit(|| {}).unwrap();
+            })
+            .unwrap();
+            first_ack.send(()).unwrap();
+            release_first.recv().unwrap();
+        });
+        first_ack_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the first switch posts");
+        drop(session);
+
+        let (second_ack, second_ack_rx) = mpsc::channel();
+        let second_session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO)
+                .expect("the posting slot frees after the post");
+        spawn_ordered(move |gate| {
+            gate.commit(move || second_ack.send(()).unwrap()).unwrap();
         })
         .unwrap();
-        drop(preparation);
-        first_ack.send(()).unwrap();
-        release_first.recv().unwrap();
+        drop(second_session);
+        second_ack_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the next switch posts before the prior one confirms");
+        hold_first.send(()).unwrap();
+        first.join().unwrap();
     });
-    first_ack_rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the first switch posts");
-    drop(lease);
+}
 
-    let (second_ack, second_ack_rx) = mpsc::channel();
-    let second_lease = Lease::acquire(&busy).expect("the posting slot frees after the post");
-    let _preparation =
-        PreparationWorker::begin().expect("detached confirmation keeps no preparation slot");
-    let _second_lease = second_lease;
-    spawn_ordered(move |gate| {
-        gate.commit(move || second_ack.send(()).unwrap()).unwrap();
-    })
-    .unwrap();
-    second_ack_rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the next switch posts before the prior one confirms");
-    hold_first.send(()).unwrap();
-    first.join().unwrap();
+struct TestClock;
+
+impl TestClock {
+    fn new() -> Self {
+        Self
+    }
+}
+
+impl DesktopSwitchClock for TestClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn sleep(&self, _duration: Duration) {}
 }
 
 #[test]
