@@ -376,8 +376,7 @@ impl BatteryPhase {
         if matches!(
             self,
             Self::Charging {
-                progress:
-                    ChargingProgress::Live { .. } | ChargingProgress::AwaitingLiveStep { .. },
+                progress: ChargingProgress::Live { .. } | ChargingProgress::AwaitingLiveStep { .. },
             }
         ) {
             *self = Self::Charging {
