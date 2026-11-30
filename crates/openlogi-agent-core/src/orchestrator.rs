@@ -1325,9 +1325,17 @@ impl Orchestrator {
     /// off, so the hook stops transforming as soon as the setting is withdrawn.
     fn publish_scroll_inversion(&self, key: Option<&str>) {
         let wanted = key.is_some_and(|key| {
-            self.config.device_enabled(key)
-                && self.config.invert_scroll(key)
-                && self.devices.iter().any(|device| device.config_key == key)
+            if !self.config.device_enabled(key) {
+                return false;
+            }
+            self.devices
+                .iter()
+                .find(|device| device.config_key == key)
+                .is_some_and(|dev| {
+                    self.config.devices.get(key).is_some_and(|device| {
+                        device.effective_invert_scroll(&stable_id(dev).route_key())
+                    })
+                })
         });
         openlogi_hook::set_scroll_inversion(wanted);
     }
@@ -2142,7 +2150,12 @@ impl Orchestrator {
     /// fields with its divert, and a write here would select native
     /// reporting under it.
     fn wheel_mode_change(&self, dev: &AgentDevice) -> Option<crate::hardware::WheelModeChange> {
-        configured_wheel_mode(&self.config, dev, self.os_mouse_hook_available)
+        configured_wheel_mode(
+            &self.config,
+            dev,
+            self.os_mouse_hook_available,
+            self.current_key(),
+        )
     }
 
     /// The latest inventory snapshot (for the IPC `inventory()` poll). Empty

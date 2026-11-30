@@ -27,21 +27,33 @@ pub(super) fn configured_wheel_mode(
     config: &Config,
     dev: &AgentDevice,
     os_mouse_hook_available: bool,
+    selected_key: Option<&str>,
 ) -> Option<WheelModeChange> {
     if main_wheel_divert(config, dev, os_mouse_hook_available).is_some() {
         return None;
     }
-    let (resolution, _) = wheel_settings(config, dev)?;
-    // Never the wheel's own invert bit: it reverses the same signal macOS turns
-    // into Accessibility Zoom, so turning scrolling around would turn zooming
-    // around with it. The hook reverses the wheel in software instead
-    // (`Orchestrator::publish_scroll_inversion`), which can leave a zooming
-    // wheel alone. Writing the cleared bit here also undoes what an earlier
-    // build or another client set.
+    let (resolution, wanted_inversion) = wheel_settings(config, dev)?;
+    // On the selected device, when the hook can reverse the wheel in software,
+    // leave the firmware invert bit clear: it would reverse the same signal
+    // macOS turns into Accessibility Zoom. The hook reverses scrolling instead
+    // (`Orchestrator::publish_scroll_inversion`) and can leave a zooming wheel
+    // alone. Every other native wheel keeps firmware inversion — unselected
+    // mice, Windows, and macOS without Accessibility — so direction does not
+    // depend on which device is selected.
     let inverted = dev
         .capabilities
         .is_some_and(|capabilities| capabilities.scroll_inversion)
-        .then_some(false);
+        .then(|| {
+            let software_can_replace =
+                openlogi_hook::SOFTWARE_SCROLL_INVERSION && os_mouse_hook_available;
+            let is_selected = selected_key == Some(dev.config_key.as_str());
+            if software_can_replace && is_selected {
+                Some(false)
+            } else {
+                wanted_inversion
+            }
+        })
+        .flatten();
     WheelModeChange::new(resolution, inverted)
 }
 

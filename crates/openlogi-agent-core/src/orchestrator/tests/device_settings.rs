@@ -87,7 +87,7 @@ fn configured_wheel_mode_gates_resolution_and_inversion_independently() {
         ..Capabilities::default()
     });
     assert_eq!(
-        configured_wheel_mode(&config, &device, true),
+        configured_wheel_mode(&config, &device, true, Some("a")),
         Some(WheelModeChange::Resolution(ScrollResolution::Low))
     );
 
@@ -96,16 +96,15 @@ fn configured_wheel_mode_gates_resolution_and_inversion_independently() {
         scroll_inversion: true,
         ..Capabilities::default()
     });
-    // The wheel's own invert bit is never written: it would reverse the zoom
-    // macOS reads from the same signal. The change still clears it, in case an
-    // earlier build left it set.
+    // The selected device's invert bit is cleared when the hook can reverse the
+    // wheel in software, so a zooming wheel keeps its own direction.
     assert_eq!(
-        configured_wheel_mode(&config, &device, true),
+        configured_wheel_mode(&config, &device, true, Some("a")),
         Some(WheelModeChange::Inversion(false))
     );
 
     device.capabilities = None;
-    assert_eq!(configured_wheel_mode(&config, &device, true), None);
+    assert_eq!(configured_wheel_mode(&config, &device, true, None), None);
 }
 
 /// Momentum scrolling measures the diverted wheel's speed, so with it on for
@@ -162,7 +161,7 @@ fn the_main_wheel_is_diverted_only_with_every_gate_open() {
         })
     );
     assert_eq!(
-        configured_wheel_mode(&config, &device, true),
+        configured_wheel_mode(&config, &device, true, Some("a")),
         None,
         "the capture session writes the mode with its divert"
     );
@@ -170,13 +169,12 @@ fn the_main_wheel_is_diverted_only_with_every_gate_open() {
     // Without the hook nothing may post the scrolling: the wheel stays
     // native and the re-apply writes its mode as before.
     assert_eq!(main_wheel_divert(&config, &device, false), None);
-    // Still the wheel mode, still not the invert bit: the hook reverses the
-    // wheel in software so a zooming wheel keeps its own direction.
+    // Without the hook, native inversion carries the saved direction.
     assert_eq!(
-        configured_wheel_mode(&config, &device, false),
+        configured_wheel_mode(&config, &device, false, Some("a")),
         Some(WheelModeChange::ResolutionAndInversion {
             resolution: ScrollResolution::High,
-            inverted: false,
+            inverted: true,
         })
     );
 
@@ -238,7 +236,77 @@ fn configured_wheel_mode_leaves_unset_resolution_unmanaged() {
         ..Capabilities::default()
     });
 
-    assert_eq!(configured_wheel_mode(&config, &device, true), None);
+    assert_eq!(
+        configured_wheel_mode(&config, &device, true, Some("a")),
+        None
+    );
+}
+
+/// An unselected native wheel keeps firmware inversion; only the selected
+/// device's bit is cleared for software reversal on macOS/Linux.
+#[test]
+fn native_wheel_inversion_stays_on_unselected_devices() {
+    let mut config = Config::default();
+    config.set_invert_scroll("inverted", true);
+    config.set_invert_scroll("plain", false);
+    let wheel = Capabilities {
+        hires_wheel: false,
+        scroll_inversion: true,
+        ..Capabilities::default()
+    };
+    let inverted_mouse = || {
+        let mut device = dev("inverted", 1, true);
+        device.capabilities = Some(wheel);
+        device
+    };
+    assert_eq!(
+        configured_wheel_mode(&config, &inverted_mouse(), true, Some("plain")),
+        Some(WheelModeChange::Inversion(true)),
+        "firmware carries inversion when this mouse is not selected"
+    );
+    assert_eq!(
+        configured_wheel_mode(&config, &inverted_mouse(), true, Some("inverted")),
+        Some(WheelModeChange::Inversion(false)),
+        "the selected mouse clears the bit for software reversal"
+    );
+}
+
+/// The hook's scroll-inversion flag follows the active link's override, not
+/// only the device-level default.
+#[test]
+fn publish_scroll_inversion_uses_the_link_override() {
+    let mut device = dev("mouse", 1, true);
+    device.capabilities = Some(Capabilities {
+        scroll_inversion: true,
+        ..Capabilities::default()
+    });
+    let mut config = Config::default();
+    config.set_selected_device(Some("mouse".into()));
+    config.set_invert_scroll("mouse", false);
+    config
+        .devices
+        .get_mut("mouse")
+        .expect("device")
+        .links
+        .insert(
+            stable_id(&device).route_key(),
+            LinkConfig {
+                overrides: openlogi_core::config::LinkOverrides {
+                    invert_scroll: Some(true),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+    let mut orch = orchestrator(config);
+    orch.devices = vec![device];
+    orch.current = 0;
+    orch.set_os_mouse_hook_available(true);
+    orch.rebuild();
+    assert!(
+        openlogi_hook::scroll_inversion(),
+        "the link override turns software inversion on"
+    );
 }
 
 #[test]
