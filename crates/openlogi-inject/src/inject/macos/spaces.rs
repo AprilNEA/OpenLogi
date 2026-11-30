@@ -37,7 +37,6 @@ use super::super::DesktopSwitch;
 use super::super::space_switch::{
     self, Backend, DesktopSwitchClock, Direction, Failure, Pace, PostGate, SlideFrame, SlidePhase,
     SpaceState, SwitchSession, claim_desktop_switch, clear_stalled_preparation, confirmation_wake,
-    stall_unfinished_preparation,
 };
 use super::{app_services, app_services_symbol};
 
@@ -128,9 +127,9 @@ struct StalledRecovery;
 
 impl Drop for StalledRecovery {
     fn drop(&mut self) {
-        // If the worker exits before `spawn_ordered` marks the timeout, nothing
-        // else clears a stale `PostingPreparing`/`StalledPreparation` phase.
-        stall_unfinished_preparation();
+        // Only a worker that timed out leaves `StalledPreparation`; `spawn_ordered`
+        // marks that phase on the preparation path. Do not transition
+        // `PostingPreparing` here — another gesture may already hold it.
         clear_stalled_preparation();
     }
 }

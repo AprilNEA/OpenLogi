@@ -345,16 +345,39 @@ fn worker_exit_before_timeout_mark_does_not_disable_gestures() {
             desktop_switch_phase_for_test(),
             DesktopSwitchPhase::PostingPreparing
         );
-        // Worker drops before `spawn_ordered` marks the preparation timeout.
-        stall_unfinished_preparation();
-        clear_stalled_preparation();
-        stall_unfinished_preparation();
+        // Main thread drops the session after a failed/partial preparation; it
+        // must not leave a permanent stall.
         drop(session);
         assert_eq!(desktop_switch_phase_for_test(), DesktopSwitchPhase::Idle);
         assert!(
             claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).is_some(),
-            "exiting before the timeout mark must not permanently disable gestures"
+            "session drop must not permanently disable gestures"
         );
+    });
+}
+
+#[test]
+fn worker_cleanup_does_not_stomp_another_switches_preparation() {
+    with_desktop_switch_tests(|| {
+        let first_session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        release_preparation_before_post_ack();
+        drop(first_session);
+        let second_session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        assert_eq!(
+            desktop_switch_phase_for_test(),
+            DesktopSwitchPhase::PostingPreparing
+        );
+        // Simulates the first worker's `StalledRecovery` after the second switch
+        // already claimed preparation: only timed-out stalls may clear.
+        clear_stalled_preparation();
+        assert_eq!(
+            desktop_switch_phase_for_test(),
+            DesktopSwitchPhase::PostingPreparing,
+            "another switch's reservation must survive unrelated worker cleanup"
+        );
+        drop(second_session);
     });
 }
 
