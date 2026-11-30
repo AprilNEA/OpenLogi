@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, Hsla,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderOnce, SharedString, Size,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, canvas, div, hsla, img,
+    StatefulInteractiveElement as _, Styled, Subscription, Window, canvas, div, hsla,
     prelude::FluentBuilder as _, px, rgb, size,
 };
 use gpui_kit::base::{Button as BaseButton, ElementExt as _};
@@ -28,6 +28,7 @@ use super::inspector::{
     ActionPickerContext, BindingInspectorData, ShortcutError, binding_inspector,
 };
 use super::leader_lines::{Geometry as LeaderGeometry, Label, paint as paint_leader_lines};
+use super::thumbwheel::ThumbwheelDirection;
 use crate::app::{glow_canvas, keyboard_glow};
 use crate::features::binding_editor::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
@@ -305,6 +306,42 @@ impl MouseModelView {
         self.mode = mem::take(&mut self.mode).close_picker();
     }
 
+    /// Open or close the selection's action picker. On the thumb wheel that
+    /// picker is the capacitive tap, not the rotation preset.
+    pub(super) fn toggle_action_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        opening: bool,
+    ) {
+        if opening {
+            self.open_action_picker(window, cx);
+        } else {
+            self.close_action_picker();
+        }
+    }
+
+    /// Open or close the thumb wheel's rotation-preset list without touching
+    /// the tap's action picker or its drafts. Idle and a selected button
+    /// ignore it.
+    pub(super) fn toggle_thumbwheel_preset_picker(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+        opening: bool,
+    ) {
+        self.mode = mem::take(&mut self.mode).set_thumbwheel_presets(opening);
+    }
+
+    pub(super) fn set_thumbwheel_custom_direction(&mut self, direction: ThumbwheelDirection) {
+        self.mode = mem::take(&mut self.mode).set_thumbwheel_custom_direction(direction);
+    }
+
+    /// Close the thumb wheel's rotation-preset list. Callers must `cx.notify()`.
+    pub(super) fn close_thumbwheel_preset_picker(&mut self) {
+        self.mode = mem::take(&mut self.mode).set_thumbwheel_presets(false);
+    }
+
     /// Start recording the custom shortcut, or stop the recording in
     /// progress.
     pub(super) fn toggle_shortcut_recording(
@@ -336,19 +373,22 @@ impl MouseModelView {
         let drafts = self.mode.drafts().copied();
         let PickerDrafts {
             shortcut_mode,
+            wheel_direction,
             invalid,
         } = drafts.unwrap_or_default();
         ActionPickerContext {
-            open: drafts.is_some(),
+            open: self.mode.tap_disclosed(),
             search: &self.action_search,
             shortcut_input: &self.custom_shortcut_input,
             application_input: &self.custom_application_input,
             command_input: &self.custom_command_input,
             shortcut_mode,
+            wheel_direction,
             shortcut_recording: self.mode.is_recording(),
             shortcut_record_focus: &self.shortcut_record_focus,
             invalid,
             view,
+            toggle: Self::toggle_action_picker,
         }
     }
 
@@ -885,15 +925,20 @@ fn breathing_art(
     let device_art: AnyElement = match asset {
         Some(a) => {
             let side_w = side_view_width(a, mouse_h);
+            let main_w = (mouse_w - side_w).max(1.);
             h_flex()
                 .when_some(a.side_view.as_ref(), |this, side| {
-                    this.child(img(side.image_path.clone()).w(px(side_w)).h(px(mouse_h)))
+                    this.child(crate::services::assets::ScaledImage::exact(
+                        side.image_path.clone(),
+                        side_w,
+                        mouse_h,
+                    ))
                 })
-                .child(
-                    img(a.image_path.clone())
-                        .w(px(mouse_w - side_w))
-                        .h(px(mouse_h)),
-                )
+                .child(crate::services::assets::ScaledImage::exact(
+                    a.image_path.clone(),
+                    main_w,
+                    mouse_h,
+                ))
                 .into_any_element()
         }
         None => Silhouette {

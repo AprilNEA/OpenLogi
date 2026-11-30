@@ -268,6 +268,7 @@ couldnt_read_smartshift_click_to_retry = "Не вдалося прочитати
 this_device_does_not_support_smartshift = "Цей пристрій не підтримує SmartShift."
 dpi_preset = "Пресет DPI %{index}"
 thumb_wheel = "Бічне коліщатко"
+thumb_wheel_tap = "Натискання на бічне коліщатко"
 back_forward = "Назад / Вперед"
 undo_redo = "Скасувати / Повторити"
 browser_back_forward = "Браузер: назад / вперед"
@@ -293,6 +294,8 @@ onboard_openlogi = "OpenLogi"
 onboard_profile_number = "Профіль %{number}"
 onboard_host_description = "OpenLogi керує всіма кнопками, DPI і частотою опитування."
 onboard_profile_description = "Миша використовує збережений профіль. G6–G9 і нахил коліщатка зберігають його функції."
+onboard_host_unmapped_description = "OpenLogi задає DPI і частоту опитування. Кнопки зміни DPI і профілів не працюють."
+onboard_profile_unmapped_description = "Миша використовує збережений профіль, який задає DPI, частоту опитування і кнопки."
 report_rate_onboard = "Задається вбудованим профілем."
 toggle_smartshift = "Перемкнути SmartShift"
 precision_mode = "Режим точності"
@@ -357,7 +360,6 @@ smooth_wheel_unsupported = "Цей пристрій не підтримує пл
 smooth_wheel_other_connection = "Пристрій підтримує плавне коліщатко за іншого типу з'єднання, але не за поточного."
 smartshift = "SmartShift"
 momentum_title = "Інерційне прокручування"
-momentum_macos_only = "Перевірено лише в macOS"
 momentum = "Ковзання при вільному обертанні"
 momentum_description = "Коли SmartShift дає коліщатку обертатися вільно, сторінка ковзає разом із ним і зупиняється, щойно ви торкаєтеся коліщатка."
 momentum_needs_smooth_wheel = "Увімкніть «Плавне коліщатко» для цієї миші, щоб скористатися цією функцією."
@@ -746,6 +748,7 @@ applying_light_setting = "Застосування налаштування св
 auto_on_with_camera = "Автоувімкнення разом із камерою"
 camera_light_auto_description = "Вмикати це світло, поки використовується будь-яка камера, і вимикати, коли камери зупиняються."
 keyboard_lighting_description = "Застосовується OpenLogi, поки він працює, і не зберігається в клавіатурі."
+custom_color = "Власний колір"
 
 [action_ring]
 actions_ring = "Кільце дій"
@@ -1060,3 +1063,9 @@ change_not_reloaded = "Збережено, але ще не застосован
 camera_in_use = "Використовується"
 camera_idle = "Не використовується"
 open_camera_preview = "Відкрити перегляд…"
+
+[overlay]
+actions_ring_window_title = "OpenLogi Кільце дій"
+backlight_window_title = "OpenLogi Підсвічування"
+lock_keys_window_title = "OpenLogi Клавіші блокування"
+notice_window_title = "OpenLogi Сповіщення"

@@ -117,6 +117,9 @@ pub mod test_support {
         notifier.notify(source);
     }
 
-    pub use crate::channel::scripted::{publish_scripted_channel, scripted_shared_channel};
+    pub use crate::channel::scripted::{
+        publish_scripted_channel, republish_scripted_channel, scripted_shared_channel,
+        withdraw_scripted_channel,
+    };
     pub use crate::replay::ReplayChannelHandle as ScriptedRawHidHandle;
 }
