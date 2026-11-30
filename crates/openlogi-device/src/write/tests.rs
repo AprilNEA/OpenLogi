@@ -1,11 +1,18 @@
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use super::*;
+use hidpp::feature::FeatureType;
 use hidpp::feature::extended_dpi::{DpiRange, Lod, SensorCapabilities};
 use hidpp::feature::per_key_lighting::FramePersistence;
 use hidpp::feature::smartshift::WheelMode;
+use hidpp::protocol::v20::ErrorType;
 
 use crate::SharedChannel;
 use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
-use crate::write::diagnostics::dump_firmware_entities_on_channel;
+use crate::write::diagnostics::{
+    RAW_FEATURE_PARAMS, RawFeatureCall, RawFeatureReply, dump_features_on_channel,
+    dump_firmware_entities_on_channel, raw_feature_calls_on_channel, read_battery_raw_on_channel,
+};
 use crate::write::dpi::expand_dpi_ranges;
 use crate::write::lighting::{collect_present_zones, per_key_commit, per_key_frames};
 use crate::write::smartshift::{
@@ -18,6 +25,7 @@ use crate::{
     SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque,
 };
 use hidpp::feature::device_information::DeviceEntityType;
+use openlogi_core::hid::DisableKeysMask;
 
 const TEST_THRESHOLD: SmartShiftThreshold = match SmartShiftThreshold::try_new(10) {
     Ok(value) => value,
@@ -27,6 +35,165 @@ const TEST_TORQUE: TunableTorque = match TunableTorque::try_new(33) {
     Ok(value) => value,
     Err(_) => panic!("valid test SmartShift torque"),
 };
+
+fn disable_keys_response(request: &[u8], disabled: &AtomicU8, mismatch: bool) -> Option<Vec<u8>> {
+    if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
+        return None;
+    }
+    let mut payload = [0u8; 16];
+    match (request[2], request[3] >> 4) {
+        (0x00, 0x01) => payload[0] = 4,
+        (0x00, 0x00) => {
+            if u16::from_be_bytes([request[4], request[5]]) == 0x4521 {
+                payload[0] = 0x05;
+            }
+        }
+        (0x05, 0x00) => payload[0] = 0xa1,
+        (0x05, 0x01) => payload[0] = disabled.load(Ordering::SeqCst),
+        (0x05, 0x02) => {
+            payload[0] = request[4];
+            disabled.store(if mismatch { 0x01 } else { request[4] }, Ordering::SeqCst);
+        }
+        _ => return None,
+    }
+
+    let mut response = vec![0u8; 7];
+    response[0] = 0x10;
+    response[1..4].copy_from_slice(&request[1..4]);
+    response[4..].copy_from_slice(&payload[..3]);
+    Some(response)
+}
+
+async fn disable_keys_channel(
+    mismatch: bool,
+) -> (
+    SharedChannel,
+    crate::channel::scripted::ScriptedRawHidHandle,
+) {
+    let disabled = Arc::new(AtomicU8::new(0xe0));
+    let responder_disabled = Arc::clone(&disabled);
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+        disable_keys_response(request, &responder_disabled, mismatch)
+    });
+    let channel = scripted_channel(raw).await;
+    (
+        SharedChannel::new(
+            channel,
+            DeviceRoute::Direct {
+                vendor_id: 0x046d,
+                product_id: 0xb35b,
+            },
+        ),
+        handle,
+    )
+}
+
+async fn hidden_disable_keys_channel(
+    typ: FeatureType,
+) -> (
+    SharedChannel,
+    crate::channel::scripted::ScriptedRawHidHandle,
+) {
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+        if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
+            return None;
+        }
+        let mut payload = [0u8; 16];
+        match (request[2], request[3] >> 4) {
+            (0x00, 0x01) => payload[0] = 4,
+            (0x00, 0x00) => {
+                if u16::from_be_bytes([request[4], request[5]]) == 0x4521 {
+                    payload[0] = 0x05;
+                    payload[1] = typ.bits();
+                }
+            }
+            (0x05, 0x00) => payload[0] = 0xa1,
+            (0x05, 0x01) => payload[0] = 0xe0,
+            (0x05, 0x02) => payload[0] = request[4],
+            _ => return None,
+        }
+
+        let mut response = vec![0u8; 7];
+        response[0] = 0x10;
+        response[1..4].copy_from_slice(&request[1..4]);
+        response[4..].copy_from_slice(&payload[..3]);
+        Some(response)
+    });
+    let channel = scripted_channel(raw).await;
+    (
+        SharedChannel::new(
+            channel,
+            DeviceRoute::Direct {
+                vendor_id: 0x046d,
+                product_id: 0xb35b,
+            },
+        ),
+        handle,
+    )
+}
+
+#[tokio::test]
+async fn disable_keys_reads_exact_raw_masks() -> Result<(), WriteError> {
+    let (shared, _) = disable_keys_channel(false).await;
+    let state = get_disable_keys_on(&shared).await?;
+    assert_eq!(state.supported.bits(), 0xa1);
+    assert_eq!(state.disabled.bits(), 0xe0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn disable_keys_write_mask_is_capability_bounded() -> Result<(), WriteError> {
+    let (shared, handle) = disable_keys_channel(false).await;
+    let state = set_disable_keys_on(&shared, DisableKeysMask::CAPS_LOCK).await?;
+    assert_eq!(state.disabled.bits(), 0xa1);
+    let writes = handle.written_reports();
+    let set = writes
+        .iter()
+        .find(|report| report[2] == 0x05 && report[3] >> 4 == 0x02)
+        .expect("setDisabledKeys report");
+    assert_eq!(set[4], 0xa1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn disable_keys_mismatch_checks_complete_supported_mask() {
+    let (shared, _) = disable_keys_channel(true).await;
+    assert!(matches!(
+        set_disable_keys_on(&shared, DisableKeysMask::CAPS_LOCK).await,
+        Err(WriteError::WriteNotApplied {
+            operation: HidppOperation::WriteDisableKeys,
+            feature_hex: 0x4521,
+            expected: 0xa1,
+            actual: 0x01,
+        })
+    ));
+}
+
+#[tokio::test]
+async fn hidden_or_engineering_disable_keys_root_lookup_never_reads_or_writes() {
+    for typ in [FeatureType::HIDDEN, FeatureType::ENGINEERING] {
+        let (shared, handle) = hidden_disable_keys_channel(typ).await;
+        assert!(matches!(
+            get_disable_keys_on(&shared).await,
+            Err(WriteError::FeatureUnsupported {
+                feature_hex: 0x4521
+            })
+        ));
+        assert!(matches!(
+            set_disable_keys_on(&shared, DisableKeysMask::CAPS_LOCK).await,
+            Err(WriteError::FeatureUnsupported {
+                feature_hex: 0x4521
+            })
+        ));
+        assert!(
+            handle
+                .written_reports()
+                .iter()
+                .all(|report| report[2] != 0x05),
+            "{typ:?} DisableKeys descriptor must not send a feature read or write"
+        );
+    }
+}
 
 #[test]
 fn smartshift_and_wheel_mode_byte_encodings_match() {
@@ -228,6 +395,7 @@ async fn shared_read_and_lighting_apis_use_the_supplied_channel() -> Result<(), 
             current_level: 4,
             nb_levels: 8,
             power_save: false,
+            duration: None,
             controls: BacklightControls::default(),
         }
     );
@@ -505,6 +673,139 @@ async fn a_keyboard_with_only_per_key_v2_can_be_coloured() -> Result<(), WriteEr
 
     // The raw 0x8080 stream must not have run — this device has no 0x8080.
     assert!(written.iter().all(|report| report.first() != Some(&0x12)));
+    Ok(())
+}
+
+/// Whether `report` is a `0x8081 frameEnd` request on the scripted keyboard.
+fn is_per_key_v2_commit(report: &[u8]) -> bool {
+    report.len() >= 4 && report[2] == 0x07 && report[3] >> 4 == 0x07
+}
+
+#[tokio::test]
+async fn a_per_key_v2_request_answered_busy_is_resent() -> Result<(), WriteError> {
+    // A G515 LS TKL answers Busy to a 0x8081 frame sent right after its
+    // previous commit, and takes the same request a moment later.
+    let busy_left = AtomicU8::new(1);
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+        if is_per_key_v2_commit(request) && busy_left.swap(0, Ordering::SeqCst) == 1 {
+            return Some(feature_error(request, BUSY));
+        }
+        per_key_v2_scripted_response(request)
+    });
+    let channel = scripted_channel(raw).await;
+    let shared = SharedChannel::new(
+        channel,
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xc355,
+        },
+    );
+
+    set_keyboard_color_on(&shared, 0x11, 0x22, 0x33).await?;
+
+    let commits = handle
+        .written_reports()
+        .iter()
+        .filter(|report| is_per_key_v2_commit(report))
+        .count();
+    assert_eq!(commits, 2, "the Busy commit must be sent once more");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_per_key_v2_request_that_stays_busy_fails_after_the_backoff() {
+    let (raw, handle) = ScriptedRawHidChannel::with_responder(|request| {
+        if is_per_key_v2_commit(request) {
+            return Some(feature_error(request, BUSY));
+        }
+        per_key_v2_scripted_response(request)
+    });
+    let channel = scripted_channel(raw).await;
+    let shared = SharedChannel::new(
+        channel,
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xc355,
+        },
+    );
+
+    let error = set_keyboard_color_on(&shared, 0x11, 0x22, 0x33)
+        .await
+        .expect_err("a commit that stays Busy must fail");
+
+    assert!(
+        matches!(
+            error,
+            WriteError::HidppFeature {
+                feature_hex: 0x8081,
+                kind: HidppFeatureErrorKind::Busy,
+                ..
+            }
+        ),
+        "got {error:?}"
+    );
+    // The first attempt plus one resend per backoff step, then it gives up.
+    let commits = handle
+        .written_reports()
+        .iter()
+        .filter(|report| is_per_key_v2_commit(report))
+        .count();
+    assert_eq!(commits, 4);
+}
+
+#[tokio::test]
+async fn a_zone_walk_lights_each_zone_alone_and_can_go_back() -> Result<(), WriteError> {
+    let (raw, handle) = ScriptedRawHidChannel::with_responder(per_key_v2_scripted_response);
+    let channel = scripted_channel(raw).await;
+    let shared = SharedChannel::new(
+        channel,
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xc355,
+        },
+    );
+    let lit = openlogi_core::color::Rgb::new(0xff, 0x80, 0x01);
+    // Forward, back once, then forward to the end.
+    let mut steps = vec![ZoneWalkStep::Next, ZoneWalkStep::Back].into_iter();
+    let mut shown = Vec::new();
+
+    walk_per_key_zones_on(&shared, lit, async |zone: LitZone| {
+        assert_eq!(zone.total, 4);
+        shown.push((zone.zone_id, zone.position));
+        steps.next().unwrap_or(ZoneWalkStep::Next)
+    })
+    .await?;
+
+    assert_eq!(shown, [(1, 0), (2, 1), (1, 0), (2, 1), (3, 2), (4, 3)]);
+    let written = handle.written_reports();
+    // setRgbZonesSingleValue requests as (colour, first zone id, second id).
+    let paints: Vec<_> = written
+        .iter()
+        .filter(|report| report.len() == 20 && report[2] == 0x07 && report[3] >> 4 == 0x06)
+        .map(|report| ([report[4], report[5], report[6]], report[7], report[8]))
+        .collect();
+    let (dark, lit) = ([0, 0, 0], [0xff, 0x80, 0x01]);
+    // Two dark base frames over every zone, then zone 1 alone; each later
+    // step darkens the zone shown before it and lights the next one.
+    assert_eq!(
+        paints[..7],
+        [
+            (dark, 1, 2),
+            (dark, 1, 2),
+            (lit, 1, 0),
+            (dark, 1, 0),
+            (lit, 2, 0),
+            (dark, 2, 0),
+            (lit, 1, 0),
+        ]
+    );
+    assert_eq!(paints.len(), 2 + 1 + 2 * (shown.len() - 1));
+    // Two dark base frames, then one commit per lit zone.
+    let commits = written
+        .iter()
+        .filter(|report| is_per_key_v2_commit(report))
+        .count();
+    assert_eq!(commits, 2 + shown.len());
     Ok(())
 }
 
@@ -802,7 +1103,7 @@ fn g502_plus_two_failing_entities(request: &[u8]) -> Option<Vec<u8>> {
         // getFwInfo, one entity per index.
         (DEVICE_INFO_INDEX, 0x01) => {
             match request[4] {
-                // Bootloader BOT92.00_B0008, dormant, DFU-mode PID.
+                // Bootloader BOT92.00_B0008, dormant, `0xaaef` in bytes 9-10.
                 0 => payload[..11].copy_from_slice(&[
                     0x01, b'B', b'O', b'T', 0x92, 0x00, 0x00, 0x08, 0x00, 0xaa, 0xef,
                 ]),
@@ -861,13 +1162,23 @@ async fn an_entity_the_device_cannot_describe_does_not_stop_the_dump() {
         .expect("an entity the device cannot describe is a row, not a failed dump");
 
     assert_eq!(entities.len(), usize::from(ENTITY_COUNT));
+    // The dormant bootloader's bytes 9 and 10 are carried, but not as a PID:
+    // they are not the PID of the link the request used.
+    let FirmwareEntity::Readable { info, .. } = &entities[0] else {
+        panic!("entity 0 parses: {:?}", entities[0]);
+    };
+    assert_eq!(info.kind, DeviceEntityType::Bootloader);
+    assert_eq!(info.transport_pid, None);
+    assert_eq!(info.transport_specific_info, [0xaa, 0xef, 0, 0, 0, 0, 0]);
+
     let FirmwareEntity::Readable { info, .. } = &entities[1] else {
         panic!("entity 1 parses: {:?}", entities[1]);
     };
     assert_eq!(info.kind, DeviceEntityType::MainApplication);
     assert_eq!(info.prefix, "MPM");
     assert_eq!((info.number, info.revision, info.build), (17, 0, 8));
-    assert_eq!(info.transport_pid, 0xc08d);
+    assert_eq!(info.transport_pid, Some(0xc08d));
+    assert_eq!(info.transport_specific_info, [0xc0, 0x8d, 0, 0, 0, 0, 0]);
     assert!(info.active);
 
     // The Softdevice's binary build is read as a number, not refused.
@@ -931,6 +1242,78 @@ async fn a_channel_failure_aborts_the_dump_instead_of_blaming_the_firmware() {
     assert!(
         !written.iter().any(|report| is_fw_info_for(report, 2)),
         "the dump stops at the failure rather than timing out per entity"
+    );
+}
+
+const BATTERY_VOLTAGE_INDEX: u8 = 0x06;
+
+/// A G502 LIGHTSPEED's battery surface: `0x1001 BatteryVoltage` at index
+/// 0x06 and none of the other battery features, reading 3912 mV on battery.
+/// With `voltage` false the device exposes no battery feature at all.
+fn voltage_only_battery(request: &[u8], voltage: bool) -> Option<Vec<u8>> {
+    if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
+        return None;
+    }
+    let mut payload = [0u8; 16];
+    let long = match (request[2], request[3] >> 4) {
+        // Root ping used by Device::new.
+        (0x00, 0x01) => {
+            payload[0] = 4;
+            false
+        }
+        // Root feature lookup.
+        (0x00, 0x00) => {
+            let feature_id = u16::from_be_bytes([request[4], request[5]]);
+            payload[0] = u8::from(voltage && feature_id == 0x1001) * BATTERY_VOLTAGE_INDEX;
+            false
+        }
+        // getBatteryInfo: 0x0f48 mV, flags clear (discharging, not critical).
+        (BATTERY_VOLTAGE_INDEX, 0x00) if voltage => {
+            payload[..3].copy_from_slice(&[0x0f, 0x48, 0x00]);
+            true
+        }
+        _ => return None,
+    };
+
+    let mut response = vec![0u8; if long { 20 } else { 7 }];
+    response[0] = if long { 0x11 } else { 0x10 };
+    response[1..4].copy_from_slice(&request[1..4]);
+    let payload_len = response.len() - 4;
+    response[4..].copy_from_slice(&payload[..payload_len]);
+    Some(response)
+}
+
+#[tokio::test]
+async fn the_raw_battery_read_reports_a_voltage_only_device() {
+    // The inventory reads these devices through 0x1001; the diagnostic must
+    // too, and print the measured voltage rather than an estimated percentage.
+    let (raw, _handle) =
+        ScriptedRawHidChannel::with_responder(|request| voltage_only_battery(request, true));
+    let channel = scripted_channel(raw).await;
+
+    let line = read_battery_raw_on_channel(&channel, 1)
+        .await
+        .expect("a 0x1001 device has a readable battery");
+    assert_eq!(
+        line,
+        "0x1001 BatteryVoltage: voltage_mv=3912 critical=false status=Discharging"
+    );
+}
+
+#[tokio::test]
+async fn the_raw_battery_read_fails_only_without_any_battery_feature() {
+    let (raw, _handle) =
+        ScriptedRawHidChannel::with_responder(|request| voltage_only_battery(request, false));
+    let channel = scripted_channel(raw).await;
+
+    let error = read_battery_raw_on_channel(&channel, 1)
+        .await
+        .expect_err("no battery feature to read");
+    assert_eq!(
+        error,
+        WriteError::FeatureUnsupported {
+            feature_hex: 0x1004
+        }
     );
 }
 
@@ -1336,7 +1719,8 @@ async fn color_led_effects_shared(
 async fn a_fixed_colour_targets_each_zones_own_fixed_effect() -> Result<(), WriteError> {
     // Zone 0 lists the fixed colour third; zone 1 after an effect id this
     // crate does not model; zone 2 has none, so it is left alone; zone 3 has a
-    // location the parser rejects, so it keeps the legacy index 1.
+    // location the parser rejects, so its list cannot be read and it is left
+    // alone too, although its index 0 holds the fixed colour.
     const ZONES: ScriptedZones = &[
         (0x0001, &[0x0000, 0x0004, 0x0001]),
         (0x0006, &[0x0063, 0x0004, 0x0001]),
@@ -1347,7 +1731,32 @@ async fn a_fixed_colour_targets_each_zones_own_fixed_effect() -> Result<(), Writ
 
     set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await?;
 
-    assert_eq!(zone_effect_writes(&handle), [(0, 2), (1, 2), (3, 1)]);
+    assert_eq!(zone_effect_writes(&handle), [(0, 2), (1, 2)]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_fixed_colour_reaches_every_reported_zone() -> Result<(), WriteError> {
+    // Six zones, past the four the writer used to stop at. The fixed colour
+    // sits at a different ordinal in each, so every write must come from that
+    // zone's own list. The keyboard does not answer for a seventh zone, so an
+    // out-of-range request would fail the write.
+    const ZONES: ScriptedZones = &[
+        (0x0001, &[0x0001]),
+        (0x0002, &[0x0000, 0x0001]),
+        (0x0006, &[0x0003, 0x0004, 0x0001]),
+        (0x0007, &[0x0001, 0x0003]),
+        (0x0008, &[0x0000, 0x0003, 0x0004, 0x0001]),
+        (0x0009, &[0x0004, 0x0001]),
+    ];
+    let (shared, handle) = color_led_effects_shared(ZONES).await;
+
+    set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await?;
+
+    assert_eq!(
+        zone_effect_writes(&handle),
+        [(0, 0), (1, 1), (2, 2), (3, 0), (4, 3), (5, 1)]
+    );
     Ok(())
 }
 
@@ -1365,6 +1774,44 @@ async fn a_keyboard_whose_zones_offer_no_fixed_colour_is_not_written() {
             feature_hex: 0x8070
         }),
         "Auto falls through to the next path on this error"
+    );
+    assert!(zone_effect_writes(&handle).is_empty());
+}
+
+#[tokio::test]
+async fn a_keyboard_reporting_no_zones_is_not_written() {
+    // The writer used to guess effect index 1 on zones 0..4 here.
+    let (shared, handle) = color_led_effects_shared(&[]).await;
+
+    let result =
+        set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await;
+
+    assert_eq!(
+        result,
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x8070
+        }),
+        "no zone offers a fixed colour, so Auto falls through"
+    );
+    assert!(zone_effect_writes(&handle).is_empty());
+}
+
+#[tokio::test]
+async fn a_zone_whose_info_is_rejected_is_not_written_with_a_guessed_index() {
+    // The location is one the parser rejects, so the zone's effect list
+    // cannot be read. The writer used to write effect index 1 to it, which
+    // here is a colour wave that would take the RGB bytes as its parameters.
+    const ZONES: ScriptedZones = &[(0x0042, &[0x0003, 0x0004])];
+    let (shared, handle) = color_led_effects_shared(ZONES).await;
+
+    let result =
+        set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await;
+
+    assert_eq!(
+        result,
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x8070
+        })
     );
     assert!(zone_effect_writes(&handle).is_empty());
 }
@@ -1491,4 +1938,278 @@ async fn per_key_frames_are_fenced_before_their_one_commit() -> Result<(), Write
     assert_eq!(commits.len(), 1, "exactly one frameEnd");
     assert!(commits[0] > fence, "the frameEnd follows the fence");
     Ok(())
+}
+
+/// Feature index the scripted Yeti X reports for `0x0001 FeatureSet`.
+const FEATURE_SET_INDEX: u8 = 0x01;
+/// `ErrorType::InvalidArgument`, the Yeti X's answer for a feature-table index
+/// it does not list.
+const INVALID_ARGUMENT: u8 = 0x02;
+/// The Yeti X feature table at indexes 1 to 8, as captured in #786.
+const YETI_X_FEATURES: [u16; 8] = [
+    0x0001, 0x0003, 0x0005, 0x8070, 0x8330, 0x8350, 0x8360, 0x8370,
+];
+
+/// A Yeti X (`046d:0aaf`) answering FeatureSet `getFeatureID` for indexes 1 to
+/// 8 and refusing index 0, the root, with `InvalidArgument` (#786). `refused`
+/// names one more index the device refuses, so a test can break the table
+/// elsewhere.
+fn yeti_x_feature_table(request: &[u8], refused: u8) -> Option<Vec<u8>> {
+    if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
+        return None;
+    }
+    let mut payload = [0u8; 16];
+    match (request[2], request[3] >> 4) {
+        // Root ping used by Device::new.
+        (0x00, 0x01) => payload[0] = 4,
+        // Root feature lookup.
+        (0x00, 0x00) => {
+            let feature_id = u16::from_be_bytes([request[4], request[5]]);
+            payload[0] = u8::from(feature_id == 0x0001) * FEATURE_SET_INDEX;
+        }
+        // getCount: the table without the root.
+        (FEATURE_SET_INDEX, 0x00) => {
+            payload[0] = u8::try_from(YETI_X_FEATURES.len()).expect("a u8 count");
+        }
+        // getFeatureID.
+        (FEATURE_SET_INDEX, 0x01) => {
+            let index = request[4];
+            let feature_id = index
+                .checked_sub(1)
+                .filter(|_| index != refused)
+                .and_then(|slot| YETI_X_FEATURES.get(usize::from(slot)));
+            let Some(feature_id) = feature_id else {
+                return Some(feature_error(request, INVALID_ARGUMENT));
+            };
+            payload[..2].copy_from_slice(&feature_id.to_be_bytes());
+        }
+        _ => return None,
+    }
+
+    let long = request[0] == 0x11;
+    let mut response = vec![0u8; if long { 20 } else { 7 }];
+    response[0] = request[0];
+    response[1..4].copy_from_slice(&request[1..4]);
+    let payload_len = response.len() - 4;
+    response[4..].copy_from_slice(&payload[..payload_len]);
+    Some(response)
+}
+
+#[tokio::test]
+async fn a_refused_root_index_leaves_out_only_the_root_row() {
+    let (raw, _handle) =
+        ScriptedRawHidChannel::with_dynamic_responder(|request| yeti_x_feature_table(request, 0));
+    let channel = scripted_channel(raw).await;
+    let entries = dump_features_on_channel(&channel, 0xff)
+        .await
+        .expect("a refused root row is not a failed dump");
+    let rows: Vec<(u8, u16)> = entries
+        .iter()
+        .map(|entry| (entry.index, entry.id))
+        .collect();
+    let expected: Vec<(u8, u16)> = (1..).zip(YETI_X_FEATURES).collect();
+    assert_eq!(rows, expected);
+}
+
+#[tokio::test]
+async fn a_refused_index_after_the_root_still_fails_the_dump() {
+    let (raw, _handle) =
+        ScriptedRawHidChannel::with_dynamic_responder(|request| yeti_x_feature_table(request, 3));
+    let channel = scripted_channel(raw).await;
+    let error = dump_features_on_channel(&channel, 0xff)
+        .await
+        .expect_err("only the root row may be refused");
+    assert!(
+        matches!(
+            error,
+            WriteError::HidppFeature {
+                operation: HidppOperation::DumpFeatures,
+                feature_hex: 0x0001,
+                kind: HidppFeatureErrorKind::InvalidArgument,
+            }
+        ),
+        "unexpected error: {error:?}"
+    );
+}
+
+const RAW_FEATURE_INDEX: u8 = 0x10;
+
+/// The call of `function` with `params` first and zeros after.
+fn raw_call(function: u8, params: &[u8]) -> RawFeatureCall {
+    let mut padded = [0u8; RAW_FEATURE_PARAMS];
+    padded[..params.len()].copy_from_slice(params);
+    RawFeatureCall::new(function, padded).expect("a four-bit function")
+}
+
+#[test]
+fn a_raw_call_takes_only_a_four_bit_function() {
+    let params = [0u8; RAW_FEATURE_PARAMS];
+    assert_eq!(
+        RawFeatureCall::new(15, params).map(|call| call.function()),
+        Some(15)
+    );
+    assert_eq!(RawFeatureCall::new(16, params), None);
+    assert_eq!(RawFeatureCall::new(0x21, params), None);
+}
+
+/// A keyboard with feature `0x1b05` at index 0x10: function 0 answers
+/// `01 02 03`, function 1 refuses with `InvalidArgument`. With `offered`
+/// false the device has no such feature.
+fn raw_feature_device(request: &[u8], offered: bool) -> Option<Vec<u8>> {
+    if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
+        return None;
+    }
+    let mut payload = [0u8; 16];
+    match (request[2], request[3] >> 4) {
+        // Root ping used by Device::new.
+        (0x00, 0x01) => payload[0] = 4,
+        // Root feature lookup.
+        (0x00, 0x00) => {
+            let feature_id = u16::from_be_bytes([request[4], request[5]]);
+            payload[0] = u8::from(offered && feature_id == 0x1b05) * RAW_FEATURE_INDEX;
+        }
+        (RAW_FEATURE_INDEX, 0x00) => payload[..3].copy_from_slice(&[1, 2, 3]),
+        (RAW_FEATURE_INDEX, 0x01) => return Some(feature_error(request, 0x02)),
+        _ => return None,
+    }
+    let mut response = vec![0u8; 20];
+    response[0] = 0x11;
+    response[1..4].copy_from_slice(&request[1..4]);
+    response[4..].copy_from_slice(&payload);
+    Some(response)
+}
+
+/// What function 0 of [`raw_feature_device`]'s feature answers.
+fn raw_function_0_payload() -> [u8; RAW_FEATURE_PARAMS] {
+    let mut payload = [0u8; RAW_FEATURE_PARAMS];
+    payload[..3].copy_from_slice(&[1, 2, 3]);
+    payload
+}
+
+/// A call to function `function` of [`raw_feature_device`]'s feature.
+fn is_raw_function(report: &[u8], function: u8) -> bool {
+    report[2] == RAW_FEATURE_INDEX && report[3] >> 4 == function
+}
+
+#[tokio::test]
+async fn raw_feature_calls_answer_each_call_in_order() {
+    let (raw, handle) =
+        ScriptedRawHidChannel::with_responder(|request| raw_feature_device(request, true));
+    let channel = scripted_channel(raw).await;
+
+    let answers = raw_feature_calls_on_channel(
+        &channel,
+        1,
+        0x1b05,
+        &[raw_call(0, &[]), raw_call(1, &[0xab, 0xcd])],
+    )
+    .await
+    .expect("the calls go out")
+    .expect("the device offers the feature");
+
+    assert_eq!(answers.index, RAW_FEATURE_INDEX);
+    assert_eq!(
+        answers.replies,
+        [
+            RawFeatureReply::Payload(raw_function_0_payload()),
+            RawFeatureReply::Error(ErrorType::InvalidArgument),
+        ]
+    );
+    assert_eq!(answers.failure, None);
+    let sent = handle.written_reports();
+    let call = sent
+        .iter()
+        .find(|report| report[2] == RAW_FEATURE_INDEX && report[3] >> 4 == 1)
+        .expect("function 1 was sent");
+    assert_eq!(call[0], 0x11, "a long report");
+    assert_eq!(call[4..6], [0xab, 0xcd]);
+}
+
+#[tokio::test]
+async fn raw_feature_calls_find_no_feature_the_device_lacks() {
+    let (raw, handle) =
+        ScriptedRawHidChannel::with_responder(|request| raw_feature_device(request, false));
+    let channel = scripted_channel(raw).await;
+
+    let answer = raw_feature_calls_on_channel(&channel, 1, 0x1b05, &[raw_call(0, &[])])
+        .await
+        .expect("the lookup answers");
+
+    assert_eq!(answer, None);
+    assert!(
+        !handle
+            .written_reports()
+            .iter()
+            .any(|report| report[2] == RAW_FEATURE_INDEX),
+        "nothing is called"
+    );
+}
+
+#[tokio::test]
+async fn raw_feature_calls_keep_the_answers_before_a_lost_call() {
+    // Function 2 never reaches the device.
+    let (raw, handle) = ScriptedRawHidChannel::with_failing_writes(
+        |request| raw_feature_device(request, true),
+        |request| is_raw_function(request, 2),
+    );
+    let channel = scripted_channel(raw).await;
+
+    let answers = raw_feature_calls_on_channel(
+        &channel,
+        1,
+        0x1b05,
+        &[raw_call(0, &[]), raw_call(2, &[]), raw_call(1, &[])],
+    )
+    .await
+    .expect("the lookup answers")
+    .expect("the device offers the feature");
+
+    assert_eq!(
+        answers.replies,
+        [RawFeatureReply::Payload(raw_function_0_payload())]
+    );
+    assert!(
+        matches!(answers.failure, Some(WriteError::Hidpp(_))),
+        "the lost call is reported: {:?}",
+        answers.failure
+    );
+    assert!(
+        !handle
+            .written_reports()
+            .iter()
+            .any(|report| is_raw_function(report, 1)),
+        "nothing after the lost call is sent"
+    );
+}
+
+#[tokio::test]
+async fn raw_feature_calls_reach_the_root_at_index_zero() {
+    let (raw, handle) =
+        ScriptedRawHidChannel::with_responder(|request| raw_feature_device(request, true));
+    let channel = scripted_channel(raw).await;
+
+    // A ping, with a byte past what a short report carries to tell it apart
+    // from the one `Device::new` sends.
+    let answers =
+        raw_feature_calls_on_channel(&channel, 1, 0x0000, &[raw_call(1, &[0, 0, 0x5a, 0xc3])])
+            .await
+            .expect("the call goes out")
+            .expect("every device has the root");
+
+    assert_eq!(answers.index, 0);
+    let mut ping = [0u8; RAW_FEATURE_PARAMS];
+    ping[0] = 4;
+    assert_eq!(answers.replies, [RawFeatureReply::Payload(ping)]);
+    let sent = handle.written_reports();
+    assert!(
+        sent.iter()
+            .any(|report| report.len() > 7 && report[2] == 0 && report[7] == 0xc3),
+        "the call went to index 0"
+    );
+    assert!(
+        !sent
+            .iter()
+            .any(|report| report[2] == 0 && report[3] >> 4 == 0),
+        "the root is not looked up"
+    );
 }

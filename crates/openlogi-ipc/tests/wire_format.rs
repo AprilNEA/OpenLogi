@@ -33,26 +33,37 @@ use std::fmt::Write;
 
 use bincode::Options;
 use openlogi_core::app::ForegroundApp;
-use openlogi_core::binding::{ActionRingIcon, ActionRingSlot, KeyCombo};
-use openlogi_core::config::{Lighting, ScrollResolution};
+use openlogi_core::binding::{
+    Action, ActionRingIcon, ActionRingSize, ActionRingSlot, ButtonId, GKey, GKeyProfile, GKeySlot,
+    GridKey, GridSlot, KeyCombo, KeypadPage, ModeKey,
+};
+use openlogi_core::config::{
+    ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, ScrollResolution,
+};
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, ChangedOnLight, DeviceInventory,
     DeviceKind, DeviceModelInfo, DeviceTransports, LightCapabilities, LightState, LightValueRange,
-    LightValueUnit, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
+    LightValueUnit, LockKey, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
 };
 use openlogi_core::hid::{
-    BacklightChange, BacklightControls, BacklightMode, BacklightState, BacklightStatus, Click,
-    DeviceRoute, Dpi, DpiCapabilities, DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState,
-    HidppFeatureErrorKind, HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand,
-    PasskeyMethod, ReceiverSelector, ReportRate, ReportRateInfo, ScrollReportingTarget,
-    ScrollWheelMode, SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus,
-    SmartShiftThreshold, TunableTorque, WriteError,
+    BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
+    BacklightStatus, Click, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiCapabilities,
+    DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState, ForceSensingInfo, HidppFeatureErrorKind,
+    HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand, OnboardMode,
+    OnboardProfile, OnboardState, PasskeyMethod, ProfileIndex, ReceiverSelector, ReportRate,
+    ReportRateInfo, ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage,
+    SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
 };
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
-    AgentSnapshot, AgentStatus, ClientKind, ConfigReloadError, ForegroundApps, FoundDevice,
-    Identity, InventoryHealth, MonitorEvent, Observation, ObservedLight, PROTOCOL_VERSION,
-    PairingCommandError, PairingFailure, PairingPhase, PairingUpdate, RingObservation,
+    AgentResponse, AgentSnapshot, AgentStatus, BacklightObservation, ChosenLight, ClientKind,
+    ConfigReloadError, FlowIdentity, FlowLinkState, FlowPairTarget, FlowPairingCommandError,
+    FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus, FlowPlatform,
+    FlowStatus, ForegroundApps, FoundDevice, Identity, InventoryHealth, LockKeyChange,
+    LockKeyObservation, MonitorEvent, Notice, NoticeKind, NoticeObservation, Observation,
+    ObservedLight, PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingPhase,
+    PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, SecureInput,
+    VirtualKeyboardStatus,
 };
 use succession::{Compat, Run};
 
@@ -108,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 37);
+    assert_eq!(PROTOCOL_VERSION, 46);
 }
 
 #[test]
@@ -314,12 +325,208 @@ fn semantic_read_requests() {
     );
 }
 
+/// After a save, the GUI names the revision of the file it wrote, as the 32
+/// bytes of its digest, and the controls of lights the user set without a
+/// write to the light.
+#[test]
+fn reload_saved_config() {
+    assert_wire(
+        &AgentRequest::ReloadSavedConfig {
+            saved: SavedConfig {
+                revision: ConfigRevision::of(""),
+                chosen: vec![ChosenLight {
+                    device: "serial:ABC123".into(),
+                    power: false,
+                    brightness: true,
+                    temperature: true,
+                }],
+            },
+        },
+        "24e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\
+         010d73657269616c3a414243313233000101",
+    );
+    assert_wire(&SavedConfigVerdict::Accepted, "00");
+    assert_wire(&SavedConfigVerdict::FileChangedAfterSave, "01");
+    assert_wire(
+        &Ok::<SavedConfigVerdict, ConfigReloadError>(SavedConfigVerdict::Accepted),
+        "0000",
+    );
+    assert_wire(
+        &Ok::<SavedConfigVerdict, ConfigReloadError>(SavedConfigVerdict::FileChangedAfterSave),
+        "0001",
+    );
+    assert_wire(
+        &AgentRequest::ReloadSavedConfigWithVerdict {
+            saved: SavedConfig {
+                revision: ConfigRevision::of(""),
+                chosen: vec![ChosenLight {
+                    device: "serial:ABC123".into(),
+                    power: false,
+                    brightness: true,
+                    temperature: true,
+                }],
+            },
+        },
+        "2ee3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\
+         010d73657269616c3a414243313233000101",
+    );
+    assert_wire(
+        &AgentResponse::ReloadSavedConfigWithVerdict(Ok(SavedConfigVerdict::Accepted)),
+        "2e0000",
+    );
+    assert_wire(
+        &AgentResponse::ReloadSavedConfigWithVerdict(Ok(SavedConfigVerdict::FileChangedAfterSave)),
+        "2e0001",
+    );
+}
+
+/// The sidetone calls follow the saved-config verdict, and carry the level
+/// as one byte.
+#[test]
+fn sidetone_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0ac4,
+    };
+    let level = SidetoneLevel::try_new(40).expect("a level in range");
+    assert_wire(&HidppOperation::ReadSidetone, "1f");
+    assert_wire(&HidppOperation::WriteSidetone, "20");
+    assert_wire(&level, "28");
+    assert_wire(&Ok::<SidetoneLevel, WriteError>(level), "0028");
+    assert_wire(
+        &AgentRequest::ReadSidetone {
+            route: route.clone(),
+        },
+        "3102fb6d04fbc40a",
+    );
+    assert_wire(
+        &AgentRequest::SetSidetone { route, level },
+        "3202fb6d04fbc40a28",
+    );
+    assert_wire(&AgentResponse::SetSidetone(Ok(level)), "320028");
+}
+
+/// The overlay long-polls the backlight indicator by generation, like
+/// the other observe calls.
+#[test]
+fn observe_backlight() {
+    assert_wire(&AgentRequest::ObserveBacklight { since: 7 }, "2507");
+}
+
+/// The overlay long-polls the notices by generation; a low-battery notice
+/// carries the device's name and kind and the reading that made it low.
+#[test]
+fn notices() {
+    assert_wire(&AgentRequest::ObserveNotices { since: 5 }, "2605");
+    assert_wire(
+        &NoticeObservation {
+            generation: 3,
+            notices: vec![Notice {
+                id: 2,
+                kind: NoticeKind::LowBattery {
+                    name: Some("MX".into()),
+                    kind: DeviceKind::Mouse,
+                    battery: BatteryInfo {
+                        percentage: Some(15),
+                        level: BatteryLevel::Low,
+                        status: BatteryStatus::Discharging,
+                    },
+                },
+            }],
+            language: Some("de".into()),
+        },
+        "0301020001024d5800010f010001026465",
+    );
+    assert_wire(
+        &NoticeObservation {
+            generation: 1,
+            notices: Vec::new(),
+            language: None,
+        },
+        "010000",
+    );
+}
+
+/// The overlay long-polls the lock-key indicator by generation; it carries
+/// the key that changed, whether it is now on, and the configured locale.
+#[test]
+fn lock_keys() {
+    assert_wire(&AgentRequest::ObserveLockKeys { since: 4 }, "2704");
+    assert_wire(
+        &LockKeyObservation {
+            generation: 2,
+            shown: Some(LockKeyChange {
+                key: LockKey::CapsLock,
+                engaged: true,
+            }),
+            language: Some("de".into()),
+        },
+        "0201010101026465",
+    );
+    assert_wire(
+        &LockKeyObservation {
+            generation: 3,
+            shown: Some(LockKeyChange {
+                key: LockKey::ScrollLock,
+                engaged: false,
+            }),
+            language: None,
+        },
+        "0301020000",
+    );
+}
+
+#[test]
+fn switch_host() {
+    assert_wire(
+        &AgentRequest::SwitchHost {
+            route: DeviceRoute::Bolt {
+                receiver_uid: "F00DCAFE".into(),
+                slot: 1,
+            },
+            host: 2,
+        },
+        "30000846303044434146450102",
+    );
+}
+
 /// A chord crosses the wire as its modifier bits and the key's HID usage.
 #[test]
 fn key_combo_modifier_bits() {
     let combo = |text: &str| text.parse::<KeyCombo>().expect("valid chord");
     assert_wire(&combo("Cmd+L"), "010f");
     assert_wire(&combo("Super+L"), "100f");
+    assert_wire(&combo("Insert"), "0049");
+    assert_wire(&combo("PrintScreen"), "0046");
+}
+
+/// A bare-modifier hold crosses the wire as its variant index and one byte of
+/// modifier bits. Appended at the end of `Action`, so every earlier index is
+/// unchanged.
+#[test]
+fn hold_modifier_bits() {
+    use openlogi_core::binding::Action;
+    let ctrl_shift = "Ctrl+Shift".parse().expect("valid modifier set");
+    assert_wire(&Action::HoldModifier(ctrl_shift), "3d06");
+}
+
+/// The Easy-Switch channel actions are unit variants appended after
+/// `HoldModifier`, so every earlier index is unchanged.
+#[test]
+fn easy_switch_channel_actions() {
+    use openlogi_core::binding::Action;
+    assert_wire(&Action::EasySwitchChannel1, "3e");
+    assert_wire(&Action::EasySwitchChannel2, "3f");
+    assert_wire(&Action::EasySwitchChannel3, "40");
+}
+
+/// The Easy-Switch channel icons are unit variants appended after `Ban`, so
+/// every earlier index is unchanged.
+#[test]
+fn easy_switch_channel_icons() {
+    assert_wire(&ActionRingIcon::Channel1, "36");
+    assert_wire(&ActionRingIcon::Channel2, "37");
+    assert_wire(&ActionRingIcon::Channel3, "38");
 }
 
 /// The agent identity is frozen: a helper from any build has to be able to
@@ -346,8 +553,10 @@ fn action_ring_types() {
                 },
             )]),
             language: Some("fr".to_string()),
+            size: ActionRingSize::Large,
         },
-        "2a010003437574000701026672",
+        // The size is one trailing byte after the locale.
+        "2a01000343757400070102667202",
     );
     // The literal flag is one byte between label and icon.
     assert_wire(
@@ -358,6 +567,8 @@ fn action_ring_types() {
         },
         "034375740107",
     );
+    assert_wire(&ActionRingSize::Small, "00");
+    assert_wire(&ActionRingSize::Large, "02");
     assert_wire(&ActionRingSlot::Top, "00");
     assert_wire(&ActionRingSlot::TopLeft, "07");
     assert_wire(&ActionRingIcon::Keyboard, "07");
@@ -368,8 +579,19 @@ fn action_ring_types() {
         },
         "0500",
     );
+    assert_wire(
+        &BacklightObservation {
+            generation: 7,
+            current_level: 3,
+            levels: 8,
+            visible: true,
+        },
+        "07030801",
+    );
     assert_wire(&ActionRingCommandError::SessionNotFound, "00");
     assert_wire(&ActionRingCommandError::SlotEmpty, "01");
+    // Appended after the Flow pairing methods.
+    assert_wire(&AgentRequest::ActionRingUnhover { session_id: 7 }, "3907");
     assert_wire(&HidppOperation::WriteFnLock, "0c");
     assert_wire(&HidppOperation::PlayHaptic, "0e");
     assert_wire(&HidppOperation::ReadFnLock, "0f");
@@ -378,6 +600,35 @@ fn action_ring_types() {
     assert_wire(&HidppOperation::WriteOsLayout, "12");
     assert_wire(&HidppOperation::ReadReportRate, "13");
     assert_wire(&HidppOperation::WriteReportRate, "14");
+    assert_wire(&HidppOperation::WriteKeyImage, "1d");
+}
+
+/// The keypad page actions are appended `Action` variants, and a later page's
+/// grid slot crosses the wire by its persisted name.
+#[test]
+fn keypad_page_actions_and_slots() {
+    assert_wire(&Action::PreviousKeypadPage, "3b");
+    assert_wire(&Action::NextKeypadPage, "3c");
+    assert_wire(
+        &ButtonId::Grid(GridSlot {
+            page: KeypadPage::new(2).expect("page 2 exists"),
+            key: GridKey::Middle,
+        }),
+        "1070616765323a677269644d6964646c65",
+    );
+}
+
+/// A G-key's slot and an M key cross the wire by their persisted names.
+#[test]
+fn g_key_slots_and_mode_keys() {
+    assert_wire(
+        &ButtonId::GKey(GKeySlot {
+            profile: GKeyProfile::M2,
+            key: GKey::G1,
+        }),
+        "084d323a4b65794731",
+    );
+    assert_wire(&ButtonId::ModeKey(ModeKey::MacroRecord), "054b65794d52");
 }
 
 #[test]
@@ -412,12 +663,24 @@ fn agent_status() {
         agent_version: "0.6.6".into(),
         input_monitoring_granted: true,
         hid_open_failures: false,
+        secure_input: SecureInput::On(Some(ForegroundApp {
+            id: "a".into(),
+            display_name: "A".into(),
+        })),
+        virtual_keyboard: VirtualKeyboardStatus::Active,
     };
-    assert_wire(&status, "010001010705302e362e360100");
+    assert_wire(&status, "010001010705302e362e36010001010161014102");
 
     assert_wire(&InventoryHealth::Scanning, "00");
     assert_wire(&InventoryHealth::Ready, "01");
     assert_wire(&InventoryHealth::Unavailable, "02");
+
+    assert_wire(&SecureInput::Off, "00");
+    assert_wire(&SecureInput::On(None), "0100");
+
+    assert_wire(&VirtualKeyboardStatus::Unsupported, "00");
+    assert_wire(&VirtualKeyboardStatus::Unavailable, "01");
+    assert_wire(&VirtualKeyboardStatus::Active, "02");
 }
 
 #[test]
@@ -432,6 +695,8 @@ fn agent_snapshot() {
             agent_version: "0.6.6".into(),
             input_monitoring_granted: true,
             hid_open_failures: false,
+            secure_input: SecureInput::Off,
+            virtual_keyboard: VirtualKeyboardStatus::Unsupported,
         },
         inventory: Vec::new(),
         standalone: Vec::new(),
@@ -442,15 +707,161 @@ fn agent_snapshot() {
         foreground: ForegroundApps::default(),
         // Pinned populated in `observed_light` below.
         lights: Vec::new(),
+        // Pinned populated in `flow_status` below.
+        flow: FlowStatus::default(),
+        // A digest: 32 bytes as they are, with no length in front.
+        config_revision: ConfigRevision::of(""),
     };
-    assert_wire(&snapshot, "010001010705302e362e36010000000000000000");
+    assert_wire(
+        &snapshot,
+        "010001010705302e362e360100000000000000000000000000\
+         e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    );
 
     // The observation is the snapshot with its generation in front.
     let observed = Observation {
         generation: 3,
         snapshot,
     };
-    assert_wire(&observed, "03010001010705302e362e36010000000000000000");
+    assert_wire(
+        &observed,
+        "03010001010705302e362e360100000000000000000000000000\
+         e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    );
+}
+
+/// Flow state rides the snapshot. The key travels as its canonical
+/// `ed25519:<hex>` text, so a corrupt key fails to decode.
+#[test]
+fn flow_status() {
+    assert_wire(&FlowLinkState::Connected, "00");
+    assert_wire(&FlowLinkState::Degraded, "01");
+    assert_wire(&FlowLinkState::Lost, "02");
+    assert_wire(&FlowStatus::default(), "000000");
+    assert_wire(
+        &FlowStatus {
+            enabled: true,
+            peers: vec![FlowPeerStatus {
+                name: FlowPeerName::new("desk").expect("valid peer name"),
+                public_key: FlowPublicKey::from_bytes([0xab; 32]),
+                state: FlowLinkState::Degraded,
+            }],
+            pairing: Some(FlowPairingPhase::Searching),
+        },
+        "0101046465736b48656432353531393a\
+         61626162616261626162616261626162616261626162616261626162616261626162616261626162\
+         616261626162616261626162616261626162616261626162010100",
+    );
+}
+
+/// Flow pairing: the six methods append after `set_sidetone`, and every
+/// phase, failure, and command error is wire format.
+#[test]
+fn flow_pairing() {
+    let key = FlowPublicKey::from_bytes([0xcd; 32]);
+    let key_hex = "48656432353531393a".to_owned() + &"6364".repeat(32);
+    let peer = FlowPairingPeer {
+        name: "iMac".into(),
+        public_key: key,
+        platform: FlowPlatform::Macos,
+    };
+    let peer_hex = format!("04694d6163{key_hex}01");
+
+    assert_wire(&AgentRequest::ReadFlowIdentity {}, "33");
+    assert_wire(&AgentRequest::StartFlowPairing {}, "34");
+    assert_wire(
+        &AgentRequest::PairFlowPeer {
+            target: FlowPairTarget::Nearby(key),
+        },
+        &format!("3500{key_hex}"),
+    );
+    assert_wire(
+        &AgentRequest::PairFlowPeer {
+            target: FlowPairTarget::Address("10.0.0.7".into()),
+        },
+        "35010831302e302e302e37",
+    );
+    assert_wire(&AgentRequest::ConfirmFlowPairing {}, "36");
+    assert_wire(&AgentRequest::CancelFlowPairing {}, "37");
+    assert_wire(&AgentRequest::StopFlowPairing {}, "38");
+
+    assert_wire(
+        &FlowIdentity {
+            machine_name: "desk".into(),
+            public_key: key,
+        },
+        &format!("046465736b{key_hex}"),
+    );
+    assert_wire(&FlowPlatform::Unknown, "00");
+    assert_wire(&FlowPlatform::Linux, "03");
+
+    assert_wire(&FlowPairingPhase::Searching, "00");
+    assert_wire(
+        &FlowPairingPhase::Found(vec![peer.clone()]),
+        &format!("0101{peer_hex}"),
+    );
+    assert_wire(&FlowPairingPhase::Connecting { peer: None }, "0200");
+    assert_wire(
+        &FlowPairingPhase::ShowingCode {
+            peer: peer.clone(),
+            code: "418672".into(),
+        },
+        &format!("03{peer_hex}06343138363732"),
+    );
+    assert_wire(
+        &FlowPairingPhase::WaitingForPeer {
+            peer: peer.clone(),
+            code: "418672".into(),
+        },
+        &format!("04{peer_hex}06343138363732"),
+    );
+    assert_wire(
+        &FlowPairingPhase::Paired {
+            peer: peer.clone(),
+            name: FlowPeerName::new("iMac").expect("valid peer name"),
+        },
+        &format!("05{peer_hex}04694d6163"),
+    );
+    assert_wire(
+        &FlowPairingPhase::Failed {
+            peer: Some(peer),
+            reason: FlowPairingFailure::PeerCancelled,
+        },
+        &format!("0601{peer_hex}00"),
+    );
+
+    for (index, reason) in [
+        FlowPairingFailure::PeerCancelled,
+        FlowPairingFailure::CodeMismatch,
+        FlowPairingFailure::TimedOut,
+        FlowPairingFailure::Unreachable,
+        FlowPairingFailure::PeerBusy,
+        FlowPairingFailure::IncompatibleVersion,
+        FlowPairingFailure::ConnectionLost,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_wire(&reason, &format!("{index:02x}"));
+    }
+    assert_wire(
+        &FlowPairingFailure::SaveFailed {
+            message: "full".into(),
+        },
+        "070466756c6c",
+    );
+
+    let refused = |error: FlowPairingCommandError| Err::<(), _>(error);
+    assert_wire(&refused(FlowPairingCommandError::NotStarted), "0100");
+    assert_wire(&refused(FlowPairingCommandError::Busy), "0101");
+    assert_wire(&refused(FlowPairingCommandError::UnknownPeer), "0102");
+    assert_wire(&refused(FlowPairingCommandError::NothingToConfirm), "0103");
+    assert_wire(
+        &refused(FlowPairingCommandError::Unavailable {
+            message: "port".into(),
+        }),
+        "010404706f7274",
+    );
 }
 
 /// The foreground application rides the snapshot, so both halves are pinned:
@@ -554,13 +965,50 @@ fn device_inventory() {
                 backlight: true,
                 easy_switch: true,
                 virtual_thumbwheel: true,
+                pointer_scaling: true,
+                force_sensing: true,
+                disable_keys: false,
+                onboard_profiles: false,
+                button_spy: false,
+                sidetone: true,
+                g_keys: false,
+                m_keys: false,
+                macro_record: false,
+                change_host: false,
             }),
             settings_revision: 7,
+            hidpp10: false,
         }],
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b0101010000010101010100010101010107",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b01010100000101010101000101010101010100000001000000000700",
+    );
+}
+
+#[test]
+fn onboard_state() {
+    assert_wire(&HidppOperation::ReadOnboard, "1c");
+    assert_wire(
+        &AgentRequest::ReadOnboard {
+            route: DeviceRoute::Bolt {
+                receiver_uid: "F00DCAFE".into(),
+                slot: 1,
+            },
+        },
+        "2f0008463030444341464501",
+    );
+    assert_wire(
+        &OnboardState {
+            mode: OnboardMode::Onboard,
+            active_profile: ProfileIndex::new(5),
+            profiles: vec![OnboardProfile {
+                index: ProfileIndex::new(5).unwrap(),
+                name: Some("Stock".into()),
+                enabled: true,
+            }],
+        },
+        "0001050105010553746f636b01",
     );
 }
 
@@ -601,6 +1049,39 @@ fn pairing_updates() {
 
 #[test]
 fn device_settings_payloads() {
+    let disable_keys = DisableKeysState {
+        supported: DisableKeysMask::from_bits_retain(0xa1),
+        disabled: DisableKeysMask::from_bits_retain(0xe0),
+    };
+    assert_wire(&DisableKeysMask::from_bits_retain(0xa1), "a1");
+    assert_wire(&disable_keys, "a1e0");
+    assert_wire(&Ok::<DisableKeysState, WriteError>(disable_keys), "00a1e0");
+    assert_wire(&HidppOperation::ReadDisableKeys, "1a");
+    assert_wire(&HidppOperation::WriteDisableKeys, "1b");
+    assert_wire(
+        &WriteError::UnsupportedMask {
+            operation: HidppOperation::WriteDisableKeys,
+            feature_hex: 0x4521,
+            requested: 0x20,
+            supported: 0x1f,
+        },
+        "1c1bfb2145201f",
+    );
+    assert_wire(
+        &WriteError::WriteNotApplied {
+            operation: HidppOperation::WriteDisableKeys,
+            feature_hex: 0x4521,
+            expected: 0xa1,
+            actual: 0x01,
+        },
+        "1d1bfb2145a101",
+    );
+    assert_wire(
+        &WriteError::WriteSuperseded {
+            operation: HidppOperation::WriteDisableKeys,
+        },
+        "1e1b",
+    );
     let dpi: Result<DpiInfo, WriteError> = Ok(DpiInfo {
         current: Dpi::new(1600),
         capabilities: DpiCapabilities::new(vec![800, 1600, 3200]).expect("non-empty list"),
@@ -670,6 +1151,14 @@ fn device_settings_payloads() {
         &ReceiverSelector::BoltUid("F00DCAFE".into()),
         "01084630304443414645",
     );
+    assert_wire(&ReceiverSelector::First, "00");
+    assert_wire(
+        &ReceiverSelector::ReceiverUid {
+            product_id: 0xc548,
+            uid: "F00DCAFE".into(),
+        },
+        "02fb48c5084630304443414645",
+    );
 }
 
 #[test]
@@ -692,14 +1181,15 @@ fn semantic_read_payloads() {
         current_level: 4,
         nb_levels: 8,
         power_save: true,
-        controls: BacklightControls {
-            automatic: true,
-            level: true,
-            power_save: false,
-        },
+        duration: BacklightDuration::try_from(30).ok(),
+        controls: BacklightControls::AUTOMATIC
+            | BacklightControls::LEVEL
+            | BacklightControls::DURATION,
     });
-    // v36 appends `power_save` and `controls` after the level count.
-    assert_wire(&backlight, "00010102040801010100");
+    // v36 appends `power_save` and `controls`; the timer's `duration` and
+    // `duration` ride v41 as the controls bit set (30 seconds) — the
+    // validated timer now serializes as an `Option` tag plus its seconds.
+    assert_wire(&backlight, "000101020408010b011e");
 
     let fn_lock: Result<FnLockState, WriteError> = Ok(FnLockState {
         fn_lock: true,
@@ -872,6 +1362,8 @@ fn easy_switch_hosts_and_errors() {
     );
     assert_wire(&HidppOperation::ReadHosts, "15");
     assert_wire(&HidppOperation::RenameHost, "16");
+    assert_wire(&HidppOperation::WriteLed, "17");
+    assert_wire(&HidppOperation::ChangeHost, "1e");
     assert_wire(&WriteError::HostRenameUnsupported, "16");
     assert_wire(&WriteError::HostSlotEmpty { slot: 2 }, "1702");
     assert_wire(&WriteError::HostNameRejected { max_len: 24 }, "1818");
@@ -882,6 +1374,13 @@ fn easy_switch_hosts_and_errors() {
         },
         "19044465736b01034f6c64",
     );
+    assert_wire(
+        &WriteError::HostOutOfRange {
+            slot: 3,
+            host_count: 2,
+        },
+        "1f0302",
+    );
 }
 
 #[test]
@@ -890,6 +1389,12 @@ fn backlight_changes_and_errors() {
     assert_wire(&BacklightChange::Automatic(false), "0100");
     assert_wire(&BacklightChange::Level(3), "0203");
     assert_wire(&BacklightChange::PowerSave(true), "0301");
+    // Variant 4, then the seconds as a varint. 15 fits one byte; the
+    // validated timer serializes transparently as its seconds.
+    assert_wire(
+        &BacklightChange::Duration(BacklightDuration::try_from(15).expect("15 is a listed step")),
+        "040f",
+    );
     assert_wire(
         &WriteError::BacklightChangeUnsupported {
             change: BacklightChange::Level(8),
@@ -930,5 +1435,83 @@ fn report_rate_dtos_and_errors() {
             ],
         },
         "fbe803037dfbf401fbe803",
+    );
+}
+
+#[test]
+fn pointer_speed_and_precision_mode() {
+    use openlogi_core::binding::Action;
+    use openlogi_core::hid::PointerSpeed;
+    // The 1/256 factor as a varint: 0.125× fits one byte, 3× takes three.
+    assert_wire(&PointerSpeed::MIN, "20");
+    assert_wire(&PointerSpeed::MAX, "fb0003");
+    assert_wire(
+        &Ok::<PointerSpeed, WriteError>(PointerSpeed::DEFAULT),
+        "00fb0001",
+    );
+    // Appended at the end of `Action`, so every earlier index is unchanged.
+    assert_wire(&Action::TogglePrecisionMode, "36");
+}
+
+/// The press force of a force-sensing button (the MX Master 4's Haptic Sense
+/// Panel): raw device values as varints, all of them past one byte.
+#[test]
+fn force_sensing_dtos_and_errors() {
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "F00DCAFE".into(),
+        slot: 1,
+    };
+    assert_wire(
+        &AgentRequest::ReadForceSensing {
+            route: route.clone(),
+        },
+        "2a0008463030444341464501",
+    );
+    assert_wire(
+        &AgentRequest::SetForceSensing { route, force: 4500 },
+        "2b0008463030444341464501fb9411",
+    );
+    let info = ForceSensingInfo {
+        changeable: true,
+        default: 5089,
+        min: 4071,
+        max: 6768,
+        current: 4500,
+    };
+    assert_wire(&info, "01fbe113fbe70ffb701afb9411");
+    assert_wire(
+        &Ok::<ForceSensingInfo, WriteError>(info),
+        "0001fbe113fbe70ffb701afb9411",
+    );
+    assert_wire(&HidppOperation::ReadForceSensing, "18");
+    assert_wire(&HidppOperation::WriteForceSensing, "19");
+    assert_wire(&WriteError::ForceSensingUnchangeable, "1a");
+    assert_wire(
+        &WriteError::ForceSensingNotApplied {
+            requested: 4500,
+            actual: 5089,
+        },
+        "1bfb9411fbe113",
+    );
+}
+
+#[test]
+fn disable_keys_requests_are_appended() {
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "F00DCAFE".into(),
+        slot: 1,
+    };
+    assert_wire(
+        &AgentRequest::ReadDisableKeys {
+            route: route.clone(),
+        },
+        "2c0008463030444341464501",
+    );
+    assert_wire(
+        &AgentRequest::SetDisableKeys {
+            route,
+            desired: DisableKeysMask::CAPS_LOCK,
+        },
+        "2d000846303044434146450101",
     );
 }

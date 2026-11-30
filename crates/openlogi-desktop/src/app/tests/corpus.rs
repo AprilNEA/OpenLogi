@@ -42,21 +42,8 @@ fn contributed_corpus_projects_identity_battery_capabilities_and_detail_tabs() {
                 assert_eq!(record.kind, device.kind);
                 assert_eq!(record.capabilities, device.capabilities);
                 assert_eq!(record.battery, device.battery);
-                assert_eq!(record.online, device.online);
-                let expected = match fixture.manifest().id.as_str() {
-                    "mx-ergo-001" => vec![
-                        DetailTab::Buttons,
-                        DetailTab::ActionsRing,
-                        DetailTab::Device,
-                    ],
-                    "mx-master-4-001" | "mx-master-3s-001" | "mx-anywhere-3s-001" => vec![
-                        DetailTab::Buttons,
-                        DetailTab::ActionsRing,
-                        DetailTab::Pointer,
-                        DetailTab::Device,
-                    ],
-                    id => panic!("{id}: add reviewed desktop panel expectations"),
-                };
+                assert_eq!(record.is_online(), device.online);
+                let expected = reviewed_detail_tabs(&fixture.manifest().id);
                 assert_eq!(
                     DetailTab::tabs_for(record),
                     expected,
@@ -78,7 +65,7 @@ fn contributed_corpus_projects_identity_battery_capabilities_and_detail_tabs() {
             }
         }
         state.apply_agent_snapshot(&snapshot, &resolver, &[]);
-        assert!(state.devices().iter().all(|record| !record.online));
+        assert!(state.devices().iter().all(|record| !record.is_online()));
         assert_eq!(
             state
                 .devices()
@@ -96,7 +83,7 @@ fn contributed_corpus_projects_identity_battery_capabilities_and_detail_tabs() {
             tabs
         );
         state.apply_agent_snapshot(&snapshot_candidate(fixture.profile()), &resolver, &[]);
-        assert!(state.devices().iter().all(|record| record.online));
+        assert!(state.devices().iter().all(DeviceRecord::is_online));
         assert_eq!(
             state
                 .devices()
@@ -105,5 +92,51 @@ fn contributed_corpus_projects_identity_battery_capabilities_and_detail_tabs() {
                 .collect::<Vec<_>>(),
             keys
         );
+    }
+}
+
+/// The detail tabs reviewed for each contributed profile's devices.
+fn reviewed_detail_tabs(id: &str) -> Vec<DetailTab> {
+    match id {
+        // The MX Ergo has no DPI or wheel feature. Its Pointer tab carries
+        // the software scroll inversion, which Windows does not have.
+        "mx-ergo-001" if openlogi_hook::SOFTWARE_SCROLL_INVERSION => vec![
+            DetailTab::Buttons,
+            DetailTab::ActionsRing,
+            DetailTab::Pointer,
+            DetailTab::Device,
+        ],
+        "mx-ergo-001" => vec![
+            DetailTab::Buttons,
+            DetailTab::ActionsRing,
+            DetailTab::Device,
+        ],
+        "mx-master-4-001" | "mx-master-3s-001" | "mx-master-3-001" | "mx-master-2s-001"
+        | "mx-anywhere-3s-001" => vec![
+            DetailTab::Buttons,
+            DetailTab::ActionsRing,
+            DetailTab::Pointer,
+            DetailTab::Device,
+        ],
+        // A keyboard with HID++ controls and no pointer sensor gets Keys and
+        // the ring editor. Its Fn lock, OS layout, backlight, Easy-Switch, and
+        // disabled-key settings are cards on the Device tab, not extra tabs.
+        // The keypad (kind Numpad, a measured 0x1b04 table, no pointer
+        // sensor) is configured on Keys too, and a key can open the Actions
+        // Ring, so the ring editor follows it.
+        "mx-mechanical-mini-mac-001" | "mx-keys-s-001" | "mx-creative-keypad-001" => {
+            vec![DetailTab::Keys, DetailTab::ActionsRing, DetailTab::Device]
+        }
+        // The G915 and G512 are the same kind of keyboard. The G915's RGB
+        // effect engine (0x8071) and per-key lighting (0x8081) add the
+        // Lighting tab; the G512 reaches it through the older 0x8070 and
+        // 0x8080 pair.
+        "g512-001" | "g915-001" => vec![
+            DetailTab::Keys,
+            DetailTab::ActionsRing,
+            DetailTab::Lighting,
+            DetailTab::Device,
+        ],
+        id => panic!("{id}: add reviewed desktop panel expectations"),
     }
 }
