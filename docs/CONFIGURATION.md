@@ -208,9 +208,17 @@ Common device fields are:
   choose it from Recent applications to use the identifier the agent observed.
   Identifiers differ between platforms, so a profile keyed by one of them does
   not match on another. Key the profile `app:<alias>` instead to share it
-  across platforms (see [Application aliases](#application-aliases)). An
-  overlay holds one action per button; gesture-direction maps live in
-  `bindings`
+  across platforms (see [Application aliases](#application-aliases)). On Linux,
+  X11, XWayland, GNOME, and KDE Plasma all report `WM_CLASS` (Plasma reads
+  KWin's `resourceClass`). GNOME needs its
+  [companion extension](../crates/openlogi-hook/gnome-shell-extension/README.md).
+  KDE Plasma needs the
+  [companion KWin script](../crates/openlogi-hook/kwin-script/README.md); without
+  it, and on any other Wayland compositor, only XWayland windows match and a
+  native Wayland window has no per-app profile. wlroots compositors (sway,
+  Hyprland) report the xdg-shell `app_id` instead, which does not match a
+  `WM_CLASS` key. An overlay holds one action per button; gesture-direction
+  maps live in `bindings`
 - `gshift_bindings` for G-series mice: the G-Shift layer, one action per
   button, for example `G7 = "Copy"`. While a button bound to `GShift` is held,
   a button in this layer runs its layer action; a button the layer leaves out
