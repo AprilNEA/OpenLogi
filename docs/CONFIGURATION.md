@@ -26,6 +26,10 @@ config from loading instead of silently selecting a default or disappearing on
 the next save. The GUI then opens in read-only mode and shows the exact TOML
 error. Fix the file and relaunch OpenLogi.
 
+After editing by hand, run `openlogi config check` to validate the current
+profile's file before reloading it. Pass a path to check a different file.
+The check runs offline and leaves the file unchanged.
+
 If the file changes in an editor while the GUI is open, the next GUI save is
 refused rather than overwriting the external edit. Relaunch to load that
 revision. Opening the GUI also tells the resident agent to reload the current
