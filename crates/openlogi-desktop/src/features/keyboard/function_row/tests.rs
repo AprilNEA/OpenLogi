@@ -569,6 +569,7 @@ fn cards_sit_straight_above_or_beside_their_keys_when_there_is_room() {
     let (img_w, img_h) = (700., 270.);
     let layout = callout_layout(&markers, img_w, img_h);
 
+    assert_eq!(layout.cards.len(), markers.len());
     assert_clean_callouts(&layout);
     for (i, &(x, _)) in markers.iter().enumerate().take(top_xs.len()) {
         let card = layout.cards[i];
@@ -578,11 +579,14 @@ fn cards_sit_straight_above_or_beside_their_keys_when_there_is_room() {
         );
         assert_eq!(layout.leaders[i].len(), 2, "leader {i} is not straight");
     }
-    for i in top_xs.len()..markers.len() {
-        assert!(
-            layout.cards[i].left >= img_w,
-            "card {i} is not beside the board"
-        );
+    for (i, card) in layout
+        .cards
+        .iter()
+        .enumerate()
+        .take(markers.len())
+        .skip(top_xs.len())
+    {
+        assert!(card.left >= img_w, "card {i} is not beside the board");
     }
     assert!(layout.pane_w > img_w);
     assert_eq!(layout.image_left, 0.);
