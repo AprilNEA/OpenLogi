@@ -1,0 +1,36 @@
+# Fork-only Windows check on GitHub-hosted runners.
+#
+# The upstream `ci.yml` / `build.yml` run on Namespace (`nscloud-*`) runners,
+# which this fork cannot use: those jobs stay queued forever here. This
+# workflow compiles and tests the crates this fork changes on `windows-latest`.
+name: Fork Windows check
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: fork-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: check + test (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: fork-windows
+      - name: Clippy (changed crates)
+        run: >
+          cargo clippy --all-targets
+          -p openlogi-core -p openlogi-ui -p openlogi-agent -p openlogi-desktop
+      - name: Tests (changed crates, desktop excluded as upstream does)
+        run: cargo test -p openlogi-core -p openlogi-ui -p openlogi-agent
