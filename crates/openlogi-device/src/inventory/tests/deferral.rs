@@ -15,7 +15,7 @@ fn settling_mixed_probe_verdicts_preserves_liveness_and_neutral_deferrals() {
         Some(known.clone()),
     );
     assert_eq!(healthy.inventory, Some(known.clone()));
-    assert!(!healthy.evict_channel);
+    assert!(!healthy.channel.retires());
 
     // Only real incomplete probes age the three-tick snapshot grace. A live
     // receiver resets the ordinary two-failure streak, but its fourth failed
@@ -43,7 +43,7 @@ fn settling_mixed_probe_verdicts_preserves_liveness_and_neutral_deferrals() {
             replay.then(|| known.clone()),
             "tick {tick}"
         );
-        assert_eq!(settled.evict_channel, evict, "tick {tick}");
+        assert_eq!(settled.channel.retires(), evict, "tick {tick}");
     }
 }
 

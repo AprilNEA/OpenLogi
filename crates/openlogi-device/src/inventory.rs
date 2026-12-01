@@ -17,7 +17,7 @@ use crate::ChannelRegistry;
 use crate::backend::{BackendError, HidBackend, NodeId, NodeInfo};
 use crate::channel::route::{DeviceRoute, find_receiver};
 use crate::pairing::ReceiverIdentityCache;
-use ledger::{NodeLedger, SettledNode};
+use ledger::{ChannelAction, NodeLedger, SettledNode};
 
 mod cache;
 mod channel_cache;
@@ -710,13 +710,12 @@ impl Enumerator {
             // really is dead times out again on the repair pass and is replaced
             // then, with the ledger replaying its last-good inventory
             // meanwhile, so nothing disappears from the GUI in between.
-            if settled.evict_channel {
+            if let ChannelAction::Retire(retirement) = settled.channel {
                 if let Some(registry) = &self.registry {
                     registry.remove_node(&node);
                 }
                 if self.channels.evict(&node) {
-                    self.ledger
-                        .record_eviction(&node, settled.raises_replacement_backoff);
+                    self.ledger.record_eviction(&node, retirement);
                     warn!("node probe keeps failing — retiring its channel before reopen");
                 }
             } else if let Some(registry) = &self.registry {

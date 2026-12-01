@@ -78,15 +78,46 @@ pub(crate) struct SettledNode {
     /// The inventory to report for the node: the live result, or the replayed
     /// last-good snapshot while the failure is within grace.
     pub inventory: Option<DeviceInventory>,
-    /// Whether the node's cached channel should be dropped so the next tick
-    /// reopens it. `true` once the current failure kind reaches its threshold,
-    /// so a persistently sick node keeps getting a fresh channel.
-    pub evict_channel: bool,
-    /// Whether a replacement channel opened after this eviction should count
-    /// toward [`MAX_REPLACEMENT_BACKOFF_DOUBLINGS`]. Unanswered probe and
-    /// arrival-replay evictions raise it; incomplete walks and channels that
-    /// never opened do not.
-    pub raises_replacement_backoff: bool,
+    /// What to do with the node's cached channel. A retirement comes once the
+    /// current failure kind reaches its threshold, so a persistently sick node
+    /// keeps getting a fresh channel.
+    pub channel: ChannelAction,
+}
+
+/// What a settled tick asks the enumerator to do with the node's channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChannelAction {
+    /// Keep the channel serving.
+    Keep,
+    /// Drop the channel so a later tick reopens the node, then report the
+    /// retirement through [`NodeLedger::record_eviction`].
+    Retire(Retirement),
+}
+
+impl ChannelAction {
+    /// Whether the channel should be dropped. Production code matches on
+    /// [`Self::Retire`] to get the [`Retirement`] it must report back.
+    #[cfg(test)]
+    pub(crate) const fn retires(self) -> bool {
+        matches!(self, Self::Retire(_))
+    }
+}
+
+/// Why a channel was retired, which decides the threshold its replacement is
+/// held to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Retirement {
+    /// Unanswered probes or arrival replays: the replacement counts toward
+    /// [`MAX_REPLACEMENT_BACKOFF_DOUBLINGS`].
+    Unanswered,
+    /// The node answered but its walk stayed incomplete: no backoff.
+    Incomplete,
+}
+
+impl Retirement {
+    const fn raises_backoff(self) -> bool {
+        matches!(self, Self::Unanswered)
+    }
 }
 
 /// Tracks each HID node's last completed inventory, bounded replay age, and
@@ -137,7 +168,7 @@ enum ChannelPhase {
     AwaitingReplacement {
         backoff: u8,
         /// Whether the replacement channel opened after this eviction should
-        /// increment [`Serving::backoff`].
+        /// increment the `backoff` it serves under.
         raise_backoff_on_open: bool,
     },
 }
@@ -323,11 +354,13 @@ impl<K: Eq + Hash + Clone> NodeLedger<K> {
     }
 
     /// Record that the enumerator retired the node's serving channel on this
-    /// ledger's [`SettledNode::evict_channel`] request, so the channel opened
-    /// in its place is held to a raised threshold.
-    pub fn record_eviction(&mut self, node: &K, raise_backoff: bool) {
+    /// ledger's [`ChannelAction::Retire`] request, so the channel opened in
+    /// its place is held to the threshold `retirement` calls for.
+    pub fn record_eviction(&mut self, node: &K, retirement: Retirement) {
         if let Some(counts) = self.failures.get_mut(node) {
-            counts.step(ChannelEvent::Retired { raise_backoff });
+            counts.step(ChannelEvent::Retired {
+                raise_backoff: retirement.raises_backoff(),
+            });
         }
     }
 
@@ -343,6 +376,7 @@ impl<K: Eq + Hash + Clone> NodeLedger<K> {
             None,
             ARRIVAL_REPLAY_EVICT_AFTER,
             FailureKind::ArrivalReplay,
+            Retirement::Unanswered,
         )
     }
 
@@ -354,11 +388,13 @@ impl<K: Eq + Hash + Clone> NodeLedger<K> {
         if let Some(counts) = self.failures.get_mut(node) {
             counts.channel = counts.channel.with_backoff_cleared();
         }
-        let mut settled = self.settle_failure(node, live, CHANNEL_EVICT_AFTER, FailureKind::Probe);
-        if settled.evict_channel {
-            settled.raises_replacement_backoff = false;
-        }
-        settled
+        self.settle_failure(
+            node,
+            live,
+            CHANNEL_EVICT_AFTER,
+            FailureKind::Probe,
+            Retirement::Incomplete,
+        )
     }
 
     /// Fold in a tick on which no channel served the node — it would not open,
@@ -376,8 +412,7 @@ impl<K: Eq + Hash + Clone> NodeLedger<K> {
         };
         SettledNode {
             inventory,
-            evict_channel: false,
-            raises_replacement_backoff: false,
+            channel: ChannelAction::Keep,
         }
     }
 
@@ -406,26 +441,38 @@ impl<K: Eq + Hash + Clone> NodeLedger<K> {
             };
             return SettledNode {
                 inventory,
-                evict_channel: false,
-                raises_replacement_backoff: false,
+                channel: ChannelAction::Keep,
             };
         }
 
-        self.settle_failure(node, live, CHANNEL_EVICT_AFTER, FailureKind::Probe)
+        self.settle_failure(
+            node,
+            live,
+            CHANNEL_EVICT_AFTER,
+            FailureKind::Probe,
+            Retirement::Unanswered,
+        )
     }
 
+    /// Count one failed check and decide the channel's fate: retired for
+    /// `retirement` once the count reaches the backed-off threshold.
     fn settle_failure(
         &mut self,
         node: &K,
         live: Option<DeviceInventory>,
         evict_after: u8,
         failure_kind: FailureKind,
+        retirement: Retirement,
     ) -> SettledNode {
         let counts = self.failures.entry(node.clone()).or_default();
         let channel_failures = counts.step(ChannelEvent::Failed(failure_kind));
         counts.publication_misses = counts.publication_misses.saturating_add(1);
-        let evict_channel =
-            channel_failures.is_some_and(|n| n >= counts.channel.evict_threshold(evict_after));
+        let channel =
+            if channel_failures.is_some_and(|n| n >= counts.channel.evict_threshold(evict_after)) {
+                ChannelAction::Retire(retirement)
+            } else {
+                ChannelAction::Keep
+            };
         let failed_replacements = counts.channel.backoff();
         let publication_misses = counts.publication_misses;
         let failure_kind = failure_kind.label();
@@ -454,11 +501,7 @@ impl<K: Eq + Hash + Clone> NodeLedger<K> {
             }
             live
         };
-        SettledNode {
-            inventory,
-            evict_channel,
-            raises_replacement_backoff: evict_channel,
-        }
+        SettledNode { inventory, channel }
     }
 
     /// Fold in a tick that never asked the node — another OpenLogi process
@@ -470,8 +513,7 @@ impl<K: Eq + Hash + Clone> NodeLedger<K> {
     pub fn defer(&self, node: &K) -> SettledNode {
         SettledNode {
             inventory: self.last_good.get(node).cloned(),
-            evict_channel: false,
-            raises_replacement_backoff: false,
+            channel: ChannelAction::Keep,
         }
     }
 
@@ -498,6 +540,56 @@ mod tests {
         ARRIVAL_REPLAY_EVICT_AFTER, CHANNEL_EVICT_AFTER, ChannelEvent, ChannelPhase, FailureKind,
         MAX_REPLACEMENT_BACKOFF_DOUBLINGS, NODE_MISS_GRACE, NodeLedger,
     };
+    use super::{ChannelAction, Retirement};
+
+    /// The action says why a channel goes, so the enumerator can only hand
+    /// back a retirement — never a "keep" — and the two can never disagree.
+    #[test]
+    fn a_settled_tick_names_why_the_channel_is_retired() {
+        let mut ledger = NodeLedger::default();
+        ledger.settle(&1, true, Some(inventory("keyboard")));
+        assert_eq!(ledger.settle(&1, false, None).channel, ChannelAction::Keep);
+        assert_eq!(
+            ledger.settle(&1, false, None).channel,
+            ChannelAction::Retire(Retirement::Unanswered)
+        );
+
+        let mut ledger = NodeLedger::default();
+        ledger.settle(&1, true, Some(inventory("bolt")));
+        assert_eq!(
+            ledger.settle_incomplete(&1, None).channel,
+            ChannelAction::Keep
+        );
+        assert_eq!(
+            ledger.settle_incomplete(&1, None).channel,
+            ChannelAction::Retire(Retirement::Incomplete)
+        );
+        assert_eq!(
+            ledger.settle_without_channel(&1).channel,
+            ChannelAction::Keep
+        );
+        assert_eq!(ledger.defer(&1).channel, ChannelAction::Keep);
+    }
+
+    /// Only a retirement for unanswered failures raises the threshold the
+    /// replacement is held to.
+    #[test]
+    fn only_an_unanswered_retirement_raises_the_replacement_threshold() {
+        for (retirement, threshold) in [
+            (Retirement::Unanswered, u16::from(CHANNEL_EVICT_AFTER) * 2),
+            (Retirement::Incomplete, u16::from(CHANNEL_EVICT_AFTER)),
+        ] {
+            let mut ledger = NodeLedger::default();
+            ledger.settle(&1, true, Some(inventory("keyboard")));
+            ledger.settle(&1, false, None);
+            ledger.record_eviction(&1, retirement);
+            assert_eq!(
+                failures_until_eviction(&mut ledger),
+                threshold,
+                "{retirement:?}"
+            );
+        }
+    }
 
     fn inventory(name: &str) -> DeviceInventory {
         DeviceInventory {
@@ -563,7 +655,7 @@ mod tests {
         for _ in 1..ARRIVAL_REPLAY_EVICT_AFTER {
             let retained = ledger.settle_arrival_replay_failure(&1);
             assert_eq!(receiver_name(retained.inventory.as_ref()), Some("unifying"));
-            assert!(!retained.evict_channel);
+            assert!(!retained.channel.retires());
         }
     }
 
@@ -577,7 +669,7 @@ mod tests {
 
         let exhausted = ledger.settle_arrival_replay_failure(&1);
 
-        assert!(exhausted.evict_channel);
+        assert!(exhausted.channel.retires());
         assert!(exhausted.inventory.is_none());
     }
 
@@ -592,7 +684,7 @@ mod tests {
         let retiring = ledger.settle(&1, false, None);
 
         assert!(retiring.inventory.is_none());
-        assert!(!retiring.evict_channel);
+        assert!(!retiring.channel.retires());
     }
 
     #[test]
@@ -606,7 +698,7 @@ mod tests {
 
         let retained = ledger.settle_arrival_replay_failure(&1);
 
-        assert!(!retained.evict_channel);
+        assert!(!retained.channel.retires());
         assert_eq!(receiver_name(retained.inventory.as_ref()), Some("unifying"));
     }
 
@@ -619,13 +711,13 @@ mod tests {
 
         let first_probe_timeout = ledger.settle(&1, false, None);
 
-        assert!(!first_probe_timeout.evict_channel);
+        assert!(!first_probe_timeout.channel.retires());
         assert_eq!(
             receiver_name(first_probe_timeout.inventory.as_ref()),
             Some("unifying")
         );
         assert!(
-            ledger.settle(&1, false, None).evict_channel,
+            ledger.settle(&1, false, None).channel.retires(),
             "ordinary failures still retire on their own second consecutive tick"
         );
     }
@@ -635,13 +727,13 @@ mod tests {
         let mut ledger = NodeLedger::default();
         ledger.settle(&1, true, Some(inventory("unifying")));
         for _ in 1..ARRIVAL_REPLAY_EVICT_AFTER {
-            assert!(!ledger.settle_arrival_replay_failure(&1).evict_channel);
-            assert!(!ledger.settle(&1, false, None).evict_channel);
+            assert!(!ledger.settle_arrival_replay_failure(&1).channel.retires());
+            assert!(!ledger.settle(&1, false, None).channel.retires());
         }
 
         let exhausted = ledger.settle_arrival_replay_failure(&1);
 
-        assert!(exhausted.evict_channel);
+        assert!(exhausted.channel.retires());
         assert!(exhausted.inventory.is_none());
     }
 
@@ -652,9 +744,9 @@ mod tests {
         for _ in 0..ARRIVAL_REPLAY_EVICT_AFTER - 1 {
             ledger.settle_arrival_replay_failure(&1);
         }
-        assert!(!ledger.settle(&1, false, None).evict_channel);
+        assert!(!ledger.settle(&1, false, None).channel.retires());
         let retired = ledger.settle(&1, false, None);
-        assert!(retired.evict_channel);
+        assert!(retired.channel.retires());
         assert!(retired.inventory.is_none());
 
         for _ in 0..=NODE_MISS_GRACE {
@@ -668,7 +760,7 @@ mod tests {
         ledger.reset_channel_failures_after_open(&1);
         let replacement_failure = ledger.settle_arrival_replay_failure(&1);
 
-        assert!(!replacement_failure.evict_channel);
+        assert!(!replacement_failure.channel.retires());
         assert!(replacement_failure.inventory.is_none());
     }
 
@@ -683,8 +775,8 @@ mod tests {
             loop {
                 let settled = ledger.settle(&1, false, None);
                 published.push(settled.inventory.is_some());
-                if settled.evict_channel {
-                    ledger.record_eviction(&1, true);
+                if settled.channel.retires() {
+                    ledger.record_eviction(&1, Retirement::Unanswered);
                     break;
                 }
             }
@@ -705,8 +797,8 @@ mod tests {
     fn failures_until_eviction(ledger: &mut NodeLedger<i32>) -> u16 {
         ledger.reset_channel_failures_after_open(&1);
         for failures in 1..=u16::from(u8::MAX) {
-            if ledger.settle(&1, false, None).evict_channel {
-                ledger.record_eviction(&1, true);
+            if ledger.settle(&1, false, None).channel.retires() {
+                ledger.record_eviction(&1, Retirement::Unanswered);
                 return failures;
             }
         }
@@ -758,7 +850,7 @@ mod tests {
     fn an_open_without_a_failed_predecessor_keeps_the_base_threshold() {
         let mut ledger = NodeLedger::default();
         ledger.settle(&1, true, Some(inventory("craft")));
-        assert!(!ledger.settle(&1, false, None).evict_channel);
+        assert!(!ledger.settle(&1, false, None).channel.retires());
 
         ledger.reset_channel_failures_after_open(&1);
         ledger.reset_channel_failures_after_open(&1);
@@ -859,9 +951,9 @@ mod tests {
     fn a_duplicate_retirement_is_refused() {
         let mut ledger = NodeLedger::default();
         ledger.settle(&1, true, Some(inventory("craft")));
-        while !ledger.settle(&1, false, None).evict_channel {}
-        ledger.record_eviction(&1, true);
-        ledger.record_eviction(&1, true);
+        while !ledger.settle(&1, false, None).channel.retires() {}
+        ledger.record_eviction(&1, Retirement::Unanswered);
+        ledger.record_eviction(&1, Retirement::Unanswered);
 
         assert_eq!(
             failures_until_eviction(&mut ledger),
@@ -875,8 +967,8 @@ mod tests {
     fn a_duplicate_replacement_open_is_refused() {
         let mut ledger = NodeLedger::default();
         ledger.settle(&1, true, Some(inventory("craft")));
-        while !ledger.settle(&1, false, None).evict_channel {}
-        ledger.record_eviction(&1, true);
+        while !ledger.settle(&1, false, None).channel.retires() {}
+        ledger.record_eviction(&1, Retirement::Unanswered);
         ledger.reset_channel_failures_after_open(&1);
 
         assert_eq!(
@@ -892,12 +984,12 @@ mod tests {
     fn failures_while_awaiting_a_replacement_request_no_eviction() {
         let mut ledger = NodeLedger::default();
         ledger.settle(&1, true, Some(inventory("craft")));
-        while !ledger.settle(&1, false, None).evict_channel {}
-        ledger.record_eviction(&1, true);
+        while !ledger.settle(&1, false, None).channel.retires() {}
+        ledger.record_eviction(&1, Retirement::Unanswered);
 
         for _ in 0..u16::from(CHANNEL_EVICT_AFTER) * 8 {
-            assert!(!ledger.settle(&1, false, None).evict_channel);
-            assert!(!ledger.settle_arrival_replay_failure(&1).evict_channel);
+            assert!(!ledger.settle(&1, false, None).channel.retires());
+            assert!(!ledger.settle_arrival_replay_failure(&1).channel.retires());
         }
     }
 
@@ -909,12 +1001,12 @@ mod tests {
         for _ in 1..ARRIVAL_REPLAY_EVICT_AFTER {
             ledger.settle_arrival_replay_failure(&1);
         }
-        assert!(ledger.settle_arrival_replay_failure(&1).evict_channel);
-        ledger.record_eviction(&1, true);
+        assert!(ledger.settle_arrival_replay_failure(&1).channel.retires());
+        ledger.record_eviction(&1, Retirement::Unanswered);
 
         ledger.reset_channel_failures_after_open(&1);
         let mut failures = 0;
-        while !ledger.settle_arrival_replay_failure(&1).evict_channel {
+        while !ledger.settle_arrival_replay_failure(&1).channel.retires() {
             failures += 1;
         }
 
@@ -928,13 +1020,13 @@ mod tests {
         for i in 1..=NODE_MISS_GRACE + 2 {
             let settled = ledger.settle(&1, false, None);
             assert_eq!(
-                settled.evict_channel,
+                settled.channel.retires(),
                 i >= CHANNEL_EVICT_AFTER,
                 "tick {i}: eviction starts at the threshold and keeps firing"
             );
         }
         let recovered = ledger.settle(&1, true, Some(inventory("bolt")));
-        assert!(!recovered.evict_channel);
+        assert!(!recovered.channel.retires());
     }
 
     /// A receiver probe that burns its whole budget arrives here as one
@@ -950,10 +1042,10 @@ mod tests {
 
         let first = ledger.settle(&1, false, None);
 
-        assert!(!first.evict_channel);
+        assert!(!first.channel.retires());
         assert_eq!(receiver_name(first.inventory.as_ref()), Some("bolt"));
         assert!(
-            ledger.settle(&1, false, None).evict_channel,
+            ledger.settle(&1, false, None).channel.retires(),
             "a node that keeps failing is still replaced on the next tick"
         );
     }
@@ -966,16 +1058,16 @@ mod tests {
     fn deferred_ticks_replay_without_counting_toward_eviction() {
         let mut ledger = NodeLedger::default();
         ledger.settle(&1, true, Some(inventory("bolt")));
-        assert!(!ledger.settle(&1, false, None).evict_channel);
+        assert!(!ledger.settle(&1, false, None).channel.retires());
 
         for _ in 0..NODE_MISS_GRACE + 2 {
             let deferred = ledger.defer(&1);
-            assert!(!deferred.evict_channel, "a deferred tick never evicts");
+            assert!(!deferred.channel.retires(), "a deferred tick never evicts");
             assert_eq!(receiver_name(deferred.inventory.as_ref()), Some("bolt"));
         }
 
         assert!(
-            ledger.settle(&1, false, None).evict_channel,
+            ledger.settle(&1, false, None).channel.retires(),
             "the second real failure still evicts: deferrals left the count at one"
         );
     }

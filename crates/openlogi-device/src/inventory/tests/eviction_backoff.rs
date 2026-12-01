@@ -2,7 +2,7 @@
 //! that went unanswered, never a missing channel or a receiver that answered.
 
 use super::*;
-use crate::inventory::ledger::NodeLedger;
+use crate::inventory::ledger::{ChannelAction, NodeLedger};
 
 const NODE: i32 = 1;
 
@@ -11,8 +11,8 @@ fn failures_until_eviction(ledger: &mut NodeLedger<i32>) -> usize {
     (1..=usize::from(u8::MAX))
         .find(|_| {
             let settled = ledger.settle(&NODE, false, None);
-            if settled.evict_channel {
-                ledger.record_eviction(&NODE, settled.raises_replacement_backoff);
+            if let ChannelAction::Retire(retirement) = settled.channel {
+                ledger.record_eviction(&NODE, retirement);
                 true
             } else {
                 false
@@ -76,11 +76,11 @@ fn incomplete_walks_still_retire_at_the_base_threshold() {
     let first = walk();
     let first = settle_probe(&mut ledger, &NODE, first.verdict, first.inventory);
     assert_eq!(first.inventory, Some(known));
-    assert!(!first.evict_channel);
+    assert!(!first.channel.retires());
 
     let second = walk();
     let second = settle_probe(&mut ledger, &NODE, second.verdict, second.inventory);
-    assert!(second.evict_channel);
+    assert!(second.channel.retires());
 
     ledger.reset_channel_failures_after_open(&NODE);
     assert_eq!(
