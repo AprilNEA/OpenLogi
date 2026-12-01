@@ -5,6 +5,48 @@ use super::*;
 const GESTURE: &[u16] = &[reprog_controls::GESTURE_BUTTON_CID];
 
 #[test]
+fn travel_after_the_commit_is_reported_until_release() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut acc = CaptureAccum::default();
+    let xy = |dx, dy| RawControlEvent::RawXy { dx, dy };
+    handle_reprog(&mut acc, press(), GESTURE, &[], &[], &tx);
+    stale_report(&mut acc, &tx);
+    acc.backdate_hold_for_test();
+    handle_reprog(&mut acc, xy(-140, 2), GESTURE, &[], &[], &tx);
+    handle_reprog(&mut acc, xy(-12, 1), GESTURE, &[], &[], &tx);
+    handle_reprog(&mut acc, xy(5, -3), GESTURE, &[], &[], &tx);
+    handle_reprog(&mut acc, xy(90, 0), GESTURE, &[], &[], &tx);
+    handle_reprog(&mut acc, release(), GESTURE, &[], &[], &tx);
+    handle_reprog(&mut acc, xy(-40, 0), GESTURE, &[], &[], &tx);
+    let received: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    assert_eq!(
+        received,
+        [
+            CapturedInput::ButtonDown(ButtonId::GestureButton),
+            CapturedInput::Gesture(ButtonId::GestureButton, GestureDirection::Left),
+            CapturedInput::GestureTravel {
+                button: ButtonId::GestureButton,
+                dx: -12,
+                dy: 1
+            },
+            CapturedInput::GestureTravel {
+                button: ButtonId::GestureButton,
+                dx: 5,
+                dy: -3
+            },
+            CapturedInput::GestureTravel {
+                button: ButtonId::GestureButton,
+                dx: 90,
+                dy: 0
+            },
+            CapturedInput::Gesture(ButtonId::GestureButton, GestureDirection::Right),
+            CapturedInput::ButtonUp(ButtonId::GestureButton),
+        ],
+        "report travel before a chained gesture and never before the first commit or after release"
+    );
+}
+
+#[test]
 fn alternate_gesture_control_delivers_click_and_swipe() {
     for swipe in [false, true] {
         let (tx, mut rx) = mpsc::unbounded_channel();

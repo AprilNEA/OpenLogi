@@ -347,6 +347,13 @@ pub(crate) enum ButtonRuntimeEvent {
         press: ActivePress,
         action: Action,
     },
+    /// A desktop swipe admitted by an active gesture press whose source keeps
+    /// reporting travel until release. The source ends it, not this lifecycle.
+    SwipeStarted {
+        press: ActivePress,
+        action: Action,
+        travel: openlogi_inject::DesktopSwipeTravel,
+    },
 }
 
 /// Inputs cannot represent `Up + action` or a source-authored `Cancel`.
@@ -364,6 +371,11 @@ enum ButtonInput {
     /// The wheel moved while the press `token` was down.
     WheelWhilePressed {
         token: PressToken,
+    },
+    SwipeWhilePressed {
+        token: PressToken,
+        action: Action,
+        travel: openlogi_inject::DesktopSwipeTravel,
     },
 }
 
@@ -637,6 +649,26 @@ impl ButtonInputHandle {
             ButtonInput::TriggerWhilePressed {
                 token: token.clone(),
                 action: action.clone(),
+            },
+        )
+    }
+
+    pub(crate) fn try_swipe_while_pressed(
+        &self,
+        token: &PressToken,
+        action: &Action,
+        travel: openlogi_inject::DesktopSwipeTravel,
+    ) -> bool {
+        let generation = self.generation.load(Ordering::Acquire);
+        if token.generation != generation {
+            return false;
+        }
+        self.try_input(
+            generation,
+            ButtonInput::SwipeWhilePressed {
+                token: token.clone(),
+                action: action.clone(),
+                travel,
             },
         )
     }

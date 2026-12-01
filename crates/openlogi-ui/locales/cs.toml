@@ -85,6 +85,8 @@ lock_key_notifications_description = "Krátce zobrazit na obrazovce, když kláv
 lock_key_notifications_description_macos = "Krátce zobrazit na obrazovce, když klávesnice zapne nebo vypne Caps Lock."
 animate_desktop_switch = "Animovat přepínání ploch"
 animate_desktop_switch_description = "Předchozí plocha a Další plocha se na sousední plochu přesunou posunem, jako při přejetí třemi prsty. Po vypnutí se plochy přepínají okamžitě."
+follow_hand_on_desktop_swipes = "Follow hand on desktop swipes"
+follow_hand_on_desktop_swipes_description = "Drag the desktop using a gesture bound to Previous Desktop or Next Desktop. Requires macOS 27 or later, desktop switch animations, and a known mouse DPI."
 openlogi = "OpenLogi"
 
 [device]

@@ -85,6 +85,8 @@ lock_key_notifications_description = "Vis kort på skærmen, når et tastatur sl
 lock_key_notifications_description_macos = "Vis kort på skærmen, når et tastatur slår Caps Lock til eller fra."
 animate_desktop_switch = "Animer skift af skrivebord"
 animate_desktop_switch_description = "Forrige skrivebord og Næste skrivebord glider over til skrivebordet ved siden af, som et stryg med tre fingre. Slå fra for at skifte med det samme."
+follow_hand_on_desktop_swipes = "Follow hand on desktop swipes"
+follow_hand_on_desktop_swipes_description = "Drag the desktop using a gesture bound to Previous Desktop or Next Desktop. Requires macOS 27 or later, desktop switch animations, and a known mouse DPI."
 openlogi = "OpenLogi"
 
 [device]

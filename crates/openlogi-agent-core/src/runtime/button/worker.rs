@@ -242,7 +242,7 @@ fn emit_settled_events(
                 matches!(press.behavior, PressBehavior::LongPressFired)
                     && due_presses.contains(press.token())
             }
-            ButtonRuntimeEvent::Started(_) => false,
+            ButtonRuntimeEvent::Started(_) | ButtonRuntimeEvent::SwipeStarted { .. } => false,
         });
     for event in deadline_events.into_iter().chain(ordered_events) {
         emit(event);
@@ -319,6 +319,19 @@ pub(super) fn process_input(
             }
         }
         ButtonInput::WheelWhilePressed { token } => state.wheel_moved(&token),
+        ButtonInput::SwipeWhilePressed {
+            token,
+            action,
+            travel,
+        } => {
+            if let Some(press) = state.active(&token).cloned() {
+                emit(ButtonRuntimeEvent::SwipeStarted {
+                    press,
+                    action,
+                    travel,
+                });
+            }
+        }
     }
 }
 

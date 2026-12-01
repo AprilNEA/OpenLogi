@@ -67,6 +67,8 @@ pub struct DispatchPlan {
     /// On Windows the OS hook remains a passive fallback; these maps also
     /// remain available while an old diversion is draining.
     pub side_gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
+    /// Whether desktop-switch gestures can track the mouse on a supported OS.
+    pub(crate) follow_hand_on_desktop_swipes: bool,
     /// This device's effective thumb-wheel sensitivity (device override or the
     /// app-wide default).
     pub thumbwheel_sensitivity: ThumbwheelSensitivity,
@@ -441,6 +443,8 @@ pub fn plan_for_device(
             bindings,
             gesture_bindings,
             side_gesture_bindings,
+            follow_hand_on_desktop_swipes: config.app_settings.animate_desktop_switch
+                && config.app_settings.follow_hand_on_desktop_swipes,
             thumbwheel_sensitivity,
             invert_wheel: false,
             momentum: config.momentum_scrolling(config_key),
@@ -465,6 +469,22 @@ mod tests {
             receiver_uid: "cafe".into(),
             slot: 2,
         }
+    }
+
+    #[test]
+    fn following_desktop_swipes_require_opt_in_and_animation() {
+        let mut config = Config::default();
+        let dispatch = |config: &Config| plan_for_device(config, "mouse", route(), None, 0, true);
+        let default = dispatch(&config);
+        assert!(!default.dispatch.follow_hand_on_desktop_swipes);
+
+        config.app_settings.follow_hand_on_desktop_swipes = true;
+        let opted_in = dispatch(&config);
+        assert!(opted_in.dispatch.follow_hand_on_desktop_swipes);
+        assert_eq!(opted_in.target, default.target, "no HID rearm required");
+
+        config.app_settings.animate_desktop_switch = false;
+        assert!(!dispatch(&config).dispatch.follow_hand_on_desktop_swipes);
     }
 
     /// Only a plan that hands its main wheel to capture marks that wheel as

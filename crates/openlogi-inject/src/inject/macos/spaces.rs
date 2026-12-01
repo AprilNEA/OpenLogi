@@ -11,6 +11,7 @@
 //! No Dock injection, cursor warp, focus click, or symbolic-hotkey mutation.
 
 use std::ffi::{c_int, c_void};
+use std::num::NonZeroU16;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, mpsc};
@@ -34,6 +35,7 @@ use objc2_foundation::{
 };
 
 use super::super::DesktopSwitch;
+use super::super::desktop_swipe::{Phase, Posted, SwipeSequence, TICK};
 use super::super::space_switch::{
     self, Backend, Direction, Failure, Lease, Pace, PostGate, SlideFrame, SlidePhase, SpaceState,
 };
@@ -103,6 +105,122 @@ fn start(direction: Direction) {
     if let Err(error) = result {
         tracing::warn!(?error, "Space switch preparation failed — no retry");
     }
+}
+
+/// Whether this macOS can be driven through a swipe that follows the hand.
+/// Only the `IOHIDEvent`-backed encoding has been exercised with intermediate
+/// progress; older systems keep the one-shot switch.
+pub(super) fn follows_hand() -> bool {
+    *DOCK_SWIPE_LAYOUT == DockSwipeLayout::HidEvent
+}
+
+/// Start a swipe toward `direction` that tracks the physical hold. `false` when another switch is in flight or the swipe cannot be
+/// prepared; nothing has been posted then.
+pub(in crate::inject) fn follow_desktop_swipe(
+    direction: Direction,
+    travel: mpsc::Receiver<Option<i32>>,
+    dpi: NonZeroU16,
+) -> bool {
+    let Some(lease) = Lease::acquire(&BUSY) else {
+        tracing::debug!(?direction, "Space switch already pending — swipe skipped");
+        return false;
+    };
+    let Some(display_id) = cursor_display() else {
+        tracing::warn!(?direction, "desktop swipe: cursor display unavailable");
+        return false;
+    };
+    let Some(encoder) = HidSwipeEncoder::new(natural_scrolling()) else {
+        tracing::warn!(?direction, "desktop swipe: event encoding unavailable");
+        return false;
+    };
+    std::thread::Builder::new()
+        .name("openlogi-swipe".into())
+        .spawn(move || {
+            let _lease = lease;
+            autoreleasepool(|_| {
+                let target = Native::new(display_id, DesktopSwitch::Animated)
+                    .and_then(|mut native| native.state()?.target(direction));
+                if !matches!(target, Ok(Some(_))) || cursor_display() != Some(display_id) {
+                    tracing::debug!(
+                        display_id,
+                        ?direction,
+                        ?target,
+                        "desktop swipe target unavailable"
+                    );
+                    return;
+                }
+                let terminal = follow(&encoder, direction, &travel, dpi);
+                tracing::debug!(?direction, ?terminal, "desktop swipe finished");
+            });
+        })
+        .map_err(|error| tracing::warn!(%error, "desktop swipe worker unavailable"))
+        .is_ok()
+}
+
+/// Ends the Dock's gesture if the worker unwinds between its opening and
+/// terminal events; a gesture left open would hold the Dock mid-swipe.
+struct OpenSwipe<'a> {
+    encoder: &'a HidSwipeEncoder,
+    sign: f64,
+    open: bool,
+}
+
+impl OpenSwipe<'_> {
+    fn post(&mut self, posted: Posted) {
+        // Allocation failure skips one update; the terminal event is retried
+        // from `Drop` as a cancellation.
+        if let Some(event) = self.encoder.event(posted, self.sign) {
+            CGEvent::post(CGEventTapLocation::SessionEventTap, Some(&event));
+            self.open = !matches!(posted.phase, Phase::Ended | Phase::Cancelled);
+        }
+    }
+}
+
+impl Drop for OpenSwipe<'_> {
+    fn drop(&mut self) {
+        if self.open {
+            self.post(Posted {
+                phase: Phase::Cancelled,
+                progress: 0.0,
+                velocity: None,
+            });
+        }
+    }
+}
+
+fn follow(
+    encoder: &HidSwipeEncoder,
+    direction: Direction,
+    travel: &mpsc::Receiver<Option<i32>>,
+    dpi: NonZeroU16,
+) -> Phase {
+    let mut sequence = SwipeSequence::new(dpi);
+    let mut swipe = OpenSwipe {
+        encoder,
+        sign: direction.sign(),
+        open: false,
+    };
+    swipe.post(SwipeSequence::BEGIN);
+    if !swipe.open {
+        return Phase::Cancelled;
+    }
+    let mut next_tick = Instant::now() + TICK;
+    let terminal = loop {
+        match travel.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
+            Ok(Some(along)) => sequence.travel(along),
+            Ok(None) => break sequence.finish(),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // A late wake-up posts one update, not a burst of stale ones.
+                next_tick = (next_tick + TICK).max(Instant::now());
+                if let Some(posted) = sequence.tick() {
+                    swipe.post(posted);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break sequence.cancel(),
+        }
+    };
+    swipe.post(terminal);
+    terminal.phase
 }
 
 fn cursor_display() -> Option<u32> {
@@ -387,14 +505,14 @@ fn swipe_events(direction: Direction) -> Option<[CFRetained<CGEvent>; 2]> {
 }
 
 fn field_swipe_events(direction: Direction) -> Option<[CFRetained<CGEvent>; 2]> {
-    let make = |phase| {
+    let make = |posted: Posted| {
         let event = CGEvent::new(None)?;
         // Establish the private DockControl type before setting its fields,
         // as required by CGEventSetIntegerValueField's API contract. This is
         // type 30 (also private field 55), not the generic Gesture type 29.
         CGEvent::set_type(Some(&event), CGEventType(30));
         // DockSwipe HID kind, horizontal motion, and balanced gesture phases.
-        for (field, value) in [(110, 23), (123, 1), (132, phase)] {
+        for (field, value) in [(110, 23), (123, 1), (132, i64::from(posted.phase as u8))] {
             CGEvent::set_integer_value_field(Some(&event), CGEventField(field), value);
         }
         CGEvent::set_integer_value_field(
@@ -402,13 +520,24 @@ fn field_swipe_events(direction: Direction) -> Option<[CFRetained<CGEvent>; 2]> 
             CGEventField::EventSourceUserData,
             super::super::SYNTHETIC_EVENT_USER_DATA,
         );
-        CGEvent::set_double_value_field(Some(&event), CGEventField(124), direction.sign());
-        CGEvent::set_double_value_field(Some(&event), CGEventField(129), direction.sign() * 9999.0);
+        CGEvent::set_double_value_field(
+            Some(&event),
+            CGEventField(124),
+            direction.sign() * posted.progress,
+        );
+        if let Some(velocity) = posted.velocity {
+            CGEvent::set_double_value_field(
+                Some(&event),
+                CGEventField(129),
+                direction.sign() * velocity,
+            );
+        }
         Some(event)
     };
     // Prepare both phases before posting either: allocation failure cannot
     // leave an unterminated gesture. Send exactly one adjacent-Space swipe.
-    Some([make(1)?, make(4)?])
+    let [began, ended] = Posted::ONE_SHOT;
+    Some([make(began)?, make(ended)?])
 }
 
 /// The events of a slide in `direction`, each with its time from the first.
@@ -513,39 +642,39 @@ pub(in crate::inject) fn natural_scrolling() -> bool {
     defaults.objectForKey(key).is_none() || defaults.boolForKey(key)
 }
 
-/// Builds macOS 27's Dock swipes. macOS 27 reads an `IOHIDEvent` attached to
-/// the event instead of its private fields.
-struct HidSwipe {
+/// Builds the `IOHIDEvent`-backed swipe events macOS 27 reads instead of the
+/// event's private fields, with progress and velocity signed the other way
+/// round.
+struct HidSwipeEncoder {
     class: &'static AnyClass,
-    attach: SetHidEvent,
-    /// macOS 27 reads the swipe's sign the opposite way from the legacy
-    /// field-based encoding, and only when natural scrolling is on (the
-    /// default): with it off, Next/Previous are inverted (#1703, reported
-    /// against two displays and 13/13 swipes on macOS 27.0.1).
-    flip: f64,
+    set_hid: SetHidEvent,
+    sign: f64,
 }
 
-impl HidSwipe {
+impl HidSwipeEncoder {
     fn new(natural: bool) -> Option<Self> {
         let class = AnyClass::get(c"HIDEvent")?;
-        let attach = app_services::sky_light_symbol(c"SLEventSetIOHIDEvent")?;
+        let set_hid = app_services::sky_light_symbol(c"SLEventSetIOHIDEvent")?;
         // SAFETY: the resolved SPI has the `void(CGEventRef, IOHIDEventRef)` ABI.
-        let attach = unsafe { std::mem::transmute::<*mut c_void, SetHidEvent>(attach) };
-        let flip = if natural { -1.0 } else { 1.0 };
+        let set_hid = unsafe { std::mem::transmute::<*mut c_void, SetHidEvent>(set_hid) };
+        // macOS 27 reads the swipe's sign the opposite way from the legacy
+        // field-based encoding, and only when natural scrolling is on (the
+        // default): with it off, Next/Previous are inverted (#1703, reported
+        // against two displays and 13/13 swipes on macOS 27.0.1).
+        let sign = if natural { -1.0 } else { 1.0 };
         Some(Self {
             class,
-            attach,
-            flip,
+            set_hid,
+            sign,
         })
     }
 
-    /// A swipe event at `progress`, signed the way the private fields sign it.
-    fn event(&self, phase: u32, progress: f64) -> Option<CFRetained<CGEvent>> {
-        let hid = dock_swipe_hid_event(self.class, phase, self.flip * progress)?;
+    fn event(&self, posted: Posted, direction_sign: f64) -> Option<CFRetained<CGEvent>> {
+        let hid = dock_swipe_hid_event(self.class, posted, self.sign * direction_sign)?;
         let event = CGEvent::new(None)?;
         CGEvent::set_type(Some(&event), CGEventType(30));
         // SAFETY: both objects are live; SkyLight retains the HID event.
-        unsafe { (self.attach)(&raw const *event, Retained::as_ptr(&hid).cast()) };
+        unsafe { (self.set_hid)(&raw const *event, Retained::as_ptr(&hid).cast()) };
         CGEvent::set_integer_value_field(
             Some(&event),
             CGEventField::EventSourceUserData,
@@ -555,42 +684,47 @@ impl HidSwipe {
     }
 }
 
-/// macOS 27's instant switch: Began and Ended at full travel.
 fn hid_swipe_events(direction: Direction, natural: bool) -> Option<[CFRetained<CGEvent>; 2]> {
-    let swipe = HidSwipe::new(natural)?;
-    Some([
-        swipe.event(1, direction.sign())?,
-        swipe.event(4, direction.sign())?,
-    ])
+    let encoder = HidSwipeEncoder::new(natural)?;
+    let [began, ended] = Posted::ONE_SHOT;
+    let sign = direction.sign();
+    Some([encoder.event(began, sign)?, encoder.event(ended, sign)?])
 }
 
-/// macOS 27's slide: every frame carries its cumulative progress in the
-/// attached event, as Mac Mouse Fix posts its three-finger swipes on macOS 27.
 fn hid_slide_events(
     frames: &[SlideFrame],
     natural: bool,
 ) -> Option<Vec<(Duration, CFRetained<CGEvent>)>> {
-    let swipe = HidSwipe::new(natural)?;
+    let encoder = HidSwipeEncoder::new(natural)?;
     frames
         .iter()
         .map(|frame| {
-            Some((
-                frame.at,
-                swipe.event(slide_phase(frame.phase), frame.progress)?,
-            ))
+            let phase = match frame.phase {
+                SlidePhase::Began => Phase::Began,
+                SlidePhase::Changed => Phase::Changed,
+                SlidePhase::Ended => Phase::Ended,
+            };
+            let posted = Posted {
+                phase,
+                progress: frame.progress,
+                velocity: (phase == Phase::Ended).then(|| frame.progress.signum() * 9999.0),
+            };
+            Some((frame.at, encoder.event(posted, 1.0)?))
         })
         .collect()
 }
 
-/// macOS 27 requires a velocity child on the end phase of a DockSwipe; it
-/// points the way `progress` does. Private fields follow Mac Mouse Fix's event
-/// investigation: <https://github.com/noah-nuebling/mac-mouse-fix/commit/f92d2d53a>.
+/// macOS 27 requires a velocity child on the end phase of a DockSwipe.
+/// Private fields follow Mac Mouse Fix's event investigation:
+/// <https://github.com/noah-nuebling/mac-mouse-fix/commit/f92d2d53a>.
 fn dock_swipe_hid_event(
     class: &AnyClass,
-    phase: u32,
-    progress: f64,
+    posted: Posted,
+    sign: f64,
 ) -> Option<Retained<AnyObject>> {
     let hid = hid_event(class, HID_TYPE_DOCK_SWIPE)?;
+    let phase = u32::from(posted.phase as u8);
+    let progress = sign * posted.progress;
     // SAFETY: private `HIDEvent` setters taking (u32), (NSInteger, u32),
     // (double, u32) and (HIDEvent) respectively.
     unsafe {
@@ -600,9 +734,9 @@ fn dock_swipe_hid_event(
         let _: () =
             msg_send![&*hid, setIntegerValue: HID_FLAVOR_DOCK_PRIMARY, forField: HID_FIELD_FLAVOR];
         let _: () = msg_send![&*hid, setDoubleValue: progress, forField: HID_FIELD_PROGRESS];
-        if phase == 4 {
+        if let (Phase::Ended, Some(velocity)) = (posted.phase, posted.velocity) {
+            let speed = sign * velocity;
             let velocity = hid_event(class, HID_TYPE_VELOCITY)?;
-            let speed = progress.signum() * 9999.0;
             let _: () =
                 msg_send![&*velocity, setDoubleValue: speed, forField: HID_FIELD_VELOCITY_X];
             let _: () =

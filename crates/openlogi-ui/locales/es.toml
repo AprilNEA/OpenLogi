@@ -85,6 +85,8 @@ lock_key_notifications_description = "Mostrar brevemente en pantalla cuando un t
 lock_key_notifications_description_macos = "Mostrar brevemente en pantalla cuando un teclado activa o desactiva Bloq Mayús."
 animate_desktop_switch = "Animar el cambio de escritorio"
 animate_desktop_switch_description = "Escritorio anterior y Escritorio siguiente se deslizan al escritorio contiguo, como al deslizar tres dedos. Desactívalo para cambiar al instante."
+follow_hand_on_desktop_swipes = "Follow hand on desktop swipes"
+follow_hand_on_desktop_swipes_description = "Drag the desktop using a gesture bound to Previous Desktop or Next Desktop. Requires macOS 27 or later, desktop switch animations, and a known mouse DPI."
 openlogi = "OpenLogi"
 
 [device]
