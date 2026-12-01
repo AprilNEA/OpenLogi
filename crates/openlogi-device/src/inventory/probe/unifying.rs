@@ -3,10 +3,10 @@
 //! answers its pairing count but not the arrival trigger is alive, not failed.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fmt::Debug,
     future::Future,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -34,6 +34,17 @@ use crate::inventory::cache::{
 use crate::inventory::events::EventSubscriptionHandle;
 use crate::inventory::features::ProbedFeatures;
 use crate::inventory::mappings::{map_unifying_kind, resolve_device_kind};
+
+/// Receivers already warned about a missing UID. One that never answers it
+/// (the C534 Nano) would otherwise repeat the warning on every probe pass.
+static UID_WARNED: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+
+/// Whether this is the first missing-UID report for `product_id`.
+fn first_missing_uid(product_id: u16) -> bool {
+    UID_WARNED
+        .lock()
+        .is_ok_and(|mut warned| warned.insert(product_id))
+}
 
 /// Probe a Unifying receiver under its register phase, held to the end: a
 /// slot whose feature walk exposes no marketing name reads its codename from
@@ -126,7 +137,11 @@ pub(super) async fn probe_unifying_receiver(
         // UID fetch failed — use the product ID as a weaker discriminant so
         // two receivers with the same PID still collide, but a receiver and a
         // direct device never share a cache entry.
-        tracing::warn!("Unifying receiver UID unavailable; cache isolation may be degraded");
+        if first_missing_uid(info.product_id) {
+            tracing::warn!("Unifying receiver UID unavailable; cache isolation may be degraded");
+        } else {
+            debug!("Unifying receiver UID unavailable");
+        }
         receiver_uid_fallback = format!("pid:{:04x}", info.product_id);
         &receiver_uid_fallback
     };
@@ -473,4 +488,16 @@ pub(in crate::inventory) fn parse_codename(response: &[u8]) -> Option<String> {
     core::str::from_utf8(response.get(2..2 + len)?)
         .ok()
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_missing_uid;
+
+    #[test]
+    fn missing_uid_is_reported_once_per_receiver() {
+        assert!(first_missing_uid(0xfff1));
+        assert!(!first_missing_uid(0xfff1));
+        assert!(first_missing_uid(0xfff2));
+    }
 }
