@@ -45,10 +45,10 @@ enum HoldState {
 #[derive(Debug)]
 enum JumpPhase {
     /// A touch-sensor source's first report after contact is an absolute
-    /// position — drop the next raw-XY report, then enter [`Filtering`].
+    /// position — drop the next raw-XY report, then enter [`JumpPhase::Filtering`].
     AwaitingContact,
     /// Peak-based bound active (opening reports use [`RAW_XY_JUMP_FLOOR`] until
-    /// [`peak`] is set).
+    /// `peak` is set).
     Filtering {
         peak: i32,
         consecutive_discards: u32,
@@ -114,7 +114,7 @@ impl JumpFilter {
     /// `contact_source`: touch-sensor gesture control whose first report after
     /// contact is a jump. `contact_spent`: that report was already seen (during
     /// overlap on a prior holder, or ticked before takeover) — skip
-    /// [`AwaitingContact`].
+    /// [`JumpPhase::AwaitingContact`].
     fn new(contact_source: bool, contact_spent: bool) -> Self {
         let phase = if contact_source && !contact_spent {
             JumpPhase::AwaitingContact
