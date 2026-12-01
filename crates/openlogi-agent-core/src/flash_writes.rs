@@ -25,7 +25,7 @@
 
 pub mod records;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -293,7 +293,9 @@ impl FlashExecutor for G700FlashExecutor {
 /// now, which win a button both press — a copy of a profile not yet written
 /// on its own. A button another tool has since bound on a profile, natively
 /// or to another slot, is not routed there: the hook would run an action
-/// over the press that profile means.
+/// over the press that profile means. Neither is one the played profile
+/// presses natively: the press is that profile's, and the other profile's
+/// next write moves its slot off the button, which it then finds reserved.
 fn hook_routes(
     requests: &BTreeMap<u8, ProfileRequest>,
     others: &BTreeMap<u8, Vec<FlashBinding>>,
@@ -327,6 +329,12 @@ fn hook_routes(
         })
         .collect();
     if let Some(page) = played {
+        let pressed: BTreeSet<MouseButtonNumber> = plan
+            .bindings
+            .iter()
+            .flat_map(FlashBinding::buttons)
+            .collect();
+        routes.retain(|button, _| !pressed.contains(button));
         routes.extend(
             plan.routed
                 .iter()
