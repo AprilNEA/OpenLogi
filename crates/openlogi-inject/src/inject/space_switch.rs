@@ -1,6 +1,9 @@
 //! Space-switch transaction policy, independent of macOS FFI for regression tests.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
+
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -306,7 +309,7 @@ impl PostWait {
 /// detached; a canceled but stuck worker retains its single-flight lease.
 pub(super) fn spawn_ordered(work: impl FnOnce(PostGate) + Send + 'static) -> Result<(), Failure> {
     let (gate, wait) = PostGate::new(Instant::now() + PREPARATION_TIMEOUT);
-    std::thread::Builder::new()
+    let worker = std::thread::Builder::new()
         .name("openlogi-spaces".into())
         .spawn(move || work(gate))
         .map_err(|error| {
@@ -316,6 +319,16 @@ pub(super) fn spawn_ordered(work: impl FnOnce(PostGate) + Send + 'static) -> Res
     match wait.wait(Instant::now()) {
         Err(Failure::TimedOut) => {
             stall_unfinished_preparation();
+            // A worker that unwinds before the stall mark is set leaves
+            // `StalledPreparation` with nobody left to clear it. Join on a helper
+            // thread so the caller returns while gestures stay blocked only
+            // until that worker actually exits.
+            let _ = std::thread::Builder::new()
+                .name("openlogi-spaces-stall".into())
+                .spawn(move || {
+                    let _ = worker.join();
+                    clear_stalled_preparation();
+                });
             Err(Failure::TimedOut)
         }
         other => other,

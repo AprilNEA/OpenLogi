@@ -392,9 +392,9 @@ fn post_ack_releases_preparation_before_next_switch() {
         let worker = std::thread::spawn(move || {
             spawn_ordered(move |gate| {
                 gate.commit(|| {}).unwrap();
-                posted.send(()).unwrap();
             })
             .unwrap();
+            posted.send(()).unwrap();
             release.recv().unwrap();
             done.send(()).unwrap();
         });

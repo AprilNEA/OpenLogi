@@ -119,7 +119,7 @@ fn start(direction: Direction) {
             tracing::warn!("Space switch preparation timed out — no retry");
         }
         Err(error) => tracing::warn!(?error, "Space switch preparation failed — no retry"),
-        Ok(_) => {}
+        Ok(()) => {}
     }
 }
 
