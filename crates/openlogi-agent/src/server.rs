@@ -121,6 +121,8 @@ impl AgentServer {
                 #[cfg(target_os = "macos")]
                 let show_in_menu_bar = config.app_settings.show_in_menu_bar;
                 let language = config.app_settings.language.clone();
+                #[cfg(target_os = "windows")]
+                let tray_battery_percent = config.app_settings.tray_battery_percent;
                 // The menu reads the config on the main thread, from its own
                 // copy.
                 #[cfg(target_os = "macos")]
@@ -146,6 +148,9 @@ impl AgentServer {
                 // item now rather than at the next agent launch.
                 #[cfg(target_os = "macos")]
                 crate::tray::set_visible(show_in_menu_bar, app_icon);
+                // The Windows tray's battery percentage applies live as well.
+                #[cfg(target_os = "windows")]
+                crate::tray_windows::set_battery_percent(tray_battery_percent);
                 // And the interface language: re-resolve the process locale.
                 // Both tray menus rebuild each time they open and pick it up
                 // alone.

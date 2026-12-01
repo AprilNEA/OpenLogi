@@ -160,7 +160,11 @@ fn main() {
         // (message pump included); the async core keeps the main thread.
         #[cfg(target_os = "windows")]
         {
-            tray_windows::spawn(config.app_settings.show_in_menu_bar, shutdown_tx.clone());
+            tray_windows::spawn(
+                config.app_settings.show_in_menu_bar,
+                config.app_settings.tray_battery_percent,
+                shutdown_tx.clone(),
+            );
             // Native resume notifications feed the same event seam as macOS
             // and Linux: inventory wakes immediately and replays volatile
             // settings on its settled authoritative snapshot.

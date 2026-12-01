@@ -19,27 +19,45 @@
 //! broadcast finds it gone (an Explorer restart), and the glyph tracks the
 //! taskbar theme (black on a light taskbar, white on a dark one) at install
 //! time.
+//!
+//! With the `tray_battery_percent` setting on, the glyph is replaced by the
+//! lowest battery percentage among the online devices, drawn with GDI into a
+//! small alpha icon, and the tooltip lists every device's reading. It is
+//! event-driven: [`watch_battery`] recomputes on each agent observation and
+//! posts the tray thread a redraw only when the summary actually changed, so
+//! nothing polls and an idle agent draws nothing.
 
 #![expect(
     unsafe_code,
     reason = "raw win32: Shell_NotifyIconW + a hidden window's message pump — localized here"
 )]
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+use openlogi_core::device::BatteryStatus;
+use openlogi_ipc::{AgentSnapshot, Observation};
+use tokio::sync::watch;
 
 use tracing::{debug, info, warn};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::HBRUSH;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateCompatibleDC,
+    CreateDIBSection, CreateFontIndirectW, DIB_RGB_COLORS, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE,
+    DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FW_BOLD, FillRect, GdiFlush, GetStockObject,
+    HBRUSH, LOGFONTW, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, WHITE_BRUSH,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
     Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CW_USEDEFAULT, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW,
-    DefWindowProcW, DestroyMenu, DispatchMessageW, EnumWindows, GetCursorPos, GetMessageW,
-    GetWindowThreadProcessId, HICON, IDI_APPLICATION, IsIconic, IsWindowVisible, LR_DEFAULTCOLOR,
-    LoadIconW, MF_SEPARATOR, MF_STRING, MSG, RegisterClassW, RegisterWindowMessageW, SW_RESTORE,
+    AppendMenuW, CW_USEDEFAULT, CreateIconFromResourceEx, CreateIconIndirect, CreatePopupMenu,
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DispatchMessageW, EnumWindows,
+    GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowThreadProcessId, HICON, ICONINFO,
+    IDI_APPLICATION, IsIconic, IsWindowVisible, LR_DEFAULTCOLOR, LoadIconW, MF_SEPARATOR,
+    MF_STRING, MSG, PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SW_RESTORE,
     SetForegroundWindow, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
     TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
     WS_OVERLAPPED,
@@ -49,6 +67,9 @@ use crate::shutdown::{self, ShutdownRequestSender};
 
 /// Tray callback message the icon posts to the hidden window.
 const WM_TRAY: u32 = WM_APP + 1;
+/// Posted to the hidden window (from any thread) to redraw the icon and
+/// tooltip from the current [`BATTERY`] summary and setting.
+const WM_TRAY_REFRESH: u32 = WM_APP + 2;
 /// Menu command ids returned by `TrackPopupMenu`.
 const ID_SHOW: usize = 1;
 const ID_QUIT: usize = 2;
@@ -57,6 +78,17 @@ const ID_QUIT: usize = 2;
 /// until then; real ids are never zero (`RegisterWindowMessageW` starts at
 /// 0xC000).
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+/// The hidden tray window, once created, so other threads can post it
+/// [`WM_TRAY_REFRESH`]. Null while there is no tray (disabled or failed).
+static TRAY_HWND: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+/// The `tray_battery_percent` setting as last loaded.
+static BATTERY_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// The battery readings the icon and tooltip are drawn from, as
+/// [`watch_battery`] last summarized them.
+static BATTERY: Mutex<BatterySummary> = Mutex::new(BatterySummary::EMPTY);
 
 thread_local! {
     /// Where the win32 tray callback hands process termination to the async
@@ -70,7 +102,8 @@ thread_local! {
 ///
 /// Failures are logged, never fatal — the agent's real work (hook, HID++,
 /// IPC) must not die because a shell icon couldn't be installed.
-pub fn spawn(show_in_tray: bool, shutdown_tx: ShutdownRequestSender) {
+pub fn spawn(show_in_tray: bool, battery_percent: bool, shutdown_tx: ShutdownRequestSender) {
+    BATTERY_ENABLED.store(battery_percent, Ordering::Relaxed);
     if !show_in_tray {
         info!("tray icon disabled by preference — agent stays invisible");
         return;
@@ -133,6 +166,7 @@ fn run_tray_loop(shutdown_tx: ShutdownRequestSender) {
             RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
             Ordering::Relaxed,
         );
+        TRAY_HWND.store(hwnd, Ordering::Release);
         if add_tray_icon(hwnd) {
             info!("tray icon installed");
         } else {
@@ -168,6 +202,13 @@ unsafe extern "system" fn wnd_proc(
                 // the owning thread it requires.
                 WM_RBUTTONUP | WM_CONTEXTMENU => unsafe { show_menu(hwnd) },
                 _ => {}
+            }
+            0
+        }
+        WM_TRAY_REFRESH => {
+            // SAFETY: as above — this runs on the thread that owns `hwnd`.
+            if !unsafe { refresh_tray_icon(hwnd) } {
+                debug!("tray refresh found no icon to update");
             }
             0
         }
@@ -261,9 +302,26 @@ fn notify_data(hwnd: HWND) -> NOTIFYICONDATAW {
     nid.hWnd = hwnd;
     nid.uID = 1;
     nid.uFlags = NIF_TIP;
-    let tip = wide("OpenLogi");
+    let mut tip: Vec<u16> = tooltip().encode_utf16().collect();
+    // szTip holds 128 UTF-16 units including the terminating NUL.
+    tip.truncate(nid.szTip.len() - 1);
+    tip.push(0);
     nid.szTip[..tip.len()].copy_from_slice(&tip);
     nid
+}
+
+/// The tooltip: the brand name, plus one line per device battery while the
+/// battery setting is on.
+fn tooltip() -> String {
+    let mut tip = String::from("OpenLogi");
+    if BATTERY_ENABLED.load(Ordering::Relaxed) {
+        let summary = BATTERY.lock().unwrap_or_else(PoisonError::into_inner);
+        for line in &summary.lines {
+            tip.push('\n');
+            tip.push_str(line);
+        }
+    }
+    tip
 }
 
 /// Add the icon (`NIM_ADD`). False when the shell refused it, which includes
@@ -273,12 +331,75 @@ unsafe fn add_tray_icon(hwnd: HWND) -> bool {
     let mut nid = notify_data(hwnd);
     nid.uFlags |= NIF_MESSAGE | NIF_ICON;
     nid.uCallbackMessage = WM_TRAY;
-    // SAFETY: `tray_icon` only reads the embedded PNG; `nid` is fully
-    // initialized and outlives the call.
+    // SAFETY: `current_icon` only creates an icon; `nid` is fully initialized
+    // and outlives the call. The shell copies the icon, so ours is released
+    // right after.
     unsafe {
-        nid.hIcon = tray_icon();
-        Shell_NotifyIconW(NIM_ADD, &raw const nid) != 0
+        let icon = current_icon();
+        nid.hIcon = icon.handle;
+        let added = Shell_NotifyIconW(NIM_ADD, &raw const nid) != 0;
+        icon.release();
+        added
     }
+}
+
+/// Redraw the icon and tooltip in place (`NIM_MODIFY` with `NIF_ICON`), after
+/// the battery summary or setting changed. False when the shell has no icon.
+unsafe fn refresh_tray_icon(hwnd: HWND) -> bool {
+    let mut nid = notify_data(hwnd);
+    nid.uFlags |= NIF_ICON;
+    // SAFETY: as in `add_tray_icon`.
+    unsafe {
+        let icon = current_icon();
+        nid.hIcon = icon.handle;
+        let modified = Shell_NotifyIconW(NIM_MODIFY, &raw const nid) != 0;
+        icon.release();
+        modified
+    }
+}
+
+/// An icon handle and whether it is ours to destroy (the stock fallback is
+/// shared and must not be).
+struct TrayIcon {
+    handle: HICON,
+    owned: bool,
+}
+
+impl TrayIcon {
+    /// Destroy the icon if it is ours. The shell keeps its own copy.
+    unsafe fn release(self) {
+        if self.owned && !self.handle.is_null() {
+            // SAFETY: an icon this thread created and nothing else holds.
+            unsafe {
+                DestroyIcon(self.handle);
+            }
+        }
+    }
+}
+
+/// The icon to show now: the battery percentage when the setting is on and
+/// a device reports one, otherwise the brand glyph.
+unsafe fn current_icon() -> TrayIcon {
+    let light = taskbar_is_light();
+    if BATTERY_ENABLED.load(Ordering::Relaxed) {
+        let lowest = BATTERY
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .lowest;
+        if let Some(reading) = lowest {
+            // SAFETY: plain GDI drawing into objects created and freed inside.
+            let handle = unsafe { battery_icon(reading, light) };
+            if !handle.is_null() {
+                return TrayIcon {
+                    handle,
+                    owned: true,
+                };
+            }
+            warn!("could not draw the battery tray icon — showing the glyph");
+        }
+    }
+    // SAFETY: `tray_icon` only reads the embedded PNG.
+    unsafe { tray_icon() }
 }
 
 /// Re-send the tooltip (`NIM_MODIFY`). True only while the shell has the
@@ -299,7 +420,7 @@ unsafe fn modify_tray_icon(hwnd: HWND) -> bool {
     clippy::cast_possible_truncation,
     reason = "the PNG is embedded at build time and is a few kilobytes"
 )]
-unsafe fn tray_icon() -> HICON {
+unsafe fn tray_icon() -> TrayIcon {
     const BLACK: &[u8] = include_bytes!("../assets/tray-icon@2x.png");
     const WHITE: &[u8] = include_bytes!("../assets/tray-icon-white@2x.png");
     let png: &[u8] = if taskbar_is_light() { BLACK } else { WHITE };
@@ -317,9 +438,164 @@ unsafe fn tray_icon() -> HICON {
     };
     if icon.is_null() {
         warn!("tray icon PNG rejected — falling back to the stock icon");
-        // SAFETY: loading a stock system icon.
-        unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) }
+        // SAFETY: loading a stock system icon. It is shared: never destroyed.
+        TrayIcon {
+            handle: unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) },
+            owned: false,
+        }
     } else {
+        TrayIcon {
+            handle: icon,
+            owned: true,
+        }
+    }
+}
+
+/// Draw `reading` as a tray icon: the percentage in bold digits, white on a
+/// dark taskbar and black on a light one (red while the battery needs
+/// attention and is not charging), with a bar along the bottom while
+/// charging. Null when GDI refused any step.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "icon sizes are tens of pixels; GDI takes them as i32/u32"
+)]
+unsafe fn battery_icon(reading: Reading, light: bool) -> HICON {
+    // SAFETY: a system metric query.
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 64);
+    let text = reading.percent.min(100).to_string();
+    let digits = text.len() as i32;
+    // Two digits fill the square; "100" needs a smaller face to fit.
+    let font_height = if digits >= 3 {
+        size * 9 / 16
+    } else {
+        size * 3 / 4
+    };
+
+    // SAFETY: every GDI object below is created, selected, read and freed
+    // within this block; the DIB's bits pointer is only dereferenced inside
+    // its `size * size` 32-bit pixels while the bitmap is alive.
+    unsafe {
+        let dc = CreateCompatibleDC(std::ptr::null_mut());
+        if dc.is_null() {
+            return std::ptr::null_mut();
+        }
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size,
+            biHeight: -size, // top-down
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB as _,
+            ..std::mem::zeroed()
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let color = CreateDIBSection(
+            dc,
+            &raw const info,
+            DIB_RGB_COLORS,
+            &raw mut bits,
+            std::ptr::null_mut(),
+            0,
+        );
+        if color.is_null() || bits.is_null() {
+            DeleteDC(dc);
+            return std::ptr::null_mut();
+        }
+        let old_bitmap = SelectObject(dc, color);
+
+        let mut font: LOGFONTW = std::mem::zeroed();
+        font.lfHeight = -font_height;
+        font.lfWeight = FW_BOLD as _;
+        font.lfQuality = ANTIALIASED_QUALITY as _;
+        let face = wide("Segoe UI");
+        font.lfFaceName[..face.len()].copy_from_slice(&face);
+        let hfont = CreateFontIndirectW(&raw const font);
+        let old_font = if hfont.is_null() {
+            std::ptr::null_mut()
+        } else {
+            SelectObject(dc, hfont)
+        };
+
+        // White coverage on black: the pixels' brightness becomes the alpha.
+        SetBkMode(dc, TRANSPARENT as _);
+        SetTextColor(dc, 0x00FF_FFFF);
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: size,
+            bottom: size,
+        };
+        let text_w: Vec<u16> = text.encode_utf16().collect();
+        DrawTextW(
+            dc,
+            text_w.as_ptr(),
+            text_w.len() as i32,
+            &raw mut rect,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        if reading.charging {
+            let bar = (size / 12).max(1);
+            let bar_rect = RECT {
+                left: size / 8,
+                top: size - bar,
+                right: size - size / 8,
+                bottom: size,
+            };
+            FillRect(dc, &raw const bar_rect, GetStockObject(WHITE_BRUSH));
+        }
+        GdiFlush();
+
+        let fg: u32 = if reading.low && !reading.charging {
+            if light { 0x00C4_1E1E } else { 0x00FF_5555 }
+        } else if light {
+            0x0000_0000
+        } else {
+            0x00FF_FFFF
+        };
+        let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (size * size) as usize);
+        for px in pixels.iter_mut() {
+            let [b, g, r, _] = px.to_le_bytes();
+            let coverage = u32::from(r.max(g).max(b));
+            *px = if coverage == 0 {
+                0
+            } else {
+                (coverage << 24) | fg
+            };
+        }
+
+        if !old_font.is_null() {
+            SelectObject(dc, old_font);
+        }
+        if !hfont.is_null() {
+            DeleteObject(hfont);
+        }
+        SelectObject(dc, old_bitmap);
+        DeleteDC(dc);
+
+        // The 32-bit alpha carries the shape; the mask just has to exist.
+        let stride = ((size + 15) / 16 * 2) as usize;
+        let mask_bits = vec![0u8; stride * size as usize];
+        let mask = CreateBitmap(size, size, 1, 1, mask_bits.as_ptr().cast());
+        let icon_info = ICONINFO {
+            fIcon: 1,
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: mask,
+            hbmColor: color,
+        };
+        let icon = if mask.is_null() {
+            std::ptr::null_mut()
+        } else {
+            CreateIconIndirect(&raw const icon_info)
+        };
+        // CreateIconIndirect copies both bitmaps.
+        if !mask.is_null() {
+            DeleteObject(mask);
+        }
+        DeleteObject(color);
         icon
     }
 }
@@ -536,6 +812,113 @@ fn quit(hwnd: HWND) {
     shutdown::request_tray_quit(requests.as_ref(), 0);
 }
 
+/// One device's battery as the icon draws it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Reading {
+    percent: u8,
+    charging: bool,
+    /// The reading needs attention (low or critical, discharging).
+    low: bool,
+}
+
+/// What the icon and tooltip show: the lowest reading, and a line per device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BatterySummary {
+    lowest: Option<Reading>,
+    lines: Vec<String>,
+}
+
+impl BatterySummary {
+    const EMPTY: Self = Self {
+        lowest: None,
+        lines: Vec::new(),
+    };
+}
+
+/// Summarize the batteries of the online devices in `snapshot` that report a
+/// percentage. Devices with only a coarse level are left out: the icon has
+/// to show a number.
+fn summarize(snapshot: &AgentSnapshot) -> BatterySummary {
+    let mut summary = BatterySummary::EMPTY;
+    let devices = snapshot
+        .inventory
+        .iter()
+        .flat_map(|inventory| &inventory.paired)
+        .filter(|device| device.online);
+    for device in devices {
+        let Some(battery) = device.battery.as_ref() else {
+            continue;
+        };
+        let Some(percent) = battery.percentage else {
+            continue;
+        };
+        let charging = matches!(
+            battery.status,
+            BatteryStatus::Charging | BatteryStatus::ChargingSlow
+        );
+        let reading = Reading {
+            percent,
+            charging,
+            low: battery.attention().is_some(),
+        };
+        let name = device.codename.as_deref().unwrap_or("Device");
+        let mut line = format!("{name}: {percent}%");
+        if charging {
+            line.push_str(" \u{26A1}");
+        }
+        if !summary.lines.contains(&line) {
+            summary.lines.push(line);
+        }
+        if summary.lowest.is_none_or(|lowest| percent < lowest.percent) {
+            summary.lowest = Some(reading);
+        }
+    }
+    summary
+}
+
+/// Ask the tray thread to redraw. A no-op while there is no tray.
+fn post_refresh() {
+    let hwnd = TRAY_HWND.load(Ordering::Acquire);
+    if !hwnd.is_null() {
+        // SAFETY: posting a private message to our own live window; the
+        // window lives for the process's lifetime once created.
+        unsafe {
+            PostMessageW(hwnd, WM_TRAY_REFRESH, 0, 0);
+        }
+    }
+}
+
+/// Apply the `tray_battery_percent` setting after a config reload: the icon
+/// switches between the percentage and the glyph without an agent restart.
+pub fn set_battery_percent(enabled: bool) {
+    if BATTERY_ENABLED.swap(enabled, Ordering::Relaxed) != enabled {
+        post_refresh();
+    }
+}
+
+/// Keep the battery summary in step with the agent state for as long as the
+/// state lives. Each observation is summarized (a few devices at most), and
+/// the tray thread is woken only when the summary changed.
+pub async fn watch_battery(mut changes: watch::Receiver<Observation>) {
+    let mut last: Option<BatterySummary> = None;
+    loop {
+        let summary = summarize(&changes.borrow_and_update().snapshot);
+        if last.as_ref() != Some(&summary) {
+            BATTERY
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone_from(&summary);
+            last = Some(summary);
+            if BATTERY_ENABLED.load(Ordering::Relaxed) {
+                post_refresh();
+            }
+        }
+        if changes.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
 /// NUL-terminated UTF-16 for win32 W-APIs.
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -543,7 +926,98 @@ fn wide(s: &str) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NotifyArea, Readd, is_gui_process_name};
+    use openlogi_core::config::ConfigRevision;
+    use openlogi_core::device::{
+        BatteryInfo, BatteryLevel, BatteryStatus, DeviceInventory, DeviceKind, PairedDevice,
+        ReceiverInfo,
+    };
+    use openlogi_ipc::{
+        AgentSnapshot, AgentStatus, FlowStatus, ForegroundApps, InventoryHealth, SecureInput,
+        VirtualKeyboardStatus,
+    };
+
+    use super::{NotifyArea, Readd, Reading, is_gui_process_name, summarize};
+
+    fn device(name: &str, online: bool, battery: Option<BatteryInfo>) -> PairedDevice {
+        PairedDevice {
+            slot: 1,
+            codename: Some(name.to_owned()),
+            wpid: None,
+            kind: DeviceKind::Mouse,
+            online,
+            battery,
+            model_info: None,
+            capabilities: None,
+            settings_revision: 0,
+            hidpp10: false,
+        }
+    }
+
+    fn battery(percentage: Option<u8>, status: BatteryStatus) -> Option<BatteryInfo> {
+        Some(BatteryInfo {
+            percentage,
+            level: BatteryLevel::Good,
+            status,
+        })
+    }
+
+    fn snapshot(paired: Vec<PairedDevice>) -> AgentSnapshot {
+        AgentSnapshot {
+            status: AgentStatus {
+                accessibility_granted: true,
+                hook_installed: true,
+                launch_at_login: true,
+                inventory: InventoryHealth::Ready,
+                protocol_version: 46,
+                agent_version: "0.9.0".to_owned(),
+                input_monitoring_granted: true,
+                hid_open_failures: false,
+                secure_input: SecureInput::Off,
+                virtual_keyboard: VirtualKeyboardStatus::Active,
+            },
+            inventory: vec![DeviceInventory {
+                receiver: ReceiverInfo {
+                    name: "Receiver".to_owned(),
+                    vendor_id: 0x046d,
+                    product_id: 0xc548,
+                    unique_id: None,
+                },
+                paired,
+            }],
+            standalone: Vec::new(),
+            camera_active: false,
+            pairing: None,
+            foreground: ForegroundApps::default(),
+            lights: Vec::new(),
+            flow: FlowStatus::default(),
+            config_revision: ConfigRevision::default(),
+        }
+    }
+
+    #[test]
+    fn the_icon_shows_the_lowest_online_percentage() {
+        let summary = summarize(&snapshot(vec![
+            device("Mouse", true, battery(Some(62), BatteryStatus::Discharging)),
+            device("Keys", true, battery(Some(35), BatteryStatus::Charging)),
+            // Offline and level-only readings are left out.
+            device("Old", false, battery(Some(5), BatteryStatus::Discharging)),
+            device("Coarse", true, battery(None, BatteryStatus::Discharging)),
+        ]));
+        assert_eq!(
+            summary.lowest,
+            Some(Reading {
+                percent: 35,
+                charging: true,
+                low: false,
+            })
+        );
+        assert_eq!(summary.lines, ["Mouse: 62%", "Keys: 35% \u{26A1}"]);
+    }
+
+    #[test]
+    fn no_percentage_means_the_glyph() {
+        assert_eq!(summarize(&snapshot(Vec::new())).lowest, None);
+    }
 
     #[test]
     fn the_cli_binary_is_not_the_gui() {

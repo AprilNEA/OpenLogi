@@ -207,6 +207,13 @@ pub struct AppSettings {
     /// while a window is open). Ignored on Linux.
     #[serde(default = "default_true")]
     pub show_in_menu_bar: bool,
+    /// Whether the Windows notification-area (tray) icon shows a device's
+    /// battery percentage in place of the brand glyph. **Off by default.**
+    /// With several devices it shows the lowest reading among those online;
+    /// the tooltip lists every one. Applied live on config reload. Only the
+    /// Windows agent reads it.
+    #[serde(default)]
+    pub tray_battery_percent: bool,
     /// Whether the agent installs the OS-level mouse hook (CGEventTap /
     /// exclusive `evdev` grab / `WH_MOUSE_LL`) that intercepts mouse events
     /// for button remapping. `true` (default) keeps remapping active;
@@ -504,6 +511,7 @@ impl Default for AppSettings {
             update_prompt_seen: false,
             update_channel: None,
             show_in_menu_bar: true,
+            tray_battery_percent: false,
             capture_mouse_events: true,
             smooth_scroll: false,
             vertical_scroll_sensitivity: VerticalScrollSensitivity::DEFAULT,

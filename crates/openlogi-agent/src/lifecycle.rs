@@ -234,6 +234,11 @@ impl Wanted {
             });
             tokio::spawn(crate::tray::watch_attention(core.observable.subscribe()));
         }
+        // The Windows tray draws the battery percentage from the same state.
+        #[cfg(target_os = "windows")]
+        tokio::spawn(crate::tray_windows::watch_battery(
+            core.observable.subscribe(),
+        ));
         #[cfg(target_os = "macos")]
         armed_session::record();
         overlay::spawn();

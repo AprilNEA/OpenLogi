@@ -94,6 +94,11 @@ pub(super) fn general_page(
         }),
     );
 
+    // Windows only: the agent can draw the battery percentage as the tray
+    // icon itself (live, no agent restart).
+    #[cfg(target_os = "windows")]
+    let group = group.item(tray_battery_percent_item());
+
     let group = group
         .item(low_battery_notifications_item())
         .item(lock_key_notifications_item());
@@ -175,6 +180,21 @@ fn animate_desktop_switch_item() -> SettingItem {
         ),
     )
     .description(tr!("app.animate_desktop_switch_description"))
+}
+
+/// The switch for the battery percentage in the Windows tray icon.
+#[cfg(target_os = "windows")]
+fn tray_battery_percent_item() -> SettingItem {
+    SettingItem::new(
+        tr!("app.tray_battery_percent"),
+        SettingField::switch(
+            |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().tray_battery_percent),
+            |enabled, cx| {
+                AppState::apply(cx, |state| state.commit_tray_battery_percent(enabled));
+            },
+        ),
+    )
+    .description(tr!("app.tray_battery_percent_description"))
 }
 
 /// The switch for the overlay's low-battery notices.

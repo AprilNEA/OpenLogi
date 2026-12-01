@@ -57,6 +57,20 @@ impl AppState {
         self.persist_and_reload("show-in-menu-bar setting");
         StateEvent::SettingsChanged.into()
     }
+    /// Toggle the battery percentage in the Windows tray icon and persist it.
+    /// The agent draws the icon, so it picks the new value up on config
+    /// reload, with no restart. An already-set value writes nothing and is
+    /// still reported.
+    #[cfg(target_os = "windows")]
+    pub fn commit_tray_battery_percent(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.tray_battery_percent == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.tray_battery_percent = enabled);
+        self.persist_and_reload("tray battery percentage setting");
+        StateEvent::SettingsChanged.into()
+    }
     /// Toggle the opt-in update check and persist it. No immediate side effect
     /// beyond the next launch reading the new value. An already-set value
     /// writes nothing and is still reported.
