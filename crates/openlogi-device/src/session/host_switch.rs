@@ -942,6 +942,12 @@ async fn follow_departure(
         return;
     }
     for target in targets {
+        if follower_is_offline(target, keyboard, registry) {
+            // Its own Easy-Switch channel already took it to another
+            // computer, so the receiver cannot reach it (#2584).
+            info!(route = %target, host, "linked device is not on this host; nothing to move");
+            continue;
+        }
         match follow_on(target, departure, registry, channel_pool).await {
             Ok(Some(slot)) => {
                 info!(route = %target, host = slot, "linked device followed the keyboard");
@@ -954,6 +960,20 @@ async fn follow_departure(
             }
         }
     }
+}
+
+/// Whether inventory reports `target`, a slot on the keyboard's receiver,
+/// offline: the receiver is still published but the slot's route is not.
+fn follower_is_offline(
+    target: &DeviceRoute,
+    keyboard: &SharedChannel,
+    registry: &ChannelRegistry,
+) -> bool {
+    shares_channel(target, keyboard.route())
+        && registry.publication(&SharedChannel::new(
+            Arc::clone(keyboard.channel()),
+            target.clone(),
+        )) == PublicationState::SlotOffline
 }
 
 /// Move `target` after the keyboard of `departure`. Returns the slot that it

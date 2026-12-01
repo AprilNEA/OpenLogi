@@ -1297,6 +1297,63 @@ async fn a_switch_to_an_empty_keyboard_slot_leaves_the_mouse() {
     );
 }
 
+/// Move the mouse of [`bolt_pair`] after its keyboard to host 1, with the
+/// mouse's slot published by inventory when `mouse_online`, and return every
+/// report written.
+async fn follow_with_mouse(mouse_online: bool) -> Vec<Vec<u8>> {
+    let keyboard = PairedKeyboard {
+        change_host_version: 2,
+        announces: true,
+        hosts_info: false,
+        host_key: None,
+    };
+    let (raw, handle) =
+        ScriptedRawHidChannel::with_dynamic_responder(move |request| bolt_pair(request, keyboard));
+    let channel = raw_scripted_channel(raw).await;
+    let registry = ChannelRegistry::default();
+    let routes = [bolt_route(KEYBOARD_SLOT), bolt_route(MOUSE_SLOT)];
+    let published = if mouse_online {
+        &routes[..]
+    } else {
+        &routes[..1]
+    };
+    registry.replace_node(
+        NodeId::from("bolt-receiver".to_owned()),
+        published.iter().cloned(),
+        Arc::clone(&channel),
+    );
+    let shared = SharedChannel::new(channel, bolt_route(KEYBOARD_SLOT));
+    let (_signal, gate) = device_io_channel();
+    let pool = ChannelPool::with_backend(ScriptedBackend::new(Vec::new()));
+    let _outcome = super::depart(
+        super::Departure::new(&shared, None, 1),
+        None,
+        super::Followers {
+            targets: &[bolt_route(MOUSE_SLOT)],
+            registry: &registry,
+            channel_pool: &pool,
+            device_io: &gate,
+        },
+    )
+    .await;
+    handle.written_reports()
+}
+
+#[tokio::test]
+async fn a_linked_device_on_another_computer_is_left_alone() {
+    let writes = follow_with_mouse(false).await;
+    assert!(
+        !writes.iter().any(|report| report[1] == MOUSE_SLOT),
+        "an offline mouse is neither opened nor moved"
+    );
+}
+
+#[tokio::test]
+async fn a_linked_device_on_this_host_still_follows() {
+    let writes = follow_with_mouse(true).await;
+    assert!(moves_mouse_to_host_1(&writes));
+}
+
 #[tokio::test]
 async fn a_keyboard_without_the_capability_or_host_keys_is_still_heard() {
     // A K880 has no host keys that report to software, but announces a
