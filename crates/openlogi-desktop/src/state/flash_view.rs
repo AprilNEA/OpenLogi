@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use openlogi_core::binding::flash::{MOUSE_ONLY_FUNCTIONS, flash_intents};
+use openlogi_core::binding::flash::{MOUSE_ONLY_FUNCTIONS, REPORT_BUTTONS_MAX, flash_intents};
 use openlogi_core::binding::{
     Action, ButtonId, FlashBinding, FlashBindingsState, FlashHost, FlashWrite, GamingLayout,
     MouseButtonNumber, RefusedSlot, Slot, SlotIntent,
@@ -161,14 +161,18 @@ fn agent_note(button: ButtonId, state: Option<&FlashBindingsState>) -> SlotNote 
 }
 
 /// The actions the picker adds for a flash-bindings mouse: the functions
-/// only its firmware runs, and the buttons past five it can press. The flash
-/// runs no per-app action, so an app profile is offered none of them.
+/// only its firmware runs, and every button past five its report can press,
+/// [`REPORT_BUTTONS_MAX`] included. The mouse's own profiles reach that far
+/// (a G700's default layout presses buttons up to eleven), and writing a
+/// button the picker offers never takes one the agent needs: the planner
+/// routes its slots around every button a profile presses natively. The
+/// flash runs no per-app action, so an app profile is offered none of them.
 pub(crate) fn picker_extras(app_scope: bool) -> &'static [Action] {
     static EXTRAS: LazyLock<Vec<Action>> = LazyLock::new(|| {
         MOUSE_ONLY_FUNCTIONS
             .into_iter()
             .chain(
-                (6..=8)
+                (6..=REPORT_BUTTONS_MAX)
                     .filter_map(|number| MouseButtonNumber::try_new(number).ok())
                     .map(Action::MouseButton),
             )
@@ -350,6 +354,14 @@ mod tests {
         let extras = picker_extras(false);
         assert!(extras.contains(&Action::ShowBatteryLevel));
         assert!(extras.contains(&Action::MouseButton(number(6))));
+        assert!(
+            extras.contains(&Action::MouseButton(number(9))),
+            "a button past the eight operating systems name stays assignable"
+        );
+        assert!(
+            extras.contains(&Action::MouseButton(number(REPORT_BUTTONS_MAX))),
+            "the last button the report carries is offered too"
+        );
         assert!(
             !extras.contains(&Action::DpiShift),
             "a held DPI shift would run on the selected device, not the G700"
