@@ -82,6 +82,11 @@ pub(crate) struct SettledNode {
     /// reopens it. `true` once the current failure kind reaches its threshold,
     /// so a persistently sick node keeps getting a fresh channel.
     pub evict_channel: bool,
+    /// Whether a replacement channel opened after this eviction should count
+    /// toward [`MAX_REPLACEMENT_BACKOFF_DOUBLINGS`]. Unanswered probe and
+    /// arrival-replay evictions raise it; incomplete walks and channels that
+    /// never opened do not.
+    pub raises_replacement_backoff: bool,
 }
 
 /// Tracks each HID node's last completed inventory, bounded replay age, and
@@ -129,7 +134,12 @@ enum ChannelPhase {
     /// and the node waits for a replacement. Nothing serves, so failed opens
     /// and passes over the draining channel count for nothing, and the
     /// channel cannot be retired a second time.
-    AwaitingReplacement { backoff: u8 },
+    AwaitingReplacement {
+        backoff: u8,
+        /// Whether the replacement channel opened after this eviction should
+        /// increment [`Serving::backoff`].
+        raise_backoff_on_open: bool,
+    },
 }
 
 impl Default for ChannelPhase {
@@ -148,7 +158,7 @@ enum ChannelEvent {
     /// One check of this kind failed.
     Failed(FailureKind),
     /// The enumerator retired the serving channel at this ledger's request.
-    Retired,
+    Retired { raise_backoff: bool },
     /// The enumerator opened a channel for the node.
     Opened,
 }
@@ -192,9 +202,13 @@ impl ChannelPhase {
                 };
                 (next, Some(arrival_replay))
             }
-            (Self::Serving { backoff, .. }, ChannelEvent::Retired) => {
-                (Self::AwaitingReplacement { backoff }, None)
-            }
+            (Self::Serving { backoff, .. }, ChannelEvent::Retired { raise_backoff }) => (
+                Self::AwaitingReplacement {
+                    backoff,
+                    raise_backoff_on_open: raise_backoff,
+                },
+                None,
+            ),
             // A channel opened without a failed predecessor (first sight, a
             // node back from absence) is not evidence against the channel.
             (Self::Serving { backoff, .. }, ChannelEvent::Opened) => (
@@ -205,17 +219,27 @@ impl ChannelPhase {
                 },
                 None,
             ),
-            (Self::AwaitingReplacement { backoff }, ChannelEvent::Opened) => (
+            (
+                Self::AwaitingReplacement {
+                    backoff,
+                    raise_backoff_on_open,
+                },
+                ChannelEvent::Opened,
+            ) => (
                 Self::Serving {
                     probe: 0,
                     arrival_replay: 0,
-                    backoff: backoff.saturating_add(1),
+                    backoff: if raise_backoff_on_open {
+                        backoff.saturating_add(1)
+                    } else {
+                        backoff
+                    },
                 },
                 None,
             ),
             (
                 state @ Self::AwaitingReplacement { .. },
-                ChannelEvent::Failed(_) | ChannelEvent::Retired,
+                ChannelEvent::Failed(_) | ChannelEvent::Retired { .. },
             ) => (state, None),
         }
     }
@@ -223,7 +247,33 @@ impl ChannelPhase {
     /// Consecutive channels evicted for failing, in either phase.
     const fn backoff(self) -> u8 {
         match self {
-            Self::Serving { backoff, .. } | Self::AwaitingReplacement { backoff } => backoff,
+            Self::Serving { backoff, .. }
+            | Self::AwaitingReplacement {
+                backoff,
+                raise_backoff_on_open: _,
+            } => backoff,
+        }
+    }
+
+    /// Clear replacement backoff after the node showed transport liveness.
+    const fn with_backoff_cleared(self) -> Self {
+        match self {
+            Self::Serving {
+                probe,
+                arrival_replay,
+                ..
+            } => Self::Serving {
+                probe,
+                arrival_replay,
+                backoff: 0,
+            },
+            Self::AwaitingReplacement {
+                raise_backoff_on_open,
+                ..
+            } => Self::AwaitingReplacement {
+                backoff: 0,
+                raise_backoff_on_open,
+            },
         }
     }
 
@@ -275,9 +325,9 @@ impl<K: Eq + Hash + Clone> NodeLedger<K> {
     /// Record that the enumerator retired the node's serving channel on this
     /// ledger's [`SettledNode::evict_channel`] request, so the channel opened
     /// in its place is held to a raised threshold.
-    pub fn record_eviction(&mut self, node: &K) {
+    pub fn record_eviction(&mut self, node: &K, raise_backoff: bool) {
         if let Some(counts) = self.failures.get_mut(node) {
-            counts.step(ChannelEvent::Retired);
+            counts.step(ChannelEvent::Retired { raise_backoff });
         }
     }
 
@@ -294,6 +344,41 @@ impl<K: Eq + Hash + Clone> NodeLedger<K> {
             ARRIVAL_REPLAY_EVICT_AFTER,
             FailureKind::ArrivalReplay,
         )
+    }
+
+    /// Fold in a probe whose node answered its liveness register but left the
+    /// walk incomplete. It counts toward retiring the channel like any failed
+    /// probe, at the base threshold, and clears any unanswered replacement
+    /// backoff because the link answered.
+    pub fn settle_incomplete(&mut self, node: &K, live: Option<DeviceInventory>) -> SettledNode {
+        if let Some(counts) = self.failures.get_mut(node) {
+            counts.channel = counts.channel.with_backoff_cleared();
+        }
+        let mut settled = self.settle_failure(node, live, CHANNEL_EVICT_AFTER, FailureKind::Probe);
+        if settled.evict_channel {
+            settled.raises_replacement_backoff = false;
+        }
+        settled
+    }
+
+    /// Fold in a tick on which no channel served the node — it would not open,
+    /// or its previous channel is still draining. The replay grace advances,
+    /// but no channel failed, so no eviction or backoff is recorded.
+    pub fn settle_without_channel(&mut self, node: &K) -> SettledNode {
+        let counts = self.failures.entry(node.clone()).or_default();
+        counts.publication_misses = counts.publication_misses.saturating_add(1);
+        let publication_misses = counts.publication_misses;
+        let inventory = if publication_misses <= NODE_MISS_GRACE {
+            self.last_good.get(node).cloned()
+        } else {
+            self.last_good.remove(node);
+            None
+        };
+        SettledNode {
+            inventory,
+            evict_channel: false,
+            raises_replacement_backoff: false,
+        }
     }
 
     /// Fold one node's probe result into the ledger and decide what to report.
@@ -322,6 +407,7 @@ impl<K: Eq + Hash + Clone> NodeLedger<K> {
             return SettledNode {
                 inventory,
                 evict_channel: false,
+                raises_replacement_backoff: false,
             };
         }
 
@@ -371,6 +457,7 @@ impl<K: Eq + Hash + Clone> NodeLedger<K> {
         SettledNode {
             inventory,
             evict_channel,
+            raises_replacement_backoff: evict_channel,
         }
     }
 
@@ -384,6 +471,7 @@ impl<K: Eq + Hash + Clone> NodeLedger<K> {
         SettledNode {
             inventory: self.last_good.get(node).cloned(),
             evict_channel: false,
+            raises_replacement_backoff: false,
         }
     }
 
@@ -596,7 +684,7 @@ mod tests {
                 let settled = ledger.settle(&1, false, None);
                 published.push(settled.inventory.is_some());
                 if settled.evict_channel {
-                    ledger.record_eviction(&1);
+                    ledger.record_eviction(&1, true);
                     break;
                 }
             }
@@ -618,7 +706,7 @@ mod tests {
         ledger.reset_channel_failures_after_open(&1);
         for failures in 1..=u16::from(u8::MAX) {
             if ledger.settle(&1, false, None).evict_channel {
-                ledger.record_eviction(&1);
+                ledger.record_eviction(&1, true);
                 return failures;
             }
         }
@@ -710,7 +798,10 @@ mod tests {
             arrival_replay: 2,
             backoff: 3,
         };
-        let awaiting = AwaitingReplacement { backoff: 3 };
+        let awaiting = AwaitingReplacement {
+            backoff: 3,
+            raise_backoff_on_open: true,
+        };
         let fresh = |backoff| Serving {
             probe: 0,
             arrival_replay: 0,
@@ -737,11 +828,25 @@ mod tests {
                 },
                 Some(3),
             ),
-            (serving, Retired, awaiting, None),
+            (
+                serving,
+                Retired {
+                    raise_backoff: true,
+                },
+                awaiting,
+                None,
+            ),
             (serving, Opened, fresh(3), None),
             (awaiting, Failed(Probe), awaiting, None),
             (awaiting, Failed(ArrivalReplay), awaiting, None),
-            (awaiting, Retired, awaiting, None),
+            (
+                awaiting,
+                Retired {
+                    raise_backoff: true,
+                },
+                awaiting,
+                None,
+            ),
             (awaiting, Opened, fresh(4), None),
         ];
         for (from, event, to, failures) in table {
@@ -755,8 +860,8 @@ mod tests {
         let mut ledger = NodeLedger::default();
         ledger.settle(&1, true, Some(inventory("craft")));
         while !ledger.settle(&1, false, None).evict_channel {}
-        ledger.record_eviction(&1);
-        ledger.record_eviction(&1);
+        ledger.record_eviction(&1, true);
+        ledger.record_eviction(&1, true);
 
         assert_eq!(
             failures_until_eviction(&mut ledger),
@@ -771,7 +876,7 @@ mod tests {
         let mut ledger = NodeLedger::default();
         ledger.settle(&1, true, Some(inventory("craft")));
         while !ledger.settle(&1, false, None).evict_channel {}
-        ledger.record_eviction(&1);
+        ledger.record_eviction(&1, true);
         ledger.reset_channel_failures_after_open(&1);
 
         assert_eq!(
@@ -788,7 +893,7 @@ mod tests {
         let mut ledger = NodeLedger::default();
         ledger.settle(&1, true, Some(inventory("craft")));
         while !ledger.settle(&1, false, None).evict_channel {}
-        ledger.record_eviction(&1);
+        ledger.record_eviction(&1, true);
 
         for _ in 0..u16::from(CHANNEL_EVICT_AFTER) * 8 {
             assert!(!ledger.settle(&1, false, None).evict_channel);
@@ -805,7 +910,7 @@ mod tests {
             ledger.settle_arrival_replay_failure(&1);
         }
         assert!(ledger.settle_arrival_replay_failure(&1).evict_channel);
-        ledger.record_eviction(&1);
+        ledger.record_eviction(&1, true);
 
         ledger.reset_channel_failures_after_open(&1);
         let mut failures = 0;

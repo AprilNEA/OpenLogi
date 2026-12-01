@@ -9,7 +9,15 @@ const NODE: i32 = 1;
 /// Unanswered probes on the current channel until the ledger retires it.
 fn failures_until_eviction(ledger: &mut NodeLedger<i32>) -> usize {
     (1..=usize::from(u8::MAX))
-        .find(|_| ledger.settle(&NODE, false, None).evict_channel)
+        .find(|_| {
+            let settled = ledger.settle(&NODE, false, None);
+            if settled.evict_channel {
+                ledger.record_eviction(&NODE, settled.raises_replacement_backoff);
+                true
+            } else {
+                false
+            }
+        })
         .expect("a node that never answers is eventually retired")
 }
 
