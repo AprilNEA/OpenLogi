@@ -25,6 +25,7 @@ __pycache__/
 # Other agent state and skills stay local. Keep parent directories visible for
 # these exceptions.
 /.agents/*
+!/.agents/environment.json
 !/.agents/resume
 !/.agents/setup
 !/.agents/scripts/
