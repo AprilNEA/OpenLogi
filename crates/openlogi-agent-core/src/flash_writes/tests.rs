@@ -273,6 +273,40 @@ fn a_sibling_record_is_routed_only_where_its_flash_still_holds_it() {
     );
 }
 
+/// A button the played profile now presses natively, as the action picker
+/// lets a slot press any button the report carries, is that profile's: the
+/// hook does not run another profile's agent-run slot over it.
+#[test]
+fn the_played_profiles_native_press_wins_over_another_profiles_agent_button() {
+    let number = |n| MouseButtonNumber::try_new(n).expect("a mouse button number");
+    let requests = BTreeMap::from([(
+        2,
+        ProfileRequest {
+            owned: BTreeMap::from([(number(15), ButtonId::G7), (number(16), ButtonId::G6)]),
+            ..ProfileRequest::default()
+        },
+    )]);
+    let others = BTreeMap::from([(2, holding(&[(ButtonId::G7, 15), (ButtonId::G6, 16)]))]);
+    let plan = FlashPlan {
+        bindings: holding(&[(ButtonId::G8, 15)]),
+        ..FlashPlan::default()
+    };
+
+    let routes = hook_routes(&requests, &others, Some(PLAYED), &plan);
+
+    assert_eq!(
+        routes,
+        BTreeMap::from([(
+            number(16),
+            FlashRoute {
+                page: 2,
+                slot: ButtonId::G6
+            }
+        )]),
+        "button 15 is the played profile's own press"
+    );
+}
+
 /// The record outlives the agent: a new one that reads it back knows the
 /// configuration was applied and which agent buttons are its own.
 #[tokio::test(start_paused = true)]
