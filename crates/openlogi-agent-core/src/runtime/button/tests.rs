@@ -12,6 +12,7 @@ fn hook_press(id: u64, button: ButtonId) -> ActivePress {
         token: PressToken::hook_for_test(id, button),
         behavior: PressBehavior::Immediate(Action::Copy),
         target: ActionDispatchTarget::Keyboard,
+        overview_triggered: false,
     }
 }
 
@@ -28,6 +29,7 @@ fn hook_press_bound(id: u64, binding: &Binding) -> ActivePress {
         token: PressToken::hook_for_test(id, ButtonId::Back),
         behavior: PressBehavior::new(Some(binding), Instant::now()),
         target: ActionDispatchTarget::Keyboard,
+        overview_triggered: false,
     }
 }
 
@@ -212,6 +214,7 @@ fn cancellation_is_scoped_to_one_session() {
         },
         behavior: PressBehavior::LifecycleOnly,
         target: ActionDispatchTarget::Keyboard,
+        overview_triggered: false,
     };
     let second = ActivePress {
         token: PressToken {
@@ -221,6 +224,7 @@ fn cancellation_is_scoped_to_one_session() {
         },
         behavior: PressBehavior::LifecycleOnly,
         target: ActionDispatchTarget::Keyboard,
+        overview_triggered: false,
     };
     state.press(first.clone());
     state.press(second.clone());
@@ -242,6 +246,7 @@ fn g_key_cancellation_leaves_the_sessions_other_keys_down() {
         },
         behavior: PressBehavior::LifecycleOnly,
         target: ActionDispatchTarget::Keyboard,
+        overview_triggered: false,
     };
     let g2 = press(1, ButtonId::g_key(GKey::G2));
     let control = press(2, ButtonId::control(0x00d4));
@@ -267,12 +272,64 @@ fn hook_cancellation_leaves_hidpp_presses_active() {
         },
         behavior: PressBehavior::LifecycleOnly,
         target: ActionDispatchTarget::Keyboard,
+        overview_triggered: false,
     };
     state.press(hook.clone());
     state.press(hidpp.clone());
 
     assert_eq!(state.cancel_hooks(), vec![hook]);
     assert_eq!(state.release(&hidpp.token.key), Some(hidpp));
+}
+
+#[test]
+fn mission_control_toggles_once_per_gesture_hold() {
+    use openlogi_core::binding::{GestureDirection, SwipeAccumulator};
+
+    let mut state = ButtonState::default();
+    let mut events = Vec::new();
+    for id in [1, 2] {
+        let press = hook_press_bound(id, &Binding::Single(Action::None));
+        state.press(press.clone());
+        let mut swipe = SwipeAccumulator::default();
+        swipe.begin();
+        swipe.backdate_hold_for_test();
+        for _ in 0..20 {
+            if swipe.accumulate(0, -100) == Some(GestureDirection::Up) {
+                let input = ButtonInput::TriggerWhilePressed {
+                    token: press.token.clone(),
+                    action: Action::MissionControl,
+                };
+                process_input(&mut state, input, &mut |event| events.push(event));
+            }
+        }
+        state.release(&press.token.key);
+    }
+    assert_eq!(triggered(&events), [&Action::MissionControl; 2]);
+}
+
+#[test]
+fn desktop_switches_can_still_repeat_within_one_hold() {
+    let events = events_after_press(&Binding::Single(Action::None), |press| {
+        [
+            Action::NextDesktop,
+            Action::NextDesktop,
+            Action::PreviousDesktop,
+        ]
+        .into_iter()
+        .map(|action| ButtonInput::TriggerWhilePressed {
+            token: press.token.clone(),
+            action,
+        })
+        .collect()
+    });
+    assert_eq!(
+        triggered(&events),
+        [
+            &Action::NextDesktop,
+            &Action::NextDesktop,
+            &Action::PreviousDesktop
+        ]
+    );
 }
 
 #[test]
@@ -716,6 +773,7 @@ fn release_before_long_press_threshold_fires_only_the_short_action() {
         token: PressToken::hook_for_test(1, ButtonId::Back),
         behavior: PressBehavior::new(Some(&binding), pressed_at),
         target: ActionDispatchTarget::Keyboard,
+        overview_triggered: false,
     };
     state.press(press.clone());
     let mut events = Vec::new();
@@ -755,6 +813,7 @@ fn threshold_fires_long_once_and_suppresses_short_on_release() {
         token: PressToken::hook_for_test(1, ButtonId::Back),
         behavior: PressBehavior::new(Some(&binding), pressed_at),
         target: ActionDispatchTarget::Keyboard,
+        overview_triggered: false,
     };
     state.press(press.clone());
     let mut events = Vec::new();
@@ -804,6 +863,7 @@ fn cancellation_never_fires_a_pending_short_or_long_action() {
         token: PressToken::hook_for_test(1, ButtonId::Back),
         behavior: PressBehavior::new(Some(&binding), pressed_at),
         target: ActionDispatchTarget::Keyboard,
+        overview_triggered: false,
     };
     state.press(press);
     let mut events = Vec::new();
@@ -915,6 +975,7 @@ fn the_worker_waits_only_for_the_earliest_pending_long_press_threshold() {
         token: PressToken::hook_for_test(id, button),
         behavior: PressBehavior::new(Some(&binding), at),
         target: ActionDispatchTarget::Keyboard,
+        overview_triggered: false,
     };
     let mut state = ButtonState::default();
     assert_eq!(state.next_deadline(), None, "an idle worker has no timer");
@@ -1087,6 +1148,7 @@ fn overdue_long_press_precedes_unrelated_queued_actions() {
         token: PressToken::hook_for_test(1, ButtonId::Back),
         behavior: PressBehavior::new(Some(&binding), pressed_at),
         target: ActionDispatchTarget::Keyboard,
+        overview_triggered: false,
     };
     state.press(press.clone());
     commands
@@ -1147,6 +1209,7 @@ fn overdue_long_press(id: u64, button: ButtonId) -> ActivePress {
         token: PressToken::hook_for_test(id, button),
         behavior: PressBehavior::new(Some(&long_press(Action::Copy, Action::Paste)), pressed_at),
         target: ActionDispatchTarget::Keyboard,
+        overview_triggered: false,
     }
 }
 
@@ -1289,6 +1352,7 @@ fn continuous_commands_cannot_starve_a_long_press_deadline() {
                 token: PressToken::hook_for_test(1, ButtonId::Back),
                 behavior: PressBehavior::new(Some(&binding), pressed_at),
                 target: ActionDispatchTarget::Keyboard,
+                overview_triggered: false,
             }),
         })
         .expect("test queue should accept the press");
