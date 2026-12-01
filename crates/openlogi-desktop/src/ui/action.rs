@@ -13,7 +13,7 @@ pub(crate) fn localized_action_label(action: &Action) -> SharedString {
         Action::SetDpiPreset(index) => {
             tr!("pointer.dpi_preset", index => (index + 1).to_string())
         }
-        Action::CustomShortcut(combo) => combo.rendered_label().into(),
+        Action::CustomShortcut(_) => action.label().into(),
         Action::HoldShortcut(combo) => {
             tr!("actions.hold_shortcut", chord => combo.rendered_label())
         }

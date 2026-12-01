@@ -21,6 +21,18 @@ use super::modifiers::Modifiers;
 pub struct KeyboardUsage(u8);
 
 impl KeyboardUsage {
+    /// Modifier family of a sided USB modifier key.
+    #[must_use]
+    pub const fn modifier(self) -> Option<Modifiers> {
+        match self.code() {
+            0xe0 | 0xe4 => Some(Modifiers::CONTROL),
+            0xe1 | 0xe5 => Some(Modifiers::SHIFT),
+            0xe2 | 0xe6 => Some(Modifiers::OPTION),
+            0xe3 | 0xe7 => Some(Modifiers::SUPER),
+            _ => None,
+        }
+    }
+
     /// Raw USB HID usage ID for platform injection backends.
     #[must_use]
     pub const fn code(self) -> u8 {
@@ -97,6 +109,7 @@ impl KeyboardUsage {
             0x63 => "NumpadDecimal".to_string(),
             0x67 => "NumpadEquals".to_string(),
             0x68..=0x6f => format!("F{}", code - 0x68 + 13),
+            0xe0..=0xe7 => SIDED_MODIFIERS[usize::from(code - 0xe0)].to_owned(),
             _ => format!("Usage 0x{code:02X}"),
         }
     }
@@ -107,6 +120,18 @@ impl KeyboardUsage {
 #[error("unsupported keyboard usage: {0:#04x}")]
 pub struct KeyboardUsageError(pub u8);
 
+// USB Keyboard/Keypad usages E0–E7, in usage order.
+const SIDED_MODIFIERS: [&str; 8] = [
+    "left_ctrl",
+    "left_shift",
+    "left_option",
+    "left_super",
+    "right_ctrl",
+    "right_shift",
+    "right_option",
+    "right_super",
+];
+
 #[expect(
     clippy::trivially_copy_pass_by_ref,
     reason = "nutype custom validators receive a reference to the wrapped value"
@@ -114,7 +139,7 @@ pub struct KeyboardUsageError(pub u8);
 const fn validate_keyboard_usage(value: &u8) -> Result<(), KeyboardUsageError> {
     if matches!(
         value,
-        0x04..=0x31 | 0x33..=0x38 | 0x3a..=0x46 | 0x49..=0x52 | 0x54..=0x63 | 0x67..=0x6f
+        0x04..=0x31 | 0x33..=0x38 | 0x3a..=0x46 | 0x49..=0x52 | 0x54..=0x63 | 0x67..=0x6f | 0xe0..=0xe7
     ) {
         Ok(())
     } else {
@@ -193,6 +218,45 @@ impl<'de> Deserialize<'de> for KeyCombo {
 }
 
 impl KeyCombo {
+    /// Display the recorded physical keys using the host's keycap names.
+    pub(super) fn custom_shortcut_label(&self) -> String {
+        if cfg!(target_os = "macos") {
+            let key = match self.key.code() {
+                0xe3 => "Left Command".to_owned(),
+                0xe7 => "Right Command".to_owned(),
+                _ => self.rendered_key(),
+            };
+            self.format_custom_shortcut(Modifiers::SUPER | Modifiers::COMMAND, "Command", key)
+        } else {
+            self.portable_custom_shortcut_label()
+        }
+    }
+
+    fn portable_custom_shortcut_label(&self) -> String {
+        self.format_custom_shortcut(Modifiers::SUPER, "Super", self.rendered_key())
+    }
+
+    fn format_custom_shortcut(&self, logo_keys: Modifiers, logo_name: &str, key: String) -> String {
+        let prefix = self.modifiers.difference(logo_keys).rendered_label();
+        match (prefix, self.modifiers.intersects(logo_keys)) {
+            (Some(prefix), true) => format!("{prefix}+{logo_name}+{key}"),
+            (Some(prefix), false) => format!("{prefix}+{key}"),
+            (None, true) => format!("{logo_name}+{key}"),
+            (None, false) => key,
+        }
+    }
+
+    pub(super) fn serialize_custom_shortcut<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            serializer.serialize_str(&self.portable_custom_shortcut_label())
+        } else {
+            self.serialize(serializer)
+        }
+    }
+
     /// USB HID keyboard usage for the ordinary key.
     #[must_use]
     pub const fn key(&self) -> KeyboardUsage {
@@ -316,7 +380,12 @@ impl FromStr for KeyCombo {
 
 fn parse_key(token: &str) -> Result<KeyboardUsage, KeyComboParseError> {
     let lowercase = token.to_ascii_lowercase();
-    let usage = if lowercase.len() == 1 {
+    let usage = if let Some((code, _)) = (0xe0..=0xe7)
+        .zip(SIDED_MODIFIERS)
+        .find(|(_, name)| *name == lowercase)
+    {
+        code
+    } else if lowercase.len() == 1 {
         let character = lowercase.chars().next().unwrap_or_default();
         match character {
             'a'..='z' => 0x04 + u8::try_from(character as u32 - 'a' as u32).unwrap_or_default(),
@@ -388,6 +457,51 @@ fn parse_key(token: &str) -> Result<KeyboardUsage, KeyComboParseError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn custom_shortcuts_show_command_keycaps_and_keep_portable_config() {
+        use crate::binding::Action;
+
+        for (stored, display) in [
+            ("left_super", "Left Command"),
+            ("right_super", "Right Command"),
+            ("Super+K", "Command+K"),
+            ("Shift+Super+K", "Shift+Command+K"),
+            ("Cmd+K", "Command+K"),
+            ("Cmd+Super+K", "Command+K"),
+            ("Ctrl+K", "Ctrl+K"),
+        ] {
+            let action = Action::CustomShortcut(stored.parse().unwrap());
+            assert_eq!(action.label(), display, "{stored}");
+            let config = toml::Value::try_from(&action).unwrap();
+            assert_eq!(config["CustomShortcut"].as_str(), Some(stored));
+            assert_eq!(config.try_into::<Action>().unwrap(), action);
+        }
+    }
+
+    #[test]
+    fn only_custom_shortcuts_store_the_logo_modifier_last() {
+        use crate::binding::Action;
+
+        let chord: KeyCombo = "Super+Shift+Alt+Ctrl+K".parse().unwrap();
+        for (name, action, expected) in [
+            (
+                "CustomShortcut",
+                Action::CustomShortcut(chord.clone()),
+                "Ctrl+Alt+Shift+Super+K",
+            ),
+            (
+                "HoldShortcut",
+                Action::HoldShortcut(chord),
+                "Super+Ctrl+Alt+Shift+K",
+            ),
+        ] {
+            let value = toml::Value::try_from(&action).unwrap();
+            assert_eq!(value[name].as_str(), Some(expected));
+            assert_eq!(value.try_into::<Action>().unwrap(), action);
+        }
+    }
 
     #[test]
     fn ascii_char_names_the_character_a_layout_can_move() {

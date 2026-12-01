@@ -201,7 +201,10 @@ fn keystroke(virtual_key: u16, flags: CGEventFlags, held: HeldModifiers) -> Opti
         edges.push(KeyEdge::new(vk, edge_flags, KeyPhase::Down)?);
     }
     let chord = super::held_modifier_flags(modifiers) | key_flags;
-    edges.push(KeyEdge::new(virtual_key, chord, KeyPhase::Down)?);
+    let trigger_flags = super::keycode::macos_to_hid_usage(virtual_key)
+        .and_then(super::keycode::modifier_flags)
+        .map_or(chord, |(side, family)| chord | side | family);
+    edges.push(KeyEdge::new(virtual_key, trigger_flags, KeyPhase::Down)?);
     edges.push(KeyEdge::new(virtual_key, chord, KeyPhase::Up)?);
     for &key in pressed.iter().rev() {
         let (vk, edge_flags) = super::held_key_event(key, KeyPhase::Up, &mut modifiers)?;

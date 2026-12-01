@@ -22,7 +22,10 @@ use openlogi_core::scroll::ScrollDelta;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{VirtualKeyboard, is_virtual_keyboard_product, zoom_gesture_engaged};
+pub use macos::{
+    VirtualKeyboard, is_virtual_keyboard_product, macos_modifier_down, macos_to_hid_usage,
+    zoom_gesture_engaged,
+};
 
 #[cfg(any(target_os = "macos", test))]
 mod space_switch;
@@ -1180,6 +1183,14 @@ fn hid_usage_to_windows(usage: u8) -> Option<u16> {
         // WinUser.h's VK_OEM_NEC_EQUAL, "'=' key on numpad": Windows has no
         // other virtual key for it.
         0x67 => Some(0x92),
+        0xe0 => Some(0xa2), // VK_LCONTROL
+        0xe1 => Some(0xa0), // VK_LSHIFT
+        0xe2 => Some(0xa4), // VK_LMENU
+        0xe3 => Some(0x5b), // VK_LWIN
+        0xe4 => Some(0xa3), // VK_RCONTROL
+        0xe5 => Some(0xa1), // VK_RSHIFT
+        0xe6 => Some(0xa5), // VK_RMENU
+        0xe7 => Some(0x5c), // VK_RWIN
         _ => None,
     }
 }

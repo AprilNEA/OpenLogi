@@ -87,6 +87,7 @@ use dock::{app_expose, launchpad, mission_control, show_desktop};
 use keyboard_layout::layout_key;
 use keycode::hid_usage_to_macos;
 pub(super) use keycode::pressed_usage;
+pub use keycode::{macos_modifier_down, macos_to_hid_usage};
 use menu_shortcut::{MenuPress, MenuShortcut};
 use scroll::dispatch_scroll;
 pub use scroll::zoom_gesture_engaged;
@@ -598,7 +599,14 @@ fn held_key_event(
         HeldKey::Control => 0x3b,
         HeldKey::Key(usage) => held_key(usage, phase, *modifiers)?,
     };
-    Some((vk, held_modifier_flags(*modifiers)))
+    let mut flags = held_modifier_flags(*modifiers);
+    if let HeldKey::Key(usage) = key
+        && phase == KeyPhase::Down
+        && let Some((side, family)) = keycode::modifier_flags(usage.code())
+    {
+        flags |= side | family;
+    }
+    Some((vk, flags))
 }
 
 fn held_key(usage: KeyboardUsage, phase: KeyPhase, modifiers: HeldModifiers) -> Option<u16> {

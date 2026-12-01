@@ -170,6 +170,9 @@ fn is_extended_key(vk: u16) -> bool {
             | VK_INSERT
             | VK_DELETE
             | VK_LWIN
+            | VK_RWIN
+            | 0xa3 // VK_RCONTROL
+            | 0xa5 // VK_RMENU
             | VK_DIVIDE
     )
 }

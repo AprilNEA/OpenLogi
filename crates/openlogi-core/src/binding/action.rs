@@ -151,9 +151,8 @@ pub enum Action {
     ///
     /// Holds the structured chord data so `openlogi_inject::execute` can post the
     /// real keystroke (macOS: CGEventPost with the encoded modifier flags).
-    /// The `display` field is used by [`Action::label`] so the popover
-    /// shows the user-friendly chord name.
-    CustomShortcut(KeyCombo),
+    /// The display label uses the host's keycap names. Config uses portable key names.
+    CustomShortcut(#[serde(serialize_with = "KeyCombo::serialize_custom_shortcut")] KeyCombo),
 
     // ── System (appended) ────────────────────────────────────────────────────
     /// Put the computer to sleep. Appended after `CustomShortcut` because the
@@ -409,7 +408,7 @@ macro_rules! derive_action_core {
                 match self {
                     $( Action::$variant => $label.into(), )*
                     Action::SetDpiPreset(i) => format!("DPI Preset {}", i + 1),
-                    Action::CustomShortcut(combo) => combo.rendered_label(),
+                    Action::CustomShortcut(combo) => combo.custom_shortcut_label(),
                     Action::TypeText(s) => format!("Type \"{s}\""),
                     Action::RunAppleScript(_) => "Run AppleScript".into(),
                     Action::RunShellCommand(_) => "Run Command".into(),

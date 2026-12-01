@@ -36,7 +36,11 @@ fn preview_names_an_unlabelled_slot_by_its_action() {
 
     assert_eq!(
         entry_caption(&layout.slots[&ActionRingSlot::Top]).as_ref(),
-        "Super+K"
+        if cfg!(target_os = "macos") {
+            "Command+K"
+        } else {
+            "Super+K"
+        }
     );
 }
 
