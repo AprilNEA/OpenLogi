@@ -40,6 +40,7 @@ pub use openlogi_core::config::KeyModifiers;
 pub use openlogi_core::scroll::ScrollDelta;
 
 mod pointer;
+pub mod shortcut;
 pub use pointer::{
     PointerContext, PointerTarget, pointer_context, pointer_context_supported,
     pointer_target_is_focused,

@@ -164,10 +164,7 @@ pub(super) fn translate_key(etype: CGEventType, event: &CGEvent) -> Option<KeyEv
         // FlagsChanged: no key to remap here.
         _ => return None,
     };
-    if event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA)
-        == openlogi_inject::SYNTHETIC_EVENT_USER_DATA
-        || from_virtual_keyboard(event)
-    {
+    if is_openlogi_keyboard_event(event) {
         return None;
     }
     let keycode = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
@@ -179,17 +176,18 @@ pub(super) fn translate_key(etype: CGEventType, event: &CGEvent) -> Option<KeyEv
     })
 }
 
-/// Whether `event` came from OpenLogi's virtual HID keyboard. Its keys
-/// carry no source user data, because the HID event system, not OpenLogi,
-/// creates their `CGEvent`s; the device's product name identifies them.
-fn from_virtual_keyboard(event: &CGEvent) -> bool {
-    event_sender_id(event).is_some_and(|sender| {
-        sender_device_info(sender)
-            .event_device
-            .product_name
-            .as_deref()
-            .is_some_and(openlogi_inject::is_virtual_keyboard_product)
-    })
+/// CGEvent injection is tagged directly. Events from the virtual HID keyboard
+/// carry no tag and are attributed by their sender's product name.
+pub(crate) fn is_openlogi_keyboard_event(event: &CGEvent) -> bool {
+    event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA)
+        == openlogi_inject::SYNTHETIC_EVENT_USER_DATA
+        || event_sender_id(event).is_some_and(|sender| {
+            sender_device_info(sender)
+                .event_device
+                .product_name
+                .as_deref()
+                .is_some_and(openlogi_inject::is_virtual_keyboard_product)
+        })
 }
 
 /// Convert a `CGEvent` to our [`MouseEvent`] vocabulary. Returns `None`

@@ -42,6 +42,7 @@ pub(crate) use foreground::{frontmost_safari_pid, watch_frontmost_application_ac
 use grant::{ProbeCue, can_filter_events};
 pub(crate) use secure_input::{secure_input_app, secure_input_enabled};
 use senderless_button::SenderlessButtonResolver;
+pub(crate) use translate::is_openlogi_keyboard_event;
 use translate::{VERTICAL, translate, translate_key};
 use watchdog::{
     CALLBACK_POLL_INTERVAL, CallbackActivity, CallbackWatchdog, LIFECYCLE_POLL_INTERVAL,
