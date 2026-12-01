@@ -7,11 +7,12 @@
 //! the same panel is drawn at the pointer, in the one window that heard it last.
 
 use gpui::{
-    Bounds, BoxShadow, ClickEvent, Context, Div, Entity, Hsla, InteractiveElement, IntoElement,
-    MouseMoveEvent, ParentElement, PathBuilder, Pixels, Point, Render, SharedString, Size,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, WindowAppearance,
-    WindowBackgroundAppearance, WindowId, WindowKind, WindowOptions, canvas, div,
-    linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, svg,
+    App, AppContext as _, Bounds, BoxShadow, ClickEvent, Context, Div, Entity, Hsla,
+    InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, PathBuilder, Pixels, Point,
+    Render, SharedString, Size, StatefulInteractiveElement as _, Styled, Subscription, Window,
+    WindowAppearance, WindowBackgroundAppearance, WindowHandle, WindowId, WindowKind,
+    WindowOptions, canvas, div, linear_color_stop, linear_gradient, point,
+    prelude::FluentBuilder as _, px, svg,
 };
 use openlogi_core::binding::{Action, ActionRingSize, ActionRingSlot};
 use openlogi_ipc::ActionRingInvocation;
@@ -41,10 +42,6 @@ pub(crate) struct Geometry {
     selected_glyph: f32,
     cancel: f32,
     cancel_glyph: f32,
-    /// How far the pointer must move from the centre before it aims at a
-    /// slot. Inside it nothing is chosen: a click there, or a held trigger
-    /// released there, closes the ring.
-    dead_zone: f32,
 }
 
 impl Geometry {
@@ -63,7 +60,6 @@ impl Geometry {
                 selected_glyph: 18.0,
                 cancel: 24.0,
                 cancel_glyph: 12.0,
-                dead_zone: 20.0,
             },
             ActionRingSize::Medium => Self {
                 window: 360.0,
@@ -75,7 +71,6 @@ impl Geometry {
                 selected_glyph: 22.0,
                 cancel: 28.0,
                 cancel_glyph: 14.0,
-                dead_zone: 24.0,
             },
             ActionRingSize::Large => Self {
                 window: 400.0,
@@ -87,9 +82,16 @@ impl Geometry {
                 selected_glyph: 26.0,
                 cancel: 32.0,
                 cancel_glyph: 16.0,
-                dead_zone: 28.0,
             },
         }
+    }
+
+    /// How far the pointer must move from the centre before it aims at a
+    /// slot: out to the edge of the centre circle, so a slot lights up as
+    /// the pointer leaves the circle. Inside it nothing is chosen: a click
+    /// there, or a held trigger released there, closes the ring.
+    fn dead_zone(self) -> f32 {
+        self.cancel / 2.0
     }
 
     /// The ring's footprint, out to a hovered slot's edge plus a margin.
@@ -203,7 +205,7 @@ fn aimed_slot(
     x: f32,
     y: f32,
 ) -> Option<ActionRingSlot> {
-    if x.hypot(y) < geometry.dead_zone {
+    if x.hypot(y) < geometry.dead_zone() {
         return None;
     }
     let aimed = ActionRingSlot::toward(x, y);
@@ -764,6 +766,7 @@ impl Render for RingView {
             });
         let click_pointer = self.pointer.clone();
         let filled: Vec<_> = self.invocation.slots.keys().copied().collect();
+        let cancel_commands = self.commands.clone();
 
         div()
             .id("ring-root")
@@ -812,6 +815,16 @@ impl Render for RingView {
                 let _ = root_commands.send(command);
                 session::dismiss_from_window(cx, window, session_id);
             })
+            // A right click anywhere on the ring closes it without an action,
+            // whichever slot it is aimed at: the way out a hand on the mouse
+            // reaches without moving to the centre.
+            .on_aux_click(move |event: &ClickEvent, window, cx| {
+                if !event.is_right_click() {
+                    return;
+                }
+                let _ = cancel_commands.send(OverlayCommand::Cancel { session_id });
+                session::dismiss_from_window(cx, window, session_id);
+            })
     }
 }
 
@@ -847,6 +860,46 @@ pub(crate) fn ring_window_options() -> WindowOptions {
         app_id: Some(RING_APP_ID.to_string()),
         ..WindowOptions::default()
     }
+}
+
+/// Localized OS window title for Actions Ring overlay windows.
+pub(crate) fn window_title() -> String {
+    rust_i18n::t!("overlay.actions_ring_window_title").into_owned()
+}
+
+/// Open the Actions Ring windows from the first alternative set that succeeds,
+/// naming each window inside `open_window` so multi-display Wayland openings
+/// never leave secondary windows untitled.
+pub(crate) fn open_windows(
+    cx: &mut App,
+    openings: Vec<Vec<(WindowOptions, Placement)>>,
+    invocation: &ActionRingInvocation,
+    commands: &mpsc::UnboundedSender<OverlayCommand>,
+    live_session: &Arc<ClickAwaySession>,
+) -> Option<WindowHandle<RingView>> {
+    let pointer = cx.new(|_| RingPointer::default());
+    let title = window_title();
+    crate::platform::open_first(openings, |(options, panel)| {
+        let invocation = invocation.clone();
+        let commands = commands.clone();
+        let pointer = pointer.clone();
+        let live_session = Arc::clone(live_session);
+        let title = title.clone();
+        cx.open_window(options, move |window, cx| {
+            window.set_window_title(&title);
+            cx.new(|cx| {
+                RingView::new(
+                    invocation,
+                    commands,
+                    &live_session,
+                    panel,
+                    pointer,
+                    window,
+                    cx,
+                )
+            })
+        })
+    })
 }
 
 /// Top-left of the ring panel within its window, or nothing while this window
@@ -890,7 +943,7 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use gpui::{AppContext as _, Modifiers, TestAppContext, VisualTestContext, WindowHandle};
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle};
     use openlogi_core::binding::ActionRingIcon;
     use openlogi_ipc::ActionRingPresentation;
 
@@ -1172,8 +1225,9 @@ mod tests {
             assert_eq!(hovered(&mut ring_cx), Some(ActionRingSlot::Top), "{size:?}");
             assert_eq!(sent.try_recv().ok(), Some(hover(Some(ActionRingSlot::Top))));
 
-            // Straight up toward the top slot, just inside this size's dead zone.
-            let edge = geometry.dead_zone;
+            // Straight up toward the top slot, either side of the centre
+            // circle's drawn edge.
+            let edge = geometry.cancel / 2.0;
             ring_cx.simulate_mouse_move(at(0.0, 2.0 - edge), None, Modifiers::default());
             assert_eq!(
                 hovered(&mut ring_cx),
@@ -1204,6 +1258,65 @@ mod tests {
                 "{size:?}"
             );
         }
+    }
+
+    /// A right click closes the ring without running the slot it is aimed at.
+    #[gpui::test]
+    fn a_right_click_cancels_the_ring_over_any_slot(cx: &mut TestAppContext) {
+        let live = Arc::new(ClickAwaySession::new());
+        let (commands, mut sent) = mpsc::unbounded_channel();
+        let pointer = cx.new(|_| RingPointer::default());
+        let ring = cx.add_window(move |window, cx| {
+            RingView::new(
+                invocation(),
+                commands,
+                &live,
+                Placement::Window,
+                pointer,
+                window,
+                cx,
+            )
+        });
+        let mut ring_cx = VisualTestContext::from_window(ring.into(), cx);
+        let centre = MEDIUM.window / 2.0;
+        let top = point(px(centre), px(centre - MEDIUM.radius));
+        ring_cx.simulate_mouse_move(top, None, Modifiers::default());
+        ring_cx.simulate_mouse_down(top, MouseButton::Right, Modifiers::default());
+        ring_cx.simulate_mouse_up(top, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+
+        assert!(
+            cx.windows().is_empty(),
+            "a right click must dismiss the ring window"
+        );
+
+        let mut commands = Vec::new();
+        while let Ok(command) = sent.try_recv() {
+            commands.push(command);
+        }
+        assert!(
+            !commands
+                .iter()
+                .any(|command| matches!(command, OverlayCommand::Activate { .. })),
+            "a right click must not activate a slot: {commands:?}"
+        );
+        assert!(
+            commands.iter().any(|command| {
+                matches!(
+                    command,
+                    OverlayCommand::Hover {
+                        session_id: 7,
+                        slot: Some(ActionRingSlot::Top),
+                    }
+                )
+            }),
+            "the move onto the top slot should still hover: {commands:?}"
+        );
+        assert_eq!(
+            commands.last(),
+            Some(&OverlayCommand::Cancel { session_id: 7 }),
+            "commands: {commands:?}"
+        );
     }
 
     /// At every ring size, a hovered slot's label, at its longest and tallest,
