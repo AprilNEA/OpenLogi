@@ -1,0 +1,192 @@
+use super::*;
+use gpui::{TestAppContext, VisualTestContext};
+use gpui_kit::test::TestQueryExt as _;
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let bounds = cx
+        .debug_bounds(selector)
+        .expect("recording control is visible");
+    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn assert_focus_stays_in_field(cx: &mut VisualTestContext) {
+    let field = cx.debug_bounds("ring-shortcut-input").unwrap();
+    cx.update(|window, cx| {
+        let field = field.scale(window.scale_factor());
+        let quads = window.painted_quads();
+        let focus = theme::palette(cx).ring;
+        assert!(
+            quads
+                .iter()
+                .any(|q| q.bounds == field && q.border_color == focus)
+        );
+        for quad in quads.iter().filter(|q| {
+            q.border_widths.top > gpui::ScaledPixels::default()
+                && q.bounds.contains(&field.center())
+        }) {
+            assert_eq!(
+                quad.bounds.intersect(&field),
+                quad.bounds,
+                "focus extends beyond input"
+            );
+        }
+    });
+}
+
+fn assert_display(cx: &mut VisualTestContext, expected: &str) {
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(
+            window
+                .find_all_by_role(Role::Label)
+                .iter()
+                .any(|node| node.label() == Some(expected))
+        );
+        assert!(window.find_all_by_role(Role::TextInput).is_empty());
+    });
+}
+
+fn assert_top_slot(cx: &mut VisualTestContext, expected: &Action) {
+    cx.update(|_, cx| {
+        let layout = AppState::try_read(cx).unwrap().current_action_ring_layout();
+        assert_eq!(layout.slots[&ActionRingSlot::Top].action(), expected);
+    });
+}
+
+#[gpui::test]
+fn editing_keeps_the_hint_text_size_and_inset(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    cx.update(gpui_kit::init);
+    let (editor, cx) = cx.add_window_view(|_, cx| {
+        let entry = ActionRingEntry::new(
+            openlogi_core::binding::RingAction::new(Action::UnboundRunShellCommand).unwrap(),
+        );
+        ShortcutEditor::new(Scope::for_entry(ActionRingSlot::Top, Some(&entry), cx).unwrap())
+    });
+    cx.update(|window, _| window.activate_window());
+    let hint = text_editor_placeholder(PowerUserKind::RunShellCommand);
+    for scale in openlogi_core::config::UiScale::ALL {
+        let idle = cx.update(|window, cx| {
+            theme::apply_scale(window, scale);
+            window.draw(cx).clear(cx);
+            window
+                .find_all_by_role(Role::Label)
+                .into_iter()
+                .find(|node| node.label() == Some(hint.as_ref()))
+                .unwrap()
+                .bounds()
+        });
+        click(cx, "ring-record-shortcut");
+        cx.simulate_input(&hint);
+        let editing = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let EditMode::Text { input, .. } = &editor.read(cx).capture.as_ref().unwrap().mode
+            else {
+                panic!("expected a focused text input")
+            };
+            input.read(cx).range_to_bounds(&(0..hint.len())).unwrap()
+        });
+        assert!(
+            (editing.size.width - idle.size.width).abs() <= gpui::px(1.),
+            "{scale:?}: {idle:?} -> {editing:?}"
+        );
+        assert_eq!(editing.left(), idle.left(), "{scale:?}");
+        click(cx, "ring-cancel-recording");
+    }
+}
+
+#[gpui::test]
+fn pencil_commits_only_the_current_recording(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (sender, mut commands) = tokio::sync::mpsc::unbounded_channel();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        let state = cx.new(|_| crate::state::tests::known_mouse_with_commands(sender));
+        AppState::set_global(state, cx);
+        super::super::editor::commit_slot(
+            ActionRingSlot::Top,
+            Some(Action::UnboundCustomShortcut),
+            cx,
+        );
+    });
+    assert!(matches!(commands.try_recv(), Ok(Command::ReloadConfig(_))));
+    let (editor, cx) = cx.add_window_view(|_, cx| {
+        let layout = AppState::try_read(cx).unwrap().current_action_ring_layout();
+        let slot = ActionRingSlot::Top;
+        let scope = Scope::for_entry(slot, layout.slots.get(&slot), cx).unwrap();
+        ShortcutEditor::new(scope)
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let mut capture = || {
+        let Command::RecordShortcut(reply) = commands.try_recv().expect("record RPC") else {
+            panic!("pencil must start keyboard capture")
+        };
+        reply
+    };
+    assert_display(cx, &tr!("actions.unbound"));
+    let field = cx.debug_bounds("ring-shortcut-input").unwrap();
+    let pencil = cx.debug_bounds("ring-record-shortcut").unwrap();
+    assert!(pencil.left() > field.center().x && pencil.right() < field.right());
+    assert!(pencil.top() > field.top() && pencil.bottom() < field.bottom());
+    click(cx, "ring-record-shortcut");
+    let old = capture();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_focus_stays_in_field(cx);
+    assert_eq!(cx.debug_bounds("ring-shortcut-input"), Some(field));
+    assert_eq!(cx.debug_bounds("ring-cancel-recording"), Some(pencil));
+    cx.simulate_keystrokes("escape");
+    assert!(!old.is_closed());
+    click(cx, "ring-cancel-recording");
+    assert_display(cx, &tr!("actions.unbound"));
+    assert_top_slot(cx, &Action::UnboundCustomShortcut);
+    click(cx, "ring-record-shortcut");
+    let current = capture();
+    cx.update(|window, cx| {
+        assert!(window.is_window_active());
+        assert!(
+            editor
+                .read(cx)
+                .capture
+                .as_ref()
+                .unwrap()
+                .focus
+                .is_focused(window)
+        );
+    });
+    assert_display(cx, &tr!("action_ring.recording_prompt"));
+    cx.update(|window, cx| {
+        assert!(window.painted_quads().iter().any(|q| {
+            q.background == cx.theme().selection.into()
+                && field
+                    .scale(window.scale_factor())
+                    .contains(&q.bounds.center())
+        }));
+    });
+    assert!(old.send(Ok("F5".parse().unwrap())).is_err());
+    current.send(Ok("right_option".parse().unwrap())).unwrap();
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(
+            window.focused(cx).is_none(),
+            "saving must end recording focus"
+        );
+        let buttons: Vec<_> = window
+            .find_all_by_role(gpui::Role::Button)
+            .into_iter()
+            .filter(|button| field.contains(&button.bounds().center()))
+            .collect();
+        assert_eq!(buttons.len(), 1, "a saved shortcut shows only the pencil");
+        assert_eq!(
+            buttons[0].label(),
+            Some(tr!("actions.record_shortcut").as_ref())
+        );
+    });
+    click(cx, "ring-record-shortcut");
+    click(cx, "ring-cancel-recording");
+    assert_display(cx, "right_option");
+    assert_top_slot(cx, &Action::CustomShortcut("right_option".parse().unwrap()));
+}

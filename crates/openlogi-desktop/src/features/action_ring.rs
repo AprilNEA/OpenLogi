@@ -1,20 +1,20 @@
 //! Eight-slot Actions Ring editor for the active device.
 
-mod action_icons;
 mod editor;
+mod items;
+mod shortcut;
 
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Window, div, prelude::FluentBuilder as _, px, rgb, svg,
+    App, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
+    Window, div, prelude::FluentBuilder as _, px, rgb, svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
     Icon, IconName, Selectable as _,
     button::{Button, ButtonGroup},
     h_flex,
-    input::InputState,
     tooltip::Tooltip,
     v_flex,
 };
@@ -23,8 +23,6 @@ use openlogi_core::binding::{
 };
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 
-use self::editor::{PowerUserInputs, action_library};
-use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::state::{AppState, StateEvent};
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{Toggle, stacked_row, toggle_row};
@@ -35,11 +33,7 @@ use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _,
 pub struct ActionRingPanel {
     focus_handle: FocusHandle,
     selected_slot: ActionRingSlot,
-    application_input: Option<Entity<InputState>>,
-    shortcut_input: Option<Entity<InputState>>,
-    type_text_input: Option<Entity<InputState>>,
-    applescript_input: Option<Entity<InputState>>,
-    shell_command_input: Option<Entity<InputState>>,
+    shortcut_input: Option<Entity<shortcut::ShortcutEditor>>,
     library_scroll: ScrollHandle,
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
     state_obs: Subscription,
@@ -53,42 +47,9 @@ impl ActionRingPanel {
         Self {
             focus_handle: cx.focus_handle(),
             selected_slot: ActionRingSlot::Top,
-            application_input: None,
             shortcut_input: None,
-            type_text_input: None,
-            applescript_input: None,
-            shell_command_input: None,
             library_scroll: ScrollHandle::new(),
             state_obs,
-        }
-    }
-
-    /// Get-or-create the three Power User text inputs, split out of `render`
-    /// to keep it under clippy's line budget.
-    fn power_user_inputs(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> PowerUserInputs {
-        PowerUserInputs {
-            type_text: editor_input(
-                &mut self.type_text_input,
-                text_editor_placeholder(PowerUserKind::TypeText),
-                window,
-                cx,
-            ),
-            applescript: editor_input(
-                &mut self.applescript_input,
-                text_editor_placeholder(PowerUserKind::RunAppleScript),
-                window,
-                cx,
-            ),
-            shell_command: editor_input(
-                &mut self.shell_command_input,
-                text_editor_placeholder(PowerUserKind::RunShellCommand),
-                window,
-                cx,
-            ),
         }
     }
 }
@@ -100,23 +61,11 @@ impl Focusable for ActionRingPanel {
 }
 
 impl Render for ActionRingPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = theme::palette(cx);
-        let (ring, layout) = action_ring_editor_state(cx);
+        let (ring, layout) = AppState::try_read(cx)
+            .map_or_else(Default::default, AppState::action_ring_editor_state);
         let haptics_supported = current_device_supports_haptics(cx);
-        let application_input = editor_input(
-            &mut self.application_input,
-            tr!("action_ring.application_folder_path_or_url"),
-            window,
-            cx,
-        );
-        let shortcut_input = editor_input(
-            &mut self.shortcut_input,
-            tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"),
-            window,
-            cx,
-        );
-        let power_user = self.power_user_inputs(window, cx);
         let view = cx.entity();
 
         v_flex()
@@ -156,15 +105,7 @@ impl Render for ActionRingPanel {
                             .child(ring_preview(&layout, self.selected_slot, &view, pal))
                             .child(ring_switches(&ring, haptics_supported, pal, cx)),
                     )
-                    .child(action_library(
-                        self.selected_slot,
-                        layout.slots.get(&self.selected_slot),
-                        &application_input,
-                        &shortcut_input,
-                        &power_user,
-                        &self.library_scroll,
-                        pal,
-                    )),
+                    .child(self.action_library(layout.slots.get(&self.selected_slot), cx)),
             )
     }
 }
@@ -212,39 +153,6 @@ fn ring_switches(
             tr!("action_ring.ring_size_description"),
             size_segment(ring.size, cx),
         ))
-}
-
-fn action_ring_editor_state(cx: &Context<ActionRingPanel>) -> (ActionRingConfig, ActionRingLayout) {
-    AppState::try_read(cx).map_or_else(
-        || {
-            let ring = ActionRingConfig::default();
-            let layout = ring.default.clone();
-            (ring, layout)
-        },
-        |state| {
-            let ring = state.current_action_ring();
-            let layout = state.current_action_ring_layout();
-            (ring, layout)
-        },
-    )
-}
-
-fn editor_input(
-    state: &mut Option<Entity<InputState>>,
-    placeholder: impl Into<SharedString>,
-    window: &mut Window,
-    cx: &mut Context<ActionRingPanel>,
-) -> Entity<InputState> {
-    let placeholder = placeholder.into();
-    let state = state
-        .get_or_insert_with(|| {
-            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()))
-        })
-        .clone();
-    // Callers pass a per-render `tr!` string, so a cached input follows a live
-    // language switch instead of keeping the placeholder it was built with.
-    crate::ui::components::localize_placeholder(&state, placeholder, window, cx);
-    state
 }
 
 /// Small / Medium / Large. Each button commits its own size: the group's own

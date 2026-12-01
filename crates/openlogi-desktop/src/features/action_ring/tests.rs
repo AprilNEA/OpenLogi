@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use gpui::{TestAppContext, VisualTestContext, size};
+use gpui::{AppContext as _, TestAppContext, VisualTestContext, size};
 use openlogi_core::binding::{Action, KeyCombo, RingAction};
 use openlogi_core::config::{Config, UiScale};
 
