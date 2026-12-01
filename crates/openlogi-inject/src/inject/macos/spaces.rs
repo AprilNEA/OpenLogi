@@ -471,11 +471,8 @@ enum DockSwipeLayout {
 }
 
 static DOCK_SWIPE_LAYOUT: LazyLock<DockSwipeLayout> = LazyLock::new(|| {
-    if NSProcessInfo::processInfo()
-        .operatingSystemVersion()
-        .majorVersion
-        >= 27
-    {
+    let version = NSProcessInfo::processInfo().operatingSystemVersion();
+    if openlogi_core::config::supports_follow_hand_on_macos(version.majorVersion) {
         DockSwipeLayout::HidEvent
     } else {
         DockSwipeLayout::Fields
