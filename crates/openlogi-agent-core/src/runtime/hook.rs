@@ -448,19 +448,19 @@ fn handle_button(
     }
     // `try_read` only: a blocking read on the tap thread freezes every pointer
     // event while a config rebuild holds the write lock. Fail open if unavailable.
-    let (binding, is_gesture, pointer, diverted, gesture_hold) = hooks.try_read().map_or(
-        (None, false, None, None, HoldGate::DEFAULT),
-        |maps| {
-            let (binding, is_gesture) = maps.press_binding(id);
-            (
-                binding,
-                is_gesture,
-                maps.pointer_press(id),
-                maps.diverted_press(id, device),
-                maps.gesture_hold,
-            )
-        },
-    );
+    let (binding, is_gesture, pointer, diverted, gesture_hold) =
+        hooks
+            .try_read()
+            .map_or((None, false, None, None, HoldGate::DEFAULT), |maps| {
+                let (binding, is_gesture) = maps.press_binding(id);
+                (
+                    binding,
+                    is_gesture,
+                    maps.pointer_press(id),
+                    maps.diverted_press(id, device),
+                    maps.gesture_hold,
+                )
+            });
     let phase = match diverted {
         Some(diverted) => PressPhase::Diverted(diverted),
         None => start_press(
