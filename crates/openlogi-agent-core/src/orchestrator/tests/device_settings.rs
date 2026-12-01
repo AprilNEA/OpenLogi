@@ -359,9 +359,10 @@ fn publish_scroll_inversion_uses_the_link_override() {
     orch.current = 0;
     orch.set_os_mouse_hook_available(true);
     orch.rebuild();
-    assert!(
+    assert_eq!(
         openlogi_hook::scroll_inversion(),
-        "the link override turns software inversion on"
+        openlogi_hook::SOFTWARE_SCROLL_INVERSION,
+        "the link override turns software inversion on where it can replace firmware"
     );
 }
 
