@@ -146,6 +146,40 @@ async fn reload_reports_agent_rejection() {
 }
 
 #[tokio::test]
+async fn reload_reports_lost_acknowledgement() {
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    // Taking the sender twice panics, so a retried reload fails the test.
+    let stop = Arc::new(Mutex::new(Some(stop)));
+    let client = in_memory_agent(
+        move |request| {
+            let response = match request {
+                AgentRequest::Snapshot {} => AgentResponse::Snapshot(snapshot()),
+                AgentRequest::ReloadConfig {} => {
+                    stop.lock().unwrap().take().unwrap().send(()).unwrap();
+                    return Box::pin(pending());
+                }
+                other => panic!("unexpected {other:?}"),
+            };
+            Box::pin(async move { Ok(response) })
+        },
+        async {
+            stopped.await.unwrap();
+        },
+    );
+    let result = envelope(execute(&client, ApiCommand::Reload, None).await);
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["error"]["code"], "config_reload_unknown");
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("reload acknowledgement was lost: ")
+    );
+    assert!(result.get("data").is_none());
+    assert!(result["error"].get("persistence").is_none());
+}
+
+#[tokio::test]
 async fn reload_rejects_save_without_sending_an_rpc() {
     let result = run_script_at(
         snapshot(),
