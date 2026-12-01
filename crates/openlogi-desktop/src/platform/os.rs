@@ -29,6 +29,22 @@ pub fn os_version() -> Option<String> {
     }
 }
 
+/// The host's macOS major version, when running on macOS.
+#[cfg_attr(
+    target_os = "macos",
+    expect(clippy::unnecessary_wraps, reason = "other platforms return None")
+)]
+pub(crate) fn macos_major_version() -> Option<isize> {
+    cfg_select! {
+        target_os = "macos" => Some(
+            objc2_foundation::NSProcessInfo::processInfo()
+                .operatingSystemVersion()
+                .majorVersion
+        ),
+        _ => None,
+    }
+}
+
 /// Sync the **whole app's** native chrome (system titlebar, traffic lights) to
 /// the appearance preference, so a forced light/dark theme isn't betrayed by a
 /// titlebar that still tracks the OS. `System` clears the override (the chrome

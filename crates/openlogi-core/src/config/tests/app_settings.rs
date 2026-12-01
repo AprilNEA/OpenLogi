@@ -275,3 +275,10 @@ fn an_unknown_update_channel_is_rejected() {
     .expect_err("an unknown channel must not load as another one");
     assert!(error.to_string().contains("nightly"), "{error}");
 }
+
+#[test]
+fn hand_following_requires_the_macos_27_event_layout() {
+    assert!(!super::super::supports_follow_hand_on_macos(26));
+    assert!(super::super::supports_follow_hand_on_macos(27));
+    assert!(super::super::supports_follow_hand_on_macos(28));
+}

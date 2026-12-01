@@ -55,11 +55,17 @@ pub(super) fn general_page(
     // Only macOS animates a desktop switch, so only macOS shows the switch.
     // `cfg!` keeps the item and its setter compiled, and used, everywhere.
     let group = if cfg!(target_os = "macos") {
-        let animation_enabled =
-            AppState::try_read(cx).is_some_and(|state| state.app_settings().animate_desktop_switch);
+        group.item(animate_desktop_switch_item())
+    } else {
         group
-            .item(animate_desktop_switch_item())
-            .item(follow_hand_on_desktop_swipes_item().disabled(!animation_enabled))
+    };
+    let animation_enabled =
+        AppState::try_read(cx).is_some_and(|state| state.app_settings().animate_desktop_switch);
+    let group = if let Some(item) = follow_hand_on_desktop_swipes_item(
+        crate::platform::os::macos_major_version(),
+        animation_enabled,
+    ) {
+        group.item(item)
     } else {
         group
     };
@@ -183,22 +189,33 @@ fn animate_desktop_switch_item() -> SettingItem {
 }
 
 /// The switch for mouse gestures that drag the desktop while held.
-fn follow_hand_on_desktop_swipes_item() -> SettingItem {
-    SettingItem::new(
-        tr!("app.follow_hand_on_desktop_swipes"),
-        SettingField::switch(
-            |cx| {
-                AppState::try_read(cx)
-                    .is_some_and(|s| s.app_settings().follow_hand_on_desktop_swipes)
-            },
-            |enabled, cx| {
-                AppState::apply(cx, |state| {
-                    state.commit_follow_hand_on_desktop_swipes(enabled)
-                });
-            },
-        ),
+fn follow_hand_on_desktop_swipes_item(
+    macos_major: Option<isize>,
+    animation_enabled: bool,
+) -> Option<SettingItem> {
+    use openlogi_core::config::supports_follow_hand_on_macos;
+
+    if !macos_major.is_some_and(supports_follow_hand_on_macos) {
+        return None;
+    }
+    Some(
+        SettingItem::new(
+            tr!("app.follow_hand_on_desktop_swipes"),
+            SettingField::switch(
+                |cx| {
+                    AppState::try_read(cx)
+                        .is_some_and(|s| s.app_settings().follow_hand_on_desktop_swipes)
+                },
+                |enabled, cx| {
+                    AppState::apply(cx, |state| {
+                        state.commit_follow_hand_on_desktop_swipes(enabled)
+                    });
+                },
+            ),
+        )
+        .description(tr!("app.follow_hand_on_desktop_swipes_description"))
+        .disabled(!animation_enabled),
     )
-    .description(tr!("app.follow_hand_on_desktop_swipes_description"))
 }
 
 /// The switch for the overlay's low-battery notices.
@@ -320,6 +337,14 @@ mod tests {
         AppContext as _, Bounds, Modifiers, TestAppContext, VisualTestContext, point, px, size,
     };
     use openlogi_core::config::{Config, UiScale};
+
+    #[test]
+    fn general_offers_hand_following_only_on_supported_macos_versions() {
+        assert!(follow_hand_on_desktop_swipes_item(None, true).is_none());
+        assert!(follow_hand_on_desktop_swipes_item(Some(26), true).is_none());
+        assert!(follow_hand_on_desktop_swipes_item(Some(27), true).is_some());
+        assert!(follow_hand_on_desktop_swipes_item(Some(27), false).is_some());
+    }
 
     #[gpui::test]
     fn mouse_profile_target_choices_update_state_and_respect_failed_saves(cx: &mut TestAppContext) {

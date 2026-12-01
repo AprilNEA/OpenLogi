@@ -1,0 +1,13 @@
+# Owner: openlogi_core::config::supports_follow_hand_on_macos — the injector
+# and General settings use the same minimum macOS version for Dock swipes.
+id: core-macos-follow-hand-support-owner
+language: rust
+severity: error
+message: Use openlogi_core::config::supports_follow_hand_on_macos for the hand-following Dock swipe version check.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/config.rs
+rule:
+  kind: binary_expression
+  regex: '\b(?:majorVersion|major_version|macos_major)\s*(?:(?:>=|<)\s*27|(?:>|<=)\s*26)\b'
