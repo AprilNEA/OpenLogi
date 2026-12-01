@@ -346,13 +346,17 @@ impl ActionExecutor {
         } = write;
         let applied = self.announce_written(&route);
         let failed = self.announce_written(&route);
+        let confirmation = ticket.clone();
         write_pointer_speed_in_background(
             self.access.op(&route),
             ticket,
             target,
             led,
             before,
-            move || {
+            move |dpi| {
+                if let Some(dpi) = dpi {
+                    speeds.confirm_dpi(&route, &confirmation, dpi);
+                }
                 if let Some(restore) = restore {
                     speeds.restored(&restore);
                 }
@@ -450,6 +454,7 @@ impl ActionExecutor {
         let applied = self.announce_written(&route);
         let failed = self.announce_written(&route);
         let rejected = self.preset_rejected(route.clone());
+        let confirmation = ticket.clone();
         step_dpi_in_background(
             self.access.op(&route),
             ticket,
@@ -458,7 +463,8 @@ impl ActionExecutor {
                 let mut cycles = cycles.write().ok()?;
                 step(cycles.by_key.get_mut(&key)?, reading).map(|(dpi, _)| dpi)
             },
-            move || {
+            move |dpi| {
+                speeds.confirm_dpi(&route, &confirmation, dpi);
                 if let Some(restore) = restore {
                     speeds.restored(&restore);
                 }
@@ -710,13 +716,16 @@ impl HeldDpiShifts {
         let failed = executor.announce_written(&held.route);
         // Settling a restore ends the precision speed, so the LED goes dark.
         let led = restore.as_ref().map(|_| false);
+        let confirmation = ticket.clone();
+        let route = held.route.clone();
         restore_dpi_in_background(
             executor.access.op(&held.route),
             ticket,
             held.before.clone(),
             led,
             move || held.restore_to(&*cycles.read().ok()?),
-            move || {
+            move |dpi| {
+                speeds.confirm_dpi(&route, &confirmation, dpi);
                 if let Some(restore) = restore {
                     speeds.restored(&restore);
                 }
@@ -972,10 +981,13 @@ impl ActionDispatcher {
         openlogi_inject::DesktopSwipeTrack,
         openlogi_inject::DesktopSwipeTravel,
     )> {
-        let dpi = self.executor.dpi_cycle.read().ok()?.swipe_dpi(device_key)?;
-        if self.executor.pointer_speeds.may_override_dpi(device_key) {
-            return None;
-        }
+        let route = self
+            .executor
+            .dpi_cycle
+            .read()
+            .ok()?
+            .swipe_route(device_key)?;
+        let dpi = self.executor.pointer_speeds.swipe_dpi(device_key, &route)?;
         openlogi_inject::track_desktop_swipe(action, dpi)
     }
 
@@ -1606,6 +1618,52 @@ mod tests {
                 "accepted: {accept}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_swipe_waits_for_the_queued_preset_to_reach_the_sensor() {
+        use crate::receiver_access::ExclusiveAccessReason;
+
+        let (executor, mut received, route) =
+            answered_dpi_executor(Some(Dpi::new(800)), || true).await;
+        let observed = || executor.pointer_speeds.swipe_dpi("mouse", &route);
+        executor.write_preset(&route, Dpi::new(800));
+        assert_eq!(
+            next_request(&mut received).await,
+            ActionRequest::SettingsWritten {
+                route: route.clone()
+            }
+        );
+        assert_eq!(observed(), Some(Dpi::new(800)));
+
+        let exclusive = executor
+            .access
+            .receiver_access
+            .acquire_exclusive(ExclusiveAccessReason::Pairing)
+            .await;
+        executor.dispatch(&Action::CycleDpiPresets, Some("mouse"));
+        assert_eq!(
+            executor.dpi_cycle.read().unwrap().current("mouse"),
+            Some(Dpi::new(1600))
+        );
+        assert_eq!(
+            observed(),
+            None,
+            "the optimistic preset must not scale a swipe"
+        );
+        assert!(
+            received.try_recv().is_err(),
+            "the write still needs receiver access"
+        );
+
+        drop(exclusive);
+        assert_eq!(
+            next_request(&mut received).await,
+            ActionRequest::SettingsWritten {
+                route: route.clone()
+            }
+        );
+        assert_eq!(observed(), Some(Dpi::new(1600)));
     }
 
     /// A preset step on a mouse whose DPI OpenLogi never set reads the

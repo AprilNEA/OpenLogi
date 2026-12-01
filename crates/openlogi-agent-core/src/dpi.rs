@@ -41,14 +41,14 @@ impl DpiCycles {
         self.by_key.get(key)?.current
     }
 
-    /// DPI usable for raw travel conversion when a held DPI shift has not
+    /// Resolve the route for a swipe when a held DPI shift has not
     /// overridden the baseline and its restoration is no longer pending.
-    pub(crate) fn swipe_dpi(&self, key: &str) -> Option<Dpi> {
+    pub(crate) fn swipe_route(&self, key: &str) -> Option<DeviceRoute> {
         let state = self.by_key.get(key)?;
         if state.before_shift.get().is_some() {
             return None;
         }
-        state.current
+        state.target.clone()
     }
 
     /// `key`'s mouse was set back to its saved `dpi`; see
