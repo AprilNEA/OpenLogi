@@ -101,6 +101,15 @@ read `status` before deciding whether another write is needed. Firmware's
 temporary-manual mode cannot be restored by software; the command warns when
 an otherwise mode-preserving change would return it to automatic mode.
 
+## Configuration check
+
+Run `openlogi config check [PATH]` to validate an existing config file offline.
+With no path, it uses the [current profile's config file](CONFIGURATION.md).
+It prints a confirmation and exits with status 0 on success. A missing,
+unreadable, or invalid file produces an error on stderr and a nonzero exit
+status. TOML errors include the line and column when available. The command
+uses the agent's validation rules and leaves the file and its directory untouched.
+
 ## Automation API
 
 `openlogi api` is the JSON interface for launchers such as Raycast and local
