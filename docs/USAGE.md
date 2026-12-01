@@ -96,6 +96,7 @@ unchanged.
 ```sh
 openlogi api status
 openlogi api devices
+openlogi api reload
 # Copy an exact, non-null id from api devices; quote it as one argument.
 openlogi api dpi --device "$DEVICE_ID"
 openlogi api dpi --device "$DEVICE_ID" --set 1200
@@ -111,6 +112,10 @@ openlogi api report-rate --device "$DEVICE_ID" --set 1000 --save
 openlogi api easy-switch --device "$DEVICE_ID"
 openlogi api easy-switch --device "$DEVICE_ID" --channel 2 --name "Work laptop"
 ```
+
+Run `openlogi api reload` after editing `config.toml` outside OpenLogi to ask
+the running agent to load the file again. The command takes no device ID and
+does not write the file. Use it without `--save`.
 
 ### Output and compatibility
 
@@ -137,6 +142,7 @@ stdout cannot provide a JSON envelope.
 | --- | --- |
 | `status` | `agent_version`, `inventory`, `accessibility_granted`, `input_monitoring_granted`, `hook_installed`, `hid_open_failures`, `launch_at_login` |
 | `devices` | `inventory`, `devices`: array of `id`, `name`, `kind`, `online`, `battery`, `capabilities`, `light_capabilities` |
+| `reload` | `reloaded` (true when the agent acknowledges the reload) |
 | `dpi` | `device`, `persistence`, `current` (integer), `supported` (array of integers) |
 | `smartshift` | `device`, `persistence`, `mode` (`free` or `ratchet`), `auto_disengage` (integer), `tunable_torque` (1–100, percent of the wheel's maximum force, or null) |
 | `fn-lock` | `device`, `persistence`, `fn_lock`, `default_fn_lock` (boolean, or null when the keyboard reports no firmware default) |
@@ -246,6 +252,10 @@ DPI and SmartShift are read back after writes; Fn lock returns the firmware
 echo. Reads and writes are not a transaction against simultaneous GUI changes.
 A timeout, disconnect, or readback error after a write means its outcome may
 be uncertain: read the setting again rather than blindly retrying the write.
+
+For `reload` itself, `config_reload_failed` means the agent rejected the
+reload, and `config_reload_unknown` means the acknowledgement was lost and
+the outcome is unknown.
 
 Stable error codes: `agent_unavailable`, `handshake_failed`, `version_mismatch`,
 `timeout`, `disconnected`, `inventory_not_ready`, `device_not_found`,

@@ -110,6 +110,54 @@ async fn run_script_at(
     result
 }
 
+#[tokio::test]
+async fn reload_reports_acknowledgement() {
+    let step: Step = Box::new(|request| {
+        assert!(matches!(request, AgentRequest::ReloadConfig {}));
+        AgentResponse::ReloadConfig(Ok(()))
+    });
+    let result = run_script(snapshot(), ApiCommand::Reload, vec![step]).await;
+    assert_eq!(
+        result,
+        json!({ "schema_version": 1, "ok": true, "data": { "reloaded": true } })
+    );
+}
+
+#[tokio::test]
+async fn reload_reports_agent_rejection() {
+    let step: Step = Box::new(|request| {
+        assert!(matches!(request, AgentRequest::ReloadConfig {}));
+        AgentResponse::ReloadConfig(Err(openlogi_ipc::ConfigReloadError {
+            message: "invalid config".into(),
+        }))
+    });
+    let result = run_script(snapshot(), ApiCommand::Reload, vec![step]).await;
+    assert_eq!(
+        result,
+        json!({
+            "schema_version": 1,
+            "ok": false,
+            "error": {
+                "code": "config_reload_failed",
+                "message": "agent rejected reload: invalid config",
+            },
+        })
+    );
+}
+
+#[tokio::test]
+async fn reload_rejects_save_without_sending_an_rpc() {
+    let result = run_script_at(
+        snapshot(),
+        ApiCommand::Reload,
+        vec![],
+        Some(Path::new(openlogi_core::paths::CONFIG_FILE)),
+    )
+    .await;
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["error"]["code"], "invalid_value");
+}
+
 fn dpi_read(current: u16) -> Step {
     Box::new(move |request| {
         let AgentRequest::ReadDpi { route: requested } = request else {
