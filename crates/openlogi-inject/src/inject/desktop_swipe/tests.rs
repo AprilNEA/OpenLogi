@@ -31,13 +31,13 @@ fn nudge() -> Stroke {
 }
 
 fn phases(timeline: &Timeline) -> Vec<Phase> {
-    timeline.iter().map(|(_, posted)| posted.phase).collect()
+    timeline.iter().map(|(_, posted)| posted.phase()).collect()
 }
 
 fn largest_step(timeline: &Timeline) -> f64 {
     timeline
         .windows(2)
-        .map(|pair| (pair[1].1.progress - pair[0].1.progress).abs())
+        .map(|pair| (pair[1].1.progress() - pair[0].1.progress()).abs())
         .fold(0.0, f64::max)
 }
 
@@ -51,11 +51,11 @@ fn a_one_shot_switch_jumps_while_a_followed_swipe_moves_with_the_hand() {
         let jump = one_shot(&stroke);
         assert_eq!(phases(&jump), [Phase::Began, Phase::Ended]);
         assert_eq!(jump[0].0, jump[1].0, "both events at the commit instant");
-        assert!((jump[0].1.progress - 1.0).abs() < f64::EPSILON);
+        assert!((jump[0].1.progress() - 1.0).abs() < f64::EPSILON);
 
         let glide = following(&stroke);
         assert_eq!(glide[0].0, jump[0].0, "both open at the same commit");
-        assert!(glide[0].1.progress.abs() < f64::EPSILON, "opens at rest");
+        assert!(glide[0].1.progress().abs() < f64::EPSILON, "opens at rest");
         assert!(glide.len() > 10, "tracks the hold: {} events", glide.len());
         assert!(
             largest_step(&glide) < 0.08,
@@ -65,10 +65,10 @@ fn a_one_shot_switch_jumps_while_a_followed_swipe_moves_with_the_hand() {
         assert!(
             glide
                 .windows(2)
-                .all(|pair| pair[1].1.progress >= pair[0].1.progress),
+                .all(|pair| pair[1].1.progress() >= pair[0].1.progress()),
             "a forward stroke never moves the desktop backwards"
         );
-        assert_eq!(terminal(&glide).phase, Phase::Ended);
+        assert_eq!(terminal(&glide).phase(), Phase::Ended);
     }
 }
 
@@ -77,14 +77,16 @@ fn the_desktop_travels_in_proportion_to_the_hand() {
     // Half a desktop of travel, at two very different hand speeds.
     for per_tick in [5, 50] {
         let mut model = SwipeModel::new(REFERENCE_DPI);
+        let mut at = Instant::now();
         let mut travelled = 0;
         let mut frame = model.tick();
         while travelled < 800 {
-            model.travel(per_tick);
+            model.travel(per_tick, at);
+            at += TICK;
             travelled += per_tick;
             frame = model.tick();
             assert!(
-                frame.progress <= f64::from(travelled) / f64::from(REFERENCE_DPI.get()) + 1e-9,
+                frame <= f64::from(travelled) / f64::from(REFERENCE_DPI.get()) + 1e-9,
                 "the desktop never runs ahead of the hand"
             );
         }
@@ -92,9 +94,8 @@ fn the_desktop_travels_in_proportion_to_the_hand() {
             frame = model.tick();
         }
         assert!(
-            (frame.progress - 0.5).abs() < 0.01,
-            "{per_tick} per tick settled at {}",
-            frame.progress
+            (frame - 0.5).abs() < 0.01,
+            "{per_tick} per tick settled at {frame}"
         );
     }
 }
@@ -102,11 +103,13 @@ fn the_desktop_travels_in_proportion_to_the_hand() {
 #[test]
 fn the_desktop_stays_close_behind_a_steady_hand() {
     let mut model = SwipeModel::new(REFERENCE_DPI);
+    let mut at = Instant::now();
     let mut hand = 0.0;
     for _ in 0..60 {
-        model.travel(8);
+        model.travel(8, at);
+        at += TICK;
         hand += 8.0 / f64::from(REFERENCE_DPI.get());
-        let behind = hand - model.tick().progress;
+        let behind = hand - model.tick();
         assert!((0.0..0.03).contains(&behind), "lag of {behind} desktops");
     }
 }
@@ -124,7 +127,7 @@ fn every_followed_swipe_is_one_balanced_gesture() {
         assert!(
             timeline
                 .iter()
-                .all(|(_, posted)| (0.0..=1.0).contains(&posted.progress))
+                .all(|(_, posted)| (0.0..=1.0).contains(&posted.progress()))
         );
     }
 }
@@ -132,31 +135,33 @@ fn every_followed_swipe_is_one_balanced_gesture() {
 #[test]
 fn a_slow_nudge_springs_back() {
     let terminal = terminal(&following(&nudge()));
-    assert_eq!(terminal.phase, Phase::Cancelled);
-    assert_eq!(terminal.velocity, None);
+    assert_eq!(terminal.phase(), Phase::Cancelled);
+    assert_eq!(terminal.legacy_velocity(), None);
 }
 
 #[test]
 fn a_flick_completes_from_well_short_of_the_slow_threshold() {
     let mut model = SwipeModel::new(REFERENCE_DPI);
+    let mut at = Instant::now();
     for _ in 0..4 {
-        model.travel(60);
+        model.travel(60, at);
+        at += TICK;
         let _ = model.tick();
     }
     // The hand stops, and the button comes up a few updates later.
-    for _ in 0..6 {
-        let _ = model.tick();
-    }
+    at += 6 * TICK;
     assert!(model.hand < COMPLETE_FROM, "short of the slow threshold");
-    assert_eq!(model.release(), Release::Complete);
+    assert_eq!(model.release(at), Release::Complete);
 
     // The same distance, slowly, is not a flick.
     let mut model = SwipeModel::new(REFERENCE_DPI);
+    let mut at = Instant::now();
     for _ in 0..40 {
-        model.travel(6);
+        model.travel(6, at);
+        at += TICK;
         let _ = model.tick();
     }
-    assert_eq!(model.release(), Release::Cancel);
+    assert_eq!(model.release(at), Release::Cancel);
 }
 
 #[test]
@@ -165,11 +170,13 @@ fn release_follows_where_the_hand_is_and_which_way_it_is_going() {
     // of retracing it twice as fast.
     let dragged = |forward: usize, back: usize| {
         let mut model = SwipeModel::new(REFERENCE_DPI);
+        let mut at = Instant::now();
         for along in std::iter::repeat_n(8, forward).chain(std::iter::repeat_n(-16, back)) {
-            model.travel(along);
+            at += TICK;
+            model.travel(along, at);
             let _ = model.tick();
         }
-        model.release()
+        model.release(at + Duration::from_millis(2))
     };
     assert_eq!(dragged(40, 0), Release::Cancel, "0.2 across, slowly");
     assert_eq!(dragged(55, 0), Release::Complete, "0.275 across");
@@ -184,24 +191,27 @@ fn release_follows_where_the_hand_is_and_which_way_it_is_going() {
 
 #[test]
 fn retracing_brings_the_desktop_back_without_overshooting_the_origin() {
-    let mut sequence = SwipeSequence::new(REFERENCE_DPI);
+    let (mut sequence, _) = SwipeSequence::begin(REFERENCE_DPI);
+    let mut at = Instant::now();
     let mut last = 0.0;
     for along in std::iter::repeat_n(12, 20).chain(std::iter::repeat_n(-12, 60)) {
-        sequence.travel(along);
+        sequence.travel(along, at);
+        at += TICK;
         if let Some(posted) = sequence.tick() {
-            assert!(posted.progress >= 0.0);
-            last = posted.progress;
+            assert!(posted.progress() >= 0.0);
+            last = posted.progress();
         }
     }
     assert!(last < 0.01, "back at the origin: {last}");
-    assert_eq!(sequence.finish().phase, Phase::Cancelled);
+    assert_eq!(sequence.finish(at).phase(), Phase::Cancelled);
 }
 
 #[test]
 fn a_held_swipe_settles_and_stops_posting_once_the_hand_stops() {
-    let mut sequence = SwipeSequence::new(REFERENCE_DPI);
-    for _ in 0..10 {
-        sequence.travel(10);
+    let (mut sequence, _) = SwipeSequence::begin(REFERENCE_DPI);
+    let at = Instant::now();
+    for i in 0..10 {
+        sequence.travel(10, at + TICK * i);
         let _ = sequence.tick();
     }
     let posted: Vec<_> = (0..400).filter_map(|_| sequence.tick()).collect();
@@ -221,10 +231,10 @@ fn simulated_comparison() {
                 eprintln!(
                     "{name},{strategy},{},{:?},{:.4},{}",
                     at.as_millis(),
-                    posted.phase,
-                    posted.progress,
+                    posted.phase(),
+                    posted.progress(),
                     posted
-                        .velocity
+                        .legacy_velocity()
                         .map_or_else(String::new, |v| format!("{v:.2}"))
                 );
             }
@@ -235,34 +245,101 @@ fn simulated_comparison() {
 #[test]
 fn equal_physical_motion_has_equal_progress_and_release_at_different_dpi() {
     for counts_at_1600 in [4, 16] {
-        let mut reference = SwipeSequence::new(REFERENCE_DPI);
-        let mut low = SwipeSequence::new(NonZeroU16::new(800).expect("nonzero DPI"));
-        let mut high = SwipeSequence::new(NonZeroU16::new(3200).expect("nonzero DPI"));
+        let (mut reference, _) = SwipeSequence::begin(REFERENCE_DPI);
+        let (mut low, _) = SwipeSequence::begin(NonZeroU16::new(800).expect("nonzero DPI"));
+        let (mut high, _) = SwipeSequence::begin(NonZeroU16::new(3200).expect("nonzero DPI"));
+        let mut at = Instant::now();
         for _ in 0..30 {
-            reference.travel(counts_at_1600);
-            low.travel(counts_at_1600 / 2);
-            high.travel(counts_at_1600 * 2);
+            reference.travel(counts_at_1600, at);
+            low.travel(counts_at_1600 / 2, at);
+            high.travel(counts_at_1600 * 2, at);
+            at += TICK;
             let frame = reference.tick();
             assert_eq!(low.tick(), frame);
             assert_eq!(high.tick(), frame);
         }
-        let terminal = reference.finish();
-        assert_eq!(low.finish(), terminal);
-        assert_eq!(high.finish(), terminal);
+        let terminal = reference.finish(at);
+        assert_eq!(low.finish(at), terminal);
+        assert_eq!(high.finish(at), terminal);
     }
 }
 
 #[test]
 fn interrupting_a_full_drag_sends_cancelled() {
-    let mut swipe = SwipeSequence::new(REFERENCE_DPI);
-    swipe.travel(i32::from(REFERENCE_DPI.get()));
+    let (mut swipe, _) = SwipeSequence::begin(REFERENCE_DPI);
+    swipe.travel(i32::from(REFERENCE_DPI.get()), Instant::now());
     let last = swipe.tick().expect("the swipe moved");
-    assert_eq!(
-        swipe.cancel(),
-        Posted {
-            phase: Phase::Cancelled,
-            progress: last.progress,
-            velocity: None,
-        }
+    assert_eq!(swipe.cancel(), Posted::Cancelled(last.progress()));
+}
+
+// No frame deadlines occur while the queued reports are being drained.
+fn replay_queued_reports(
+    reports: impl IntoIterator<Item = (Instant, i32)>,
+    released: Instant,
+) -> Vec<Posted> {
+    let (track, input) = super::super::desktop_swipe_pair(
+        openlogi_core::binding::Action::NextDesktop,
+        REFERENCE_DPI,
     );
+    for (at, along) in reports {
+        assert!(track.travel(along, at));
+    }
+    track.release(released);
+    let mut events = Vec::new();
+    super::follow(
+        &input,
+        || {
+            input
+                .travel
+                .try_recv()
+                .map_err(|_| RecvTimeoutError::Disconnected)
+        },
+        |event| {
+            events.push(event);
+            true
+        },
+    );
+    events
+}
+
+#[test]
+fn release_before_next_frame_still_counts_recent_retracing() {
+    let pressed = Instant::now();
+    let reverse = pressed + TICK * 130;
+    let reports = (0..100)
+        .map(|i| (pressed + TICK * i, 8))
+        .chain([(reverse, -160)]);
+    let events = replay_queued_reports(reports, reverse + Duration::from_millis(2));
+    assert!(matches!(
+        events.as_slice(),
+        [Posted::Began { .. }, Posted::Cancelled(_)]
+    ));
+}
+
+#[test]
+fn captured_pauses_do_not_turn_queued_reports_into_a_flick() {
+    let pressed = Instant::now();
+    let reports = (0..10).map(|i| (pressed + Duration::from_millis(100 * i), 30));
+    let events = replay_queued_reports(reports, pressed + Duration::from_millis(902));
+    assert!(matches!(
+        events.as_slice(),
+        [Posted::Began { .. }, Posted::Cancelled(_)]
+    ));
+}
+
+#[test]
+fn interrupted_preparation_disregards_queued_movement() {
+    let at = Instant::now();
+    let (track, input) = super::super::desktop_swipe_pair(
+        openlogi_core::binding::Action::NextDesktop,
+        REFERENCE_DPI,
+    );
+    assert!(track.travel(120, at));
+    drop(track);
+    let phase = super::follow(
+        &input,
+        || panic!("an interrupted hold cannot consume queued reports"),
+        |_| panic!("an interrupted hold cannot post a frame"),
+    );
+    assert_eq!(phase, Phase::Cancelled);
 }

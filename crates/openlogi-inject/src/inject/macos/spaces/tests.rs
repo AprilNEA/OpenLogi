@@ -414,18 +414,18 @@ fn interactive_space_round_trip() {
 #[ignore = "changes the current macOS Space; requires explicit interactive execution"]
 fn interactive_followed_swipe_cancels_or_completes_with_the_stroke() {
     fn stroke(reports: u32) {
-        let (track, travel) = mpsc::channel();
-        assert!(follow_desktop_swipe(
-            Direction::Next,
-            travel,
-            NonZeroU16::new(1600).expect("test DPI")
-        ));
+        use crate::inject::track_desktop_swipe;
+        use openlogi_core::binding::Action;
+        use openlogi_core::hid::Dpi;
+
+        let (track, travel) =
+            track_desktop_swipe(&Action::NextDesktop, Dpi::new(1600)).expect("supported swipe");
+        assert!(follow_desktop_swipe(Direction::Next, travel));
         for _ in 0..reports {
-            track.send(Some(16)).expect("swipe worker listening");
+            assert!(track.travel(16, Instant::now()), "swipe worker listening");
             std::thread::sleep(Duration::from_millis(8));
         }
-        track.send(None).expect("swipe worker listening");
-        drop(track);
+        track.release(Instant::now());
         // The worker holds the single-flight lease until its terminal event.
         while Lease::acquire(&BUSY).is_none() {
             std::thread::sleep(Duration::from_millis(5));

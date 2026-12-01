@@ -19,30 +19,21 @@ fn travel_after_the_commit_is_reported_until_release() {
     handle_reprog(&mut acc, release(), GESTURE, &[], &[], &tx);
     handle_reprog(&mut acc, xy(-40, 0), GESTURE, &[], &[], &tx);
     let received: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
-    assert_eq!(
-        received,
-        [
-            CapturedInput::ButtonDown(ButtonId::GestureButton),
-            CapturedInput::Gesture(ButtonId::GestureButton, GestureDirection::Left),
-            CapturedInput::GestureTravel {
-                button: ButtonId::GestureButton,
-                dx: -12,
-                dy: 1
-            },
-            CapturedInput::GestureTravel {
-                button: ButtonId::GestureButton,
-                dx: 5,
-                dy: -3
-            },
-            CapturedInput::GestureTravel {
-                button: ButtonId::GestureButton,
-                dx: 90,
-                dy: 0
-            },
-            CapturedInput::Gesture(ButtonId::GestureButton, GestureDirection::Right),
-            CapturedInput::ButtonUp(ButtonId::GestureButton),
-        ],
-        "report travel before a chained gesture and never before the first commit or after release"
+    assert!(
+        matches!(
+            received.as_slice(),
+            [
+                CapturedInput::ButtonDown(ButtonId::GestureButton),
+                CapturedInput::Gesture(ButtonId::GestureButton, GestureDirection::Left),
+                CapturedInput::GestureTravel { button: ButtonId::GestureButton, dx: -12, dy: 1, at: first },
+                CapturedInput::GestureTravel { button: ButtonId::GestureButton, dx: 5, dy: -3, at: second },
+                CapturedInput::GestureTravel { button: ButtonId::GestureButton, dx: 90, dy: 0, at: third },
+                CapturedInput::Gesture(ButtonId::GestureButton, GestureDirection::Right),
+                CapturedInput::GestureReleased { button: ButtonId::GestureButton, at: released },
+                CapturedInput::ButtonUp(ButtonId::GestureButton),
+            ] if first <= second && second <= third && third <= released
+        ),
+        "timestamp travel after commit and before physical button-up: {received:?}",
     );
 }
 
@@ -681,6 +672,13 @@ fn a_side_gesture_button_uses_its_hidpp_raw_xy() {
             GestureDirection::Left
         ))
     );
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(CapturedInput::GestureReleased {
+            button: ButtonId::Forward,
+            ..
+        })
+    ));
     assert_eq!(
         rx.try_recv(),
         Ok(CapturedInput::ButtonUp(ButtonId::Forward))
@@ -752,6 +750,13 @@ fn a_dpi_gesture_button_uses_the_shared_raw_xy_path() {
             GestureDirection::Up
         ))
     );
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(CapturedInput::GestureReleased {
+            button: ButtonId::DpiToggle,
+            ..
+        })
+    ));
     assert_eq!(
         rx.try_recv(),
         Ok(CapturedInput::ButtonUp(ButtonId::DpiToggle))
