@@ -358,6 +358,8 @@ pub fn palette(cx: &App) -> Palette {
 /// just below (gpui-component doesn't ship them inside its compiled crate, so
 /// they must be embedded to be selectable).
 const OPENLOGI_THEME_JSON: &str = include_str!("../../themes/openlogi.json");
+/// The bundled Dracula theme (draculatheme.com palette), the app's default.
+const DRACULA_THEME_JSON: &str = include_str!("../../themes/dracula.json");
 
 // Defines `static UPSTREAM_THEME_JSON: &[&str]` from build-time-embedded copies.
 include!(concat!(env!("OUT_DIR"), "/builtin_themes.rs"));
@@ -365,13 +367,20 @@ include!(concat!(env!("OUT_DIR"), "/builtin_themes.rs"));
 /// The default brand theme names — slots [`apply_from_settings`] falls back to.
 pub const OPENLOGI_LIGHT: &str = "OpenLogi Light";
 pub const OPENLOGI_DARK: &str = "OpenLogi Dark";
+/// The bundled Dracula theme. With no theme picked on the Appearance page,
+/// it fills both the light and the dark slot, so the app is Dracula in
+/// either OS appearance until the user chooses otherwise.
+pub const DRACULA: &str = "OpenLogi Dracula";
 
 /// Register every bundled theme into the [`ThemeRegistry`]. Call once at
 /// startup, after `gpui_kit::init` (which seeds the registry global). Our
 /// brand theme loads first; the upstream themes follow.
 pub fn register_builtin_themes(cx: &mut App) {
     let registry = ThemeRegistry::global_mut(cx);
-    for json in std::iter::once(OPENLOGI_THEME_JSON).chain(UPSTREAM_THEME_JSON.iter().copied()) {
+    for json in [OPENLOGI_THEME_JSON, DRACULA_THEME_JSON]
+        .into_iter()
+        .chain(UPSTREAM_THEME_JSON.iter().copied())
+    {
         if let Err(error) = registry.load_themes_from_str(json) {
             tracing::warn!(%error, "failed to load a bundled theme");
         }
@@ -469,8 +478,8 @@ pub fn apply_from_settings(window: Option<&mut Window>, cx: &mut App) {
                 .or_else(|| registry.themes().get(fallback).cloned())
         };
         (
-            pick(light_name.as_deref(), OPENLOGI_LIGHT),
-            pick(dark_name.as_deref(), OPENLOGI_DARK),
+            pick(light_name.as_deref(), DRACULA),
+            pick(dark_name.as_deref(), DRACULA),
         )
     };
     {
@@ -685,6 +694,7 @@ mod tests {
             for name in [
                 OPENLOGI_LIGHT,
                 OPENLOGI_DARK,
+                DRACULA,
                 "Catppuccin Latte",
                 "Catppuccin Mocha",
             ] {

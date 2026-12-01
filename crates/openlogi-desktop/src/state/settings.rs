@@ -133,8 +133,8 @@ impl AppState {
         self.persist_config("UI scale setting");
         StateEvent::SettingsChanged.into()
     }
-    /// Persist the chosen theme name for one mode's slot (`None` = the OpenLogi
-    /// brand theme). An already-set value writes nothing and is still reported.
+    /// Persist the chosen theme name for one mode's slot (`None` = the bundled
+    /// Dracula theme). An already-set value writes nothing and is still reported.
     pub fn commit_theme(&mut self, mode: ThemeMode, name: Option<String>) -> StateEvents {
         let current = match mode {
             ThemeMode::Light => &self.config.app_settings.theme_light,
