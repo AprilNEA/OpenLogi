@@ -307,7 +307,7 @@ pub(super) fn process_input(
             }
         }
         ButtonInput::TriggerWhilePressed { token, action } => {
-            if let Some(press) = state.active(&token).cloned() {
+            if let Some(press) = state.trigger_gesture(&token, &action) {
                 emit(ButtonRuntimeEvent::Triggered { press, action });
             }
         }

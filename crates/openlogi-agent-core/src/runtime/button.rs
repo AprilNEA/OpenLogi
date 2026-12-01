@@ -174,6 +174,7 @@ pub(crate) struct ActivePress {
     token: PressToken,
     behavior: PressBehavior,
     target: ActionDispatchTarget,
+    overview_triggered: bool,
 }
 
 /// Runtime-only state of the action semantics attached to one active press.
@@ -406,6 +407,25 @@ impl ButtonState {
         self.active
             .get(&token.key)
             .filter(|press| press.token.id == token.id)
+    }
+
+    fn trigger_gesture(&mut self, token: &PressToken, action: &Action) -> Option<ActivePress> {
+        let press = self
+            .active
+            .get_mut(&token.key)
+            .filter(|press| press.token == *token)?;
+        // Overview actions toggle a view. A continuous swipe can cross
+        // several repeat distances before the button is released.
+        if matches!(
+            action,
+            Action::MissionControl | Action::AppExpose | Action::ShowDesktop
+        ) {
+            if press.overview_triggered {
+                return None;
+            }
+            press.overview_triggered = true;
+        }
+        Some(press.clone())
     }
 
     fn cancel_press(&mut self, token: &PressToken) -> Option<ActivePress> {
@@ -749,6 +769,7 @@ impl ButtonInputHandle {
             },
             behavior,
             target,
+            overview_triggered: false,
         }
     }
 
