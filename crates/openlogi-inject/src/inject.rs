@@ -883,6 +883,13 @@ pub fn action_device_path() -> Option<std::path::PathBuf> {
     linux::device_node()
 }
 
+/// Create the Linux action device now, on a background thread, so the first
+/// action after startup is not lost while the display server picks it up.
+#[cfg(target_os = "linux")]
+pub fn prepare_action_device() {
+    linux::prepare_device();
+}
+
 /// Stamped into the `EVENT_SOURCE_USER_DATA` field of every mouse event
 /// [`execute`] synthesizes on macOS, so OpenLogi's own `CGEventTap` can
 /// recognize and skip its own injections. Without it, a gesture/button action

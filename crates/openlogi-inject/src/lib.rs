@@ -10,7 +10,7 @@ pub use inject::{
     press_hold, press_hold_modifier, set_desktop_switch,
 };
 
-#[cfg(target_os = "linux")]
-pub use inject::action_device_path;
 #[cfg(target_os = "macos")]
 pub use inject::{VirtualKeyboard, is_virtual_keyboard_product, prepare_menu_shortcuts};
+#[cfg(target_os = "linux")]
+pub use inject::{action_device_path, prepare_action_device};

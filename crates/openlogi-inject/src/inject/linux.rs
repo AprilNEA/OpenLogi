@@ -522,8 +522,10 @@ pub(super) fn run_shell_command(cmd: &str) {
 /// reader never sees events written before it opens the device. Emitting the
 /// very first action right after creation races that pickup and is silently
 /// dropped, with every later action working once the display server has
-/// caught up (#1800).
-const UINPUT_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
+/// caught up (#1800). GNOME Shell needs close to a second (#2694), so the agent
+/// creates the device at startup with [`prepare_device`] and no press pays
+/// this wait.
+const UINPUT_SETTLE: std::time::Duration = std::time::Duration::from_millis(1200);
 
 static VIRTUAL_INPUT: LazyLock<Option<Mutex<VirtualDevice>>> = LazyLock::new(|| {
     let device = build()
@@ -606,6 +608,24 @@ fn build() -> io::Result<VirtualDevice> {
         .with_keys(&keys)?
         .with_relative_axes(&axes)?
         .build()
+}
+
+/// Create the action device on a background thread, so the display server has
+/// picked it up before the first action. A press that lands first waits for
+/// the settle instead of being dropped.
+pub(super) fn prepare_device() {
+    force_on_worker(&VIRTUAL_INPUT);
+}
+
+fn force_on_worker<T: Send + Sync>(cell: &'static LazyLock<T>) {
+    if let Err(e) = std::thread::Builder::new()
+        .name("openlogi-uinput".into())
+        .spawn(move || {
+            LazyLock::force(cell);
+        })
+    {
+        tracing::warn!("could not create the uinput action device early: {e}");
+    }
 }
 
 fn emit(events: &[InputEvent]) {
@@ -1719,7 +1739,7 @@ mod tests {
     use super::{
         HELPER_PREFIXES, KEY_CAPABILITIES, Launch, MediaQueue, MprisBus, ScrollOutput, Spawn,
         action_scroll, capture_region_mods, classify, combo, desktop_switch_mods, find_entry_in,
-        generic_linux_lock_fallback_chord, hid_usage_to_linux, hyprland_helper,
+        force_on_worker, generic_linux_lock_fallback_chord, hid_usage_to_linux, hyprland_helper,
         hyprland_lock_fallback_chord, hyprland_lock_helper, hyprland_session_from_signature,
         is_executable, key_ev, key_phase_events, launch_entry_with, launch_program,
         modifiers_to_keycodes, on_path, pick_player, rel_ev, resolve_allowlisted_under,
@@ -2591,5 +2611,30 @@ mod tests {
                 "XDG_CURRENT_DESKTOP={desktop:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_action_device_is_created_off_the_caller_thread() {
+        // The agent prepares the device at startup (#2694): the settle wait must
+        // run on a worker, never on the thread that asked for it.
+        static BUILT_ON: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::thread::current().name().unwrap_or_default().to_owned()
+        });
+        let start = std::time::Instant::now();
+        force_on_worker(&BUILT_ON);
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(200),
+            "the caller waited for the device"
+        );
+        let deadline = start + std::time::Duration::from_secs(5);
+        while std::sync::LazyLock::get(&BUILT_ON).is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the worker never created the device"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(*BUILT_ON, "openlogi-uinput");
     }
 }
