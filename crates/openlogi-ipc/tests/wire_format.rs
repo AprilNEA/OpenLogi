@@ -123,6 +123,21 @@ fn protocol_version_is_pinned() {
 }
 
 #[test]
+fn custom_shortcut_capture_appends_its_rpc_and_preserves_modifier_side() {
+    use openlogi_core::binding::shortcut_recording::RecordingError;
+
+    assert_wire(&AgentRequest::RecordCustomShortcut {}, "3a");
+    assert_wire(
+        &AgentResponse::RecordCustomShortcut(Ok("right_option".parse().unwrap())),
+        "3a0000e6",
+    );
+    assert_wire(
+        &AgentResponse::RecordCustomShortcut(Err(RecordingError::InputMonitoring)),
+        "3a0104",
+    );
+}
+
+#[test]
 fn config_reload_result() {
     let error = ConfigReloadError {
         message: "bad".into(),
