@@ -218,6 +218,12 @@ impl<'de> Deserialize<'de> for KeyCombo {
 }
 
 impl KeyCombo {
+    /// Build a chord from the physical trigger and the modifier families held at press.
+    #[must_use]
+    pub(super) const fn from_keys(modifiers: Modifiers, key: KeyboardUsage) -> Self {
+        Self { modifiers, key }
+    }
+
     /// Display the recorded physical keys using the host's keycap names.
     pub(super) fn custom_shortcut_label(&self) -> String {
         if cfg!(target_os = "macos") {
@@ -255,6 +261,14 @@ impl KeyCombo {
         } else {
             self.serialize(serializer)
         }
+    }
+
+    /// Whether a custom shortcut recorder accepts this trigger on its own.
+    #[must_use]
+    pub fn valid_recorded_trigger(&self) -> bool {
+        !self.modifiers.is_empty()
+            || self.key.modifier().is_some()
+            || matches!(self.key.code(), 0x29 | 0x3a..=0x45 | 0x68..=0x6f)
     }
 
     /// USB HID keyboard usage for the ordinary key.

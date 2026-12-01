@@ -22,6 +22,7 @@ mod gaming;
 mod gesture;
 mod key_combo;
 mod modifiers;
+pub mod shortcut_recording;
 mod swipe;
 mod value;
 
