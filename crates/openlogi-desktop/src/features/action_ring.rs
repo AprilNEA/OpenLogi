@@ -143,13 +143,11 @@ impl Render for ActionRingPanel {
             )
             .child(
                 // The editor wraps below the ring when the window is too narrow
-                // for both, rather than clipping them. The ring's own switches
-                // sit under it, beside the taller editor, so the page fits one
-                // screen at the larger interface scales.
+                // for both. Side by side, the ring controls set the row height.
                 h_flex()
                     .w_full()
                     .flex_wrap()
-                    .items_start()
+                    .items_stretch()
                     .justify_center()
                     .gap_4()
                     .child(
@@ -194,15 +192,6 @@ fn ring_switches(
                     AppState::apply(cx, |state| state.commit_action_ring_enabled(*enabled));
                 }),
         ))
-        // Three segments beside the caption leave it a few words per line in
-        // this column, so the segment goes under the text instead.
-        .child(stacked_row(
-            "ring-size-row",
-            pal,
-            tr!("action_ring.ring_size"),
-            tr!("action_ring.ring_size_description"),
-            size_segment(ring.size, cx),
-        ))
         .when(haptics_supported, |switches| {
             switches.child(toggle_row(
                 "ring-haptics-row",
@@ -216,6 +205,15 @@ fn ring_switches(
                     }),
             ))
         })
+        // Three segments beside the caption leave it a few words per line in
+        // this column, so the segment goes under the text instead.
+        .child(stacked_row(
+            "ring-size-row",
+            pal,
+            tr!("action_ring.ring_size"),
+            tr!("action_ring.ring_size_description"),
+            size_segment(ring.size, cx),
+        ))
 }
 
 fn action_ring_editor_state(cx: &Context<ActionRingPanel>) -> (ActionRingConfig, ActionRingLayout) {

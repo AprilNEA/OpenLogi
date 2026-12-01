@@ -54,7 +54,7 @@ pub(super) fn action_library(
         .flex_1()
         .min_w(px(280.0))
         .max_w(px(320.0))
-        .h(px(420.0))
+        .min_h(px(420.0))
         .overflow_hidden()
         .rounded(pal.card_radius)
         .border_1()
@@ -154,9 +154,11 @@ fn action_rows_scroller(
         .flex_1()
         .min_h_0()
         .child(
+            // The list fills the remaining space without sizing the card to its contents.
             div()
                 .id("ring-action-library")
-                .size_full()
+                .absolute()
+                .inset_0()
                 .track_scroll(scroll)
                 .overflow_y_scroll()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
