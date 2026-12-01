@@ -301,6 +301,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         bindings,
         gesture_bindings,
         side_gesture_bindings,
+        follow_hand_on_desktop_swipes,
         thumbwheel_sensitivity,
         invert_wheel,
         momentum,
@@ -311,6 +312,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         && *bindings == b.bindings
         && *gesture_bindings == b.gesture_bindings
         && *side_gesture_bindings == b.side_gesture_bindings
+        && *follow_hand_on_desktop_swipes == b.follow_hand_on_desktop_swipes
         && *thumbwheel_sensitivity == b.thumbwheel_sensitivity
         && *invert_wheel == b.invert_wheel
         && *momentum == b.momentum

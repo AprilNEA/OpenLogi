@@ -124,6 +124,16 @@ pub enum CapturedInput {
     /// onboard mode, which loads the stored profile's DPI, so the agent
     /// writes the saved one again.
     HostModeEntered,
+    /// Raw-XY travel after a gesture source committed its first swipe.
+    /// The action driving the swipe can follow the rest of the physical hold.
+    GestureTravel {
+        /// The control that owns the motion.
+        button: ButtonId,
+        /// Horizontal travel, positive to the right.
+        dx: i32,
+        /// Vertical travel, positive downward.
+        dy: i32,
+    },
 }
 
 /// HID++-divertable standard buttons: the `0x1b04` control ID and the

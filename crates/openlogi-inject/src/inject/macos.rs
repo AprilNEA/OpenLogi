@@ -81,6 +81,7 @@ mod symbolic_hotkey;
 mod tests;
 mod virtual_keyboard;
 
+use super::space_switch::Direction;
 use app_services::symbol as app_services_symbol;
 pub(super) use browser::ax_browser_navigate;
 use dock::{app_expose, launchpad, mission_control, show_desktop};
@@ -90,7 +91,7 @@ pub(super) use keycode::pressed_usage;
 use menu_shortcut::{MenuPress, MenuShortcut};
 use scroll::dispatch_scroll;
 pub(super) use scroll::{post_phased_scroll, post_scroll, post_smooth_scroll};
-pub(super) use spaces::{natural_scrolling, set_desktop_switch};
+pub(super) use spaces::{follow_desktop_swipe, natural_scrolling, set_desktop_switch};
 use spaces::{next_desktop, previous_desktop};
 use symbolic_hotkey::{capture_region, screenshot};
 pub use virtual_keyboard::{VirtualKeyboard, is_virtual_keyboard_product};
@@ -103,8 +104,18 @@ const NX_KEYTYPE_PLAY: i32 = 16;
 const NX_KEYTYPE_NEXT: i32 = 17;
 const NX_KEYTYPE_PREVIOUS: i32 = 18;
 
-/// macOS implementation: classify `action` into an [`Effect`] and dispatch
-/// to the appropriate event helper.
+/// The Space `action` switches toward, when its switch can follow the hand
+/// instead of being posted as one finished gesture.
+pub(super) fn desktop_swipe_direction(action: &Action) -> Option<Direction> {
+    let direction = match action.effect() {
+        Effect::Native(NativeAction::PreviousDesktop) => Direction::Previous,
+        Effect::Native(NativeAction::NextDesktop) => Direction::Next,
+        _ => return None,
+    };
+    spaces::follows_hand().then_some(direction)
+}
+
+/// Classify `action` into an [`Effect`] and dispatch to the macOS event helper.
 pub(super) fn execute(action: &Action) {
     match action.effect() {
         // Suppressed input: captured but deliberately produces no event.

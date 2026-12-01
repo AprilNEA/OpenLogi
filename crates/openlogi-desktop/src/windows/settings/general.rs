@@ -29,6 +29,7 @@ pub(super) fn general_page(
     sliders: SensitivitySliders,
     momentum: Entity<MomentumPanel>,
     registration_status: ServiceStatus,
+    cx: &App,
 ) -> SettingPage {
     let SensitivitySliders {
         vertical_scroll,
@@ -54,7 +55,11 @@ pub(super) fn general_page(
     // Only macOS animates a desktop switch, so only macOS shows the switch.
     // `cfg!` keeps the item and its setter compiled, and used, everywhere.
     let group = if cfg!(target_os = "macos") {
-        group.item(animate_desktop_switch_item())
+        let animation_enabled =
+            AppState::try_read(cx).is_some_and(|state| state.app_settings().animate_desktop_switch);
+        group
+            .item(animate_desktop_switch_item())
+            .item(follow_hand_on_desktop_swipes_item().disabled(!animation_enabled))
     } else {
         group
     };
@@ -175,6 +180,25 @@ fn animate_desktop_switch_item() -> SettingItem {
         ),
     )
     .description(tr!("app.animate_desktop_switch_description"))
+}
+
+/// The switch for mouse gestures that drag the desktop while held.
+fn follow_hand_on_desktop_swipes_item() -> SettingItem {
+    SettingItem::new(
+        tr!("app.follow_hand_on_desktop_swipes"),
+        SettingField::switch(
+            |cx| {
+                AppState::try_read(cx)
+                    .is_some_and(|s| s.app_settings().follow_hand_on_desktop_swipes)
+            },
+            |enabled, cx| {
+                AppState::apply(cx, |state| {
+                    state.commit_follow_hand_on_desktop_swipes(enabled)
+                });
+            },
+        ),
+    )
+    .description(tr!("app.follow_hand_on_desktop_swipes_description"))
 }
 
 /// The switch for the overlay's low-battery notices.

@@ -427,6 +427,17 @@ impl AppState {
         self.persist_and_reload("desktop switch animation setting");
         StateEvent::SettingsChanged.into()
     }
+    /// Persist the opt-in for hand-following desktop gestures.
+    pub fn commit_follow_hand_on_desktop_swipes(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.follow_hand_on_desktop_swipes == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.follow_hand_on_desktop_swipes = enabled);
+        self.persist_and_reload("hand-following desktop swipes setting");
+        StateEvent::SettingsChanged.into()
+    }
+
     /// Set traditional vertical mouse-wheel sensitivity and persist it. The
     /// agent publishes the value to its scroll worker on config reload. An
     /// already-set value writes nothing and is still reported; disk failures

@@ -85,6 +85,8 @@ lock_key_notifications_description = "鍵盤開啟或關閉 Caps Lock、Num Lock
 lock_key_notifications_description_macos = "鍵盤開啟或關閉 Caps Lock 時，在螢幕上短暫顯示。"
 animate_desktop_switch = "切換桌面動畫"
 animate_desktop_switch_description = "「上一個桌面」和「下一個桌面」會像三指掃動一樣滑到相鄰桌面。關閉後即時切換。"
+follow_hand_on_desktop_swipes = "Follow hand on desktop swipes"
+follow_hand_on_desktop_swipes_description = "Drag the desktop using a gesture bound to Previous Desktop or Next Desktop. Requires macOS 27 or later, desktop switch animations, and a known mouse DPI."
 openlogi = "OpenLogi"
 
 [device]

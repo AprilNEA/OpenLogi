@@ -6,7 +6,9 @@ use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU8;
 use std::time::Instant;
 
-use openlogi_core::binding::{Action, Binding, ButtonId, HeldWheel, default_binding};
+use openlogi_core::binding::{
+    Action, Binding, ButtonId, GestureDirection, HeldWheel, default_binding,
+};
 use openlogi_core::config::ThumbwheelSensitivity;
 use openlogi_core::scroll::ScrollDelta;
 use openlogi_hid::CapturedInput;
@@ -59,20 +61,43 @@ impl WheelConfiguration {
 /// sole authority on whether the token is still active.
 #[derive(Default)]
 struct HeldPresses {
-    tokens: HashMap<(HidppSessionId, ButtonId), PressToken>,
+    tokens: HashMap<(HidppSessionId, ButtonId), GesturePress>,
+}
+
+struct GesturePress {
+    token: PressToken,
+    /// The desktop swipe this press drives with its remaining travel, if its
+    /// gesture started one. Dropping the press without a button-up cancels it.
+    swipe: Option<(GestureDirection, openlogi_inject::DesktopSwipeTrack)>,
 }
 
 impl HeldPresses {
     fn start(&mut self, session: &HidppSessionId, button: ButtonId, press: PressToken) {
-        self.tokens.insert((session.clone(), button), press);
+        self.tokens.insert(
+            (session.clone(), button),
+            GesturePress {
+                token: press,
+                swipe: None,
+            },
+        );
     }
 
-    fn get(&self, session: &HidppSessionId, button: ButtonId) -> Option<&PressToken> {
-        self.tokens.get(&(session.clone(), button))
+    fn get(&mut self, session: &HidppSessionId, button: ButtonId) -> Option<&mut GesturePress> {
+        self.tokens.get_mut(&(session.clone(), button))
     }
 
     fn end(&mut self, session: &HidppSessionId, button: ButtonId) {
         self.tokens.remove(&(session.clone(), button));
+    }
+
+    fn release(&mut self, session: &HidppSessionId, button: ButtonId) {
+        if let Some((_, swipe)) = self
+            .tokens
+            .remove(&(session.clone(), button))
+            .and_then(|press| press.swipe)
+        {
+            swipe.release();
+        }
     }
 
     fn cancel_session(&mut self, session: &HidppSessionId) {
@@ -121,7 +146,9 @@ impl InputDispatcher {
     /// Whether `session` still holds an admitted gesture press for `button`.
     #[cfg(test)]
     pub(super) fn holds_gesture_press(&self, session: &HidppSessionId, button: ButtonId) -> bool {
-        self.held_presses.get(session, button).is_some()
+        self.held_presses
+            .tokens
+            .contains_key(&(session.clone(), button))
     }
 
     /// Cancel every input lifecycle retained for one capture session.
@@ -206,27 +233,7 @@ impl InputDispatcher {
         let key = session.device_key();
         match input {
             CapturedInput::Gesture(button, direction) => {
-                let Some(press) = self.held_presses.get(session, button) else {
-                    debug!(key, %button, ?direction, "gesture from a canceled button lifecycle — ignored");
-                    return;
-                };
-                if let Some(action) = plan
-                    .gesture_bindings
-                    .get(&button)
-                    .or_else(|| plan.side_gesture_bindings.get(&button))
-                    .and_then(|map| map.get(&direction))
-                {
-                    debug!(key, %button, ?direction, action = %action.label(), "gesture → action");
-                    if !self
-                        .outputs
-                        .actions
-                        .try_dispatch_while_pressed(press, action)
-                    {
-                        debug!(key, %button, ?direction, "gesture press no longer active — ignored");
-                    }
-                } else {
-                    debug!(key, %button, ?direction, "gesture with no binding — ignored");
-                }
+                self.dispatch_gesture(session, plan, button, direction);
             }
             CapturedInput::ButtonDown(button) => {
                 if self.start_gshift(session, plan, button) {
@@ -256,12 +263,22 @@ impl InputDispatcher {
                     }
                 }
             }
+            CapturedInput::GestureTravel { button, dx, dy } => {
+                if let Some(press) = self.held_presses.get(session, button)
+                    && press.swipe.as_ref().is_some_and(|(direction, swipe)| {
+                        !swipe.travel(direction.project_travel(dx, dy))
+                    })
+                {
+                    // The swipe fell back to a one-step switch or has ended.
+                    press.swipe = None;
+                }
+            }
             CapturedInput::ButtonUp(button) => {
                 if self.end_gshift(session, button) {
                     return;
                 }
                 self.outputs.actions.try_hidpp_button_up(session, button);
-                self.held_presses.end(session, button);
+                self.held_presses.release(session, button);
             }
             CapturedInput::ButtonPulse(button) => self.dispatch_button_pulse(session, plan, button),
             CapturedInput::Scroll {
@@ -314,6 +331,49 @@ impl InputDispatcher {
         );
     }
 
+    fn dispatch_gesture(
+        &mut self,
+        session: &HidppSessionId,
+        plan: &DispatchPlan,
+        button: ButtonId,
+        direction: GestureDirection,
+    ) {
+        let key = session.device_key();
+        let Some(press) = self.held_presses.get(session, button) else {
+            debug!(key, %button, ?direction, "gesture from a canceled button lifecycle — ignored");
+            return;
+        };
+        if press.swipe.is_some() {
+            return;
+        }
+        if let Some(action) = plan
+            .gesture_bindings
+            .get(&button)
+            .or_else(|| plan.side_gesture_bindings.get(&button))
+            .and_then(|map| map.get(&direction))
+        {
+            debug!(key, %button, ?direction, action = %action.label(), "gesture → action");
+            let actions = &self.outputs.actions;
+            let dispatched = if plan.follow_hand_on_desktop_swipes
+                && direction != GestureDirection::Click
+                && let Some((track, travel)) = actions.track_desktop_swipe(key, action)
+            {
+                let admitted = actions.try_swipe_while_pressed(&press.token, action, travel);
+                if admitted {
+                    press.swipe = Some((direction, track));
+                }
+                admitted
+            } else {
+                actions.try_dispatch_while_pressed(&press.token, action)
+            };
+            if !dispatched {
+                debug!(key, %button, ?direction, "gesture press no longer active — ignored");
+            }
+        } else {
+            debug!(key, %button, ?direction, "gesture with no binding — ignored");
+        }
+    }
+
     /// Main-wheel movement under a held wheel-hold button: scroll in its
     /// place. The press learns of the movement first, so its click is
     /// suppressed even when the scroll cannot be posted.
@@ -330,7 +390,7 @@ impl InputDispatcher {
             debug!(key, %button, delta, "held wheel from a canceled button lifecycle — ignored");
             return;
         };
-        if !self.outputs.actions.try_wheel_while_pressed(press) {
+        if !self.outputs.actions.try_wheel_while_pressed(&press.token) {
             debug!(key, %button, delta, "held wheel after the press ended — ignored");
             return;
         }

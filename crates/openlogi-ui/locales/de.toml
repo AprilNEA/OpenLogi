@@ -85,6 +85,8 @@ lock_key_notifications_description = "Kurz auf dem Bildschirm anzeigen, wenn ein
 lock_key_notifications_description_macos = "Kurz auf dem Bildschirm anzeigen, wenn eine Tastatur die Feststelltaste ein- oder ausschaltet."
 animate_desktop_switch = "Schreibtischwechsel animieren"
 animate_desktop_switch_description = "Vorheriger Schreibtisch und Nächster Schreibtisch gleiten wie beim Streichen mit drei Fingern zum benachbarten Schreibtisch. Ausschalten, um sofort zu wechseln."
+follow_hand_on_desktop_swipes = "Follow hand on desktop swipes"
+follow_hand_on_desktop_swipes_description = "Drag the desktop using a gesture bound to Previous Desktop or Next Desktop. Requires macOS 27 or later, desktop switch animations, and a known mouse DPI."
 openlogi = "OpenLogi"
 
 [device]

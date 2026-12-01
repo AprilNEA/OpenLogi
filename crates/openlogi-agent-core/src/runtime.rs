@@ -716,6 +716,24 @@ impl ButtonEventHandler {
                 }
                 self.start_action(press.token(), &action, press.device_key(), press.target());
             }
+            ButtonRuntimeEvent::SwipeStarted {
+                press,
+                action,
+                travel,
+            } => {
+                // The same pointer gate the one-step switch passes through.
+                if press.target().resolve(&action).is_none() {
+                    debug!(action = %action.label(), "swipe target unavailable or no longer matches — skipped");
+                    return;
+                }
+                // Once begun the swipe belongs to the physical hold, through
+                // the source's `DesktopSwipeTrack`: the swipe itself changes
+                // the foreground app, which invalidates this press mid-hold.
+                if let Err(action) = openlogi_inject::begin_desktop_swipe(travel) {
+                    self.executor
+                        .dispatch_to(&action, press.device_key(), press.target());
+                }
+            }
             ButtonRuntimeEvent::Ended { press, reason } => {
                 self.held.end(press.token());
                 self.held_dpi.end(&self.executor, press.token());
@@ -890,6 +908,33 @@ impl ActionDispatcher {
     /// button's release does not also fire its click.
     pub(crate) fn try_wheel_while_pressed(&self, press: &PressToken) -> bool {
         self.buttons.try_wheel_while_pressed(press)
+    }
+
+    /// Prepare a following swipe at the DPI of the mouse that sent the gesture.
+    pub(crate) fn track_desktop_swipe(
+        &self,
+        device_key: &str,
+        action: &Action,
+    ) -> Option<(
+        openlogi_inject::DesktopSwipeTrack,
+        openlogi_inject::DesktopSwipeTravel,
+    )> {
+        let dpi = self.executor.dpi_cycle.read().ok()?.swipe_dpi(device_key)?;
+        if self.executor.pointer_speeds.may_override_dpi(device_key) {
+            return None;
+        }
+        openlogi_inject::track_desktop_swipe(action, dpi)
+    }
+
+    /// Execute a gesture's desktop switch as a swipe that follows `travel`
+    /// until the press ends, only if that exact press is still live.
+    pub(crate) fn try_swipe_while_pressed(
+        &self,
+        press: &PressToken,
+        action: &Action,
+        travel: openlogi_inject::DesktopSwipeTravel,
+    ) -> bool {
+        self.buttons.try_swipe_while_pressed(press, action, travel)
     }
 
     /// End a gesture hold whose release was lost before another button takes

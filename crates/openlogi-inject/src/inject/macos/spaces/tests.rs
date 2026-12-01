@@ -405,3 +405,54 @@ fn interactive_space_round_trip() {
         });
     }
 }
+
+/// Opt-in hardware test of the hand-following swipe, under the same
+/// conditions as [`interactive_space_round_trip`]. A stroke released early
+/// must leave the Space alone; a full stroke must reach the next Space, which
+/// the one-shot switch then leaves again.
+#[test]
+#[ignore = "changes the current macOS Space; requires explicit interactive execution"]
+fn interactive_followed_swipe_cancels_or_completes_with_the_stroke() {
+    fn stroke(reports: u32) {
+        let (track, travel) = mpsc::channel();
+        assert!(follow_desktop_swipe(
+            Direction::Next,
+            travel,
+            NonZeroU16::new(1600).expect("test DPI")
+        ));
+        for _ in 0..reports {
+            track.send(Some(16)).expect("swipe worker listening");
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        track.send(None).expect("swipe worker listening");
+        drop(track);
+        // The worker holds the single-flight lease until its terminal event.
+        while Lease::acquire(&BUSY).is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+
+    autoreleasepool(|_| {
+        let display_id = cursor_display().expect("one unambiguous pointer display");
+        let mut backend =
+            Native::new(display_id, DesktopSwitch::Instant).expect("Space SPI available");
+        let before = backend.state().expect("read initial display state");
+        stroke(3);
+        assert_eq!(
+            backend.state().expect("read state after a nudge"),
+            before,
+            "a nudge springs back"
+        );
+        stroke(60);
+        let after = backend.state().expect("read state after a full stroke");
+        assert_ne!(after.current, before.current, "a full stroke switches");
+        let mut reverse =
+            Native::new(display_id, DesktopSwitch::Instant).expect("Space SPI available");
+        assert_eq!(
+            space_switch::run(&mut reverse, Direction::Previous, PostGate::for_test())
+                .expect("reverse Space switch confirmed"),
+            Outcome::Reached(before.current)
+        );
+    });
+}

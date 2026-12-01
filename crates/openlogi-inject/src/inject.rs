@@ -8,6 +8,8 @@
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::collections::HashMap;
+use std::num::NonZeroU16;
+use std::sync::mpsc;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::sync::{LazyLock, Mutex, PoisonError};
 
@@ -16,6 +18,7 @@ use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo};
 use openlogi_core::binding::{KeyboardUsage, Modifiers};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use openlogi_core::binding::{Script, WorkflowStep};
+use openlogi_core::hid::Dpi;
 use openlogi_core::scroll::ScrollDelta;
 
 #[cfg(target_os = "macos")]
@@ -23,6 +26,8 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{VirtualKeyboard, is_virtual_keyboard_product};
 
+#[cfg(any(target_os = "macos", test))]
+mod desktop_swipe;
 #[cfg(any(target_os = "macos", test))]
 mod space_switch;
 
@@ -688,6 +693,104 @@ fn with_held_modifiers<R>(post: impl FnOnce(HeldModifiers) -> R) -> R {
 fn with_held_output<R>(post: impl FnOnce(&HeldOutput) -> R) -> R {
     let output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
     post(&output)
+}
+
+/// Reports the travel of a held gesture to the desktop swipe it drives, and
+/// cancels the swipe if the track is dropped before the button comes up.
+///
+/// Made by [`track_desktop_swipe`] before the swipe begins, so travel reported
+/// while the swipe is still being admitted is applied once it starts instead
+/// of being lost. Keep it for as long as the control is physically held, not
+/// for as long as its binding stays valid: the swipe itself changes the
+/// foreground app, and ending it then would cut it short under the hand.
+/// Call [`Self::release`] on button-up to finish the gesture.
+#[must_use = "dropping the track cancels the swipe"]
+pub struct DesktopSwipeTrack(mpsc::Sender<Option<i32>>);
+
+impl DesktopSwipeTrack {
+    /// Report `along` units of travel on the committed swipe direction;
+    /// negative travel retraces it. Returns `false` once no swipe listens, so
+    /// the caller can stop reporting. Never blocks.
+    #[must_use]
+    pub fn travel(&self, along: i32) -> bool {
+        self.0.send(Some(along)).is_ok()
+    }
+
+    /// End the physical hold. The swipe completes or snaps back according to
+    /// its travel and velocity.
+    pub fn release(self) {
+        let _ = self.0.send(None);
+    }
+}
+
+/// The travel a desktop swipe will follow, consumed by [`begin_desktop_swipe`].
+pub struct DesktopSwipeTravel {
+    action: Action,
+    travel: mpsc::Receiver<Option<i32>>,
+    dpi: NonZeroU16,
+}
+
+/// Prepare a desktop switch that follows the hand for `action`.
+///
+/// Returns `None` for other actions, unsupported platforms, or zero DPI,
+/// so the caller can use the regular action path. Otherwise report
+/// the gesture's remaining travel through the returned [`DesktopSwipeTrack`]
+/// and hand the [`DesktopSwipeTravel`] to [`begin_desktop_swipe`].
+#[must_use]
+pub fn track_desktop_swipe(
+    action: &Action,
+    dpi: Dpi,
+) -> Option<(DesktopSwipeTrack, DesktopSwipeTravel)> {
+    let dpi = NonZeroU16::new(dpi.into_inner())?;
+    cfg_select! {
+        target_os = "macos" => {
+            macos::desktop_swipe_direction(action)?;
+            let (track, travel) = mpsc::channel();
+            Some((
+                DesktopSwipeTrack(track),
+                DesktopSwipeTravel {
+                    action: action.clone(),
+                    travel,
+                    dpi,
+                },
+            ))
+        }
+        _ => {
+            let _ = (action, dpi);
+            None
+        }
+    }
+}
+
+/// Start the desktop swipe prepared by [`track_desktop_swipe`].
+///
+/// The swipe runs until its [`DesktopSwipeTrack`] is released or dropped. On `Err`
+/// nothing was posted and the action is handed back to be [`execute`]d in one
+/// step. Returns without waiting for the swipe; call from an action worker,
+/// never an input-tap callback.
+///
+/// # Errors
+///
+/// Returns the action when another desktop switch is in flight or the swipe
+/// cannot be prepared.
+pub fn begin_desktop_swipe(travel: DesktopSwipeTravel) -> Result<(), Action> {
+    let DesktopSwipeTravel {
+        action,
+        travel,
+        dpi,
+    } = travel;
+    cfg_select! {
+        target_os = "macos" => {
+            let started = macos::desktop_swipe_direction(&action)
+                .is_some_and(|direction| macos::follow_desktop_swipe(direction, travel, dpi));
+            if started { Ok(()) } else { Err(action) }
+        }
+        _ => {
+            drop(travel);
+            let _ = dpi;
+            Err(action)
+        }
+    }
 }
 
 /// Let the frontmost app's menus answer shortcuts the keyboard layout

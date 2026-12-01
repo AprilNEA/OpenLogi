@@ -85,6 +85,8 @@ lock_key_notifications_description = "Ненадолго показывать н
 lock_key_notifications_description_macos = "Ненадолго показывать на экране, когда клавиатура включает или выключает Caps Lock."
 animate_desktop_switch = "Анимировать переключение рабочих столов"
 animate_desktop_switch_description = "«Предыдущий рабочий стол» и «Следующий рабочий стол» плавно переходят на соседний стол, как при смахивании тремя пальцами. Выключите, чтобы переключаться сразу."
+follow_hand_on_desktop_swipes = "Follow hand on desktop swipes"
+follow_hand_on_desktop_swipes_description = "Drag the desktop using a gesture bound to Previous Desktop or Next Desktop. Requires macOS 27 or later, desktop switch animations, and a known mouse DPI."
 openlogi = "OpenLogi"
 
 [device]

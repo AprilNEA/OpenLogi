@@ -515,6 +515,17 @@ impl PointerSpeeds {
         writes
     }
 
+    /// Whether precision mode or its pending restore can invalidate a
+    /// previously tracked sensor DPI.
+    pub(crate) fn may_override_dpi(&self, key: &str) -> bool {
+        let state = self.lock();
+        let is_dpi_mouse = state
+            .online
+            .get(key)
+            .is_some_and(|mouse| matches!(mouse.saved, SavedSpeed::Dpi(_)));
+        is_dpi_mouse && (state.precision.contains(key) || state.restore.contains_key(key))
+    }
+
     /// Whether a reconnect still owes the mouse `key` names a restore.
     #[cfg(test)]
     pub(crate) fn restore_pending(&self, key: &str) -> bool {

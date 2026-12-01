@@ -276,6 +276,51 @@ fn hook_cancellation_leaves_hidpp_presses_active() {
 }
 
 #[test]
+fn a_swipe_starts_only_for_the_press_that_is_still_held() {
+    // Hosts that switch desktops in one step have no swipe to admit.
+    let track = || {
+        openlogi_inject::track_desktop_swipe(
+            &Action::NextDesktop,
+            openlogi_core::hid::Dpi::new(1600),
+        )
+    };
+    let (Some((_first, stale)), Some((_second, live))) = (track(), track()) else {
+        return;
+    };
+    let (sent, received) = mpsc::channel();
+    let mut owner = ButtonRuntimeOwner::spawn(move |event| {
+        sent.send(event)
+            .expect("test receiver should stay connected");
+    })
+    .expect("button worker should start");
+    let input = owner.input();
+
+    let old = input
+        .try_hook_down(ButtonId::Back, None)
+        .expect("first down should be queued");
+    let new = input
+        .try_hook_down(ButtonId::Back, None)
+        .expect("replacement down should be queued");
+    assert!(input.try_swipe_while_pressed(&old, &Action::NextDesktop, stale));
+    assert!(input.try_swipe_while_pressed(&new, &Action::NextDesktop, live));
+    let started = std::iter::from_fn(|| received.recv_timeout(Duration::from_secs(1)).ok())
+        .find_map(|event| match event {
+            ButtonRuntimeEvent::SwipeStarted { press, action, .. } => Some((press, action)),
+            _ => None,
+        })
+        .expect("the live press should start its swipe");
+    assert_eq!(started.0.token, new);
+    assert_eq!(started.1, Action::NextDesktop);
+    assert!(owner.shutdown());
+    assert!(
+        received
+            .try_iter()
+            .all(|event| !matches!(event, ButtonRuntimeEvent::SwipeStarted { .. })),
+        "the replaced press must not start a second swipe"
+    );
+}
+
+#[test]
 fn stale_token_cannot_trigger_after_same_key_repress() {
     let (sent, received) = mpsc::channel();
     let mut owner = ButtonRuntimeOwner::spawn(move |event| {
@@ -1113,6 +1158,7 @@ fn emission_order(events: &[ButtonRuntimeEvent]) -> Vec<(&'static str, &PressTok
         .map(|event| match event {
             ButtonRuntimeEvent::Started(press) => ("started", &press.token),
             ButtonRuntimeEvent::Triggered { press, .. } => ("triggered", &press.token),
+            ButtonRuntimeEvent::SwipeStarted { press, .. } => ("swipe", &press.token),
             ButtonRuntimeEvent::Ended { press, .. } => ("ended", &press.token),
         })
         .collect()
