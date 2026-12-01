@@ -19,12 +19,10 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::binding::{
-    ActionRingConfig, ActionRingEntry, ActionRingIcon, ActionRingLayout, ActionRingSize,
-    ActionRingSlot,
+    ActionRingConfig, ActionRingEntry, ActionRingLayout, ActionRingSize, ActionRingSlot,
 };
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 
-use self::action_icons::action_icon_path;
 use self::editor::{PowerUserInputs, action_library};
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::state::{AppState, StateEvent};
@@ -348,12 +346,7 @@ fn slot_button(
         || tr!("action_ring.empty_slot").to_string(),
         |entry| entry_caption(entry).to_string(),
     );
-    let icon_path = entry.map(|entry| {
-        entry.custom_icon().map_or_else(
-            || action_icon_path(entry.action()),
-            ActionRingIcon::asset_path,
-        )
-    });
+    let icon_path = entry.map(|entry| entry.icon().asset_path());
     let accessible_label = label.clone();
     let selected_view = view.clone();
 

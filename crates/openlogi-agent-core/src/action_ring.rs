@@ -10,9 +10,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use openlogi_core::action_ring::DISPLAY_LIFETIME;
-use openlogi_core::binding::{
-    Action, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot,
-};
+use openlogi_core::binding::{Action, ActionRingLayout, ActionRingSize, ActionRingSlot};
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, Generation, OBSERVE_HOLD,
@@ -182,14 +180,15 @@ impl ActionRingManager {
         let mut actions = BTreeMap::new();
         let mut slots = BTreeMap::new();
         for (slot, entry) in spec.layout.slots {
-            let (action, custom_icon, custom_label) = entry.into_parts();
+            let icon = entry.icon();
+            let (action, _, custom_label) = entry.into_parts();
             let literal = custom_label.is_some();
             slots.insert(
                 slot,
                 ActionRingPresentation {
                     label: custom_label.unwrap_or_else(|| action.label()),
                     literal,
-                    icon: custom_icon.unwrap_or_else(|| ActionRingIcon::for_action(&action)),
+                    icon,
                 },
             );
             actions.insert(slot, action);
@@ -393,7 +392,7 @@ impl ActionRingManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openlogi_core::binding::ActionRingConfig;
+    use openlogi_core::binding::{ActionRingConfig, ActionRingIcon};
 
     fn spec() -> ActionRingSessionSpec {
         ActionRingSessionSpec {
@@ -434,6 +433,68 @@ mod tests {
         );
         assert_eq!(invocation.language.as_deref(), Some("fr"));
         assert_eq!(invocation.size, ActionRingSize::Large);
+    }
+
+    #[test]
+    fn shortcut_list_defaults_match_the_icons_sent_to_the_overlay() {
+        use openlogi_core::binding::{ApplicationTarget, RingAction};
+
+        let manager = ActionRingManager::default();
+        for (template, configured, path) in [
+            (
+                Action::UnboundOpenApplication,
+                Action::OpenApplication(ApplicationTarget::new("/tmp", "").unwrap()),
+                "action-icons/folder.svg",
+            ),
+            (
+                Action::UnboundTypeText,
+                Action::TypeText("hello".into()),
+                "action-icons/type.svg",
+            ),
+            (
+                Action::UnboundRunAppleScript,
+                Action::RunAppleScript("beep".into()),
+                "action-icons/layers-2.svg",
+            ),
+        ] {
+            let list_icon = ActionRingIcon::for_action(&template);
+            assert_eq!(list_icon.asset_path(), path);
+            for action in [template, configured] {
+                let mut spec = spec();
+                let slot = ActionRingSlot::Top;
+                spec.layout
+                    .set_action(slot, Some(RingAction::new(action).unwrap()));
+                let invocation = manager.begin(spec);
+                assert_eq!(invocation.slots[&slot].icon, list_icon);
+            }
+        }
+    }
+
+    #[test]
+    fn an_unrecorded_shortcut_appears_on_the_ring_and_sends_no_keys() {
+        use openlogi_core::binding::{Effect, RingAction};
+
+        let manager = ActionRingManager::default();
+        let mut spec = spec();
+        let slot = ActionRingSlot::Top;
+        spec.layout.set_action(
+            slot,
+            Some(RingAction::new(Action::UnboundCustomShortcut).unwrap()),
+        );
+        let ring = manager.begin(spec);
+        assert_eq!(ring.slots[&slot].icon, ActionRingIcon::Keyboard);
+        assert_eq!(
+            Action::translation_key_for_label(&ring.slots[&slot].label),
+            Some("action_ring.custom_shortcut")
+        );
+        assert!(matches!(
+            manager
+                .activate(ring.session_id, slot)
+                .unwrap()
+                .action
+                .effect(),
+            Effect::None
+        ));
     }
 
     #[tokio::test]

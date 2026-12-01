@@ -213,6 +213,13 @@ impl ActionRingEntry {
         self.icon
     }
 
+    /// Icon displayed for this slot in the editor and overlay.
+    #[must_use]
+    pub fn icon(&self) -> ActionRingIcon {
+        self.icon
+            .unwrap_or_else(|| ActionRingIcon::for_action(self.action()))
+    }
+
     /// User-provided display label, or `None` to derive one from
     /// [`Self::action`]. Free text: the overlay's localization pass returns
     /// unknown keys verbatim, so user labels render as written.
@@ -551,6 +558,7 @@ mod tests {
 [slots]
 Top = { action = "Copy", icon = "Keyboard" }
 Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
+Left = { action = "UnboundCustomShortcut" }
 "#,
         )
         .expect("documented ring layout failed");
@@ -563,6 +571,31 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
             layout.slots[&ActionRingSlot::Bottom].action(),
             Action::CustomShortcut(_)
         ));
+        assert_eq!(
+            layout.slots[&ActionRingSlot::Left].action(),
+            &Action::UnboundCustomShortcut
+        );
+        let saved = toml::to_string(&layout).unwrap();
+        assert_eq!(toml::from_str::<ActionRingLayout>(&saved).unwrap(), layout);
+    }
+
+    #[test]
+    fn unconfigured_shortcut_items_roundtrip_without_executing() {
+        for action in [
+            Action::UnboundOpenApplication,
+            Action::UnboundTypeText,
+            Action::UnboundRunAppleScript,
+            Action::UnboundRunShellCommand,
+        ] {
+            let entry = ActionRingEntry::new(RingAction::new(action).unwrap());
+            let saved = toml::to_string(&entry).unwrap();
+            let restored: ActionRingEntry = toml::from_str(&saved).unwrap();
+            assert_eq!(restored, entry);
+            assert!(matches!(
+                restored.action().effect(),
+                crate::binding::Effect::None
+            ));
+        }
     }
 
     #[test]

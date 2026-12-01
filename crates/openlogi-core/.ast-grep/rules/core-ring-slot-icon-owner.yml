@@ -1,0 +1,24 @@
+id: core-ring-slot-icon-owner
+language: rust
+severity: error
+message: Use ActionRingEntry::icon for a populated slot and ActionRingIcon::for_action for a list item's default.
+files:
+  - crates/openlogi-desktop/src/features/action_ring.rs
+  - crates/openlogi-desktop/src/features/action_ring/**/*.rs
+  - crates/openlogi-agent-core/src/action_ring.rs
+rule:
+  any:
+    - pattern: $ENTRY.custom_icon().map_or_else($$$)
+    - pattern: $ICON.unwrap_or_else(|| ActionRingIcon::for_action($$$))
+    - pattern: ActionRingIcon::for_action($ENTRY.action())
+    - all:
+        - kind: match_arm
+        - has:
+            field: pattern
+            regex: 'Action::'
+        - has:
+            field: value
+            any:
+              - pattern: ActionRingIcon::$ICON.asset_path()
+              - kind: string_literal
+                regex: '^"action-icons/.*\.svg"$'

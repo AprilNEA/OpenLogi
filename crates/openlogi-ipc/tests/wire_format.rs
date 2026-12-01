@@ -535,6 +535,15 @@ fn easy_switch_channel_actions() {
     assert_wire(&Action::EasySwitchChannel3, "40");
 }
 
+#[test]
+fn unbound_ring_shortcut_actions() {
+    assert_wire(&Action::UnboundCustomShortcut, "41");
+    assert_wire(&Action::UnboundOpenApplication, "42");
+    assert_wire(&Action::UnboundTypeText, "43");
+    assert_wire(&Action::UnboundRunAppleScript, "44");
+    assert_wire(&Action::UnboundRunShellCommand, "45");
+}
+
 /// The Easy-Switch channel icons are unit variants appended after `Ban`, so
 /// every earlier index is unchanged.
 #[test]
@@ -587,6 +596,8 @@ fn action_ring_types() {
     assert_wire(&ActionRingSlot::Top, "00");
     assert_wire(&ActionRingSlot::TopLeft, "07");
     assert_wire(&ActionRingIcon::Keyboard, "07");
+    assert_wire(&ActionRingIcon::Type, "39");
+    assert_wire(&ActionRingIcon::Layers2, "3a");
     assert_wire(
         &RingObservation {
             generation: 5,

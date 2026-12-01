@@ -194,7 +194,9 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-/// v47: record one custom shortcut, including a sided modifier key.
+/// v47: record one custom shortcut, including a sided modifier key. Append
+/// unconfigured ring actions for keyboard shortcuts, launch targets, text, and scripts.
+/// Append the Type and Layers2 ring icons.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// One recording result. Raw keyboard input stays inside the agent.

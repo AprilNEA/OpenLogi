@@ -11,7 +11,9 @@ use gpui_kit::component::{
     Icon, IconName, Selectable as _, button::Button, h_flex, input::InputState,
     scroll::ScrollableElement, v_flex,
 };
-use openlogi_core::binding::{Action, ApplicationTarget, Category, GestureDirection};
+use openlogi_core::binding::{
+    Action, ActionRingIcon, ApplicationTarget, Category, GestureDirection,
+};
 
 pub(crate) use self::shortcut_recorder::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::ui::action::localized_action_label;
@@ -120,6 +122,11 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         | Action::HoldModifier(_)
         | Action::TypeText(_) => "action-icons/keyboard.svg",
         Action::RunAppleScript(_) | Action::RunShellCommand(_) => "action-icons/terminal.svg",
+        Action::UnboundCustomShortcut
+        | Action::UnboundOpenApplication
+        | Action::UnboundTypeText
+        | Action::UnboundRunAppleScript
+        | Action::UnboundRunShellCommand => ActionRingIcon::for_action(action).asset_path(),
     }
 }
 
