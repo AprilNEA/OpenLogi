@@ -37,12 +37,12 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CW_USEDEFAULT, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW,
-    DefWindowProcW, DestroyMenu, DispatchMessageW, EnumWindows, GetCursorPos, GetMessageW,
-    GetWindowThreadProcessId, HICON, IDI_APPLICATION, IsIconic, IsWindowVisible, LR_DEFAULTCOLOR,
-    LoadIconW, MF_SEPARATOR, MF_STRING, MSG, RegisterClassW, RegisterWindowMessageW, SW_RESTORE,
-    SetForegroundWindow, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
-    WS_OVERLAPPED,
+    DefWindowProcW, DestroyIcon, DestroyMenu, DispatchMessageW, EnumWindows, GetCursorPos,
+    GetMessageW, GetWindowThreadProcessId, HICON, IDI_APPLICATION, IsIconic, IsWindowVisible,
+    LR_DEFAULTCOLOR, LoadIconW, MF_SEPARATOR, MF_STRING, MSG, RegisterClassW,
+    RegisterWindowMessageW, SW_RESTORE, SetForegroundWindow, ShowWindow, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU,
+    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
 };
 
 use crate::shutdown::{self, ShutdownRequestSender};
@@ -270,14 +270,49 @@ fn notify_data(hwnd: HWND) -> NOTIFYICONDATAW {
 /// an icon that already exists: the re-add path checks first
 /// ([`NotifyArea::readd`]).
 unsafe fn add_tray_icon(hwnd: HWND) -> bool {
+    add_icon_with(hwnd, |nid| {
+        // SAFETY: `nid` is fully initialized and outlives the call.
+        unsafe { Shell_NotifyIconW(NIM_ADD, nid) != 0 }
+    })
+}
+
+/// Build the `NIM_ADD` payload, icon included, and hand it to `notify`. The
+/// shell call is a parameter so the icon's lifetime can be checked without an
+/// Explorer to add it to.
+fn add_icon_with(hwnd: HWND, notify: impl FnOnce(&NOTIFYICONDATAW) -> bool) -> bool {
+    // Lives across the shell call and is destroyed when this returns: the
+    // shell keeps its own copy, and the next add builds a fresh icon.
+    let icon = tray_icon();
     let mut nid = notify_data(hwnd);
     nid.uFlags |= NIF_MESSAGE | NIF_ICON;
     nid.uCallbackMessage = WM_TRAY;
-    // SAFETY: `tray_icon` only reads the embedded PNG; `nid` is fully
-    // initialized and outlives the call.
-    unsafe {
-        nid.hIcon = tray_icon();
-        Shell_NotifyIconW(NIM_ADD, &raw const nid) != 0
+    nid.hIcon = icon.handle;
+    notify(&nid)
+}
+
+/// The tray glyph's `HICON`, destroyed on drop unless it is the shared stock
+/// fallback.
+///
+/// `Shell_NotifyIconW` copies the icon it is handed, so the caller still owns
+/// its own. Every add (startup, and each `TaskbarCreated` that finds the icon
+/// gone) creates one, and each that is not destroyed holds a USER object and
+/// three GDI bitmaps for the agent's lifetime: a shell that kept dropping the
+/// icon took the agent to the 10,000-object GDI cap within hours.
+struct TrayIcon {
+    handle: HICON,
+    /// False for the stock `IDI_APPLICATION` icon, which is shared and must
+    /// never be destroyed.
+    owned: bool,
+}
+
+impl Drop for TrayIcon {
+    fn drop(&mut self) {
+        if self.owned {
+            // SAFETY: `handle` came from `CreateIconFromResourceEx` without
+            // `LR_SHARED`, so it is ours to destroy, and nothing still uses it:
+            // the shell took its copy before `Shell_NotifyIconW` returned.
+            unsafe { DestroyIcon(self.handle) };
+        }
     }
 }
 
@@ -299,7 +334,7 @@ unsafe fn modify_tray_icon(hwnd: HWND) -> bool {
     clippy::cast_possible_truncation,
     reason = "the PNG is embedded at build time and is a few kilobytes"
 )]
-unsafe fn tray_icon() -> HICON {
+fn tray_icon() -> TrayIcon {
     const BLACK: &[u8] = include_bytes!("../assets/tray-icon@2x.png");
     const WHITE: &[u8] = include_bytes!("../assets/tray-icon-white@2x.png");
     let png: &[u8] = if taskbar_is_light() { BLACK } else { WHITE };
@@ -317,10 +352,16 @@ unsafe fn tray_icon() -> HICON {
     };
     if icon.is_null() {
         warn!("tray icon PNG rejected — falling back to the stock icon");
-        // SAFETY: loading a stock system icon.
-        unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) }
+        TrayIcon {
+            // SAFETY: loading a stock system icon.
+            handle: unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) },
+            owned: false,
+        }
     } else {
-        icon
+        TrayIcon {
+            handle: icon,
+            owned: true,
+        }
     }
 }
 
@@ -543,7 +584,51 @@ fn wide(s: &str) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NotifyArea, Readd, is_gui_process_name};
+    use super::{NotifyArea, Readd, add_icon_with, is_gui_process_name};
+
+    /// This process's live (GDI, USER) object counts.
+    fn gui_objects() -> (u32, u32) {
+        use windows_sys::Win32::System::Threading::{
+            GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources,
+        };
+        // SAFETY: the current-process pseudo handle is always valid and
+        // carries the query access `GetGuiResources` needs.
+        unsafe {
+            let me = GetCurrentProcess();
+            (
+                GetGuiResources(me, GR_GDIOBJECTS),
+                GetGuiResources(me, GR_USEROBJECTS),
+            )
+        }
+    }
+
+    /// Soak the re-add path: every `TaskbarCreated` that finds the icon gone
+    /// builds it again. A shell that kept dropping the icon drove ~9 re-adds a
+    /// minute; each leaked its `HICON` (one USER object, three GDI bitmaps)
+    /// until the agent hit the 10,000-object GDI cap and could no longer draw
+    /// its icon or menu.
+    #[test]
+    fn re_adding_the_icon_leaks_no_gui_objects() {
+        const ROUNDS: u32 = 2_000;
+        // Objects other test threads may create meanwhile. The leak was
+        // ROUNDS USER and 3 × ROUNDS GDI objects, far outside this.
+        const SLACK: u32 = 16;
+        let add = || add_icon_with(std::ptr::null_mut(), |nid| !nid.hIcon.is_null());
+        // The first icons pull in one-time state: this thread becoming a GUI
+        // thread, the decoder, the theme lookup.
+        for _ in 0..8 {
+            assert!(add());
+        }
+        let (gdi_before, user_before) = gui_objects();
+        for _ in 0..ROUNDS {
+            assert!(add());
+        }
+        let (gdi_after, user_after) = gui_objects();
+        assert!(
+            gdi_after <= gdi_before + SLACK && user_after <= user_before + SLACK,
+            "{ROUNDS} re-adds: GDI {gdi_before} -> {gdi_after}, USER {user_before} -> {user_after}"
+        );
+    }
 
     #[test]
     fn the_cli_binary_is_not_the_gui() {
