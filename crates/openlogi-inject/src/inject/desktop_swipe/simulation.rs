@@ -2,7 +2,7 @@
 //! event sequences can be compared without a mouse or a Dock.
 
 use std::num::NonZeroU16;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use openlogi_core::binding::SwipeAccumulator;
 
@@ -64,19 +64,23 @@ pub(in crate::inject) fn following(stroke: &Stroke) -> Timeline {
     else {
         return Timeline::new();
     };
-    let mut sequence = SwipeSequence::new(REFERENCE_DPI);
-    let mut timeline = vec![(committed_at, SwipeSequence::BEGIN)];
+    let origin = Instant::now();
+    let (mut sequence, began) = SwipeSequence::begin(REFERENCE_DPI);
+    let mut timeline = vec![(committed_at, began)];
     let released_at = stroke.released_at();
     let mut tick = committed_at + TICK;
     while tick < released_at {
-        while let Some((_, dx)) = reports.next_if(|(at, _)| *at <= tick) {
-            sequence.travel(direction.project_travel(dx, 0));
+        while let Some((at, dx)) = reports.next_if(|(at, _)| *at <= tick) {
+            sequence.travel(direction.project_travel(dx, 0), origin + at);
         }
         if let Some(posted) = sequence.tick() {
             timeline.push((tick, posted));
         }
         tick += TICK;
     }
-    timeline.push((released_at, sequence.finish()));
+    for (at, dx) in reports {
+        sequence.travel(direction.project_travel(dx, 0), origin + at);
+    }
+    timeline.push((released_at, sequence.finish(origin + released_at)));
     timeline
 }

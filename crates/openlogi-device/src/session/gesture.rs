@@ -30,6 +30,7 @@ mod spy;
 
 use std::num::NonZeroU8;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use hidpp::feature::hires_wheel::{self, HiResWheelEvent};
 use hidpp::protocol::v20;
@@ -133,6 +134,15 @@ pub enum CapturedInput {
         dx: i32,
         /// Vertical travel, positive downward.
         dy: i32,
+        /// Arrival time of the raw report, before dispatch queues.
+        at: Instant,
+    },
+    /// The physical release of a gesture that committed motion.
+    GestureReleased {
+        /// The control that owned the gesture.
+        button: ButtonId,
+        /// Arrival time of the release report.
+        at: Instant,
     },
 }
 

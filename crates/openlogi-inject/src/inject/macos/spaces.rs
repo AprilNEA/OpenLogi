@@ -11,7 +11,6 @@
 //! No Dock injection, cursor warp, focus click, or symbolic-hotkey mutation.
 
 use std::ffi::{c_int, c_void};
-use std::num::NonZeroU16;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, mpsc};
@@ -34,11 +33,11 @@ use objc2_foundation::{
     ns_string,
 };
 
-use super::super::DesktopSwitch;
-use super::super::desktop_swipe::{Phase, Posted, SwipeSequence, TICK};
+use super::super::desktop_swipe::{self, ONE_SHOT_VELOCITY, Phase, Posted, TICK};
 use super::super::space_switch::{
     self, Backend, Direction, Failure, Lease, Pace, PostGate, SlideFrame, SlidePhase, SpaceState,
 };
+use super::super::{DesktopSwipeTravel, DesktopSwitch};
 use super::{app_services, app_services_symbol};
 
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -118,8 +117,7 @@ pub(super) fn follows_hand() -> bool {
 /// prepared; nothing has been posted then.
 pub(in crate::inject) fn follow_desktop_swipe(
     direction: Direction,
-    travel: mpsc::Receiver<Option<i32>>,
-    dpi: NonZeroU16,
+    travel: DesktopSwipeTravel,
 ) -> bool {
     let Some(lease) = Lease::acquire(&BUSY) else {
         tracing::debug!(?direction, "Space switch already pending — swipe skipped");
@@ -149,7 +147,7 @@ pub(in crate::inject) fn follow_desktop_swipe(
                     );
                     return;
                 }
-                let terminal = follow(&encoder, direction, &travel, dpi);
+                let terminal = follow(&encoder, direction, &travel);
                 tracing::debug!(?direction, ?terminal, "desktop swipe finished");
             });
         })
@@ -171,7 +169,7 @@ impl OpenSwipe<'_> {
         // from `Drop` as a cancellation.
         if let Some(event) = self.encoder.event(posted, self.sign) {
             CGEvent::post(CGEventTapLocation::SessionEventTap, Some(&event));
-            self.open = !matches!(posted.phase, Phase::Ended | Phase::Cancelled);
+            self.open = !matches!(posted.phase(), Phase::Ended | Phase::Cancelled);
         }
     }
 }
@@ -179,48 +177,35 @@ impl OpenSwipe<'_> {
 impl Drop for OpenSwipe<'_> {
     fn drop(&mut self) {
         if self.open {
-            self.post(Posted {
-                phase: Phase::Cancelled,
-                progress: 0.0,
-                velocity: None,
-            });
+            self.post(Posted::Cancelled(0.0));
         }
     }
 }
 
-fn follow(
-    encoder: &HidSwipeEncoder,
-    direction: Direction,
-    travel: &mpsc::Receiver<Option<i32>>,
-    dpi: NonZeroU16,
-) -> Phase {
-    let mut sequence = SwipeSequence::new(dpi);
+fn follow(encoder: &HidSwipeEncoder, direction: Direction, travel: &DesktopSwipeTravel) -> Phase {
     let mut swipe = OpenSwipe {
         encoder,
         sign: direction.sign(),
         open: false,
     };
-    swipe.post(SwipeSequence::BEGIN);
-    if !swipe.open {
-        return Phase::Cancelled;
-    }
     let mut next_tick = Instant::now() + TICK;
-    let terminal = loop {
-        match travel.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
-            Ok(Some(along)) => sequence.travel(along),
-            Ok(None) => break sequence.finish(),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                // A late wake-up posts one update, not a burst of stale ones.
-                next_tick = (next_tick + TICK).max(Instant::now());
-                if let Some(posted) = sequence.tick() {
-                    swipe.post(posted);
-                }
+    desktop_swipe::follow(
+        travel,
+        || {
+            let input = travel
+                .travel
+                .recv_timeout(next_tick.saturating_duration_since(Instant::now()));
+            if matches!(input, Err(mpsc::RecvTimeoutError::Timeout)) {
+                // A late wake-up posts one update, without replaying stale ones.
+                next_tick = Instant::now() + TICK;
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break sequence.cancel(),
-        }
-    };
-    swipe.post(terminal);
-    terminal.phase
+            input
+        },
+        |posted| {
+            swipe.post(posted);
+            swipe.open
+        },
+    )
 }
 
 fn cursor_display() -> Option<u32> {
@@ -512,7 +497,7 @@ fn field_swipe_events(direction: Direction) -> Option<[CFRetained<CGEvent>; 2]> 
         // type 30 (also private field 55), not the generic Gesture type 29.
         CGEvent::set_type(Some(&event), CGEventType(30));
         // DockSwipe HID kind, horizontal motion, and balanced gesture phases.
-        for (field, value) in [(110, 23), (123, 1), (132, i64::from(posted.phase as u8))] {
+        for (field, value) in [(110, 23), (123, 1), (132, i64::from(posted.phase() as u8))] {
             CGEvent::set_integer_value_field(Some(&event), CGEventField(field), value);
         }
         CGEvent::set_integer_value_field(
@@ -523,9 +508,9 @@ fn field_swipe_events(direction: Direction) -> Option<[CFRetained<CGEvent>; 2]> 
         CGEvent::set_double_value_field(
             Some(&event),
             CGEventField(124),
-            direction.sign() * posted.progress,
+            direction.sign() * posted.progress(),
         );
-        if let Some(velocity) = posted.velocity {
+        if let Some(velocity) = posted.legacy_velocity() {
             CGEvent::set_double_value_field(
                 Some(&event),
                 CGEventField(129),
@@ -699,15 +684,16 @@ fn hid_slide_events(
     frames
         .iter()
         .map(|frame| {
-            let phase = match frame.phase {
-                SlidePhase::Began => Phase::Began,
-                SlidePhase::Changed => Phase::Changed,
-                SlidePhase::Ended => Phase::Ended,
-            };
-            let posted = Posted {
-                phase,
-                progress: frame.progress,
-                velocity: (phase == Phase::Ended).then(|| frame.progress.signum() * 9999.0),
+            let posted = match frame.phase {
+                SlidePhase::Began => Posted::Began {
+                    progress: frame.progress,
+                    legacy_velocity: None,
+                },
+                SlidePhase::Changed => Posted::Changed(frame.progress),
+                SlidePhase::Ended => Posted::Ended {
+                    progress: frame.progress,
+                    velocity: frame.progress.signum() * ONE_SHOT_VELOCITY,
+                },
             };
             Some((frame.at, encoder.event(posted, 1.0)?))
         })
@@ -723,8 +709,8 @@ fn dock_swipe_hid_event(
     sign: f64,
 ) -> Option<Retained<AnyObject>> {
     let hid = hid_event(class, HID_TYPE_DOCK_SWIPE)?;
-    let phase = u32::from(posted.phase as u8);
-    let progress = sign * posted.progress;
+    let phase = u32::from(posted.phase() as u8);
+    let progress = sign * posted.progress();
     // SAFETY: private `HIDEvent` setters taking (u32), (NSInteger, u32),
     // (double, u32) and (HIDEvent) respectively.
     unsafe {
@@ -734,7 +720,7 @@ fn dock_swipe_hid_event(
         let _: () =
             msg_send![&*hid, setIntegerValue: HID_FLAVOR_DOCK_PRIMARY, forField: HID_FIELD_FLAVOR];
         let _: () = msg_send![&*hid, setDoubleValue: progress, forField: HID_FIELD_PROGRESS];
-        if let (Phase::Ended, Some(velocity)) = (posted.phase, posted.velocity) {
+        if let Posted::Ended { velocity, .. } = posted {
             let speed = sign * velocity;
             let velocity = hid_event(class, HID_TYPE_VELOCITY)?;
             let _: () =

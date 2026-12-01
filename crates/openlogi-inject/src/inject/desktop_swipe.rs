@@ -15,7 +15,11 @@
 //! MX Master 3S, so the desktop snapped across instead of moving with the hand.
 
 use std::num::NonZeroU16;
-use std::time::Duration;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::{Duration, Instant};
+
+use super::{DesktopSwipeTravel, SwipeInput};
 
 /// Period of the progress updates posted while a swipe is held.
 pub(super) const TICK: Duration = Duration::from_millis(11);
@@ -36,7 +40,7 @@ const COMPLETE_FROM_FLICK: f64 = 0.06;
 /// tenth of a second or two before the button comes up, so it has to outlive
 /// the stop; a second later it no longer counts.
 const FLICK_MEMORY: f64 = 0.97;
-/// Weight of the newest tick in the hand's current speed.
+/// How much a tick of movement contributes to the estimated hand speed.
 const SPEED_WEIGHT: f64 = 0.3;
 /// Hand speed back toward the start, in desktops per second, that counts as
 /// retracing rather than settling.
@@ -51,17 +55,8 @@ pub(super) enum Release {
     Cancel,
 }
 
-/// One progress update, positive toward the desktop being switched to.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Frame {
-    /// Share of the switch completed, in `0.0..=1.0`.
-    pub progress: f64,
-    /// Progress per second at this update.
-    pub velocity: f64,
-}
-
 /// Sans-I/O state of one held desktop swipe. Feed it the travel that follows
-/// the commit with [`Self::travel`], take one [`Frame`] per [`TICK`] from
+/// the commit with [`Self::travel`], take progress once per [`TICK`] from
 /// [`Self::tick`], and ask [`Self::release`] when the button comes up.
 #[derive(Debug)]
 pub(super) struct SwipeModel {
@@ -72,11 +67,11 @@ pub(super) struct SwipeModel {
     hand: f64,
     /// Where the desktop is: it glides toward `hand`.
     progress: f64,
-    /// Hand movement since the last tick, in desktops.
-    moved: f64,
+    /// Capture time of the most recent movement report.
+    last_motion: Option<Instant>,
     /// The hand's current speed, in desktops per second.
     speed: f64,
-    /// The fastest recent speed toward the target, decaying each tick.
+    /// The fastest recent speed toward the target, decaying with elapsed time.
     flick: f64,
 }
 
@@ -86,7 +81,7 @@ impl SwipeModel {
             dpi,
             hand: 0.0,
             progress: 0.0,
-            moved: 0.0,
+            last_motion: None,
             speed: 0.0,
             flick: 0.0,
         }
@@ -94,32 +89,39 @@ impl SwipeModel {
 
     /// Record `along` units of travel on the committed direction; negative
     /// travel retraces it.
-    pub(super) fn travel(&mut self, along: i32) {
+    pub(super) fn travel(&mut self, along: i32, at: Instant) {
         let moved = f64::from(along) / f64::from(self.dpi.get());
         self.hand = (self.hand + moved).clamp(0.0, 1.0);
-        self.moved += moved;
+        let (speed, flick) = self.motion_at(at);
+        self.last_motion = Some(at);
+        self.speed = speed + moved * SPEED_WEIGHT / TICK.as_secs_f64();
+        self.flick = flick.max(self.speed);
+    }
+
+    fn motion_at(&self, at: Instant) -> (f64, f64) {
+        let ticks = self.last_motion.map_or(0.0, |last| {
+            at.saturating_duration_since(last).as_secs_f64() / TICK.as_secs_f64()
+        });
+        (
+            self.speed * (1.0 - SPEED_WEIGHT).powf(ticks),
+            self.flick * FLICK_MEMORY.powf(ticks),
+        )
     }
 
     /// Advance one [`TICK`] and return the progress to post for it.
-    pub(super) fn tick(&mut self) -> Frame {
-        let moved = std::mem::take(&mut self.moved) / TICK.as_secs_f64();
-        self.speed += (moved - self.speed) * SPEED_WEIGHT;
-        self.flick = (self.flick * FLICK_MEMORY).max(self.speed);
-
+    pub(super) fn tick(&mut self) -> f64 {
         let step = (self.hand - self.progress) * GLIDE_SHARE;
         self.progress += step;
-        Frame {
-            progress: self.progress,
-            velocity: step / TICK.as_secs_f64(),
-        }
+        self.progress
     }
 
     /// Whether releasing now completes the switch or springs back. Judged on
     /// where the hand is, not on how far the glide has caught up with it.
-    pub(super) fn release(&self) -> Release {
-        let needed = if self.speed <= -RETRACING_SPEED {
+    fn release(&self, at: Instant) -> Release {
+        let (speed, flick) = self.motion_at(at);
+        let needed = if speed <= -RETRACING_SPEED {
             COMPLETE_FROM_RETRACING
-        } else if self.flick >= FLICK_SPEED {
+        } else if flick >= FLICK_SPEED {
             COMPLETE_FROM_FLICK
         } else {
             COMPLETE_FROM
@@ -144,33 +146,63 @@ pub(super) enum Phase {
 
 /// One swipe event to post, positive toward the desktop being switched to.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Posted {
-    pub phase: Phase,
-    pub progress: f64,
-    /// Finishing velocity in progress per second, on the phases that carry one.
-    /// On macOS 27.0.1 an ended swipe switched at every progress and velocity
-    /// probed, so the terminal phase alone decides the outcome.
-    pub velocity: Option<f64>,
+pub(super) enum Posted {
+    Began {
+        progress: f64,
+        legacy_velocity: Option<f64>,
+    },
+    Changed(f64),
+    Ended {
+        progress: f64,
+        velocity: f64,
+    },
+    Cancelled(f64),
 }
 
 impl Posted {
     /// The finished gesture a one-shot switch posts: the whole distance at
     /// once, with a velocity no Dock threshold can reject.
     pub(super) const ONE_SHOT: [Self; 2] = [
-        Self {
-            phase: Phase::Began,
+        Self::Began {
             progress: 1.0,
-            velocity: Some(ONE_SHOT_VELOCITY),
+            legacy_velocity: Some(ONE_SHOT_VELOCITY),
         },
-        Self {
-            phase: Phase::Ended,
+        Self::Ended {
             progress: 1.0,
-            velocity: Some(ONE_SHOT_VELOCITY),
+            velocity: ONE_SHOT_VELOCITY,
         },
     ];
+
+    pub(super) fn phase(self) -> Phase {
+        match self {
+            Self::Began { .. } => Phase::Began,
+            Self::Changed(_) => Phase::Changed,
+            Self::Ended { .. } => Phase::Ended,
+            Self::Cancelled(_) => Phase::Cancelled,
+        }
+    }
+
+    pub(super) fn progress(self) -> f64 {
+        match self {
+            Self::Began { progress, .. }
+            | Self::Ended { progress, .. }
+            | Self::Changed(progress)
+            | Self::Cancelled(progress) => progress,
+        }
+    }
+
+    pub(super) fn legacy_velocity(self) -> Option<f64> {
+        match self {
+            Self::Began {
+                legacy_velocity, ..
+            } => legacy_velocity,
+            Self::Ended { velocity, .. } => Some(velocity),
+            Self::Changed(_) | Self::Cancelled(_) => None,
+        }
+    }
 }
 
-const ONE_SHOT_VELOCITY: f64 = 9999.0;
+pub(super) const ONE_SHOT_VELOCITY: f64 = 9999.0;
 /// Progress changes smaller than this are not worth an event.
 const PROGRESS_EPSILON: f64 = 1e-4;
 
@@ -181,54 +213,45 @@ const PROGRESS_EPSILON: f64 = 1e-4;
 pub(super) struct SwipeSequence {
     model: SwipeModel,
     posted: f64,
-    velocity: f64,
 }
 
 impl SwipeSequence {
-    pub(super) fn new(dpi: NonZeroU16) -> Self {
-        Self {
-            model: SwipeModel::new(dpi),
-            posted: 0.0,
-            velocity: 0.0,
-        }
+    /// Construct the running swipe and its opening event together.
+    pub(super) fn begin(dpi: NonZeroU16) -> (Self, Posted) {
+        (
+            Self {
+                model: SwipeModel::new(dpi),
+                posted: 0.0,
+            },
+            Posted::Began {
+                progress: 0.0,
+                legacy_velocity: None,
+            },
+        )
     }
 
-    /// The opening event, posted before any travel is applied.
-    pub(super) const BEGIN: Posted = Posted {
-        phase: Phase::Began,
-        progress: 0.0,
-        velocity: None,
-    };
-
     /// See [`SwipeModel::travel`].
-    pub(super) fn travel(&mut self, along: i32) {
-        self.model.travel(along);
+    pub(super) fn travel(&mut self, along: i32, at: Instant) {
+        self.model.travel(along, at);
     }
 
     /// Advance one [`TICK`]. `None` when the desktop has not moved.
     pub(super) fn tick(&mut self) -> Option<Posted> {
-        let frame = self.model.tick();
-        self.velocity = frame.velocity;
-        if (frame.progress - self.posted).abs() < PROGRESS_EPSILON {
+        let progress = self.model.tick();
+        if (progress - self.posted).abs() < PROGRESS_EPSILON {
             return None;
         }
-        self.posted = frame.progress;
-        Some(Posted {
-            phase: Phase::Changed,
-            progress: frame.progress,
-            velocity: None,
-        })
+        self.posted = progress;
+        Some(Posted::Changed(progress))
     }
 
-    /// The terminal event for a release at the current state.
-    pub(super) fn finish(self) -> Posted {
-        match self.model.release() {
-            Release::Complete => Posted {
-                phase: Phase::Ended,
+    /// The terminal event for a release at the physical button-up time.
+    pub(super) fn finish(self, at: Instant) -> Posted {
+        match self.model.release(at) {
+            Release::Complete => Posted::Ended {
                 progress: self.posted,
-                // A flick has usually stopped by the release; finish at the
-                // speed the hand asked for, not at the tail of the glide.
-                velocity: Some(self.velocity.max(self.model.flick)),
+                // Preserve the flick through the tail of the glide.
+                velocity: self.model.motion_at(at).1,
             },
             Release::Cancel => self.cancel(),
         }
@@ -236,12 +259,40 @@ impl SwipeSequence {
 
     /// Abort an interrupted hold regardless of its travel.
     pub(super) fn cancel(self) -> Posted {
-        Posted {
-            phase: Phase::Cancelled,
-            progress: self.posted,
-            velocity: None,
-        }
+        Posted::Cancelled(self.posted)
     }
+}
+
+/// Drive one physical hold. A timeout requests a progress frame; input
+/// reports carry their own capture times for the release decision.
+pub(super) fn follow(
+    input: &DesktopSwipeTravel,
+    mut next: impl FnMut() -> Result<SwipeInput, RecvTimeoutError>,
+    mut post: impl FnMut(Posted) -> bool,
+) -> Phase {
+    // Claim the opening after native preparation. A dropped track wins even
+    // when its queued movement has not been read yet.
+    if input.start_gate.swap(true, Ordering::AcqRel) {
+        return Phase::Cancelled;
+    }
+    let (mut sequence, began) = SwipeSequence::begin(input.dpi);
+    if !post(began) {
+        return Phase::Cancelled;
+    }
+    let terminal = loop {
+        match next() {
+            Ok(SwipeInput::Travel { along, at }) => sequence.travel(along, at),
+            Ok(SwipeInput::Release(at)) => break sequence.finish(at),
+            Err(RecvTimeoutError::Timeout) => {
+                if let Some(frame) = sequence.tick() {
+                    post(frame);
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break sequence.cancel(),
+        }
+    };
+    post(terminal);
+    terminal.phase()
 }
 
 #[cfg(test)]
