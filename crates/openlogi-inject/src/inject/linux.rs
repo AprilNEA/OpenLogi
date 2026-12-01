@@ -2256,6 +2256,8 @@ mod tests {
     /// fall back to the opener.
     #[test]
     fn a_desktop_entry_goes_to_the_first_installed_launcher() {
+        use std::io::Write as _;
+
         let space_parent =
             std::env::temp_dir().join(format!("openlogi test launchers-{}", std::process::id()));
         std::fs::create_dir_all(&space_parent).expect("create spaced parent");
@@ -2264,53 +2266,71 @@ mod tests {
             (TempDir::new_in(&space_parent, "launchers"), true),
         ];
         for (bin, spaced) in cases {
-            let log = bin.0.join("ran");
-            for name in ["gio", "kioclient"] {
-                let path = bin.0.join(name);
-                std::fs::write(
-                    &path,
-                    format!(
-                        "#!/bin/sh\nprintf '%s %s %s' \"$(basename \"$0\")\" \"$1\" \"$2\" > {}\n",
-                        sh_redirect_target(&log)
-                    ),
-                )
-                .expect("write launcher");
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-                    .expect("make launcher executable");
-            }
+            // Stand-ins are not named `gio`/`kioclient`. A host that already
+            // has those binaries (or that refuses to exec a file with that
+            // basename from a temp dir) must not make `Command::new` fail
+            // for the first launcher and silently fall through to the next.
+            let stub = |name: &str| bin.0.join(format!("openlogi-stub-{name}"));
+            let write_stubs = |log: &std::path::Path| {
+                for name in ["gio", "kioclient"] {
+                    let path = stub(name);
+                    let mut file = std::fs::File::create(&path).expect("write launcher");
+                    file.write_all(
+                        format!(
+                            "#!/bin/sh\nprintf '%s %s %s' '{}' \"$1\" \"$2\" > {}\n",
+                            name,
+                            sh_redirect_target(log)
+                        )
+                        .as_bytes(),
+                    )
+                    .expect("write launcher");
+                    file.sync_all().expect("sync launcher");
+                    drop(file);
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                        .expect("make launcher executable");
+                }
+            };
             let entry = Path::new("/usr/share/applications/org.kde.dolphin.desktop");
-            let ran = || {
+            let ran = |log: &std::path::Path| {
                 for _ in 0..100 {
-                    if let Ok(text) = std::fs::read_to_string(&log)
+                    if let Ok(text) = std::fs::read_to_string(log)
                         && !text.is_empty()
                     {
-                        std::fs::remove_file(&log).ok();
+                        std::fs::remove_file(log).ok();
                         return text;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
                 panic!("no launcher ran (spaced parent: {spaced})");
             };
-
             let installed = |names: &'static [&'static str]| {
-                let bin = bin.0.clone();
-                move |name: &str| names.contains(&name).then(|| bin.join(name))
+                let dir = bin.0.clone();
+                move |name: &str| {
+                    names
+                        .contains(&name)
+                        .then(|| dir.join(format!("openlogi-stub-{name}")))
+                }
             };
+
+            let log_both = bin.0.join("ran-both");
+            write_stubs(&log_both);
             assert!(
                 launch_entry_with(entry, installed(&["gio", "kioclient"])),
                 "spaced parent: {spaced}"
             );
             assert_eq!(
-                ran(),
+                ran(&log_both),
                 format!("gio launch {}", entry.display()),
                 "spaced parent: {spaced}"
             );
+            let log_kio = bin.0.join("ran-kio");
+            write_stubs(&log_kio);
             assert!(
                 launch_entry_with(entry, installed(&["kioclient"])),
                 "spaced parent: {spaced}"
             );
             assert_eq!(
-                ran(),
+                ran(&log_kio),
                 format!("kioclient exec {}", entry.display()),
                 "spaced parent: {spaced}"
             );

@@ -65,6 +65,28 @@ impl AppState {
         resolver: &AssetResolver,
         cameras: &[openlogi_camera::Camera],
     ) -> StateEvents {
+        let (merged_list, adopted) =
+            self.adopted_inventory_snapshot(inventories, standalone, resolver, cameras);
+        if !self.persist_inventory_config_after_refresh(adopted, &merged_list) {
+            return StateEvents::none();
+        }
+        if self.inventory_already_shown(&merged_list) {
+            self.devices.records = merged_list;
+            self.observe_battery_telemetry();
+            return StateEvents::none();
+        }
+        self.apply_inventory_refresh(merged_list)
+    }
+
+    /// Adopt routes from a freshly built inventory list, rebuild when the
+    /// fold moved settings, and merge the snapshot with the previous list.
+    fn adopted_inventory_snapshot(
+        &mut self,
+        inventories: &[DeviceInventory],
+        standalone: &[StandaloneDevice],
+        resolver: &AssetResolver,
+        cameras: &[openlogi_camera::Camera],
+    ) -> (Vec<DeviceRecord>, bool) {
         let new_list = build_device_list(inventories, standalone, resolver, &self.config, cameras);
         // Adoption runs before anything else touches the config, and only for
         // a record the snapshot read online (`DeviceRecord::sighting_key`).
@@ -92,13 +114,23 @@ impl AppState {
         } else {
             new_list
         };
-        let merged_list = self.merge_inventory_snapshot(new_list);
+        (self.merge_inventory_snapshot(new_list), adopted)
+    }
+
+    /// Persist adopted routes and any newly-probed identities. Returns
+    /// `false` when an adopt write failed and the caller must keep the
+    /// pre-fold list on screen.
+    fn persist_inventory_config_after_refresh(
+        &mut self,
+        adopted: bool,
+        merged_list: &[DeviceRecord],
+    ) -> bool {
         // Capture any newly-probed identity before the unchanged-check can early
         // out: a device whose capabilities just resolved keeps the same
         // config_key + route, so that guard would otherwise skip the write.
         let identities_changed = self
             .config
-            .edit(|config| persist_identities(config, &merged_list));
+            .edit(|config| persist_identities(config, merged_list));
         if adopted {
             // One write covers both: a re-keyed entry needs the agent to
             // reload, and the identity update rides along with it. A failed
@@ -110,31 +142,32 @@ impl AppState {
             // struct is still showing (built from the pre-fold config) is the
             // truthful one, and the next tick will retry the fold.
             if !self.persist_and_reload("adopt device route") {
-                return StateEvents::none();
+                return false;
             }
         } else if identities_changed {
             self.persist_config("device identity");
         }
-        // Whole-record equality, not a field allowlist. Most fields of a
-        // `DeviceRecord` are rendered somewhere, so almost any of them
-        // differing is a real change; an allowlist silently drops the fields
-        // nobody thought to add — `battery` and the resolved `asset` were
-        // both being swallowed here. Structural comparison also makes the
-        // guard immune to new fields, which is what an allowlist can never
-        // be. The one exception is a grace-kept card's miss count: nothing
-        // renders it, but the next merge counts on from it, so it is kept
-        // without reporting a change.
-        if merged_list.len() == self.devices.records.len()
+        true
+    }
+
+    /// Whole-record equality, not a field allowlist. Most fields of a
+    /// `DeviceRecord` are rendered somewhere, so almost any of them
+    /// differing is a real change; an allowlist silently drops the fields
+    /// nobody thought to add — `battery` and the resolved `asset` were
+    /// both being swallowed here. Structural comparison also makes the
+    /// guard immune to new fields, which is what an allowlist can never
+    /// be. The one exception is a grace-kept card's miss count: nothing
+    /// renders it, but the next merge counts on from it, so it is kept
+    /// without reporting a change.
+    fn inventory_already_shown(&self, merged_list: &[DeviceRecord]) -> bool {
+        merged_list.len() == self.devices.records.len()
             && merged_list
                 .iter()
                 .zip(&self.devices.records)
                 .all(|(new, old)| new.shows_as(old))
-        {
-            self.devices.records = merged_list;
-            self.observe_battery_telemetry();
-            return StateEvents::none();
-        }
+    }
 
+    fn apply_inventory_refresh(&mut self, merged_list: Vec<DeviceRecord>) -> StateEvents {
         let previous_key = self.current_record().map(DeviceRecord::inventory_key);
         let new_index = previous_key
             .as_deref()
