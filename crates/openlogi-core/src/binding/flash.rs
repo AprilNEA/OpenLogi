@@ -28,8 +28,12 @@ use super::key_combo::{KeyCombo, KeyboardUsage, ModifierHost};
 use super::value::Binding;
 use crate::config::Config;
 
+/// The last mouse button a HID report carries: the report's button field is
+/// 16 bits wide, so buttons are [`MouseButtonNumber`]s `1..=16`.
+pub const REPORT_BUTTONS_MAX: u8 = 16;
+
 /// A mouse button as the HID report numbers it, from 1 (the primary button)
-/// to 16, the last a 16-bit button field carries.
+/// to [`REPORT_BUTTONS_MAX`], the last a 16-bit button field carries.
 #[nutype(
     const_fn,
     validate(with = validate_button_number, error = MouseButtonNumberError),
@@ -51,9 +55,9 @@ use crate::config::Config;
 )]
 pub struct MouseButtonNumber(u8);
 
-/// A mouse button number outside `1..=16`.
+/// A mouse button number outside `1..=REPORT_BUTTONS_MAX`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
-#[error("mouse button {0} is not between 1 and 16")]
+#[error("mouse button {0} is not between 1 and {REPORT_BUTTONS_MAX}")]
 pub struct MouseButtonNumberError(pub u8);
 
 #[expect(
@@ -61,7 +65,7 @@ pub struct MouseButtonNumberError(pub u8);
     reason = "nutype custom validators receive a reference to the wrapped value"
 )]
 const fn validate_button_number(value: &u8) -> Result<(), MouseButtonNumberError> {
-    if matches!(value, 1..=16) {
+    if matches!(value, 1..=REPORT_BUTTONS_MAX) {
         Ok(())
     } else {
         Err(MouseButtonNumberError(*value))
@@ -69,7 +73,7 @@ const fn validate_button_number(value: &u8) -> Result<(), MouseButtonNumberError
 }
 
 impl MouseButtonNumber {
-    /// The number, `1..=16`.
+    /// The number, `1..=REPORT_BUTTONS_MAX`.
     #[must_use]
     pub const fn get(self) -> u8 {
         self.into_inner()
@@ -83,7 +87,7 @@ impl MouseButtonNumber {
 
     /// Every button a 16-bit mask presses, ascending.
     pub fn in_mask(mask: u16) -> impl Iterator<Item = Self> {
-        (1..=16u8)
+        (1..=REPORT_BUTTONS_MAX)
             .filter(move |n| mask & (1 << (n - 1)) != 0)
             .filter_map(|n| Self::try_new(n).ok())
     }
@@ -94,7 +98,7 @@ impl MouseButtonNumber {
 /// middle, back, forward and the three after), so no application treats
 /// them as anything, yet inside the report's sixteen. Taken from the top
 /// down, as tools that set the extra buttons by hand tend to start from 9.
-pub const AGENT_BUTTONS: std::ops::RangeInclusive<u8> = 9..=16;
+pub const AGENT_BUTTONS: std::ops::RangeInclusive<u8> = 9..=REPORT_BUTTONS_MAX;
 
 /// Whether `button` is one [`AGENT_BUTTONS`] holds.
 #[must_use]
