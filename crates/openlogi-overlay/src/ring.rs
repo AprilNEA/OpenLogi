@@ -412,8 +412,6 @@ impl RingPointer {
     }
 }
 
-const SELECTION_TIMEOUT: Duration = Duration::from_millis(300);
-
 #[derive(Clone, Copy)]
 struct ChildClickGuard {
     opened: Instant,
@@ -428,16 +426,66 @@ impl ChildClickGuard {
     }
 }
 
+#[derive(Clone, Copy)]
+enum RingPhase {
+    Root,
+    ChildGuarded(ChildClickGuard),
+    ChildReady,
+}
+
+enum RingEvent {
+    EnterChild(ChildClickGuard),
+    PointerMoved(Point<Pixels>),
+}
+
+impl RingPhase {
+    fn transition(self, event: RingEvent) -> Option<Self> {
+        match (self, event) {
+            (Self::Root, RingEvent::EnterChild(guard)) => Some(Self::ChildGuarded(guard)),
+            (Self::ChildGuarded(guard), RingEvent::PointerMoved(position))
+                if !guard.blocks(Instant::now(), position) =>
+            {
+                Some(Self::ChildReady)
+            }
+            _ => None,
+        }
+    }
+
+    fn blocks(self, position: Point<Pixels>) -> bool {
+        matches!(self, Self::ChildGuarded(guard) if guard.blocks(Instant::now(), position))
+    }
+}
+
 struct ActiveRing {
     invocation: ActionRingInvocation,
     commands: mpsc::UnboundedSender<OverlayCommand>,
     hovered: Option<ActionRingSlot>,
-    child_guard: Rc<Cell<Option<ChildClickGuard>>>,
+    phase: Rc<Cell<RingPhase>>,
     /// Publishes click-away identity for exactly this active session's lifetime.
-    _showing: ShowingRing,
+    showing: ShowingRing,
 }
 
 impl ActiveRing {
+    /// Each filled slot, and whether choosing it opens a submenu.
+    fn opens_ring_by_slot(&self) -> BTreeMap<ActionRingSlot, bool> {
+        self.invocation
+            .slots
+            .iter()
+            .map(|(slot, entry)| (*slot, entry.opens_ring))
+            .collect()
+    }
+
+    /// Lift the submenu click guard once the pointer has moved off its mark.
+    fn pointer_moved(&self, position: Point<Pixels>) {
+        if let Some(phase) = self
+            .phase
+            .get()
+            .transition(RingEvent::PointerMoved(position))
+        {
+            self.phase.set(phase);
+        }
+    }
+
     const fn geometry(&self) -> Geometry {
         Geometry::of(self.invocation.size)
     }
@@ -636,17 +684,19 @@ impl RingView {
     ) -> Self {
         let showing = live.showing(invocation.session_id);
         let pointer_changes = observe_pointer(&pointer, window, cx);
-        let child_guard = invocation.parent.map(|_| ChildClickGuard {
-            opened: Instant::now(),
-            position: window.mouse_position(),
+        let phase = invocation.parent.map_or(RingPhase::Root, |_| {
+            RingPhase::ChildGuarded(ChildClickGuard {
+                opened: Instant::now(),
+                position: window.mouse_position(),
+            })
         });
         Self {
             state: RingState::Active(ActiveRing {
                 invocation,
                 commands,
                 hovered: None,
-                child_guard: Rc::new(Cell::new(child_guard)),
-                _showing: showing,
+                phase: Rc::new(Cell::new(phase)),
+                showing,
             }),
             placement,
             pointer,
@@ -718,8 +768,8 @@ impl RingView {
             invocation,
             commands,
             hovered: None,
-            child_guard: Rc::new(Cell::new(None)),
-            _showing: showing,
+            phase: Rc::new(Cell::new(RingPhase::Root)),
+            showing,
         });
         window.set_window_title(&window_title());
         cx.notify();
@@ -761,11 +811,18 @@ impl RingView {
         let RingState::Active(active) = &mut self.state else {
             return false;
         };
-        active.child_guard.set(Some(ChildClickGuard {
-            opened: Instant::now(),
-            position: window.mouse_position(),
-        }));
-        active._showing = live.showing(invocation.session_id);
+        let Some(phase) = active
+            .phase
+            .get()
+            .transition(RingEvent::EnterChild(ChildClickGuard {
+                opened: Instant::now(),
+                position: window.mouse_position(),
+            }))
+        else {
+            return false;
+        };
+        active.phase.set(phase);
+        active.showing = live.showing(invocation.session_id);
         active.invocation.clone_from(invocation);
         active.hovered = None;
         cx.notify();
@@ -801,6 +858,16 @@ impl RingView {
             RingState::Parked => false,
             #[cfg(target_os = "macos")]
             RingState::Warming => false,
+        }
+    }
+
+    #[cfg(test)]
+    fn phase(&self) -> RingPhase {
+        match &self.state {
+            RingState::Active(active) => active.phase.get(),
+            RingState::Parked => RingPhase::Root,
+            #[cfg(target_os = "macos")]
+            RingState::Warming => RingPhase::Root,
         }
     }
 
@@ -974,14 +1041,9 @@ impl Render for RingView {
                     .top(origin.y)
                     .child(active.panel(colors))
             });
-        let child_guard = Rc::clone(&active.child_guard);
+        let phase = Rc::clone(&active.phase);
         let click_pointer = self.pointer.clone();
-        let filled: BTreeMap<_, _> = active
-            .invocation
-            .slots
-            .iter()
-            .map(|(slot, entry)| (*slot, entry.opens_ring))
-            .collect();
+        let filled = active.opens_ring_by_slot();
         let cancel_commands = active.commands.clone();
         let click_view = cx.entity();
         let cancel_view = click_view.clone();
@@ -991,13 +1053,8 @@ impl Render for RingView {
             .relative()
             .size_full()
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                if let RingState::Active(active) = &this.state
-                    && active
-                        .child_guard
-                        .get()
-                        .is_some_and(|guard| !guard.blocks(Instant::now(), event.position))
-                {
-                    active.child_guard.set(None);
+                if let RingState::Active(active) = &this.state {
+                    active.pointer_moved(event.position);
                 }
                 let heard_in = window.window_handle().window_id();
                 if matches!(this.placement, Placement::AtPointer) {
@@ -1029,10 +1086,7 @@ impl Render for RingView {
             // The view is not borrowed here, so the dismissal can reach every
             // ring window; the click is aimed from where it landed.
             .on_click(move |event: &ClickEvent, window, cx| {
-                if child_guard
-                    .get()
-                    .is_some_and(|guard| guard.blocks(Instant::now(), event.position()))
-                {
+                if phase.get().blocks(event.position()) {
                     return;
                 }
                 let aimed = offset_from_centre(
@@ -1047,16 +1101,8 @@ impl Render for RingView {
                     Some(slot) => OverlayCommand::Activate { session_id, slot },
                     None => OverlayCommand::Cancel { session_id },
                 };
-                let _ = root_commands.send(command);
-                if aimed.is_none() {
-                    session::dismiss_from_window(cx, window, &click_view, session_id);
-                } else if aimed.is_some_and(|slot| !filled[&slot]) {
-                    cx.spawn(async move |cx| {
-                        cx.background_executor().timer(SELECTION_TIMEOUT).await;
-                        cx.update(|cx| session::dismiss_click_away(cx, session_id));
-                    })
-                    .detach();
-                }
+                let opens_ring = aimed.is_some_and(|slot| filled[&slot]);
+                finish_click(cx, window, &click_view, &root_commands, command, opens_ring);
             })
             // A right click anywhere on the ring closes it without an action,
             // whichever slot it is aimed at: the way out a hand on the mouse
@@ -1069,6 +1115,29 @@ impl Render for RingView {
                 session::dismiss_from_window(cx, window, &cancel_view, session_id);
             })
     }
+}
+
+/// Hand a click's `command` to the agent. A click that opens a submenu leaves
+/// the ring up; any other closes it first, and the command goes out only after
+/// GPUI has removed this window (it does so once the event returns), so a leaf
+/// action never runs with the ring still on screen.
+fn finish_click(
+    cx: &mut App,
+    window: &mut Window,
+    view: &Entity<RingView>,
+    commands: &mpsc::UnboundedSender<OverlayCommand>,
+    command: OverlayCommand,
+    opens_ring: bool,
+) {
+    if opens_ring {
+        let _ = commands.send(command);
+        return;
+    }
+    session::dismiss_from_window(cx, window, view, command.session_id());
+    let commands = commands.clone();
+    cx.defer(move |_| {
+        let _ = commands.send(command);
+    });
 }
 
 /// How far `position` in `window` lies from the ring's centre, or nothing
@@ -1247,46 +1316,110 @@ mod tests {
         assert!(!guard.blocks(opened, point(px(14.0), px(20.0))));
     }
 
-    #[gpui::test]
-    fn lost_agent_reply_closes_only_the_clicked_ring(cx: &mut TestAppContext) {
-        for (replace, opens_ring) in [(false, false), (true, false), (false, true)] {
-            let live = Arc::new(ClickAwaySession::new());
-            let child_live = Arc::clone(&live);
-            let (commands, _sent) = mpsc::unbounded_channel();
-            let pointer = cx.new(|_| RingPointer::default());
-            let ring = cx.add_window(move |window, cx| {
-                let mut root = invocation();
-                root.slots.get_mut(&ActionRingSlot::Top).unwrap().opens_ring = opens_ring;
-                RingView::new(
-                    root,
-                    commands,
-                    &live,
-                    Placement::Window,
-                    pointer,
-                    window,
-                    cx,
-                )
-            });
-            let mut visual = VisualTestContext::from_window(ring.into(), cx);
-            let center = MEDIUM.window / 2.0;
-            visual.simulate_click(
-                point(px(center), px(center - MEDIUM.radius)),
-                Modifiers::default(),
+    fn click_top(
+        cx: &mut TestAppContext,
+        commands: mpsc::UnboundedSender<OverlayCommand>,
+        opens_ring: bool,
+    ) -> WindowHandle<RingView> {
+        let pointer = cx.new(|_| RingPointer::default());
+        let ring = cx.add_window(move |window, cx| {
+            let mut root = invocation();
+            let top = root.slots.get_mut(&ActionRingSlot::Top).unwrap();
+            top.opens_ring = opens_ring;
+            top.label = "Left Click".into();
+            top.icon = ActionRingIcon::Pointer;
+            RingView::new(
+                root,
+                commands,
+                &Arc::new(ClickAwaySession::new()),
+                Placement::Window,
+                pointer,
+                window,
+                cx,
+            )
+        });
+        ring.update(cx, |view, window, _| {
+            assert!(
+                !view.phase().blocks(window.mouse_position()),
+                "a root accepts clicks immediately"
             );
-            if replace {
-                let mut child = invocation();
-                child.parent = Some(child.session_id);
-                child.session_id += 1;
-                ring.update(cx, |view, window, cx| {
-                    assert!(view.enter_child(&child, &child_live, window, cx));
-                })
-                .unwrap();
+        })
+        .unwrap();
+        let mut visual = VisualTestContext::from_window(ring.into(), cx);
+        let center = MEDIUM.window / 2.0;
+        visual.simulate_click(
+            point(px(center), px(center - MEDIUM.radius)),
+            Modifiers::default(),
+        );
+        ring
+    }
+
+    #[gpui::test]
+    fn leaf_mouse_action_runs_after_local_close(cx: &mut TestAppContext) {
+        let (commands, rx) = mpsc::unbounded_channel();
+        let rx = Rc::new(std::cell::RefCell::new(rx));
+        let closed = Rc::new(Cell::new(false));
+        let _watch = cx.update(|cx| {
+            cx.on_window_closed({
+                let rx = Rc::clone(&rx);
+                let closed = Rc::clone(&closed);
+                move |_, _| {
+                    while let Ok(command) = rx.borrow_mut().try_recv() {
+                        assert!(
+                            matches!(command, OverlayCommand::Hover { .. }),
+                            "activation reached the worker before the window closed"
+                        );
+                    }
+                    closed.set(true);
+                }
+            })
+        });
+        let ring = click_top(cx, commands.clone(), false);
+        assert!(closed.get());
+        assert!(ring.read_with(cx, |_, _| ()).is_err());
+        assert!(matches!(
+            rx.borrow_mut().try_recv(),
+            Ok(OverlayCommand::Activate {
+                slot: ActionRingSlot::Top,
+                ..
+            })
+        ));
+        let submenu = click_top(cx, commands, true);
+        submenu.read_with(cx, |_, _| ()).unwrap();
+    }
+
+    #[gpui::test]
+    fn leaf_timeout_preserves_activation_retry(cx: &mut TestAppContext) {
+        let (commands, mut rx) = mpsc::unbounded_channel();
+        let _ring = click_top(cx, commands.clone(), false);
+        openlogi_core::worker::runtime().unwrap().block_on(async {
+            tokio::time::pause();
+            let (delivered, mut received) = mpsc::unbounded_channel();
+            let worker = crate::ipc::send_commands_with(
+                &mut rx,
+                // The link takes longer to come up than a leaf click used to
+                // wait before giving up on the activation.
+                |_| {
+                    Box::pin(async {
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                        Some((1, ()))
+                    })
+                },
+                |_| {},
+                |(), command| {
+                    delivered.send(command).unwrap();
+                    Box::pin(async { true })
+                },
+            );
+            let observe = tokio::time::timeout(Duration::from_secs(2), received.recv());
+            tokio::select! {
+                () = worker => panic!("worker ended before delivery"),
+                result = observe => {
+                    let expected = OverlayCommand::Activate { session_id: 7, slot: ActionRingSlot::Top };
+                    assert_eq!(result.unwrap(), Some(expected));
+                }
             }
-            cx.executor().advance_clock(Duration::from_millis(299));
-            ring.read_with(cx, |_, _| ()).unwrap();
-            cx.executor().advance_clock(Duration::from_millis(1));
-            assert_eq!(ring.read_with(cx, |_, _| ()).is_ok(), replace || opens_ring);
-        }
+        });
     }
 
     #[test]
@@ -1560,6 +1693,9 @@ mod tests {
                 Some(centre)
             );
             assert_eq!(view.hovered(), None);
+            assert!(!view.enter_child(&child, &child_live, window, cx));
+            child.parent = Some(child.session_id);
+            child.session_id += 1;
             assert!(!view.enter_child(&child, &child_live, window, cx));
         })
         .unwrap();
