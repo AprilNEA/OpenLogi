@@ -185,3 +185,16 @@ async fn a_new_spec_reroutes_the_live_report_handler() {
         "an applied spec must not wake the session again"
     );
 }
+
+#[test]
+fn a_mode_reload_leaves_the_remap_alone() {
+    use crate::session::capture_restore::{ArmedReporting, PointerDivert};
+    // The remap read at arming, which another client may since have changed.
+    let original = reporting(false, Some(reprog_controls::ControlId(0x00c4)));
+    let previous = ArmedReporting::pointer(CID, original, PointerDivert::Plain);
+    let next = ArmedReporting::pointer(CID, original, PointerDivert::RawXy);
+    let change = next.rediverted_from(previous);
+    assert_eq!(change.remap, None, "a re-divert must keep the live remap");
+    assert_eq!(change.diverted, Some(true));
+    assert_eq!(change.raw_xy, Some(true));
+}

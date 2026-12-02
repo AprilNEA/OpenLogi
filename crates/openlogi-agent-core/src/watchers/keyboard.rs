@@ -218,8 +218,7 @@ fn dispatch_input(
         | CapturedInput::ButtonUndiverted(_)
         | CapturedInput::HeldWheel { .. }
         | CapturedInput::MainWheel { .. }
-        | CapturedInput::HostModeEntered
-        | CapturedInput::ThumbwheelDirection { .. } => {}
+        | CapturedInput::HostModeEntered => {}
     }
 }
 

@@ -91,14 +91,6 @@ pub enum CapturedInput {
     /// A button this session no longer diverts after a live reload. The hook
     /// forgets the diversion it recorded at arming so native edges pass again.
     ButtonUndiverted(ButtonId),
-    /// The un-inverted polarity learned while arming a thumb wheel. This is a
-    /// one-time session fact rather than user input; the agent records it for
-    /// native horizontal-wheel events that the Windows hook cannot attribute
-    /// to a device.
-    ThumbwheelDirection {
-        /// Whether a positive native delta is physical forward/up.
-        positive_is_forward: bool,
-    },
     /// A diverted button's physical up edge.
     ButtonUp(ButtonId),
     /// An instantaneous firmware-reported tap with no observable hold
@@ -172,14 +164,16 @@ pub const DIVERTABLE_STANDARD_BUTTONS: [(u16, ButtonId); 9] = {
 };
 
 /// HID++ gesture sources: the `0x1b04` control ID and the [`ButtonId`] it
-/// delivers — the dedicated gesture button, its multiplatform variant, and
-/// the haptic panel. Each source in
-/// gesture mode is diverted with raw-XY; one with a non-default single binding
+/// delivers — the dedicated gesture button on most MX mice (and its
+/// multiplatform CID on the M720 Triathlon), and the Haptic
+/// Sense Panel on MX Master 4 (two distinct physical controls). Each source in
+/// gesture mode is diverted with raw-XY, or plainly for its click alone when
+/// the control reports no raw XY; one with a non-default single binding
 /// instead is plain-diverted like a standard button.
 pub const GESTURE_SOURCE_BUTTONS: [(u16, ButtonId); 3] = [
     (reprog_controls::GESTURE_BUTTON_CID, ButtonId::GestureButton),
     (
-        hidpp::feature::reprog_controls::control_ids::MULTIPLATFORM_GESTURE_BUTTON.0,
+        reprog_controls::MULTIPLATFORM_GESTURE_BUTTON_CID,
         ButtonId::GestureButton,
     ),
     (reprog_controls::HAPTIC_PANEL_CID, ButtonId::HapticPanel),
@@ -188,12 +182,13 @@ pub const GESTURE_SOURCE_BUTTONS: [(u16, ButtonId); 3] = [
 /// Which of one device's controls a capture session should divert.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CaptureSpec {
-    /// Divert the thumb wheel over `0x2150` (rotation rebind / sensitivity /
-    /// click bound).
+    /// Divert the thumb wheel over `0x2150`, or Gestures2 gesture 46 on a
+    /// device without it (rotation rebind / sensitivity / click bound).
     pub capture_thumbwheel: bool,
     /// Gesture-source CIDs ([`GESTURE_SOURCE_BUTTONS`] members) to divert
     /// with raw-XY — one per source in gesture mode; empty when no HID++
-    /// control gestures.
+    /// control gestures. A control without raw XY is diverted plainly and
+    /// delivers only its click.
     pub divert_gesture_sources: Vec<u16>,
     /// Standard-button CIDs requested as raw-XY gesture sources. A control is
     /// armed only when its HID++ capability flags advertise raw-XY support.
@@ -219,11 +214,13 @@ pub struct CaptureSpec {
 /// resolves, forwarding each event to `host.sink`.
 ///
 /// Each gesture source in `spec.divert_gesture_sources` is diverted with
-/// raw-XY. A source not in gesture mode keeps its native behavior — unless a
-/// non-default single binding puts it in `spec.divert_buttons`, in which case
-/// it is diverted as a plain button (the OS hook never sees a gesture-source
-/// CID, so this is the binding's only delivery path). The DPI/ModeShift
-/// capture and the channel-reuse slot are independent of this.
+/// raw-XY, or plainly when the control reports no raw XY: it then cannot
+/// swipe, but its click still replaces the firmware action. A source not in
+/// gesture mode keeps its native behavior — unless a non-default single
+/// binding puts it in `spec.divert_buttons`, in which case it is diverted as
+/// a plain button (the OS hook never sees a gesture-source CID, so this is
+/// the binding's only delivery path). The DPI/ModeShift capture and the
+/// channel-reuse slot are independent of this.
 ///
 /// Runs on the inventory-owned channel `host.registry` currently publishes
 /// for `route`: sharing that connection avoids splitting HID++ replies and
@@ -252,9 +249,6 @@ pub async fn run_capture_session(
     }
     if armed.onboard.as_ref().is_some_and(ArmedOnboard::is_host) {
         let _ = host.sink.send(CapturedInput::HostModeEntered);
-    }
-    if let Some(direction) = armed.thumbwheel_direction() {
-        let _ = host.sink.send(direction);
     }
     let capture = GestureCapture::new(armed, armed_spec, spec, host.sink.clone(), shared.clone());
     Ok(run_capture(shared, capture, host).await)
@@ -480,6 +474,8 @@ impl ArmedCapture for GestureCapture {
             if let Some(idx) = gesture_thumb_index
                 && let Some(step) = thumbwheel::decode_gesture46_step(msg, device_index, idx)
             {
+                // Gesture 46 reports no resolution, so its steps pass through
+                // as increments; the sign already reads positive-is-up.
                 let _ = sink.send(CapturedInput::Scroll {
                     increments: step,
                     resolution: WheelResolution::UNKNOWN,
@@ -490,6 +486,9 @@ impl ArmedCapture for GestureCapture {
                 && let Some(event) = hires_wheel::decode_event(msg, device_index, idx)
             {
                 if let HiResWheelEvent::RatchetSwitch(state) = event {
+                    // Not input. The inventory's listener on this channel
+                    // counts it as a setting change, so clients re-read
+                    // SmartShift.
                     debug!(index = device_index, ?state, "wheel ratchet switched");
                 } else if let Some(input) = main_wheel::movement_input(event, per_notch) {
                     let _ = sink.send(input);
@@ -533,27 +532,24 @@ impl ArmedCapture for GestureCapture {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let had_thumb = self.armed.thumb.is_some();
         if !self.armed.reconfigure(&self.shared, &spec).await {
             return Err(super::capture_restore::CaptureError::Hidpp(
                 "control capture reload failed".into(),
             ));
         }
+        let after_buttons = self.armed.diverted_buttons();
+        // Published before the routes that decode their first press.
+        for button in after_buttons.difference(&before_buttons).copied() {
+            let _ = self.sink.send(CapturedInput::ButtonDiverted(button));
+        }
         let after = ReportRoutes::new(&self.armed);
         *self.routes.lock().unwrap_or_else(PoisonError::into_inner) = after.clone();
         self.refresh_spy_routes();
         self.reconcile_input_after_reload(&before, &after);
-        let after_buttons = self.armed.diverted_buttons();
-        for button in after_buttons.difference(&before_buttons).copied() {
-            let _ = self.sink.send(CapturedInput::ButtonDiverted(button));
-        }
         for button in before_buttons.difference(&after_buttons).copied() {
             let _ = self.sink.send(CapturedInput::ButtonUndiverted(button));
         }
         self.armed_spec = spec;
-        if !had_thumb && let Some(direction) = self.armed.thumbwheel_direction() {
-            let _ = self.sink.send(direction);
-        }
         debug!(
             index = self.shared.device_index(),
             "control capture reloaded"
@@ -664,6 +660,9 @@ impl ReportRoutes {
 /// included. Logi Options+ reads the same sequence as a `Stop`
 /// (`devio_feature_2150::convert`, "Inconsistent transition from ACTIVE to
 /// INACTIVE. Consider this a STOP.").
+///
+/// A status byte the spec does not define never delivers a tap: only
+/// `Inactive` says the wheel is settled. Its rotation still scrolls.
 fn thumbwheel_input(
     event: thumbwheel::ThumbwheelEvent,
     previous: RotationStatus,

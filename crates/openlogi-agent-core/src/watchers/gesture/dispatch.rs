@@ -288,7 +288,6 @@ impl InputDispatcher {
             CapturedInput::ButtonDiverted(_) | CapturedInput::ButtonUndiverted(_) => {
                 unreachable!("the session's forwarder records diverted buttons instead")
             }
-            CapturedInput::ThumbwheelDirection { .. } => {}
         }
     }
 

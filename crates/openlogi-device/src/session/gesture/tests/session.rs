@@ -1845,3 +1845,68 @@ async fn host_mode_reload_keeps_the_spy_baseline_for_teardown() {
             .await
     );
 }
+
+fn reload_route() -> DeviceRoute {
+    DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0xc547,
+    }
+}
+
+/// A reload that stays in host mode with other captured slots cannot read
+/// the mapping again, so the one read before host mode still comes back at
+/// teardown.
+#[tokio::test]
+async fn a_host_to_host_reload_keeps_the_original_mapping_for_teardown() {
+    let (channel, mouse) = scripted_mouse(MODE_ONBOARD, &SPARSE, Fault::None).await;
+    let mut armed = arm(&channel, &three_slot_host_spec()).await;
+    let shared = SharedChannel::new(channel.clone(), reload_route());
+    let mut reload = three_slot_host_spec();
+    if let Some(OnboardTarget::Host(host)) = reload.onboard.as_mut() {
+        host.slots[1].1 = SlotRoute::Native;
+    }
+    assert!(armed.reconfigure(&shared, &reload).await);
+    mouse.lock().unwrap().take_seen();
+
+    let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
+    assert!(restore.restore_on(&channel, 0xff).await);
+    assert_eq!(mouse.lock().unwrap().mapping, SPARSE);
+}
+
+/// A reload from host mode to an onboard profile writes the original
+/// mapping back and leaves host mode before selecting the profile.
+#[tokio::test]
+async fn a_host_to_profile_reload_writes_the_mapping_back_first() {
+    let (channel, mouse) = scripted_mouse(MODE_ONBOARD, &FOUND, Fault::None).await;
+    let mut armed = arm(&channel, &three_slot_host_spec()).await;
+    mouse.lock().unwrap().take_seen();
+    let shared = SharedChannel::new(channel.clone(), reload_route());
+    assert!(armed.reconfigure(&shared, &profile_spec()).await);
+
+    let mut mouse = mouse.lock().unwrap();
+    let seen = mouse.take_seen();
+    assert_eq!(
+        seen[..2],
+        [
+            (SET_MAPPING_SEEN, FOUND.to_vec()),
+            (SET_MODE_SEEN, vec![MODE_ONBOARD, 0, 0]),
+        ]
+    );
+    assert_eq!(mouse.mapping, FOUND);
+    assert!(armed.onboard.as_ref().unwrap().restore().is_none());
+}
+
+/// A reload that drops the onboard target hands host mode back too.
+#[tokio::test]
+async fn a_reload_without_an_onboard_target_leaves_host_mode() {
+    let (channel, mouse) = scripted_mouse(MODE_ONBOARD, &FOUND, Fault::None).await;
+    let mut armed = arm(&channel, &three_slot_host_spec()).await;
+    mouse.lock().unwrap().take_seen();
+    let shared = SharedChannel::new(channel.clone(), reload_route());
+    assert!(armed.reconfigure(&shared, &CaptureSpec::default()).await);
+
+    let mouse = mouse.lock().unwrap();
+    assert_eq!(mouse.mode, MODE_ONBOARD);
+    assert_eq!(mouse.mapping, FOUND);
+    assert!(armed.onboard.is_none());
+}

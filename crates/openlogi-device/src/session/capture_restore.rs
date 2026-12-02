@@ -144,6 +144,8 @@ impl ArmedReporting {
     /// way `previous` diverted it to the way it is armed now.
     pub(crate) fn rediverted_from(self, previous: Self) -> reprog_controls::CidReportingChange {
         let mut change = self.divert_change();
+        // The remap may have changed under capture; only diversion is ours.
+        change.remap = None;
         if previous.policy == ReprogRestorePolicy::Pointer(PointerDivert::RawWheel)
             && change.raw_wheel.is_none()
         {

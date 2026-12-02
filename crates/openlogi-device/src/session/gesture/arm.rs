@@ -14,9 +14,9 @@ use hidpp::{channel::HidppChannel, device::Device};
 use openlogi_core::binding::ButtonId;
 use tracing::{debug, info, warn};
 
+use super::CaptureSpec;
 use super::main_wheel::{self, ArmedMainWheel, MainWheelDivert};
-use super::spy::{self, ArmedOnboard};
-use super::{CaptureSpec, CapturedInput};
+use super::spy::{self, ArmedOnboard, OnboardTarget};
 use crate::reprog_controls::{self, ReprogControlsV4};
 use crate::session::capture::{ReportingChangeStream, open_device, subscribe_reporting_changes};
 use crate::session::capture_restore::{
@@ -161,14 +161,6 @@ pub(super) struct ArmedGestureThumbwheel {
 }
 
 impl ArmedControls {
-    /// Build the one-time polarity fact learned while arming the thumb wheel.
-    pub(super) fn thumbwheel_direction(&self) -> Option<CapturedInput> {
-        let thumbwheel = self.thumb.as_ref()?.as_thumbwheel()?;
-        Some(CapturedInput::ThumbwheelDirection {
-            positive_is_forward: thumbwheel.info.positive_is_forward(),
-        })
-    }
-
     /// Every button whose presses this session now reports, each once: the
     /// plain, wheel-hold, and raw-XY button diversions arming actually wrote.
     /// A requested control the device does not expose, or cannot divert, is
@@ -240,6 +232,21 @@ impl ArmedControls {
                 return false;
             }
         };
+        let leaves_host = self.onboard.as_ref().is_some_and(ArmedOnboard::is_host)
+            && !matches!(spec.onboard, Some(OnboardTarget::Host(_)));
+        if leaves_host {
+            // Host mode muted the captured buttons: write their mapping back
+            // and leave it before any onboard profile is selected.
+            if let Some(restore) = self.onboard.as_ref().and_then(ArmedOnboard::restore)
+                && !restore
+                    .restore_on(shared.channel(), shared.device_index())
+                    .await
+            {
+                warn!("control capture reload could not leave host mode");
+                return false;
+            }
+            self.onboard = None;
+        }
         let previous = std::mem::take(self);
         let preserved_spy_baseline = previous
             .onboard
@@ -252,14 +259,17 @@ impl ArmedControls {
         self.reprog = previous.reprog;
         self.reporting_changes = previous.reporting_changes;
         self.superseded = superseded;
-        if let Err(error) =
-            arm_controls_into(&device, shared.channel(), shared.device_index(), spec, self).await
-        {
-            warn!(%error, "control capture reload failed");
-            return false;
-        }
+        // Host mode stays owned until arming replaces it, so a failed reload
+        // still hands it back at teardown.
+        self.onboard = previous.onboard;
+        let armed =
+            arm_controls_into(&device, shared.channel(), shared.device_index(), spec, self).await;
         if let Some(onboard) = self.onboard.as_ref() {
             onboard.inherit_spy_baseline(preserved_spy_baseline);
+        }
+        if let Err(error) = armed {
+            warn!(%error, "control capture reload failed");
+            return false;
         }
         let superseded = &self.superseded;
         let reprog = self.reprog.as_ref().and_then(|controls| {
@@ -564,40 +574,36 @@ async fn arm_main_wheel(
     requested: MainWheelDivert,
     armed: &mut ArmedControls,
 ) -> Result<(), CaptureError> {
-    let wheel = match ArmedMainWheel::open(chan, slot, feature_index, requested).await {
-        Ok(wheel) => wheel,
-        Err(error @ Hidpp20Error::Channel(_)) => return Err(error.into()),
-        Err(error) => {
-            warn!(?error, "main wheel unreadable — left native");
-            return Ok(());
-        }
-    };
+    // A live reload re-claims the wheel this session already diverted, so
+    // its saved native resolution carries over instead of being re-read.
+    let previous = armed
+        .main_wheel
+        .take()
+        .or_else(|| armed.superseded.main_wheel.take());
+    let wheel =
+        match ArmedMainWheel::open(chan, slot, feature_index, requested, previous.as_ref()).await {
+            Ok(wheel) => wheel,
+            Err(error) => {
+                // The previously diverted wheel stays owed until handed back.
+                armed.superseded.main_wheel = previous;
+                if let Hidpp20Error::Channel(_) = error {
+                    return Err(error.into());
+                }
+                warn!(?error, "main wheel unreadable — left native");
+                return Ok(());
+            }
+        };
     // Same ownership rule as the thumb wheel: recorded before the write,
     // which a transport error leaves uncertain.
-    let displaced = armed.main_wheel.replace(wheel);
-    let inherited_restore = displaced
-        .as_ref()
-        .or(armed.superseded.main_wheel.as_ref())
-        .and_then(|wheel| wheel.restore_resolution);
-    // This divert rewrites any mode a live session armed before. The replaced
-    // wheel waits in `superseded` until the reload hands it back.
-    if let Some(displaced) = displaced {
-        armed.superseded.main_wheel = Some(displaced);
-    }
-    if let (Some(wheel), Some(inherited)) = (armed.main_wheel.as_mut(), inherited_restore) {
-        wheel.restore_resolution = Some(inherited);
-    }
-    let Some(owned) = armed.main_wheel.as_ref() else {
-        return Ok(());
-    };
-    match owned.divert().await {
+    let wheel = armed.main_wheel.insert(wheel);
+    match wheel.divert().await {
         Ok(()) => Ok(()),
         Err(error @ Hidpp20Error::Channel(_)) => Err(error.into()),
         Err(error) => {
             // A refused write may still have moved the target, and an echo
             // mismatch says it did something else: hand the wheel back.
             warn!(?error, "main wheel refused the divert — handing it back");
-            main_wheel::undivert(&owned.feature, owned.restore_resolution).await?;
+            main_wheel::undivert(&wheel.feature, wheel.restore_resolution).await?;
             armed.main_wheel = None;
             Ok(())
         }
