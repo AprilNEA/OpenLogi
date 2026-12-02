@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use openlogi_core::binding::{LongPressBinding, WheelHoldBinding};
+use openlogi_core::binding::{HeldWheel, LongPressBinding, WheelHoldBinding};
 
 use super::*;
 use crate::runtime::PointerPress;
@@ -110,8 +110,9 @@ fn a_wheel_hold_click_fires_its_click_on_release_only() {
 }
 
 #[test]
-fn wheel_movement_during_a_wheel_hold_press_suppresses_its_click() {
-    let events = events_after_press(&wheel_hold(Action::Copy), |press| {
+fn wheel_movement_during_a_volume_hold_press_suppresses_its_click() {
+    let binding = Binding::WheelHold(WheelHoldBinding::new(Action::Copy, HeldWheel::Volume));
+    let events = events_after_press(&binding, |press| {
         vec![wheel(press), wheel(press), up(press)]
     });
     assert_eq!(triggered(&events), Vec::<&Action>::new());

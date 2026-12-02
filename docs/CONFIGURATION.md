@@ -731,22 +731,28 @@ in TOML. The GUI presents their `short` action; changing that button in the GUI
 replaces the whole pair with the selected single action. `per_app_bindings` and
 `keyboard.bindings` remain single-action maps.
 
-A wheel-hold binding on `Back` or `Forward` turns the main scroll wheel into a
-virtual thumb wheel while the button is held, as Logi Options+ offers on mice
-without a thumb wheel such as the MX Anywhere family:
+A wheel-hold binding on `Back` or `Forward` changes the main wheel's action
+while that button is held. Set `wheel` to `"HorizontalScroll"` or `"Volume"`:
 
 ```toml
 Back = { click = "BrowserBack", wheel = "HorizontalScroll" }
+Forward = { click = "BrowserForward", wheel = "Volume" }
 ```
 
-Turning the wheel away from you scrolls left and toward you scrolls right,
-reversed when the device's `invert_scroll` is on. Releasing the button without
-turning the wheel fires `click`; a press that scrolled fires nothing else. It is
-off unless you bind it.
+- `HorizontalScroll` scrolls left when you turn the wheel away from you and
+  right when you turn it toward you. The device's `invert_scroll` reverses this.
+- `Volume` raises the volume when you turn the wheel away from you and lowers
+  it when you turn it toward you. Each complete notch sends one volume step.
+  High-resolution fractions accumulate during the press and are discarded
+  when you reverse direction or release the button.
 
-The held scroll needs raw-wheel reporting on that button, which only some
-firmware offers, and the mouse hook, so OpenLogi can post the scroll (on macOS,
-the Accessibility permission). Without either, OpenLogi captures the button for
+Releasing the button without turning the wheel fires `click`. Any wheel
+movement consumes the click, even when it falls short of a full volume step.
+Wheel hold is off unless you bind it.
+
+Wheel hold needs raw-wheel reporting on that button, which only some
+firmware offers, and the mouse hook (on macOS, the Accessibility permission).
+Without either, OpenLogi captures the button for
 `click` alone, as it does a long-press pair, and the wheel scrolls as usual.
 With mouse capture turned off the button keeps its native function, like every
 other mouse binding. While the button is diverted the wheel scrolls only through
@@ -755,9 +761,9 @@ the device disconnects, or the agent exits. It never sets the firmware's
 persistent flag, so the diversion does not outlive a device power cycle.
 
 In the desktop app, select `Back` or `Forward` in the default profile and turn
-on **Hold to scroll sideways**. The switch appears only on mice that report raw
-wheel on that button; a binding carried over to another mouse still shows it,
-so it can be turned off. Picking a different action for the button keeps the
+on **Hold to change wheel action**, then select **Horizontal Scroll** or
+**Volume**. The switch appears on mice that report raw wheel on that button.
+A binding carried over to another mouse stays visible so it can be turned off. Picking a different action for the button keeps the
 wheel hold and changes `click`. A button in gesture mode offers the switch too:
 turning it on leaves gesture mode with the gesture map's `Click` as the press,
 and turning gestures back on restores the saved directions. The setting is per

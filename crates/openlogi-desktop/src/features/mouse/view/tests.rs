@@ -572,7 +572,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 gesture_maps: &gesture_maps,
                 dpi_gestures: false,
                 virtual_thumbwheel: false,
-                wheel_hold: &BTreeSet::new(),
+                wheel_hold: &BTreeMap::new(),
                 editing_app: None,
                 overridden: None,
                 press_force: None,
@@ -922,12 +922,12 @@ fn holds_the_wheel(cx: &mut VisualTestContext, button: ButtonId) -> bool {
         AppState::try_read(cx)
             .expect("state is installed")
             .wheel_hold_buttons()
-            .contains(&button)
+            .contains_key(&button)
     })
 }
 
 #[gpui::test]
-fn the_wheel_hold_switch_turns_holding_back_into_sideways_scrolling(cx: &mut TestAppContext) {
+fn the_wheel_hold_control_selects_volume_or_sideways_scrolling(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let (view, cx) = wheel_hold_view(cx, true, Config::ephemeral(), ButtonId::Back);
@@ -939,6 +939,20 @@ fn the_wheel_hold_switch_turns_holding_back_into_sideways_scrolling(cx: &mut Tes
 
     click_picker_control(cx, "inspector-wheel-hold-row-control");
     assert!(holds_the_wheel(cx, ButtonId::Back));
+
+    for (selector, choice) in [
+        ("inspector-wheel-hold-volume", HeldWheel::Volume),
+        (
+            "inspector-wheel-hold-horizontal",
+            HeldWheel::HorizontalScroll,
+        ),
+    ] {
+        click_picker_control(cx, selector);
+        cx.update(|_, cx| {
+            let state = AppState::try_read(cx).expect("state is installed");
+            assert_eq!(state.wheel_hold_buttons()[&ButtonId::Back], choice);
+        });
+    }
 
     click_picker_control(cx, "inspector-wheel-hold-row-control");
     assert!(!holds_the_wheel(cx, ButtonId::Back));
@@ -978,7 +992,7 @@ fn a_carried_over_wheel_hold_can_still_be_turned_off(cx: &mut TestAppContext) {
     config.set_wheel_hold(
         crate::state::tests::KNOWN_MOUSE_KEY,
         ButtonId::Forward,
-        true,
+        Some(HeldWheel::HorizontalScroll),
     );
     let (view, cx) = wheel_hold_view(cx, false, config, ButtonId::Forward);
     assert!(
@@ -1003,7 +1017,11 @@ fn an_app_profile_explains_that_an_action_replaces_wheel_hold(cx: &mut TestAppCo
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let mut config = Config::ephemeral();
-    config.set_wheel_hold(crate::state::tests::KNOWN_MOUSE_KEY, ButtonId::Back, true);
+    config.set_wheel_hold(
+        crate::state::tests::KNOWN_MOUSE_KEY,
+        ButtonId::Back,
+        Some(HeldWheel::HorizontalScroll),
+    );
     let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
     assert!(cx.debug_bounds("inspector-wheel-hold-app-note").is_none());
 

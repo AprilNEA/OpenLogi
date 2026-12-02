@@ -1,5 +1,5 @@
 use crate::ui::theme::FocusRingStyle as _;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::mem;
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use gpui_kit::component::{
     input::{InputEvent, InputState},
     v_flex,
 };
-use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection};
+use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection, HeldWheel};
 
 use super::editor_mode::{EditorMode, PickerDrafts};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
@@ -102,7 +102,7 @@ struct MouseWorkspaceData<'a> {
     thumbwheel: bool,
     dpi_gestures: bool,
     virtual_thumbwheel: bool,
-    wheel_hold: &'a BTreeSet<ButtonId>,
+    wheel_hold: &'a BTreeMap<ButtonId, HeldWheel>,
     editing_app: Option<String>,
     overridden: Option<&'a BTreeMap<ButtonId, Action>>,
     /// Actions the picker offers beyond the catalog.
@@ -164,7 +164,7 @@ impl<'a> MouseWorkspaceData<'a> {
         static NO_BINDINGS: BTreeMap<ButtonId, Action> = BTreeMap::new();
         static NO_GESTURE_MAPS: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> =
             BTreeMap::new();
-        static NO_WHEEL_HOLD: BTreeSet<ButtonId> = BTreeSet::new();
+        static NO_WHEEL_HOLD: BTreeMap<ButtonId, HeldWheel> = BTreeMap::new();
         Self {
             asset: None,
             layout: None,
