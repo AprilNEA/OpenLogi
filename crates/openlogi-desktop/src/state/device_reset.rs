@@ -45,13 +45,8 @@ impl AppState {
 
         // Older hardware acknowledgements must not save the settings again.
         let pointer = &mut self.pointer;
-        if pointer.pending_dpi_writes.remove(key).is_some() {
-            pointer
-                .dpi_reset_cutoffs
-                .insert(key.clone(), pointer.next_dpi_write);
-            if !fields.contains(&DeviceResetField::Dpi) {
-                fields.push(DeviceResetField::Dpi);
-            }
+        if pointer.dpi_writes.reset(key) && !fields.contains(&DeviceResetField::Dpi) {
+            fields.push(DeviceResetField::Dpi);
         }
         if pointer.pending_force_sensing_writes.remove(key).is_some()
             && !fields.contains(&DeviceResetField::ForceSensing)

@@ -592,6 +592,21 @@ fn action_ring_types() {
     assert_wire(&ActionRingCommandError::SlotEmpty, "01");
     // Appended after the Flow pairing methods.
     assert_wire(&AgentRequest::ActionRingUnhover { session_id: 7 }, "3907");
+    for (field, bytes) in [
+        (DeviceResetField::Dpi, "00"),
+        (DeviceResetField::SmartShift, "01"),
+        (DeviceResetField::ScrollWheel, "02"),
+        (DeviceResetField::PointerSpeed, "03"),
+        (DeviceResetField::FnLock, "04"),
+        (DeviceResetField::Lighting, "05"),
+        (DeviceResetField::ReportRate, "06"),
+        (DeviceResetField::ForceSensing, "07"),
+        (DeviceResetField::DisabledKeys, "08"),
+        (DeviceResetField::OnboardMemory, "09"),
+        (DeviceResetField::ScrollInversion, "0a"),
+    ] {
+        assert_wire(&field, bytes);
+    }
     assert_wire(
         &AgentRequest::ApplyDeviceDefaults {
             key: "mouse".into(),

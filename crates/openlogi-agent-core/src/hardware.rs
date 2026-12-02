@@ -107,6 +107,7 @@ struct TransportEntry {
 /// device's reply. Waiting for the turn happens before that budget starts.
 #[derive(Clone, Default)]
 pub(crate) struct TransportTurns {
+    pub(crate) wheel_order: WriteOrder,
     inner: Arc<Mutex<Vec<TransportEntry>>>,
 }
 
@@ -614,6 +615,27 @@ impl DeviceOp {
         );
     }
 
+    fn spawn_ordered_write<F, Fut, T>(
+        self,
+        label: &'static str,
+        ticket: WriteTicket,
+        write: F,
+        log: impl FnOnce(Result<Result<T, WriteError>, Elapsed>) + Send + 'static,
+    ) where
+        F: FnOnce(SharedChannel) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, WriteError>>,
+    {
+        self.spawn_timed_write_in_order(
+            label,
+            ticket,
+            move |op| async move {
+                let turn = op.access.transport_turns.turn_for(&op.route);
+                timed_on_current_channel(&op, &turn, write).await
+            },
+            log,
+        );
+    }
+
     /// [`Self::spawn_write`] for a write that bounds its own device I/O, as
     /// `tokio::time::timeout` would: one that first waits its turn behind
     /// the device's earlier writes (see [`within_turn`]) must not spend its
@@ -750,8 +772,10 @@ fn one_shot_runtime(label: &str) -> Option<tokio::runtime::Runtime> {
 /// SmartShift feature) are logged.
 pub fn toggle_smartshift_in_background(op: DeviceOp) {
     let index = op.route.device_index();
-    op.spawn_write(
+    let ticket = op.access.transport_turns.wheel_order.request(&op.route);
+    op.spawn_ordered_write(
         "SmartShift toggle",
+        ticket,
         |c| async move { openlogi_hid::toggle_smartshift_on(&c).await },
         move |result| {
             log_outcome(index, "SmartShift toggle", result, |mode| {
@@ -1314,6 +1338,8 @@ pub(crate) fn reapply_mouse_volatile_in_background(
     // Numbered only once the reapply will run: a ticket that never writes
     // would still supersede a pick already waiting for its turn.
     let report_rate = report_rate.map(|rate| (rate, report_rate_order.request(&op.route)));
+    let wheel_ticket = (wheel.is_some() || smartshift.is_some())
+        .then(|| op.access.transport_turns.wheel_order.request(&op.route));
     let access = op.access.clone();
     let route = op.route.clone();
     let index = route.device_index();
@@ -1323,66 +1349,57 @@ pub(crate) fn reapply_mouse_volatile_in_background(
             return;
         };
         rt.block_on(async move {
-            let _lease = access.receiver_access.acquire_for_io().await;
-            if !access.device_io.allows_io() {
-                debug!(
-                    index,
-                    "host device I/O suspended — volatile reapply skipped"
-                );
-                return;
-            }
-            let op = DeviceOp {
-                access,
-                route,
-                unit: None,
-            };
-            let turn = op.access.transport_turns.turn_for(&op.route);
-            if let Some(change) = wheel {
-                let result = timed_on_current_channel(&op, &turn, |shared| {
-                    reapply_native_wheel(change, shared, &capture_plans, &op.access)
-                })
-                .await;
-                log_wheel_result(index, change, result);
-            }
-            if let Some(dpi) = dpi {
-                let result = timed_on_current_channel(&op, &turn, |shared| async move {
-                    openlogi_hid::set_dpi_on(&shared, dpi).await
-                })
-                .await;
-                log_outcome(index, "DPI write", result, |()| {
-                    debug!(index, %dpi, "DPI written to device");
-                });
-            }
-            if let Some((rate, ticket)) = report_rate {
-                let result = within_turn(
-                    &ticket,
-                    &turn,
-                    || async {
-                        let shared = op.resolve()?;
-                        openlogi_hid::set_report_rate_on(&shared, rate)
-                            .await
-                            .map(Some)
-                    },
-                    || async { Ok(None) },
-                )
-                .await;
-                log_outcome(index, "report-rate write", result, |info| {
-                    if let Some(info) = info {
-                        debug!(index, rate = %info.current, "report rate written to device");
-                    } else {
-                        debug!(index, %rate, "report-rate reapply superseded by a newer write");
-                    }
-                });
-            }
-            if let Some(ss) = smartshift {
-                let result = timed_on_current_channel(&op, &turn, |shared| async move {
-                    openlogi_hid::set_smartshift_on(&shared, ss).await
-                })
-                .await;
-                log_outcome(index, "SmartShift write", result, |()| {
-                    debug!(index, status = ?ss, "SmartShift config written");
-                });
-            }
+            let op = access.op(&route);
+            leased_after_turn(op, wheel_ticket, |op| async move {
+                let turn = op.access.transport_turns.turn_for(&op.route);
+                if let Some(change) = wheel {
+                    let result = timed_on_current_channel(&op, &turn, |shared| {
+                        reapply_native_wheel(change, shared, &capture_plans, &op.access)
+                    })
+                    .await;
+                    log_wheel_result(index, change, result);
+                }
+                if let Some(dpi) = dpi {
+                    let result = timed_on_current_channel(&op, &turn, |shared| async move {
+                        openlogi_hid::set_dpi_on(&shared, dpi).await
+                    })
+                    .await;
+                    log_outcome(index, "DPI write", result, |()| {
+                        debug!(index, %dpi, "DPI written to device");
+                    });
+                }
+                if let Some((rate, ticket)) = report_rate {
+                    let result = within_turn(
+                        &ticket,
+                        &turn,
+                        || async {
+                            let shared = op.resolve()?;
+                            openlogi_hid::set_report_rate_on(&shared, rate)
+                                .await
+                                .map(Some)
+                        },
+                        || async { Ok(None) },
+                    )
+                    .await;
+                    log_outcome(index, "report-rate write", result, |info| {
+                        if let Some(info) = info {
+                            debug!(index, rate = %info.current, "report rate written to device");
+                        } else {
+                            debug!(index, %rate, "report-rate reapply superseded by a newer write");
+                        }
+                    });
+                }
+                if let Some(ss) = smartshift {
+                    let result = timed_on_current_channel(&op, &turn, |shared| async move {
+                        openlogi_hid::set_smartshift_on(&shared, ss).await
+                    })
+                    .await;
+                    log_outcome(index, "SmartShift write", result, |()| {
+                        debug!(index, status = ?ss, "SmartShift config written");
+                    });
+                }
+            })
+            .await;
         });
     });
 }
@@ -1610,8 +1627,10 @@ pub fn write_scroll_wheel_mode_in_background(
 ) {
     let index = op.route.device_index();
     let route = op.route.clone();
-    op.spawn_write(
+    let ticket = op.access.transport_turns.wheel_order.request(&route);
+    op.spawn_ordered_write(
         "wheel mode write",
+        ticket,
         move |shared| async move {
             write_native_wheel_mode(change, &shared, &capture_plans, &route).await
         },

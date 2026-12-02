@@ -196,6 +196,7 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
         .unwrap();
         let (shutdown_tx, shutdown) = oneshot::channel();
         let mut manager = std::pin::pin!(manage(GestureManagerContext {
+            captured_wheels: CapturedWheels::default(),
             capture_plans,
             receiver_requests: access.subscribe_requests(),
             access: device_access,
@@ -1031,4 +1032,76 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
 
     scroll.shutdown();
     actions.shutdown();
+}
+
+#[tokio::test]
+async fn wheel_reset_waits_for_the_retiring_capture_to_restore_high_resolution() {
+    use crate::hardware::WheelModeChange;
+    use crate::observable::ObservableState;
+    use crate::orchestrator::Orchestrator;
+    use crate::test_support::{UNIT, reporting_unit};
+    use openlogi_core::config::{Config, ScrollResolution};
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    let shared = Orchestrator::new(
+        Config::default(),
+        Arc::new(ObservableState::new("test".into())),
+    )
+    .shared()
+    .reaching(UNIT);
+    let route = route();
+    let mode = Arc::new(AtomicU8::new(1));
+    let firmware = Arc::clone(&mode);
+    let (_channel, _reports) = openlogi_device::test_support::publish_scripted_channel(
+        &shared.channel_registry,
+        "reset-wheel",
+        route.clone(),
+        reporting_unit(Arc::new(std::sync::Mutex::new(UNIT)), move |request| {
+            let mode = match (request[2], request[3] >> 4) {
+                (0, 1) => 4,
+                (0, 0) if request[4..6] == [0x21, 0x21] => 7,
+                (7, 1) => firmware.load(Ordering::SeqCst),
+                (7, 2) => {
+                    firmware.store(request[4], Ordering::SeqCst);
+                    request[4]
+                }
+                _ => return None,
+            };
+            let mut reply = request[..4].to_vec();
+            reply.extend([mode, 0, 0]);
+            Some(reply)
+        }),
+    )
+    .await;
+    let key = physical_key();
+    let mut previous = plan();
+    previous.target.spec.divert_main_wheel =
+        Some(openlogi_hid::session::gesture::MainWheelDivert::default());
+    let mut session = live_session_from_plan(7, previous);
+    shared.captured_wheels.claim(&key);
+    assert_eq!(
+        session.reconcile_with(None, stop_for_target_change),
+        ReconcileAction::Retiring
+    );
+    let mut slots = HashMap::from([(key.clone(), GestureSlot::running(session))]);
+    shared.captured_wheels.reconcile(&slots);
+    let mut reset = std::pin::pin!(shared.reset_wheel(
+        &key,
+        &route,
+        WheelModeChange::Resolution(ScrollResolution::Low)
+    ));
+    tokio::time::timeout(Duration::from_millis(100), &mut reset)
+        .await
+        .expect_err("capture is still draining");
+    assert_eq!(mode.load(Ordering::SeqCst), 1);
+    // The old session returns the wheel to native high-resolution reporting.
+    mode.store(2, Ordering::SeqCst);
+    slots
+        .get_mut(&key)
+        .unwrap()
+        .complete(&session_id(7), None, None)
+        .unwrap();
+    shared.captured_wheels.reconcile(&slots);
+    assert!(reset.await);
+    assert_eq!(mode.load(Ordering::SeqCst), 0);
 }

@@ -593,17 +593,9 @@ impl Agent for AgentServer {
         revision: ConfigRevision,
         fields: Vec<DeviceResetField>,
     ) -> Result<Vec<DeviceResetField>, ConfigReloadError> {
-        let orchestrator = self.orchestrator.lock().await;
-        let loaded = self.observable.read(|snapshot| snapshot.config_revision);
-        let (_, file) = ConfigFile::load_or_default().map_err(|error| ConfigReloadError {
-            message: error.to_string(),
-        })?;
-        if loaded != revision || file.revision() != revision {
-            return Err(ConfigReloadError {
-                message: "Configuration changed before hardware defaults could be applied".into(),
-            });
-        }
-        Ok(orchestrator.apply_device_defaults(&key, fields).await)
+        self.device_settings()
+            .apply_device_defaults(&key, revision, fields)
+            .await
     }
 
     async fn action_ring_unhover(
