@@ -54,6 +54,14 @@ pub enum ConfigError {
         /// Schema version declared by the file.
         version: u32,
     },
+    /// A device ring references an invalid layout.
+    #[error("invalid Actions Ring on device {device}: {reason}")]
+    InvalidRing {
+        /// Device config key.
+        device: String,
+        /// Invalid reference or layout.
+        reason: String,
+    },
     /// The file changed after it was loaded, so overwriting it would lose edits.
     #[error("config at {path} changed on disk; restart OpenLogi to reload it")]
     Conflict {
@@ -137,7 +145,7 @@ impl ConfigFile {
     pub fn load_from_path(path: &Path) -> Result<(Config, Self), ConfigError> {
         match fs::read_to_string(path) {
             Ok(source) => {
-                let (config, loaded_version) = parse_config(path, &source)?;
+                let (config, loaded_version) = parse_config(path, &source, false)?;
                 let migrated_from =
                     (loaded_version < SCHEMA_VERSION).then(|| (loaded_version, source.clone()));
                 Ok((
@@ -177,6 +185,7 @@ impl ConfigFile {
     /// Returns a [`ConfigError::Write`] with [`io::ErrorKind::WouldBlock`] if
     /// another writer holds the lock, rather than blocking the caller.
     pub fn save(&mut self, config: &Config) -> Result<(), ConfigError> {
+        validate_rings(config)?;
         // Atomic replacement must update the target, not replace its symlink.
         // Resolve once so the lock, conflict check, backup and commit use the
         // same target path even if the config link is repointed during a save.
@@ -282,6 +291,37 @@ impl Config {
         ConfigFile::load_or_default().map(|(config, _)| config)
     }
 
+    /// Load the agent's read-only configuration and its on-disk revision.
+    pub fn load_for_agent() -> Result<(Self, ConfigRevision), ConfigError> {
+        Self::load_agent_path(&paths::config_path()?)
+    }
+
+    fn load_agent_path(path: &Path) -> Result<(Self, ConfigRevision), ConfigError> {
+        let source = match fs::read_to_string(path) {
+            Ok(source) => source,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok((Self::default(), ConfigRevision::of("")));
+            }
+            Err(source) => {
+                return Err(ConfigError::Read {
+                    path: path.into(),
+                    source,
+                });
+            }
+        };
+        let (config, _) = parse_config(path, &source, true)?;
+        Ok((config, ConfigRevision::of(&source)))
+    }
+
+    /// Validate an existing TOML file, including migrations and cross-references.
+    pub fn check_file(path: &Path) -> Result<(), ConfigError> {
+        let source = fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+        parse_config(path, &source, false).map(|_| ())
+    }
+
     /// Load from `path` without retaining a writable source revision.
     pub fn load_from_path(path: &Path) -> Result<Self, ConfigError> {
         ConfigFile::load_from_path(path).map(|(config, _)| config)
@@ -308,7 +348,7 @@ impl Config {
 /// Parse `source`, applying every migration its declared `schema_version`
 /// needs. Returns the migrated config plus the version the file actually
 /// declared, so callers can tell a migrated load from an already-current one.
-fn parse_config(path: &Path, source: &str) -> Result<(Config, u32), ConfigError> {
+fn parse_config(path: &Path, source: &str, for_agent: bool) -> Result<(Config, u32), ConfigError> {
     let header: ConfigHeader = toml::from_str(source).map_err(|source| ConfigError::Parse {
         path: path.to_path_buf(),
         source: Box::new(source),
@@ -347,8 +387,30 @@ fn parse_config(path: &Path, source: &str) -> Result<(Config, u32), ConfigError>
             key: key.to_string(),
         });
     }
+    if for_agent {
+        for (device, settings) in &mut config.devices {
+            settings.action_ring.repair(
+                |reason| tracing::warn!(device, %reason, "ignoring invalid Actions Ring setting"),
+            );
+        }
+    } else {
+        validate_rings(&config)?;
+    }
     config.schema_version = SCHEMA_VERSION;
     Ok((config, header.schema_version))
+}
+
+fn validate_rings(config: &Config) -> Result<(), ConfigError> {
+    for (device, settings) in &config.devices {
+        settings
+            .action_ring
+            .validate()
+            .map_err(|reason| ConfigError::InvalidRing {
+                device: device.clone(),
+                reason,
+            })?;
+    }
+    Ok(())
 }
 
 fn reject_obsolete_fields(path: &Path, source: &str, version: u32) -> Result<(), ConfigError> {
@@ -538,4 +600,32 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = options.open(path)?;
     io::Write::write_all(&mut file, bytes)?;
     file.commit()
+}
+
+#[cfg(test)]
+mod agent_ring_tests {
+    use super::*;
+
+    #[test]
+    fn invalid_ring_settings_are_isolated_to_the_agent_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(paths::CONFIG_FILE);
+        let source = r#"schema_version = 7
+[devices.mouse.action_ring.default.slots]
+Left = { action = { OpenRing = "missing" } }
+Top = { action = "Cut" }
+Right = { action = { OpenRing = "leaf" } }
+[devices.mouse.action_ring.rings.leaf.slots]
+Right = { action = "Undo" }
+"#;
+        fs::write(&path, source).unwrap();
+        Config::check_file(&path).unwrap_err();
+        let (config, revision) = Config::load_agent_path(&path).unwrap();
+        let ring = config.action_ring("mouse");
+        assert_eq!(ring.default.slots.len(), 2);
+        assert_eq!(ring.rings["leaf"].slots.len(), 1);
+        ring.validate().unwrap();
+        assert_eq!(revision, ConfigRevision::of(source));
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    }
 }

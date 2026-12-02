@@ -135,6 +135,9 @@ fn main() -> Result<()> {
                     });
                     continue;
                 }
+                if enter_child_ring(cx, &invocation, &commands, &live_session) {
+                    continue;
+                }
                 present_ring_invocation(cx, &invocation, &commands, &live_session);
             }
         })
@@ -158,6 +161,45 @@ fn main() -> Result<()> {
         .detach();
     });
     Ok(())
+}
+
+/// Show a submenu in the ring window that is already open: a child invocation
+/// replaces the parent's slots in place instead of opening a new window.
+/// Returns `false` (nothing shown) when `invocation` is not a child or no open
+/// ring accepts it, so the caller presents it as a fresh ring.
+fn enter_child_ring(
+    cx: &mut gpui::AsyncApp,
+    invocation: &openlogi_ipc::ActionRingInvocation,
+    commands: &tokio::sync::mpsc::UnboundedSender<OverlayCommand>,
+    live_session: &Arc<ClickAwaySession>,
+) -> bool {
+    if invocation.parent.is_none() {
+        return false;
+    }
+    let session_id = invocation.session_id;
+    let timeout_commands = commands.clone();
+    cx.update(|cx| {
+        let mut replaced = false;
+        for handle in cx.windows() {
+            if let Some(ring) = handle.downcast::<ring::RingView>() {
+                replaced |= ring
+                    .update(cx, |view, window, cx| {
+                        view.enter_child(invocation, live_session, window, cx)
+                    })
+                    .unwrap_or(false);
+            }
+        }
+        if replaced {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(DISPLAY_LIFETIME).await;
+                if cx.update(|cx| close_ring_windows(cx, session_id)) {
+                    let _ = timeout_commands.send(OverlayCommand::Cancel { session_id });
+                }
+            })
+            .detach();
+        }
+        replaced
+    })
 }
 
 /// Present one Actions Ring invocation on macOS by reusing the parked `NSPanel`
