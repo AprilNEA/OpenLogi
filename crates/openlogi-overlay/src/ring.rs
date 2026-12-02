@@ -478,7 +478,18 @@ impl ActiveRing {
                         slot.bg(colors.slot)
                     }
                 })
-                .child(svg().path(icon_path).size(px(glyph_size)).text_color(glyph))
+                .child(match &presentation.glyph {
+                    Some(text) => div()
+                        .text_size(px(glyph_size))
+                        .text_color(glyph)
+                        .child(text.clone())
+                        .into_any_element(),
+                    None => svg()
+                        .path(icon_path)
+                        .size(px(glyph_size))
+                        .text_color(glyph)
+                        .into_any_element(),
+                })
                 .into_any_element(),
         )
     }
@@ -1295,6 +1306,7 @@ mod tests {
                 ActionRingPresentation {
                     label: "Copy".to_string(),
                     literal: true,
+                    glyph: None,
                     icon: ActionRingIcon::Copy,
                 },
             )]

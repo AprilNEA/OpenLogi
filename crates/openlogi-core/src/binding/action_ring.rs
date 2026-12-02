@@ -188,6 +188,25 @@ pub struct ActionRingEntry {
     icon: Option<ActionRingIcon>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_glyph"
+    )]
+    glyph: Option<String>,
+}
+
+fn deserialize_glyph<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    use unicode_segmentation::UnicodeSegmentation as _;
+    let glyph = String::deserialize(deserializer)?;
+    if glyph.graphemes(true).count() != 1 {
+        return Err(serde::de::Error::custom(
+            "glyph must contain one grapheme cluster",
+        ));
+    }
+    Ok(Some(glyph))
 }
 
 impl ActionRingEntry {
@@ -198,6 +217,7 @@ impl ActionRingEntry {
             action,
             icon: None,
             label: None,
+            glyph: None,
         }
     }
 
@@ -222,10 +242,17 @@ impl ActionRingEntry {
     }
 
     /// Consume the entry into its executable action and presentation
-    /// overrides (icon, label).
+    /// overrides (icon, label, glyph).
     #[must_use]
-    pub fn into_parts(self) -> (Action, Option<ActionRingIcon>, Option<String>) {
-        (self.action.into_action(), self.icon, self.label)
+    pub fn into_parts(
+        self,
+    ) -> (
+        Action,
+        Option<ActionRingIcon>,
+        Option<String>,
+        Option<String>,
+    ) {
+        (self.action.into_action(), self.icon, self.label, self.glyph)
     }
 
     fn replace_action(&mut self, action: RingAction) {
@@ -563,6 +590,20 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
             layout.slots[&ActionRingSlot::Bottom].action(),
             Action::CustomShortcut(_)
         ));
+    }
+
+    #[test]
+    fn glyph_is_one_extended_grapheme() {
+        for (glyph, valid) in [
+            ("🧑‍💻", true),
+            ("❤️", true),
+            ("e\u{301}", true),
+            ("", false),
+            ("ab", false),
+        ] {
+            let source = format!("action = 'Cut'\nglyph = '{glyph}'");
+            assert_eq!(toml::from_str::<ActionRingEntry>(&source).is_ok(), valid);
+        }
     }
 
     #[test]
