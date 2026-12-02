@@ -41,6 +41,7 @@ mod deferral;
 mod eviction_backoff;
 mod publication;
 mod retry;
+mod rewalk;
 mod unifying;
 
 fn cache_entry() -> Cached {

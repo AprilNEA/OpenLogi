@@ -87,7 +87,8 @@ pub(super) struct Cached {
     /// the device the key names now. `None` makes the next due refresh repeat
     /// it:
     /// - the entry was restored from disk, so its walk is as old as the file;
-    /// - the walk lost a marketing read;
+    /// - the walk lost an identity or marketing read, so what the cache filled
+    ///   in for it is unverified;
     /// - the key is a Unifying slot, which another device can be paired into;
     /// - the key is a direct node whose channel was opened after the walk,
     ///   possibly to another device that took over the node id.
@@ -329,6 +330,9 @@ async fn probe_or_reuse_registered(
         }
         // Only a completed probe is worth caching.
         if fresh.completed() {
+            // Taken before the cache fills the gaps: what it fills them with
+            // may be another device's.
+            let lost_a_read = fresh.identity_incomplete || fresh.marketing_incomplete;
             if let Some(c) = cached {
                 backfill_identity(&mut fresh, &c.probe);
             }
@@ -352,8 +356,7 @@ async fn probe_or_reuse_registered(
             }
             return match id {
                 Some(key) => {
-                    let trusted = !fresh.marketing_incomplete
-                        && !matches!(key, CacheKey::UnifyingSlot { .. });
+                    let trusted = !lost_a_read && !matches!(key, CacheKey::UnifyingSlot { .. });
                     let value = Cached {
                         probe: fresh.clone(),
                         battery,
@@ -438,8 +441,7 @@ pub(super) fn keep_known_capabilities(fresh: &mut ProbedFeatures, cached: &Probe
 /// Carry immutable identity data the fresh probe failed to read forward from
 /// the cached probe, so a transient `DeviceInformation` failure can't flip the
 /// device's config key (#482). A probe whose identity reads all succeeded is
-/// returned untouched. A failed marketing read stays marked only while the
-/// cache has nothing to fill it with.
+/// returned untouched.
 pub(super) fn backfill_identity(fresh: &mut ProbedFeatures, cached: &ProbedFeatures) {
     if fresh.kind.is_none() {
         fresh.kind = cached.kind;
@@ -447,8 +449,6 @@ pub(super) fn backfill_identity(fresh: &mut ProbedFeatures, cached: &ProbedFeatu
     if fresh.marketing_name.is_none() {
         fresh.marketing_name.clone_from(&cached.marketing_name);
     }
-    // A failed marketing read that the cache made up for lost nothing.
-    fresh.marketing_incomplete &= fresh.kind.is_none() || fresh.marketing_name.is_none();
     if !fresh.identity_incomplete {
         return;
     }

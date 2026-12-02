@@ -75,31 +75,6 @@ fn failed_device_info_read_backfills_from_cache() {
 }
 
 #[test]
-fn a_failed_marketing_read_stays_marked_until_the_cache_fills_it() {
-    let lost_name = || ProbedFeatures {
-        marketing_incomplete: true,
-        ..probed(None, false)
-    };
-    let mut cached = probed(None, false);
-
-    let mut fresh = lost_name();
-    backfill_identity(&mut fresh, &cached);
-    assert!(
-        fresh.marketing_incomplete,
-        "a cache without the name leaves the walk to be repeated"
-    );
-
-    cached.marketing_name = Some("MX Keys S".to_owned());
-    let mut fresh = lost_name();
-    backfill_identity(&mut fresh, &cached);
-    assert_eq!(fresh.marketing_name, cached.marketing_name);
-    assert!(
-        !fresh.marketing_incomplete,
-        "a backfilled name is complete, so the walk is trusted"
-    );
-}
-
-#[test]
 fn failed_serial_read_backfills_only_the_serial() {
     let mut fresh = probed(Some(model([1, 2, 3, 4], None)), true);
     let cached = probed(Some(model([9, 9, 9, 9], Some("abc123"))), false);

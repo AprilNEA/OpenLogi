@@ -64,11 +64,10 @@ pub(super) struct ProbedFeatures {
     /// means only the serial-number read failed, while `true` with `None` means
     /// the whole device-information read failed.
     pub(super) identity_incomplete: bool,
-    /// A `0x0005` read *failed* (vs. the feature or the name being absent),
-    /// so `kind` or `marketing_name` may be missing data the device does
-    /// have. The cache memoizes such a walk, and repeats it at the next due
-    /// refresh. Never persisted: the walk of a restored entry is repeated
-    /// regardless.
+    /// A `0x0005` read went unanswered (see [`went_unanswered`]), so `kind` or
+    /// `marketing_name` may be missing data the device does have. The cache
+    /// memoizes such a walk, and repeats it at the next due refresh. Never
+    /// persisted: the walk of a restored entry is repeated regardless.
     #[serde(skip)]
     pub(super) marketing_incomplete: bool,
     /// The battery feature answered that the battery-powered end is not
@@ -333,7 +332,8 @@ pub(super) fn battery_feature_index(ids: impl IntoIterator<Item = u16>) -> Optio
 struct MarketingIdentity {
     kind: Option<DeviceKind>,
     name: Option<String>,
-    /// A read failed, so a `None` above may be data the device does have.
+    /// A read went unanswered, so a `None` above may be data the device does
+    /// have.
     incomplete: bool,
 }
 
@@ -348,7 +348,7 @@ async fn read_marketing_identity(device: &Device, slot: u8) -> MarketingIdentity
         Ok(ty) => Some(map_device_type(ty)),
         Err(e) => {
             debug!(slot, error = ?e, "DeviceType read failed");
-            incomplete = true;
+            incomplete |= went_unanswered(&e);
             None
         }
     };
@@ -357,7 +357,7 @@ async fn read_marketing_identity(device: &Device, slot: u8) -> MarketingIdentity
         Ok(_) => None,
         Err(e) => {
             debug!(slot, error = ?e, "DeviceName read failed");
-            incomplete = true;
+            incomplete |= went_unanswered(&e);
             None
         }
     };
@@ -843,28 +843,32 @@ async fn probe_force_sensing(feature: &ForceSensingButtonFeature) -> Result<bool
         Ok(0) => Ok(false),
         Ok(_) => match panel_button(feature).await {
             Ok(button) => Ok(force_button_is_changeable(&button)),
-            Err(e) => force_sensing_error_answer(e),
+            Err(e) => force_sensing_error_answer(&e),
         },
-        Err(e) => force_sensing_error_answer(e),
+        Err(e) => force_sensing_error_answer(&e),
     }
 }
 
 /// Classify a failed `0x19c0` read: `Ok(false)` when the device answered it,
 /// `Err(())` when it went unanswered.
-fn force_sensing_error_answer(error: Hidpp20Error) -> Result<bool, ()> {
+fn force_sensing_error_answer(error: &Hidpp20Error) -> Result<bool, ()> {
+    if went_unanswered(error) {
+        debug!(error = ?error, "ForceSensingButton read went unanswered");
+        return Err(());
+    }
+    Ok(false)
+}
+
+/// Whether a failed read went unanswered: the channel failed or the device
+/// was busy. Any other error is the device's answer, and a retry would only
+/// get it again.
+fn went_unanswered(error: &Hidpp20Error) -> bool {
     match error {
-        Hidpp20Error::Feature(ErrorType::Busy) => {
-            debug!("ForceSensingButton read refused: device busy");
-            Err(())
-        }
-        // `UnsupportedResponse` covers a short reply, one naming no usable
-        // range or a default outside it, and an error code this crate does
-        // not know; either way the device answered.
-        Hidpp20Error::Feature(_) | Hidpp20Error::UnsupportedResponse => Ok(false),
-        error => {
-            debug!(error = ?error, "ForceSensingButton read went unanswered");
-            Err(())
-        }
+        Hidpp20Error::Feature(error) => *error == ErrorType::Busy,
+        // Covers a reply that is short or holds a value this crate does not
+        // know, and an error code it does not know.
+        Hidpp20Error::UnsupportedResponse => false,
+        _ => true,
     }
 }
 
