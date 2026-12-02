@@ -187,3 +187,32 @@ fn shift_layer_stays_on_until_every_shift_button_is_released() {
     assert!(held.release(&session, ButtonId::Forward));
     assert!(!held.active(&session));
 }
+
+#[test]
+fn held_wheel_accumulates_exact_notches_and_keeps_the_remainder() {
+    let multiplier = per_notch(7);
+    let (remainder, steps) = accumulate_held_wheel(0, 3, multiplier);
+    assert_eq!((remainder, steps), (3, 0));
+    let (remainder, steps) = accumulate_held_wheel(remainder, 13, multiplier);
+    assert_eq!((remainder, steps), (2, 2));
+    assert_eq!(accumulate_held_wheel(remainder, 5, multiplier), (0, 1));
+    assert_eq!(
+        accumulate_held_wheel(0, i16::MIN, per_notch(2)),
+        (0, -16_384)
+    );
+}
+
+#[test]
+fn held_wheel_drops_reversed_progress_and_accepts_whole_notch_reports() {
+    let multiplier = per_notch(8);
+    let (remainder, steps) = accumulate_held_wheel(0, 7, multiplier);
+    assert_eq!((remainder, steps), (7, 0));
+    assert_eq!(accumulate_held_wheel(remainder, 0, multiplier), (7, 0));
+    assert_eq!(accumulate_held_wheel(remainder, -9, multiplier), (-1, -1));
+    assert_eq!(accumulate_held_wheel(remainder, 2, NonZeroU8::MIN), (7, 2));
+    assert_eq!(
+        accumulate_held_wheel(remainder, -2, NonZeroU8::MIN),
+        (0, -2)
+    );
+    assert_eq!(accumulate_held_wheel(-7, 1, multiplier), (1, 0));
+}

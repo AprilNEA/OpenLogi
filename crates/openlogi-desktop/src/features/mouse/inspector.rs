@@ -1,7 +1,7 @@
 //! Fixed binding inspector for the Buttons workspace.
 
 use crate::ui::theme::FocusRingStyle as _;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui::{
@@ -15,7 +15,8 @@ use gpui_kit::component::{
     input::InputState, scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
-    Action, ButtonId, GamingLayout, GestureDirection, default_binding, default_binding_on,
+    Action, ButtonId, GamingLayout, GestureDirection, HeldWheel, default_binding,
+    default_binding_on,
 };
 
 use super::editor_mode::Selection;
@@ -28,7 +29,9 @@ use crate::features::binding_editor::{
 };
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
-use crate::ui::components::{MenuRow, Toggle, control_button, control_input, toggle_row};
+use crate::ui::components::{
+    MenuRow, Toggle, control_button, control_input, segment, segment_track, toggle_row,
+};
 use crate::ui::theme::{
     self, ACCENT_BLUE, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
 };
@@ -44,11 +47,11 @@ pub(super) struct BindingInspectorData<'a> {
     pub layout: Option<&'a GamingLayout>,
     pub gesture_maps: &'a BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     pub dpi_gestures: bool,
-    /// The device reports raw wheel on Back/Forward, so holding one can
-    /// scroll sideways (`Capabilities::virtual_thumbwheel`).
+    /// The device reports raw wheel while Back/Forward is held
+    /// (`Capabilities::virtual_thumbwheel`).
     pub virtual_thumbwheel: bool,
-    /// Buttons that hold the wheel to scroll sideways, from the global profile.
-    pub wheel_hold: &'a BTreeSet<ButtonId>,
+    /// Configured wheel actions while holding a button, from the default profile.
+    pub wheel_hold: &'a BTreeMap<ButtonId, HeldWheel>,
     pub editing_app: Option<&'a str>,
     pub overridden: Option<&'a BTreeMap<ButtonId, Action>>,
     /// The haptic panel's press-force row, present only while
@@ -316,8 +319,8 @@ fn button_status(
     data: &BindingInspectorData<'_>,
     overridden: bool,
 ) -> gpui::SharedString {
-    let default =
-        *action == default_binding_on(data.layout, button) && !data.wheel_hold.contains(&button);
+    let default = *action == default_binding_on(data.layout, button)
+        && !data.wheel_hold.contains_key(&button);
     match (data.editing_app, overridden, default) {
         (Some(app), true, _) => tr!("actions.overridden_in_app", app => app.to_string()),
         (Some(_), false, _) => tr!("profiles.inherited_from_default"),
@@ -336,12 +339,15 @@ fn wheel_hold_section(
     view: &Entity<MouseModelView>,
     pal: Palette,
 ) -> Option<gpui::AnyElement> {
-    let enabled = data.wheel_hold.contains(&button);
+    let wheel = data.wheel_hold.get(&button).copied();
     match data.editing_app {
-        None if button.supports_wheel_hold() && (data.virtual_thumbwheel || enabled) => {
-            Some(wheel_hold_row(button, enabled, view, pal).into_any_element())
+        None if button.supports_wheel_hold() && (data.virtual_thumbwheel || wheel.is_some()) => {
+            Some(
+                wheel_hold_row(button, wheel, data.virtual_thumbwheel, view, pal)
+                    .into_any_element(),
+            )
         }
-        Some(app) if enabled && !overridden => Some(
+        Some(app) if wheel.is_some() && !overridden => Some(
             div()
                 .debug_selector(|| "inspector-wheel-hold-app-note".into())
                 .text_caption()
@@ -366,28 +372,63 @@ fn wheel_hold_section(
 /// to Click as "Use a single action" does.
 fn wheel_hold_row(
     button: ButtonId,
-    enabled: bool,
+    wheel: Option<HeldWheel>,
+    can_change_action: bool,
     view: &Entity<MouseModelView>,
     pal: Palette,
 ) -> impl IntoElement {
     let observer = view.clone();
-    toggle_row(
-        "inspector-wheel-hold-row",
-        pal,
-        tr!("actions.hold_to_scroll_sideways"),
-        tr!("actions.hold_to_scroll_sideways_description"),
-        Toggle::new("inspector-wheel-hold-toggle")
-            .selected(enabled)
-            .on_change(move |enabled, _window, cx| {
-                AppState::apply(cx, |state| state.commit_wheel_hold(button, *enabled));
-                if *enabled {
-                    observer.update(cx, |view, cx| {
-                        view.select_gesture_direction(GestureDirection::Click);
-                        cx.notify();
-                    });
-                }
-            }),
-    )
+    v_flex()
+        .gap_2()
+        .child(toggle_row(
+            "inspector-wheel-hold-row",
+            pal,
+            tr!("actions.wheel_hold"),
+            tr!("actions.wheel_hold_description"),
+            Toggle::new("inspector-wheel-hold-toggle")
+                .selected(wheel.is_some())
+                .on_change(move |enabled, _window, cx| {
+                    let wheel = enabled.then_some(HeldWheel::HorizontalScroll);
+                    AppState::apply(cx, |state| state.commit_wheel_hold(button, wheel));
+                    if *enabled {
+                        observer.update(cx, |view, cx| {
+                            view.select_gesture_direction(GestureDirection::Click);
+                            cx.notify();
+                        });
+                    }
+                }),
+        ))
+        .when_some(wheel, |row, selected| {
+            row.child(
+                segment_track(pal).children(
+                    [
+                        (
+                            HeldWheel::HorizontalScroll,
+                            "inspector-wheel-hold-horizontal",
+                            tr!("pointer.horizontal_scroll"),
+                        ),
+                        (
+                            HeldWheel::Volume,
+                            "inspector-wheel-hold-volume",
+                            tr!("actions.wheel_hold_volume"),
+                        ),
+                    ]
+                    .into_iter()
+                    .map(|(choice, id, label)| {
+                        segment(id, selected == choice, pal)
+                            .debug_selector(move || id.into())
+                            .aria_selected(selected == choice)
+                            .disabled(!can_change_action)
+                            .child(label)
+                            .on_click(move |_, _, cx| {
+                                AppState::apply(cx, |state| {
+                                    state.commit_wheel_hold(button, Some(choice))
+                                });
+                            })
+                    }),
+                ),
+            )
+        })
 }
 
 fn inherited_gesture_inspector(
@@ -492,7 +533,7 @@ fn gesture_inspector(
         ))
         .child(current_action_card(&current, picker, pal))
         .when(offer_wheel_hold, |panel| {
-            panel.child(wheel_hold_row(button, false, picker.view, pal))
+            panel.child(wheel_hold_row(button, None, true, picker.view, pal))
         })
         .child(
             control_button("inspector-single-action")
@@ -1299,7 +1340,7 @@ mod tests {
     fn global_profile<'a>(
         bindings: &'a BTreeMap<ButtonId, Action>,
         gesture_maps: &'a BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
-        wheel_hold: &'a BTreeSet<ButtonId>,
+        wheel_hold: &'a BTreeMap<ButtonId, HeldWheel>,
     ) -> BindingInspectorData<'a> {
         BindingInspectorData {
             selected: None,
@@ -1320,7 +1361,7 @@ mod tests {
     #[test]
     fn a_g_button_on_its_stock_function_reads_as_the_device_default() {
         let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
-        let (bindings, gesture_maps, held) = (BTreeMap::new(), BTreeMap::new(), BTreeSet::new());
+        let (bindings, gesture_maps, held) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
         let mut data = global_profile(&bindings, &gesture_maps, &held);
         data.layout = Some(&openlogi_core::binding::G502_LIGHTSPEED);
         assert_eq!(
@@ -1339,13 +1380,13 @@ mod tests {
         let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
         let (bindings, gesture_maps) = (BTreeMap::new(), BTreeMap::new());
         let action = default_binding(ButtonId::Back);
-        let plain = BTreeSet::new();
+        let plain = BTreeMap::new();
         let data = global_profile(&bindings, &gesture_maps, &plain);
         assert_eq!(
             button_status(ButtonId::Back, &action, &data, false),
             tr!("pointer.device_default")
         );
-        let held = BTreeSet::from([ButtonId::Back]);
+        let held = BTreeMap::from([(ButtonId::Back, HeldWheel::HorizontalScroll)]);
         let data = global_profile(&bindings, &gesture_maps, &held);
         assert_eq!(
             button_status(ButtonId::Back, &action, &data, false),

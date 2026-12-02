@@ -53,16 +53,17 @@ pub enum HeldWheel {
     /// Scroll horizontally, as a thumb wheel does by default: turning the
     /// wheel away from the user scrolls left, toward the user scrolls right.
     HorizontalScroll,
+    /// Raise the volume away from the user and lower it toward the user.
+    Volume,
 }
 
-/// A button that turns the main scroll wheel into a virtual thumb wheel while
-/// it is held, and runs its own action when clicked without the wheel moving.
-/// Logi Options+ calls this the virtual thumbwheel. It needs the button to be
+/// A button that changes what the main wheel does while held and runs its
+/// own action when clicked without the wheel moving. It needs the button to be
 /// diverted with HID++ `0x1b04` raw-wheel reporting, which the firmware
 /// offers only on some controls.
 ///
 /// `click` fires on release, and only when the wheel did not move while the
-/// button was down: a press that scrolled fires nothing else.
+/// button was down.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WheelHoldBinding {
@@ -71,13 +72,16 @@ pub struct WheelHoldBinding {
 }
 
 impl WheelHoldBinding {
+    /// Use `wheel` while held, and run `click` on a plain click.
+    #[must_use]
+    pub const fn new(click: Action, wheel: HeldWheel) -> Self {
+        Self { click, wheel }
+    }
+
     /// Scroll horizontally while held, and run `click` on a plain click.
     #[must_use]
     pub const fn horizontal_scroll(click: Action) -> Self {
-        Self {
-            click,
-            wheel: HeldWheel::HorizontalScroll,
-        }
+        Self::new(click, HeldWheel::HorizontalScroll)
     }
 
     /// Action fired by a release when the wheel did not move during the press.
