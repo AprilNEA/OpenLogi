@@ -19,8 +19,9 @@ use std::future::Future;
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PointerSpeed,
-    ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, MicGain, OnboardState,
+    PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
+    WriteError,
 };
 use openlogi_ipc::{
     AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
@@ -253,6 +254,57 @@ impl Request for SetSidetone {
 
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::SidetoneWritten {
+            key: self.key,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Write a microphone's input gain now, answered as
+/// [`GuiUpdate::MicGainWritten`] with the gain the microphone confirms.
+pub struct SetMicGain {
+    pub route: DeviceRoute,
+    pub gain: MicGain,
+    pub key: DeviceKey,
+}
+
+impl Request for SetMicGain {
+    type Answer = Result<MicGain, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mic_gain(context::current(), self.route.clone(), self.gain)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::MicGainWritten {
+            key: self.key,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Mute or unmute a microphone now, answered as
+/// [`GuiUpdate::MicMuteWritten`] with the state the microphone confirms.
+pub struct SetMicMute {
+    pub route: DeviceRoute,
+    /// `true` mutes the microphone.
+    pub mute: bool,
+    pub key: DeviceKey,
+}
+
+impl Request for SetMicMute {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mic_mute(context::current(), self.route.clone(), self.mute)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::MicMuteWritten {
             key: self.key,
             result: or_unavailable(outcome),
         });
@@ -582,6 +634,46 @@ impl Request for ReadSidetone {
     async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
         client
             .read_sidetone(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Read a microphone's input gain; the answer goes back over `reply`.
+pub struct ReadMicGain {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<MicGain, WriteError>>,
+}
+
+impl Request for ReadMicGain {
+    type Answer = Result<MicGain, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_mic_gain(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Read whether a microphone is muted; the answer goes back over `reply`.
+pub struct ReadMicMute {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<bool, WriteError>>,
+}
+
+impl Request for ReadMicMute {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_mic_mute(context::current(), self.route.clone())
             .await
     }
 
@@ -1150,6 +1242,8 @@ commands! {
     SetReportRate,
     SetPointerSpeed,
     SetSidetone,
+    SetMicGain,
+    SetMicMute,
     SetForceSensing,
     SetBacklight,
     RenameEasySwitchHost,
@@ -1159,6 +1253,8 @@ commands! {
     ReadReportRate,
     ReadPointerSpeed,
     ReadSidetone,
+    ReadMicGain,
+    ReadMicMute,
     ReadForceSensing,
     ReadBacklight,
     ReadEasySwitchHosts,

@@ -1,0 +1,201 @@
+//! Microphone gain and mute: a USB microphone's input level and whether it
+//! is muted.
+//!
+//! The microphone stores both itself, so nothing is persisted here. Each
+//! reading is the swr-backed device query the device-read service owns, and
+//! the Audio tab shows it, as for headset sidetone.
+//!
+//! A release of the gain slider or a flip of the mute switch writes the
+//! microphone. Its answer is the value the microphone confirms. A refusal
+//! reads the microphone again, so the control returns to the microphone's
+//! own value.
+
+use openlogi_core::hid::{DeviceRoute, MicGain, WriteError};
+use tracing::{debug, warn};
+
+use super::device_key::DeviceKey;
+use super::devices::DeviceRecord;
+use super::events::StateEvents;
+use super::load::{MicGainLoad, MicMuteLoad};
+use super::{AppState, StateEvent};
+
+impl AppState {
+    /// Whether the active device is a microphone with HID++ `0x8360` gain.
+    #[must_use]
+    pub fn current_mic_gain_supported(&self) -> bool {
+        self.current_record().is_some_and(has_mic_gain)
+    }
+
+    /// Whether the active device is a microphone with HID++ `0x8370` mute.
+    #[must_use]
+    pub fn current_mic_mute_supported(&self) -> bool {
+        self.current_record().is_some_and(has_mic_mute)
+    }
+
+    /// The route to write the active microphone's gain on, or `None` when it
+    /// has no `0x8360` or is offline.
+    #[must_use]
+    pub fn current_mic_gain_route(&self) -> Option<&DeviceRoute> {
+        self.writable(has_mic_gain).map(|(_, route)| route)
+    }
+
+    /// The route to write the active microphone's mute on, or `None` when it
+    /// has no `0x8370` or is offline.
+    #[must_use]
+    pub fn current_mic_mute_route(&self) -> Option<&DeviceRoute> {
+        self.writable(has_mic_mute).map(|(_, route)| route)
+    }
+
+    fn writable(
+        &self,
+        supports: fn(&DeviceRecord) -> bool,
+    ) -> Option<(&DeviceRecord, &DeviceRoute)> {
+        let record = self.current_record().filter(|record| supports(record))?;
+        Some((record, record.addressable_route()?))
+    }
+
+    /// What is known of the active microphone's gain reading.
+    #[must_use]
+    pub fn current_mic_gain_load(&self) -> MicGainLoad {
+        self.current_record()
+            .and_then(|record| self.pointer.reads.mic_gain_load(&record.device_key()))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// What is known of the active microphone's mute reading.
+    #[must_use]
+    pub fn current_mic_mute_load(&self) -> MicMuteLoad {
+        self.current_record()
+            .and_then(|record| self.pointer.reads.mic_mute_load(&record.device_key()))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Write `gain` to the active microphone through the agent. The slider
+    /// shows `gain` at once; the microphone's confirmation arrives as
+    /// [`Self::apply_mic_gain_written`]. No-op when no device is selected,
+    /// it has no `0x8360`, or it is offline.
+    pub fn commit_mic_gain(&mut self, gain: MicGain) -> StateEvents {
+        let events = self.for_current_device(StateEvent::MicrophoneChanged);
+        let Some((key, route)) = self
+            .writable(has_mic_gain)
+            .map(|(record, route)| (record.device_key(), route.clone()))
+        else {
+            return events;
+        };
+        self.pointer.reads.set_mic_gain_ready(&key, gain);
+        self.send_ipc(crate::services::ipc::SetMicGain { route, gain, key });
+        events
+    }
+
+    /// Mute (`true`) or unmute the active microphone through the agent. The
+    /// switch shows the new state at once; the microphone's confirmation
+    /// arrives as [`Self::apply_mic_mute_written`]. No-op when no device is
+    /// selected, it has no `0x8370`, or it is offline.
+    pub fn commit_mic_mute(&mut self, mute: bool) -> StateEvents {
+        let events = self.for_current_device(StateEvent::MicrophoneChanged);
+        let Some((key, route)) = self
+            .writable(has_mic_mute)
+            .map(|(record, route)| (record.device_key(), route.clone()))
+        else {
+            return events;
+        };
+        self.pointer.reads.set_mic_mute_ready(&key, mute);
+        self.send_ipc(crate::services::ipc::SetMicMute { route, mute, key });
+        events
+    }
+
+    /// The microphone's answer to a [`Self::commit_mic_gain`] write: show the
+    /// confirmed gain, or — when the microphone refused or could not be
+    /// reached — read it again so the optimistic value does not stand in for
+    /// its own.
+    pub fn apply_mic_gain_written(
+        &mut self,
+        key: &DeviceKey,
+        result: Result<MicGain, WriteError>,
+    ) -> StateEvents {
+        match result {
+            Ok(gain) => self.pointer.reads.set_mic_gain_ready(key, gain),
+            Err(error) => {
+                warn!(%error, key = %key, "microphone gain write did not land — re-reading the microphone");
+                self.pointer.reads.refresh_mic_gain(key);
+            }
+        }
+        StateEvent::MicrophoneChanged(key.clone()).into()
+    }
+
+    /// The microphone's answer to a [`Self::commit_mic_mute`] write, handled
+    /// as [`Self::apply_mic_gain_written`] handles a gain write.
+    pub fn apply_mic_mute_written(
+        &mut self,
+        key: &DeviceKey,
+        result: Result<bool, WriteError>,
+    ) -> StateEvents {
+        match result {
+            Ok(muted) => self.pointer.reads.set_mic_mute_ready(key, muted),
+            Err(error) => {
+                warn!(%error, key = %key, "microphone mute write did not land — re-reading the microphone");
+                self.pointer.reads.refresh_mic_mute(key);
+            }
+        }
+        StateEvent::MicrophoneChanged(key.clone()).into()
+    }
+
+    /// Re-run `key`'s exhausted gain read — the "click to retry" affordance
+    /// on a [`MicGainLoad::Failed`] microphone.
+    pub(crate) fn retry_mic_gain_read(&mut self, key: &DeviceKey) -> StateEvents {
+        self.pointer.reads.retry_mic_gain(key);
+        StateEvent::MicrophoneChanged(key.clone()).into()
+    }
+
+    /// Re-run `key`'s exhausted mute read.
+    pub(crate) fn retry_mic_mute_read(&mut self, key: &DeviceKey) -> StateEvents {
+        self.pointer.reads.retry_mic_mute(key);
+        StateEvent::MicrophoneChanged(key.clone()).into()
+    }
+
+    /// `key`'s microphone came back online: read it again in case another
+    /// host changed its gain or mute.
+    pub(super) fn microphone_reconnected(&mut self, key: &DeviceKey) {
+        self.pointer.reads.refresh_mic_gain(key);
+        self.pointer.reads.refresh_mic_mute(key);
+    }
+
+    pub(super) fn load_current_microphone(&mut self, cx: &mut gpui::Context<Self>) {
+        let Some(record) = self.current_record() else {
+            return;
+        };
+        let (gain, mute) = (has_mic_gain(record), has_mic_mute(record));
+        if !(gain || mute) {
+            return;
+        }
+        let Some(route) = record.route.clone() else {
+            return;
+        };
+        let key = record.device_key();
+        let commands = self.ipc_sender();
+        if gain {
+            debug!(key = %key, "reading the microphone's gain");
+            self.pointer
+                .reads
+                .ensure_mic_gain(key.clone(), route.clone(), commands.clone(), cx);
+        }
+        if mute {
+            debug!(key = %key, "reading the microphone's mute");
+            self.pointer.reads.ensure_mic_mute(key, route, commands, cx);
+        }
+    }
+}
+
+fn has_mic_gain(record: &DeviceRecord) -> bool {
+    record
+        .capabilities
+        .is_some_and(|capabilities| capabilities.mic_gain)
+}
+
+fn has_mic_mute(record: &DeviceRecord) -> bool {
+    record
+        .capabilities
+        .is_some_and(|capabilities| capabilities.mic_mute)
+}
