@@ -543,10 +543,12 @@ impl DeviceReads {
         let load = project_load(query.read(cx), report_rate_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
-            let load = project_load(query_state.read(cx), report_rate_error_is_permanent);
+            let query_state = query_state.read(cx);
+            let load = project_load(query_state, report_rate_error_is_permanent);
+            let answered = !query_state.is_validating;
             if state
                 .device_reads_mut()
-                .update_report_rate(&observed_key, flight, load)
+                .update_report_rate(&observed_key, flight, load, answered)
             {
                 state.observe_battery_telemetry();
                 cx.emit(StateEvent::ReportRateChanged(observed_key.clone()));
@@ -1027,10 +1029,12 @@ impl DeviceReads {
         let load = project_load(query.read(cx), unsupported_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
-            let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
+            let query_state = query_state.read(cx);
+            let load = project_load(query_state, unsupported_error_is_permanent);
+            let answered = !query_state.is_validating;
             if state
                 .device_reads_mut()
-                .update_backlight(&observed_key, flight, load)
+                .update_backlight(&observed_key, flight, load, answered)
             {
                 state.observe_battery_telemetry();
                 cx.emit(StateEvent::BacklightChanged(observed_key.clone()));
@@ -1583,6 +1587,7 @@ impl DeviceReads {
     }
 
     fn remove_report_rate(&mut self, key: &DeviceKey) {
+        self.revalidating_report_rate.remove(key);
         if let Some(read) = self.report_rate.remove(key) {
             drop(read);
             self.clear::<ReportRateInfo>(REPORT_RATE, key);
@@ -1611,6 +1616,7 @@ impl DeviceReads {
     }
 
     fn remove_backlight(&mut self, key: &DeviceKey) {
+        self.revalidating_backlight.remove(key);
         self.backlight_writes.remove(key);
         if let Some(read) = self.backlight.remove(key) {
             drop(read);
@@ -1702,7 +1708,15 @@ impl DeviceReads {
         true
     }
 
-    fn update_report_rate(&mut self, key: &DeviceKey, flight: u64, load: ReportRateLoad) -> bool {
+    /// Store `key`'s report-rate `load`; `answered` is false while the query is
+    /// still validating, so a stale `Ready` does not finish a revalidation.
+    fn update_report_rate(
+        &mut self,
+        key: &DeviceKey,
+        flight: u64,
+        load: ReportRateLoad,
+        answered: bool,
+    ) -> bool {
         let Some(read) = self
             .report_rate
             .get_mut(key)
@@ -1710,14 +1724,13 @@ impl DeviceReads {
         else {
             return false;
         };
-        let settled = !matches!(&load, ReportRateLoad::Unknown | ReportRateLoad::Loading);
+        let finished_revalidation = answered
+            && !matches!(&load, ReportRateLoad::Unknown | ReportRateLoad::Loading)
+            && self.revalidating_report_rate.remove(key);
         if read.load == load {
-            return false;
+            return finished_revalidation;
         }
         read.load = load;
-        if settled {
-            self.revalidating_report_rate.remove(key);
-        }
         true
     }
 
@@ -1776,7 +1789,15 @@ impl DeviceReads {
         true
     }
 
-    fn update_backlight(&mut self, key: &DeviceKey, flight: u64, load: BacklightLoad) -> bool {
+    /// Store `key`'s backlight `load`; `answered` is false while the query is
+    /// still validating, so a stale `Ready` does not finish a revalidation.
+    fn update_backlight(
+        &mut self,
+        key: &DeviceKey,
+        flight: u64,
+        load: BacklightLoad,
+        answered: bool,
+    ) -> bool {
         let Some(read) = self
             .backlight
             .get_mut(key)
@@ -1788,14 +1809,13 @@ impl DeviceReads {
             (Load::Ready(state), Some(writes)) => Load::Ready(writes.shown(state)),
             (load, _) => load,
         };
-        let settled = !matches!(&load, BacklightLoad::Unknown | BacklightLoad::Loading);
+        let finished_revalidation = answered
+            && !matches!(&load, BacklightLoad::Unknown | BacklightLoad::Loading)
+            && self.revalidating_backlight.remove(key);
         if read.load == load {
-            return false;
+            return finished_revalidation;
         }
         read.load = load;
-        if settled {
-            self.revalidating_backlight.remove(key);
-        }
         true
     }
 

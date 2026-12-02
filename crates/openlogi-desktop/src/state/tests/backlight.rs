@@ -553,3 +553,35 @@ fn the_answer_to_a_change_shows_what_the_keyboard_holds(cx: &mut gpui::TestAppCo
     let _ = written(cx, &key, &route, four, Ok(dimmed));
     assert_eq!(current_load(cx), Load::Ready(Arc::new(dimmed)));
 }
+
+#[gpui::test]
+fn unchanged_power_reply_finishes_revalidation(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = keyboard_state(true);
+    let (key, _route) = installed_and_read(cx, &mut receiver, state, lit());
+    let validating = |cx: &gpui::TestAppContext| {
+        cx.read(|cx| {
+            AppState::try_read(cx)
+                .expect("state installed")
+                .backlight_read_validating(&key)
+        })
+    };
+
+    cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            let resolver = AssetResolver::new();
+            let mut changed = keyboard_inventory(true);
+            changed.paired[0].settings_revision = 1;
+            let _ = state.refresh_inventories(&[changed], &[], &resolver, &[]);
+        });
+    });
+    cx.run_until_parked();
+    assert!(validating(cx), "a settings revision revalidates");
+
+    let _ = answer_backlight_read(&mut receiver, lit());
+    cx.run_until_parked();
+    assert!(
+        !validating(cx),
+        "an answer equal to the shown backlight still finishes the refresh"
+    );
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(lit())));
+}

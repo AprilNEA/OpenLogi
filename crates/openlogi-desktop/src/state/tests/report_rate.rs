@@ -459,3 +459,67 @@ fn unselected_sleeping_mouse_is_read_after_wake(cx: &mut gpui::TestAppContext) {
         );
     });
 }
+
+/// Bump the mouse's `settings_revision` so its report-rate read revalidates.
+fn announce_settings_change(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            let resolver = AssetResolver::new();
+            let mut changed = mouse_inventory(true);
+            changed.paired[0].settings_revision = 1;
+            let _ = state.refresh_inventories(&[changed], &[], &resolver, &[]);
+        });
+    });
+    cx.run_until_parked();
+}
+
+fn validating(cx: &gpui::TestAppContext, key: &DeviceKey) -> bool {
+    cx.read(|cx| {
+        AppState::try_read(cx)
+            .expect("state installed")
+            .report_rate_read_validating(key)
+    })
+}
+
+#[gpui::test]
+fn unchanged_power_reply_finishes_revalidation(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = mouse_state(true);
+    let key = state.current_record().expect("mouse").device_key();
+    install(state, cx);
+    let reading = info(1000, &[125, 500, 1000]);
+    let _ = answer_rate_read(&mut receiver, &reading);
+    cx.run_until_parked();
+
+    announce_settings_change(cx);
+    assert!(validating(cx, &key), "a settings revision revalidates");
+    let _ = answer_rate_read(&mut receiver, &reading);
+    cx.run_until_parked();
+
+    assert!(
+        !validating(cx, &key),
+        "an answer equal to the shown rate still finishes the refresh"
+    );
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(reading)));
+}
+
+#[gpui::test]
+fn removal_during_refresh_clears_revalidation(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = mouse_state(true);
+    let key = state.current_record().expect("mouse").device_key();
+    install(state, cx);
+    let _ = answer_rate_read(&mut receiver, &info(1000, &[125, 500, 1000]));
+    cx.run_until_parked();
+
+    announce_settings_change(cx);
+    assert!(validating(cx, &key));
+    cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.device_reads_mut().retain_present(|_| false);
+        });
+    });
+
+    assert!(
+        !validating(cx, &key),
+        "a removed read leaves no refresh behind"
+    );
+}
