@@ -8,8 +8,6 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-#[cfg(test)]
-use std::sync::atomic::AtomicUsize;
 use std::sync::{
     LazyLock, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -529,49 +527,48 @@ pub(super) fn run_shell_command(cmd: &str) {
 /// this wait.
 const UINPUT_SETTLE: std::time::Duration = std::time::Duration::from_millis(1200);
 
-/// Shared action-injector uinput device. Failed creation stays retryable so
-/// early [`prepare_device`] before udev access does not block a later action.
-struct ActionDevice {
-    slot: Mutex<Option<Mutex<VirtualDevice>>>,
-    init: Mutex<()>,
+/// Lazily created device held behind one lock. A failed creation leaves the
+/// slot empty, so a later caller retries once `/dev/uinput` access is granted,
+/// and a caller that arrives during creation waits for it instead of skipping.
+struct ActionDevice<T> {
+    slot: Mutex<Option<T>>,
 }
 
-impl ActionDevice {
+impl<T> ActionDevice<T> {
+    /// An empty slot; nothing is created until first use.
     const fn new() -> Self {
         Self {
             slot: Mutex::new(None),
-            init: Mutex::new(()),
         }
     }
 
-    fn ensure_ready(&self) -> bool {
-        if self.slot.lock().is_ok_and(|guard| guard.is_some()) {
-            return true;
+    /// Run `f` on the device, creating it with `create` first if needed.
+    fn with<R>(
+        &self,
+        create: impl FnOnce() -> Option<T>,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> Option<R> {
+        let mut slot = self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = create();
         }
-        let Ok(_init) = self.init.lock() else {
-            return false;
-        };
-        if self.slot.lock().is_ok_and(|guard| guard.is_some()) {
-            return true;
-        }
-        let Some(device) = create_settled_device() else {
-            #[cfg(test)]
-            if TEST_DEVICE_READY.load(Ordering::Acquire) {
-                return true;
-            }
-            return false;
-        };
-        if let Ok(mut guard) = self.slot.lock() {
-            if guard.is_none() {
-                *guard = Some(Mutex::new(device));
-            }
-            return guard.is_some();
-        }
-        false
+        slot.as_mut().map(f)
+    }
+
+    /// Whether the device has been created.
+    #[cfg(test)]
+    fn is_ready(&self) -> bool {
+        self.slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
     }
 }
 
-static VIRTUAL_INPUT: ActionDevice = ActionDevice::new();
+static VIRTUAL_INPUT: ActionDevice<VirtualDevice> = ActionDevice::new();
 
 #[rustfmt::skip]
 const KEY_CAPABILITIES: &[KeyCode] = &[
@@ -622,91 +619,13 @@ const KEY_CAPABILITIES: &[KeyCode] = &[
     KeyCode::BTN_SIDE, KeyCode::BTN_EXTRA,
 ];
 
-#[cfg(test)]
-pub(super) static TEST_BUILD_FAILURES: AtomicUsize = AtomicUsize::new(0);
-#[cfg(test)]
-static TEST_DEVICE_READY: AtomicBool = AtomicBool::new(false);
-#[cfg(test)]
-static TEST_PREPARE_SETTLE_GATE: AtomicBool = AtomicBool::new(false);
-#[cfg(test)]
-static TEST_SETTLE_WAITING: AtomicBool = AtomicBool::new(false);
-#[cfg(test)]
-static TEST_SETTLE_RELEASE: AtomicBool = AtomicBool::new(false);
-#[cfg(test)]
-static TEST_WORKER_NAME: Mutex<Option<String>> = Mutex::new(None);
-#[cfg(test)]
-static TEST_USE_STAND_IN_BUILD: AtomicBool = AtomicBool::new(false);
-
-fn settle_after_create() {
-    #[cfg(test)]
-    if TEST_PREPARE_SETTLE_GATE.load(Ordering::Acquire) {
-        TEST_SETTLE_WAITING.store(true, Ordering::Release);
-        while !TEST_SETTLE_RELEASE.load(Ordering::Acquire) {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        return;
-    }
-    std::thread::sleep(UINPUT_SETTLE);
-}
-
+/// Build the action device and wait for the display server to open it.
 fn create_settled_device() -> Option<VirtualDevice> {
-    #[cfg(test)]
-    if test_simulate_build_failure() {
-        tracing::warn!("failed to create uinput action device: access denied (test)");
-        return None;
-    }
-    #[cfg(test)]
-    if TEST_USE_STAND_IN_BUILD.swap(false, Ordering::AcqRel) {
-        if TEST_PREPARE_SETTLE_GATE.load(Ordering::Acquire) {
-            settle_after_create();
-        }
-        mark_test_device_ready();
-        return None;
-    }
     let device = build()
         .map_err(|e| tracing::warn!("failed to create uinput action device: {e}"))
         .ok()?;
-    settle_after_create();
+    std::thread::sleep(UINPUT_SETTLE);
     Some(device)
-}
-
-#[cfg(test)]
-fn mark_test_device_ready() {
-    TEST_DEVICE_READY.store(true, Ordering::Release);
-}
-
-#[cfg(test)]
-fn test_simulate_build_failure() -> bool {
-    TEST_BUILD_FAILURES
-        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-        .is_ok()
-}
-
-#[cfg(test)]
-pub(super) fn ensure_action_device_for_test() -> bool {
-    VIRTUAL_INPUT.ensure_ready()
-}
-
-#[cfg(test)]
-pub(super) fn action_device_is_ready_for_test() -> bool {
-    VIRTUAL_INPUT.slot.lock().is_ok_and(|guard| guard.is_some())
-        || TEST_DEVICE_READY.load(Ordering::Acquire)
-}
-
-#[cfg(test)]
-pub(super) fn reset_action_device_test_state() {
-    TEST_DEVICE_READY.store(false, Ordering::Release);
-    TEST_BUILD_FAILURES.store(0, Ordering::SeqCst);
-    TEST_PREPARE_SETTLE_GATE.store(false, Ordering::Release);
-    TEST_SETTLE_WAITING.store(false, Ordering::Release);
-    TEST_SETTLE_RELEASE.store(false, Ordering::Release);
-    TEST_USE_STAND_IN_BUILD.store(false, Ordering::Release);
-    if let Ok(mut slot) = VIRTUAL_INPUT.slot.lock() {
-        *slot = None;
-    }
-    if let Ok(mut name) = TEST_WORKER_NAME.lock() {
-        *name = None;
-    }
 }
 
 fn build() -> io::Result<VirtualDevice> {
@@ -739,45 +658,28 @@ fn build() -> io::Result<VirtualDevice> {
 /// picked it up before the first action. A press that lands first waits for
 /// the settle instead of being dropped.
 pub(super) fn prepare_device() {
-    spawn_on_uinput_worker(|| {
-        let _ = VIRTUAL_INPUT.ensure_ready();
-    });
-}
-
-fn spawn_on_uinput_worker(work: impl FnOnce() + Send + 'static) {
-    if let Err(e) = std::thread::Builder::new()
-        .name("openlogi-uinput".into())
-        .spawn(move || {
-            #[cfg(test)]
-            if let Ok(mut name) = TEST_WORKER_NAME.lock() {
-                *name = std::thread::current().name().map(str::to_owned);
-            }
-            work();
-        })
-    {
+    if let Err(e) = spawn_on_uinput_worker(|| {
+        let _ = VIRTUAL_INPUT.with(create_settled_device, |_| ());
+    }) {
         tracing::warn!("could not create the uinput action device early: {e}");
     }
 }
 
+/// Run `work` on a named `openlogi-uinput` thread.
+fn spawn_on_uinput_worker(
+    work: impl FnOnce() + Send + 'static,
+) -> io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("openlogi-uinput".into())
+        .spawn(work)
+}
+
+/// Write `events` to the action device, creating it first if needed.
 fn emit(events: &[InputEvent]) {
-    if !VIRTUAL_INPUT.ensure_ready() {
-        tracing::debug!("uinput action device unavailable — action skipped");
-        return;
-    }
-    let Ok(slot) = VIRTUAL_INPUT.slot.lock() else {
-        tracing::warn!("uinput action device mutex poisoned");
-        return;
-    };
-    let Some(m) = slot.as_ref() else {
-        tracing::debug!("uinput action device unavailable — action skipped");
-        return;
-    };
-    if let Ok(mut guard) = m.lock() {
-        if let Err(e) = guard.emit(events) {
-            tracing::warn!("uinput action emit failed: {e}");
-        }
-    } else {
-        tracing::warn!("uinput action device mutex poisoned");
+    match VIRTUAL_INPUT.with(create_settled_device, |device| device.emit(events)) {
+        Some(Ok(())) => {}
+        Some(Err(e)) => tracing::warn!("uinput action emit failed: {e}"),
+        None => tracing::debug!("uinput action device unavailable — action skipped"),
     }
 }
 
@@ -923,19 +825,14 @@ fn push_scroll_axes(
 /// be created or if the node hasn't appeared yet (udev typically creates it
 /// within a few milliseconds of the `ioctl`).
 pub(super) fn device_node() -> Option<std::path::PathBuf> {
-    if !VIRTUAL_INPUT.ensure_ready() {
-        return None;
-    }
+    VIRTUAL_INPUT.with(create_settled_device, |_| ())?;
     // Give udev a moment to create the /dev node.
     std::thread::sleep(std::time::Duration::from_millis(150));
-    let Ok(slot) = VIRTUAL_INPUT.slot.lock() else {
-        return None;
-    };
-    let m = slot.as_ref()?;
-    let Ok(mut guard) = m.lock() else {
-        return None;
-    };
-    guard.enumerate_dev_nodes_blocking().ok()?.flatten().next()
+    VIRTUAL_INPUT
+        .with(create_settled_device, |device| {
+            device.enumerate_dev_nodes_blocking().ok()?.flatten().next()
+        })
+        .flatten()
 }
 
 /// Convert a [`KeyCombo`] modifier bitmask
@@ -2754,63 +2651,87 @@ mod tests {
             );
         }
     }
-
     #[test]
     fn the_action_device_is_created_off_the_caller_thread() {
-        use super::{
-            TEST_PREPARE_SETTLE_GATE, TEST_SETTLE_RELEASE, TEST_SETTLE_WAITING,
-            TEST_USE_STAND_IN_BUILD, TEST_WORKER_NAME, action_device_is_ready_for_test,
-            prepare_device, reset_action_device_test_state,
-        };
+        use super::{ActionDevice, spawn_on_uinput_worker};
+        use std::sync::{Arc, Barrier, mpsc};
 
-        reset_action_device_test_state();
-        TEST_PREPARE_SETTLE_GATE.store(true, Ordering::SeqCst);
-        TEST_USE_STAND_IN_BUILD.store(true, Ordering::SeqCst);
-        let start = std::time::Instant::now();
-        prepare_device();
-        let wait_deadline = start + std::time::Duration::from_secs(5);
-        while !TEST_SETTLE_WAITING.load(Ordering::Acquire) {
-            assert!(
-                std::time::Instant::now() < wait_deadline,
-                "the uinput worker never started settle"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert!(
-            !action_device_is_ready_for_test(),
-            "the caller waited for the device"
+        let device = Arc::new(ActionDevice::<String>::new());
+        let started = Arc::new(Barrier::new(2));
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let worker = spawn_on_uinput_worker({
+            let device = Arc::clone(&device);
+            let started = Arc::clone(&started);
+            move || {
+                let _ = device.with(
+                    || {
+                        started.wait();
+                        release_rx.recv().ok()?;
+                        std::thread::current().name().map(str::to_owned)
+                    },
+                    |_| (),
+                );
+            }
+        })
+        .expect("spawn uinput worker");
+
+        started.wait();
+        release_tx.send(()).expect("release worker");
+        worker.join().expect("worker panicked");
+
+        let name = device.with(|| None, |name| name.clone());
+        assert_eq!(name.as_deref(), Some("openlogi-uinput"));
+    }
+
+    #[test]
+    fn a_press_during_creation_waits_for_the_device() {
+        use super::{ActionDevice, spawn_on_uinput_worker};
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::{Arc, Barrier};
+
+        let device = Arc::new(ActionDevice::<u32>::new());
+        let builds = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(Barrier::new(2));
+        let worker = spawn_on_uinput_worker({
+            let device = Arc::clone(&device);
+            let builds = Arc::clone(&builds);
+            let started = Arc::clone(&started);
+            move || {
+                let _ = device.with(
+                    || {
+                        builds.fetch_add(1, Ordering::SeqCst);
+                        started.wait();
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        Some(7)
+                    },
+                    |_| (),
+                );
+            }
+        })
+        .expect("spawn uinput worker");
+
+        started.wait();
+        let emitted = device.with(
+            || {
+                builds.fetch_add(1, Ordering::SeqCst);
+                None
+            },
+            |value| *value,
         );
-        TEST_SETTLE_RELEASE.store(true, Ordering::Release);
-        let deadline = start + std::time::Duration::from_secs(5);
-        while !action_device_is_ready_for_test() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the worker never created the device"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let worker_name = TEST_WORKER_NAME
-            .lock()
-            .expect("worker name mutex")
-            .clone()
-            .expect("worker thread name");
-        assert_eq!(worker_name, "openlogi-uinput");
+        worker.join().expect("worker panicked");
+        assert_eq!(emitted, Some(7));
+        assert_eq!(builds.load(Ordering::SeqCst), 1);
     }
 
     #[test]
     fn failed_device_preparation_is_retried_after_access() {
-        use super::{
-            TEST_BUILD_FAILURES, TEST_USE_STAND_IN_BUILD, action_device_is_ready_for_test,
-            ensure_action_device_for_test, reset_action_device_test_state,
-        };
+        use super::ActionDevice;
 
-        reset_action_device_test_state();
-        TEST_BUILD_FAILURES.store(1, Ordering::SeqCst);
-        assert!(!ensure_action_device_for_test());
-        assert!(!action_device_is_ready_for_test());
-
-        TEST_USE_STAND_IN_BUILD.store(true, Ordering::SeqCst);
-        assert!(ensure_action_device_for_test());
-        assert!(action_device_is_ready_for_test());
+        let device = ActionDevice::<u32>::new();
+        assert_eq!(device.with(|| None, |value| *value), None);
+        assert!(!device.is_ready());
+        assert_eq!(device.with(|| Some(3), |value| *value), Some(3));
+        assert!(device.is_ready());
+        assert_eq!(device.with(|| Some(9), |value| *value), Some(3));
     }
 }
