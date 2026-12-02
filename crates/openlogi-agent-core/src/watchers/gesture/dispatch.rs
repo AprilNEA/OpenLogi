@@ -13,7 +13,9 @@ use openlogi_hid::CapturedInput;
 use openlogi_hid::thumbwheel::WheelResolution;
 use tracing::debug;
 
-use self::wheel::{ScrollScale, WheelAccumulators, WheelOutput, WheelRotation};
+use self::wheel::{
+    ScrollScale, WheelAccumulators, WheelOutput, WheelRotation, bounded_action_repeats,
+};
 use super::GestureOutputs;
 use crate::capture_plan::DispatchPlan;
 use crate::runtime::hook::SharedHookMaps;
@@ -360,7 +362,7 @@ impl InputDispatcher {
                 } else {
                     Action::VolumeDown
                 };
-                for _ in 0..steps.unsigned_abs() {
+                for _ in 0..bounded_action_repeats(steps) {
                     if !self
                         .outputs
                         .actions
