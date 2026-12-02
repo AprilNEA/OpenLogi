@@ -27,7 +27,7 @@ use openlogi_device::inventory::{Enumerator, InventoryError};
 use openlogi_device::pairing::PairingReceiver;
 use openlogi_device::write::{
     self as device, Dpi, DpiInfo, FeatureEntry, FirmwareEntity, HapticWaveform, LightingMethod,
-    LitraModel, PointerScaling, ReprogControlEntry, ScrollResolution, ScrollWheelMode,
+    LitraModel, MicGain, PointerScaling, ReprogControlEntry, ScrollResolution, ScrollWheelMode,
     SidetoneLevel,
 };
 use openlogi_device::{ButtonSpyError, ButtonSpyWatch, LightWatch};
@@ -83,6 +83,28 @@ pub async fn set_sidetone(
     level: SidetoneLevel,
 ) -> Result<SidetoneLevel, WriteError> {
     device::set_sidetone(&*native_backend(), route, level).await
+}
+
+/// Read the gain of the microphone `route` reaches.
+pub async fn get_mic_gain(route: &DeviceRoute) -> Result<MicGain, WriteError> {
+    device::get_mic_gain(&*native_backend(), route).await
+}
+
+/// Write a gain to the microphone `route` reaches and return the gain it
+/// confirms.
+pub async fn set_mic_gain(route: &DeviceRoute, gain: MicGain) -> Result<MicGain, WriteError> {
+    device::set_mic_gain(&*native_backend(), route, gain).await
+}
+
+/// Read whether the microphone `route` reaches is muted.
+pub async fn get_mic_mute(route: &DeviceRoute) -> Result<bool, WriteError> {
+    device::get_mic_mute(&*native_backend(), route).await
+}
+
+/// Mute or unmute the microphone `route` reaches and return the state it
+/// confirms.
+pub async fn set_mic_mute(route: &DeviceRoute, mute: bool) -> Result<bool, WriteError> {
+    device::set_mic_mute(&*native_backend(), route, mute).await
 }
 
 /// Read the pointer-motion scaling of the device `route` reaches.
