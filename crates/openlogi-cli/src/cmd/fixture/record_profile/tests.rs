@@ -37,6 +37,8 @@ enum ReadFamily {
     ForceSensing,
     DisableKeys,
     Sidetone,
+    MicGain,
+    MicMute,
 }
 
 #[derive(Clone)]
@@ -160,6 +162,18 @@ fn test_client(agent: TestAgent) -> AgentClient {
                     &route,
                     |s| &s.sidetone,
                     0x8300,
+                )),
+                AgentRequest::ReadMicGain { route } => AgentResponse::ReadMicGain(agent.read(
+                    ReadFamily::MicGain,
+                    &route,
+                    |s| &s.mic_gain,
+                    0x8360,
+                )),
+                AgentRequest::ReadMicMute { route } => AgentResponse::ReadMicMute(agent.read(
+                    ReadFamily::MicMute,
+                    &route,
+                    |s| &s.mic_mute,
+                    0x8370,
                 )),
                 other => panic!("profile capture must only snapshot and read settings: {other:?}"),
             };

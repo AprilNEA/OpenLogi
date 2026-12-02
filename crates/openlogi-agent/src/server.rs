@@ -26,8 +26,8 @@ use openlogi_core::hid::HostSlot;
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
     ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform, HidppOperation,
-    LightCommand, OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
-    ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
+    LightCommand, MicGain, OnboardState, PointerSpeed, ReceiverSelector, ReportRate,
+    ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
@@ -671,6 +671,32 @@ impl Agent for AgentServer {
         session_id: ActionRingSessionId,
     ) -> Result<(), ActionRingCommandError> {
         self.action_ring.unhover(session_id)
+    }
+
+    async fn read_mic_gain(self, _: Context, route: DeviceRoute) -> Result<MicGain, WriteError> {
+        self.shared.read_mic_gain(&route).await
+    }
+
+    async fn set_mic_gain(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        gain: MicGain,
+    ) -> Result<MicGain, WriteError> {
+        self.shared.set_mic_gain(&route, gain).await
+    }
+
+    async fn read_mic_mute(self, _: Context, route: DeviceRoute) -> Result<bool, WriteError> {
+        self.shared.read_mic_mute(&route).await
+    }
+
+    async fn set_mic_mute(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        mute: bool,
+    ) -> Result<bool, WriteError> {
+        self.shared.set_mic_mute(&route, mute).await
     }
 }
 

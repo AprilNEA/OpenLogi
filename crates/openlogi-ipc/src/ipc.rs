@@ -23,8 +23,9 @@ use openlogi_core::device::{
 use openlogi_core::hid::{
     BacklightChange, BacklightLevel, BacklightState, DeviceRoute, DisableKeysMask,
     DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo, HostSlot,
-    LightCommand, OnboardState, PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector,
-    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
+    LightCommand, MicGain, OnboardState, PairingError, PasskeyMethod, PointerSpeed,
+    ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
+    WriteError,
 };
 use serde::{Deserialize, Serialize};
 pub use succession::Identity;
@@ -40,6 +41,12 @@ pub use succession::Identity;
 ///
 /// v49: `Capabilities::drag_hold` appended — Back/Forward can play a trackpad
 ///      swipe while held and dragged.
+///      `Capabilities::{mic_gain, mic_mute}` appended after it — a USB microphone's
+///      HID++ `0x8360` gain and `0x8370` mute (Yeti X).
+///      `HidppOperation::{ReadMicGain, WriteMicGain, ReadMicMute, WriteMicMute}`
+///      and `Agent::{read_mic_gain, set_mic_gain, read_mic_mute, set_mic_mute}`
+///      appended after them — the gain as a [`MicGain`], the mute as a
+///      `bool` (`true` = muted).
 ///      Explicit Easy-Switch slots reject the current-host sentinel `0xff`.
 pub const PROTOCOL_VERSION: u32 = 49;
 
@@ -1054,4 +1061,17 @@ pub trait Agent {
     async fn microphone_indicator(
         previous: MicrophoneIndicatorObservation,
     ) -> MicrophoneIndicatorObservation;
+
+    /// Read the input gain of the microphone on `route` (HID++ `0x8360`).
+    async fn read_mic_gain(route: DeviceRoute) -> Result<MicGain, WriteError>;
+    /// Write the input gain of the microphone on `route` now and answer with
+    /// the gain the microphone confirms. The microphone keeps it, so nothing
+    /// is saved to the config.
+    async fn set_mic_gain(route: DeviceRoute, gain: MicGain) -> Result<MicGain, WriteError>;
+    /// Read whether the microphone on `route` is muted (HID++ `0x8370`).
+    async fn read_mic_mute(route: DeviceRoute) -> Result<bool, WriteError>;
+    /// Mute (`true`) or unmute (`false`) the microphone on `route` now and
+    /// answer with the state the microphone confirms. The microphone keeps
+    /// it, so nothing is saved to the config.
+    async fn set_mic_mute(route: DeviceRoute, mute: bool) -> Result<bool, WriteError>;
 }

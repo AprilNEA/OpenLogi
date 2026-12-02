@@ -9,8 +9,8 @@ use openlogi_core::hid::HostSlot;
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, DpiTarget, EasySwitchHosts,
-    FnLockState, ForceSensingInfo, HidppOperation, PointerSpeed, ReportRate, ReportRateInfo,
-    SidetoneLevel, SmartShiftStatus, WriteError,
+    FnLockState, ForceSensingInfo, HidppOperation, MicGain, PointerSpeed, ReportRate,
+    ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use tracing::warn;
 
@@ -103,6 +103,8 @@ pub(super) struct WriteOrders {
     pub(super) wheel: WriteOrder,
     force_sensing: WriteOrder,
     sidetone: WriteOrder,
+    mic_gain: WriteOrder,
+    mic_mute: WriteOrder,
     backlight: WriteOrder,
     host_name: WriteOrder,
     pub(super) host_switch: WriteOrder,
@@ -255,6 +257,24 @@ impl SharedHandles {
             .await
     }
 
+    /// Read the input gain of the microphone at `route`.
+    pub async fn read_mic_gain(&self, route: &DeviceRoute) -> Result<MicGain, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadMicGain, |c| async move {
+                openlogi_hid::get_mic_gain_on(&c).await
+            })
+            .await
+    }
+
+    /// Read whether the microphone at `route` is muted.
+    pub async fn read_mic_mute(&self, route: &DeviceRoute) -> Result<bool, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadMicMute, |c| async move {
+                openlogi_hid::get_mic_mute_on(&c).await
+            })
+            .await
+    }
+
     /// Read the DPI and the DPI values of the mouse at `route`.
     pub async fn read_dpi(&self, route: &DeviceRoute) -> Result<DpiInfo, WriteError> {
         self.device(route)
@@ -393,6 +413,41 @@ impl SharedHandles {
                 &ticket,
                 |c| async move { openlogi_hid::set_sidetone_on(&c, level).await },
                 |c| async move { openlogi_hid::get_sidetone_on(&c).await },
+            )
+            .await
+    }
+
+    /// Write `gain` to the microphone at `route` and return the gain it
+    /// confirms. When a newer gain write for the microphone is requested
+    /// before this one gets its turn, this one reads the microphone instead
+    /// of writing a gain that is about to be replaced.
+    pub async fn set_mic_gain(
+        &self,
+        route: &DeviceRoute,
+        gain: MicGain,
+    ) -> Result<MicGain, WriteError> {
+        let ticket = self.write_orders.mic_gain.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteMicGain,
+                &ticket,
+                |c| async move { openlogi_hid::set_mic_gain_on(&c, gain).await },
+                |c| async move { openlogi_hid::get_mic_gain_on(&c).await },
+            )
+            .await
+    }
+
+    /// Mute (`true`) or unmute the microphone at `route` and return the state
+    /// it confirms. When a newer mute write for the microphone is requested
+    /// before this one gets its turn, this one reads the microphone instead.
+    pub async fn set_mic_mute(&self, route: &DeviceRoute, mute: bool) -> Result<bool, WriteError> {
+        let ticket = self.write_orders.mic_mute.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteMicMute,
+                &ticket,
+                |c| async move { openlogi_hid::set_mic_mute_on(&c, mute).await },
+                |c| async move { openlogi_hid::get_mic_mute_on(&c).await },
             )
             .await
     }
