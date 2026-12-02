@@ -190,6 +190,14 @@ The control table has the same eight control IDs and tasks as the MX Master 3. L
 
 The firmware-entities case was recorded but excluded, as in the other captures, because firmware observations need independently reviewed expectations. The manifest drops that case and its receiver-serial and unit-ID occurrences. This capture does not verify setting writes, button diversion, gestures, the Gestures 2 thumb wheel, or reconnects. The desktop shows Buttons, Actions Ring, Pointer, and Device tabs.
 
+## G815 capture
+
+`devices/g815-001` was captured on Windows through wired USB (`046d:c33f`, direct slot 255) with a CLI and Agent built from master after 0.9.0. The device reports `G815 RGB MECHANICAL GAMING KEYBOARD`, model IDs `[c33f,0000,0000]`, and extended model `02`. The wizard replaced the unit identity with its synthetic identity before publication.
+
+The seven contributed cases cover the feature table and the unsupported reprogrammable-control, battery, DPI, SmartShift, wheel, and backlight reads. The feature table has 24 entries, including the gaming cluster (`0x8010`, `0x8020`, `0x8030`), onboard profiles (`0x8100`), RGB effects (`0x8071`), and per-key lighting (`0x8081` version 2). The keyboard has no `0x1b04` (`controls: null`) and no battery feature (`raw_battery: null`). The feature expectations were transcribed by hand from the recorded response payloads and match a live `openlogi diag features` read. The firmware-entities capture is omitted because the corpus does not yet accept independently reviewed firmware expectations.
+
+The corpus has no renders, so the reviewed desktop expectation is the Lighting and Device tabs; in the app, the G815's depot render adds Keys and Actions Ring. Replay verification does not establish lighting, G-key, or onboard-mode writes.
+
 ## G512 capture
 
 `devices/g512-001` was captured on Windows through wired USB (`046d:c33c`, direct slot 255) with CLI and Agent 0.9.0. The device reports `G512 RGB MECHANICAL GAMING KEYBOARD`, model IDs `[c33c,0000,0000]`, and extended model `06`. This identity shares the G513 asset depot; the capture does not imply the physical keyboard is a G513. The wizard replaced the unit identity with its synthetic identity before publication.
