@@ -105,6 +105,17 @@ impl CollectionUsage {
             .map(|bit| SHORT_REPORT_ID + bit)
     }
 
+    /// Whether this collection is the short-report (`0x10`) sibling of the
+    /// matched vendor-page `long` collection. The Yeti X splits its HID++
+    /// interface into `0x0701` short, `0x0702` long and `0x0704` very long.
+    /// It answers refused requests with short error reports, which reach the
+    /// host only through `0x0701`.
+    fn is_short_beside(self, long: Self) -> bool {
+        long.page == LOGITECH_VENDOR_PAGE
+            && self != long
+            && self.vendor_report_id() == Some(SHORT_REPORT_ID)
+    }
+
     /// The report this collection carries when it sits beside the matched
     /// `long` collection and carries a report that neither the short nor the
     /// long handle does: the only siblings the channel opens.
@@ -464,9 +475,11 @@ fn short_collection<'a>(
     if super::is_long_only_collection(long_info.usage_page, long_info.usage_id) {
         return None;
     }
-    siblings
-        .iter()
-        .find(|d| d.usage_page == 0xff00 && d.usage_id == 0x0001)
+    let long = CollectionUsage::from(long_info);
+    siblings.iter().find(|d| {
+        (d.usage_page == 0xff00 && d.usage_id == 0x0001)
+            || CollectionUsage::from(&***d).is_short_beside(long)
+    })
 }
 
 /// Open every sibling that carries a vendor report neither HID++ handle does.
@@ -690,6 +703,20 @@ mod tests {
             id: 0x0002,
         };
         assert_eq!(receiver_long.vendor_report_id(), None);
+    }
+
+    #[test]
+    fn the_short_vendor_sibling_of_a_vendor_long_collection_is_its_short_endpoint() {
+        let yeti_long = vendor(0x0702);
+        assert!(vendor(0x0701).is_short_beside(yeti_long));
+        // The very-long sibling is a vendor collection, not the short one.
+        assert!(!vendor(0x0704).is_short_beside(yeti_long));
+        // Only a vendor-page long collection takes a vendor-page short sibling.
+        let receiver_long = CollectionUsage {
+            page: 0xff00,
+            id: 0x0002,
+        };
+        assert!(!vendor(0x0701).is_short_beside(receiver_long));
     }
 
     #[test]
