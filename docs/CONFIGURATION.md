@@ -615,6 +615,16 @@ MiddleClick = { OpenApplication = { path = "~/Downloads", display_name = "Downlo
 DpiToggle = { short = "ShowDesktop", long = "MissionControl" }
 ```
 
+In the desktop app, `CustomShortcut` can also be bound directly without editing
+`config.toml`: select a key in a keyboard's **Keys** tab and choose **Power
+User → Custom Shortcut** in the inspector, or select an **Actions Ring** slot
+and choose **Custom Shortcut**. Both editors accept the `Modifier+Key` (or
+single-key) chord syntax below — such as `Cmd+Shift+P`, `Ctrl+Alt+T`,
+`Super+End`, or `PageUp`. The keyboard editor shows an inline error on Save
+for bare modifiers (such as `Ctrl+Shift`) or unrecognised key names and keeps
+the draft open. The Actions Ring editor uses **Add** and leaves invalid input
+unchanged without showing an error.
+
 On Linux, `OpenApplication` decides how to run `path` in this order:
 
 - A URL (`scheme://…`) goes to `xdg-open`.
