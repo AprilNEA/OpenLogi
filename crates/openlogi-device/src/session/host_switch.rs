@@ -942,26 +942,74 @@ async fn follow_departure(
         return;
     }
     for target in targets {
-        // Inventory may not have republished a device that came back just
-        // now, so it is still asked: only its answer is final.
-        let reported_offline = follower_is_offline(target, keyboard, registry);
-        match follow_on(target, departure, registry, channel_pool).await {
-            Ok(Some(slot)) => {
+        match follow_target(target, departure, registry, channel_pool).await {
+            Follow::Moved(slot) => {
                 info!(route = %target, host = slot, "linked device followed the keyboard");
             }
-            Ok(None) => {
+            Follow::AlreadyThere => {
                 debug!(route = %target, host, "linked device already uses the keyboard's host");
             }
-            Err(error) if reported_offline => {
+            Follow::NotOnThisHost(error) => {
                 // Its own Easy-Switch channel already took it to another
                 // computer, so the receiver cannot reach it (#2584).
                 info!(%error, route = %target, host, "linked device is not on this host; nothing to move");
             }
-            Err(error) => {
+            Follow::Failed(error) => {
                 info!(%error, route = %target, host, "linked device could not follow the keyboard");
             }
         }
     }
+}
+
+/// What became of one linked device when its keyboard left.
+#[derive(Debug)]
+enum Follow {
+    /// It switched to this slot.
+    Moved(u8),
+    /// It already used the keyboard's host.
+    AlreadyThere,
+    /// It could not be reached, and inventory reports its slot offline.
+    NotOnThisHost(HostSwitchError),
+    /// It could not be moved.
+    Failed(HostSwitchError),
+}
+
+/// Move `target` after the keyboard of `departure`.
+async fn follow_target(
+    target: &DeviceRoute,
+    departure: Departure<'_>,
+    registry: &ChannelRegistry,
+    channel_pool: &ChannelPool,
+) -> Follow {
+    // Inventory may not have republished a device that came back just now,
+    // so it is still asked: only its answer is final.
+    let reported_offline = follower_is_offline(target, departure.keyboard, registry);
+    let device = match open_follower(target, departure.keyboard, registry, channel_pool).await {
+        Ok(device) => device,
+        Err(error) if reported_offline => return Follow::NotOnThisHost(error),
+        Err(error) => return Follow::Failed(error),
+    };
+    // It answered, so whatever fails from here on is a real failure.
+    match follow_on(device, departure).await {
+        Ok(Some(slot)) => Follow::Moved(slot),
+        Ok(None) => Follow::AlreadyThere,
+        Err(error) => Follow::Failed(error),
+    }
+}
+
+/// Reach `target`: its channel and the ping that opens it.
+async fn open_follower(
+    target: &DeviceRoute,
+    keyboard: &SharedChannel,
+    registry: &ChannelRegistry,
+    channel_pool: &ChannelPool,
+) -> Result<Device, HostSwitchError> {
+    let channel = follower_channel(target, keyboard, registry, channel_pool).await?;
+    timed_hidpp(
+        "opening linked device",
+        Device::new(channel, target.device_index()),
+    )
+    .await
 }
 
 /// Whether inventory reports `target`, a slot on the keyboard's receiver,
@@ -978,29 +1026,19 @@ fn follower_is_offline(
         )) == PublicationState::SlotOffline
 }
 
-/// Move `target` after the keyboard of `departure`. Returns the slot that it
-/// switched to, or `None` when it already used that slot.
+/// Move the opened `device` after the keyboard of `departure`. Returns the
+/// slot that it switched to, or `None` when it already used that slot.
 async fn follow_on(
-    target: &DeviceRoute,
+    mut device: Device,
     departure: Departure<'_>,
-    registry: &ChannelRegistry,
-    channel_pool: &ChannelPool,
 ) -> Result<Option<u8>, HostSwitchError> {
-    let channel = follower_channel(target, departure.keyboard, registry, channel_pool).await?;
-    let (slot, change) = prepare_follower_change(
-        channel,
-        target.device_index(),
-        departure.hosts,
-        departure.host,
-    )
-    .await?;
+    let (slot, change) =
+        prepare_opened_follower(&mut device, departure.hosts, departure.host).await?;
     Ok(apply_host_change(change).await?.then_some(slot))
 }
 
 /// Read-only checks before the linked device at `device_index` follows a
-/// keyboard to `host`. The slot comes from [`follower_host`]; the device's
-/// own slot names are read only when the keyboard names `host`. Returns the
-/// slot with the change.
+/// keyboard to `host`. See [`prepare_opened_follower`].
 async fn prepare_follower_change(
     channel: Arc<HidppChannel>,
     device_index: u8,
@@ -1009,14 +1047,27 @@ async fn prepare_follower_change(
 ) -> Result<(u8, PreparedHostChange), HostSwitchError> {
     let mut device =
         timed_hidpp("opening linked device", Device::new(channel, device_index)).await?;
+    prepare_opened_follower(&mut device, keyboard_hosts, host).await
+}
+
+/// Read-only checks before the opened linked `device` follows a keyboard to
+/// `host`. The slot comes from [`follower_host`]; the device's own slot names
+/// are read only when the keyboard names `host`. Returns the slot with the
+/// change.
+async fn prepare_opened_follower(
+    device: &mut Device,
+    keyboard_hosts: Option<&HostTable>,
+    host: u8,
+) -> Result<(u8, PreparedHostChange), HostSwitchError> {
+    let device_index = device.device_index;
     let named = keyboard_hosts.is_some_and(|hosts| hosts.name(host).is_some());
     let follower = if named {
-        read_host_table(&mut device).await
+        read_host_table(device).await
     } else {
         None
     };
     let slot = follower_host(keyboard_hosts, follower.as_ref(), host);
-    let change = prepare_host_change_with(&mut device, device_index, slot).await?;
+    let change = prepare_host_change_with(device, device_index, slot).await?;
     Ok((slot, change))
 }
 
