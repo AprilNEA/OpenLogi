@@ -89,7 +89,8 @@ enum DetailTab {
     Camera,
     /// Standalone light controls driven by a raw-HID device driver.
     Light,
-    /// Audio — a headset's sidetone, a microphone's gain and mute.
+    /// Audio — a headset's sidetone, a microphone's gain, mute, headphone
+    /// volume and polar pattern.
     Audio,
     /// Device info and configuration.
     Device,
@@ -189,7 +190,12 @@ impl DetailTab {
         if record.light_capabilities.is_some() {
             tabs.push(Self::Light);
         }
-        if caps.sidetone || caps.mic_gain || caps.mic_mute {
+        if caps.sidetone
+            || caps.mic_gain
+            || caps.mic_mute
+            || caps.headphone_volume
+            || caps.mic_pattern
+        {
             tabs.push(Self::Audio);
         }
         tabs.push(Self::Device);

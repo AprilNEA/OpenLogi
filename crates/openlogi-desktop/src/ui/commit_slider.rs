@@ -14,7 +14,7 @@ use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use openlogi_core::config::{ThumbwheelSensitivity, VerticalScrollSensitivity};
 use openlogi_core::hid::{
-    Dpi, MicGain, PointerSpeed, SidetoneLevel, SmartShiftThreshold, TunableTorque,
+    Dpi, HeadphoneVolume, MicGain, PointerSpeed, SidetoneLevel, SmartShiftThreshold, TunableTorque,
 };
 
 /// A value a slider thumb can rest on.
@@ -99,6 +99,16 @@ impl SliderUnit for SidetoneLevel {
 
 /// A microphone gain rests on whole percents.
 impl SliderUnit for MicGain {
+    fn to_slider(self) -> f32 {
+        f32::from(self.percent())
+    }
+
+    fn from_slider(raw: f32) -> Self {
+        Self::clamped(u8::from_slider(raw))
+    }
+}
+
+impl SliderUnit for HeadphoneVolume {
     fn to_slider(self) -> f32 {
         f32::from(self.percent())
     }
