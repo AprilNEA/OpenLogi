@@ -1,16 +1,17 @@
-//! Microphone gain — pure data, no I/O.
+//! Microphone gain, headphone volume and polar pattern — pure data, no I/O.
 //!
-//! The HID++ reads and writes that carry a [`MicGain`] live in
+//! The HID++ reads and writes that carry them live in
 //! `openlogi_device::write::microphone`.
 
 use nutype::nutype;
+use serde::{Deserialize, Serialize};
 
 const RAW_MAX: u8 = 100;
 
 /// A USB microphone's input gain, in percent.
 ///
-/// HID++ `0x8360` gain on a Yeti X takes `0..=100` and refuses anything
-/// above (measured on the device; no spec covers the feature), so a value
+/// Field 1 of HID++ `0x8370` on a Yeti X runs `0..=100`, where its knob
+/// stops (measured on the device; no spec covers the feature), so a value
 /// outside that range does not parse.
 #[nutype(
     const_fn,
@@ -63,15 +64,103 @@ impl MicGain {
     }
 }
 
+/// A USB microphone's headphone output level, in percent.
+///
+/// HID++ `0x8360` on a Yeti X takes `0..=100` and refuses 101 (measured on
+/// the device; no spec covers the feature), so a value outside that range
+/// does not parse.
+#[nutype(
+    const_fn,
+    validate(less_or_equal = RAW_MAX),
+    derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        TryFrom,
+        Into,
+        Display,
+        Serialize,
+        Deserialize
+    )
+)]
+pub struct HeadphoneVolume(u8);
+
+impl HeadphoneVolume {
+    /// The lowest volume.
+    pub const MIN: Self = match Self::try_new(0) {
+        Ok(volume) => volume,
+        Err(_) => panic!("valid minimum headphone volume"),
+    };
+
+    /// The highest volume.
+    pub const MAX: Self = match Self::try_new(RAW_MAX) {
+        Ok(volume) => volume,
+        Err(_) => panic!("valid maximum headphone volume"),
+    };
+
+    /// The volume nearest to `raw` inside the range: anything above 100 is
+    /// [`Self::MAX`].
+    #[must_use]
+    pub fn clamped(raw: u8) -> Self {
+        let Ok(volume) = Self::try_new(raw.min(RAW_MAX)) else {
+            unreachable!("a clamped headphone volume is always valid");
+        };
+        volume
+    }
+
+    /// The volume as a percent.
+    #[must_use]
+    pub fn percent(self) -> u8 {
+        self.into_inner()
+    }
+}
+
+/// A USB microphone's polar pattern: the directions it picks sound up from.
+///
+/// The four patterns of a Yeti X's HID++ `0x8330`. Variant order is wire
+/// format — append only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MicPattern {
+    /// Left and right capsules recorded as a stereo pair.
+    Stereo,
+    /// The front only.
+    Cardioid,
+    /// The front and the back.
+    Bidirectional,
+    /// Every direction.
+    Omnidirectional,
+}
+
+impl MicPattern {
+    /// Every pattern, in the order a picker lists them.
+    pub const ALL: [Self; 4] = [
+        Self::Cardioid,
+        Self::Omnidirectional,
+        Self::Bidirectional,
+        Self::Stereo,
+    ];
+}
+
 #[cfg(test)]
 mod tests {
-    use super::MicGain;
+    use super::{HeadphoneVolume, MicGain};
 
     #[test]
     fn only_zero_to_one_hundred_parse() {
         assert_eq!(MicGain::try_new(0), Ok(MicGain::MIN));
         assert_eq!(MicGain::try_new(100), Ok(MicGain::MAX));
         assert!(MicGain::try_new(101).is_err(), "101 is above the range");
+        assert_eq!(HeadphoneVolume::try_new(100), Ok(HeadphoneVolume::MAX));
+        assert!(
+            HeadphoneVolume::try_new(101).is_err(),
+            "the mic refuses 101"
+        );
+        assert_eq!(HeadphoneVolume::clamped(250), HeadphoneVolume::MAX);
     }
 
     #[derive(Debug, serde::Deserialize)]

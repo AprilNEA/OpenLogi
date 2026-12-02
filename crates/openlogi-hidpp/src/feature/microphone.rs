@@ -1,64 +1,126 @@
-//! Implements the microphone gain (`0x8360`) and microphone settings
-//! (`0x8370`) features of Logitech's USB microphones.
+//! Implements the polar pattern (`0x8330`), headphone volume (`0x8360`) and
+//! microphone settings (`0x8370`) features of Logitech's USB microphones.
 //!
-//! No public spec covers either feature. The layouts here were worked out on
-//! the wire from one Yeti X (`046d:0aaf`), which reports both at version 0:
+//! No public spec covers these features. The layouts here were worked out on
+//! the wire from one Yeti X (`046d:0aaf`), which reports all three at
+//! version 0. Each was matched to a control by moving that control on the
+//! mic and watching which value changed.
 //!
-//! - A read is function 2 with a zero field byte. It answers
-//!   `[0, field, kind, value]`.
-//! - A write is function 3 with `[0, kind, value]`. It echoes those three
-//!   bytes. The mic refuses any other `kind` byte with `InvalidArgument`.
+//! `0x8360` and `0x8370` share a field layout:
 //!
-//! Gain moved with the mic's own knob, and mute followed its mute button.
-//! The Yeti GX tools document `0x8370` with mute in field 0 too, but with
-//! `1` meaning unmuted. On the Yeti X `1` means muted.
+//! - A read is function 2 with `[0, field]`. It answers
+//!   `[0, field, kind, value]`, where `kind` is `0` for an on/off field and
+//!   `2` for a level.
+//! - A write is function 3 with `[0, kind, value]` and echoes those three
+//!   bytes. The mic picks the field from `kind`; any other `kind` byte is
+//!   refused with `InvalidArgument`.
+//!
+//! The Yeti GX tools document `0x8370` with mute in field 0 and gain in
+//! field 1 too, but with mute `1` meaning unmuted and a different write
+//! layout. On the Yeti X mute `1` means muted.
+//!
+//! The Yeti X also carries `0x8350`, which follows its blend (mix) knob
+//! mode. Its replies repeat the bytes of the request, so no reader for it is
+//! known and it is not modeled.
 
 #[cfg(test)]
 mod tests;
 
+use num_enum::{IntoPrimitive, TryFromPrimitive};
 use openlogi_hidpp_derive::Feature;
 
 use crate::{feature::FeatureEndpoint, protocol::v20::Hidpp20Error};
 
-/// The highest gain the Yeti X accepts. It refuses 101 with `InvalidArgument`.
+/// The highest headphone volume the Yeti X accepts. It refuses 101 with
+/// `InvalidArgument`.
+pub const MAX_HEADPHONE_VOLUME: u8 = 100;
+
+/// The highest microphone gain. The Yeti X's knob stops at 100.
 pub const MAX_MIC_GAIN: u8 = 100;
 
-/// The `kind` byte the gain field reads back with and must be written with.
-const GAIN_KIND: u8 = 0x02;
+/// The `kind` byte of a level field, read back and written with.
+const LEVEL_KIND: u8 = 0x02;
 
-/// The `kind` byte the mute field reads back with and must be written with.
-const MUTE_KIND: u8 = 0x00;
+/// The `kind` byte of an on/off field, read back and written with.
+const SWITCH_KIND: u8 = 0x00;
 
-/// Implements the microphone gain / `0x8360` feature.
+/// The `0x8370` field that holds the mute switch.
+const MUTE_FIELD: u8 = 0;
+
+/// The `0x8370` field that holds the gain.
+const GAIN_FIELD: u8 = 1;
+
+/// A microphone's polar pattern: the directions it picks sound up from.
+///
+/// The wire values were matched to the Yeti X's pattern lights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, TryFromPrimitive, IntoPrimitive)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[repr(u8)]
+pub enum PolarPattern {
+    /// Left and right capsules recorded as a stereo pair.
+    Stereo = 1,
+    /// The front only.
+    Cardioid = 2,
+    /// The front and the back.
+    Bidirectional = 3,
+    /// Every direction.
+    Omnidirectional = 4,
+}
+
+/// Implements the polar pattern / `0x8330` feature.
 #[derive(Clone, Feature)]
-#[creatable(id = 0x8360, version = 0)]
-pub struct MicGainFeature {
+#[creatable(id = 0x8330, version = 0)]
+pub struct PolarPatternFeature {
     /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
-impl MicGainFeature {
-    /// Retrieves the microphone gain, in the `0..=100` range.
-    ///
-    /// A gain above 100 is an [`Hidpp20Error::UnsupportedResponse`].
-    pub async fn get_gain(&self) -> Result<u8, Hidpp20Error> {
-        gain(self.endpoint.call(2, [0; 3]).await?.extend_payload()[3])
+impl PolarPatternFeature {
+    /// Retrieves the active polar pattern (function 1).
+    pub async fn get_pattern(&self) -> Result<PolarPattern, Hidpp20Error> {
+        pattern(self.endpoint.call(1, [0; 3]).await?.extend_payload()[0])
     }
 
-    /// Sets the microphone gain and returns the gain the device echoes.
-    /// The device refuses values above 100.
-    pub async fn set_gain(&self, gain_to_set: u8) -> Result<u8, Hidpp20Error> {
-        gain(
+    /// Selects a polar pattern (function 2) and returns the pattern the
+    /// device echoes.
+    pub async fn set_pattern(&self, to_set: PolarPattern) -> Result<PolarPattern, Hidpp20Error> {
+        pattern(
             self.endpoint
-                .call(3, [0, GAIN_KIND, gain_to_set])
+                .call(2, [to_set.into(), 0, 0])
                 .await?
-                .extend_payload()[2],
+                .extend_payload()[0],
         )
     }
 }
 
-/// Implements the microphone settings / `0x8370` feature. Only its mute
-/// field is modeled.
+/// Implements the headphone volume / `0x8360` feature: the level of the
+/// microphone's own headphone output.
+#[derive(Clone, Feature)]
+#[creatable(id = 0x8360, version = 0)]
+pub struct HeadphoneVolumeFeature {
+    /// The endpoint this feature talks to.
+    endpoint: FeatureEndpoint,
+}
+
+impl HeadphoneVolumeFeature {
+    /// Retrieves the headphone volume, in the `0..=100` range.
+    ///
+    /// A volume above 100 is an [`Hidpp20Error::UnsupportedResponse`].
+    pub async fn get_volume(&self) -> Result<u8, Hidpp20Error> {
+        let raw = read_field(&self.endpoint, 0).await?;
+        level(raw, MAX_HEADPHONE_VOLUME)
+    }
+
+    /// Sets the headphone volume and returns the volume the device echoes.
+    /// The device refuses values above 100.
+    pub async fn set_volume(&self, volume: u8) -> Result<u8, Hidpp20Error> {
+        let raw = write_field(&self.endpoint, LEVEL_KIND, volume).await?;
+        level(raw, MAX_HEADPHONE_VOLUME)
+    }
+}
+
+/// Implements the microphone settings / `0x8370` feature: mute (field 0)
+/// and gain (field 1).
 #[derive(Clone, Feature)]
 #[creatable(id = 0x8370, version = 0)]
 pub struct MicSettingsFeature {
@@ -71,23 +133,44 @@ impl MicSettingsFeature {
     ///
     /// Any value other than 0 or 1 is an [`Hidpp20Error::UnsupportedResponse`].
     pub async fn get_mute(&self) -> Result<bool, Hidpp20Error> {
-        muted(self.endpoint.call(2, [0; 3]).await?.extend_payload()[3])
+        muted(read_field(&self.endpoint, MUTE_FIELD).await?)
     }
 
     /// Mutes or unmutes the microphone and returns the state the device
     /// echoes.
     pub async fn set_mute(&self, mute: bool) -> Result<bool, Hidpp20Error> {
-        muted(
-            self.endpoint
-                .call(3, [0, MUTE_KIND, u8::from(mute)])
-                .await?
-                .extend_payload()[2],
+        muted(write_field(&self.endpoint, SWITCH_KIND, u8::from(mute)).await?)
+    }
+
+    /// Retrieves the microphone gain, in the `0..=100` range.
+    ///
+    /// A gain above 100 is an [`Hidpp20Error::UnsupportedResponse`].
+    pub async fn get_gain(&self) -> Result<u8, Hidpp20Error> {
+        level(read_field(&self.endpoint, GAIN_FIELD).await?, MAX_MIC_GAIN)
+    }
+
+    /// Sets the microphone gain and returns the gain the device echoes.
+    pub async fn set_gain(&self, gain: u8) -> Result<u8, Hidpp20Error> {
+        level(
+            write_field(&self.endpoint, LEVEL_KIND, gain).await?,
+            MAX_MIC_GAIN,
         )
     }
 }
 
-fn gain(raw: u8) -> Result<u8, Hidpp20Error> {
-    if raw > MAX_MIC_GAIN {
+/// Function 2 with `[0, field]`; the value is the fourth reply byte.
+async fn read_field(endpoint: &FeatureEndpoint, field: u8) -> Result<u8, Hidpp20Error> {
+    Ok(endpoint.call(2, [0, field, 0]).await?.extend_payload()[3])
+}
+
+/// Function 3 with `[0, kind, value]`; the echoed value is the third reply
+/// byte.
+async fn write_field(endpoint: &FeatureEndpoint, kind: u8, value: u8) -> Result<u8, Hidpp20Error> {
+    Ok(endpoint.call(3, [0, kind, value]).await?.extend_payload()[2])
+}
+
+fn level(raw: u8, max: u8) -> Result<u8, Hidpp20Error> {
+    if raw > max {
         return Err(Hidpp20Error::UnsupportedResponse);
     }
     Ok(raw)
@@ -99,4 +182,8 @@ fn muted(raw: u8) -> Result<bool, Hidpp20Error> {
         1 => Ok(true),
         _ => Err(Hidpp20Error::UnsupportedResponse),
     }
+}
+
+fn pattern(raw: u8) -> Result<PolarPattern, Hidpp20Error> {
+    PolarPattern::try_from(raw).map_err(|_| Hidpp20Error::UnsupportedResponse)
 }

@@ -55,7 +55,8 @@ pub enum DiagCmd {
     MouseButtons(mouse_buttons::MouseButtonsArgs),
     /// Switch a multi-host device through the running agent (HID++ 0x1814).
     HostSwitch(host_switch::HostSwitchArgs),
-    /// Read a USB microphone's gain and mute (HID++ 0x8360/0x8370), or set them.
+    /// Read a USB microphone's gain, mute, headphone volume and pattern
+    /// (HID++ 0x8370/0x8360/0x8330), or set them.
     Mic(mic::MicArgs),
     /// Read a headset's HID++ 0x8300 sidetone level, or set it.
     Sidetone(sidetone::SidetoneArgs),
