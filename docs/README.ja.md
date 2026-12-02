@@ -106,7 +106,7 @@ OpenLogi にできて Options+ にできないこと：
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/actions-ring.png" width="400" alt="カーソルを囲む 8 スロットの Actions Ring エディター"></td>
-        <td width="50%"><b>Actions Ring</b><ul><li>カーソルの周りにリング状に並ぶ 8 つのアクション</li><li>アプリごとに独自のレイアウト</li></ul></td>
+        <td width="50%"><b>Actions Ring</b><ul><li>カーソルの周りにリング状に並ぶ 8 つのアクション</li><li>アプリごとに独自のレイアウト</li><li>スロットを別のスロットへドラッグして入れ替え、2 つの間へドラッグしてそこへ移動</li></ul></td>
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/keys.png" width="400" alt="3 つのキーを Launchpad、画面ロック、スクリーンショットに割り当てた MX Keys S"></td>

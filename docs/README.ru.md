@@ -105,7 +105,7 @@
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/actions-ring.png" width="400" alt="Редактор Actions Ring с восемью слотами вокруг курсора"></td>
-        <td width="50%"><b>Actions Ring</b><ul><li>Восемь действий кольцом вокруг курсора</li><li>Своя раскладка для каждого приложения</li></ul></td>
+        <td width="50%"><b>Actions Ring</b><ul><li>Восемь действий кольцом вокруг курсора</li><li>Своя раскладка для каждого приложения</li><li>Перетащите позицию на другую, чтобы поменять их местами, или между двумя, чтобы переместить её туда</li></ul></td>
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/keys.png" width="400" alt="MX Keys S с тремя клавишами, назначенными на Launchpad, блокировку экрана и снимок экрана"></td>

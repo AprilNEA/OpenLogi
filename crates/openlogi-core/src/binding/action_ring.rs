@@ -14,8 +14,10 @@ use thiserror::Error;
 use super::Action;
 use crate::app::{AppAliases, overlay_for, profile_key_for};
 
+mod arrange;
 mod icon;
 
+pub use arrange::ActionRingDrop;
 pub use icon::ActionRingIcon;
 
 /// One of the eight fixed positions in an Actions Ring, clockwise from the top.
@@ -104,11 +106,39 @@ impl ActionRingSlot {
     /// what they pass.
     #[must_use]
     pub fn placement(self, canvas: f32, radius: f32, slot_size: f32) -> (f32, f32) {
-        let (x, y) = self.unit_offset();
-        (
-            canvas / 2.0 + x * radius - slot_size / 2.0,
-            canvas / 2.0 + y * radius - slot_size / 2.0,
-        )
+        box_corner(self.unit_offset(), canvas, radius, slot_size)
+    }
+
+    /// Top-left corner at which to place a `slot_size` box `eighths` of a
+    /// turn clockwise from `Top` along the ring: [`Self::placement`] at any
+    /// angle, for a slot drawn on its way between two positions. At a whole
+    /// number of eighths it lands on that slot's own placement.
+    #[must_use]
+    pub fn placement_along(eighths: f32, canvas: f32, radius: f32, slot_size: f32) -> (f32, f32) {
+        let (sin, cos) = (eighths * std::f32::consts::FRAC_PI_4).sin_cos();
+        box_corner((sin, -cos), canvas, radius, slot_size)
+    }
+
+    /// This slot's angle in eighths of a turn clockwise from `Top`: its
+    /// position on the scale [`Self::placement_along`] takes.
+    #[must_use]
+    pub fn eighths(self) -> f32 {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a slot index is below 8, exact in f32"
+        )]
+        let eighths = self.index() as f32;
+        eighths
+    }
+
+    /// The slot `steps` positions clockwise from this one.
+    fn clockwise(self, steps: usize) -> Self {
+        Self::ALL[(self.index() + steps) % Self::ALL.len()]
+    }
+
+    /// Clockwise steps from this slot to `other`, in `0..8`.
+    fn clockwise_steps_to(self, other: Self) -> usize {
+        (other.index() + Self::ALL.len() - self.index()) % Self::ALL.len()
     }
 
     /// Stable display index matching [`Self::ALL`].
@@ -125,6 +155,15 @@ impl ActionRingSlot {
             Self::TopLeft => 7,
         }
     }
+}
+
+/// Top-left corner of a `size` box centred `radius` along the unit vector
+/// `(x, y)` from the middle of a square `canvas`.
+fn box_corner((x, y): (f32, f32), canvas: f32, radius: f32, size: f32) -> (f32, f32) {
+    (
+        canvas / 2.0 + x * radius - size / 2.0,
+        canvas / 2.0 + y * radius - size / 2.0,
+    )
 }
 
 /// Why an [`Action`] cannot be placed in an Actions Ring slot.
@@ -682,5 +721,38 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
         assert_eq!(config.profile_layout(Some("exe:sharex.exe")), copy);
         assert_eq!(config.profile_layout(Some("app:sharex")), paste);
         assert_eq!(config.profile_layout(None), config.default);
+    }
+
+    #[test]
+    fn stepping_clockwise_wraps_around_the_ring() {
+        assert_eq!(ActionRingSlot::Top.clockwise(1), ActionRingSlot::TopRight);
+        assert_eq!(ActionRingSlot::TopLeft.clockwise(1), ActionRingSlot::Top);
+        assert_eq!(ActionRingSlot::Top.clockwise(7), ActionRingSlot::TopLeft);
+        assert_eq!(ActionRingSlot::Top.clockwise(8), ActionRingSlot::Top);
+        assert_eq!(
+            ActionRingSlot::Top.clockwise_steps_to(ActionRingSlot::Right),
+            2
+        );
+        assert_eq!(
+            ActionRingSlot::Right.clockwise_steps_to(ActionRingSlot::Top),
+            6
+        );
+        assert_eq!(
+            ActionRingSlot::Left.clockwise_steps_to(ActionRingSlot::Left),
+            0
+        );
+    }
+
+    #[test]
+    fn placement_along_the_ring_meets_each_slot() {
+        for slot in ActionRingSlot::ALL {
+            let along = ActionRingSlot::placement_along(slot.eighths(), 320.0, 100.0, 20.0);
+            let (left, top) = slot.placement(320.0, 100.0, 20.0);
+            assert!(
+                (along.0 - left).abs() < 1e-3 && (along.1 - top).abs() < 1e-3,
+                "{slot:?} at {along:?}, not {:?}",
+                (left, top)
+            );
+        }
     }
 }

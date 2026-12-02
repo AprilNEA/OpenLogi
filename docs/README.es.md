@@ -105,7 +105,7 @@ Cosas que hace OpenLogi y Options+ no:
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/actions-ring.png" width="400" alt="Editor del Actions Ring con ocho huecos alrededor del cursor"></td>
-        <td width="50%"><b>Actions Ring</b><ul><li>Ocho acciones en un anillo alrededor del cursor</li><li>Su propia distribución para cada aplicación</li></ul></td>
+        <td width="50%"><b>Actions Ring</b><ul><li>Ocho acciones en un anillo alrededor del cursor</li><li>Su propia distribución para cada aplicación</li><li>Arrastra una posición sobre otra para intercambiarlas, o entre dos para moverla allí</li></ul></td>
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/keys.png" width="400" alt="MX Keys S con tres teclas asignadas a Launchpad, Bloquear pantalla y Captura de pantalla"></td>

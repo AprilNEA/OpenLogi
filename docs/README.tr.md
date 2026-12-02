@@ -105,7 +105,7 @@ OpenLogi'nin Options+'ta bulamayacağınız özellikleri:
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/actions-ring.png" width="400" alt="İmlecin etrafında sekiz yuvalı Actions Ring düzenleyicisi"></td>
-        <td width="50%"><b>Actions Ring</b><ul><li>İmlecin etrafında halka şeklinde sekiz eylem</li><li>Her uygulama için ayrı bir düzen</li></ul></td>
+        <td width="50%"><b>Actions Ring</b><ul><li>İmlecin etrafında halka şeklinde sekiz eylem</li><li>Her uygulama için ayrı bir düzen</li><li>Bir yuvayı diğerinin üzerine sürükleyerek yer değiştirin ya da ikisinin arasına sürükleyerek oraya taşıyın</li></ul></td>
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/keys.png" width="400" alt="Üç tuşu Launchpad, Ekranı Kilitle ve Ekran Görüntüsü eylemlerine atanmış MX Keys S"></td>
