@@ -1,14 +1,13 @@
-//! The fork's theme layer over the upstream ring (see `.ai/` in the repository
-//! root for the fork's maintenance rules).
+//! The Actions Ring themes over the classic ring.
 //!
-//! `Classic` is the upstream ring exactly as `super` draws it: its geometry,
+//! `Classic` is the ring exactly as `super` draws it: its geometry,
 //! its direction-based aiming and its clicks. The other themes paint their own
 //! panel through the modules beside this one, and keep the hit-tested slots
 //! they were designed with: a slot is hovered while the pointer is over it,
 //! and leaving it reports the ring unhovered, so a held trigger released
 //! between slots chooses nothing. Everything a theme needs from the ring view
 //! — its look, its exit, its hover and its sizing — is decided here, so the
-//! upstream file only carries the hooks that call into this one.
+//! ring module only carries the hooks that call into this one.
 
 use std::time::Instant;
 
@@ -32,7 +31,7 @@ use crate::session;
 /// shorter. Every placement path and the panel itself size the ring through
 /// this one decision.
 ///
-/// `Classic` is the upstream ring, sized by its [`Geometry`] and never
+/// `Classic` is the ring `super` draws, sized by its [`Geometry`] and never
 /// shrunk. The other themes are their designed size, or the display's shorter
 /// side when that is smaller: a 1280×720 display at 200% is 360 logical
 /// pixels tall, and a 480 px ring anchored to its top would put the bottom
@@ -88,7 +87,7 @@ impl WindowEdge {
     }
 }
 
-/// How a ring looks, with the state that look needs: nothing for the upstream
+/// How a ring looks, with the state that look needs: nothing for the classic
 /// ring, the motion clocks for the animated themes. A classic ring cannot be
 /// mid-exit, so the type says so instead of a flag that is always off.
 pub(super) enum RingLook {
@@ -114,7 +113,7 @@ impl From<ActionRingTheme> for RingLook {
 }
 
 impl RingLook {
-    /// Whether this is the upstream ring, which `super` draws itself.
+    /// Whether this is the classic ring, which `super` draws itself.
     pub(super) const fn is_classic(&self) -> bool {
         matches!(self, Self::Classic)
     }
@@ -268,7 +267,7 @@ impl RingView {
     }
 
     /// Render a themed ring: the theme's panel at the pointer, a background
-    /// click that cancels through the theme's exit, and the upstream ring's
+    /// click that cancels through the theme's exit, and the classic ring's
     /// right click that closes without an action.
     pub(super) fn render_themed(
         &mut self,
@@ -291,7 +290,7 @@ impl RingView {
         let hovered = self.hovered;
         let panel = themed_panel_origin(edge, placement, center, viewport).map(|origin| {
             let panel = match &mut self.look {
-                RingLook::Classic => unreachable!("the upstream ring draws Classic"),
+                RingLook::Classic => unreachable!("`super` draws Classic"),
                 RingLook::InMotion(motion) => {
                     let frame = motion.frame(hovered, now, reduce);
                     self.skinned_panel(frame, edge, cx).into_any_element()
@@ -382,7 +381,7 @@ mod tests {
     use super::*;
     use crate::session::ClickAwaySession;
 
-    /// Every theme the fork adds over the upstream ring.
+    /// Every theme beside the classic ring.
     const THEMED: [ActionRingTheme; 4] = [
         ActionRingTheme::InMotion,
         ActionRingTheme::Obsidian,
@@ -406,7 +405,7 @@ mod tests {
     }
 
     #[test]
-    fn classic_is_the_upstream_ring_at_every_size() {
+    fn classic_never_shrinks_at_any_size() {
         for size in ActionRingSize::ALL {
             let tiny = Size::new(px(200.0), px(100.0));
             assert_eq!(
@@ -521,7 +520,7 @@ mod tests {
         assert_eq!(
             classic.begin_close(now),
             None,
-            "the upstream ring goes at once"
+            "the classic ring goes at once"
         );
         assert!(!classic.is_closing());
     }
@@ -568,7 +567,7 @@ mod tests {
     /// well away from every edge.
     fn top_slot_at(theme: ActionRingTheme, center: Point<Pixels>) -> Point<Pixels> {
         let (x, y) = match theme {
-            ActionRingTheme::Classic => unreachable!("the upstream tests cover Classic"),
+            ActionRingTheme::Classic => unreachable!("the ring module's tests cover Classic"),
             ActionRingTheme::InMotion => skin::slot_center(ActionRingSlot::Top),
             ActionRingTheme::Obsidian => obsidian::slot_center(ActionRingSlot::Top),
             ActionRingTheme::Porcelain => porcelain::slot_center(ActionRingSlot::Top),
