@@ -1052,7 +1052,7 @@ async fn wheel_reset_waits_for_the_retiring_capture_to_restore_high_resolution()
     let route = route();
     let mode = Arc::new(AtomicU8::new(1));
     let firmware = Arc::clone(&mode);
-    let (_channel, _reports) = openlogi_device::test_support::publish_scripted_channel(
+    let channel = openlogi_device::test_support::publish_scripted_channel(
         &shared.channel_registry,
         "reset-wheel",
         route.clone(),
@@ -1071,8 +1071,10 @@ async fn wheel_reset_waits_for_the_retiring_capture_to_restore_high_resolution()
             reply.extend([mode, 0, 0]);
             Some(reply)
         }),
-    )
-    .await;
+    );
+    let (_channel, _reports) = tokio::time::timeout(Duration::from_secs(10), channel)
+        .await
+        .expect("scripted wheel channel is published");
     let key = physical_key();
     let mut previous = plan();
     previous.target.spec.divert_main_wheel =
@@ -1085,11 +1087,18 @@ async fn wheel_reset_waits_for_the_retiring_capture_to_restore_high_resolution()
     );
     let mut slots = HashMap::from([(key.clone(), GestureSlot::running(session))]);
     shared.captured_wheels.reconcile(&slots);
-    let mut reset = std::pin::pin!(shared.reset_wheel(
-        &key,
-        &route,
-        WheelModeChange::Resolution(ScrollResolution::Low)
-    ));
+    let mut reset = std::pin::pin!(
+        shared.reset_wheel(
+            &key,
+            &route,
+            WheelModeChange::Resolution(ScrollResolution::Low),
+            shared
+                .device_access()
+                .transport_turns
+                .wheel_order
+                .request(&route),
+        )
+    );
     tokio::time::timeout(Duration::from_millis(100), &mut reset)
         .await
         .expect_err("capture is still draining");
@@ -1102,6 +1111,10 @@ async fn wheel_reset_waits_for_the_retiring_capture_to_restore_high_resolution()
         .complete(&session_id(7), None, None)
         .unwrap();
     shared.captured_wheels.reconcile(&slots);
-    assert!(reset.await);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(10), reset)
+            .await
+            .expect("wheel reset finishes after capture hands back the device")
+    );
     assert_eq!(mode.load(Ordering::SeqCst), 0);
 }

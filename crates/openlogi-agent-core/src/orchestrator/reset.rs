@@ -4,6 +4,8 @@ use openlogi_core::config::{
     ConfigFile, ConfigRevision, DeviceResetField, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT,
     ScrollResolution,
 };
+use openlogi_core::device::Capabilities;
+use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::{
     DeviceRoute, HidppOperation, PointerSpeed, SmartShiftAutoDisengage, SmartShiftMode,
     SmartShiftStatus, TunableTorque,
@@ -12,7 +14,59 @@ use openlogi_hid::{
 use openlogi_ipc::ConfigReloadError;
 
 use super::{Orchestrator, SharedHandles};
-use crate::hardware::{NativeWheelWrite, WheelModeChange, write_native_wheel_mode};
+use crate::hardware::{NativeWheelWrite, WheelModeChange, WriteTicket, write_native_wheel_mode};
+use crate::pointer_speed::SavedSpeed;
+
+enum ResetWrite {
+    Dpi(WriteTicket),
+    PointerSpeed(WriteTicket),
+    SmartShift(WriteTicket),
+    Wheel(WheelModeChange, WriteTicket),
+    FnLock(WriteTicket),
+    ForceSensing(WriteTicket),
+    Done(bool),
+}
+
+impl ResetWrite {
+    fn reserve(
+        shared: &SharedHandles,
+        route: &DeviceRoute,
+        capabilities: Option<Capabilities>,
+        field: DeviceResetField,
+        pointer_ticket: &mut Option<WriteTicket>,
+    ) -> Self {
+        let mut pointer = || {
+            pointer_ticket
+                .get_or_insert_with(|| shared.pointer_speeds.reserve_reset(route))
+                .clone()
+        };
+        let wheel = || shared.transport_turns.wheel_order.request(route);
+        match field {
+            DeviceResetField::Dpi => Self::Dpi(pointer()),
+            DeviceResetField::PointerSpeed => Self::PointerSpeed(pointer()),
+            DeviceResetField::SmartShift => Self::SmartShift(wheel()),
+            DeviceResetField::ScrollWheel if capabilities.is_some_and(|c| c.hires_wheel) => {
+                Self::Wheel(WheelModeChange::Resolution(ScrollResolution::Low), wheel())
+            }
+            DeviceResetField::ScrollInversion
+                if capabilities.is_some_and(|c| c.scroll_inversion) =>
+            {
+                Self::Wheel(WheelModeChange::Inversion(false), wheel())
+            }
+            // Software inversion already cleared with the config reload.
+            DeviceResetField::ScrollInversion => Self::Done(capabilities.is_some()),
+            DeviceResetField::FnLock => Self::FnLock(shared.fn_lock_order.request(route)),
+            DeviceResetField::ForceSensing => {
+                Self::ForceSensing(shared.force_sensing_order.request(route))
+            }
+            DeviceResetField::ScrollWheel
+            | DeviceResetField::Lighting
+            | DeviceResetField::ReportRate
+            | DeviceResetField::DisabledKeys
+            | DeviceResetField::OnboardMemory => Self::Done(false),
+        }
+    }
+}
 
 impl Orchestrator {
     /// Bind the reset to the online device while the saved revision is current.
@@ -53,39 +107,24 @@ impl Orchestrator {
                 device.capabilities,
             ))
         });
+        let prepared = target.map(|(shared, key, route, capabilities)| {
+            let mut pointer_ticket = None;
+            let writes: Vec<_> = fields
+                .iter()
+                .map(|&field| {
+                    ResetWrite::reserve(&shared, &route, capabilities, field, &mut pointer_ticket)
+                })
+                .collect();
+            (shared, key, route, writes)
+        });
+
         Ok(async move {
-            let Some((shared, physical_key, route, capabilities)) = target else {
+            let Some((shared, key, route, writes)) = prepared else {
                 return fields;
             };
             let mut unapplied = Vec::new();
-            for field in fields {
-                let applied = match field {
-                    DeviceResetField::ScrollWheel => {
-                        capabilities.is_some_and(|caps| caps.hires_wheel)
-                            && shared
-                                .reset_wheel(
-                                    &physical_key,
-                                    &route,
-                                    WheelModeChange::Resolution(ScrollResolution::Low),
-                                )
-                                .await
-                    }
-                    DeviceResetField::ScrollInversion => match capabilities {
-                        Some(caps) if caps.scroll_inversion => {
-                            shared
-                                .reset_wheel(
-                                    &physical_key,
-                                    &route,
-                                    WheelModeChange::Inversion(false),
-                                )
-                                .await
-                        }
-                        // Software inversion already cleared with the config reload.
-                        Some(_) => true,
-                        None => false,
-                    },
-                    field => shared.reset_field(&route, field).await,
-                };
+            for (field, write) in fields.into_iter().zip(writes) {
+                let applied = shared.reset_field(&key, &route, write).await;
                 if !applied {
                     unapplied.push(field);
                 }
@@ -96,34 +135,55 @@ impl Orchestrator {
 }
 
 impl SharedHandles {
-    async fn reset_field(&self, route: &DeviceRoute, field: DeviceResetField) -> bool {
-        match field {
-            DeviceResetField::Dpi => self
-                .write_dpi(route, None)
-                .await
-                .is_ok_and(|dpi| dpi.is_some()),
-            DeviceResetField::SmartShift => {
-                let Ok(current) = self.read_smartshift(route).await else {
+    async fn reset_field(
+        &self,
+        key: &PhysicalDeviceKey,
+        route: &DeviceRoute,
+        write: ResetWrite,
+    ) -> bool {
+        match write {
+            ResetWrite::Dpi(ticket) => {
+                let Some(write) =
+                    self.pointer_speeds
+                        .reset_write(route, SavedSpeed::Dpi(None), ticket)
+                else {
                     return false;
                 };
-                self.set_smartshift(
-                    route,
-                    SmartShiftStatus {
-                        mode: SmartShiftMode::Ratchet,
-                        auto_disengage: SmartShiftAutoDisengage::Threshold(
-                            SMARTSHIFT_AUTO_DISENGAGE_DEFAULT,
-                        ),
-                        tunable_torque: current.tunable_torque.map(|_| TunableTorque::DEFAULT),
-                    },
-                )
-                .await
-                .is_ok()
+                self.write_dpi(route, None, write)
+                    .await
+                    .is_ok_and(|dpi| dpi.is_some())
             }
-            DeviceResetField::PointerSpeed => self
-                .set_pointer_speed(route, PointerSpeed::DEFAULT)
+            ResetWrite::PointerSpeed(ticket) => {
+                let speed = PointerSpeed::DEFAULT;
+                let Some(write) =
+                    self.pointer_speeds
+                        .reset_write(route, SavedSpeed::Scaled(Some(speed)), ticket)
+                else {
+                    return false;
+                };
+                self.write_pointer_speed(route, speed, write)
+                    .await
+                    .is_ok_and(|applied| applied == speed)
+            }
+            ResetWrite::SmartShift(ticket) => self
+                .device(route)
+                .run_in_order(HidppOperation::WriteSmartShift, ticket, |c| async move {
+                    let current = openlogi_hid::get_smartshift_status_on(&c).await?;
+                    openlogi_hid::set_smartshift_on(
+                        &c,
+                        SmartShiftStatus {
+                            mode: SmartShiftMode::Ratchet,
+                            auto_disengage: SmartShiftAutoDisengage::Threshold(
+                                SMARTSHIFT_AUTO_DISENGAGE_DEFAULT,
+                            ),
+                            tunable_torque: current.tunable_torque.map(|_| TunableTorque::DEFAULT),
+                        },
+                    )
+                    .await
+                })
                 .await
-                .is_ok_and(|speed| speed == PointerSpeed::DEFAULT),
-            DeviceResetField::FnLock => {
+                .is_ok(),
+            ResetWrite::FnLock(ticket) => {
                 let Some(default) = self
                     .read_fn_lock(route)
                     .await
@@ -132,37 +192,34 @@ impl SharedHandles {
                 else {
                     return false;
                 };
-                self.set_fn_lock(route, default)
+                self.write_fn_lock(route, default, &ticket)
                     .await
                     .is_ok_and(|state| state.fn_lock == default)
             }
-            DeviceResetField::ForceSensing => {
+            ResetWrite::ForceSensing(ticket) => {
                 let Ok(info) = self.read_force_sensing(route).await else {
                     return false;
                 };
-                info.current == info.default
-                    || (info.changeable
-                        && self
-                            .set_force_sensing(route, info.default)
-                            .await
-                            .is_ok_and(|applied| applied.current == info.default))
+                ticket.is_current()
+                    && (info.current == info.default
+                        || (info.changeable
+                            && self
+                                .write_force_sensing(route, info.default, &ticket)
+                                .await
+                                .is_ok_and(|applied| applied.current == info.default)))
             }
-            DeviceResetField::Lighting
-            | DeviceResetField::ReportRate
-            | DeviceResetField::DisabledKeys
-            | DeviceResetField::OnboardMemory
-            | DeviceResetField::ScrollWheel
-            | DeviceResetField::ScrollInversion => false,
+            ResetWrite::Wheel(change, ticket) => self.reset_wheel(key, route, change, ticket).await,
+            ResetWrite::Done(done) => done,
         }
     }
 
     pub(crate) async fn reset_wheel(
         &self,
-        key: &openlogi_core::device_order::PhysicalDeviceKey,
+        key: &PhysicalDeviceKey,
         route: &DeviceRoute,
         change: WheelModeChange,
+        ticket: WriteTicket,
     ) -> bool {
-        let ticket = self.transport_turns.wheel_order.request(route);
         if self.capture_plans.borrow().diverts_main_wheel(route)
             || !self.captured_wheels.released(key).await
         {
