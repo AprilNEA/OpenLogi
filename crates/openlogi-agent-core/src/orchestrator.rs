@@ -1317,25 +1317,28 @@ impl Orchestrator {
     /// Tell the capture layer whether to reverse the wheel for the selected
     /// device.
     ///
-    /// Only for devices with no native `0x2121` invert bit: one that has it
-    /// gets the firmware write from [`configured_wheel_mode`] instead, and
-    /// doing both would cancel out. A device that is disabled, unselected or
-    /// not asking for inversion turns the flag off, so the hook stops
-    /// transforming as soon as the setting is withdrawn.
+    /// The wheel's own `0x2121` invert bit is left clear
+    /// ([`configured_wheel_mode`]), because it would reverse the zoom macOS
+    /// derives from the same signal. Reversing here instead keeps the wheel
+    /// settings working and lets the hook leave a zooming wheel alone. A device
+    /// that is disabled, unselected or not asking for inversion turns the flag
+    /// off, so the hook stops transforming as soon as the setting is withdrawn.
     fn publish_scroll_inversion(&self, key: Option<&str>) {
-        let wanted = key.is_some_and(|key| {
-            self.config.device_enabled(key)
-                && self.config.invert_scroll(key)
-                && self
-                    .devices
+        let wanted = self.os_mouse_hook_available
+            && openlogi_hook::SOFTWARE_SCROLL_INVERSION
+            && key.is_some_and(|key| {
+                if !self.config.device_enabled(key) {
+                    return false;
+                }
+                self.devices
                     .iter()
                     .find(|device| device.config_key == key)
-                    .is_some_and(|device| {
-                        device
-                            .capabilities
-                            .is_some_and(|capabilities| !capabilities.scroll_inversion)
+                    .is_some_and(|dev| {
+                        self.config.devices.get(key).is_some_and(|device| {
+                            device.effective_invert_scroll(&stable_id(dev).route_key())
+                        })
                     })
-        });
+            });
         openlogi_hook::set_scroll_inversion(wanted);
     }
 
@@ -1602,6 +1605,14 @@ impl Orchestrator {
         }
         self.os_mouse_hook_available = available;
         self.publish_capture_plans();
+        let key = self.current_key();
+        if available {
+            self.apply_native_wheel_modes();
+            self.publish_scroll_inversion(key);
+        } else {
+            self.publish_scroll_inversion(key);
+            self.apply_native_wheel_modes();
+        }
     }
 
     /// Apply a fresh inventory snapshot. Always refreshes the snapshot the IPC
@@ -2149,7 +2160,12 @@ impl Orchestrator {
     /// fields with its divert, and a write here would select native
     /// reporting under it.
     fn wheel_mode_change(&self, dev: &AgentDevice) -> Option<crate::hardware::WheelModeChange> {
-        configured_wheel_mode(&self.config, dev, self.os_mouse_hook_available)
+        configured_wheel_mode(
+            &self.config,
+            dev,
+            self.os_mouse_hook_available,
+            self.current_key(),
+        )
     }
 
     /// The latest inventory snapshot (for the IPC `inventory()` poll). Empty
