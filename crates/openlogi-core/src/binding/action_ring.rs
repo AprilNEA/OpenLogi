@@ -233,6 +233,12 @@ impl ActionRingEntry {
         self.icon
     }
 
+    /// Text displayed in place of the slot icon, when configured.
+    #[must_use]
+    pub fn custom_glyph(&self) -> Option<&str> {
+        self.glyph.as_deref()
+    }
+
     /// User-provided display label, or `None` to derive one from
     /// [`Self::action`]. Free text: the overlay's localization pass returns
     /// unknown keys verbatim, so user labels render as written.
