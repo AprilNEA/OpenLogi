@@ -1,11 +1,10 @@
-//! fork: the Actions Ring theme picker, and the still previews of the themes
-//! the fork adds over the upstream ring.
+//! The Actions Ring theme picker, and the still previews of the themes
+//! beside the classic ring.
 //!
-//! `Classic` is the upstream ring, so its preview is the upstream one in
-//! [`super`]; every other theme's preview is drawn here from
+//! `Classic` keeps its preview in [`super`]; every other theme's preview is drawn here from
 //! [`openlogi_ui::ring_style`], which the overlay draws from too, so the
 //! preview cannot drift from the ring. Only the motion is missing. The slots
-//! are the editor's slot picker as well, as the upstream preview's are.
+//! are the editor's slot picker as well, as the classic preview's are.
 
 use gpui::{
     AnyElement, AppContext as _, Context, Div, Entity, Hsla, InteractiveElement as _, IntoElement,
@@ -129,7 +128,7 @@ enum SlotShape {
 }
 
 impl SlotShape {
-    /// The shape `theme` draws, or `None` for the upstream ring.
+    /// The shape `theme` draws, or `None` for the classic ring.
     const fn of(theme: ActionRingTheme) -> Option<Self> {
         match theme {
             ActionRingTheme::Classic => None,
@@ -209,7 +208,7 @@ impl SlotShape {
 }
 
 /// A still frame of the ring as `theme` draws it, with the selected slot in
-/// its hovered state: the upstream preview for `Classic`, the theme's own
+/// its hovered state: the classic preview for `Classic`, the theme's own
 /// otherwise.
 pub(super) fn ring_preview(
     theme: ActionRingTheme,

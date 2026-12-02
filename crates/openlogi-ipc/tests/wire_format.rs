@@ -556,7 +556,7 @@ fn action_ring_types() {
             size: ActionRingSize::Large,
             theme: ActionRingTheme::InMotion,
         },
-        // The size is one trailing byte after the locale; the fork's theme
+        // The size is one trailing byte after the locale; the theme
         // one more after the size.
         "2a0100034375740007010266720201",
     );

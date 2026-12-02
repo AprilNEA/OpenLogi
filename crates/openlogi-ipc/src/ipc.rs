@@ -194,7 +194,7 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-/// v47 (fork): `ActionRingInvocation::theme` appended with [`ActionRingTheme`]
+/// v47: `ActionRingInvocation::theme` appended with [`ActionRingTheme`]
 ///      (`Classic`, `InMotion`, `Obsidian`, `Porcelain`, `ObsidianSignal`), so
 ///      a ring opens in the theme its device picked.
 pub const PROTOCOL_VERSION: u32 = 47;

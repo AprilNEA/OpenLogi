@@ -1,6 +1,5 @@
-//! What each fork Actions Ring theme looks like at rest: sizes, colours and
-//! fills. `Classic` is the upstream ring, which keeps its own constants in the
-//! overlay's `ring.rs`.
+//! What each Actions Ring theme looks like at rest: sizes, colours and
+//! fills. `Classic` keeps its own constants in the overlay's `ring.rs`.
 //!
 //! The overlay draws the ring and the settings app draws a still preview of
 //! it beside the slot editor. Both read this module, so the preview cannot

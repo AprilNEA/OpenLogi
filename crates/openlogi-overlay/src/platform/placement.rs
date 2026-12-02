@@ -164,7 +164,7 @@ fn cursor_screen(cx: &gpui::App) -> CursorScreen {
 
 fn positioned_window(cx: &gpui::App, edge: WindowEdge) -> (WindowOptions, Placement) {
     let screen = cursor_screen(cx);
-    // fork: a themed ring shrinks to a display shorter than it.
+    // A themed ring shrinks to a display shorter than it.
     let edge = screen
         .bounds
         .map_or(edge.design, |bounds| edge.fit(bounds.size));

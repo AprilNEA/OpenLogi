@@ -21,7 +21,7 @@ pub(crate) struct RingPlacement {
     /// bootstrap bounds in that monitor's logical pixels.
     dpi: u32,
     /// The ring window's side, in logical pixels, and whether a themed ring
-    /// may shrink to the display (fork).
+    /// may shrink to the display.
     edge: WindowEdge,
 }
 
@@ -61,9 +61,9 @@ impl RingPlacement {
     )]
     fn bounds(&self, dpi: u32) -> Bounds<DevicePixels> {
         let full = (f64::from(self.edge.design.as_f32()) * f64::from(dpi) / 96.0).round() as i32;
-        // fork: the physical half of `WindowEdge::fit`. A themed ring on a
+        // The physical half of `WindowEdge::fit`. A themed ring on a
         // display shorter than it takes the shorter side, and the theme scales
-        // its layout to match; the upstream ring keeps its size.
+        // its layout to match; the classic ring keeps its size.
         let edge = DevicePixels(if self.edge.shrinks {
             full.min(self.display.size.width.0)
                 .min(self.display.size.height.0)
@@ -359,7 +359,7 @@ mod tests {
         assert_eq!(bounds.origin, point(DevicePixels(0), DevicePixels(0)));
     }
 
-    /// fork: an In Motion placement at the same spot as [`placement`].
+    /// An In Motion placement at the same spot as [`placement`].
     fn themed(
         theme: openlogi_core::binding::ActionRingTheme,
         cursor: (i32, i32),

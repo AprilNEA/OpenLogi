@@ -6,9 +6,8 @@
 //! neither half of that, so there each display gets a window covering it and
 //! the same panel is drawn at the pointer, in the one window that heard it last.
 //!
-//! Fork: the invocation's theme picks the look. `Classic` is this file's ring
-//! as upstream ships it; every other theme is drawn by [`look`] and the theme
-//! modules beside it, through the few hooks marked `fork:` below.
+//! The invocation's theme picks the look. `Classic` is this file's ring;
+//! every other theme is drawn by [`look`] and the theme modules beside it.
 
 use gpui::{
     App, AppContext as _, Bounds, BoxShadow, ClickEvent, Context, Div, Entity, Hsla,
@@ -28,7 +27,7 @@ use tokio::sync::mpsc;
 use crate::ipc::OverlayCommand;
 use crate::session::{self, ClickAwaySession, ShowingRing};
 
-// fork: the theme layer.
+// The themes beside the classic ring.
 mod look;
 mod motion;
 mod obsidian;
@@ -434,7 +433,7 @@ pub(crate) struct RingView {
     _pointer_changes: Subscription,
     /// Publishes click-away identity for exactly this view's lifetime.
     _showing: ShowingRing,
-    /// fork: how the ring looks, and the motion state that look needs.
+    /// How the ring looks, and the motion state that look needs.
     look: RingLook,
 }
 
@@ -756,7 +755,7 @@ fn label_tail(horizontal: Grow, points_up: bool) -> impl IntoElement {
 
 impl Render for RingView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // fork: a themed ring draws and hit-tests its own panel.
+        // A themed ring draws and hit-tests its own panel.
         if !self.look.is_classic() {
             return self.render_themed(window, cx);
         }

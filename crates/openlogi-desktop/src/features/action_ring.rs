@@ -2,7 +2,7 @@
 
 mod action_icons;
 mod editor;
-// fork: the theme picker and the themed previews.
+// The theme picker and the themed previews.
 mod themed_preview;
 
 use crate::ui::theme::FocusRingStyle as _;
@@ -44,7 +44,7 @@ pub struct ActionRingPanel {
     type_text_input: Option<Entity<InputState>>,
     applescript_input: Option<Entity<InputState>>,
     shell_command_input: Option<Entity<InputState>>,
-    /// fork: the Actions Ring theme picker.
+    /// The Actions Ring theme picker.
     theme_select: Option<Entity<themed_preview::ThemeSelect>>,
     library_scroll: ScrollHandle,
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
