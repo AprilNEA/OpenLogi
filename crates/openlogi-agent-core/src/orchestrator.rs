@@ -80,10 +80,11 @@ use devices::{
     VOLATILE_REAPPLY_CONFIRM_RETRIES, assignments_changed, build_devices, bump_settings_epoch,
     carry_lifecycle_budgets, changed_follower_cookies, changed_force_sensing,
     config_keeps_os_layout, configured_dpi, configured_force_sensing, configured_report_rate,
-    configured_wheel_mode, host_switch_links, is_hidpp_device, keeps_os_layout, main_wheel_divert,
-    newly_kept_os_layouts, os_layout_appeared, pick_current, plan_disabled_keys_recovery,
-    plan_reapply, published_inventories, reconnect_follower_cookies, same_device_lifecycle,
-    saved_speed, settings_moved, stable_id, wheel_inverted,
+    configured_thumbwheel_inversion, configured_wheel_mode, host_switch_links, is_hidpp_device,
+    keeps_os_layout, main_wheel_divert, newly_kept_os_layouts, os_layout_appeared, pick_current,
+    plan_disabled_keys_recovery, plan_reapply, published_inventories, reconnect_follower_cookies,
+    same_device_lifecycle, saved_speed, settings_moved, stable_id, thumbwheel_inverted,
+    wheel_inverted,
 };
 
 /// The minimal per-device facts the agent needs: the config key (binding /
@@ -1568,6 +1569,19 @@ impl Orchestrator {
             plan.dispatch.pointer =
                 self.pointer_selection(Some(&dev.config_key), app, pointer_target);
             plan.dispatch.invert_wheel = wheel_inverted(&self.config, dev);
+            let thumb_inverted = thumbwheel_inverted(&self.config, dev);
+            plan.dispatch.invert_thumbwheel = thumb_inverted;
+            let native_thumb_inversion = dev
+                .capabilities
+                .is_some_and(|caps| caps.thumbwheel_inversion);
+            if thumb_inverted && !native_thumb_inversion {
+                plan.target.spec.capture_thumbwheel = true;
+            }
+            if plan.target.spec.capture_thumbwheel && native_thumb_inversion {
+                plan.target.spec.thumbwheel_native_direction = Some(
+                    openlogi_hid::thumbwheel::WheelDirection::from_inverted(thumb_inverted),
+                );
+            }
             plan.target.spec.divert_main_wheel =
                 main_wheel_divert(&self.config, dev, self.os_mouse_hook_available);
             let mut plan = plan.with_onboard(&self.config, layout);
@@ -1960,6 +1974,7 @@ impl Orchestrator {
         let dpi_overridden = matches!(saved, Some(SavedSpeed::Dpi(_))) && speed_write.is_some();
         let settings = VolatileMouseSettings {
             wheel: self.wheel_mode_change(dev),
+            thumbwheel_inverted: self.thumbwheel_inversion_change(dev),
             dpi: device
                 .and_then(|d| d.effective_dpi(&route_key))
                 .filter(|_| !dpi_overridden),
@@ -2142,15 +2157,22 @@ impl Orchestrator {
             let Some(route) = dev.route.clone() else {
                 continue;
             };
-            let Some(change) = self.wheel_mode_change(dev) else {
+            if let Some(change) = self.wheel_mode_change(dev) {
+                crate::hardware::write_scroll_wheel_mode_in_background(
+                    self.shared.device(&route),
+                    change,
+                    self.shared.capture_plans.clone(),
+                );
+            } else {
                 debug!("no configured wheel mode fields — write skipped");
-                continue;
-            };
-            crate::hardware::write_scroll_wheel_mode_in_background(
-                self.shared.device(&route),
-                change,
-                self.shared.capture_plans.clone(),
-            );
+            }
+            if let Some(inverted) = self.thumbwheel_inversion_change(dev) {
+                crate::hardware::write_thumbwheel_inversion_in_background(
+                    self.shared.device(&route),
+                    inverted,
+                    self.shared.capture_plans.clone(),
+                );
+            }
         }
     }
 
@@ -2166,6 +2188,14 @@ impl Orchestrator {
             self.os_mouse_hook_available,
             self.current_key(),
         )
+    }
+
+    fn thumbwheel_inversion_change(&self, dev: &AgentDevice) -> Option<bool> {
+        let diverts = dev
+            .route
+            .as_ref()
+            .is_some_and(|route| self.shared.capture_plans.borrow().diverts_thumbwheel(route));
+        configured_thumbwheel_inversion(&self.config, dev, diverts)
     }
 
     /// The latest inventory snapshot (for the IPC `inventory()` poll). Empty

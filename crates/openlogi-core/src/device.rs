@@ -247,6 +247,12 @@ pub struct Capabilities {
     /// identity.
     #[serde(default)]
     pub change_host: bool,
+    /// Native horizontal thumb-wheel inversion — HID++ `0x2150 Thumbwheel`.
+    /// Legacy `0x6501` Gestures2 gesture-46 devices set `thumbwheel: true` and
+    /// `thumbwheel_inversion: false`, inverting through capture instead.
+    /// Appended: crosses the IPC and the persisted identity.
+    #[serde(default)]
+    pub thumbwheel_inversion: bool,
 }
 
 impl Capabilities {
@@ -307,6 +313,7 @@ impl Capabilities {
             m_keys: ids.contains(&0x8020),
             macro_record: ids.contains(&0x8030),
             change_host: ids.contains(&0x1814),
+            thumbwheel_inversion: ids.contains(&0x2150),
         }
     }
 
@@ -937,6 +944,7 @@ mod tests {
                     m_keys: false,
                     macro_record: false,
                     change_host: false,
+                    thumbwheel_inversion: false,
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -1066,9 +1074,11 @@ mod tests {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                thumbwheel_inversion: true,
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);
+        assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel_inversion);
         // A wired G-series keyboard: PerKeyLighting (0x8080), no DPI/buttons.
         let keyboard = Capabilities::from_feature_ids(&[0x0001, 0x8080]);
         assert_eq!(
@@ -1099,6 +1109,7 @@ mod tests {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                thumbwheel_inversion: false,
             }
         );
         // A G713: the gaming-key features and onboard profiles, no

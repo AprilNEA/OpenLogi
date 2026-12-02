@@ -1056,6 +1056,10 @@ fn thumbwheel_spec() -> CaptureSpec {
 /// Arm the thumb wheel, then hand it back through the capture restore path,
 /// returning every `setThumbwheelReporting` payload in order.
 async fn arm_then_restore_thumbwheel(status: [u8; 2]) -> Vec<[u8; 2]> {
+    arm_then_restore_thumbwheel_with_spec(status, thumbwheel_spec()).await
+}
+
+async fn arm_then_restore_thumbwheel_with_spec(status: [u8; 2], spec: CaptureSpec) -> Vec<[u8; 2]> {
     let route = DeviceRoute::Direct {
         vendor_id: 0x046d,
         product_id: 0xb034,
@@ -1071,7 +1075,7 @@ async fn arm_then_restore_thumbwheel(status: [u8; 2]) -> Vec<[u8; 2]> {
     let shared = SharedChannel::new(channel.clone(), route);
     let device = Device::new(channel.clone(), 0xff).await.unwrap();
     let mut armed = ArmedControls::default();
-    arm_controls_into(&device, &channel, 0xff, &thumbwheel_spec(), &mut armed)
+    arm_controls_into(&device, &channel, 0xff, &spec, &mut armed)
         .await
         .unwrap();
     let pending = armed
@@ -1095,6 +1099,24 @@ async fn thumbwheel_restore_keeps_the_native_inversion_found_before_capture() {
     assert_eq!(
         arm_then_restore_thumbwheel([0x00, 0x00]).await,
         vec![[0x01, 0x00], [0x00, 0x00]]
+    );
+}
+
+#[tokio::test]
+async fn thumbwheel_restore_applies_configured_native_direction_when_restoring_native() {
+    let spec = CaptureSpec {
+        capture_thumbwheel: true,
+        thumbwheel_native_direction: Some(crate::thumbwheel::WheelDirection::Inverted),
+        ..CaptureSpec::default()
+    };
+    assert_eq!(
+        arm_then_restore_thumbwheel_with_spec([0x00, 0x00], spec.clone()).await,
+        vec![[0x01, 0x00], [0x00, 0x01]]
+    );
+    // Found diverted before capture: another client owns it, so keep it diverted.
+    assert_eq!(
+        arm_then_restore_thumbwheel_with_spec([0x01, 0x00], spec).await,
+        vec![[0x01, 0x00], [0x01, 0x00]]
     );
 }
 

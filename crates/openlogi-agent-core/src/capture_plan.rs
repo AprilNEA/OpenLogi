@@ -70,6 +70,8 @@ pub struct DispatchPlan {
     /// This device's effective thumb-wheel sensitivity (device override or the
     /// app-wide default).
     pub thumbwheel_sensitivity: ThumbwheelSensitivity,
+    /// Whether this device's horizontal thumb wheel is inverted.
+    pub invert_thumbwheel: bool,
     /// Whether this device's wheel scrolls inverted, so the scrolling the
     /// agent posts for it — a wheel-hold button's horizontal scroll, and the
     /// diverted smooth wheel, whose native invert bit has no effect — follows
@@ -230,6 +232,15 @@ impl CapturePublication {
         self.plans
             .iter()
             .any(|plan| plan.target.route == *route && plan.target.spec.divert_main_wheel.is_some())
+    }
+
+    /// Whether a plan here hands the horizontal thumb wheel at `route` to its
+    /// capture session, which then owns that wheel's reporting mode.
+    #[must_use]
+    pub(crate) fn diverts_thumbwheel(&self, route: &DeviceRoute) -> bool {
+        self.plans
+            .iter()
+            .any(|plan| plan.target.route == *route && plan.target.spec.capture_thumbwheel)
     }
 }
 
@@ -421,6 +432,7 @@ pub fn plan_for_device(
             spec: CaptureSpec {
                 capture_thumbwheel: thumbwheel_sensitivity != ThumbwheelSensitivity::DEFAULT
                     || thumbwheel_bindings_nondefault,
+                thumbwheel_native_direction: None,
                 divert_gesture_sources: GESTURE_SOURCE_BUTTONS
                     .into_iter()
                     .filter(|(_, button)| gesture_bindings.contains_key(button))
@@ -442,6 +454,7 @@ pub fn plan_for_device(
             gesture_bindings,
             side_gesture_bindings,
             thumbwheel_sensitivity,
+            invert_thumbwheel: false,
             invert_wheel: false,
             momentum: config.momentum_scrolling(config_key),
             pointer: None,
@@ -487,6 +500,22 @@ mod tests {
         plan.target.spec.divert_main_wheel = None;
         assert!(!CapturePublication::from_plans(vec![plan]).diverts_main_wheel(&route()));
         assert!(!CapturePublication::default().diverts_main_wheel(&route()));
+    }
+
+    #[test]
+    fn a_publication_diverts_only_the_thumbwheel_its_plan_hands_to_capture() {
+        let other = DeviceRoute::Bolt {
+            receiver_uid: "cafe".into(),
+            slot: 3,
+        };
+        let mut plan = plan_for_device(&Config::default(), "mouse", route(), None, 0, true);
+        plan.target.spec.capture_thumbwheel = true;
+        let diverting = CapturePublication::from_plans(vec![plan.clone()]);
+        assert!(diverting.diverts_thumbwheel(&route()));
+        assert!(!diverting.diverts_thumbwheel(&other));
+        plan.target.spec.capture_thumbwheel = false;
+        assert!(!CapturePublication::from_plans(vec![plan]).diverts_thumbwheel(&route()));
+        assert!(!CapturePublication::default().diverts_thumbwheel(&route()));
     }
 
     /// A device's dispatch carries its own momentum-scrolling settings, and

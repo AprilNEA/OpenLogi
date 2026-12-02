@@ -1253,6 +1253,8 @@ fn log_cookie_outcome(index: u8, outcome: CookieOutcome) {
 pub struct VolatileMouseSettings {
     /// Native HiResWheel resolution and inversion.
     pub wheel: Option<WheelModeChange>,
+    /// Native `0x2150` thumb-wheel inversion.
+    pub thumbwheel_inverted: Option<bool>,
     /// Sensor DPI.
     pub dpi: Option<Dpi>,
     /// Report rate. Written only when the device lists it, and skipped when
@@ -1307,6 +1309,7 @@ pub(crate) fn reapply_mouse_volatile_in_background(
     }
     let VolatileMouseSettings {
         wheel,
+        thumbwheel_inverted,
         dpi,
         report_rate,
         smartshift,
@@ -1343,6 +1346,13 @@ pub(crate) fn reapply_mouse_volatile_in_background(
                 })
                 .await;
                 log_wheel_result(index, change, result);
+            }
+            if let Some(inverted) = thumbwheel_inverted {
+                let result = timed_on_current_channel(&op, &turn, |shared| {
+                    reapply_native_thumbwheel(inverted, shared, &capture_plans, &op.access)
+                })
+                .await;
+                log_thumbwheel_result(index, inverted, result);
             }
             if let Some(dpi) = dpi {
                 let result = timed_on_current_channel(&op, &turn, |shared| async move {
@@ -1472,6 +1482,104 @@ fn log_wheel_result(
     }
     log_outcome(index, "wheel mode write", result, |_written| {
         debug!(index, ?change, "native wheel mode written");
+    });
+}
+
+/// Spawn an OS thread that reconciles the configured native `0x2150`
+/// thumb-wheel inversion for `op`'s device. Stands down when `capture_plans`
+/// diverts the thumb wheel.
+pub fn write_thumbwheel_inversion_in_background(
+    op: DeviceOp,
+    inverted: bool,
+    capture_plans: SharedCapturePlans,
+) {
+    let index = op.route.device_index();
+    let route = op.route.clone();
+    op.spawn_write(
+        "thumbwheel inversion write",
+        move |shared| async move {
+            write_native_thumbwheel_inversion(inverted, &shared, &capture_plans, &route).await
+        },
+        move |result| log_thumbwheel_result(index, inverted, result),
+    );
+}
+
+async fn reapply_native_thumbwheel(
+    inverted: bool,
+    shared: SharedChannel,
+    plans: &SharedCapturePlans,
+    access: &DeviceAccess,
+) -> Result<NativeWheelWrite, WriteError> {
+    let apply = || write_native_thumbwheel_inversion(inverted, &shared, plans, shared.route());
+    let result = tokio::time::timeout(Duration::from_secs(1), apply())
+        .await
+        .unwrap_or(Err(WriteError::RequestTimedOut {
+            operation: HidppOperation::WriteWheelMode,
+        }));
+    if matches!(
+        result,
+        Err(WriteError::RequestTimedOut { .. }
+            | WriteError::DeviceUnreachable { .. }
+            | WriteError::HidppFeature {
+                kind: openlogi_hid::HidppFeatureErrorKind::Busy,
+                ..
+            })
+    ) && access.device_io.allows_io()
+        && !access.receiver_access.exclusive_requested()
+        && access.registry.is_current(&shared)
+    {
+        debug!(
+            index = shared.route().device_index(),
+            "checking thumbwheel mode again after an unanswered reconnect operation"
+        );
+        return apply().await;
+    }
+    result
+}
+
+async fn write_native_thumbwheel_inversion(
+    inverted: bool,
+    shared: &SharedChannel,
+    capture_plans: &SharedCapturePlans,
+    route: &DeviceRoute,
+) -> Result<NativeWheelWrite, WriteError> {
+    if capture_plans.borrow().diverts_thumbwheel(route) {
+        return Ok(NativeWheelWrite::StoodDown);
+    }
+    openlogi_hid::set_thumbwheel_inversion_on(shared, inverted).await?;
+    if capture_plans.borrow().diverts_thumbwheel(route) {
+        warn!(
+            %route,
+            inverted,
+            "native thumbwheel inversion written as capture took the thumbwheel"
+        );
+    }
+    Ok(NativeWheelWrite::Written)
+}
+
+fn log_thumbwheel_result(
+    index: u8,
+    inverted: bool,
+    result: Result<Result<NativeWheelWrite, WriteError>, Elapsed>,
+) {
+    if let Ok(Ok(NativeWheelWrite::StoodDown)) = &result {
+        debug!(
+            index,
+            inverted, "native thumbwheel mode not written: a capture session owns the thumbwheel"
+        );
+        return;
+    }
+    if let Ok(Err(WriteError::FeatureUnsupported { feature_hex })) = &result {
+        debug!(
+            index,
+            inverted,
+            feature = format_args!("{feature_hex:#06x}"),
+            "native thumbwheel inversion unsupported"
+        );
+        return;
+    }
+    log_outcome(index, "thumbwheel inversion write", result, |_written| {
+        debug!(index, inverted, "native thumbwheel inversion written");
     });
 }
 

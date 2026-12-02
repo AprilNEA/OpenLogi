@@ -100,8 +100,9 @@ pub use write::{
     set_report_rate_on, set_scroll_inversion, set_scroll_inversion_on, set_scroll_resolution,
     set_scroll_resolution_on, set_scroll_wheel_mode, set_scroll_wheel_mode_on, set_sidetone,
     set_sidetone_on, set_smartshift, set_smartshift_on, set_smartshift_sensitivity,
-    set_smartshift_torque, toggle_smartshift, toggle_smartshift_on, update_backlight,
-    update_backlight_on, watch_button_spy, watch_litra, write_key_image_on,
+    set_smartshift_torque, set_thumbwheel_inversion, set_thumbwheel_inversion_on,
+    toggle_smartshift, toggle_smartshift_on, update_backlight, update_backlight_on,
+    watch_button_spy, watch_litra, write_key_image_on,
 };
 
 /// Scripted transport helpers for tests in higher layers.

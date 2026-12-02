@@ -8,6 +8,7 @@ use openlogi_hid::reprog_controls::BACK_CIDS;
 use openlogi_hid::session::gesture::MainWheelDivert;
 
 use super::*;
+use crate::orchestrator::configured_thumbwheel_inversion;
 use crate::receiver_access::ExclusiveAccessReason;
 use crate::test_support::publish_dpi_mouse;
 
@@ -47,6 +48,50 @@ fn held_wheel_inversion_follows_the_main_wheel_on_its_link() {
     assert!(
         wheel_inverted(&config, &device),
         "the hook reverses from the device-level setting"
+    );
+}
+
+#[test]
+fn configured_thumbwheel_inversion_gates_on_capability_enablement_and_divert() {
+    let mut config = Config::default();
+    config.set_invert_thumbwheel("a", true);
+    let mut device = dev("a", 1, true);
+
+    device.capabilities = Some(Capabilities {
+        thumbwheel: true,
+        thumbwheel_inversion: true,
+        ..Capabilities::default()
+    });
+    assert_eq!(
+        configured_thumbwheel_inversion(&config, &device, false),
+        Some(true)
+    );
+    assert_eq!(
+        configured_thumbwheel_inversion(&config, &device, true),
+        None
+    );
+
+    // Legacy Gestures2 gesture-46 device without 0x2150 has no native inversion write.
+    device.capabilities = Some(Capabilities {
+        thumbwheel: true,
+        thumbwheel_inversion: false,
+        ..Capabilities::default()
+    });
+    assert_eq!(
+        configured_thumbwheel_inversion(&config, &device, false),
+        None
+    );
+
+    // Disabled device writes nothing.
+    device.capabilities = Some(Capabilities {
+        thumbwheel: true,
+        thumbwheel_inversion: true,
+        ..Capabilities::default()
+    });
+    config.set_device_enabled("a", false);
+    assert_eq!(
+        configured_thumbwheel_inversion(&config, &device, false),
+        None
     );
 }
 

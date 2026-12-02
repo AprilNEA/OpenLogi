@@ -151,6 +151,14 @@ pub async fn set_scroll_inversion(route: &DeviceRoute, inverted: bool) -> Result
     device::set_scroll_inversion(&*native_backend(), route, inverted).await
 }
 
+/// Set the native `0x2150` thumb-wheel inversion of the device `route` reaches.
+pub async fn set_thumbwheel_inversion(
+    route: &DeviceRoute,
+    inverted: bool,
+) -> Result<(), WriteError> {
+    device::set_thumbwheel_inversion(&*native_backend(), route, inverted).await
+}
+
 /// Set both scroll-wheel resolution and inversion in one pass.
 pub async fn set_scroll_wheel_mode(
     route: &DeviceRoute,

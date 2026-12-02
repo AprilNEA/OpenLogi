@@ -200,6 +200,10 @@ impl LinkOverrides {
 /// shape on its next save.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(from = "RawDeviceConfig")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "TOML-persisted per-device config DTO; independent boolean settings map to separate TOML keys"
+)]
 pub struct DeviceConfig {
     /// Whether OpenLogi manages this device at all. `false` leaves the device
     /// fully native: no capture session (no HID++ diversion of any control)
@@ -322,6 +326,14 @@ pub struct DeviceConfig {
     /// (default) is the native direction, and is omitted from `config.toml`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub invert_scroll: bool,
+    /// Invert this device's horizontal thumb-wheel scrolling direction: on, the
+    /// agent applies HID++ `0x2150` native wheel inversion when the thumb wheel
+    /// is native, and reverses `HorizontalScrollLeft`/`HorizontalScrollRight`
+    /// in software when diverted (or on legacy `0x6501` gesture-46 mice).
+    /// `false` (default) keeps the native direction and is omitted from
+    /// `config.toml`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub invert_thumbwheel: bool,
     /// Persisted HID++ `0x2121` wheel resolution. `None` leaves the device's
     /// current resolution unmanaged and omits the field from `config.toml`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -511,6 +523,7 @@ impl Default for DeviceConfig {
             camera_stream_mode: None,
             thumbwheel_sensitivity: None,
             invert_scroll: false,
+            invert_thumbwheel: false,
             scroll_resolution: None,
             smooth_wheel: false,
             momentum_scrolling: None,
@@ -623,6 +636,10 @@ where
 /// in the v2 shape.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "deserialization shim mirroring DeviceConfig's independent boolean TOML keys"
+)]
 struct RawDeviceConfig {
     /// Explicit gesture owner (v2.1+). Absent on older configs → `None` → the
     /// owner is inferred during the version-gated migration. A
@@ -673,6 +690,8 @@ struct RawDeviceConfig {
     thumbwheel_sensitivity: Option<ThumbwheelSensitivity>,
     #[serde(default)]
     invert_scroll: bool,
+    #[serde(default)]
+    invert_thumbwheel: bool,
     #[serde(default)]
     scroll_resolution: Option<ScrollResolution>,
     #[serde(default)]
@@ -761,6 +780,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
             camera_stream_mode: raw.camera_stream_mode,
             thumbwheel_sensitivity: raw.thumbwheel_sensitivity,
             invert_scroll: raw.invert_scroll,
+            invert_thumbwheel: raw.invert_thumbwheel,
             scroll_resolution: raw.scroll_resolution,
             smooth_wheel: raw.smooth_wheel,
             momentum_scrolling: raw.momentum_scrolling,

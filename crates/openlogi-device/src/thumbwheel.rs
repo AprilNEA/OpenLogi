@@ -403,7 +403,9 @@ impl Thumbwheel {
         self.set_reporting(status.mode, status.direction).await
     }
 
-    async fn set_reporting(
+    /// Write reporting `mode` and rotation `direction` to the `0x2150`
+    /// feature.
+    pub async fn set_reporting(
         &self,
         mode: ReportingMode,
         direction: WheelDirection,
@@ -427,7 +429,9 @@ pub enum WheelDirection {
 }
 
 impl WheelDirection {
-    fn from_inverted(inverted: bool) -> Self {
+    /// Build a [`WheelDirection`] from whether inversion is active.
+    #[must_use]
+    pub const fn from_inverted(inverted: bool) -> Self {
         if inverted {
             Self::Inverted
         } else {

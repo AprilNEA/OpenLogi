@@ -182,6 +182,11 @@ pub struct CaptureSpec {
     /// Divert the thumb wheel over `0x2150`, or Gestures2 gesture 46 on a
     /// device without it (rotation rebind / sensitivity / click bound).
     pub capture_thumbwheel: bool,
+    /// Native `0x2150` rotation sign to restore when tearing down to
+    /// [`ReportingMode::Native`](crate::thumbwheel::ReportingMode::Native),
+    /// overriding the direction read before diverting. `None` preserves the
+    /// direction found before arming.
+    pub thumbwheel_native_direction: Option<crate::thumbwheel::WheelDirection>,
     /// Gesture-source CIDs ([`GESTURE_SOURCE_BUTTONS`] members) to divert
     /// with raw-XY — one per source in gesture mode; empty when no HID++
     /// control gestures. A control without raw XY is diverted plainly and
