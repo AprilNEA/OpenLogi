@@ -146,7 +146,7 @@ fn process_id(window: HWND) -> Option<i32> {
     i32::try_from(pid).ok().filter(|pid| *pid > 0)
 }
 
-fn window_target(window: HWND) -> Option<PointerTarget> {
+pub(super) fn window_target(window: HWND) -> Option<PointerTarget> {
     Some(PointerTarget::Window {
         process_id: process_id(window)?,
         window_id: window as usize as u64,
