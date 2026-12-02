@@ -254,9 +254,9 @@ use windows::normalize_collection_path;
 ///   The HID++ interface splits its reports into sibling collections on
 ///   `0xFF43`: `0x0701` short, `0x0702` long, `0x0704` very long. The node
 ///   macOS and Linux open is the whole interface, which carries the short
-///   report too, so it is not long-only. Windows pairs a short sibling only on
-///   `0xFF00 / 0x0001`, so there the channel reports no short endpoint and the
-///   `hidpp` channel widens shorts to long.
+///   report too, so it is not long-only. Windows gives each collection its own
+///   handle, so it pairs the `0x0701` sibling as the short endpoint: the mic
+///   sends its error replies there.
 ///
 /// `long_only` marks a transport that exposes *only* the long report — no
 /// short-report (`0x10`) collection — so short HID++ requests must be
