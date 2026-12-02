@@ -308,7 +308,15 @@ impl PostWait {
 /// cancellation, posting acknowledgement, or worker exit. Confirmation stays
 /// detached; a canceled but stuck worker retains its single-flight lease.
 pub(super) fn spawn_ordered(work: impl FnOnce(PostGate) + Send + 'static) -> Result<(), Failure> {
-    let (gate, wait) = PostGate::new(Instant::now() + PREPARATION_TIMEOUT);
+    spawn_ordered_within(PREPARATION_TIMEOUT, work)
+}
+
+/// [`spawn_ordered`] with an explicit preparation bound.
+fn spawn_ordered_within(
+    timeout: Duration,
+    work: impl FnOnce(PostGate) + Send + 'static,
+) -> Result<(), Failure> {
+    let (gate, wait) = PostGate::new(Instant::now() + timeout);
     let worker = std::thread::Builder::new()
         .name("openlogi-spaces".into())
         .spawn(move || work(gate))
@@ -319,16 +327,19 @@ pub(super) fn spawn_ordered(work: impl FnOnce(PostGate) + Send + 'static) -> Res
     match wait.wait(Instant::now()) {
         Err(Failure::TimedOut) => {
             stall_unfinished_preparation();
-            // A worker that unwinds before the stall mark is set leaves
-            // `StalledPreparation` with nobody left to clear it. Join on a helper
-            // thread so the caller returns while gestures stay blocked only
-            // until that worker actually exits.
-            let _ = std::thread::Builder::new()
+            // The joiner is the stall's only clearer, so a worker that exits
+            // before or after the mark is set frees gestures exactly once.
+            let joiner = std::thread::Builder::new()
                 .name("openlogi-spaces-stall".into())
                 .spawn(move || {
                     let _ = worker.join();
                     clear_stalled_preparation();
                 });
+            if let Err(error) = joiner {
+                // Cancellation already won, so the worker can no longer post.
+                tracing::warn!(%error, "Space switch stall joiner unavailable");
+                clear_stalled_preparation();
+            }
             Err(Failure::TimedOut)
         }
         other => other,
@@ -521,15 +532,27 @@ pub(super) fn desktop_switch_phase_for_test() -> DesktopSwitchPhase {
     load_desktop_switch_phase()
 }
 
+/// Serialises every test that drives the process-wide desktop-switch phase.
 #[cfg(test)]
-#[expect(
-    dead_code,
-    reason = "exercised by the macOS post-slot wait regression test"
-)]
-pub(super) fn seize_posting_slot_for_test() -> SwitchSession {
+static DESKTOP_SWITCH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Lock the desktop-switch phase for one test and reset it to `Idle`.
+#[cfg(test)]
+pub(super) fn lock_desktop_switch_for_test() -> std::sync::MutexGuard<'static, ()> {
+    let guard = DESKTOP_SWITCH_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     reset_desktop_switch_for_test();
+    guard
+}
+
+/// Hold the posting slot as an in-flight post would, under the test lock.
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+pub(super) fn seize_posting_slot_for_test() -> (std::sync::MutexGuard<'static, ()>, SwitchSession) {
+    let guard = lock_desktop_switch_for_test();
     DESKTOP_SWITCH_PHASE.store(DesktopSwitchPhase::Posting as u8, Ordering::Release);
-    SwitchSession
+    (guard, SwitchSession)
 }
 
 #[cfg(test)]

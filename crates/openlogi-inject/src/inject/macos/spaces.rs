@@ -36,7 +36,7 @@ use objc2_foundation::{
 use super::super::DesktopSwitch;
 use super::super::space_switch::{
     self, Backend, DesktopSwitchClock, Direction, Failure, Pace, PostGate, SlideFrame, SlidePhase,
-    SpaceState, SwitchSession, claim_desktop_switch, clear_stalled_preparation, confirmation_wake,
+    SpaceState, SwitchSession, claim_desktop_switch, confirmation_wake,
 };
 use super::{app_services, app_services_symbol};
 
@@ -88,7 +88,6 @@ fn start(direction: Direction) {
     };
     let result = space_switch::spawn_ordered(move |gate| {
         autoreleasepool(|_| {
-            let _stalled = StalledRecovery;
             let result = Native::new(display_id, switch)
                 .and_then(|mut native| space_switch::run(&mut native, direction, gate));
             match result {
@@ -120,17 +119,6 @@ fn start(direction: Direction) {
         }
         Err(error) => tracing::warn!(?error, "Space switch preparation failed — no retry"),
         Ok(()) => {}
-    }
-}
-
-struct StalledRecovery;
-
-impl Drop for StalledRecovery {
-    fn drop(&mut self) {
-        // Only a worker that timed out leaves `StalledPreparation`; `spawn_ordered`
-        // marks that phase on the preparation path. Do not transition
-        // `PostingPreparing` here — another gesture may already hold it.
-        clear_stalled_preparation();
     }
 }
 

@@ -1,18 +1,13 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
-use std::sync::{Mutex, mpsc};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use super::*;
 
-static DESKTOP_SWITCH_TEST_LOCK: Mutex<()> = Mutex::new(());
-
 fn with_desktop_switch_tests(f: impl FnOnce()) {
-    let _guard = DESKTOP_SWITCH_TEST_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    reset_desktop_switch_for_test();
+    let _guard = lock_desktop_switch_for_test();
     f();
 }
 
@@ -92,6 +87,7 @@ fn neighbors_use_display_order_not_numeric_ids_and_do_not_wrap() {
 
 #[test]
 fn boundary_or_invalid_snapshot_never_posts() {
+    let _lock = lock_desktop_switch_for_test();
     let mut invalid = state(7);
     invalid.ordered.push(7);
     for snapshot in [invalid, state(0), state(999)] {
@@ -112,6 +108,7 @@ fn boundary_or_invalid_snapshot_never_posts() {
 
 #[test]
 fn synchronous_completion_before_wait_is_not_lost() {
+    let _lock = lock_desktop_switch_for_test();
     let mut backend = Fake::new([state(7), state(7), state(91)]);
     let events = Rc::clone(&backend.events);
     assert_eq!(
@@ -125,6 +122,7 @@ fn synchronous_completion_before_wait_is_not_lost() {
 
 #[test]
 fn unrelated_notification_is_not_success_and_final_query_handles_missed_notification() {
+    let _lock = lock_desktop_switch_for_test();
     let mut backend = Fake::new([state(7), state(7), state(7), state(7), state(42)]);
     assert_eq!(
         run_test(&mut backend, Direction::Next, PostGate::for_test()),
@@ -136,6 +134,7 @@ fn unrelated_notification_is_not_success_and_final_query_handles_missed_notifica
 
 #[test]
 fn timeout_never_resends() {
+    let _lock = lock_desktop_switch_for_test();
     let stuck = std::iter::repeat_n(state(7), 150).collect::<Vec<_>>();
     let mut backend = Fake::new(stuck);
     assert_eq!(
@@ -147,6 +146,7 @@ fn timeout_never_resends() {
 
 #[test]
 fn preparation_race_follows_the_newest_space_instead_of_abandoning() {
+    let _lock = lock_desktop_switch_for_test();
     // A previous switch was still settling: its Space change must re-target this
     // gesture, not cancel it.
     let mut backend = Fake::new([state(7), state(91), state(7)]);
@@ -172,6 +172,7 @@ fn preparation_race_follows_the_newest_space_instead_of_abandoning() {
 
 #[test]
 fn wrong_display_topology_change_or_opposite_switch_is_not_success() {
+    let _lock = lock_desktop_switch_for_test();
     let mut other = state(42);
     other.display = "first-display".into();
     let mut reordered = state(42);
@@ -188,6 +189,7 @@ fn wrong_display_topology_change_or_opposite_switch_is_not_success() {
 
 #[test]
 fn native_failure_stops_without_keyboard_fallback() {
+    let _lock = lock_desktop_switch_for_test();
     let mut backend = Fake::new([state(7), state(7)]);
     backend.post_result = Err(Failure::PostFailed);
     assert_eq!(
@@ -215,6 +217,7 @@ fn only_one_transaction_can_run_and_drop_releases_the_slot() {
 
 #[test]
 fn dispatch_returns_after_posting_without_waiting_for_confirmation() {
+    let _lock = lock_desktop_switch_for_test();
     let (did_post, posted) = mpsc::channel();
     let (confirm, confirmation) = mpsc::channel();
     let (finished, finish) = mpsc::channel();
@@ -236,6 +239,7 @@ fn dispatch_returns_after_posting_without_waiting_for_confirmation() {
 
 #[test]
 fn early_exit_releases_the_caller_without_acknowledging_a_post() {
+    let _lock = lock_desktop_switch_for_test();
     for snapshot in [state(42), state(0)] {
         let (finished, finish) = mpsc::channel();
         spawn_ordered(move |gate| {
@@ -352,6 +356,42 @@ fn worker_exit_before_timeout_mark_does_not_disable_gestures() {
         assert!(
             claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).is_some(),
             "session drop must not permanently disable gestures"
+        );
+    });
+}
+
+fn wait_for_idle() -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if desktop_switch_phase_for_test() == DesktopSwitchPhase::Idle {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    false
+}
+
+#[test]
+fn timed_out_worker_exit_restores_idle_without_worker_cleanup() {
+    with_desktop_switch_tests(|| {
+        let session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        let (release, hold) = mpsc::channel::<()>();
+        let result = spawn_ordered_within(Duration::from_millis(10), move |gate| {
+            let _ = hold.recv_timeout(Duration::from_secs(5));
+            drop(gate);
+        });
+        assert_eq!(result, Err(Failure::TimedOut));
+        drop(session);
+        assert_eq!(
+            desktop_switch_phase_for_test(),
+            DesktopSwitchPhase::StalledPreparation
+        );
+        assert!(claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).is_none());
+        drop(release);
+        assert!(
+            wait_for_idle(),
+            "a timed-out worker must not disable gestures"
         );
     });
 }
@@ -481,6 +521,7 @@ impl DesktopSwitchClock for TestClock {
 
 #[test]
 fn silent_switch_confirms_on_poll() {
+    let _lock = lock_desktop_switch_for_test();
     let confirmation_timeout = Duration::from_secs(2);
     let poll = confirmation_wake(confirmation_timeout);
     let mut backend = Fake::new([state(7), state(7), state(7), state(7), state(42)]);
@@ -502,6 +543,7 @@ fn silent_switch_confirms_on_poll() {
 
 #[test]
 fn posting_wins_cancellation_and_acknowledges_only_after_both_phases() {
+    let _lock = lock_desktop_switch_for_test();
     let deadline = Instant::now() + Duration::from_secs(60);
     let (gate, wait) = PostGate::new(deadline);
     let (events, sequence) = mpsc::channel();
@@ -527,6 +569,7 @@ fn posting_wins_cancellation_and_acknowledges_only_after_both_phases() {
 
 #[test]
 fn dropped_or_panicking_worker_releases_waiter_without_false_acknowledgement() {
+    let _lock = lock_desktop_switch_for_test();
     let (gate, wait) = PostGate::new(Instant::now() + Duration::from_secs(60));
     // Dropping the unstarted job is also what a failed thread spawn does.
     drop(gate);

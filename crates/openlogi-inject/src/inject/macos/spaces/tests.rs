@@ -21,7 +21,7 @@ impl DesktopSwitchClock for StepClock {
 
 #[test]
 fn acquire_post_slot_expires_when_the_previous_post_never_finishes() {
-    let _posting = space_switch::seize_posting_slot_for_test();
+    let (_lock, _posting) = space_switch::seize_posting_slot_for_test();
     let start = Instant::now();
     let clock = StepClock {
         now: Cell::new(start),
