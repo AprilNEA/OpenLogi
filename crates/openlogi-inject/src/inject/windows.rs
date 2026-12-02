@@ -550,13 +550,16 @@ fn combo_inputs(
 
 fn combo_modifiers(combo: &KeyCombo) -> Vec<u16> {
     let mut modifiers = Vec::new();
-    if combo.has_command() {
+    let control = combo.physical_keys().has_control();
+    // Portable Cmd has historically been pressed before Shift, explicit Ctrl after.
+    let control_first = control && combo.has_command();
+    if control_first {
         modifiers.push(VK_CONTROL);
     }
     if combo.has_shift() {
         modifiers.push(VK_SHIFT);
     }
-    if combo.has_control() && !modifiers.contains(&VK_CONTROL) {
+    if control && !control_first {
         modifiers.push(VK_CONTROL);
     }
     if combo.has_option() {

@@ -791,3 +791,5 @@ example, `right_option`). In a chord such as `Ctrl+Space`, either Control key
 records the same binding. Recorded chords list modifiers in Ctrl, Alt, Shift,
 Super order. On macOS the ring displays the Super key as Command, including
 Left Command and Right Command when recorded alone. Function keys can be recorded alone.
+An enabled ring rejects a shortcut already used in another slot of the same
+layout, including `Cmd+K` and `Super+K` on macOS or `Cmd+K` and `Ctrl+K` on Windows.

@@ -309,16 +309,12 @@ fn held_keys(combo: &KeyCombo, held: HeldKeys) -> Vec<HeldKey> {
 /// holds.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn held_keys_for_modifiers(mods: Modifiers) -> Vec<HeldKey> {
+    let mods = mods.resolve_primary();
     let mut keys = Vec::with_capacity(4);
     #[cfg(target_os = "macos")]
-    if mods.contains(Modifiers::COMMAND) || mods.contains(Modifiers::SUPER) {
+    if mods.contains(Modifiers::SUPER) {
         keys.push(HeldKey::Command);
     }
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    if mods.contains(Modifiers::COMMAND) || mods.contains(Modifiers::CONTROL) {
-        keys.push(HeldKey::Control);
-    }
-    #[cfg(target_os = "macos")]
     if mods.contains(Modifiers::CONTROL) {
         keys.push(HeldKey::Control);
     }

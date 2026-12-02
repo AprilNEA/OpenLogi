@@ -70,7 +70,7 @@ impl MenuShortcut {
             key: combo.key().ascii_char()?.to_string(),
             modifiers: Modifiers {
                 // Super is Command on macOS.
-                command: combo.has_command() || combo.has_super(),
+                command: combo.physical_keys().has_super(),
                 shift: combo.has_shift(),
                 option: combo.has_option(),
                 control: combo.has_control(),

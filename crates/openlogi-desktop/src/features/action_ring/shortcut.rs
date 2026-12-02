@@ -272,16 +272,19 @@ impl ShortcutEditor {
                 Some("action_ring.shortcut_needs_modifier")
             }
             Ok(chord) => {
-                let action = Action::CustomShortcut(chord);
+                let keys = chord.physical_keys();
                 let duplicate = ring.enabled
-                    && layout
-                        .slots
-                        .iter()
-                        .any(|(other, entry)| *other != slot && entry.action() == &action);
+                    && layout.slots.iter().any(|(other, entry)| {
+                        *other != slot
+                            && matches!(
+                                entry.action(),
+                                Action::CustomShortcut(bound) if bound.physical_keys() == keys
+                            )
+                    });
                 if duplicate {
                     Some("action_ring.shortcut_already_used")
                 } else {
-                    self.commit(action, cx);
+                    self.commit(Action::CustomShortcut(chord), cx);
                     None
                 }
             }

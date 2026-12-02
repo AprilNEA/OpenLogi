@@ -224,6 +224,13 @@ impl KeyCombo {
         Self { modifiers, key }
     }
 
+    /// The physical chord this host plays. Use this for comparing bindings on
+    /// this machine; keep the original chord when saving portable config.
+    #[must_use]
+    pub const fn physical_keys(&self) -> Self {
+        Self::from_keys(self.modifiers.resolve_primary(), self.key)
+    }
+
     /// Display the recorded physical keys using the host's keycap names.
     pub(super) fn custom_shortcut_label(&self) -> String {
         if cfg!(target_os = "macos") {
@@ -232,19 +239,19 @@ impl KeyCombo {
                 0xe7 => "Right Command".to_owned(),
                 _ => self.rendered_key(),
             };
-            self.format_custom_shortcut(Modifiers::SUPER | Modifiers::COMMAND, "Command", key)
+            self.physical_keys().format_custom_shortcut("Command", key)
         } else {
             self.portable_custom_shortcut_label()
         }
     }
 
     fn portable_custom_shortcut_label(&self) -> String {
-        self.format_custom_shortcut(Modifiers::SUPER, "Super", self.rendered_key())
+        self.format_custom_shortcut("Super", self.rendered_key())
     }
 
-    fn format_custom_shortcut(&self, logo_keys: Modifiers, logo_name: &str, key: String) -> String {
-        let prefix = self.modifiers.difference(logo_keys).rendered_label();
-        match (prefix, self.modifiers.intersects(logo_keys)) {
+    fn format_custom_shortcut(&self, logo_name: &str, key: String) -> String {
+        let prefix = self.modifiers.difference(Modifiers::SUPER).rendered_label();
+        match (prefix, self.has_super()) {
             (Some(prefix), true) => format!("{prefix}+{logo_name}+{key}"),
             (Some(prefix), false) => format!("{prefix}+{key}"),
             (None, true) => format!("{logo_name}+{key}"),
@@ -471,6 +478,21 @@ fn parse_key(token: &str) -> Result<KeyboardUsage, KeyComboParseError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_keys_preserve_sides_and_other_modifiers() {
+        let keys = |text: &str| text.parse::<KeyCombo>().unwrap().physical_keys();
+        let (primary, other) = if cfg!(target_os = "macos") {
+            ("Super", "Ctrl")
+        } else {
+            ("Ctrl", "Super")
+        };
+        assert_eq!(keys("Cmd+Shift+K"), keys(&format!("Cmd+{primary}+Shift+K")));
+        assert_ne!(keys("Cmd+K"), keys(&format!("{other}+K")));
+        assert_ne!(keys("Cmd+K"), keys("Cmd+Shift+K"));
+        assert_ne!(keys("Cmd+K"), keys("Cmd+L"));
+        assert_ne!(keys("left_super"), keys("right_super"));
+    }
 
     #[test]
     #[cfg(target_os = "macos")]

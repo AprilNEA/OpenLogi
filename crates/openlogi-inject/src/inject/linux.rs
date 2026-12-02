@@ -786,7 +786,7 @@ pub(super) fn device_node() -> Option<std::path::PathBuf> {
 /// Order is canonical: Ctrl → Shift → Alt.
 fn modifiers_to_keycodes(combo: &openlogi_core::binding::KeyCombo) -> Vec<KeyCode> {
     let mut modifiers = Vec::new();
-    if combo.has_command() || combo.has_control() {
+    if combo.physical_keys().has_control() {
         modifiers.push(KeyCode::KEY_LEFTCTRL);
     }
     if combo.has_shift() {

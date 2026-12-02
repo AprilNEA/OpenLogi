@@ -190,3 +190,54 @@ fn pencil_commits_only_the_current_recording(cx: &mut TestAppContext) {
     assert_display(cx, "right_option");
     assert_top_slot(cx, &Action::CustomShortcut("right_option".parse().unwrap()));
 }
+
+#[gpui::test]
+fn recording_rejects_a_platform_alias_in_another_slot(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let state = cx.new(|_| crate::state::tests::state_with_a_known_mouse());
+        AppState::set_global(state, cx);
+        let slot = ActionRingSlot::Top;
+        let original = Action::CustomShortcut("F8".parse().unwrap());
+        super::super::editor::commit_slot(slot, Some(original.clone()), cx);
+        super::super::editor::commit_slot(
+            ActionRingSlot::Bottom,
+            Some(Action::CustomShortcut("Cmd+K".parse().unwrap())),
+            cx,
+        );
+        let layout = AppState::try_read(cx).unwrap().current_action_ring_layout();
+        let scope = Scope::for_entry(slot, layout.slots.get(&slot), cx).unwrap();
+        let editor = cx.new(|_| ShortcutEditor::new(scope));
+        let (alias, distinct) = if cfg!(target_os = "macos") {
+            ("Super+K", "Ctrl+K")
+        } else {
+            ("Ctrl+K", "Super+K")
+        };
+        editor.update(cx, |editor, cx| {
+            editor.finish(Ok(alias.parse().unwrap()), cx);
+        });
+        assert_eq!(
+            editor.read(cx).error,
+            Some("action_ring.shortcut_already_used")
+        );
+        assert_eq!(
+            AppState::try_read(cx)
+                .unwrap()
+                .current_action_ring_layout()
+                .slots[&slot]
+                .action(),
+            &original
+        );
+
+        let distinct: openlogi_core::binding::KeyCombo = distinct.parse().unwrap();
+        editor.update(cx, |editor, cx| editor.finish(Ok(distinct.clone()), cx));
+        assert_eq!(editor.read(cx).error, None);
+        assert_eq!(
+            AppState::try_read(cx)
+                .unwrap()
+                .current_action_ring_layout()
+                .slots[&slot]
+                .action(),
+            &Action::CustomShortcut(distinct)
+        );
+    });
+}
