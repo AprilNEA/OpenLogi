@@ -256,6 +256,25 @@ fn an_ended_run_leaves_the_next_run_alone() {
 }
 
 #[test]
+fn ending_a_run_after_a_successor_was_admitted_keeps_the_successor() {
+    let queue = Queue::new();
+    let mut ended = start(&queue, DISPLAY);
+    // The worker frees the queue, then a press admits a successor before
+    // the old run records its end.
+    let _ = queue.transition(&Transition::TakeStep);
+    let mut successor = start(&queue, DISPLAY);
+    assert_eq!(press(&queue, DISPLAY, Direction::Next), Some(Busy::Queued));
+    ended.retire();
+    drop(ended);
+    assert_eq!(
+        press(&queue, OTHER_DISPLAY, Direction::Next),
+        Some(Busy::Skipped),
+        "the successor still owns the queue"
+    );
+    assert_eq!(successor.next(), Some(Direction::Next));
+}
+
+#[test]
 fn dropping_a_run_discards_its_queued_steps() {
     let queue = Queue::new();
     let run = start(&queue, DISPLAY);

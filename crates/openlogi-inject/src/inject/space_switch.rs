@@ -502,9 +502,16 @@ impl Run<'_> {
             return None;
         };
         if end {
-            *self = Self::Ended;
+            self.retire();
         }
         step
+    }
+
+    /// Mark the run ended after `TakeStep` already freed the queue. The old
+    /// `Active` must not drop, or its release would clear a successor
+    /// admitted since the queue was freed.
+    fn retire(&mut self) {
+        std::mem::forget(std::mem::replace(self, Self::Ended));
     }
 
     fn release_active(queue: &Queue) {
