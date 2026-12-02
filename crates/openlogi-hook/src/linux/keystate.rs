@@ -1,6 +1,6 @@
 //! One invocation-scoped snapshot from the compositor, without a keyboard surface.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use wayland_client::protocol::{wl_callback, wl_registry};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
@@ -18,7 +18,7 @@ pub(crate) fn held_modifiers() -> Option<KeyModifiers> {
 fn query(conn: &Connection) -> Option<KeyModifiers> {
     let mut queue = conn.new_event_queue();
     let _registry = conn.display().get_registry(&queue.handle(), ());
-    let deadline = Instant::now() + Duration::from_millis(150);
+    let deadline = Instant::now() + crate::MODIFIER_QUERY_TIMEOUT;
     let mut snapshot = Snapshot::default();
     let mut sync = |s: &mut Snapshot| {
         timed_roundtrip(conn, &mut queue, s, deadline, |s| &mut s.sync_done).then_some(())
