@@ -1,7 +1,9 @@
 //! Assets (device-image cache) settings page.
 
+use crate::ui::theme::FocusRingStyle as _;
+use crate::ui::theme::PressableStyle as _;
 use crate::ui::theme::Typography as _;
-use gpui_base::Button as BaseButton;
+use gpui_kit::base::Button as BaseButton;
 use std::time::Duration;
 
 use crate::ui::components::control_select;
@@ -194,13 +196,16 @@ pub(super) fn cache_size_description() -> SharedString {
 }
 
 /// A small bordered text button matching the permission rows' "Open" control.
-fn action_button(
-    id: &'static str,
+pub(super) fn action_button(
+    id: impl Into<SharedString>,
     label: SharedString,
     pal: Palette,
     on_click: impl Fn(&mut App) + 'static,
 ) -> impl IntoElement {
-    BaseButton::new(id)
+    let id = id.into();
+    let selector = id.clone();
+    BaseButton::new(id.clone())
+        .debug_selector(move || selector.to_string())
         .accessibility_label(label.clone())
         .flex_shrink_0()
         .px_2()
@@ -211,8 +216,8 @@ fn action_button(
         .text_caption()
         .cursor_pointer()
         .bg(pal.control)
-        .hover(move |s| s.bg(pal.control_hover))
-        .focus_visible(move |s| s.bg(pal.control_hover))
+        .pressable_fill(false, pal)
+        .focus_visible(move |s| s.focus_ring(pal))
         .child(label)
         .on_click(move |_, _, cx| on_click(cx))
 }

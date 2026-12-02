@@ -147,7 +147,7 @@ pub(super) struct Frame {
 }
 
 impl RingView {
-    /// The panel, `edge` pixels square (see [`super::panel_edge`]). Below
+    /// The panel, `edge` pixels square (see [`super::look::panel_edge`]). Below
     /// [`DESIGN_EDGE`] the whole layout scales down with it: slot radius,
     /// pills, hub and the ambient field alike. It takes the background click
     /// itself so the stock root handler never closes without the exit.
@@ -293,7 +293,7 @@ fn slot_element(
                     .child(caption),
             )
             .on_hover(cx.listener(move |this, hovered, _, cx| {
-                this.hover(slot, *hovered, cx);
+                this.hover_slot(slot, *hovered, cx);
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();

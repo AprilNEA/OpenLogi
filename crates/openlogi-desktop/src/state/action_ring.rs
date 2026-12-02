@@ -1,7 +1,8 @@
 //! Actions Ring settings and editor scope for the selected device.
 
 use openlogi_core::binding::{
-    ActionRingConfig, ActionRingIcon, ActionRingLayout, ActionRingSlot, ActionRingTheme, RingAction,
+    ActionRingConfig, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot,
+    ActionRingTheme, RingAction,
 };
 
 use super::events::StateEvents;
@@ -14,8 +15,7 @@ impl AppState {
     pub fn current_action_ring(&self) -> ActionRingConfig {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(|key| self.config.action_ring(key))
-            .unwrap_or_default()
+            .map_or_else(Default::default, |key| self.config.action_ring(key))
     }
 
     /// Application profile open in the Actions Ring editor, or `None` for the
@@ -174,6 +174,22 @@ impl AppState {
         self.config
             .edit(|config| config.set_action_ring_haptics(&key, enabled));
         self.persist_and_reload("Actions Ring haptics");
+        events
+    }
+
+    /// Set how large the active device's ring is drawn.
+    pub fn commit_action_ring_size(&mut self, size: ActionRingSize) -> StateEvents {
+        let events = self.for_current_device(StateEvent::BindingsChanged);
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        self.config
+            .edit(|config| config.set_action_ring_size(&key, size));
+        self.persist_and_reload("Actions Ring size");
         events
     }
 

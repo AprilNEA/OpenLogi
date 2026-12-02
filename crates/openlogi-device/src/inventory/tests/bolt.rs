@@ -34,7 +34,7 @@ fn bolt_probe_is_complete_when_count_matches_readable_slots() {
 }
 
 #[test]
-fn bolt_probe_suppresses_offline_duplicate_pairing_slot() {
+fn bolt_probe_publishes_offline_duplicate_pairing_slot() {
     let unit_id = [0x4e, 0x51, 0x01, 0xc4];
     let probe = assemble_bolt_probe(
         bolt_receiver_info(),
@@ -48,18 +48,22 @@ fn bolt_probe_suppresses_offline_duplicate_pairing_slot() {
     assert_eq!(
         probe.verdict,
         ProbeVerdict::Healthy { complete: true },
-        "deduplication must not make a complete walk unhealthy"
+        "every readable slot keeps the probe healthy"
     );
-    assert_eq!(paired_slots(&probe), vec![2], "the online slot wins");
+    assert_eq!(
+        paired_slots(&probe),
+        vec![2, 3],
+        "Settings → Receivers must see both occupied slots"
+    );
     assert_eq!(
         probe.outcomes.len(),
         2,
-        "both raw slots still contribute their cache outcome"
+        "one cache outcome per readable slot"
     );
 }
 
 #[test]
-fn bolt_probe_replaces_earlier_offline_duplicate_with_online_slot() {
+fn bolt_probe_keeps_earlier_offline_duplicate_before_online_slot() {
     let unit_id = [0x4e, 0x51, 0x01, 0xc4];
     let probe = assemble_bolt_probe(
         bolt_receiver_info(),
@@ -72,8 +76,8 @@ fn bolt_probe_replaces_earlier_offline_duplicate_with_online_slot() {
 
     assert_eq!(
         paired_slots(&probe),
-        vec![3],
-        "a later online slot replaces the stale route"
+        vec![2, 3],
+        "both slots stay in the inventory the GUI folds"
     );
 }
 
@@ -124,8 +128,8 @@ fn bolt_probe_is_incomplete_when_a_counted_slot_is_unreadable() {
     );
     assert_eq!(
         probe.verdict,
-        ProbeVerdict::Failed,
-        "an incomplete Bolt walk is not authoritative"
+        ProbeVerdict::Partial,
+        "an incomplete Bolt walk is not authoritative, but the receiver answered"
     );
 }
 
@@ -200,6 +204,10 @@ fn bolt_receiver_node(tag: &str) -> NodeInfo {
 /// Timeouts shrunk to test scale, in the production proportions: the slot
 /// probe and the drain fit the receiver budget with room, and the register
 /// lock wait is long enough for a holder to release inside it.
+///
+/// The room is 400 ms, which one scheduling stall on a loaded CI runner can
+/// take (#2414). A test that checks what the probe assembled, not when it
+/// gives up, widens `receiver` well past the silent slot's wait.
 fn quick_timeouts() -> ProbeTimeouts {
     ProbeTimeouts {
         register_lock: Duration::from_secs(2),
@@ -491,7 +499,10 @@ fn bolt_receiver_with_a_two_chunk_codename(request: &[u8]) -> Option<Vec<u8>> {
 #[tokio::test]
 async fn a_bolt_slot_without_a_marketing_name_reads_both_codename_chunks() {
     let info = bolt_receiver_node("two-chunk-codename");
-    let timeouts = quick_timeouts();
+    let timeouts = ProbeTimeouts {
+        receiver: Duration::from_secs(3),
+        ..quick_timeouts()
+    };
     let (raw, _handle) =
         ScriptedRawHidChannel::with_responder(bolt_receiver_with_a_two_chunk_codename);
     let channel = scripted_channel(raw.presenting_as(BOLT_RECEIVER_PID)).await;
@@ -517,7 +528,10 @@ async fn a_bolt_slot_without_a_marketing_name_reads_both_codename_chunks() {
 #[tokio::test]
 async fn a_bolt_slot_is_named_by_its_marketing_name_over_the_truncated_register() {
     let info = bolt_receiver_node("truncated-codename");
-    let timeouts = quick_timeouts();
+    let timeouts = ProbeTimeouts {
+        receiver: Duration::from_secs(3),
+        ..quick_timeouts()
+    };
     let (raw, _handle) =
         ScriptedRawHidChannel::with_responder(bolt_receiver_with_a_truncated_codename);
     let channel = scripted_channel(raw.presenting_as(BOLT_RECEIVER_PID)).await;

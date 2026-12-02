@@ -1,4 +1,6 @@
-//! What each Actions Ring theme looks like at rest: sizes, colours and fills.
+//! What each fork Actions Ring theme looks like at rest: sizes, colours and
+//! fills. `Classic` is the upstream ring, which keeps its own constants in the
+//! overlay's `ring.rs`.
 //!
 //! The overlay draws the ring and the settings app draws a still preview of
 //! it beside the slot editor. Both read this module, so the preview cannot
@@ -7,16 +9,7 @@
 
 use gpui::{Background, BoxShadow, Hsla, linear_color_stop, linear_gradient, px, rgba};
 
-use crate::color;
-
-const fn neutral(lightness: f32, alpha: f32) -> Hsla {
-    Hsla {
-        h: 0.0,
-        s: 0.0,
-        l: lightness,
-        a: alpha,
-    }
-}
+use crate::color::{self, neutral};
 
 /// The outline of a slot that holds no action. No theme draws one: the ring
 /// hides empty slots, and only the editor's preview shows them, as a neutral
@@ -49,50 +42,6 @@ fn shadow(x: f32, y: f32, blur: f32, spread: f32, color: u32) -> BoxShadow {
 
 fn inset(x: f32, y: f32, blur: f32, color: u32) -> BoxShadow {
     shadow(x, y, blur, 0.0, color).inset()
-}
-
-/// The classic disc of round icon slots.
-pub mod classic {
-    use super::{Hsla, color, neutral};
-
-    /// The disc's edge, which is also its window's.
-    pub const PANEL_SIZE: f32 = 360.0;
-    /// How far the dark disc sits inside the panel's edge.
-    pub const DISC_INSET: f32 = 18.0;
-    pub const SLOT_SIZE: f32 = 54.0;
-    /// Distance from the panel's centre to each slot's centre.
-    pub const RADIUS: f32 = 122.0;
-    pub const SLOT_GLYPH: f32 = 22.0;
-    pub const CANCEL_SIZE: f32 = 48.0;
-    pub const CANCEL_GLYPH_SIZE: f32 = 20.0;
-    /// Where the hovered slot's label sits below the panel's centre, and how
-    /// wide it may run.
-    pub const LABEL_OFFSET: f32 = 34.0;
-    pub const LABEL_WIDTH: f32 = 160.0;
-
-    /// The ring's own neutral scale. It floats over whatever is on the
-    /// desktop, so unlike the settings app it cannot take its surfaces from
-    /// the OS appearance — it commits to a dark panel and rides its own
-    /// contrast. Only the accent is shared with the app.
-    pub const PANEL: Hsla = neutral(0.06, 0.82);
-    pub const SLOT_RESTING: Hsla = neutral(0.16, 0.98);
-    pub const CANCEL_RESTING: Hsla = neutral(0.20, 0.98);
-    pub const GLYPH: Hsla = neutral(0.98, 1.0);
-    pub const LABEL: Hsla = neutral(0.94, 1.0);
-    pub const CANCEL_GLYPH: Hsla = neutral(0.82, 1.0);
-
-    /// The selected slot's fill: the accent deepened for the dark panel, as
-    /// the brand lightness sits too close to the white glyph it carries.
-    #[must_use]
-    pub fn selected_fill() -> Hsla {
-        color::accent_at_lightness(0.48)
-    }
-
-    /// The ring around the selected slot, lifted against the deepened fill.
-    #[must_use]
-    pub fn selected_border() -> Hsla {
-        color::accent_at_lightness(0.78)
-    }
 }
 
 /// Captioned pills around a hub, over thin HUD tracks.

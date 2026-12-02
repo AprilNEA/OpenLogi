@@ -7,13 +7,15 @@
 mod foreground;
 mod grant;
 pub(crate) mod pointer;
+pub(crate) mod probe;
 mod secure_input;
 mod sender;
+mod senderless_button;
 mod translate;
 mod watchdog;
 
+use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -39,11 +41,12 @@ use foreground::observe_frontmost_application;
 pub(crate) use foreground::{frontmost_safari_pid, watch_frontmost_application_activations};
 use grant::{ProbeCue, can_filter_events};
 pub(crate) use secure_input::{secure_input_app, secure_input_enabled};
+use senderless_button::SenderlessButtonResolver;
 use translate::{VERTICAL, translate, translate_key};
 use watchdog::{
     CALLBACK_POLL_INTERVAL, CallbackActivity, CallbackWatchdog, LIFECYCLE_POLL_INTERVAL,
     LifecycleDecision, LifecycleExitReason, LifecycleObservation, LifecycleWatchdog, PowerEpoch,
-    RearmBudget, TapPhase, WatchdogSignals,
+    RearmBudget, TapPhase, Transition, WatchdogSignals,
 };
 
 /// Everything `Hook` needs to control the background thread.
@@ -111,7 +114,7 @@ impl HookBackend for Backend {
             {
                 Ok(thread) => thread,
                 Err(error) => {
-                    signals.set_phase(TapPhase::ThreadExited);
+                    signals.publish(Transition::SpawnFailed);
                     lifecycle_watchdog.thread().unpark();
                     let _ = lifecycle_watchdog.join();
                     return Err(HookError::MacOsTap(error.to_string()));
@@ -310,7 +313,11 @@ fn wheel_scroll_to_invert(event: &HookEvent) -> bool {
             from_trackpad: false,
             device,
             ..
-        }) if delta.y() != 0.0 && crate::source_is_remappable(device.as_ref())
+        }) if delta.y() != 0.0
+            && crate::source_is_remappable(device.as_ref())
+            // A wheel the zoom gesture takes zooms the screen; reversing it
+            // here would reverse the zoom too, which Options+ never does.
+            && !openlogi_inject::zoom_gesture_engaged()
     )
 }
 
@@ -348,10 +355,11 @@ fn run_tap_callback(
     cb: &dyn Fn(HookEvent) -> EventDisposition,
     etype: CGEventType,
     event: &CGEvent,
+    resolver: &mut SenderlessButtonResolver,
 ) -> CallbackResult {
     let result = catch_unwind(AssertUnwindSafe(|| {
         // Mouse first, then keyboard; a given event type is one or the other.
-        let hook_event = if let Some(mouse_event) = translate(etype, event) {
+        let hook_event = if let Some(mouse_event) = translate(etype, event, resolver) {
             HookEvent::Mouse(mouse_event)
         } else if let Some(key_event) = translate_key(etype, event) {
             HookEvent::Key(key_event)
@@ -485,6 +493,18 @@ fn kernel_instant_us(name: &std::ffi::CStr) -> i64 {
         .saturating_add(i64::from(value.tv_usec))
 }
 
+/// What the lifecycle watchdog reads about the tap thread. Phase is read
+/// before progress: the tap thread marks progress before it publishes a
+/// phase, so a phase this read sees comes with a mark at least that fresh.
+fn observe(signals: &WatchdogSignals) -> LifecycleObservation {
+    LifecycleObservation {
+        phase: signals.phase(),
+        stop_requested: signals.stop_requested(),
+        tap_progress_at: signals.tap_progress_at(),
+        power: power_epoch(),
+    }
+}
+
 /// Independent lifecycle watchdog for paths that never enter the Rust tap
 /// callback (for example, TCC revocation wedging `CFRunLoopRunInMode` or the
 /// Accessibility query itself).
@@ -503,12 +523,7 @@ fn spawn_lifecycle_watchdog(
         .spawn(move || {
             let mut watchdog = LifecycleWatchdog::default();
             loop {
-                let observation = LifecycleObservation {
-                    phase: signals.phase(),
-                    stop_requested: signals.stop_requested(),
-                    tap_progress_at: signals.tap_progress_at(),
-                    power: power_epoch(),
-                };
+                let observation = observe(&signals);
                 match watchdog.evaluate(signals.now(), observation) {
                     LifecycleDecision::Continue => {
                         thread::park_timeout(LIFECYCLE_POLL_INTERVAL);
@@ -519,21 +534,15 @@ fn spawn_lifecycle_watchdog(
                         watched,
                         stalled,
                     } => {
-                        // The tap thread may have completed immediately after
-                        // the decision. Only a still-hazardous phase may exit.
-                        let phase = signals.phase();
-                        let still_hazardous = match reason {
-                            LifecycleExitReason::TapThreadStalled => {
-                                matches!(
-                                    phase,
-                                    TapPhase::Arming | TapPhase::Armed | TapPhase::Probing
-                                )
-                            }
-                            LifecycleExitReason::StopTimedOut => phase != TapPhase::ThreadExited,
-                        };
-                        if !still_hazardous {
+                        // The tap thread runs on while this one decides: it may
+                        // have completed, or come back from a late slice and
+                        // marked progress (#2210). Exit only for the stall the
+                        // decision was made on.
+                        let fresh = observe(&signals);
+                        if !watchdog.still_stalled(fresh) {
                             continue;
                         }
+                        let phase = fresh.phase;
                         let reason = match reason {
                             LifecycleExitReason::TapThreadStalled if phase == TapPhase::Arming => {
                                 "HID tap creation or activation stopped making progress"
@@ -551,10 +560,14 @@ fn spawn_lifecycle_watchdog(
                         // `stalled` is uptime since the stall began; `watched` is
                         // the part this thread was running to see. A wide gap
                         // between them says the process itself was frozen.
+                        // `largest_gap` is the longest this thread went between
+                        // two looks at the stall: far above the 100 ms poll, it
+                        // was not scheduled either, as under heavy CPU load.
                         error!(
                             reason,
                             stalled_ms = duration_millis(stalled),
                             watched_ms = duration_millis(watched),
+                            largest_gap_ms = duration_millis(watchdog.largest_gap()),
                             ?phase,
                             "HID CGEventTap lifecycle did not make progress before deadline — \
                              exiting agent to restore system input"
@@ -573,12 +586,7 @@ fn spawn_lifecycle_watchdog(
 
 /// Service the tap until it has to be released: an explicit stop, a stopped run
 /// loop, a revoked permission, or a tap the OS will not keep enabled.
-fn service_tap(
-    tap: &CGEventTap<'_>,
-    signals: &WatchdogSignals,
-    tap_disabled: &AtomicBool,
-    probe: &ProbeCue,
-) {
+fn service_tap(tap: &CGEventTap<'_>, signals: &WatchdogSignals, probe: &ProbeCue) {
     // Service the tap in short slices instead of an unbounded
     // `run_current()`. Between slices, when the grant watch cues it, we
     // re-check that we may still filter events: an active tap at the HID
@@ -610,14 +618,13 @@ fn service_tap(
             CFRunLoopRunResult::Stopped | CFRunLoopRunResult::Finished => break,
             CFRunLoopRunResult::TimedOut | CFRunLoopRunResult::HandledSource => {}
         }
-        signals.mark_tap_progress();
         // Everything below this point is a WindowServer or TCC round trip, not
         // tap servicing. Publish that so the lifecycle watchdog judges it
         // against `TAP_PROBE_BUDGET`: around a sleep transition these calls
         // have been measured at ~1.6 s, and charging them to the 1.5 s stall
         // budget force-exited a perfectly healthy agent (#952). The capability
         // probe itself runs only when the cue says the grant may have changed.
-        signals.set_phase(TapPhase::Probing);
+        signals.publish(Transition::EnterProbing);
         if probe.take() && !Backend::has_accessibility() {
             warn!(
                 "Accessibility revoked while the event tap was live — \
@@ -629,7 +636,7 @@ fn service_tap(
         // TapDisabledBy* notification, while the port state catches the
         // sleep/wake edge where CoreGraphics disables the tap without one.
         // Either one consumes the same bounded re-arm budget.
-        let was_disabled = tap_disabled.swap(false, Ordering::AcqRel) || !tap_is_enabled(tap);
+        let was_disabled = signals.take_os_disabled() || !tap_is_enabled(tap);
         if was_disabled && !rearm.allow(signals.now()) {
             error!(
                 "the OS keeps disabling the HID tap — releasing it instead of \
@@ -640,7 +647,7 @@ fn service_tap(
         // Enabling is idempotent while the tap is already live. Only reached
         // while the live capability probe above still succeeds.
         tap.enable();
-        signals.mark_armed();
+        signals.publish(Transition::Arm);
     }
 }
 
@@ -661,18 +668,14 @@ fn thread_main(
 
     // A successful CGEventTapCreate may install the HID tap before returning,
     // so lifecycle monitoring must be armed before entering CoreGraphics.
-    signals.mark_tap_progress();
-    signals.set_phase(TapPhase::Arming);
+    signals.publish(Transition::BeginArming);
 
     let callback_activity = Arc::new(CallbackActivity::default());
-    // Latched by the callback when the OS disables the tap, consumed by the
-    // run-loop slice that decides whether to re-arm it.
-    let tap_disabled = Arc::new(AtomicBool::new(false));
+    let senderless_button_resolver = RefCell::new(SenderlessButtonResolver::new());
 
     let tap_result = {
         let callback_signals = Arc::clone(&signals);
         let callback_activity = Arc::clone(&callback_activity);
-        let tap_disabled = Arc::clone(&tap_disabled);
         CGEventTap::new(
             CGEventTapLocation::HID,
             CGEventTapPlacement::HeadInsertEventTap,
@@ -683,10 +686,17 @@ fn thread_main(
                     etype,
                     CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
                 ) {
-                    tap_disabled.store(true, Ordering::Release);
+                    // Consumed by the run-loop slice that decides whether to
+                    // re-arm the tap.
+                    callback_signals.note_os_disabled();
                 }
                 callback_activity.enter(callback_signals.now_millis());
-                let disposition = run_tap_callback(cb.as_ref(), etype, event);
+                let disposition = run_tap_callback(
+                    cb.as_ref(),
+                    etype,
+                    event,
+                    &mut senderless_button_resolver.borrow_mut(),
+                );
                 callback_activity.exit();
                 disposition
             },
@@ -723,7 +733,7 @@ fn thread_main(
     }
     signals.mark_tap_progress();
     tap.enable();
-    signals.mark_armed();
+    signals.publish(Transition::Arm);
 
     if rl_tx.send(run_loop.clone()).is_err() {
         debug!("hook parent dropped before run loop was ready; stopping");
@@ -732,17 +742,17 @@ fn thread_main(
         run_loop.remove_source(&loop_source, unsafe { kCFRunLoopCommonModes });
         drop(loop_source);
         drop(tap);
-        signals.set_phase(TapPhase::TapStopped);
+        signals.publish(Transition::TapDestroyed);
         return;
     }
 
     // Armed on the tap thread and dropped with it, so the grant watch's
     // observers go away when the tap does.
     let probe = ProbeCue::arm();
-    service_tap(&tap, &signals, &tap_disabled, &probe);
+    service_tap(&tap, &signals, &probe);
     // Every exit uses the short teardown budget, including a revoked grant
     // or exhausted re-arm budget that leaves the loop in `Probing`.
-    signals.mark_armed();
+    signals.publish(Transition::BeginTeardown);
 
     // Detach the tap from the event stream synchronously before unwinding,
     // so input recovers immediately rather than whenever CF happens to
@@ -752,7 +762,7 @@ fn thread_main(
     run_loop.remove_source(&loop_source, unsafe { kCFRunLoopCommonModes });
     drop(loop_source);
     drop(tap);
-    signals.set_phase(TapPhase::TapStopped);
+    signals.publish(Transition::TapDestroyed);
 }
 
 fn duration_millis(duration: Duration) -> u64 {
@@ -852,12 +862,14 @@ mod tests {
         let source = CGEventSource::new(CGEventSourceStateID::Private)
             .expect("CGEventSourceCreate must succeed");
         let event = CGEvent::new(source).expect("CGEventCreate must succeed");
+        let mut resolver = SenderlessButtonResolver::unavailable();
 
         assert!(matches!(
             run_tap_callback(
                 &|_| EventDisposition::Suppress,
                 CGEventType::MouseMoved,
-                &event
+                &event,
+                &mut resolver,
             ),
             CallbackResult::Drop
         ));
@@ -865,7 +877,8 @@ mod tests {
             run_tap_callback(
                 &|_| panic!("test callback panic"),
                 CGEventType::MouseMoved,
-                &event
+                &event,
+                &mut resolver,
             ),
             CallbackResult::Keep
         ));
@@ -904,8 +917,10 @@ mod tests {
         disposition: EventDisposition,
     ) -> (Option<ScrollDelta>, CallbackResult, CGEvent) {
         let event = wheel_notch(3);
+        let mut resolver = SenderlessButtonResolver::unavailable();
         let hook_event = HookEvent::Mouse(
-            translate(CGEventType::ScrollWheel, &event).expect("a wheel notch translates"),
+            translate(CGEventType::ScrollWheel, &event, &mut resolver)
+                .expect("a wheel notch translates"),
         );
         let seen = Cell::new(None);
         let result = dispatch(
@@ -924,7 +939,8 @@ mod tests {
 
     /// The delta [`translate`] reads from an untouched wheel notch.
     fn notch_delta() -> ScrollDelta {
-        match translate(CGEventType::ScrollWheel, &wheel_notch(3)) {
+        let mut resolver = SenderlessButtonResolver::unavailable();
+        match translate(CGEventType::ScrollWheel, &wheel_notch(3), &mut resolver) {
             Some(MouseEvent::Scroll { delta, .. }) => delta,
             other => panic!("a wheel notch translates to a scroll, got {other:?}"),
         }

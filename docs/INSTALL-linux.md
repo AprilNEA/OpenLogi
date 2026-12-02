@@ -240,6 +240,12 @@ sudo udevadm control --reload-rules
 sudo udevadm trigger
 ```
 
+Or let the app do it: **Settings → Permissions → Grant access…** asks polkit
+for an administrator password, then runs `openlogi-desktop --install-udev-rules`
+as root. That writes the same file, reloads udev, and re-applies the rules to
+connected devices. It is not offered in the Flatpak or on NixOS, where the
+rules are installed as described in those sections.
+
 Verify access (should open without error):
 
 ```sh
@@ -365,5 +371,6 @@ use the keyboard fallbacks above.
 
 | Limitation | Status |
 |---|---|
-| Wayland: per-application profile switching | Native on wlroots compositors (sway, Hyprland, …); GNOME needs the [companion extension](../crates/openlogi-hook/gnome-shell-extension/README.md); KDE falls back to XWayland. wlroots reports the xdg-shell `app_id` while X11 and GNOME report `WM_CLASS`, so a profile keyed under one does not match under the other |
+| Wayland: per-application profile switching | Native on wlroots compositors (sway, Hyprland, …); GNOME needs the [companion extension](../crates/openlogi-hook/gnome-shell-extension/README.md); KDE Plasma needs the [companion KWin script](../crates/openlogi-hook/kwin-script/README.md) and otherwise falls back to XWayland. wlroots reports the xdg-shell `app_id` while X11, GNOME, and KWin report `WM_CLASS`, so a profile keyed under one does not match under the other |
+| Wayland: Actions Ring opens away from the cursor on GNOME | GNOME's window-open animation skews the ring's first pointer position. The [companion extension](../crates/openlogi-hook/gnome-shell-extension/README.md) turns that animation off for the ring; install it, then log out and back in |
 | Button capture: middle / mode-shift / thumbwheel | Side buttons only today |

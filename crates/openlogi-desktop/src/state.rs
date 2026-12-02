@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 
 use gpui::{App, Context, Entity, Global};
 use openlogi_core::app::{AppAliases, ForegroundApp, profile_applies_to};
+use openlogi_core::binding::GamingLayout;
 use openlogi_core::config::Config;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_core::hid::{Dpi, SmartShiftStatus};
@@ -28,14 +29,22 @@ pub use config::ConfigPersistence;
 pub(crate) use device_key::DeviceKey;
 pub(crate) use device_session::ObservedConnection;
 pub use devices::DeviceRecord;
+/// For test fixtures that build a record by hand.
+#[cfg(test)]
+pub(crate) use devices::{Link, Presence};
 pub(crate) use easy_switch::HostRenameRefusal;
-pub(crate) use events::{StateEvent, StateEvents};
+pub(crate) use events::{RemovalOrigin, StateEvent, StateEvents};
+pub(crate) use flow::{
+    FlowDeviceRow, FlowHealth, FlowHost, FlowIssue, FlowPairingRefusal, FlowReadiness,
+};
+pub(crate) use gaming_keys::GamingKeys;
 pub use light::LightCommandStatus;
 pub(crate) use load::Load;
 pub use load::{
     BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
-    PointerSpeedLoad, ReportRateLoad, SmartShiftLoad,
+    OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
 };
+pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 
 /// Result of confirming a SmartShift write by reading the value back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +81,7 @@ mod action_ring;
 mod agent;
 mod backlight;
 mod bindings;
+pub use bindings::BindingLayer;
 mod camera;
 mod config;
 mod device_key;
@@ -82,19 +92,25 @@ mod disable_keys;
 mod dpi;
 mod easy_switch;
 mod events;
+mod flow;
 mod fn_lock;
 mod force_sensing;
+mod gaming_keys;
+mod host_switch;
 mod inventory;
 mod light;
 mod lighting;
 mod load;
+mod onboard;
 mod os_layout;
 mod pointer;
 mod pointer_speed;
+mod receivers;
 mod reconciliation;
 mod report_rate;
 mod scroll;
 mod settings;
+mod sidetone;
 mod smartshift;
 
 #[cfg(test)]
@@ -156,11 +172,17 @@ pub enum AgentLink {
     /// devices" before the first snapshot flashed both at every
     /// already-set-up user (the original startup bug).
     Connecting,
-    /// Still no snapshot well past startup: the agent is genuinely
+    /// The connection to a running agent dropped and the IPC client is
+    /// reconnecting — an update's self-exec or a supervised restart is back
+    /// within seconds. Carries the agent's last status, so the window keeps
+    /// its screens but says the state is not live.
+    Reconnecting(openlogi_ipc::AgentStatus),
+    /// Still no snapshot well past startup or a loss: the agent is genuinely
     /// unreachable (binary missing, repeated spawn failures). Rendered as a
-    /// static error frame; polling continues and a snapshot upgrades this
-    /// back to [`Self::Ready`].
-    Unreachable,
+    /// static notice under the Home header; polling continues and a snapshot
+    /// upgrades this back to [`Self::Ready`]. `retrying` while an attempt the
+    /// user asked for is under way.
+    Unreachable { retrying: bool },
     /// The agent answered the handshake with a *newer* protocol than this
     /// process speaks — the app was updated on disk while this GUI stayed
     /// running. Only relaunching helps; without this state the window would
@@ -170,12 +192,6 @@ pub enum AgentLink {
     Ready(openlogi_ipc::AgentStatus),
 }
 
-/// Inventory snapshots can briefly miss a real device while another HID++
-/// request is in flight. Keep the previous record through this many
-/// consecutive misses so a transient probe timeout does not make the device card
-/// disappear mid-interaction.
-const INVENTORY_MISS_GRACE: u8 = 2;
-
 pub struct AppState {
     /// Live configuration and its last persisted rollback point.
     config: ConfigState,
@@ -183,6 +199,8 @@ pub struct AppState {
     agent: AgentSession,
     /// Merged device catalog, valid active selection, and per-device sessions.
     devices: DeviceStore,
+    /// Every slot of each connected receiver, derived alongside `devices`.
+    receivers: Vec<ReceiverSlots>,
     /// Binding-editor scope and projections derived from config.
     bindings: BindingState,
     /// Per-device Actions Ring profile open in this window's editor.
@@ -245,10 +263,12 @@ impl AppState {
             state.load_current_fn_lock(cx);
             state.load_current_report_rate(cx);
             state.load_current_pointer_speed(cx);
+            state.load_current_sidetone(cx);
             state.load_current_force_sensing(cx);
             state.load_current_backlight(cx);
             state.load_current_easy_switch(cx);
             state.load_current_disable_keys(cx);
+            state.load_current_onboard(cx);
         });
     }
 
@@ -291,16 +311,18 @@ impl AppState {
         let identities_changed =
             config.edit(|config| inventory::persist_identities(config, &device_list));
         let current_device = pick_initial_device(&device_list, config.selected_device());
+        let current_record = device_list.get(current_device);
         let bindings = BindingState::new(
             &config,
-            device_list
-                .get(current_device)
-                .and_then(DeviceRecord::persistent_config_key),
+            current_record.and_then(DeviceRecord::persistent_config_key),
+            current_record.and_then(|record| GamingLayout::for_model_key(&record.model_key)),
         );
+        let receivers = receivers::build_receivers(inventories, &device_list);
         let mut state = Self {
             config,
             agent: AgentSession::default(),
             devices: DeviceStore::new(device_list, current_device),
+            receivers,
             bindings,
             action_ring_editing_apps: BTreeMap::new(),
             pointer: PointerState::default(),
@@ -385,12 +407,23 @@ impl AppState {
 
     fn restore_config_projections(&mut self) {
         self.restore_binding_projections();
-        if let Some(dpi) = self.current_record().and_then(|record| {
-            record
-                .persistent_config_key()
-                .and_then(|key| self.config.devices.get(key))
-                .and_then(|device| device.effective_dpi(&record.route_key))
-        }) {
+        // A DPI the mouse has not answered yet keeps showing; its answer
+        // decides what shows next (`apply_dpi_written`).
+        if let Some(dpi) = self
+            .current_record()
+            .filter(|record| {
+                !self
+                    .pointer
+                    .pending_dpi_writes
+                    .contains_key(&record.device_key())
+            })
+            .and_then(|record| {
+                record
+                    .persistent_config_key()
+                    .and_then(|key| self.config.devices.get(key))
+                    .and_then(|device| device.effective_dpi(&record.route_key))
+            })
+        {
             self.pointer.dpi = dpi;
         }
     }
@@ -479,6 +512,12 @@ impl AppState {
     #[must_use]
     pub fn devices(&self) -> &[DeviceRecord] {
         &self.devices.records
+    }
+
+    /// Every slot of each connected receiver, in inventory order.
+    #[must_use]
+    pub(crate) fn receivers(&self) -> &[ReceiverSlots] {
+        &self.receivers
     }
 
     /// The selected gallery index, or `None` when there are no devices.

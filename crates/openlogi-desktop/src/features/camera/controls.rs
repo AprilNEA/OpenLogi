@@ -15,10 +15,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Context, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, Task, Window, div, px,
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString,
+    Styled, Subscription, Task, Window, div, px,
 };
-use gpui_component::{WindowExt as _, dialog::DialogButtonProps, input::InputState, v_flex};
+use gpui_kit::component::{WindowExt as _, dialog::DialogButtonProps, input::InputState, v_flex};
 use openlogi_camera::{AutoToggle, CameraControl, ControlRange};
 use openlogi_core::config::CameraControls;
 use tracing::debug;
@@ -26,7 +26,6 @@ use tracing::debug;
 use crate::state::{AppState, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::components::control_input;
-use crate::ui::section::section_label;
 use crate::ui::theme::{self, Typography as _};
 
 mod hardware;
@@ -35,7 +34,7 @@ mod rows;
 mod tests;
 use hardware::{Cancel, Hardware, Loaded, Saved, SystemUvc, Uvc};
 use rows::{
-    control_label, control_row, from_slider, profiles_row, reset_button, section_indices, to_slider,
+    ControlGroup, control_label, control_section, from_slider, lens_section, presets_bar, to_slider,
 };
 
 /// How long to wait before reading a camera again after it could not be read.
@@ -76,6 +75,45 @@ const BUILTIN_PROFILES: [BuiltinProfile; 3] = [
 struct BuiltinProfile {
     id: &'static str,
     values: &'static [(CameraControl, f32)],
+}
+
+/// A part of the panel shown elsewhere on the tab: the preset bar above the
+/// columns, or the lens group under the preview. Views of their own because
+/// they sit apart from the panel while acting on its rows.
+pub struct CameraPanelPart {
+    panel: Entity<CameraControlsPanel>,
+    render: fn(&mut CameraControlsPanel, &mut Context<CameraControlsPanel>) -> gpui::Div,
+    #[expect(dead_code, reason = "held to keep the panel subscription alive")]
+    panel_obs: Subscription,
+}
+
+impl CameraPanelPart {
+    pub fn presets(panel: Entity<CameraControlsPanel>, cx: &mut Context<Self>) -> Self {
+        Self::new(panel, presets_bar, cx)
+    }
+
+    pub fn lens(panel: Entity<CameraControlsPanel>, cx: &mut Context<Self>) -> Self {
+        Self::new(panel, lens_section, cx)
+    }
+
+    fn new(
+        panel: Entity<CameraControlsPanel>,
+        render: fn(&mut CameraControlsPanel, &mut Context<CameraControlsPanel>) -> gpui::Div,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let panel_obs = cx.observe(&panel, |_, _, cx| cx.notify());
+        Self {
+            panel,
+            render,
+            panel_obs,
+        }
+    }
+}
+
+impl Render for CameraPanelPart {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.panel.update(cx, self.render)
+    }
 }
 
 pub struct CameraControlsPanel {
@@ -141,6 +179,16 @@ struct Pending {
 impl CameraControlsPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self::with_uvc(Arc::new(SystemUvc), cx)
+    }
+
+    /// A panel whose first read returns `state`, so a layout test can render
+    /// the real rows without a camera attached.
+    #[cfg(test)]
+    pub(crate) fn reporting(state: openlogi_camera::CameraState, cx: &mut Context<Self>) -> Self {
+        Self::with_uvc(
+            Arc::new(ScriptedRead(std::sync::Mutex::new(Some(state)))),
+            cx,
+        )
     }
 
     fn with_uvc(uvc: Arc<dyn Uvc>, cx: &mut Context<Self>) -> Self {
@@ -577,9 +625,8 @@ impl CameraControlsPanel {
         let (Some(key), Some(uid)) = (self.key.clone(), self.uid.clone()) else {
             return;
         };
-        let custom = AppState::try_read(cx)
-            .map(|s| s.camera_profiles(&key))
-            .unwrap_or_default();
+        let custom =
+            AppState::try_read(cx).map_or_else(Default::default, |s| s.camera_profiles(&key));
 
         // Auto targets: built-ins engage every auto mode except Default, which
         // restores the device's own default states; customs use their snapshot
@@ -719,6 +766,42 @@ impl CameraControlsPanel {
     }
 }
 
+/// One scripted camera read for [`CameraControlsPanel::reporting`].
+#[cfg(test)]
+struct ScriptedRead(std::sync::Mutex<Option<openlogi_camera::CameraState>>);
+
+#[cfg(test)]
+impl hardware::Uvc for ScriptedRead {
+    fn read_camera_state(
+        &self,
+        _uid: &str,
+    ) -> Result<openlogi_camera::CameraState, openlogi_camera::ControlError> {
+        self.0
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or(openlogi_camera::ControlError::NotFound)
+    }
+
+    fn apply_settings(
+        &self,
+        _uid: &str,
+        _autos: &[(AutoToggle, bool)],
+        _values: &[(CameraControl, i32)],
+    ) -> Result<(), openlogi_camera::ControlError> {
+        Ok(())
+    }
+
+    fn set_control(
+        &self,
+        _uid: &str,
+        _control: CameraControl,
+        _value: i32,
+    ) -> Result<(), openlogi_camera::ControlError> {
+        Ok(())
+    }
+}
+
 impl Render for CameraControlsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = theme::palette(cx);
@@ -742,22 +825,10 @@ impl Render for CameraControlsPanel {
                 .child(tr!("camera.camera_controls_unavailable"));
         }
 
-        let lens: Vec<usize> = section_indices(&self.sliders, true);
-        let image: Vec<usize> = section_indices(&self.sliders, false);
-
-        let mut panel = v_flex().gap_2().w_full().child(profiles_row(&key, cx));
-        if !lens.is_empty() && !image.is_empty() {
-            panel = panel.child(section_label(tr!("camera.lens"), pal).mt_1());
-        }
-        for ix in lens {
-            panel = panel.child(control_row(self, ix, cx));
-        }
-        if !image.is_empty() && self.sliders.len() != image.len() {
-            panel = panel.child(section_label(tr!("camera.image"), pal).mt_1());
-        }
-        for ix in image {
-            panel = panel.child(control_row(self, ix, cx));
-        }
-        panel.child(reset_button(cx))
+        v_flex()
+            .gap_6()
+            .w_full()
+            .children(control_section(self, ControlGroup::Exposure, cx))
+            .children(control_section(self, ControlGroup::Image, cx))
     }
 }
