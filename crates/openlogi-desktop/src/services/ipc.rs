@@ -71,13 +71,13 @@ use request::LinkLost;
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub use request::PollEventMonitor;
 pub use request::{
-    CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig, PairDevice,
-    PairFlowPeer, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock,
-    ReadForceSensing, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
-    ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt, RetryConnection, SetBacklight,
-    SetDisableKeys, SetDpi, SetFnLock, SetForceSensing, SetLight, SetLightManualPower, SetLighting,
-    SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing, StartPairing,
-    StopFlowPairing, UnpairDevice,
+    ApplyDeviceDefaults, CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig,
+    PairDevice, PairFlowPeer, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts,
+    ReadFnLock, ReadForceSensing, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone,
+    ReadSmartShift, ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt,
+    RetryConnection, SetBacklight, SetDisableKeys, SetDpi, SetFnLock, SetForceSensing, SetLight,
+    SetLightManualPower, SetLighting, SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift,
+    StartFlowPairing, StartPairing, StopFlowPairing, UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -392,8 +392,11 @@ async fn observe_loop(
             Woken::Command(Some(cmd)) => {
                 let pairing_transition =
                     matches!(cmd, Command::StartPairing(_) | Command::CancelPairing(_));
-                let client = link.ensure(effects, update_tx).await;
-                if cmd.run(client, update_tx).await.is_err() {
+                link.ensure(effects, update_tx).await;
+                if matches!(cmd, Command::ApplyDeviceDefaults(_)) {
+                    owed.deliver(&mut link, update_tx).await;
+                }
+                if cmd.run(link.client(), update_tx).await.is_err() {
                     link.lose(Instant::now());
                 } else if pairing_transition {
                     link.refresh_state();

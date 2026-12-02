@@ -18,6 +18,8 @@ pub(super) struct PointerState {
     /// yet. Only that write's answer may change the shown DPI.
     pub(super) pending_dpi_writes: HashMap<DeviceKey, u64>,
     pub(super) next_dpi_write: u64,
+    /// Ignore replies to writes issued before this device's last reset.
+    pub(super) dpi_reset_cutoffs: HashMap<DeviceKey, u64>,
     /// The mice whose last pointer-speed write the mouse refused or the agent
     /// could not deliver.
     pub(super) refused_pointer_speeds: HashSet<DeviceKey>,
@@ -39,6 +41,7 @@ impl Default for PointerState {
             next_smartshift_write_id: 0,
             pending_dpi_writes: HashMap::new(),
             next_dpi_write: 0,
+            dpi_reset_cutoffs: HashMap::new(),
             refused_pointer_speeds: HashSet::new(),
             refused_force_sensing: HashSet::new(),
             pending_force_sensing_writes: HashMap::new(),

@@ -67,6 +67,7 @@ use crate::{DpiCycleState, DpiCycles, PointerSpeeds};
 
 mod devices;
 mod lights;
+mod reset;
 mod settings;
 
 pub use lights::{
@@ -427,6 +428,18 @@ impl SharedHandles {
             .await
     }
 
+    /// Read the current and default press force of the device at `route`.
+    pub async fn read_force_sensing(
+        &self,
+        route: &DeviceRoute,
+    ) -> Result<ForceSensingInfo, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadForceSensing, |c| async move {
+                openlogi_hid::get_force_sensing_on(&c).await
+            })
+            .await
+    }
+
     /// Write `force` to the force-sensing button of the device at `route`
     /// and return what it reads back. When a newer press-force write for the
     /// device is requested before this one gets its turn, this one reads the
@@ -477,15 +490,28 @@ impl SharedHandles {
     /// nothing and answers [`WriteError::WriteSuperseded`], so its caller
     /// saves nothing: the newer write decides the DPI.
     pub async fn set_dpi(&self, route: &DeviceRoute, dpi: Dpi) -> Result<(), WriteError> {
-        let AppWrite { ticket, restore } = self
-            .pointer_speeds
-            .app_write(route, SavedSpeed::Dpi(Some(dpi)));
+        self.write_dpi(route, Some(dpi)).await.map(|_| ())
+    }
+
+    async fn write_dpi(
+        &self,
+        route: &DeviceRoute,
+        dpi: Option<Dpi>,
+    ) -> Result<Option<Dpi>, WriteError> {
+        let AppWrite { ticket, restore } =
+            self.pointer_speeds.app_write(route, SavedSpeed::Dpi(dpi));
         // A DPI shift returns here, not to the last preset picked. Recorded
         // when the write is requested, as a preset pick is, so a pick made
         // while this write runs is not overwritten when it finishes.
-        if let Ok(mut cycles) = self.dpi_cycle.write() {
+        if let Some(dpi) = dpi
+            && let Ok(mut cycles) = self.dpi_cycle.write()
+        {
             cycles.reapplied_at(route, dpi);
         }
+        let target = dpi.map_or(
+            openlogi_hid::DpiTarget::Default,
+            openlogi_hid::DpiTarget::Value,
+        );
         let speeds = Arc::clone(&self.pointer_speeds);
         let result = self
             .device(route)
@@ -494,12 +520,12 @@ impl SharedHandles {
                 &ticket,
                 |c| async move {
                     let started = tokio::time::Instant::now();
-                    openlogi_hid::set_dpi_on(&c, dpi).await?;
+                    let written = openlogi_hid::set_dpi_target_on(&c, target).await?;
                     if let Some(restore) = restore {
                         show_precision_led(&c, false, started).await;
                         speeds.restored(&restore);
                     }
-                    Ok(())
+                    Ok(written)
                 },
                 |_| async {
                     Err(WriteError::WriteSuperseded {
@@ -512,6 +538,7 @@ impl SharedHandles {
         // one where the newer write puts it, which only a reading of it can
         // tell.
         if result.is_err()
+            && let Some(dpi) = dpi
             && let Ok(mut cycles) = self.dpi_cycle.write()
         {
             cycles.rejected_at(route, dpi);

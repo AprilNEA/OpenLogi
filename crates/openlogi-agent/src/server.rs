@@ -20,7 +20,7 @@ use openlogi_agent_core::observable::ObservableState;
 use openlogi_agent_core::orchestrator::{self, Orchestrator, SharedHandles};
 use openlogi_agent_core::runtime::ActionDispatcher;
 use openlogi_core::binding::ActionRingSlot;
-use openlogi_core::config::{ConfigFile, ConfigRevision, Lighting};
+use openlogi_core::config::{ConfigFile, ConfigRevision, DeviceResetField, Lighting};
 use openlogi_core::device::DeviceInventory;
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
@@ -125,15 +125,14 @@ impl AgentServer {
                 // copy.
                 #[cfg(target_os = "macos")]
                 crate::tray::set_config(Arc::new(config.clone()));
-                match saved {
-                    None => self.orchestrator.lock().await.reload_config(config),
-                    Some(saved) => self
-                        .orchestrator
-                        .lock()
-                        .await
-                        .reload_saved_config(config, revision, saved),
+                {
+                    let mut orchestrator = self.orchestrator.lock().await;
+                    match saved {
+                        None => orchestrator.reload_config(config),
+                        Some(saved) => orchestrator.reload_saved_config(config, revision, saved),
+                    }
+                    self.observable.set_config_revision(revision);
                 }
-                self.observable.set_config_revision(revision);
                 self.dispatcher.cancel_all_buttons();
                 // The GUI's launch-at-login toggle reaches us through this
                 // reload, so re-reconcile the autostart from the new config.
@@ -371,12 +370,7 @@ impl Agent for AgentServer {
         _: Context,
         route: DeviceRoute,
     ) -> Result<ForceSensingInfo, WriteError> {
-        self.shared
-            .device(&route)
-            .run(HidppOperation::ReadForceSensing, |c| async move {
-                openlogi_hid::get_force_sensing_on(&c).await
-            })
-            .await
+        self.shared.read_force_sensing(&route).await
     }
     async fn set_force_sensing(
         self,
@@ -590,6 +584,26 @@ impl Agent for AgentServer {
 
     async fn stop_flow_pairing(self, _: Context) {
         self.shared.flow.pairing().stop().await;
+    }
+
+    async fn apply_device_defaults(
+        self,
+        _: Context,
+        key: String,
+        revision: ConfigRevision,
+        fields: Vec<DeviceResetField>,
+    ) -> Result<Vec<DeviceResetField>, ConfigReloadError> {
+        let orchestrator = self.orchestrator.lock().await;
+        let loaded = self.observable.read(|snapshot| snapshot.config_revision);
+        let (_, file) = ConfigFile::load_or_default().map_err(|error| ConfigReloadError {
+            message: error.to_string(),
+        })?;
+        if loaded != revision || file.revision() != revision {
+            return Err(ConfigReloadError {
+                message: "Configuration changed before hardware defaults could be applied".into(),
+            });
+        }
+        Ok(orchestrator.apply_device_defaults(&key, fields).await)
     }
 
     async fn action_ring_unhover(

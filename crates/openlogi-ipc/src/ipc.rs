@@ -194,7 +194,8 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// v47: `Agent::apply_device_defaults` appended.
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -1263,4 +1264,13 @@ pub trait Agent {
     /// held trigger cancels instead of choosing the slot last reported by
     /// [`Agent::action_ring_hover`].
     async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
+
+    /// Apply hardware defaults for the device identified by `key`, after
+    /// loading the reset's exact config `revision`. Returns the fields the
+    /// agent could not reset, including those with no known safe default.
+    async fn apply_device_defaults(
+        key: String,
+        revision: ConfigRevision,
+        fields: Vec<openlogi_core::config::DeviceResetField>,
+    ) -> Result<Vec<openlogi_core::config::DeviceResetField>, ConfigReloadError>;
 }

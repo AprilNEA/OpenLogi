@@ -16,7 +16,7 @@
 
 use std::future::Future;
 
-use openlogi_core::config::{ConfigRevision, Lighting};
+use openlogi_core::config::{ConfigRevision, DeviceResetField, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
     EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PointerSpeed,
@@ -811,6 +811,44 @@ impl Request for ReloadConfig {
     }
 }
 
+/// Apply the device-side defaults after the saved settings have been loaded.
+pub struct ApplyDeviceDefaults {
+    pub key: String,
+    pub revision: ConfigRevision,
+    pub fields: Vec<DeviceResetField>,
+    pub reply: oneshot::Sender<Option<Vec<DeviceResetField>>>,
+}
+
+impl Request for ApplyDeviceDefaults {
+    type Answer = Result<Vec<DeviceResetField>, ConfigReloadError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        let mut context = context::current();
+        // One reset can make several bounded hardware reads and writes.
+        context.deadline += std::time::Duration::from_secs(30);
+        client
+            .apply_device_defaults(
+                context,
+                self.key.clone(),
+                self.revision,
+                self.fields.clone(),
+            )
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let fields = match outcome {
+            Ok(Ok(fields)) => Some(fields),
+            Ok(Err(error)) => {
+                warn!(message = %error.message, "agent could not apply device defaults");
+                None
+            }
+            Err(Unavailable) => None,
+        };
+        let _ = self.reply.send(fields);
+    }
+}
+
 /// Have the agent re-read a `config.toml` it did not see the GUI save, as at
 /// startup, so edits made while the GUI was closed apply
 /// ([`openlogi_ipc::Agent::reload_config`]). Held and answered like
@@ -1167,6 +1205,7 @@ commands! {
     SetDisableKeys,
     ReadOnboard,
     ReloadConfig,
+    ApplyDeviceDefaults,
     RequestAccessibilityPrompt,
     RetryConnection,
     StartPairing,

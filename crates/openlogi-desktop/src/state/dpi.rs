@@ -181,6 +181,14 @@ impl AppState {
         dpi: Dpi,
         result: Result<(), WriteError>,
     ) -> StateEvents {
+        if self
+            .pointer
+            .dpi_reset_cutoffs
+            .get(key)
+            .is_some_and(|cutoff| write < *cutoff)
+        {
+            return StateEvents::none();
+        }
         let newest = self.pointer.pending_dpi_writes.get(key) == Some(&write);
         if newest {
             self.pointer.pending_dpi_writes.remove(key);

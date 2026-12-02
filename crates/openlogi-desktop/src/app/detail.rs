@@ -52,6 +52,7 @@ use crate::ui::theme::{
 
 mod backlight;
 mod easy_switch;
+mod reset;
 
 /// The preview plus the card's padding and its 1 px border. The border stays
 /// one pixel at every interface scale, so keep a little slack for it below 100 %.
@@ -1167,7 +1168,8 @@ fn configuration_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoEleme
                     tr!("profiles.config_folder"),
                     |_event, _window, cx| open_config_folder(cx),
                 )),
-        );
+        )
+        .children(reset::button(cx));
 
     PanelCard::new(
         tr!("device.configuration"),
