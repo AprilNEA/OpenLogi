@@ -218,45 +218,40 @@ pub fn apply_settings(
 ) -> Result<(), ControlError> {
     let com = ComApartment::enter();
     let dev = Device::open(&com, unique_id)?;
-    let mut first_err = None;
-    for (toggle, on) in autos {
-        if let Err(e) = dev.set_auto(toggle.prop(), *on) {
-            first_err.get_or_insert(e);
-        }
-    }
-    if let Some(e) = run_batched_value_writes(autos, values, |control, value, flags| {
-        dev.set(control.prop(), value, flags)
-    }) {
-        first_err.get_or_insert(e);
-    }
-    first_err.map_or(Ok(()), Err)
+    run_batch(autos, values, |write| match write {
+        BatchWrite::Auto(toggle, on) => dev.set_auto(toggle.prop(), on),
+        BatchWrite::Value(control, value, flags) => dev.set(control.prop(), value, flags),
+    })
+    .map_or(Ok(()), Err)
 }
 
-/// Value half of [`apply_settings`]: each planned write is passed to `write`
-/// with the DirectShow auto/manual flag the batch must preserve.
-fn run_batched_value_writes(
+/// One device write planned by [`apply_settings`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatchWrite {
+    Auto(AutoToggle, bool),
+    Value(CameraControl, i32, i32),
+}
+
+/// Body of [`apply_settings`]: every auto toggle, then every value with the
+/// DirectShow auto/manual flag the batch must preserve, returning the first error.
+fn run_batch(
     autos: &[(AutoToggle, bool)],
     values: &[(CameraControl, i32)],
-    mut write: impl FnMut(CameraControl, i32, i32) -> Result<(), ControlError>,
+    mut write: impl FnMut(BatchWrite) -> Result<(), ControlError>,
 ) -> Option<ControlError> {
+    let autos_planned = autos
+        .iter()
+        .map(|&(toggle, on)| BatchWrite::Auto(toggle, on));
+    let values_planned = values
+        .iter()
+        .map(|&(control, value)| BatchWrite::Value(control, value, value_flags(control, autos)));
     let mut first_err = None;
-    for (control, value, flags) in batched_value_writes(autos, values) {
-        if let Err(e) = write(control, value, flags) {
+    for planned in autos_planned.chain(values_planned) {
+        if let Err(e) = write(planned) {
             first_err.get_or_insert(e);
         }
     }
     first_err
-}
-
-/// Planned value writes for [`apply_settings`]: each control, value, and the
-/// DirectShow auto/manual flag the batch must send with it.
-fn batched_value_writes<'a>(
-    autos: &'a [(AutoToggle, bool)],
-    values: &'a [(CameraControl, i32)],
-) -> impl Iterator<Item = (CameraControl, i32, i32)> + 'a {
-    values
-        .iter()
-        .map(move |&(control, value)| (control, value, value_flags(control, autos)))
 }
 
 /// The mode to write a batched value under. DirectShow carries auto/manual on
@@ -520,15 +515,15 @@ fn parse_device_path_ids(path: &str) -> Option<(u16, u16)> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CC_AE_PRIORITY, FLAG_AUTO, FLAG_MANUAL, Prop, VPA_POWER_LINE_FREQUENCY,
-        run_batched_value_writes, usb_serial_from_device_path, value_flags,
+        BatchWrite, CC_AE_PRIORITY, FLAG_AUTO, FLAG_MANUAL, Prop, VPA_POWER_LINE_FREQUENCY,
+        run_batch, usb_serial_from_device_path, value_flags,
     };
-    use crate::controls::{AutoToggle, CameraControl};
+    use crate::controls::{AutoToggle, CameraControl, ControlError};
 
-    /// Counter-proof: restoring `FLAG_MANUAL` in [`run_batched_value_writes`] or
-    /// bypassing it from [`apply_settings`] leaves auto focus written as manual.
+    /// Counter-proof: writing `FLAG_MANUAL` for every value in [`run_batch`],
+    /// or dropping the auto toggles, changes the recorded write sequence.
     #[test]
-    fn batch_write_preserves_auto_flags() {
+    fn batch_writes_autos_then_values_under_their_auto_flags() {
         let autos = [(AutoToggle::Focus, true), (AutoToggle::Exposure, false)];
         let values = [
             (CameraControl::Focus, 42),
@@ -538,20 +533,39 @@ mod tests {
             (CameraControl::LowLightCompensation, 1),
         ];
         let mut sent = Vec::new();
-        run_batched_value_writes(&autos, &values, |control, value, flags| {
-            sent.push((control, value, flags));
+        let err = run_batch(&autos, &values, |write| {
+            sent.push(write);
             Ok(())
         });
+        assert!(err.is_none());
         assert_eq!(
-            sent.iter().map(|(_, _, flags)| *flags).collect::<Vec<_>>(),
+            sent,
             [
-                FLAG_AUTO,
-                FLAG_MANUAL,
-                FLAG_MANUAL,
-                FLAG_MANUAL,
-                FLAG_MANUAL,
+                BatchWrite::Auto(AutoToggle::Focus, true),
+                BatchWrite::Auto(AutoToggle::Exposure, false),
+                BatchWrite::Value(CameraControl::Focus, 42, FLAG_AUTO),
+                BatchWrite::Value(CameraControl::Exposure, -5, FLAG_MANUAL),
+                BatchWrite::Value(CameraControl::Brightness, 128, FLAG_MANUAL),
+                BatchWrite::Value(CameraControl::PowerLineFrequency, 2, FLAG_MANUAL),
+                BatchWrite::Value(CameraControl::LowLightCompensation, 1, FLAG_MANUAL),
             ]
         );
+    }
+
+    #[test]
+    fn batch_attempts_every_write_and_reports_the_first_error() {
+        let autos = [(AutoToggle::Focus, true)];
+        let values = [(CameraControl::Zoom, 1), (CameraControl::Brightness, 2)];
+        let mut attempts = 0;
+        let err = run_batch(&autos, &values, |write| {
+            attempts += 1;
+            match write {
+                BatchWrite::Auto(..) => Err(ControlError::Unsupported),
+                BatchWrite::Value(..) => Err(ControlError::NotFound),
+            }
+        });
+        assert_eq!(attempts, 3);
+        assert!(matches!(err, Some(ControlError::Unsupported)));
     }
 
     #[test]
