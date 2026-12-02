@@ -68,9 +68,9 @@ use openlogi_core::single_instance::{self, InstanceError, Role};
 use openlogi_fixture::{DeviceProfile, FixtureError, ProfileDeviceSettings, ProfileSetting};
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, LightCommand, MicGain, OnboardState, PasskeyMethod, PointerSpeed,
-    ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
-    WriteError,
+    ForceSensingInfo, HeadphoneVolume, LightCommand, MicGain, MicPattern, OnboardState,
+    PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
+    SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
@@ -1280,7 +1280,7 @@ impl Agent for MockAgent {
     }
     async fn read_mic_gain(self, _: Context, route: DeviceRoute) -> Result<MicGain, WriteError> {
         let state = self.state.lock().await;
-        profile_value(&state.settings_for(&route)?.mic_gain, &route, 0x8360).copied()
+        profile_value(&state.settings_for(&route)?.mic_gain, &route, 0x8370).copied()
     }
     async fn set_mic_gain(
         self,
@@ -1290,7 +1290,7 @@ impl Agent for MockAgent {
     ) -> Result<MicGain, WriteError> {
         let mut state = self.state.lock().await;
         let settings = state.settings_for_mut(&route)?;
-        let stored = profile_value_mut(&mut settings.mic_gain, &route, 0x8360)?;
+        let stored = profile_value_mut(&mut settings.mic_gain, &route, 0x8370)?;
         *stored = gain;
         info!(%route, %gain, "set_mic_gain");
         Ok(gain)
@@ -1311,6 +1311,53 @@ impl Agent for MockAgent {
         *stored = mute;
         info!(%route, mute, "set_mic_mute");
         Ok(mute)
+    }
+    async fn read_headphone_volume(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<HeadphoneVolume, WriteError> {
+        let state = self.state.lock().await;
+        profile_value(
+            &state.settings_for(&route)?.headphone_volume,
+            &route,
+            0x8360,
+        )
+        .copied()
+    }
+    async fn set_headphone_volume(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        volume: HeadphoneVolume,
+    ) -> Result<HeadphoneVolume, WriteError> {
+        let mut state = self.state.lock().await;
+        let settings = state.settings_for_mut(&route)?;
+        let stored = profile_value_mut(&mut settings.headphone_volume, &route, 0x8360)?;
+        *stored = volume;
+        info!(%route, %volume, "set_headphone_volume");
+        Ok(volume)
+    }
+    async fn read_mic_pattern(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<MicPattern, WriteError> {
+        let state = self.state.lock().await;
+        profile_value(&state.settings_for(&route)?.mic_pattern, &route, 0x8330).copied()
+    }
+    async fn set_mic_pattern(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        pattern: MicPattern,
+    ) -> Result<MicPattern, WriteError> {
+        let mut state = self.state.lock().await;
+        let settings = state.settings_for_mut(&route)?;
+        let stored = profile_value_mut(&mut settings.mic_pattern, &route, 0x8330)?;
+        *stored = pattern;
+        info!(%route, ?pattern, "set_mic_pattern");
+        Ok(pattern)
     }
     async fn set_backlight(
         self,

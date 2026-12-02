@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use openlogi_core::device::{Capabilities, DeviceInventory, LightCapabilities, StandaloneDevice};
 use openlogi_core::hid::{
     BacklightState, BacklightStatus, DIRECT_DEVICE_INDEX, DeviceRoute, DisableKeysState, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, MicGain, PointerSpeed, ReportRateInfo,
-    ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, HeadphoneVolume, MicGain, MicPattern,
+    PointerSpeed, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
 };
 use serde::{Deserialize, Deserializer, Serialize, de};
 use thiserror::Error;
@@ -213,14 +213,23 @@ pub struct ProfileDeviceSettings {
     /// profiles recorded before it existed keep loading.
     #[serde(default = "ProfileSetting::unsupported")]
     pub sidetone: ProfileSetting<SidetoneLevel>,
-    /// Microphone gain (`0x8360`) read state. Defaults to unsupported so
-    /// profiles recorded before it existed keep loading.
-    #[serde(default = "ProfileSetting::unsupported")]
-    pub mic_gain: ProfileSetting<MicGain>,
-    /// Microphone mute (`0x8370`) read state, `true` when muted. Defaults to
+    /// Microphone gain (field 1 of `0x8370`) read state. Defaults to
     /// unsupported so profiles recorded before it existed keep loading.
     #[serde(default = "ProfileSetting::unsupported")]
+    pub mic_gain: ProfileSetting<MicGain>,
+    /// Microphone mute (field 0 of `0x8370`) read state, `true` when muted.
+    /// Defaults to unsupported so profiles recorded before it existed keep
+    /// loading.
+    #[serde(default = "ProfileSetting::unsupported")]
     pub mic_mute: ProfileSetting<bool>,
+    /// Microphone headphone volume (`0x8360`) read state. Defaults to
+    /// unsupported so profiles recorded before it existed keep loading.
+    #[serde(default = "ProfileSetting::unsupported")]
+    pub headphone_volume: ProfileSetting<HeadphoneVolume>,
+    /// Microphone polar pattern (`0x8330`) read state. Defaults to
+    /// unsupported so profiles recorded before it existed keep loading.
+    #[serde(default = "ProfileSetting::unsupported")]
+    pub mic_pattern: ProfileSetting<MicPattern>,
     /// RGB keyboard-lighting write support.
     pub lighting: ProfileSupport,
     /// Standalone-light command support.
@@ -685,6 +694,8 @@ fn validate_standalone_settings(
         || settings.sidetone.supports_feature()
         || settings.mic_gain.supports_feature()
         || settings.mic_mute.supports_feature()
+        || settings.headphone_volume.supports_feature()
+        || settings.mic_pattern.supports_feature()
         || settings.lighting.is_supported()
     {
         return Err(FixtureError::invalid(
@@ -781,6 +792,16 @@ fn validate_hidpp_settings(
                 "microphone mute",
                 settings.mic_mute.supports_feature(),
                 capabilities.mic_mute,
+            ),
+            (
+                "headphone volume",
+                settings.headphone_volume.supports_feature(),
+                capabilities.headphone_volume,
+            ),
+            (
+                "polar pattern",
+                settings.mic_pattern.supports_feature(),
+                capabilities.mic_pattern,
             ),
         ];
         for (family, declared, advertised) in families {

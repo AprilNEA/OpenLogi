@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
 use openlogi_core::device::{Capabilities, DeviceInventory, PairedDevice, StandaloneDevice};
-use openlogi_core::hid::{DeviceRoute, MicGain, SidetoneLevel, WriteError};
+use openlogi_core::hid::{
+    DeviceRoute, HeadphoneVolume, MicGain, MicPattern, SidetoneLevel, WriteError,
+};
 use openlogi_fixture::{
     DeviceProfile, FIXTURE_SCHEMA_VERSION, ProfileDeviceSettings, ProfileSetting, ProfileSupport,
 };
@@ -350,6 +352,8 @@ async fn capture_hidpp_settings(
         sidetone,
         mic_gain,
         mic_mute,
+        headphone_volume,
+        mic_pattern,
     } = capture_audio_settings(client, source_route, device.online, capabilities).await?;
 
     Ok(ProfileDeviceSettings {
@@ -367,17 +371,21 @@ async fn capture_hidpp_settings(
         sidetone,
         mic_gain,
         mic_mute,
+        headphone_volume,
+        mic_pattern,
         lighting: profile_support(capabilities.lighting),
         light: ProfileSupport::Unsupported,
     })
 }
 
 /// The audio families of one HID++ device: a headset's sidetone and a
-/// microphone's gain and mute.
+/// microphone's gain, mute, headphone volume and polar pattern.
 struct AudioSettings {
     sidetone: ProfileSetting<SidetoneLevel>,
     mic_gain: ProfileSetting<MicGain>,
     mic_mute: ProfileSetting<bool>,
+    headphone_volume: ProfileSetting<HeadphoneVolume>,
+    mic_pattern: ProfileSetting<MicPattern>,
 }
 
 async fn capture_audio_settings(
@@ -398,10 +406,23 @@ async fn capture_audio_settings(
         agent::call(client.read_mic_mute(context::current(), source_route.clone()))
     })
     .await?;
+    let headphone_volume = gated_read(
+        "headphone volume",
+        online,
+        capabilities.headphone_volume,
+        || agent::call(client.read_headphone_volume(context::current(), source_route.clone())),
+    )
+    .await?;
+    let mic_pattern = gated_read("polar pattern", online, capabilities.mic_pattern, || {
+        agent::call(client.read_mic_pattern(context::current(), source_route.clone()))
+    })
+    .await?;
     Ok(AudioSettings {
         sidetone,
         mic_gain,
         mic_mute,
+        headphone_volume,
+        mic_pattern,
     })
 }
 
@@ -484,6 +505,8 @@ fn capture_standalone(source: &StandaloneDevice) -> Result<ProfileCaptureParts> 
         sidetone: ProfileSetting::Unsupported,
         mic_gain: ProfileSetting::Unsupported,
         mic_mute: ProfileSetting::Unsupported,
+        headphone_volume: ProfileSetting::Unsupported,
+        mic_pattern: ProfileSetting::Unsupported,
         lighting: ProfileSupport::Unsupported,
         light: profile_support(light_supported),
     };

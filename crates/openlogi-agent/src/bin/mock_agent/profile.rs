@@ -38,6 +38,8 @@ pub(super) fn unsupported_settings(route: DeviceRoute) -> ProfileDeviceSettings 
         sidetone: ProfileSetting::Unsupported,
         mic_gain: ProfileSetting::Unsupported,
         mic_mute: ProfileSetting::Unsupported,
+        headphone_volume: ProfileSetting::Unsupported,
+        mic_pattern: ProfileSetting::Unsupported,
         lighting: ProfileSupport::Unsupported,
         light: ProfileSupport::Unsupported,
     }
