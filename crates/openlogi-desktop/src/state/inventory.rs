@@ -17,7 +17,7 @@ use crate::state::devices::{
 };
 
 use super::device_key::DeviceKey;
-use super::events::StateEvents;
+use super::events::{RemovalOrigin, StateEvents};
 use super::load::Load;
 use super::{AppState, StateEvent};
 
@@ -70,10 +70,11 @@ impl AppState {
         if !self.persist_inventory_config_after_refresh(adopted, &merged_list) {
             return StateEvents::none();
         }
+        let receiver_events = self.replace_receivers(inventories, &merged_list);
         if self.inventory_already_shown(&merged_list) {
             self.devices.records = merged_list;
             self.observe_battery_telemetry();
-            return StateEvents::none();
+            return receiver_events;
         }
         self.apply_inventory_refresh(merged_list)
     }
@@ -253,6 +254,25 @@ impl AppState {
         // rebuilds the live binding/DPI maps itself.
         StateEvent::InventoryChanged.into()
     }
+
+    /// A receiver's slots can change while every card stays the same — a
+    /// receiver plugged in with nothing on it, or a leftover pairing already
+    /// gone from the list — so they are stored and compared on their own.
+    fn replace_receivers(
+        &mut self,
+        inventories: &[DeviceInventory],
+        devices: &[DeviceRecord],
+    ) -> StateEvents {
+        let receivers = super::receivers::build_receivers(inventories, devices);
+        let changed = receivers != self.receivers;
+        self.receivers = receivers;
+        if changed {
+            StateEvent::InventoryChanged.into()
+        } else {
+            StateEvents::none()
+        }
+    }
+
     pub(crate) fn merge_inventory_snapshot(
         &mut self,
         new_list: Vec<DeviceRecord>,
@@ -556,19 +576,41 @@ impl super::AppState {
         let name = record.display_name.clone();
         let routes = record.stale_pairings.clone();
         for route in routes {
-            let sent = self.send_ipc(UnpairDevice {
-                route,
-                intent: UnpairIntent::StalePairing { name: name.clone() },
-            });
-            if !sent {
-                return StateEvent::StalePairingRemovalFailed {
-                    name,
-                    failure: UnpairFailure::AgentUnreachable,
-                }
-                .into();
+            let events = self.remove_stale_pairing(route, &name, RemovalOrigin::MainWindow);
+            if !events.is_empty() {
+                return events;
             }
         }
         StateEvents::none()
+    }
+
+    /// Ask the receiver to drop one leftover slot of the device named `name`
+    /// — the Receivers page's per-slot action. Nothing local changes; the
+    /// agent's next inventory stops listing the slot. `origin` names the
+    /// window that asked, so its own failure dialog answers.
+    pub(crate) fn remove_stale_pairing(
+        &mut self,
+        route: DeviceRoute,
+        name: &str,
+        origin: RemovalOrigin,
+    ) -> StateEvents {
+        let sent = self.send_ipc(UnpairDevice {
+            route,
+            intent: UnpairIntent::StalePairing {
+                name: name.to_string(),
+                origin,
+            },
+        });
+        if sent {
+            StateEvents::none()
+        } else {
+            StateEvent::StalePairingRemovalFailed {
+                name: name.to_string(),
+                failure: UnpairFailure::AgentUnreachable,
+                origin,
+            }
+            .into()
+        }
     }
 
     /// The receiver's answer to an [`UnpairDevice`], dispatched on what the
@@ -592,9 +634,14 @@ impl super::AppState {
                 config_key,
                 ..
             } => self.apply_device_unpaired(&record_key, route, config_key.as_deref(), result),
-            UnpairIntent::StalePairing { name } => match result {
+            UnpairIntent::StalePairing { name, origin } => match result {
                 Ok(()) => StateEvents::none(),
-                Err(failure) => StateEvent::StalePairingRemovalFailed { name, failure }.into(),
+                Err(failure) => StateEvent::StalePairingRemovalFailed {
+                    name,
+                    failure,
+                    origin,
+                }
+                .into(),
             },
         }
     }
