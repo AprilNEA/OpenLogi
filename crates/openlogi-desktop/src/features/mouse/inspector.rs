@@ -429,6 +429,15 @@ fn wheel_hold_row(
                 ),
             )
         })
+        .when(wheel.is_some() && !can_change_action, |row| {
+            row.child(
+                div()
+                    .debug_selector(|| "inspector-wheel-hold-unavailable".into())
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(tr!("actions.wheel_hold_unavailable")),
+            )
+        })
 }
 
 fn inherited_gesture_inspector(
