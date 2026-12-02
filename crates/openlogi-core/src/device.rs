@@ -1173,6 +1173,10 @@ mod tests {
         // changed; the 0x19b0 haptic engine alone does not.
         assert!(Capabilities::from_feature_ids(&[0x0001, 0x19c0]).force_sensing);
         assert!(!Capabilities::from_feature_ids(&[0x0001, 0x19b0]).force_sensing);
+    }
+
+    #[test]
+    fn audio_capabilities_track_the_audio_feature_ids() {
         // The G535's table: sidetone, and battery through 0x1f20.
         let headset = Capabilities::from_feature_ids(&[0x0001, 0x0003, 0x0005, 0x8300, 0x1f20]);
         assert!(headset.sidetone && !headset.buttons && !headset.pointer);
