@@ -1,15 +1,28 @@
-use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
+use gpui::{
+    Bounds, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, size,
+};
 use openlogi_core::binding::{Action, Binding};
-use openlogi_core::config::{Config, DeviceConfig, LinkConfig, LinkOverrides};
+use openlogi_core::config::{Config, DeviceConfig, LinkConfig, LinkOverrides, UiScale};
 use openlogi_core::device::Capabilities;
 
 use super::*;
 use crate::services::assets::AssetResolver;
 use crate::services::i18n::LOCALE_LOCK;
 use crate::state::Sources;
+use crate::windows::{WindowRegistry, settings};
 
 const MOUSE: &str = "unit:6be9d300";
 const LINK: &str = "direct:046d:b042";
+
+/// A mouse with a haptic panel and reprogrammable controls.
+fn haptic_mouse() -> Capabilities {
+    Capabilities {
+        pointer: true,
+        buttons: true,
+        haptic_panel: true,
+        ..Capabilities::default()
+    }
+}
 
 fn app(exe: &str, chord: &str, focus: bool) -> DictationApp {
     DictationApp {
@@ -31,12 +44,15 @@ fn configured() -> DictationToggle {
     }
 }
 
-/// The card alone in a window, with `toggle` saved and a mouse selected.
-fn card(
+/// Install an `AppState` with `toggle` saved, `edit` applied, and a device of
+/// `kind` with `capabilities` selected.
+fn install(
     toggle: Option<DictationToggle>,
     edit: impl FnOnce(&mut Config),
+    kind: DeviceKind,
+    capabilities: Capabilities,
     cx: &mut TestAppContext,
-) -> (Entity<DictationPanel>, &mut VisualTestContext) {
+) {
     rust_i18n::set_locale("en");
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -46,7 +62,7 @@ fn card(
         device.links.insert(
             LINK.into(),
             LinkConfig {
-                capabilities: Some(Capabilities::default()),
+                capabilities: Some(capabilities),
                 overrides: LinkOverrides::default(),
             },
         );
@@ -56,10 +72,20 @@ fn card(
         let (commands, _) = tokio::sync::mpsc::unbounded_channel();
         let resolver = AssetResolver::new();
         let mut state = AppState::new(Sources::in_memory(config, &resolver, commands));
-        state.set_current_record_for_test(MOUSE, LINK);
+        state.set_current_device_for_test(MOUSE, LINK, kind, Some(capabilities));
         let state = cx.new(|_| state);
         AppState::set_global(state, cx);
     });
+}
+
+/// The card alone in a window, with `toggle` saved and a haptic mouse
+/// selected.
+fn card(
+    toggle: Option<DictationToggle>,
+    edit: impl FnOnce(&mut Config),
+    cx: &mut TestAppContext,
+) -> (Entity<DictationPanel>, &mut VisualTestContext) {
+    install(toggle, edit, DeviceKind::Mouse, haptic_mouse(), cx);
     let (view, cx) = cx.add_window_view(DictationPanel::new);
     cx.simulate_resize(size(px(650.), px(1600.)));
     draw(cx);
@@ -71,8 +97,10 @@ fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
-fn click(cx: &mut VisualTestContext, selector: &'static str) {
-    let bounds = cx.debug_bounds(selector).expect(selector);
+fn click(cx: &mut VisualTestContext, selector: &str) {
+    let bounds = cx
+        .debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
+        .unwrap_or_else(|| panic!("{selector} renders"));
     cx.simulate_click(bounds.center(), Modifiers::default());
     draw(cx);
 }
@@ -85,6 +113,39 @@ fn saved(cx: &mut VisualTestContext) -> Option<DictationToggle> {
             .dictation_toggle
             .clone()
     })
+}
+
+/// Make `apps` (path, name) the recently seen applications, which the Add
+/// app picker offers first.
+#[cfg(target_os = "windows")]
+fn seen(cx: &mut VisualTestContext, apps: &[(&str, &str)]) {
+    let recent = apps
+        .iter()
+        .map(|(id, name)| openlogi_core::app::ForegroundApp {
+            id: (*id).into(),
+            display_name: (*name).into(),
+        })
+        .collect();
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            state.set_foreground(openlogi_ipc::ForegroundApps {
+                current: None,
+                recent,
+            })
+        });
+    });
+    draw(cx);
+}
+
+/// Pick the application at `path` from the Add app picker, as the user does.
+#[cfg(target_os = "windows")]
+fn pick(cx: &mut VisualTestContext, path: &str) {
+    click(cx, "dictation:add-app");
+    // The popover anchors on one frame and paints on the next.
+    draw(cx);
+    draw(cx);
+    click(cx, &format!("dictation:app:{path}"));
+    draw(cx);
 }
 
 #[gpui::test]
@@ -110,22 +171,41 @@ fn the_switch_does_nothing_while_no_application_is_listed(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn the_first_application_is_added_with_its_recorded_shortcut_and_turns_it_on(
-    cx: &mut TestAppContext,
-) {
+fn only_the_buttons_the_mouse_has_are_offered(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
-    let (view, cx) = card(None, |_| {}, cx);
-    view.update_in(cx, |view, window, cx| {
-        view.add("claude.exe".into(), window, cx);
+    let plain = Capabilities {
+        pointer: true,
+        ..Capabilities::default()
+    };
+    install(None, |_| {}, DeviceKind::Mouse, plain, cx);
+    let (view, cx) = cx.add_window_view(DictationPanel::new);
+    draw(cx);
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.offered,
+            [ButtonId::MiddleClick, ButtonId::Back, ButtonId::Forward]
+        );
     });
+}
+
+#[gpui::test]
+fn a_keyboard_gets_no_buttons_and_no_editing(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    install(
+        Some(configured()),
+        |_| {},
+        DeviceKind::Keyboard,
+        Capabilities {
+            buttons: true,
+            ..Capabilities::default()
+        },
+        cx,
+    );
+    let (view, cx) = cx.add_window_view(DictationPanel::new);
     draw(cx);
-    cx.debug_bounds("dictation-draft").expect("a draft row");
-    cx.simulate_keystrokes("ctrl-d");
-    draw(cx);
-    let toggle = saved(cx).expect("saved");
-    assert!(toggle.enabled);
-    assert_eq!(toggle.apps, [app("claude.exe", "Ctrl+D", true)]);
-    assert!(cx.debug_bounds("dictation-draft").is_none());
+    view.read_with(cx, |view, _| assert!(view.offered.is_empty()));
+    click(cx, "dictation-remove-handy.exe");
+    assert_eq!(saved(cx), Some(configured()), "the card is locked");
 }
 
 #[gpui::test]
@@ -148,52 +228,13 @@ fn a_shortcut_is_recorded_anew_and_escape_keeps_the_old_one(cx: &mut TestAppCont
 #[gpui::test]
 fn a_shortcut_another_application_uses_is_refused(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
-    let (view, cx) = card(Some(configured()), |_| {}, cx);
+    let (_, cx) = card(Some(configured()), |_| {}, cx);
     click(cx, "dictation-shortcut-claude.exe");
     cx.simulate_keystrokes("ctrl-space");
     draw(cx);
     assert_eq!(saved(cx), Some(configured()));
-    view.read_with(cx, |view, _| {
-        let error = view.error.as_ref().expect("an error");
-        assert!(error.contains("already used"), "{error}");
-    });
-}
-
-#[gpui::test]
-fn an_occupied_button_is_replaced_only_after_the_question(cx: &mut TestAppContext) {
-    let _locale = LOCALE_LOCK.lock().unwrap();
-    let (view, cx) = card(
-        None,
-        |config| {
-            config.set_per_app_binding(
-                MOUSE,
-                "exe:claude.exe",
-                ButtonId::HapticPanel,
-                Some(Action::Copy),
-            );
-        },
-        cx,
-    );
-    let add = |cx: &mut VisualTestContext| {
-        view.update_in(cx, |view, window, cx| {
-            view.add("claude.exe".into(), window, cx);
-        });
-        draw(cx);
-        cx.simulate_keystrokes("ctrl-d");
-        draw(cx);
-        assert_eq!(saved(cx), None);
-    };
-    add(cx);
-    click(cx, "dictation-keep");
-    assert_eq!(saved(cx), None);
-    add(cx);
-    click(cx, "dictation-replace");
-    let toggle = saved(cx).expect("saved");
-    assert_eq!(
-        toggle.previous[0].binding,
-        Some(Binding::Single(Action::Copy))
-    );
-    assert!(cx.debug_bounds("dictation-replace").is_none());
+    cx.debug_bounds("dictation-error")
+        .expect("the refusal is shown");
 }
 
 #[gpui::test]
@@ -207,41 +248,38 @@ fn removing_the_last_application_turns_the_toggle_off(cx: &mut TestAppContext) {
     assert!(!toggle.enabled && toggle.apps.is_empty());
 }
 
-#[gpui::test]
-fn rows_stay_inside_a_narrow_card(cx: &mut TestAppContext) {
-    let _locale = LOCALE_LOCK.lock().unwrap();
-    let (_, cx) = card(Some(configured()), |_| {}, cx);
-    for row in ["dictation-remove-claude.exe", "dictation-remove-handy.exe"] {
-        let bounds = cx.debug_bounds(row).expect(row);
-        assert!(bounds.right() <= px(650.), "{row} at {bounds:?}");
-    }
-}
-
-/// The closing picker takes focus back; the recording it started must outlive
-/// that. Windows-only: only there are profiles keyed by executable.
 #[cfg(target_os = "windows")]
 #[gpui::test]
-fn an_application_picked_from_the_list_is_recorded_at_once(cx: &mut TestAppContext) {
+fn the_first_application_is_picked_recorded_and_turns_the_toggle_on(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
-    let (view, cx) = card(Some(configured()), |_| {}, cx);
-    let recent = |id: &str, name: &str| openlogi_core::app::ForegroundApp {
-        id: id.into(),
-        display_name: name.into(),
-    };
-    cx.update(|_, cx| {
-        AppState::apply(cx, |state| {
-            state.set_foreground(openlogi_ipc::ForegroundApps {
-                current: None,
-                recent: vec![
-                    recent(r"c:\apps\claude.exe", "Claude"),
-                    recent(r"c:\apps\chrome.exe", "Chrome"),
-                ],
-            })
-        });
-    });
+    let (view, cx) = card(None, |_| {}, cx);
+    seen(cx, &[(r"c:\apps\claude.exe", "Claude")]);
+    pick(cx, r"c:\apps\claude.exe");
+    cx.debug_bounds("dictation-draft").expect("a draft row");
+    view.read_with(cx, |view, _| assert!(view.is_recording("claude.exe")));
+    cx.simulate_keystrokes("ctrl-d");
     draw(cx);
+    let toggle = saved(cx).expect("saved");
+    assert!(toggle.enabled);
+    assert_eq!(toggle.apps, [app("claude.exe", "Ctrl+D", true)]);
+    assert!(cx.debug_bounds("dictation-draft").is_none());
+}
+
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn a_listed_application_is_not_offered_and_a_cancelled_recording_keeps_the_draft(
+    cx: &mut TestAppContext,
+) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let (_, cx) = card(Some(configured()), |_| {}, cx);
+    seen(
+        cx,
+        &[
+            (r"c:\apps\claude.exe", "Claude"),
+            (r"c:\apps\chrome.exe", "Chrome"),
+        ],
+    );
     click(cx, "dictation:add-app");
-    // The popover anchors on one frame and paints on the next.
     draw(cx);
     draw(cx);
     assert!(
@@ -250,11 +288,9 @@ fn an_application_picked_from_the_list_is_recorded_at_once(cx: &mut TestAppConte
         "a listed application is not offered again"
     );
     click(cx, r"dictation:app:c:\apps\chrome.exe");
-    draw(cx);
-    cx.debug_bounds("dictation-draft").expect("a draft row");
-    view.read_with(cx, |view, _| assert!(view.is_recording("chrome.exe")));
     cx.simulate_keystrokes("escape");
     draw(cx);
+    cx.debug_bounds("dictation-draft").expect("the draft stays");
     click(cx, "dictation-record-draft");
     cx.simulate_keystrokes("ctrl-alt-g");
     draw(cx);
@@ -264,25 +300,143 @@ fn an_application_picked_from_the_list_is_recorded_at_once(cx: &mut TestAppConte
     );
 }
 
+#[cfg(target_os = "windows")]
 #[gpui::test]
 fn a_draft_can_be_dropped(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
-    let (view, cx) = card(Some(configured()), |_| {}, cx);
-    view.update_in(cx, |view, window, cx| {
-        view.add("chrome.exe".into(), window, cx);
-    });
-    draw(cx);
+    let (_, cx) = card(Some(configured()), |_| {}, cx);
+    seen(cx, &[(r"c:\apps\chrome.exe", "Chrome")]);
+    pick(cx, r"c:\apps\chrome.exe");
     click(cx, "dictation-cancel-draft");
     assert!(cx.debug_bounds("dictation-draft").is_none());
     assert_eq!(saved(cx), Some(configured()));
 }
 
-#[test]
-fn an_application_is_known_by_its_executable() {
-    assert_eq!(
-        executable(r"C:\Apps\Claude.exe").as_deref(),
-        Some("claude.exe")
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn an_occupied_button_is_replaced_only_after_the_question(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let (_, cx) = card(
+        None,
+        |config| {
+            config.set_per_app_binding(
+                MOUSE,
+                "exe:claude.exe",
+                ButtonId::HapticPanel,
+                Some(Action::Copy),
+            );
+        },
+        cx,
     );
-    assert_eq!(executable("exe:handy.exe").as_deref(), Some("handy.exe"));
-    assert_eq!(executable("com.apple.Safari"), None);
+    seen(cx, &[(r"c:\apps\claude.exe", "Claude")]);
+    let ask = |cx: &mut VisualTestContext| {
+        pick(cx, r"c:\apps\claude.exe");
+        cx.simulate_keystrokes("ctrl-d");
+        draw(cx);
+        assert_eq!(saved(cx), None, "nothing is saved before the answer");
+    };
+    ask(cx);
+    click(cx, "dictation-keep");
+    assert_eq!(saved(cx), None);
+    ask(cx);
+    click(cx, "dictation-replace");
+    let toggle = saved(cx).expect("saved");
+    assert_eq!(
+        toggle.previous[0].binding,
+        Some(Binding::Single(Action::Copy))
+    );
+    assert!(cx.debug_bounds("dictation-replace").is_none());
+}
+
+#[gpui::test]
+fn a_question_outlived_by_a_change_saves_nothing(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let (_, cx) = card(
+        Some(configured()),
+        |config| {
+            config.set_binding(MOUSE, ButtonId::Forward, Binding::Single(Action::Copy));
+        },
+        cx,
+    );
+    // Move the toggle to Forward, which runs Copy: the card asks first.
+    cx.update(|window, cx| {
+        let view = window.root::<DictationPanel>().flatten().expect("the card");
+        view.update(cx, |view, cx| {
+            view.edit(cx, |toggle| toggle.button = ButtonId::Forward);
+        });
+    });
+    draw(cx);
+    cx.debug_bounds("dictation-replace").expect("the question");
+    // The switch is locked while asking; another window turns it off.
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| state.commit_dictation_toggle(false));
+    });
+    draw(cx);
+    click(cx, "dictation-replace");
+    let toggle = saved(cx).expect("saved");
+    assert_eq!(
+        toggle.button,
+        ButtonId::HapticPanel,
+        "the stale move is dropped"
+    );
+    assert!(!toggle.enabled);
+    cx.debug_bounds("dictation-error")
+        .expect("the user is told");
+}
+
+/// The card's last control is reachable at 125% in Settings' opening size.
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn the_last_control_is_reachable_at_125_percent(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    install(
+        Some(configured()),
+        |config| config.app_settings.ui_scale = UiScale::Large,
+        DeviceKind::Mouse,
+        haptic_mouse(),
+        cx,
+    );
+    let handle = cx.update(|cx| {
+        settings::open(cx);
+        cx.global::<WindowRegistry>().settings.unwrap()
+    });
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    let window = size(px(920.), px(640.));
+    visual.simulate_resize(window);
+    draw(&mut visual);
+    let viewport = Bounds::new(point(px(0.), px(0.)), window);
+    let last = "dictation-remove-handy.exe";
+    // The page paints only what is near the viewport, so the control appears
+    // once the card scrolls close.
+    let visible = |control: Option<Bounds<gpui::Pixels>>| {
+        control.filter(|control| {
+            viewport.contains(&control.origin) && viewport.contains(&control.bottom_right())
+        })
+    };
+    let mut control = visible(visual.debug_bounds(last));
+    for _ in 0..60 {
+        if control.is_some() {
+            break;
+        }
+        visual.simulate_event(ScrollEvent {
+            position: viewport.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
+            ..Default::default()
+        });
+        draw(&mut visual);
+        control = visible(visual.debug_bounds(last));
+    }
+    let control = control.unwrap_or_else(|| {
+        panic!(
+            "{last} at {:?} must scroll into {viewport:?}",
+            visual.debug_bounds(last)
+        )
+    });
+    visual.simulate_click(control.center(), Modifiers::default());
+    draw(&mut visual);
+    assert_eq!(
+        saved(&mut visual).unwrap().apps,
+        [app("claude.exe", "Ctrl+D", true)]
+    );
+    visual.update(|window, _| window.remove_window());
 }

@@ -180,13 +180,15 @@ pub(crate) fn focus_window(expected: PointerTarget) -> bool {
         }
     }
     // Activation completes asynchronously, and the keystrokes must reach it.
-    for _ in 0..ACTIVATION_POLLS {
+    let activated = crate::microphone::poll_until(
+        ACTIVATION_POLLS,
+        ACTIVATION_POLL_INTERVAL,
         // SAFETY: GetForegroundWindow has no preconditions.
-        if unsafe { GetForegroundWindow() } == window {
-            return true;
-        }
-        std::thread::sleep(ACTIVATION_POLL_INTERVAL);
+        || unsafe { GetForegroundWindow() } == window,
+        std::thread::sleep,
+    );
+    if !activated {
+        tracing::info!(?expected, "could not activate the dictation window");
     }
-    tracing::info!(?expected, "could not activate the dictation window");
-    false
+    activated
 }

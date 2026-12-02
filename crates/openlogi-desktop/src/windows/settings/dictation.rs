@@ -3,7 +3,7 @@
 
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    Render, SharedString, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::component::{
     Disableable as _, IconName, IndexPath, Selectable as _,
@@ -12,29 +12,50 @@ use gpui_kit::component::{
     select::{SelectEvent, SelectItem, SelectState},
     v_flex,
 };
+use openlogi_core::app::{executable_name, executable_profile_key};
 use openlogi_core::binding::ButtonId;
 use openlogi_core::config::{DictationApp, DictationConflict, DictationError, DictationToggle};
+use openlogi_core::device::DeviceKind;
 
 use crate::features::binding_editor::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::features::profiles::{
     AppCatalogPicker, ProfileIconCache, add_application_popover, profile_name,
 };
-use crate::state::{AppState, StateEvent};
+use crate::state::{AppState, DeviceRecord, StateEvent};
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{Toggle, control_button, control_select, toggle_row};
 use crate::ui::theme::{self, Palette, Typography as _};
 
-/// The buttons that can be the toggle.
-const BUTTONS: [ButtonId; 6] = [
-    ButtonId::HapticPanel,
-    ButtonId::GestureButton,
-    ButtonId::MiddleClick,
-    ButtonId::Back,
-    ButtonId::Forward,
-    ButtonId::DpiToggle,
-];
+/// Width of the button picker, in rems so it follows the interface scale.
+const PICKER_W: f32 = 11.25;
+/// Narrowest the application's name column gets before its row wraps.
+const NAME_MIN_W: f32 = 9.375;
 
-#[derive(Clone)]
+/// The buttons `record` can be the toggle on, from its measured (or last
+/// known) capabilities: the middle and side buttons every mouse the OS hook
+/// remaps has, the gesture and DPI buttons where HID++ reprogrammable
+/// controls were found, and the haptic panel where it was found. Nothing for
+/// anything but a mouse, or a mouse whose capabilities are unknown beyond the
+/// buttons the OS reports.
+fn offered_buttons(record: &DeviceRecord) -> Vec<ButtonId> {
+    let caps = record.capabilities;
+    let pointing = caps.is_some_and(|caps| caps.pointer)
+        || matches!(record.kind, DeviceKind::Mouse | DeviceKind::Trackball);
+    if !pointing {
+        return Vec::new();
+    }
+    let mut buttons = Vec::new();
+    if caps.is_some_and(|caps| caps.haptic_panel) {
+        buttons.push(ButtonId::HapticPanel);
+    }
+    if caps.is_some_and(|caps| caps.buttons) {
+        buttons.extend([ButtonId::GestureButton, ButtonId::DpiToggle]);
+    }
+    buttons.extend([ButtonId::MiddleClick, ButtonId::Back, ButtonId::Forward]);
+    buttons
+}
+
+#[derive(Clone, PartialEq)]
 struct ButtonOption(ButtonId);
 
 impl SelectItem for ButtonOption {
@@ -49,25 +70,41 @@ impl SelectItem for ButtonOption {
     }
 }
 
-/// A change waiting for the user to let it replace other bindings.
-struct Pending {
-    next: DictationToggle,
-    conflicts: Vec<DictationConflict>,
+/// What the card is in the middle of. Every transition goes through
+/// [`DictationPanel::set_edit`], so no half of one phase outlives it.
+enum Edit {
+    Idle,
+    /// A change was refused; the message says why.
+    Refused(SharedString),
+    /// An application picked to add, waiting for its shortcut.
+    Adding {
+        exe: String,
+        error: Option<SharedString>,
+    },
+    /// A shortcut is being recorded for `exe`: a new application when
+    /// `adding`. The recorder is held for its drop, which stops it.
+    Recording {
+        exe: String,
+        adding: bool,
+        _recorder: ShortcutRecorder,
+    },
+    /// A change that replaces bindings the user made, asked about against the
+    /// toggle and the device it was planned on.
+    Confirming {
+        next: DictationToggle,
+        conflicts: Vec<DictationConflict>,
+        base: Option<DictationToggle>,
+        device: String,
+    },
 }
 
 pub(super) struct DictationPanel {
     icons: ProfileIconCache,
     catalog: Entity<AppCatalogPicker>,
     buttons: Entity<SelectState<Vec<ButtonOption>>>,
+    offered: Vec<ButtonId>,
     focus: FocusHandle,
-    /// The executable whose shortcut is being recorded, with the recorder
-    /// held for its drop.
-    recording: Option<(String, ShortcutRecorder)>,
-    /// The application being added: listed once its shortcut is recorded,
-    /// and kept until then even when a recording is cancelled.
-    draft: Option<String>,
-    error: Option<SharedString>,
-    pending: Option<Pending>,
+    edit: Edit,
     _subscriptions: [Subscription; 3],
 }
 
@@ -76,14 +113,7 @@ impl DictationPanel {
         let icons = ProfileIconCache::default();
         let catalog = cx.new(|cx| AppCatalogPicker::new(icons.clone(), window, cx));
         let catalog_obs = cx.observe(&catalog, |_, _, cx| cx.notify());
-        let buttons = cx.new(|cx| {
-            SelectState::new(
-                BUTTONS.map(ButtonOption).to_vec(),
-                Some(IndexPath::default()),
-                window,
-                cx,
-            )
-        });
+        let buttons = cx.new(|cx| SelectState::new(Vec::new(), None, window, cx));
         let button_sub = cx.subscribe_in(&buttons, window, Self::on_button_select);
         let state_obs = AppState::repaint_on(cx, |event| {
             matches!(
@@ -97,60 +127,118 @@ impl DictationPanel {
             icons,
             catalog,
             buttons,
+            offered: Vec::new(),
             focus: cx.focus_handle(),
-            recording: None,
-            draft: None,
-            error: None,
-            pending: None,
+            edit: Edit::Idle,
             _subscriptions: [catalog_obs, button_sub, state_obs],
         }
     }
 
+    fn saved(cx: &gpui::App) -> Option<DictationToggle> {
+        AppState::try_read(cx).and_then(|state| state.app_settings().dictation_toggle.clone())
+    }
+
     /// The saved toggle, or the one an empty card starts from.
-    fn toggle(cx: &gpui::App) -> DictationToggle {
-        AppState::try_read(cx)
-            .and_then(|state| state.app_settings().dictation_toggle.clone())
-            .unwrap_or_else(|| DictationToggle {
-                enabled: false,
-                button: BUTTONS[0],
-                apps: Vec::new(),
-                previous: Vec::new(),
+    fn toggle(&self, cx: &gpui::App) -> DictationToggle {
+        Self::saved(cx).unwrap_or_else(|| DictationToggle {
+            enabled: false,
+            button: self
+                .offered
+                .first()
+                .copied()
+                .unwrap_or(ButtonId::MiddleClick),
+            apps: Vec::new(),
+            previous: Vec::new(),
+        })
+    }
+
+    /// The selected device's settings key, when its bindings can be saved.
+    fn device(cx: &gpui::App) -> Option<String> {
+        let state = AppState::try_read(cx)?;
+        state
+            .current_device_is_persistent()
+            .then(|| {
+                state
+                    .current_record()
+                    .map(|record| record.config_key.clone())
             })
+            .flatten()
     }
 
-    /// Save `next` and the bindings it owns.
-    fn save(&mut self, next: DictationToggle, cx: &mut Context<Self>) {
-        let listed = |exe: &String| next.apps.iter().any(|app| app.exe == *exe);
-        if self.draft.as_ref().is_some_and(listed) {
-            self.draft = None;
-        }
-        AppState::apply(cx, |state| state.commit_dictation(next));
-    }
-
-    /// Save `next`, unless it breaks a rule or would replace a binding the
-    /// user made, which the card then asks about.
-    fn commit(&mut self, next: DictationToggle, cx: &mut Context<Self>) {
-        self.error = None;
-        self.pending = None;
-        if let Err(error) = next.validate() {
-            self.error = Some(error_text(&error, cx));
-            cx.notify();
-            return;
-        }
-        let conflicts =
-            AppState::try_read(cx).map_or_else(Vec::new, |state| state.dictation_conflicts(&next));
-        if conflicts.is_empty() {
-            self.save(next, cx);
-        } else {
-            self.pending = Some(Pending { next, conflicts });
-        }
+    fn set_edit(&mut self, edit: Edit, cx: &mut Context<Self>) {
+        self.edit = edit;
         cx.notify();
     }
 
+    fn confirming(&self) -> bool {
+        matches!(self.edit, Edit::Confirming { .. })
+    }
+
+    /// Save `next`, or ask first when it replaces bindings the user made. A
+    /// refused change keeps a pending application waiting for another try.
+    fn commit(&mut self, next: DictationToggle, cx: &mut Context<Self>) {
+        let adding = match &self.edit {
+            Edit::Adding { exe, .. }
+            | Edit::Recording {
+                exe, adding: true, ..
+            } => Some(exe.clone()),
+            _ => None,
+        };
+        let Some(device) = Self::device(cx) else {
+            return;
+        };
+        let planned = AppState::try_read(cx).map(|state| state.dictation_conflicts(&next));
+        let edit = match planned {
+            Some(Err(error)) => {
+                let error = error_text(&error, cx);
+                match adding {
+                    Some(exe) => Edit::Adding {
+                        exe,
+                        error: Some(error),
+                    },
+                    None => Edit::Refused(error),
+                }
+            }
+            Some(Ok(conflicts)) if !conflicts.is_empty() => Edit::Confirming {
+                next,
+                conflicts,
+                base: Self::saved(cx),
+                device,
+            },
+            _ => {
+                AppState::apply(cx, |state| state.commit_dictation(next));
+                Edit::Idle
+            }
+        };
+        self.set_edit(edit, cx);
+    }
+
+    /// Change the saved toggle with `edit`, unless a question is open.
     fn edit(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut DictationToggle)) {
-        let mut next = Self::toggle(cx);
+        if self.confirming() {
+            return;
+        }
+        let mut next = self.toggle(cx);
         edit(&mut next);
         self.commit(next, cx);
+    }
+
+    /// Apply the confirmed change, unless the toggle or the selected device
+    /// changed since it was asked about.
+    fn replace(&mut self, cx: &mut Context<Self>) {
+        let Edit::Confirming {
+            next, base, device, ..
+        } = std::mem::replace(&mut self.edit, Edit::Idle)
+        else {
+            return;
+        };
+        let edit = if Self::saved(cx) == base && Self::device(cx).as_ref() == Some(&device) {
+            AppState::apply(cx, |state| state.commit_dictation(next));
+            Edit::Idle
+        } else {
+            Edit::Refused(tr!("app.dictation_changed_meanwhile"))
+        };
+        self.set_edit(edit, cx);
     }
 
     fn on_button_select(
@@ -168,30 +256,71 @@ impl DictationPanel {
 
     /// Record `exe`'s shortcut, or stop recording it.
     fn toggle_recording(&mut self, exe: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.error = None;
-        self.pending = None;
-        let stop = self
-            .recording
-            .take()
-            .is_some_and(|(recording, _)| recording == exe);
-        if !stop {
-            let recorder = ShortcutRecorder::start(&self.focus, window, cx);
-            self.recording = Some((exe.to_owned(), recorder));
-        }
-        cx.notify();
+        let adding = match &self.edit {
+            Edit::Recording {
+                exe: recording,
+                adding,
+                ..
+            } if recording == exe => {
+                let edit = if *adding {
+                    Edit::Adding {
+                        exe: exe.to_owned(),
+                        error: None,
+                    }
+                } else {
+                    Edit::Idle
+                };
+                self.set_edit(edit, cx);
+                return;
+            }
+            Edit::Confirming { .. } => return,
+            Edit::Adding { exe: draft, .. } => draft == exe,
+            _ => false,
+        };
+        // The old recorder drops first, so its focus-out cannot end this one.
+        self.edit = Edit::Idle;
+        let recorder = ShortcutRecorder::start(&self.focus, window, cx);
+        self.set_edit(
+            Edit::Recording {
+                exe: exe.to_owned(),
+                adding,
+                _recorder: recorder,
+            },
+            cx,
+        );
     }
 
     /// Start adding `exe` by recording its shortcut.
-    fn add(&mut self, exe: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.recording = None;
-        self.toggle_recording(&exe, window, cx);
-        self.draft = Some(exe);
+    fn add(&mut self, exe: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.confirming() {
+            return;
+        }
+        self.edit = Edit::Adding {
+            exe: exe.to_owned(),
+            error: None,
+        };
+        self.toggle_recording(exe, window, cx);
     }
 
-    /// Re-seat the button picker after a refused or external change.
-    fn sync_button(&self, button: ButtonId, window: &mut Window, cx: &mut Context<Self>) {
-        let row = BUTTONS.iter().position(|candidate| *candidate == button);
-        let row = row.map(|row| IndexPath::default().row(row));
+    /// Offer the selected device's buttons, and show `button` as chosen.
+    fn sync_buttons(&mut self, button: ButtonId, window: &mut Window, cx: &mut Context<Self>) {
+        let mut offered = AppState::try_read(cx)
+            .and_then(AppState::current_record)
+            .map_or_else(Vec::new, offered_buttons);
+        // A saved button this device lacks stays shown, so it can be changed.
+        if !offered.is_empty() && !offered.contains(&button) {
+            offered.push(button);
+        }
+        if offered != self.offered {
+            self.offered.clone_from(&offered);
+            let items = offered.iter().copied().map(ButtonOption).collect();
+            self.buttons
+                .update(cx, |buttons, cx| buttons.set_items(items, window, cx));
+        }
+        let row = offered
+            .iter()
+            .position(|candidate| *candidate == button)
+            .map(|row| IndexPath::default().row(row));
         self.buttons.update(cx, |buttons, cx| {
             if buttons.selected_index(cx) != row {
                 buttons.set_selected_index(row, window, cx);
@@ -199,11 +328,8 @@ impl DictationPanel {
         });
     }
 
-    /// The button a pending change would move to, else the saved one.
-    fn shown_button(&self, toggle: &DictationToggle) -> ButtonId {
-        self.pending
-            .as_ref()
-            .map_or(toggle.button, |pending| pending.next.button)
+    fn is_recording(&self, exe: &str) -> bool {
+        matches!(&self.edit, Edit::Recording { exe: recording, .. } if recording == exe)
     }
 
     fn app_row(
@@ -245,25 +371,33 @@ impl DictationPanel {
                     })),
             )
             .child(
-                Toggle::new(format!("dictation-focus-{}", app.exe))
-                    .label(Some(tr!("app.dictation_bring_to_front")))
-                    .selected(app.focus)
-                    .disabled(locked)
-                    .on_change({
-                        let view = cx.entity();
-                        move |focus, _, cx| {
-                            let focus = *focus;
-                            view.update(cx, |this, cx| {
-                                this.edit(cx, |toggle| {
-                                    for app in &mut toggle.apps {
-                                        if app.exe == focus_exe {
-                                            app.focus = focus;
-                                        }
-                                    }
-                                });
-                            });
-                        }
-                    }),
+                div()
+                    .debug_selector({
+                        let id = app.exe.clone();
+                        move || format!("dictation-focus-{id}")
+                    })
+                    .child(
+                        Toggle::new(format!("dictation-focus-{}", app.exe))
+                            .label(Some(tr!("app.dictation_bring_to_front")))
+                            .selected(app.focus)
+                            .disabled(locked)
+                            .on_change({
+                                let view = cx.entity();
+                                move |focus, _, cx| {
+                                    let focus = *focus;
+                                    let exe = focus_exe.clone();
+                                    view.update(cx, |this, cx| {
+                                        this.edit(cx, |toggle| {
+                                            for app in &mut toggle.apps {
+                                                if app.exe == exe {
+                                                    app.focus = focus;
+                                                }
+                                            }
+                                        });
+                                    });
+                                }
+                            }),
+                    ),
             )
             .child(
                 control_button(format!("dictation-remove-{}", app.exe))
@@ -276,31 +410,25 @@ impl DictationPanel {
                     .disabled(locked)
                     .tooltip(tr!("common.remove_named_item", name => name))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.recording = None;
+                        let exe = remove_exe.clone();
                         this.edit(cx, |toggle| {
-                            toggle.apps.retain(|app| app.exe != remove_exe);
+                            toggle.apps.retain(|app| app.exe != exe);
                             toggle.enabled &= !toggle.apps.is_empty();
                         });
                     })),
             )
     }
 
-    fn is_recording(&self, exe: &str) -> bool {
-        self.recording
-            .as_ref()
-            .is_some_and(|(recording, _)| recording == exe)
-    }
-
     /// The application being added, until its shortcut is recorded.
-    fn draft_row(
-        &self,
-        locked: bool,
-        pal: Palette,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let exe = self.draft.clone()?;
+    fn draft_row(&self, pal: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (exe, recording) = match &self.edit {
+            Edit::Adding { exe, .. } => (exe.clone(), false),
+            Edit::Recording {
+                exe, adding: true, ..
+            } => (exe.clone(), true),
+            _ => return None,
+        };
         let name = app_name(&exe, cx);
-        let recording = self.is_recording(&exe);
         let detail = if recording {
             tr!("actions.press_the_shortcut_to_record")
         } else {
@@ -310,6 +438,7 @@ impl DictationPanel {
             h_flex()
                 .debug_selector(|| "dictation-draft".into())
                 .w_full()
+                .flex_wrap()
                 .items_center()
                 .gap_3()
                 .child(app_text(&name, &exe, detail, pal))
@@ -318,7 +447,6 @@ impl DictationPanel {
                         .debug_selector(|| "dictation-record-draft".into())
                         .outline()
                         .selected(recording)
-                        .disabled(locked)
                         .label(tr!("actions.record_shortcut"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.toggle_recording(&exe, window, cx);
@@ -328,14 +456,8 @@ impl DictationPanel {
                     control_button("dictation-cancel-draft")
                         .debug_selector(|| "dictation-cancel-draft".into())
                         .outline()
-                        .disabled(locked)
                         .label(tr!("common.cancel"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.recording = None;
-                            this.draft = None;
-                            this.error = None;
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.set_edit(Edit::Idle, cx))),
                 ),
         )
     }
@@ -346,28 +468,16 @@ impl DictationPanel {
         pal: Palette,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        let pending = self.pending.as_ref()?;
-        let button = tr!(pending.next.button.translation_key());
-        let questions: Vec<SharedString> = pending
-            .conflicts
+        let Edit::Confirming {
+            next, conflicts, ..
+        } = &self.edit
+        else {
+            return None;
+        };
+        let button = tr!(next.button.translation_key());
+        let questions: Vec<SharedString> = conflicts
             .iter()
-            .map(|conflict| {
-                let profile = conflict
-                    .profile
-                    .as_deref()
-                    .and_then(|profile| {
-                        AppState::try_read(cx)
-                            .map(|state| SharedString::from(profile_name(state, profile)))
-                    })
-                    .unwrap_or_else(|| tr!("common.default"));
-                tr!(
-                    "app.dictation_replace_question",
-                    button => button.clone(),
-                    action => localized_action_label(&conflict.binding.click_action()),
-                    app => profile,
-                    shortcut => localized_action_label(&conflict.replacement)
-                )
-            })
+            .map(|conflict| conflict_question(conflict, &button, cx))
             .collect();
         Some(
             v_flex()
@@ -385,12 +495,7 @@ impl DictationPanel {
                                 .debug_selector(|| "dictation-replace".into())
                                 .outline()
                                 .label(tr!("app.dictation_replace"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(pending) = this.pending.take() {
-                                        this.save(pending.next, cx);
-                                    }
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
                         )
                         .child(
                             control_button("dictation-keep")
@@ -398,45 +503,58 @@ impl DictationPanel {
                                 .outline()
                                 .label(tr!("common.cancel"))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pending = None;
-                                    cx.notify();
+                                    this.set_edit(Edit::Idle, cx);
                                 })),
                         ),
                 ),
         )
     }
 
-    fn button_row(&self, locked: bool, pal: Palette) -> impl IntoElement + use<> {
+    fn button_row(
+        &self,
+        locked: bool,
+        missing: Option<ButtonId>,
+        pal: Palette,
+    ) -> impl IntoElement + use<> {
+        let caption =
+            |text: SharedString| div().text_caption().text_color(pal.text_muted).child(text);
         h_flex()
             .w_full()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap_4()
             .child(
                 v_flex()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(rems(NAME_MIN_W))
                     .child(
                         div()
                             .text_body()
                             .text_color(pal.text_primary)
                             .child(tr!("app.dictation_button")),
                     )
-                    .child(
-                        div()
-                            .text_caption()
-                            .text_color(pal.text_muted)
-                            .child(tr!("app.dictation_button_description")),
-                    ),
+                    .child(caption(tr!("app.dictation_button_description")))
+                    .children(missing.map(|button| {
+                        caption(tr!(
+                            "app.dictation_button_missing",
+                            button => tr!(button.translation_key())
+                        ))
+                    })),
             )
             .child(
-                div().flex_shrink_0().w(px(180.)).h_6().child(
-                    control_select(&self.buttons)
-                        .w(px(180.))
-                        .menu_width(px(180.))
-                        .accessibility_label(tr!("app.dictation_button"))
-                        .disabled(locked),
-                ),
+                div()
+                    .debug_selector(|| "dictation-button".into())
+                    .flex_shrink_0()
+                    .w(rems(PICKER_W))
+                    .h_6()
+                    .child(
+                        control_select(&self.buttons)
+                            .w(rems(PICKER_W))
+                            .menu_width(rems(PICKER_W))
+                            .accessibility_label(tr!("app.dictation_button"))
+                            .disabled(locked),
+                    ),
             )
     }
 
@@ -459,9 +577,9 @@ impl DictationPanel {
                     "dictation",
                     &self.catalog,
                     &self.icons,
-                    move |app| executable(app).is_some_and(|exe| !taken.contains(&exe)),
+                    move |app| executable_name(app).is_some_and(|exe| !taken.contains(&exe)),
                     move |key, window, cx| {
-                        let Some(exe) = executable(&key) else {
+                        let Some(exe) = executable_name(&key) else {
                             return;
                         };
                         // The picker closes after this and takes focus back,
@@ -469,7 +587,7 @@ impl DictationPanel {
                         let view = view.clone();
                         window.defer(cx, move |window, cx| {
                             window.defer(cx, move |window, cx| {
-                                view.update(cx, |this, cx| this.add(exe, window, cx));
+                                view.update(cx, |this, cx| this.add(&exe, window, cx));
                             });
                         });
                     },
@@ -493,22 +611,44 @@ impl DictationPanel {
     }
 }
 
-/// The lower-case executable file name an application identifier names: an
-/// executable path, or an `exe:<filename>` profile key.
-fn executable(app: &str) -> Option<String> {
-    let name = app
-        .strip_prefix("exe:")
-        .unwrap_or_else(|| app.rsplit(['\\', '/']).next().unwrap_or(app));
-    name.to_ascii_lowercase()
-        .ends_with(".exe")
-        .then(|| name.to_lowercase())
-}
-
 /// What the user calls the application `exe` names.
 fn app_name(exe: &str, cx: &gpui::App) -> String {
     AppState::try_read(cx).map_or_else(
         || exe.to_owned(),
-        |state| profile_name(state, &format!("exe:{}", exe.to_lowercase())),
+        |state| profile_name(state, &executable_profile_key(exe)),
+    )
+}
+
+/// What the user calls the device with settings key `device`.
+fn device_name(device: &str, cx: &gpui::App) -> String {
+    AppState::try_read(cx)
+        .and_then(|state| {
+            state
+                .devices()
+                .iter()
+                .find(|record| record.config_key == device)
+                .map(|record| record.display_name.clone())
+        })
+        .unwrap_or_else(|| device.to_owned())
+}
+
+fn conflict_question(
+    conflict: &DictationConflict,
+    button: &SharedString,
+    cx: &gpui::App,
+) -> SharedString {
+    let profile = conflict
+        .profile
+        .as_deref()
+        .and_then(|profile| AppState::try_read(cx).map(|state| profile_name(state, profile)))
+        .map_or_else(|| tr!("common.default"), SharedString::from);
+    tr!(
+        "app.dictation_replace_question",
+        button => button.clone(),
+        action => localized_action_label(&conflict.binding.click_action()),
+        app => profile,
+        device => device_name(&conflict.device, cx),
+        shortcut => localized_action_label(&conflict.replacement)
     )
 }
 
@@ -531,6 +671,15 @@ fn error_text(error: &DictationError, cx: &gpui::App) -> SharedString {
         DictationError::SecondGlobal(exe) => {
             tr!("app.dictation_second_global", app => app_name(exe, cx))
         }
+        DictationError::SharedProfile(exe, profile) => {
+            let profile = AppState::try_read(cx)
+                .map_or_else(|| profile.clone(), |state| profile_name(state, profile));
+            tr!(
+                "app.dictation_shared_profile",
+                app => app_name(exe, cx),
+                profile => profile
+            )
+        }
     }
 }
 
@@ -538,7 +687,7 @@ fn app_text(name: &str, exe: &str, detail: SharedString, pal: Palette) -> gpui::
     let caption = |text: SharedString| div().text_caption().text_color(pal.text_muted).child(text);
     v_flex()
         .flex_1()
-        .min_w(px(150.))
+        .min_w(rems(NAME_MIN_W))
         .child(
             div()
                 .text_body()
@@ -557,42 +706,72 @@ impl RecordsShortcut for DictationPanel {
     /// A recorded chord becomes the application's shortcut, adding the
     /// application when it is new.
     fn shortcut_recorded(&mut self, recording: Recording, _: &mut Window, cx: &mut Context<Self>) {
-        let Some((exe, _)) = self.recording.take() else {
+        let Edit::Recording { exe, adding, .. } = std::mem::replace(&mut self.edit, Edit::Idle)
+        else {
             return;
         };
-        match recording {
-            Recording::Chord(shortcut) => self.edit(cx, |toggle| {
-                if let Some(app) = toggle.apps.iter_mut().find(|app| app.exe == exe) {
-                    app.shortcut = shortcut;
-                    return;
-                }
-                toggle.enabled |= toggle.apps.is_empty();
-                toggle.apps.push(DictationApp {
+        let waiting = |error| {
+            if adding {
+                Edit::Adding {
                     exe: exe.clone(),
-                    shortcut,
-                    focus: true,
+                    error,
+                }
+            } else {
+                error.map_or(Edit::Idle, Edit::Refused)
+            }
+        };
+        match recording {
+            Recording::Chord(shortcut) => {
+                // `commit` reads the phase to keep a refused new application.
+                self.edit = waiting(None);
+                let exe = exe.clone();
+                self.edit(cx, |toggle| {
+                    if let Some(app) = toggle.apps.iter_mut().find(|app| app.exe == exe) {
+                        app.shortcut = shortcut;
+                        return;
+                    }
+                    toggle.enabled |= toggle.apps.is_empty();
+                    toggle.apps.push(DictationApp {
+                        exe,
+                        shortcut,
+                        focus: true,
+                    });
                 });
-            }),
-            Recording::Cancelled => {}
+            }
+            Recording::Cancelled => self.set_edit(waiting(None), cx),
             Recording::Unsupported => {
-                self.error = Some(tr!("app.dictation_unsupported_shortcut"));
+                let edit = waiting(Some(tr!("app.dictation_unsupported_shortcut")));
+                self.set_edit(edit, cx);
             }
             Recording::ShiftedSymbol => {
-                self.error = Some(tr!("app.dictation_shifted_symbol"));
+                let edit = waiting(Some(tr!("app.dictation_shifted_symbol")));
+                self.set_edit(edit, cx);
             }
         }
-        cx.notify();
     }
 }
 
 impl Render for DictationPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = theme::palette(cx);
-        let toggle = Self::toggle(cx);
-        self.sync_button(self.shown_button(&toggle), window, cx);
+        let toggle = self.toggle(cx);
+        let shown = match &self.edit {
+            Edit::Confirming { next, .. } => next.button,
+            _ => toggle.button,
+        };
+        self.sync_buttons(shown, window, cx);
         // Bindings belong to a mouse, so without one only the switch works.
-        let connected = AppState::try_read(cx).is_some_and(AppState::current_device_is_persistent);
-        let locked = !connected || self.pending.is_some();
+        let usable = Self::device(cx).is_some() && !self.offered.is_empty();
+        let locked = !usable || self.confirming();
+        let missing = (usable && !toggle.apps.is_empty())
+            .then(|| {
+                AppState::try_read(cx)
+                    .and_then(AppState::current_record)
+                    .map(offered_buttons)
+            })
+            .flatten()
+            .filter(|offered| !offered.contains(&toggle.button))
+            .map(|_| toggle.button);
         let rows: Vec<_> = toggle
             .apps
             .iter()
@@ -603,9 +782,17 @@ impl Render for DictationPanel {
                     .child(divider(pal))
             })
             .collect();
-        let draft = self.draft_row(locked, pal, cx);
+        let draft = self.draft_row(pal, cx);
         let empty = rows.is_empty() && draft.is_none();
         let caption = |text| div().text_caption().text_color(pal.text_muted).child(text);
+        let error = match &self.edit {
+            Edit::Refused(error)
+            | Edit::Adding {
+                error: Some(error), ..
+            } => Some(error.clone()),
+            _ => None,
+        };
+        let confirming = self.confirming();
         v_flex()
             .track_focus(&self.focus)
             .gap_4()
@@ -617,14 +804,14 @@ impl Render for DictationPanel {
                 tr!("app.dictation_toggle_description"),
                 Toggle::new("dictation-toggle-switch")
                     .selected(toggle.enabled && !toggle.apps.is_empty())
-                    .disabled(toggle.apps.is_empty())
+                    .disabled(toggle.apps.is_empty() || confirming)
                     .on_change(|enabled, _, cx| {
                         let enabled = *enabled;
                         AppState::apply(cx, |state| state.commit_dictation_toggle(enabled));
                     }),
             ))
             .child(divider(pal))
-            .child(self.button_row(locked, pal))
+            .child(self.button_row(locked, missing, pal))
             .child(divider(pal))
             .child(self.applications_row(&toggle, locked, pal, cx))
             .children(rows)
@@ -632,11 +819,12 @@ impl Render for DictationPanel {
             .when(empty, |card| {
                 card.child(caption(tr!("app.dictation_empty")))
             })
-            .when(!connected, |card| {
+            .when(!usable, |card| {
                 card.child(caption(tr!("app.dictation_needs_mouse")))
             })
-            .children(self.error.clone().map(|error| {
+            .children(error.map(|error| {
                 div()
+                    .debug_selector(|| "dictation-error".into())
                     .text_caption()
                     .text_color(pal.text_danger)
                     .child(error)
