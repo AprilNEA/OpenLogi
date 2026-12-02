@@ -365,18 +365,30 @@ pub enum HidppOperation {
     /// Write the `0x8300` sidetone level. Appended after `ReadSidetone` —
     /// variant order is wire format.
     WriteSidetone,
-    /// Read the `0x8360` microphone gain. Appended after `WriteSidetone` —
+    /// Read the `0x8370` microphone gain. Appended after `WriteSidetone` —
     /// variant order is wire format.
     ReadMicGain,
-    /// Write the `0x8360` microphone gain. Appended after `ReadMicGain` —
+    /// Write the `0x8370` microphone gain. Appended after `ReadMicGain` —
     /// variant order is wire format.
     WriteMicGain,
     /// Read the `0x8370` microphone mute. Appended after `WriteMicGain` —
     /// variant order is wire format.
     ReadMicMute,
-    /// Write the `0x8370` microphone mute. Appended last — variant order is
-    /// wire format.
+    /// Write the `0x8370` microphone mute. Appended after `ReadMicMute` —
+    /// variant order is wire format.
     WriteMicMute,
+    /// Read the `0x8360` microphone headphone volume. Appended after
+    /// `WriteMicMute` — variant order is wire format.
+    ReadHeadphoneVolume,
+    /// Write the `0x8360` microphone headphone volume. Appended after
+    /// `ReadHeadphoneVolume` — variant order is wire format.
+    WriteHeadphoneVolume,
+    /// Read the `0x8330` microphone polar pattern. Appended after
+    /// `WriteHeadphoneVolume` — variant order is wire format.
+    ReadMicPattern,
+    /// Write the `0x8330` microphone polar pattern. Appended last — variant
+    /// order is wire format.
+    WriteMicPattern,
 }
 
 /// HID++ feature error kind in a serializable wire-safe form.

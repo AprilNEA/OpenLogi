@@ -1020,6 +1020,8 @@ fn device_inventory() {
                 change_host: false,
                 mic_gain: false,
                 mic_mute: false,
+                headphone_volume: false,
+                mic_pattern: false,
             }),
             settings_revision: 7,
             hidpp10: false,
