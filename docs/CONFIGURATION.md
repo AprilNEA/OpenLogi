@@ -259,7 +259,10 @@ Common device fields are:
   reports only in host mode. Otherwise the agent leaves the onboard mode alone
 - `action_ring`: default and complete per-application eight-slot layouts;
   `action_ring.per_app` takes the same selectors as `per_app_bindings`,
-  including the Windows `exe:<filename>` fallback and `app:<alias>` keys
+  including the Windows `exe:<filename>` fallback and `app:<alias>` keys.
+  `action_ring.theme` picks how the device's ring looks: `"classic"` (the
+  default when the key is absent), `"in_motion"`, `"obsidian"`, `"porcelain"`
+  or `"obsidian_signal"`. The Actions Ring tab sets it from **Theme**
 - `lighting`: `enabled`, `color` as `"RRGGBB"`, and `brightness` from 0 to 100.
   The Lighting tab sets `color` from its nine presets or from the custom-color
   control after them, which opens a color picker with a palette, sliders and a
@@ -771,3 +774,13 @@ or a held trigger released there, closes the ring. While the ring is open, aim
 at a slot and click the primary button to run that action, or click the centre
 cancel mark to close it without an action. A right click anywhere on the ring
 also closes it without running the slot it is aimed at.
+
+The other themes choose a slot by pointing at it instead of by direction: a
+slot lights up while the pointer is over it, and moving off it clears the
+choice, so a held trigger released between slots closes the ring without an
+action. Click a slot to run it; a click anywhere else on the ring, the hub
+included, closes it without an action, and so does a right click. These themes
+animate their opening, hover and closing unless the system asks for reduced
+motion (macOS and Windows accessibility settings, GNOME's animations switch on
+Linux). A themed ring keeps its own size, shrinking to fit a display shorter
+than it; the **Ring size** setting applies to the classic theme.
