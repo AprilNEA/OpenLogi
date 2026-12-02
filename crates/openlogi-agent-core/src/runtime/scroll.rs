@@ -492,6 +492,9 @@ struct WheelState {
     /// Spins chained onto the glide, like repeated trackpad flicks: each
     /// one speeds it up ([`glide::chain_boost`]).
     chain: u32,
+    /// Vertical wheel ticks owed but not yet posted: report-driven output
+    /// posts whole ticks only ([`ScrollEngine::emit_whole_ticks`]).
+    tick_carry: f64,
 }
 
 impl WheelState {
@@ -502,6 +505,7 @@ impl WheelState {
             detector: FreeSpinDetector::default(),
             glide: GlideState::default(),
             chain: 0,
+            tick_carry: 0.0,
         }
     }
 
@@ -800,11 +804,51 @@ impl ScrollEngine {
                 });
                 // A decelerating wheel can report much less motion than the
                 // curve predicts. Bound the boost by the current spin speed.
-                Some((desired / pace).clamp(1.0, glide::flick_response(speed) * repeat))
+                let gain = (desired / pace).clamp(1.0, glide::flick_response(speed) * repeat);
+                Some(gain * glide::report_turbo(speed))
             });
-            if let Some(gain) = gain {
-                self.impulse(source.clone(), impulse.scale(gain), at, emit);
+            match gain {
+                Some(gain) => self.emit_whole_ticks(source, impulse.scale(gain), emit),
+                None => {
+                    if let Some(state) = self.wheels.get_mut(source) {
+                        state.tick_carry = 0.0;
+                    }
+                }
             }
+        }
+    }
+
+    /// Post `impulse` as whole wheel ticks only, carrying the fraction to the
+    /// next report. A high-resolution wheel reports fractions of a notch; a
+    /// site that pages on any wheel event (a reel feed) or a remote-control
+    /// tool that rounds sub-notch events to nothing must see one tick per
+    /// physical notch, not a stream of fractions.
+    fn emit_whole_ticks(
+        &mut self,
+        source: &ScrollSource,
+        impulse: WheelDelta,
+        emit: &mut impl FnMut(ScrollFrame),
+    ) {
+        /// Slack for floating-point sums of fractional notches.
+        const EPSILON: f64 = 1e-6;
+        let Some(state) = self.wheels.get_mut(source) else {
+            return;
+        };
+        if state.tick_carry * impulse.y < 0.0 {
+            // Reversed: the fraction left over the other way is not owed.
+            state.tick_carry = 0.0;
+        }
+        state.tick_carry += impulse.y;
+        let whole = (state.tick_carry + EPSILON.copysign(state.tick_carry)).trunc();
+        if whole != 0.0 {
+            state.tick_carry -= whole;
+        }
+        let out = WheelDelta {
+            x: impulse.x,
+            y: whole,
+        };
+        if !out.is_zero() {
+            emit(ScrollFrame::new(out, SmoothScrollPhase::Changed, false));
         }
     }
 

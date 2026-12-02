@@ -843,6 +843,51 @@ fn windows_momentum_keeps_scrolling_during_a_sustained_spin() {
     assert!(frames.is_empty(), "output must stop once the wheel stops");
 }
 
+/// A high-resolution wheel reports eighths of a notch. Report-driven output
+/// must post whole ticks only, so a page that turns on any wheel event moves
+/// one item per physical notch and a slow turn is never rounded to nothing.
+#[test]
+fn windows_ratchet_posts_whole_ticks_from_fractional_reports() {
+    let mut engine = momentum_engine();
+    engine.report_driven_momentum = true;
+    let source = hidpp_source("mouse", 1);
+    let mut frames = Vec::new();
+    let mut at = Instant::now();
+    // Three notches, slowly, each as eight 1/8 reports.
+    for _ in 0..24 {
+        engine.wheel_impulse(source.clone(), wheel(0.0, 0.125), 0.125, at, &mut |f| {
+            frames.push(f);
+        });
+        at += Duration::from_millis(40);
+        engine.advance_due(at, &mut |f| frames.push(f));
+    }
+    assert!(!frames.is_empty());
+    assert!(
+        frames.iter().all(|f| f.delta.y.fract().abs() < 1e-9),
+        "fractional tick posted: {frames:?}"
+    );
+    assert_delta(
+        wheel(0.0, frames.iter().map(in_ticks).sum()),
+        wheel(0.0, 3.0),
+    );
+    // Turning back drops the fraction owed the other way.
+    frames.clear();
+    engine.wheel_impulse(source.clone(), wheel(0.0, 0.5), 0.5, at, &mut |f| {
+        frames.push(f);
+    });
+    at += Duration::from_millis(40);
+    for _ in 0..8 {
+        engine.wheel_impulse(source.clone(), wheel(0.0, -0.125), -0.125, at, &mut |f| {
+            frames.push(f);
+        });
+        at += Duration::from_millis(40);
+    }
+    assert_delta(
+        wheel(0.0, frames.iter().map(in_ticks).sum()),
+        wheel(0.0, -1.0),
+    );
+}
+
 #[test]
 fn ratchet_wheel_scrolling_eases_as_before() {
     let mut engine = momentum_engine();
