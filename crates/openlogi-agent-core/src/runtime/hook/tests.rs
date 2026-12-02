@@ -93,7 +93,12 @@ fn press_transition_truth_table() {
     let phases = || {
         [
             (held(token(1, ButtonId::Back)), Suppress),
-            (PressPhase::Suppressed, Suppress),
+            (
+                PressPhase::Suppressed {
+                    press: token(2, ButtonId::Forward),
+                },
+                Suppress,
+            ),
             (PressPhase::Diverted(DivertedPress::Echo), Suppress),
             (
                 PressPhase::Diverted(DivertedPress::OtherDevice),
@@ -238,7 +243,12 @@ fn begin_is_first_wins_while_a_hold_is_active() {
         "a second press must not hijack the active hold"
     );
     // The refused press takes the single-action path instead.
-    presses.press(ButtonId::Forward, PressPhase::Suppressed);
+    presses.press(
+        ButtonId::Forward,
+        PressPhase::Suppressed {
+            press: token(2, ButtonId::Forward),
+        },
+    );
 
     assert_eq!(
         presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
@@ -246,7 +256,7 @@ fn begin_is_first_wins_while_a_hold_is_active() {
     );
     assert!(matches!(
         presses.release(ButtonId::Forward),
-        Some(PressPhase::Suppressed)
+        Some(PressPhase::Suppressed { .. })
     ));
     assert_eq!(
         ended_hold(presses.release(ButtonId::Back)),
@@ -273,7 +283,12 @@ fn end_matches_the_held_button_and_returns_its_token() {
 fn an_interrupt_ends_the_hold_before_it_commits_a_phantom_swipe() {
     let mut presses = ButtonPresses::default();
     presses.press(ButtonId::Back, held_for_swipe(token(1, ButtonId::Back)));
-    presses.press(ButtonId::Forward, PressPhase::Suppressed);
+    presses.press(
+        ButtonId::Forward,
+        PressPhase::Suppressed {
+            press: token(2, ButtonId::Forward),
+        },
+    );
     presses.interrupt();
 
     assert_eq!(presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0), None);
@@ -283,8 +298,48 @@ fn an_interrupt_ends_the_hold_before_it_commits_a_phantom_swipe() {
     );
     assert!(matches!(
         presses.release(ButtonId::Forward),
-        Some(PressPhase::Suppressed)
+        Some(PressPhase::Suppressed { .. })
     ));
+}
+
+/// A repeated down replaces the suppressed phase, and losing the attribution
+/// returns that replacement's token rather than an earlier press.
+#[test]
+fn invalidating_a_suppressed_press_returns_its_token() {
+    let mut presses = ButtonPresses::default();
+    let device = EventDevice {
+        vendor_id: Some(0x046d),
+        ..EventDevice::default()
+    };
+    let first = token(4, ButtonId::Back);
+    presses.press_at(
+        ButtonId::Back,
+        Some(&device),
+        PressPhase::Suppressed {
+            press: first.clone(),
+        },
+    );
+    let replacement = token(5, ButtonId::Back);
+    let displaced = presses.press_at(
+        ButtonId::Back,
+        Some(&device),
+        PressPhase::Suppressed {
+            press: replacement.clone(),
+        },
+    );
+    assert!(
+        matches!(displaced, Some(PressPhase::Suppressed { press }) if press == first),
+        "a repeated down displaces the previous suppressed press"
+    );
+    presses.interrupt();
+    assert!(
+        matches!(
+            presses.take_source(ButtonId::Back, &device),
+            Some(PressPhase::Suppressed { press }) if press == replacement
+        ),
+        "an interrupt keeps a suppressed press, and invalidation still returns its token"
+    );
+    assert!(presses.take_source(ButtonId::Back, &device).is_none());
 }
 
 #[test]
@@ -313,7 +368,12 @@ fn fail_open_press_pairs_release() {
             .map_or(EventDisposition::PassThrough, |press| press.disposition())
     };
     let mut presses = ButtonPresses::default();
-    presses.press(ButtonId::Back, PressPhase::Suppressed);
+    presses.press(
+        ButtonId::Back,
+        PressPhase::Suppressed {
+            press: token(2, ButtonId::Back),
+        },
+    );
     assert_eq!(
         release(&mut presses, ButtonId::Back),
         EventDisposition::Suppress
@@ -475,6 +535,7 @@ fn mouse_press_uses_the_target_published_with_its_binding_not_frontmost_safari()
             ButtonId::Back,
             true,
             Some(&mouse),
+            &[],
             &hooks,
             &dispatcher,
             || { panic!("pointer-scoped binding must not capture foreground Safari") }
@@ -507,6 +568,7 @@ fn mouse_press_uses_the_target_published_with_its_binding_not_frontmost_safari()
             ButtonId::Back,
             false,
             Some(&mouse),
+            &[],
             &hooks,
             &dispatcher,
             || { panic!("release does not retarget") }
@@ -526,6 +588,7 @@ fn mouse_press_uses_the_target_published_with_its_binding_not_frontmost_safari()
             ButtonId::Back,
             true,
             Some(&mouse),
+            &[],
             &hooks,
             &dispatcher,
             || None
@@ -542,6 +605,7 @@ fn mouse_press_uses_the_target_published_with_its_binding_not_frontmost_safari()
             ButtonId::Back,
             false,
             Some(&mouse),
+            &[],
             &hooks,
             &dispatcher,
             || { panic!("release does not retarget") }
@@ -613,6 +677,7 @@ fn queued_unidentified_pointer_action_retains_its_press_time_target() {
                 ButtonId::Back,
                 true,
                 Some(&mouse),
+                &[],
                 &hooks,
                 &dispatcher,
                 || focused_safari.get(),
@@ -652,6 +717,7 @@ fn queued_unidentified_pointer_action_retains_its_press_time_target() {
                 ButtonId::Back,
                 false,
                 Some(&mouse),
+                &[],
                 &hooks,
                 &dispatcher,
                 || panic!("release does not retarget"),
@@ -701,9 +767,15 @@ fn safari_target_never_relaxes_device_isolation() {
         for id in [ButtonId::Back, ButtonId::Forward] {
             for pressed in [true, false] {
                 assert_eq!(
-                    handle_button(id, pressed, source.as_ref(), &hooks, &dispatcher, || {
-                        Some(417)
-                    }),
+                    handle_button(
+                        id,
+                        pressed,
+                        source.as_ref(),
+                        &[],
+                        &hooks,
+                        &dispatcher,
+                        || { Some(417) }
+                    ),
                     EventDisposition::PassThrough
                 );
             }
@@ -898,6 +970,7 @@ fn an_echo_of_a_hidpp_diverted_press_is_dropped_on_both_edges() {
                 ButtonId::Back,
                 pressed,
                 Some(&m650),
+                &[],
                 &hooks,
                 &dispatcher,
                 || None
@@ -920,6 +993,7 @@ fn an_echo_of_a_hidpp_diverted_press_is_dropped_on_both_edges() {
             ButtonId::Back,
             true,
             Some(&other_mouse),
+            &[],
             &hooks,
             &dispatcher,
             || None
@@ -937,6 +1011,7 @@ fn an_echo_of_a_hidpp_diverted_press_is_dropped_on_both_edges() {
             ButtonId::Back,
             false,
             Some(&other_mouse),
+            &[],
             &hooks,
             &dispatcher,
             || None
@@ -969,6 +1044,7 @@ fn an_echoed_press_keeps_its_release_after_the_session_ends() {
             ButtonId::Back,
             true,
             Some(&m650),
+            &[],
             &hooks,
             &dispatcher,
             || None
@@ -985,6 +1061,7 @@ fn an_echoed_press_keeps_its_release_after_the_session_ends() {
             ButtonId::Back,
             false,
             Some(&m650),
+            &[],
             &hooks,
             &dispatcher,
             || None
@@ -1036,6 +1113,7 @@ fn an_unattributed_press_of_a_button_the_selected_device_diverted_stays_native()
             ButtonId::MiddleClick,
             true,
             None,
+            &[],
             &hooks,
             &dispatcher,
             || None
@@ -1051,6 +1129,7 @@ fn an_unattributed_press_of_a_button_the_selected_device_diverted_stays_native()
             ButtonId::MiddleClick,
             false,
             None,
+            &[],
             &hooks,
             &dispatcher,
             || None
@@ -1080,6 +1159,7 @@ fn an_unattributed_press_keeps_the_selected_binding_while_that_device_has_not_di
             ButtonId::MiddleClick,
             true,
             None,
+            &[],
             &hooks,
             &dispatcher,
             || None
@@ -1099,6 +1179,7 @@ fn an_unattributed_press_keeps_the_selected_binding_while_that_device_has_not_di
             ButtonId::MiddleClick,
             false,
             None,
+            &[],
             &hooks,
             &dispatcher,
             || None
@@ -1144,6 +1225,7 @@ fn a_refused_gesture_press_after_a_lost_release_passes_both_edges() {
             ButtonId::Back,
             pressed,
             Some(&mouse),
+            &[],
             &hooks,
             &dispatcher,
             || None,
@@ -1180,6 +1262,7 @@ fn a_native_press_after_a_lost_hold_passes_both_edges() {
             ButtonId::Back,
             pressed,
             Some(&mouse),
+            &[],
             &hooks,
             &dispatcher,
             || None,
@@ -1219,6 +1302,7 @@ fn a_re_press_ends_a_lost_hold_before_its_motion_commits_a_phantom_swipe() {
             ButtonId::Back,
             pressed,
             Some(&m650),
+            &[],
             &hooks,
             &dispatcher,
             || None,
