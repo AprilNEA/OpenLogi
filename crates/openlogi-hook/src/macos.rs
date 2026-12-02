@@ -10,9 +10,11 @@ pub(crate) mod pointer;
 pub(crate) mod probe;
 mod secure_input;
 mod sender;
+mod senderless_button;
 mod translate;
 mod watchdog;
 
+use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -39,6 +41,7 @@ use foreground::observe_frontmost_application;
 pub(crate) use foreground::{frontmost_safari_pid, watch_frontmost_application_activations};
 use grant::{ProbeCue, can_filter_events};
 pub(crate) use secure_input::{secure_input_app, secure_input_enabled};
+use senderless_button::SenderlessButtonResolver;
 use translate::{VERTICAL, translate, translate_key};
 use watchdog::{
     CALLBACK_POLL_INTERVAL, CallbackActivity, CallbackWatchdog, LIFECYCLE_POLL_INTERVAL,
@@ -317,7 +320,11 @@ fn wheel_scroll_to_invert(event: &HookEvent) -> bool {
             from_trackpad: false,
             device,
             ..
-        }) if delta.y() != 0.0 && crate::source_is_remappable(device.as_ref())
+        }) if delta.y() != 0.0
+            && crate::source_is_remappable(device.as_ref())
+            // A wheel the zoom gesture takes zooms the screen; reversing it
+            // here would reverse the zoom too, which Options+ never does.
+            && !openlogi_inject::zoom_gesture_engaged()
     )
 }
 
@@ -355,10 +362,11 @@ fn run_tap_callback(
     cb: &dyn Fn(HookEvent) -> EventDisposition,
     etype: CGEventType,
     event: &CGEvent,
+    resolver: &mut SenderlessButtonResolver,
 ) -> CallbackResult {
     let result = catch_unwind(AssertUnwindSafe(|| {
         // Mouse first, then keyboard; a given event type is one or the other.
-        let hook_event = if let Some(mouse_event) = translate(etype, event) {
+        let hook_event = if let Some(mouse_event) = translate(etype, event, resolver) {
             HookEvent::Mouse(mouse_event)
         } else if let Some(key_event) = translate_key(etype, event) {
             HookEvent::Key(key_event)
@@ -670,6 +678,7 @@ fn thread_main(
     signals.publish(Transition::BeginArming);
 
     let callback_activity = Arc::new(CallbackActivity::default());
+    let senderless_button_resolver = RefCell::new(SenderlessButtonResolver::new());
 
     let tap_result = {
         let callback_signals = Arc::clone(&signals);
@@ -689,7 +698,12 @@ fn thread_main(
                     callback_signals.note_os_disabled();
                 }
                 callback_activity.enter(callback_signals.now_millis());
-                let disposition = run_tap_callback(cb.as_ref(), etype, event);
+                let disposition = run_tap_callback(
+                    cb.as_ref(),
+                    etype,
+                    event,
+                    &mut senderless_button_resolver.borrow_mut(),
+                );
                 callback_activity.exit();
                 disposition
             },
@@ -855,12 +869,14 @@ mod tests {
         let source = CGEventSource::new(CGEventSourceStateID::Private)
             .expect("CGEventSourceCreate must succeed");
         let event = CGEvent::new(source).expect("CGEventCreate must succeed");
+        let mut resolver = SenderlessButtonResolver::unavailable();
 
         assert!(matches!(
             run_tap_callback(
                 &|_| EventDisposition::Suppress,
                 CGEventType::MouseMoved,
-                &event
+                &event,
+                &mut resolver,
             ),
             CallbackResult::Drop
         ));
@@ -868,7 +884,8 @@ mod tests {
             run_tap_callback(
                 &|_| panic!("test callback panic"),
                 CGEventType::MouseMoved,
-                &event
+                &event,
+                &mut resolver,
             ),
             CallbackResult::Keep
         ));
@@ -907,8 +924,10 @@ mod tests {
         disposition: EventDisposition,
     ) -> (Option<ScrollDelta>, CallbackResult, CGEvent) {
         let event = wheel_notch(3);
+        let mut resolver = SenderlessButtonResolver::unavailable();
         let hook_event = HookEvent::Mouse(
-            translate(CGEventType::ScrollWheel, &event).expect("a wheel notch translates"),
+            translate(CGEventType::ScrollWheel, &event, &mut resolver)
+                .expect("a wheel notch translates"),
         );
         let seen = Cell::new(None);
         let result = dispatch(
@@ -927,7 +946,8 @@ mod tests {
 
     /// The delta [`translate`] reads from an untouched wheel notch.
     fn notch_delta() -> ScrollDelta {
-        match translate(CGEventType::ScrollWheel, &wheel_notch(3)) {
+        let mut resolver = SenderlessButtonResolver::unavailable();
+        match translate(CGEventType::ScrollWheel, &wheel_notch(3), &mut resolver) {
             Some(MouseEvent::Scroll { delta, .. }) => delta,
             other => panic!("a wheel notch translates to a scroll, got {other:?}"),
         }

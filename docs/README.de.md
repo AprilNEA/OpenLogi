@@ -160,7 +160,7 @@ Der Funktionsumfang hängt davon ab, was das jeweilige Gerät meldet; die App ze
 | --- | --- | --- | --- |
 | Umbelegung von Maustasten und Gesten | ✓ | ✓ | ✓ |
 | Umbelegung der F-Tasten | ✓ | ✓ | — |
-| Profile pro Anwendung | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME mit der [Begleiterweiterung](../crates/openlogi-hook/gnome-shell-extension/README.md) |
+| Profile pro Anwendung | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME mit der [Begleiterweiterung](../crates/openlogi-hook/gnome-shell-extension/README.md), KDE Plasma mit dem [Begleitskript](../crates/openlogi-hook/kwin-script/README.md) |
 | Mausprofil folgt dem Fenster unter dem Zeiger | ✓ | ✓ | Nur X11 |
 | Medientasten | Nativ | Nativ | D-Bus MPRIS |
 | Fenstermanager-Aktionen (Schreibtische, Mission Control, …) | Nativ | Native Entsprechungen | GNOME, KDE (KWin), Hyprland; einige reine macOS-Aktionen bewirken nichts |
