@@ -2121,7 +2121,19 @@ mod tests {
             level: BatteryLevel::Good,
             status: BatteryStatus::Discharging,
         };
-        state.devices_mut().records[0].battery = Some(battery_75);
+        let mut revised = mx_keys_mini_device(Some(caps), Some(battery_75));
+        revised.settings_revision = 1;
+        let inv = DeviceInventory {
+            receiver: ReceiverInfo {
+                name: "Logi Bolt Receiver".into(),
+                vendor_id: 0x046d,
+                product_id: 0xc548,
+                unique_id: Some("bolt-1".into()),
+            },
+            paired: vec![revised],
+        };
+        let resolver = AssetResolver::new();
+        let _ = state.refresh_inventories(&[inv], &[], &resolver, &[]);
         state
             .device_reads_mut()
             .set_backlight_revalidating_for_test(dev_key.clone(), true);

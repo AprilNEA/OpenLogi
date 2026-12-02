@@ -89,6 +89,10 @@ pub(crate) struct DeviceReads {
     host_renames: BTreeMap<DeviceKey, HostRenames>,
     next_host_rename: u64,
     onboard: BTreeMap<DeviceKey, DeviceRead<OnboardState>>,
+    /// Backlight reads restarted after a settings revision; stale `Ready` may remain visible.
+    revalidating_backlight: BTreeSet<DeviceKey>,
+    /// Report-rate reads restarted after a settings revision.
+    revalidating_report_rate: BTreeSet<DeviceKey>,
     #[cfg(test)]
     test_backlight: BTreeMap<DeviceKey, BacklightLoad>,
     #[cfg(test)]
@@ -1182,9 +1186,7 @@ impl DeviceReads {
         if self.test_backlight_revalidating.contains(key) {
             return true;
         }
-        self.backlight
-            .get(key)
-            .is_some_and(|read| read.query.snapshot().is_validating)
+        self.revalidating_backlight.contains(key)
     }
 
     #[cfg(test)]
@@ -1207,12 +1209,14 @@ impl DeviceReads {
         if self.test_report_rate_revalidating.contains(key) {
             return true;
         }
-        self.report_rate
-            .get(key)
-            .is_some_and(|read| read.query.snapshot().is_validating)
+        self.revalidating_report_rate.contains(key)
     }
 
     #[cfg(test)]
+    #[expect(
+        dead_code,
+        reason = "test hook for future report-rate freshness coverage"
+    )]
     pub(crate) fn set_report_rate_revalidating_for_test(
         &mut self,
         key: DeviceKey,
@@ -1435,6 +1439,7 @@ impl DeviceReads {
         self.refresh_sidetone(key);
         if let Some(read) = self.report_rate.get_mut(key) {
             read.query.revalidate();
+            self.revalidating_report_rate.insert(key.clone());
         }
         if self.backlight.contains_key(key) {
             if let Some(writes) = self.backlight_writes.get_mut(key)
@@ -1447,6 +1452,7 @@ impl DeviceReads {
                 // predates the device change, even when it arrives later.
                 client.invalidate(query_key(BACKLIGHT, key));
             }
+            self.revalidating_backlight.insert(key.clone());
         }
     }
 
@@ -1704,10 +1710,14 @@ impl DeviceReads {
         else {
             return false;
         };
+        let settled = !matches!(&load, ReportRateLoad::Unknown | ReportRateLoad::Loading);
         if read.load == load {
             return false;
         }
         read.load = load;
+        if settled {
+            self.revalidating_report_rate.remove(key);
+        }
         true
     }
 
@@ -1778,10 +1788,14 @@ impl DeviceReads {
             (Load::Ready(state), Some(writes)) => Load::Ready(writes.shown(state)),
             (load, _) => load,
         };
+        let settled = !matches!(&load, BacklightLoad::Unknown | BacklightLoad::Loading);
         if read.load == load {
             return false;
         }
         read.load = load;
+        if settled {
+            self.revalidating_backlight.remove(key);
+        }
         true
     }
 
