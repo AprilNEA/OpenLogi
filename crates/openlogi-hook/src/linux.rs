@@ -29,9 +29,11 @@
 
 mod button_debounce;
 mod foreground;
+pub(crate) mod keystate;
 pub(crate) mod pointer;
 pub(crate) mod probe;
 mod supervisor;
+mod wayland;
 mod wheel;
 #[cfg(test)]
 mod xvfb;

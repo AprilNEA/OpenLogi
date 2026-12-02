@@ -15,6 +15,10 @@ use x11rb::rust_connection::RustConnection;
 use super::foreground::{SessionKind, detect_session_kind};
 use crate::{DesktopPoint, DisplayBounds, KeyModifiers, PointerState, WarpError};
 
+pub(crate) fn on_wayland() -> bool {
+    detect_session_kind() == SessionKind::Wayland
+}
+
 /// The X11 probe: one connection to the display, owned by the probe thread.
 pub(crate) struct Probe {
     conn: RustConnection,
@@ -23,7 +27,7 @@ pub(crate) struct Probe {
 
 impl Probe {
     pub(crate) fn connect() -> Option<Self> {
-        if detect_session_kind() == SessionKind::Wayland {
+        if on_wayland() {
             debug!("Flow pointer probe is unavailable on a Wayland session");
             return None;
         }

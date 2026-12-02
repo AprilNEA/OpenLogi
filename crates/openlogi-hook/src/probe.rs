@@ -77,6 +77,18 @@ pub enum WarpError {
     Rejected(#[source] std::io::Error),
 }
 
+/// Sample the held modifiers once on the current desktop. May block on the compositor.
+#[must_use]
+pub fn held_modifiers() -> Option<KeyModifiers> {
+    #[cfg(target_os = "linux")]
+    if platform::on_wayland() {
+        return crate::linux::keystate::held_modifiers();
+    }
+    PointerProbe::connect()?
+        .state()
+        .map(|state| state.modifiers)
+}
+
 /// Blocking pointer and display queries, owned by one thread.
 ///
 /// A call can wait for a window-server round trip. Call it from a dedicated
