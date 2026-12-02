@@ -451,6 +451,16 @@ impl Agent for TestAgent {
         unreachable!("profile capture must never pair a computer")
     }
 
+    async fn apply_device_defaults(
+        self,
+        _: TarpcContext,
+        _key: String,
+        _revision: openlogi_core::config::ConfigRevision,
+        fields: Vec<openlogi_core::config::DeviceResetField>,
+    ) -> Result<Vec<openlogi_core::config::DeviceResetField>, openlogi_ipc::ConfigReloadError> {
+        Ok(fields)
+    }
+
     async fn action_ring_unhover(
         self,
         _: TarpcContext,

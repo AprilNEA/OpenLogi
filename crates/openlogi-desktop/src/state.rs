@@ -85,6 +85,7 @@ pub use bindings::BindingLayer;
 mod camera;
 mod config;
 mod device_key;
+mod device_reset;
 mod device_session;
 mod device_store;
 mod devices;

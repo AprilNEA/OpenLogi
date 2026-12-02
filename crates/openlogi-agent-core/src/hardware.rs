@@ -1698,7 +1698,7 @@ async fn reapply_native_wheel(
 /// and leave the session's eased scrolling silently off until it re-arms. The
 /// orchestrator queues no such write while the wheel is diverted; this check,
 /// made once the write holds its turn, retires the ones queued before.
-async fn write_native_wheel_mode(
+pub(crate) async fn write_native_wheel_mode(
     change: WheelModeChange,
     shared: &SharedChannel,
     capture_plans: &SharedCapturePlans,

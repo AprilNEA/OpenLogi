@@ -1596,6 +1596,16 @@ impl Agent for MockAgent {
         self.stop_flow().await;
     }
 
+    async fn apply_device_defaults(
+        self,
+        _: Context,
+        _key: String,
+        _revision: openlogi_core::config::ConfigRevision,
+        fields: Vec<openlogi_core::config::DeviceResetField>,
+    ) -> Result<Vec<openlogi_core::config::DeviceResetField>, openlogi_ipc::ConfigReloadError> {
+        Ok(fields)
+    }
+
     async fn action_ring_unhover(
         self,
         _: Context,
