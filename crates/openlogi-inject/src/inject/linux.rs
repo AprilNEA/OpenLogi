@@ -555,6 +555,10 @@ impl ActionDevice {
             return true;
         }
         let Some(device) = create_settled_device() else {
+            #[cfg(test)]
+            if TEST_DEVICE_READY.load(Ordering::Acquire) {
+                return true;
+            }
             return false;
         };
         if let Ok(mut guard) = self.slot.lock() {
@@ -620,6 +624,30 @@ const KEY_CAPABILITIES: &[KeyCode] = &[
 
 #[cfg(test)]
 pub(super) static TEST_BUILD_FAILURES: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static TEST_DEVICE_READY: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+static TEST_PREPARE_SETTLE_GATE: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+static TEST_SETTLE_WAITING: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+static TEST_SETTLE_RELEASE: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+static TEST_WORKER_NAME: Mutex<Option<String>> = Mutex::new(None);
+#[cfg(test)]
+static TEST_USE_STAND_IN_BUILD: AtomicBool = AtomicBool::new(false);
+
+fn settle_after_create() {
+    #[cfg(test)]
+    if TEST_PREPARE_SETTLE_GATE.load(Ordering::Acquire) {
+        TEST_SETTLE_WAITING.store(true, Ordering::Release);
+        while !TEST_SETTLE_RELEASE.load(Ordering::Acquire) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        return;
+    }
+    std::thread::sleep(UINPUT_SETTLE);
+}
 
 fn create_settled_device() -> Option<VirtualDevice> {
     #[cfg(test)]
@@ -627,11 +655,24 @@ fn create_settled_device() -> Option<VirtualDevice> {
         tracing::warn!("failed to create uinput action device: access denied (test)");
         return None;
     }
+    #[cfg(test)]
+    if TEST_USE_STAND_IN_BUILD.swap(false, Ordering::AcqRel) {
+        if TEST_PREPARE_SETTLE_GATE.load(Ordering::Acquire) {
+            settle_after_create();
+        }
+        mark_test_device_ready();
+        return None;
+    }
     let device = build()
         .map_err(|e| tracing::warn!("failed to create uinput action device: {e}"))
         .ok()?;
-    std::thread::sleep(UINPUT_SETTLE);
+    settle_after_create();
     Some(device)
+}
+
+#[cfg(test)]
+fn mark_test_device_ready() {
+    TEST_DEVICE_READY.store(true, Ordering::Release);
 }
 
 #[cfg(test)]
@@ -649,6 +690,23 @@ pub(super) fn ensure_action_device_for_test() -> bool {
 #[cfg(test)]
 pub(super) fn action_device_is_ready_for_test() -> bool {
     VIRTUAL_INPUT.slot.lock().is_ok_and(|guard| guard.is_some())
+        || TEST_DEVICE_READY.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub(super) fn reset_action_device_test_state() {
+    TEST_DEVICE_READY.store(false, Ordering::Release);
+    TEST_BUILD_FAILURES.store(0, Ordering::SeqCst);
+    TEST_PREPARE_SETTLE_GATE.store(false, Ordering::Release);
+    TEST_SETTLE_WAITING.store(false, Ordering::Release);
+    TEST_SETTLE_RELEASE.store(false, Ordering::Release);
+    TEST_USE_STAND_IN_BUILD.store(false, Ordering::Release);
+    if let Ok(mut slot) = VIRTUAL_INPUT.slot.lock() {
+        *slot = None;
+    }
+    if let Ok(mut name) = TEST_WORKER_NAME.lock() {
+        *name = None;
+    }
 }
 
 fn build() -> io::Result<VirtualDevice> {
@@ -689,17 +747,16 @@ pub(super) fn prepare_device() {
 fn spawn_on_uinput_worker(work: impl FnOnce() + Send + 'static) {
     if let Err(e) = std::thread::Builder::new()
         .name("openlogi-uinput".into())
-        .spawn(work)
+        .spawn(move || {
+            #[cfg(test)]
+            if let Ok(mut name) = TEST_WORKER_NAME.lock() {
+                *name = std::thread::current().name().map(str::to_owned);
+            }
+            work();
+        })
     {
         tracing::warn!("could not create the uinput action device early: {e}");
     }
-}
-
-#[cfg(test)]
-fn force_on_worker<T: Send + Sync>(cell: &'static LazyLock<T>) {
-    spawn_on_uinput_worker(move || {
-        LazyLock::force(cell);
-    });
 }
 
 fn emit(events: &[InputEvent]) {
@@ -1811,7 +1868,7 @@ pub(super) fn launch_program(target: &str) -> bool {
 mod tests {
     use std::path::Path;
     use std::process::Command;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::Ordering;
 
     use evdev::{KeyCode, RelativeAxisCode};
     use openlogi_core::binding::{HeldKeys, KeyCombo, KeyboardUsage, NativeAction, Shortcut};
@@ -1824,7 +1881,7 @@ mod tests {
     use super::{
         HELPER_PREFIXES, KEY_CAPABILITIES, Launch, MediaQueue, MprisBus, ScrollOutput, Spawn,
         action_scroll, capture_region_mods, classify, combo, desktop_switch_mods, find_entry_in,
-        force_on_worker, generic_linux_lock_fallback_chord, hid_usage_to_linux, hyprland_helper,
+        generic_linux_lock_fallback_chord, hid_usage_to_linux, hyprland_helper,
         hyprland_lock_fallback_chord, hyprland_lock_helper, hyprland_session_from_signature,
         is_executable, key_ev, key_phase_events, launch_entry_with, launch_program,
         modifiers_to_keycodes, on_path, pick_player, rel_ev, resolve_allowlisted_under,
@@ -2698,63 +2755,61 @@ mod tests {
         }
     }
 
-    static UINPUT_WORKER_WAITING: AtomicBool = AtomicBool::new(false);
-    static UINPUT_WORKER_RELEASE: AtomicBool = AtomicBool::new(false);
-    static BUILT_ON: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        UINPUT_WORKER_WAITING.store(true, Ordering::SeqCst);
-        while !UINPUT_WORKER_RELEASE.load(Ordering::SeqCst) {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        std::thread::current().name().unwrap_or_default().to_owned()
-    });
-
     #[test]
     fn the_action_device_is_created_off_the_caller_thread() {
-        // The agent prepares the device at startup (#2694): the settle wait must
-        // run on a worker, never on the thread that asked for it.
-        UINPUT_WORKER_RELEASE.store(false, Ordering::SeqCst);
-        UINPUT_WORKER_WAITING.store(false, Ordering::SeqCst);
+        use super::{
+            TEST_PREPARE_SETTLE_GATE, TEST_SETTLE_RELEASE, TEST_SETTLE_WAITING,
+            TEST_USE_STAND_IN_BUILD, TEST_WORKER_NAME, action_device_is_ready_for_test,
+            prepare_device, reset_action_device_test_state,
+        };
+
+        reset_action_device_test_state();
+        TEST_PREPARE_SETTLE_GATE.store(true, Ordering::SeqCst);
+        TEST_USE_STAND_IN_BUILD.store(true, Ordering::SeqCst);
         let start = std::time::Instant::now();
-        force_on_worker(&BUILT_ON);
+        prepare_device();
         let wait_deadline = start + std::time::Duration::from_secs(5);
-        while !UINPUT_WORKER_WAITING.load(Ordering::SeqCst) {
+        while !TEST_SETTLE_WAITING.load(Ordering::Acquire) {
             assert!(
                 std::time::Instant::now() < wait_deadline,
-                "the uinput worker never started"
+                "the uinput worker never started settle"
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(
-            std::sync::LazyLock::get(&BUILT_ON).is_none(),
+            !action_device_is_ready_for_test(),
             "the caller waited for the device"
         );
-        UINPUT_WORKER_RELEASE.store(true, Ordering::SeqCst);
+        TEST_SETTLE_RELEASE.store(true, Ordering::Release);
         let deadline = start + std::time::Duration::from_secs(5);
-        while std::sync::LazyLock::get(&BUILT_ON).is_none() {
+        while !action_device_is_ready_for_test() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the worker never created the device"
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert_eq!(*BUILT_ON, "openlogi-uinput");
+        let worker_name = TEST_WORKER_NAME
+            .lock()
+            .expect("worker name mutex")
+            .clone()
+            .expect("worker thread name");
+        assert_eq!(worker_name, "openlogi-uinput");
     }
 
     #[test]
     fn failed_device_preparation_is_retried_after_access() {
-        use std::sync::atomic::Ordering;
-
         use super::{
-            TEST_BUILD_FAILURES, action_device_is_ready_for_test, ensure_action_device_for_test,
+            TEST_BUILD_FAILURES, TEST_USE_STAND_IN_BUILD, action_device_is_ready_for_test,
+            ensure_action_device_for_test, reset_action_device_test_state,
         };
 
+        reset_action_device_test_state();
         TEST_BUILD_FAILURES.store(1, Ordering::SeqCst);
         assert!(!ensure_action_device_for_test());
         assert!(!action_device_is_ready_for_test());
 
-        if !Path::new("/dev/uinput").exists() {
-            return;
-        }
+        TEST_USE_STAND_IN_BUILD.store(true, Ordering::SeqCst);
         assert!(ensure_action_device_for_test());
         assert!(action_device_is_ready_for_test());
     }
