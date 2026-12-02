@@ -26,6 +26,14 @@ mod thumb_wheel;
 mod unowned_diversion;
 mod wheel_hold;
 
+/// A route the host kernel never diverts controls on.
+fn test_route() -> DeviceRoute {
+    DeviceRoute::Unifying {
+        receiver_uid: "gesture-test".into(),
+        slot: 1,
+    }
+}
+
 fn reporting(
     diverted: bool,
     remap: Option<reprog_controls::ControlId>,

@@ -208,7 +208,7 @@ impl ArmedReporting {
 /// Whether the host kernel diverts `cid` on `route` itself and turns its
 /// diverted reports into input events: the Bluetooth Signature M650's
 /// Back/Forward under `HIDPP_QUIRK_HIDPP_REPROG_CONTROLS_BTNS` (Linux 7.3+).
-fn kernel_diverts(route: &DeviceRoute, cid: u16) -> bool {
+pub(crate) fn kernel_diverts(route: &DeviceRoute, cid: u16) -> bool {
     cfg!(target_os = "linux")
         && *route
             == (DeviceRoute::Direct {
