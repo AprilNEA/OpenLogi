@@ -38,6 +38,8 @@ fn device_identity_roundtrips_and_is_iterable() {
             m_keys: false,
             macro_record: false,
             change_host: false,
+            mic_gain: false,
+            mic_mute: false,
         },
         light_capabilities: None,
         driver_id: None,

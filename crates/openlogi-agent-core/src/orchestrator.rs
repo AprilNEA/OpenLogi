@@ -31,7 +31,7 @@ use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDevice
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, GamingWanted, HidppOperation, HostOs, PointerSpeed, ReportRate,
+    ForceSensingInfo, GamingWanted, HidppOperation, HostOs, MicGain, PointerSpeed, ReportRate,
     ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError, commands_for_light_settings,
     is_reserved_keyboard_control, key_display_for,
 };
@@ -200,6 +200,10 @@ pub struct SharedHandles {
     force_sensing_order: WriteOrder,
     /// Orders the GUI's sidetone writes per headset.
     sidetone_order: WriteOrder,
+    /// Orders the GUI's microphone gain writes per microphone.
+    mic_gain_order: WriteOrder,
+    /// Orders the GUI's microphone mute writes per microphone.
+    mic_mute_order: WriteOrder,
     /// Orders the GUI's backlight writes per keyboard.
     backlight_order: WriteOrder,
     /// Orders host renames per device.
@@ -314,6 +318,24 @@ impl SharedHandles {
         self.device(route)
             .run(HidppOperation::ReadSidetone, |c| async move {
                 openlogi_hid::get_sidetone_on(&c).await
+            })
+            .await
+    }
+
+    /// Read the input gain of the microphone at `route`.
+    pub async fn read_mic_gain(&self, route: &DeviceRoute) -> Result<MicGain, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadMicGain, |c| async move {
+                openlogi_hid::get_mic_gain_on(&c).await
+            })
+            .await
+    }
+
+    /// Read whether the microphone at `route` is muted.
+    pub async fn read_mic_mute(&self, route: &DeviceRoute) -> Result<bool, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadMicMute, |c| async move {
+                openlogi_hid::get_mic_mute_on(&c).await
             })
             .await
     }
@@ -465,6 +487,41 @@ impl SharedHandles {
                 &ticket,
                 |c| async move { openlogi_hid::set_sidetone_on(&c, level).await },
                 |c| async move { openlogi_hid::get_sidetone_on(&c).await },
+            )
+            .await
+    }
+
+    /// Write `gain` to the microphone at `route` and return the gain it
+    /// confirms. When a newer gain write for the microphone is requested
+    /// before this one gets its turn, this one reads the microphone instead
+    /// of writing a gain that is about to be replaced.
+    pub async fn set_mic_gain(
+        &self,
+        route: &DeviceRoute,
+        gain: MicGain,
+    ) -> Result<MicGain, WriteError> {
+        let ticket = self.mic_gain_order.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteMicGain,
+                &ticket,
+                |c| async move { openlogi_hid::set_mic_gain_on(&c, gain).await },
+                |c| async move { openlogi_hid::get_mic_gain_on(&c).await },
+            )
+            .await
+    }
+
+    /// Mute (`true`) or unmute the microphone at `route` and return the state
+    /// it confirms. When a newer mute write for the microphone is requested
+    /// before this one gets its turn, this one reads the microphone instead.
+    pub async fn set_mic_mute(&self, route: &DeviceRoute, mute: bool) -> Result<bool, WriteError> {
+        let ticket = self.mic_mute_order.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteMicMute,
+                &ticket,
+                |c| async move { openlogi_hid::set_mic_mute_on(&c, mute).await },
+                |c| async move { openlogi_hid::get_mic_mute_on(&c).await },
             )
             .await
     }
@@ -922,6 +979,8 @@ impl Orchestrator {
             pointer_speeds: Arc::default(),
             force_sensing_order: WriteOrder::default(),
             sidetone_order: WriteOrder::default(),
+            mic_gain_order: WriteOrder::default(),
+            mic_mute_order: WriteOrder::default(),
             backlight_order: WriteOrder::default(),
             host_name_order: WriteOrder::default(),
             host_switch_order: WriteOrder::default(),
