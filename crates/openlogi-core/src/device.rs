@@ -232,15 +232,26 @@ pub struct Capabilities {
     /// crosses the IPC and the persisted identity.
     #[serde(default)]
     pub drag_hold: bool,
-    /// A microphone's input gain can be read and changed — HID++ `0x8360
-    /// MicGain`. Appended after `drag_hold`: crosses the IPC and the
-    /// persisted identity.
+    /// A microphone's input gain can be read and changed — field 1 of HID++
+    /// `0x8370 MicSettings`. Appended after `drag_hold`: crosses the IPC
+    /// and the persisted identity.
     #[serde(default)]
     pub mic_gain: bool,
-    /// A microphone can be muted and unmuted — HID++ `0x8370 MicSettings`.
-    /// Appended after `mic_gain`: crosses the IPC and the persisted identity.
+    /// A microphone can be muted and unmuted — field 0 of HID++ `0x8370
+    /// MicSettings`. Appended after `mic_gain`: crosses the IPC and the
+    /// persisted identity.
     #[serde(default)]
     pub mic_mute: bool,
+    /// A microphone's headphone output level can be read and changed —
+    /// HID++ `0x8360 HeadphoneVolume`. Appended after `mic_mute`: crosses
+    /// the IPC and the persisted identity.
+    #[serde(default)]
+    pub headphone_volume: bool,
+    /// A microphone's polar pattern can be read and changed — HID++
+    /// `0x8330 PolarPattern`. Appended after `headphone_volume`: crosses the
+    /// IPC and the persisted identity.
+    #[serde(default)]
+    pub mic_pattern: bool,
 }
 
 impl Capabilities {
@@ -300,8 +311,10 @@ impl Capabilities {
             change_host: ids.contains(&0x1814),
             // Measured from the control table, not a feature ID.
             drag_hold: false,
-            mic_gain: ids.contains(&0x8360),
+            mic_gain: ids.contains(&0x8370),
             mic_mute: ids.contains(&0x8370),
+            headphone_volume: ids.contains(&0x8360),
+            mic_pattern: ids.contains(&0x8330),
         }
     }
 
@@ -1035,12 +1048,16 @@ mod tests {
         // The G535's table: sidetone, and battery through 0x1f20.
         let headset = Capabilities::from_feature_ids(&[0x0001, 0x0003, 0x0005, 0x8300, 0x1f20]);
         assert!(headset.sidetone && !headset.buttons && !headset.pointer);
-        assert!(!headset.mic_gain && !headset.mic_mute);
-        // The Yeti X: gain through 0x8360, mute through 0x8370, no sidetone.
-        let mic = Capabilities::from_feature_ids(&[0x0001, 0x0003, 0x0005, 0x8360, 0x8370]);
-        assert!(mic.mic_gain && mic.mic_mute && !mic.sidetone);
-        let gain_only = Capabilities::from_feature_ids(&[0x0001, 0x8360]);
-        assert!(gain_only.mic_gain && !gain_only.mic_mute);
+        assert!(!headset.mic_gain && !headset.mic_mute && !headset.headphone_volume);
+        // The Yeti X: mute and gain through 0x8370, its headphone level
+        // through 0x8360, its pattern through 0x8330, no sidetone.
+        let mic = Capabilities::from_feature_ids(&[
+            0x0001, 0x0003, 0x0005, 0x8070, 0x8330, 0x8350, 0x8360, 0x8370,
+        ]);
+        assert!(mic.mic_gain && mic.mic_mute && mic.headphone_volume && mic.mic_pattern);
+        assert!(!mic.sidetone);
+        let volume_only = Capabilities::from_feature_ids(&[0x0001, 0x8360]);
+        assert!(volume_only.headphone_volume && !volume_only.mic_gain);
     }
 
     #[test]

@@ -38,7 +38,7 @@ pub use error::{HidppFeatureErrorKind, HidppOperation, WriteError};
 pub use fn_lock::FnLockState;
 pub use force_sensing::ForceSensingInfo;
 pub use light::{LightCommand, Percent, commands_for_light_settings};
-pub use microphone::MicGain;
+pub use microphone::{HeadphoneVolume, MicGain, MicPattern};
 pub use onboard::{OnboardMode, OnboardProfile, OnboardState, ProfileIndex};
 pub use pairing::{Click, PairingError, PasskeyMethod, ReceiverSelector};
 pub use pointer_speed::PointerSpeed;

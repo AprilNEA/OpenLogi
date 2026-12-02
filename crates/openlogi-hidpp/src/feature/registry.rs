@@ -42,7 +42,7 @@ use crate::{
         illumination::IlluminationFeature,
         led_control::LedControlFeature,
         lock_key_state::LockKeyStateFeature,
-        microphone::{MicGainFeature, MicSettingsFeature},
+        microphone::{HeadphoneVolumeFeature, MicSettingsFeature, PolarPatternFeature},
         mode_status::ModeStatusFeature,
         mouse_button_spy::MouseButtonSpyFeature,
         mouse_pointer::MousePointerFeature,
@@ -268,7 +268,8 @@ static KNOWN_FEATURES: LazyLock<HashMap<u16, KnownFeature>> = LazyLock::new(|| {
     0x8300 "Sidetone" => SidetoneFeature,
     0x8310 "Equalizer" => EqualizerFeature,
     0x8320 "HeadsetOut",
-    0x8360 "MicGain" => MicGainFeature,
+    0x8330 "PolarPattern" => PolarPatternFeature,
+    0x8360 "HeadphoneVolume" => HeadphoneVolumeFeature,
     0x8370 "MicSettings" => MicSettingsFeature,
     }
 });
