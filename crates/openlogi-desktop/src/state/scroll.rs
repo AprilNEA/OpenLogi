@@ -284,7 +284,7 @@ mod tests {
         /// Test-only: select a single synthetic record without going through
         /// inventory enumeration, so a test can pin `config_key` / `route_key`
         /// independently of any real HID++ probe.
-        fn set_current_record_for_test(&mut self, config_key: &str, route_key: &str) {
+        pub(crate) fn set_current_record_for_test(&mut self, config_key: &str, route_key: &str) {
             let record = DeviceRecord {
                 config_key: config_key.to_string(),
                 canonical_key: None,
