@@ -146,6 +146,7 @@ impl InputServices {
             shared.pointer_speeds(),
             shared.device_access(),
             sender,
+            shared.dictation_toggle(),
         ) {
             Ok(runtime) => runtime,
             Err(e) => {

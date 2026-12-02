@@ -146,6 +146,33 @@ optional physical device key.
   action returns when the last frame is posted, about 315 ms later. With the
   setting off, the agent posts two frames and the Dock changes Space at once.
   A change applies from the next switch. Windows and Linux ignore the setting.
+- `dictation_toggle` (absent by default, Windows only): one button that starts
+  dictation as bound and ends it from any window. A press of `button` whose
+  bound `CustomShortcut` is listed in `apps` first asks Windows which
+  applications are recording. If one of `apps` is, OpenLogi sends that
+  application's `shortcut` instead of the bound one. With `focus = true` it
+  first activates the window dictation was started in (or the application's
+  topmost window). With none recording the press runs as bound.
+  `enabled = false` turns it off and keeps the rest. Settings > General edits
+  all of it and binds the shortcuts: one with `focus = true` in that
+  application's profile, one without it (at most one) in the default profile.
+  `previous` holds the bindings those replaced, which come back when the
+  application or the button is changed. Editing the table by hand binds
+  nothing.
+
+  ```toml
+  [app_settings.dictation_toggle]
+  button = "HapticPanel"
+
+  [[app_settings.dictation_toggle.apps]]
+  exe = "claude.exe"
+  shortcut = "Ctrl+D"
+  focus = true
+
+  [[app_settings.dictation_toggle.apps]]
+  exe = "handy.exe"
+  shortcut = "Ctrl+Space"
+  ```
 
 `[devices."<physical-key>"]` contains per-device state. Receiver keys look like
 `receiver:<receiver-id>:slot:<number>`; direct, raw-HID, and camera devices use

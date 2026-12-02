@@ -6,6 +6,7 @@
 //! in [`hook`]; the button state machine remains an internal implementation.
 
 mod button;
+mod dictation;
 pub mod hook;
 mod pointer;
 pub mod scroll;
@@ -19,9 +20,11 @@ use openlogi_core::binding::{Action, Binding, ButtonId, Effect};
 use tracing::{debug, info, warn};
 
 use self::button::{
-    ButtonInputHandle, ButtonRuntimeEvent, ButtonRuntimeOwner, EndReason, PressControl,
+    ActivePress, ButtonInputHandle, ButtonRuntimeEvent, ButtonRuntimeOwner, EndReason, PressControl,
 };
 pub(crate) use self::button::{HidppSessionId, PressToken};
+use self::dictation::DictationToggles;
+pub use self::dictation::SharedDictationToggle;
 pub(crate) use self::pointer::{FocusBinding, PointerPress, PointerSelection};
 use crate::dpi::DpiBeforeShift;
 use crate::hardware::{
@@ -735,15 +738,17 @@ struct ButtonEventHandler {
     /// can choose a slot; a ring a gesture or a long press opened stays open
     /// past the release that follows it.
     ring_triggers: HashSet<PressToken>,
+    dictation: DictationToggles,
 }
 
 impl ButtonEventHandler {
-    fn new(executor: ActionExecutor) -> Self {
+    fn new(executor: ActionExecutor, dictation: SharedDictationToggle) -> Self {
         Self {
             executor,
             held: HeldShortcuts::default(),
             held_dpi: HeldDpiShifts::default(),
             ring_triggers: HashSet::new(),
+            dictation: DictationToggles::new(dictation),
         }
     }
 
@@ -757,14 +762,14 @@ impl ButtonEventHandler {
                     if matches!(action, Action::ShowActionsRing) {
                         self.ring_triggers.insert(press.token().clone());
                     }
-                    self.start_action(press.token(), action, press.device_key(), press.target());
+                    self.start_action(&press, action);
                 }
             }
             ButtonRuntimeEvent::Triggered { press, action } => {
                 if press.captured_by_os_hook() {
                     log_bound_action(press.control(), &action);
                 }
-                self.start_action(press.token(), &action, press.device_key(), press.target());
+                self.start_action(&press, &action);
             }
             ButtonRuntimeEvent::Ended { press, reason } => {
                 self.held.end(press.token());
@@ -795,7 +800,15 @@ impl ButtonEventHandler {
         }
     }
 
-    fn start_action(
+    fn start_action(&mut self, press: &ActivePress, action: &Action) {
+        if self.dictation.stop(press.control(), action) {
+            return;
+        }
+        self.run_action(press.token(), action, press.device_key(), press.target());
+        self.dictation.started(press.control(), action);
+    }
+
+    fn run_action(
         &mut self,
         press: &PressToken,
         action: &Action,
@@ -839,6 +852,7 @@ impl ActionRuntime {
         pointer_speeds: Arc<PointerSpeeds>,
         access: DeviceAccess,
         requests: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
+        dictation: SharedDictationToggle,
     ) -> io::Result<Self> {
         let executor = ActionExecutor {
             dpi_cycle,
@@ -846,7 +860,7 @@ impl ActionRuntime {
             access,
             requests,
         };
-        let mut button_handler = ButtonEventHandler::new(executor.clone());
+        let mut button_handler = ButtonEventHandler::new(executor.clone(), dictation);
         let buttons = ButtonRuntimeOwner::spawn(move |event| button_handler.handle(event))?;
         let input = buttons.input();
         Ok(Self {
@@ -1315,6 +1329,7 @@ mod tests {
                 transport_turns: crate::hardware::TransportTurns::default(),
             },
             requests,
+            Arc::default(),
         )
         .expect("the button worker must start");
         let buttons = runtime.dispatcher().buttons;
