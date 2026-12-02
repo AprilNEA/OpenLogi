@@ -2,7 +2,9 @@ use gpui::{Hsla, rgb};
 use openlogi_core::color::Rgb;
 use openlogi_core::config::Lighting;
 
-use super::{Owner, PALETTE, PickerEdit, PickerReport, custom_color, rgb_of};
+use openlogi_core::device::DeviceKind;
+
+use super::{Owner, PALETTE, PickerEdit, PickerReport, custom_color, light_row_copy, rgb_of};
 
 fn lighting(enabled: bool, color: Rgb) -> Lighting {
     Lighting {
@@ -673,5 +675,18 @@ mod picker {
     #[gpui::test]
     fn a_draft_is_not_written_when_dismissed_on_another_devices_page(cx: &mut TestAppContext) {
         typed_color_device_switch(cx, |_, cx| click_outside(cx));
+    }
+}
+
+#[test]
+fn only_a_keyboard_is_told_its_keys_light() {
+    assert_eq!(
+        light_row_copy(Some(DeviceKind::Keyboard)).0,
+        tr!("device.light_the_keys")
+    );
+    for kind in [Some(DeviceKind::Mouse), None] {
+        let (title, caption) = light_row_copy(kind);
+        assert_eq!(title, tr!("lighting.light_the_device"));
+        assert_eq!(caption, tr!("lighting.device_lighting_description"));
     }
 }
