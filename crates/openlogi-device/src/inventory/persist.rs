@@ -28,7 +28,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::cache::{CacheKey, Cached};
+use super::cache::{CacheKey, Cached, ProbeReuse};
 use super::events::EventFeatureIndices;
 use super::features::{BatteryProbe, ProbedFeatures};
 
@@ -218,8 +218,7 @@ impl ProbeCacheSnapshot {
                         // immediately as a cache hit, and the periodic
                         // self-healing re-walk decides when it is due for a
                         // fresh read.
-                        probed_at: Instant::now(),
-                        reconnect_grace: false,
+                        reuse: ProbeReuse::probed(Instant::now()),
                     },
                 )
             })
@@ -236,7 +235,7 @@ mod tests {
         BatteryInfo, BatteryLevel, BatteryStatus, DeviceModelInfo, DeviceTransports,
     };
 
-    use super::super::cache::{CacheKey, Cached};
+    use super::super::cache::{CacheKey, Cached, ProbeReuse};
     use super::super::events::EventFeatureIndices;
     use super::super::features::{BatteryProbe, ProbedFeatures};
     use super::{ProbeCacheSnapshot, SCHEMA_VERSION};
@@ -291,8 +290,7 @@ mod tests {
                     state_of_charge: true,
                 }),
                 events,
-                probed_at: Instant::now(),
-                reconnect_grace: false,
+                reuse: ProbeReuse::probed(Instant::now()),
             },
         );
         cache.insert(
@@ -304,8 +302,7 @@ mod tests {
                 probe: ProbedFeatures::default(),
                 battery: None,
                 events: EventFeatureIndices::default(),
-                probed_at: Instant::now(),
-                reconnect_grace: false,
+                reuse: ProbeReuse::probed(Instant::now()),
             },
         );
 
@@ -336,7 +333,7 @@ mod tests {
             "the battery *reading* is volatile — restoring it would resurrect a stale value"
         );
         assert!(
-            bolt.probed_at >= restored_after,
+            bolt.reuse.probed_at() >= restored_after,
             "a restored entry restarts the refresh clock"
         );
         assert!(

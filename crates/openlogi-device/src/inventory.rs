@@ -870,7 +870,7 @@ impl Enumerator {
         for key in seen_keys {
             self.misses.remove(key);
             if let Some(entry) = self.cache.get_mut(key) {
-                entry.reconnect_grace = false;
+                entry.reuse.arrive();
             }
         }
         let missing: Vec<CacheKey> = self
@@ -889,7 +889,7 @@ impl Enumerator {
             // regular refresh schedule.
             if key.outlives_absence() {
                 if let Some(entry) = self.cache.get_mut(&key) {
-                    entry.reconnect_grace = true;
+                    entry.reuse.leave();
                 }
                 continue;
             }

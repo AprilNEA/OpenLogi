@@ -87,11 +87,70 @@ pub(super) struct Cached {
     pub(super) battery: Option<BatteryProbe>,
     /// Event-capable feature indexes found by the same immutable table walk.
     pub(super) events: EventFeatureIndices,
-    pub(super) probed_at: Instant,
-    /// Set while a serial-keyed direct device is away so its return is served
-    /// from cache without blocking on a stale refresh. `probed_at` still
-    /// decides when the scheduled self-healing re-walk is due.
-    pub(super) reconnect_grace: bool,
+    /// When the table was last walked and whether the device is away.
+    pub(super) reuse: ProbeReuse,
+}
+
+/// A memoized probe's lifecycle: the last walk time and the device's presence.
+///
+/// An away entry's return is served from cache without blocking on a stale
+/// refresh; `probed_at` still decides when the self-healing re-walk is due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ProbeReuse {
+    /// Seen on the latest pass; a stale entry blocks on a refresh.
+    Present { probed_at: Instant },
+    /// Absent since its last sighting; its return carries one-shot grace.
+    Away { probed_at: Instant },
+}
+
+impl ProbeReuse {
+    /// A present entry whose table was walked at `probed_at`.
+    pub(super) fn probed(probed_at: Instant) -> Self {
+        Self::Present { probed_at }
+    }
+
+    /// The instant the table was last walked.
+    pub(super) fn probed_at(self) -> Instant {
+        match self {
+            Self::Present { probed_at } | Self::Away { probed_at } => probed_at,
+        }
+    }
+
+    /// Whether the device is away with return grace armed.
+    #[cfg(test)]
+    pub(super) fn is_away(self) -> bool {
+        matches!(self, Self::Away { .. })
+    }
+
+    /// Whether an online probe should block on a full refresh.
+    pub(super) fn needs_blocking_refresh(self, now: Instant) -> bool {
+        match self {
+            Self::Present { probed_at } => super::probe_cache_is_stale(probed_at, now),
+            Self::Away { .. } => false,
+        }
+    }
+
+    /// Marks the device away; returns false when it already was.
+    pub(super) fn leave(&mut self) -> bool {
+        match *self {
+            Self::Present { probed_at } => {
+                *self = Self::Away { probed_at };
+                true
+            }
+            Self::Away { .. } => false,
+        }
+    }
+
+    /// Marks the device seen, consuming return grace; returns false when none was armed.
+    pub(super) fn arrive(&mut self) -> bool {
+        match *self {
+            Self::Away { probed_at } => {
+                *self = Self::Present { probed_at };
+                true
+            }
+            Self::Present { .. } => false,
+        }
+    }
 }
 
 /// Carry the last-known percentage through a charge for battery sources that
@@ -224,13 +283,13 @@ pub(super) struct ProbeTarget<'a> {
 
 /// Whether `cached` is stale enough that the device should be re-probed.
 pub(super) fn is_stale(cached: &Cached, now: Instant) -> bool {
-    super::probe_cache_is_stale(cached.probed_at, now)
+    super::probe_cache_is_stale(cached.reuse.probed_at(), now)
 }
 
 /// Whether an online probe should block on a full refresh rather than serving
 /// the memoized entry immediately.
 pub(super) fn needs_blocking_refresh(cached: &Cached, now: Instant) -> bool {
-    is_stale(cached, now) && !cached.reconnect_grace
+    cached.reuse.needs_blocking_refresh(now)
 }
 
 /// Decide a device's probe: reuse a fresh cache, or (online + miss/stale)
@@ -342,8 +401,7 @@ async fn probe_or_reuse_registered(
                         probe: fresh.clone(),
                         battery,
                         events,
-                        probed_at: now,
-                        reconnect_grace: false,
+                        reuse: ProbeReuse::probed(now),
                     };
                     (fresh, CacheOutcome::Fresh(key, value))
                 }

@@ -134,18 +134,19 @@ fn a_serial_keyed_direct_entry_serves_on_return_without_resetting_refresh_clock(
     let aged = Instant::now()
         .checked_sub(REFRESH_INTERVAL * 10)
         .expect("the monotonic clock reaches back past the refresh interval");
-    entry.probed_at = aged;
+    entry.reuse = ProbeReuse::probed(aged);
     e.cache.insert(direct.clone(), entry);
 
     e.evict_unseen(&HashSet::new(), &HashSet::new());
 
     let kept = e.cache.get(&direct).expect("serial-keyed entry kept");
     assert!(
-        kept.reconnect_grace,
+        kept.reuse.is_away(),
         "absence arms reconnect grace so the return is not blocked"
     );
     assert_eq!(
-        kept.probed_at, aged,
+        kept.reuse.probed_at(),
+        aged,
         "the refresh clock must not be reset by absence"
     );
     assert!(
@@ -155,6 +156,23 @@ fn a_serial_keyed_direct_entry_serves_on_return_without_resetting_refresh_clock(
     assert!(
         !needs_blocking_refresh(kept, Instant::now()),
         "reconnect grace defers the blocking refresh on the first return"
+    );
+}
+
+#[test]
+fn probe_reuse_refuses_repeated_transitions() {
+    let probed_at = Instant::now();
+    let mut reuse = ProbeReuse::probed(probed_at);
+    assert!(!reuse.arrive(), "a present entry has no grace to consume");
+    assert!(reuse.leave(), "present to away");
+    assert!(!reuse.leave(), "an away entry cannot leave again");
+    assert!(reuse.is_away());
+    assert!(reuse.arrive(), "the return consumes grace");
+    assert!(!reuse.arrive(), "grace is consumed only once");
+    assert_eq!(
+        reuse,
+        ProbeReuse::probed(probed_at),
+        "transitions keep probed_at"
     );
 }
 
@@ -183,8 +201,7 @@ fn cached_probe_is_reused_until_refresh_interval() {
         probe: ProbedFeatures::default(),
         battery: None,
         events: EventFeatureIndices::default(),
-        probed_at,
-        reconnect_grace: false,
+        reuse: ProbeReuse::probed(probed_at),
     };
     assert!(!is_stale(&cached, probed_at), "same instant is fresh");
     assert!(
@@ -209,18 +226,22 @@ fn unifying_cache_hits_use_only_the_battery_refresh_budget() {
     let cached = cache_entry();
     let timeouts = &ProbeTimeouts::DEFAULT;
     assert_eq!(
-        unifying_probe_budget(Some(&cached), cached.probed_at, timeouts),
+        unifying_probe_budget(Some(&cached), cached.reuse.probed_at(), timeouts),
         UNIFYING_CACHED_SLOT_PROBE_TIMEOUT
     );
     assert_eq!(
-        unifying_probe_budget(Some(&cached), cached.probed_at + REFRESH_INTERVAL, timeouts),
+        unifying_probe_budget(
+            Some(&cached),
+            cached.reuse.probed_at() + REFRESH_INTERVAL,
+            timeouts
+        ),
         UNIFYING_CACHED_SLOT_PROBE_TIMEOUT,
         "an entry aged exactly one refresh interval is still a cache hit"
     );
     assert_eq!(
         unifying_probe_budget(
             Some(&cached),
-            cached.probed_at + REFRESH_INTERVAL + Duration::from_nanos(1),
+            cached.reuse.probed_at() + REFRESH_INTERVAL + Duration::from_nanos(1),
             timeouts,
         ),
         UNIFYING_SLOT_PROBE_TIMEOUT,
@@ -439,9 +460,11 @@ fn stale_pointer_entry() -> Cached {
         },
         incomplete: false,
     };
-    last_good.probed_at = Instant::now()
-        .checked_sub(REFRESH_INTERVAL + Duration::from_nanos(1))
-        .expect("the refresh interval fits the monotonic clock");
+    last_good.reuse = ProbeReuse::probed(
+        Instant::now()
+            .checked_sub(REFRESH_INTERVAL + Duration::from_nanos(1))
+            .expect("the refresh interval fits the monotonic clock"),
+    );
     last_good
 }
 

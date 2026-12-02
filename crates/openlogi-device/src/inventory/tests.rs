@@ -10,8 +10,8 @@ use openlogi_core::device::{
 };
 
 use super::cache::{
-    CACHE_MISS_GRACE, CacheKey, CacheOutcome, Cached, REFRESH_INTERVAL, backfill_identity,
-    is_stale, keep_known_capabilities, needs_blocking_refresh,
+    CACHE_MISS_GRACE, CacheKey, CacheOutcome, Cached, ProbeReuse, REFRESH_INTERVAL,
+    backfill_identity, is_stale, keep_known_capabilities, needs_blocking_refresh,
 };
 use super::events::EventFeatureIndices;
 use super::features::{ProbedFeatures, ProbedProtocol};
@@ -47,8 +47,7 @@ fn cache_entry() -> Cached {
         probe: ProbedFeatures::default(),
         battery: None,
         events: EventFeatureIndices::default(),
-        probed_at: Instant::now(),
-        reconnect_grace: false,
+        reuse: ProbeReuse::probed(Instant::now()),
     }
 }
 

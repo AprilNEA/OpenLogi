@@ -265,7 +265,7 @@ mod tests {
 
     use super::*;
     use crate::backend::NodeId;
-    use crate::inventory::cache::Cached;
+    use crate::inventory::cache::{Cached, ProbeReuse};
     use crate::inventory::events::EventFeatureIndices;
     use crate::inventory::features::ProbedFeatures;
 
@@ -288,8 +288,7 @@ mod tests {
             },
             battery: None,
             events: EventFeatureIndices::default(),
-            probed_at: Instant::now(),
-            reconnect_grace: false,
+            reuse: ProbeReuse::probed(Instant::now()),
         }
     }
 

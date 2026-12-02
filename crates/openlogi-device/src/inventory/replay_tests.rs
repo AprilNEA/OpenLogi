@@ -6,7 +6,7 @@ use openlogi_fixture::RequestMatch;
 use tokio::sync::mpsc;
 
 use super::Enumerator;
-use super::cache::{CACHE_MISS_GRACE, CacheKey, REFRESH_INTERVAL};
+use super::cache::{CACHE_MISS_GRACE, CacheKey, ProbeReuse, REFRESH_INTERVAL};
 use super::events::{HidppEventSource, event_channel, observed_event_channel};
 use super::replay_test_support::{
     BOLT_CHANNEL, BOLT_UID, BoltSlot, DIRECT_CHANNEL, HEADSET_CHANNEL, HEADSET_PRODUCT_ID,
@@ -513,7 +513,7 @@ async fn stale_serial_reconnect_serves_cache_then_refreshes() {
         .cache
         .get_mut(&fixture.serial_key)
         .expect("serial-keyed cache populated")
-        .probed_at = stale_at;
+        .reuse = ProbeReuse::probed(stale_at);
 
     backend
         .set_node_presence(&fixture.old_node_id, NodePresence::Absent)
@@ -530,7 +530,7 @@ async fn stale_serial_reconnect_serves_cache_then_refreshes() {
         .get(&fixture.serial_key)
         .expect("serial-keyed entry survives absence");
     assert!(
-        away_entry.reconnect_grace,
+        away_entry.reuse.is_away(),
         "absence arms reconnect grace on the serial-keyed entry"
     );
 
@@ -558,7 +558,8 @@ async fn stale_serial_reconnect_serves_cache_then_refreshes() {
             .cache
             .get(&fixture.serial_key)
             .expect("entry kept")
-            .reconnect_grace,
+            .reuse
+            .is_away(),
         "being seen clears reconnect grace"
     );
 
@@ -1167,9 +1168,11 @@ async fn headset_stale_reprobe_preserves_unavailable_link_state() {
             .cache
             .get_mut(&key)
             .expect("the initial probe is cached")
-            .probed_at = Instant::now()
-            .checked_sub(REFRESH_INTERVAL + Duration::from_nanos(1))
-            .expect("the refresh interval fits the monotonic clock");
+            .reuse = ProbeReuse::probed(
+            Instant::now()
+                .checked_sub(REFRESH_INTERVAL + Duration::from_nanos(1))
+                .expect("the refresh interval fits the monotonic clock"),
+        );
         assert_eq!(
             headset_state(&mut enumerator).await,
             after,
