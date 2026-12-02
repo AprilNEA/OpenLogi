@@ -83,6 +83,16 @@ fn replace_stale() -> Option<InstanceGuard> {
         .processes_by_exact_name(std::ffi::OsStr::new(&agent_name))
         .filter(|process| process.pid() != own_pid);
 
+    take_over(stale_agents, || single_instance::acquire(Role::Agent))
+}
+
+/// Terminate every `stale_agents` process, then retry `acquire` until the
+/// singleton lock frees up. `None` means a holder survived or the lock never
+/// came free.
+fn take_over<'a, T>(
+    stale_agents: impl IntoIterator<Item = &'a sysinfo::Process>,
+    mut acquire: impl FnMut() -> Result<T, InstanceError>,
+) -> Option<T> {
     let mut found = false;
     let mut terminated = false;
     for process in stale_agents {
@@ -108,7 +118,7 @@ fn replace_stale() -> Option<InstanceGuard> {
 
     let (attempts, delay) = LOCK_RETRY;
     for _ in 0..attempts {
-        match single_instance::acquire(Role::Agent) {
+        match acquire() {
             Ok(guard) => return Some(guard),
             Err(InstanceError::AlreadyRunning { .. }) => std::thread::sleep(delay),
             Err(e) => {
@@ -121,9 +131,7 @@ fn replace_stale() -> Option<InstanceGuard> {
     None
 }
 
-/// Ask `process` to exit: SIGTERM on Unix, so a holder new enough to handle
-/// it shuts down cleanly; `TerminateProcess` on Windows, which has no signals
-/// (sysinfo answers `kill_with(Signal::Term)` with `None` there).
+/// The agent's process name as sysinfo reports it, `.exe` included on Windows.
 fn agent_process_image_name() -> String {
     format!(
         "{}{}",
@@ -132,6 +140,9 @@ fn agent_process_image_name() -> String {
     )
 }
 
+/// Ask `process` to exit: SIGTERM on Unix, so a holder new enough to handle
+/// it shuts down cleanly; `TerminateProcess` on Windows, which has no signals
+/// (sysinfo answers `kill_with(Signal::Term)` with `None` there).
 fn terminate(process: &sysinfo::Process) -> bool {
     if termination_is_forced() {
         process.kill()
@@ -230,5 +241,47 @@ mod tests {
             std::thread::sleep(LOCK_RETRY.1);
         }
         panic!("stale holder did not exit after termination");
+    }
+
+    /// Counter-proof: an older holder keeps the lock until it dies. With the
+    /// Windows no-op (`replace_stale` returning `None`) or a `terminate` that
+    /// does not end the holder, the takeover never acquires the lock.
+    #[test]
+    fn take_over_terminates_an_older_holder_and_acquires_its_lock() {
+        #[cfg(unix)]
+        let mut child = Command::new("sleep")
+            .arg("120")
+            .spawn()
+            .expect("spawn sleep");
+        #[cfg(windows)]
+        let mut child = Command::new("cmd")
+            .args(["/C", "ping", "-n", "120", "127.0.0.1"])
+            .spawn()
+            .expect("spawn ping");
+        let pid = Pid::from_u32(child.id());
+        let reaper = std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+
+        let mut system = System::new();
+        system.refresh_processes(ProcessesToUpdate::All, true);
+        let holder = system.process(pid).expect("holder should be running");
+
+        let mut probe = System::new();
+        let acquired = take_over([holder], || {
+            probe.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
+            if probe
+                .process(pid)
+                .is_some_and(|p| p.status() != sysinfo::ProcessStatus::Zombie)
+            {
+                Err(InstanceError::AlreadyRunning {
+                    path: "agent.lock".into(),
+                })
+            } else {
+                Ok("lock")
+            }
+        });
+        let _ = reaper.join();
+        assert_eq!(acquired, Some("lock"));
     }
 }
