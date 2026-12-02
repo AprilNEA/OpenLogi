@@ -488,3 +488,45 @@ async fn an_unknown_route_changes_nothing() {
     assert!(matches!(error, SettingError::UnknownDevice(_)), "{error:?}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
+
+#[tokio::test]
+async fn foreground_changes_while_an_online_device_reset_is_waiting() {
+    use openlogi_core::config::{ConfigFile, DeviceResetField};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    let agent = Agent::new(&path, true);
+    let shared = agent.shared().await;
+    publish_dpi_mouse(&shared.channel_registry, agent.route.clone(), || true).await;
+    let revision = ConfigFile::load_from_path(&path).unwrap().1.revision();
+    agent
+        .orchestrator
+        .lock()
+        .await
+        .observable
+        .set_config_revision(revision);
+    let held = shared
+        .receiver_access
+        .acquire_exclusive(ExclusiveAccessReason::Pairing)
+        .await;
+    let mut reset = std::pin::pin!(agent.settings.apply_device_defaults(
+        KEY,
+        revision,
+        vec![DeviceResetField::Dpi]
+    ));
+    assert!(futures_lite::future::poll_once(&mut reset).await.is_none());
+    {
+        let mut orchestrator = agent
+            .orchestrator
+            .try_lock()
+            .expect("HID wait releases the orchestrator");
+        orchestrator.set_current_app(Some(ForegroundApp::unnamed("com.example.editor".into())));
+        assert_eq!(
+            orchestrator.current_app.as_deref(),
+            Some("com.example.editor")
+        );
+    }
+    drop(held);
+    // This sensor answers the read but reports no firmware default.
+    assert_eq!(reset.await.unwrap(), [DeviceResetField::Dpi]);
+}

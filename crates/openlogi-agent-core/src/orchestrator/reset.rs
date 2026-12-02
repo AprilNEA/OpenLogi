@@ -1,67 +1,97 @@
 //! Device-side portion of a saved settings reset.
 
 use openlogi_core::config::{
-    DeviceResetField, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, ScrollResolution,
+    ConfigFile, ConfigRevision, DeviceResetField, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT,
+    ScrollResolution,
 };
 use openlogi_hid::{
     DeviceRoute, HidppOperation, PointerSpeed, SmartShiftAutoDisengage, SmartShiftMode,
     SmartShiftStatus, TunableTorque,
 };
 
+use openlogi_ipc::ConfigReloadError;
+
 use super::{Orchestrator, SharedHandles};
 use crate::hardware::{NativeWheelWrite, WheelModeChange, write_native_wheel_mode};
 
 impl Orchestrator {
-    /// Apply known defaults to the online device owning this configuration
-    /// key. Return the fields left at their previous or unconfirmed values.
-    pub async fn apply_device_defaults(
+    /// Bind the reset to the online device while the saved revision is current.
+    /// The returned hardware work owns its inputs and needs no orchestrator lock.
+    pub(super) fn prepare_device_defaults(
         &self,
+        path: Option<&std::path::Path>,
         key: &str,
+        revision: ConfigRevision,
         fields: Vec<DeviceResetField>,
-    ) -> Vec<DeviceResetField> {
-        let Some(device) = self.devices.iter().find(|device| {
-            device.online
-                && device
-                    .resolve_config_key(&self.config)
-                    .is_some_and(|resolved| resolved.as_str() == key)
-        }) else {
-            return fields;
-        };
-        let Some(route) = &device.route else {
-            return fields;
-        };
-        // Receiver slots and direct routes can point to a different device
-        // after a disconnect. Confirm the unit on the channel before writing.
-        if device.unit_id == [0; 4] {
-            return fields;
+    ) -> Result<impl Future<Output = Vec<DeviceResetField>> + Send + use<>, ConfigReloadError> {
+        let (_, file) = match path {
+            Some(path) => ConfigFile::load_from_path(path),
+            None => ConfigFile::load_or_default(),
         }
-        let shared = self.shared.reaching(device.unit_id);
-        let mut unapplied = Vec::new();
-        for field in fields {
-            let applied = match field {
-                DeviceResetField::ScrollWheel => {
-                    device.capabilities.is_some_and(|caps| caps.hires_wheel)
-                        && shared
-                            .reset_wheel(route, WheelModeChange::Resolution(ScrollResolution::Low))
-                            .await
-                }
-                DeviceResetField::ScrollInversion => match device.capabilities {
-                    Some(caps) if caps.scroll_inversion => {
-                        shared
-                            .reset_wheel(route, WheelModeChange::Inversion(false))
-                            .await
-                    }
-                    // Software inversion already cleared with the config reload.
-                    Some(_) => true,
-                    None => false,
-                },
-                field => shared.reset_field(route, field).await,
-            };
-            if !applied {
-                unapplied.push(field);
+        .map_err(|error| ConfigReloadError {
+            message: error.to_string(),
+        })?;
+        let loaded = self.observable.read(|state| state.config_revision);
+        if loaded != revision || file.revision() != revision {
+            return Err(ConfigReloadError {
+                message: "Configuration changed before hardware defaults could be applied".into(),
+            });
+        }
+
+        let target = self.devices.iter().find_map(|device| {
+            if !device.online
+                || device.unit_id == [0; 4]
+                || device.resolve_config_key(&self.config)?.as_str() != key
+            {
+                return None;
             }
-        }
-        unapplied
+            let (physical_key, route) = Self::capture_identity(device)?;
+            Some((
+                self.shared.reaching(device.unit_id),
+                physical_key,
+                route,
+                device.capabilities,
+            ))
+        });
+        Ok(async move {
+            let Some((shared, physical_key, route, capabilities)) = target else {
+                return fields;
+            };
+            let mut unapplied = Vec::new();
+            for field in fields {
+                let applied = match field {
+                    DeviceResetField::ScrollWheel => {
+                        capabilities.is_some_and(|caps| caps.hires_wheel)
+                            && shared
+                                .reset_wheel(
+                                    &physical_key,
+                                    &route,
+                                    WheelModeChange::Resolution(ScrollResolution::Low),
+                                )
+                                .await
+                    }
+                    DeviceResetField::ScrollInversion => match capabilities {
+                        Some(caps) if caps.scroll_inversion => {
+                            shared
+                                .reset_wheel(
+                                    &physical_key,
+                                    &route,
+                                    WheelModeChange::Inversion(false),
+                                )
+                                .await
+                        }
+                        // Software inversion already cleared with the config reload.
+                        Some(_) => true,
+                        None => false,
+                    },
+                    field => shared.reset_field(&route, field).await,
+                };
+                if !applied {
+                    unapplied.push(field);
+                }
+            }
+            unapplied
+        })
     }
 }
 
@@ -126,13 +156,28 @@ impl SharedHandles {
         }
     }
 
-    async fn reset_wheel(&self, route: &DeviceRoute, change: WheelModeChange) -> bool {
+    pub(crate) async fn reset_wheel(
+        &self,
+        key: &openlogi_core::device_order::PhysicalDeviceKey,
+        route: &DeviceRoute,
+        change: WheelModeChange,
+    ) -> bool {
+        let ticket = self.transport_turns.wheel_order.request(route);
+        if self.capture_plans.borrow().diverts_main_wheel(route)
+            || !self.captured_wheels.released(key).await
+        {
+            return false;
+        }
         let plans = self.capture_plans.clone();
         let route = route.clone();
         self.device(&route)
-            .run(HidppOperation::WriteWheelMode, move |shared| async move {
-                write_native_wheel_mode(change, &shared, &plans, &route).await
-            })
+            .run_in_order(
+                HidppOperation::WriteWheelMode,
+                ticket,
+                move |shared| async move {
+                    write_native_wheel_mode(change, &shared, &plans, &route).await
+                },
+            )
             .await
             .is_ok_and(|written| written == NativeWheelWrite::Written)
     }

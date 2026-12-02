@@ -58,6 +58,7 @@ use crate::receiver_access::ReceiverAccess;
 use crate::runtime::hook::{HookMaps, SharedHookMaps};
 use crate::runtime::scroll::ScrollPreferences;
 use crate::runtime::{PageTurn, PointerSelection};
+use crate::watchers::gesture::CapturedWheels;
 use crate::watchers::host_switch::{HostSwitchLink, HostSwitchLinks, LinkedHostSwitch};
 use crate::watchers::inventory::InventoryRefresh;
 use crate::watchers::key_display::{KeyDisplaySpec, KeyFace, SharedKeyDisplaySpecs};
@@ -151,6 +152,7 @@ pub struct SharedHandles {
     /// every online physical device. A disabled device stays out of the plans
     /// so capture leaves it native, but its route remains for restoration.
     pub capture_plans: SharedCapturePlans,
+    pub(crate) captured_wheels: CapturedWheels,
     pub capture_channel: CaptureChannelSlot,
     /// Exact-route channels owned and published by the inventory enumerator.
     pub channel_registry: ChannelRegistry,
@@ -553,9 +555,11 @@ impl SharedHandles {
         status: SmartShiftStatus,
     ) -> Result<(), WriteError> {
         self.device(route)
-            .run(HidppOperation::WriteSmartShift, |c| async move {
-                openlogi_hid::set_smartshift_on(&c, status).await
-            })
+            .run_in_order(
+                HidppOperation::WriteSmartShift,
+                self.transport_turns.wheel_order.request(route),
+                |c| async move { openlogi_hid::set_smartshift_on(&c, status).await },
+            )
             .await
     }
 
@@ -934,6 +938,7 @@ impl Orchestrator {
             )),
             dpi_cycle: Arc::new(RwLock::new(DpiCycles::default())),
             capture_plans,
+            captured_wheels: CapturedWheels::default(),
             capture_channel: Arc::new(RwLock::new(None)),
             channel_registry: ChannelRegistry::default(),
             keyboard_specs,
