@@ -31,9 +31,9 @@ use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDevice
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, GamingWanted, HidppOperation, HostOs, MicGain, PointerSpeed, ReportRate,
-    ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError, commands_for_light_settings,
-    is_reserved_keyboard_control, key_display_for,
+    ForceSensingInfo, GamingWanted, HeadphoneVolume, HidppOperation, HostOs, MicGain, MicPattern,
+    PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
+    commands_for_light_settings, is_reserved_keyboard_control, key_display_for,
 };
 #[cfg(test)]
 use openlogi_ipc::ChosenLight;
@@ -204,6 +204,10 @@ pub struct SharedHandles {
     mic_gain_order: WriteOrder,
     /// Orders the GUI's microphone mute writes per microphone.
     mic_mute_order: WriteOrder,
+    /// Orders the GUI's headphone volume writes per microphone.
+    headphone_volume_order: WriteOrder,
+    /// Orders the GUI's polar pattern writes per microphone.
+    mic_pattern_order: WriteOrder,
     /// Orders the GUI's backlight writes per keyboard.
     backlight_order: WriteOrder,
     /// Orders host renames per device.
@@ -336,6 +340,27 @@ impl SharedHandles {
         self.device(route)
             .run(HidppOperation::ReadMicMute, |c| async move {
                 openlogi_hid::get_mic_mute_on(&c).await
+            })
+            .await
+    }
+
+    /// Read the headphone output level of the microphone at `route`.
+    pub async fn read_headphone_volume(
+        &self,
+        route: &DeviceRoute,
+    ) -> Result<HeadphoneVolume, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadHeadphoneVolume, |c| async move {
+                openlogi_hid::get_headphone_volume_on(&c).await
+            })
+            .await
+    }
+
+    /// Read the polar pattern of the microphone at `route`.
+    pub async fn read_mic_pattern(&self, route: &DeviceRoute) -> Result<MicPattern, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadMicPattern, |c| async move {
+                openlogi_hid::get_mic_pattern_on(&c).await
             })
             .await
     }
@@ -522,6 +547,47 @@ impl SharedHandles {
                 &ticket,
                 |c| async move { openlogi_hid::set_mic_mute_on(&c, mute).await },
                 |c| async move { openlogi_hid::get_mic_mute_on(&c).await },
+            )
+            .await
+    }
+
+    /// Write `volume` to the headphone output of the microphone at `route`
+    /// and return the volume it confirms. When a newer volume write for the
+    /// microphone is requested before this one gets its turn, this one reads
+    /// the microphone instead of writing a volume that is about to be
+    /// replaced.
+    pub async fn set_headphone_volume(
+        &self,
+        route: &DeviceRoute,
+        volume: HeadphoneVolume,
+    ) -> Result<HeadphoneVolume, WriteError> {
+        let ticket = self.headphone_volume_order.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteHeadphoneVolume,
+                &ticket,
+                |c| async move { openlogi_hid::set_headphone_volume_on(&c, volume).await },
+                |c| async move { openlogi_hid::get_headphone_volume_on(&c).await },
+            )
+            .await
+    }
+
+    /// Select `pattern` on the microphone at `route` and return the pattern
+    /// it confirms. When a newer pattern write for the microphone is
+    /// requested before this one gets its turn, this one reads the
+    /// microphone instead.
+    pub async fn set_mic_pattern(
+        &self,
+        route: &DeviceRoute,
+        pattern: MicPattern,
+    ) -> Result<MicPattern, WriteError> {
+        let ticket = self.mic_pattern_order.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteMicPattern,
+                &ticket,
+                |c| async move { openlogi_hid::set_mic_pattern_on(&c, pattern).await },
+                |c| async move { openlogi_hid::get_mic_pattern_on(&c).await },
             )
             .await
     }
@@ -981,6 +1047,8 @@ impl Orchestrator {
             sidetone_order: WriteOrder::default(),
             mic_gain_order: WriteOrder::default(),
             mic_mute_order: WriteOrder::default(),
+            headphone_volume_order: WriteOrder::default(),
+            mic_pattern_order: WriteOrder::default(),
             backlight_order: WriteOrder::default(),
             host_name_order: WriteOrder::default(),
             host_switch_order: WriteOrder::default(),

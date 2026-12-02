@@ -48,11 +48,12 @@ use openlogi_core::device::{
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
     BacklightStatus, Click, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiCapabilities,
-    DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState, ForceSensingInfo, HidppFeatureErrorKind,
-    HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand, MicGain, OnboardMode,
-    OnboardProfile, OnboardState, PasskeyMethod, ProfileIndex, ReceiverSelector, ReportRate,
-    ReportRateInfo, ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage,
-    SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
+    DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState, ForceSensingInfo, HeadphoneVolume,
+    HidppFeatureErrorKind, HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand,
+    MicGain, MicPattern, OnboardMode, OnboardProfile, OnboardState, PasskeyMethod, ProfileIndex,
+    ReceiverSelector, ReportRate, ReportRateInfo, ScrollReportingTarget, ScrollWheelMode,
+    SidetoneLevel, SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus, SmartShiftThreshold,
+    TunableTorque, WriteError,
 };
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
@@ -447,6 +448,61 @@ fn mic_calls() {
     );
     assert_wire(&AgentResponse::ReadMicMute(Ok(false)), "3c0000");
     assert_wire(&AgentResponse::SetMicMute(Ok(true)), "3d0001");
+}
+
+/// A microphone's headphone volume travels like its gain, and its polar
+/// pattern as the pattern's variant index, each echoed back by the set call.
+#[test]
+fn headphone_volume_and_pattern_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0aaf,
+    };
+    let volume = HeadphoneVolume::try_new(70).expect("a volume in range");
+    assert_wire(&HidppOperation::ReadHeadphoneVolume, "25");
+    assert_wire(&HidppOperation::WriteHeadphoneVolume, "26");
+    assert_wire(&HidppOperation::ReadMicPattern, "27");
+    assert_wire(&HidppOperation::WriteMicPattern, "28");
+    assert_wire(&volume, "46");
+    assert_wire(&MicPattern::Stereo, "00");
+    assert_wire(&MicPattern::Cardioid, "01");
+    assert_wire(&MicPattern::Bidirectional, "02");
+    assert_wire(&MicPattern::Omnidirectional, "03");
+    assert_wire(
+        &AgentRequest::ReadHeadphoneVolume {
+            route: route.clone(),
+        },
+        "3e02fb6d04fbaf0a",
+    );
+    assert_wire(
+        &AgentRequest::SetHeadphoneVolume {
+            route: route.clone(),
+            volume,
+        },
+        "3f02fb6d04fbaf0a46",
+    );
+    assert_wire(&AgentResponse::SetHeadphoneVolume(Ok(volume)), "3f0046");
+    assert_wire(
+        &AgentRequest::ReadMicPattern {
+            route: route.clone(),
+        },
+        "4002fb6d04fbaf0a",
+    );
+    assert_wire(
+        &AgentRequest::SetMicPattern {
+            route,
+            pattern: MicPattern::Cardioid,
+        },
+        "4102fb6d04fbaf0a01",
+    );
+    assert_wire(
+        &AgentResponse::ReadMicPattern(Ok(MicPattern::Omnidirectional)),
+        "400003",
+    );
+    assert_wire(
+        &AgentResponse::SetMicPattern(Ok(MicPattern::Cardioid)),
+        "410001",
+    );
 }
 
 /// The overlay long-polls the backlight indicator by generation, like
@@ -1020,8 +1076,8 @@ fn device_inventory() {
                 change_host: false,
                 mic_gain: false,
                 mic_mute: false,
-                headphone_volume: false,
-                mic_pattern: false,
+                headphone_volume: true,
+                mic_pattern: true,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -1029,7 +1085,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b010101000001010101010001010101010101000000010000000000000700",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b0101010000010101010100010101010101010000000100000000000001010700",
     );
 }
 
