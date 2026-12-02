@@ -112,20 +112,11 @@ fn main() -> Result<()> {
     // sync that lives on the event loop.
     let (asset_ctrl_tx, asset_commands) = tokio::sync::mpsc::unbounded_channel::<AssetCommand>();
 
-    // `with_assets` registers the embedded app logo
-    // ([`app_assets`]) plus the lucide SVGs that back
-    // `gpui_kit::component::IconName`; without it `img()` / `Icon` would fail to load.
-    //
-    // On macOS, `gpui-pre-macos 0.3.10` initializes `accesskit_macos::SubclassingAdapter`
-    // after `makeKeyAndOrderFront:` and drops it before `[window close]`, calling
-    // `object_setClass` on the window's contentView while AppKit's Touch Bar KVO
-    // observer (`_NSTouchBarFinderObservation`) is active on Touch Bar Macs — causing
-    // `SIGABRT` in `removeObserver:forKeyPath:context:` during `NSDisplayCycleFlush`.
-    #[cfg(target_os = "macos")]
-    let app = gpui_kit::Application::new_inaccessible(gpui_kit::platform::current_platform(false))
-        .with_assets(app_assets::AppAssets);
-    #[cfg(not(target_os = "macos"))]
-    let app = gpui_kit::application().with_assets(app_assets::AppAssets);
+    // `with_assets` registers the embedded app logo ([`app_assets`]) plus the lucide
+    // SVGs that back `gpui_kit::component::IconName`; without it `img()` / `Icon` fail
+    // to load. macOS uses an inaccessible GPUI Application to avoid a Touch Bar KVO
+    // crash — see `platform::application`.
+    let app = platform::application::new_desktop_application(app_assets::AppAssets);
 
     // URL scheme: `open openlogi://open-settings` from the agent's tray or
     // external apps. Works for both cold start (macOS launches the app then
