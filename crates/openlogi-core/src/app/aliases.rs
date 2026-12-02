@@ -369,6 +369,22 @@ impl AppAliases {
 
     /// The alias that lists `identifier` for `platform`. Validation makes it
     /// unique.
+    /// The aliases that list, for `platform`, an identifier naming the
+    /// executable file `exe` (lower case): its path or its `exe:` key.
+    pub(crate) fn claiming_executable<'a>(
+        &'a self,
+        platform: AppPlatform,
+        exe: &'a str,
+    ) -> impl Iterator<Item = &'a AppAliasName> + 'a {
+        self.0.iter().filter_map(move |(name, alias)| {
+            alias
+                .identifiers(platform)
+                .iter()
+                .any(|listed| super::executable_name(listed).as_deref() == Some(exe))
+                .then_some(name)
+        })
+    }
+
     pub(crate) fn claiming(
         &self,
         platform: AppPlatform,

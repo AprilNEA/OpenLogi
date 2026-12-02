@@ -2,7 +2,9 @@
 //! window.
 
 use std::collections::HashMap;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use openlogi_core::binding::Action;
 use openlogi_core::config::{DictationApp, DictationToggle};
@@ -13,6 +15,45 @@ use super::button::PressControl;
 
 /// The configured toggle, published by the orchestrator and read per press.
 pub type SharedDictationToggle = Arc<RwLock<Option<DictationToggle>>>;
+
+/// How often the microphone is read while a start window is remembered.
+const WATCH_INTERVAL: Duration = Duration::from_millis(500);
+/// How long a remembered start window waits for its application to start
+/// recording before it is dropped.
+const START_GRACE: Duration = Duration::from_secs(10);
+
+/// The window a toggle press started an application's dictation in.
+#[derive(Clone, Copy, Debug)]
+struct Started {
+    window: PointerTarget,
+    /// Whether the application was seen recording since.
+    seen: bool,
+    at: Instant,
+}
+
+/// The remembered start windows, by lower-case executable name, and whether
+/// a watcher thread is keeping them current.
+#[derive(Default)]
+struct StartWindows {
+    windows: HashMap<String, Started>,
+    watched: bool,
+}
+
+impl StartWindows {
+    /// Drop each window whose recording ended, or never began within
+    /// [`START_GRACE`]. A recording ended by keyboard or by the application
+    /// itself is not this toggle's to end in that window any more; a later
+    /// one may run in another window.
+    fn prune(&mut self, recording: &[String], now: Instant) {
+        self.windows.retain(|exe, started| {
+            if recording.contains(exe) {
+                started.seen = true;
+                return true;
+            }
+            !started.seen && now.saturating_duration_since(started.at) < START_GRACE
+        });
+    }
+}
 
 /// What the microphone and the windows look like to a toggle press.
 trait Desktop {
@@ -54,14 +95,49 @@ impl Desktop for Native {
 /// started in is remembered.
 pub(super) struct DictationToggles {
     config: SharedDictationToggle,
-    started_in: HashMap<String, PointerTarget>,
+    started: Arc<Mutex<StartWindows>>,
 }
 
 impl DictationToggles {
     pub(super) fn new(config: SharedDictationToggle) -> Self {
         Self {
             config,
-            started_in: HashMap::new(),
+            started: Arc::default(),
+        }
+    }
+
+    fn start_windows(&self) -> std::sync::MutexGuard<'_, StartWindows> {
+        self.started.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keep the remembered windows current from a thread of its own, which
+    /// ends once none is left.
+    fn watch(&self) {
+        if std::mem::replace(&mut self.start_windows().watched, true) {
+            return;
+        }
+        let started = Arc::clone(&self.started);
+        let spawned = thread::Builder::new()
+            .name("openlogi-dictation".into())
+            .spawn(move || {
+                loop {
+                    thread::sleep(WATCH_INTERVAL);
+                    let recording = openlogi_hook::recording_applications();
+                    let mut windows = started.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(recording) = recording {
+                        windows.prune(&recording, Instant::now());
+                    }
+                    if windows.windows.is_empty() {
+                        windows.watched = false;
+                        return;
+                    }
+                }
+            });
+        if let Err(error) = spawned {
+            warn!(%error, "could not watch the dictation windows — start windows are not remembered");
+            let mut windows = self.start_windows();
+            windows.windows.clear();
+            windows.watched = false;
         }
     }
 
@@ -73,7 +149,9 @@ impl DictationToggles {
 
     /// Remember the window a toggle press started dictation in.
     pub(super) fn started(&mut self, control: &PressControl, action: &Action) {
-        self.started_on(&mut Native, control, action);
+        if self.started_on(&mut Native, control, action, Instant::now()) {
+            self.watch();
+        }
     }
 
     fn toggle_for(&self, control: &PressControl, action: &Action) -> Option<DictationToggle> {
@@ -114,7 +192,11 @@ impl DictationToggles {
         };
         let exe = app.exe.to_lowercase();
         if app.focus {
-            let started_in = self.started_in.remove(&exe);
+            let started_in = self
+                .start_windows()
+                .windows
+                .remove(&exe)
+                .map(|started| started.window);
             let focused = started_in.is_some_and(|window| desktop.focus(window))
                 || desktop
                     .top_window_of(&exe)
@@ -129,16 +211,32 @@ impl DictationToggles {
         true
     }
 
-    fn started_on(&mut self, desktop: &mut impl Desktop, control: &PressControl, action: &Action) {
+    /// Remember, as of `now`, the foreground window of each application
+    /// whose dictation the press may have started. Answers whether any was.
+    fn started_on(
+        &mut self,
+        desktop: &mut impl Desktop,
+        control: &PressControl,
+        action: &Action,
+        now: Instant,
+    ) -> bool {
         let Some(toggle) = self.toggle_for(control, action) else {
-            return;
+            return false;
         };
+        let mut remembered = false;
         for app in toggle.apps.iter().filter(|app| app.focus) {
             let exe = app.exe.to_lowercase();
             if let Some(window) = desktop.foreground_window_of(&exe) {
-                self.started_in.insert(exe, window);
+                let started = Started {
+                    window,
+                    seen: false,
+                    at: now,
+                };
+                self.start_windows().windows.insert(exe, started);
+                remembered = true;
             }
         }
+        remembered
     }
 }
 
@@ -254,7 +352,7 @@ mod tests {
             foreground: Some(FIRST),
             ..Fake::default()
         };
-        toggles.started_on(&mut desktop, &haptic(), &shortcut("Ctrl+D"));
+        toggles.started_on(&mut desktop, &haptic(), &shortcut("Ctrl+D"), Instant::now());
         let mut desktop = Fake {
             top: Some(SECOND),
             ..recording("claude.exe")
@@ -266,8 +364,15 @@ mod tests {
 
     #[test]
     fn a_closed_or_unknown_start_window_falls_back_to_the_topmost_one() {
-        let mut remembered = toggles();
-        remembered.started_in.insert("claude.exe".into(), FIRST);
+        let remembered = toggles();
+        remembered.start_windows().windows.insert(
+            "claude.exe".into(),
+            Started {
+                window: FIRST,
+                seen: true,
+                at: Instant::now(),
+            },
+        );
         for mut toggles in [remembered, toggles()] {
             let mut desktop = Fake {
                 top: Some(SECOND),
@@ -310,5 +415,43 @@ mod tests {
             let mut desktop = recording("handy.exe");
             assert!(!off.stop_on(&mut desktop, &haptic(), &shortcut("Ctrl+Space")));
         }
+    }
+
+    #[test]
+    fn a_recording_ended_elsewhere_forgets_its_start_window() {
+        // Started by the button in window FIRST, stopped by keyboard, then
+        // started by keyboard in window SECOND: the button must not end it
+        // in FIRST.
+        let mut toggles = toggles();
+        let start = Instant::now();
+        let mut desktop = Fake {
+            foreground: Some(FIRST),
+            ..Fake::default()
+        };
+        assert!(toggles.started_on(&mut desktop, &haptic(), &shortcut("Ctrl+D"), start));
+        let claude = ["claude.exe".to_owned()];
+        toggles.start_windows().prune(&claude, start);
+        toggles.start_windows().prune(&[], start);
+        let mut desktop = Fake {
+            top: Some(SECOND),
+            ..recording("claude.exe")
+        };
+        assert!(toggles.stop_on(&mut desktop, &haptic(), &shortcut("Ctrl+D")));
+        assert_eq!(desktop.focused, [SECOND]);
+    }
+
+    #[test]
+    fn a_start_window_waits_a_while_for_its_recording() {
+        let mut toggles = toggles();
+        let start = Instant::now();
+        let mut desktop = Fake {
+            foreground: Some(FIRST),
+            ..Fake::default()
+        };
+        toggles.started_on(&mut desktop, &haptic(), &shortcut("Ctrl+D"), start);
+        toggles.start_windows().prune(&[], start + START_GRACE / 2);
+        assert!(toggles.start_windows().windows.contains_key("claude.exe"));
+        toggles.start_windows().prune(&[], start + START_GRACE);
+        assert!(toggles.start_windows().windows.is_empty());
     }
 }

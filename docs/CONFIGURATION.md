@@ -151,14 +151,23 @@ optional physical device key.
   bound `CustomShortcut` is listed in `apps` first asks Windows which
   applications are recording. If one of `apps` is, OpenLogi sends that
   application's `shortcut` instead of the bound one. With `focus = true` it
-  first activates the window dictation was started in (or the application's
-  topmost window). With none recording the press runs as bound.
-  `enabled = false` turns it off and keeps the rest. Settings > General edits
-  all of it and binds the shortcuts: one with `focus = true` in that
-  application's profile, one without it (at most one) in the default profile.
-  `previous` holds the bindings those replaced, which come back when the
-  application or the button is changed. Editing the table by hand binds
-  nothing.
+  first activates the window dictation was started in, or the application's
+  topmost window; if neither can be activated the press does nothing. The
+  window is remembered only while that recording lasts: the agent reads the
+  microphone every 500 ms while it remembers one, and forgets a window whose
+  recording ended, or did not begin within 10 seconds. With none recording
+  the press runs as bound. `enabled = false` turns it off and keeps the rest.
+
+  Settings > General edits all of it on a selected mouse, offering only the
+  buttons that mouse has, and binds the shortcuts: one with `focus = true` in
+  every profile the application runs under (a path profile, its `exe:`
+  profile, an alias profile), else in a new `exe:` profile; one without it
+  (at most one application) in the default profile. Two applications that
+  run under one profile are refused. `previous` holds the bindings those
+  replaced, on every mouse the toggle bound, and they come back when the
+  application or the button changes; a binding changed since is left alone.
+  Before replacing a binding the user made, on any of those mice, the card
+  asks. Editing the table by hand binds nothing.
 
   ```toml
   [app_settings.dictation_toggle]

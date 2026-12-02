@@ -7,8 +7,8 @@ use crate::platform::app_icon::AppIconExt as _;
 use gpui_kit::component::ThemeMode;
 use openlogi_core::config::{
     AppIcon, AppSettings, Appearance, AssetSourcePreference, DeviceViewMode, DictationConflict,
-    DictationToggle, MomentumScrolling, MouseProfileTarget, ThumbwheelSensitivity, UiScale,
-    VerticalScrollSensitivity,
+    DictationError, DictationToggle, MomentumScrolling, MouseProfileTarget, ThumbwheelSensitivity,
+    UiScale, VerticalScrollSensitivity,
 };
 use openlogi_core::update_feed::UpdateChannel;
 
@@ -450,12 +450,20 @@ impl AppState {
         self.persist_and_reload("dictation toggle setting");
         StateEvent::SettingsChanged.into()
     }
-    /// The bindings of the active device that saving `next` would replace.
-    #[must_use]
-    pub fn dictation_conflicts(&self, next: &DictationToggle) -> Vec<DictationConflict> {
-        self.current_record()
+    /// The bindings the user made that saving `next` from the active device
+    /// would replace, on every device it writes.
+    ///
+    /// # Errors
+    /// The rule `next` breaks; also when no device can be written.
+    pub fn dictation_conflicts(
+        &self,
+        next: &DictationToggle,
+    ) -> Result<Vec<DictationConflict>, DictationError> {
+        let key = self
+            .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map_or_else(Vec::new, |key| self.config.dictation_conflicts(key, next))
+            .unwrap_or_default();
+        self.config.dictation_conflicts(key, next)
     }
     /// Save the dictation toggle and the bindings it owns on the active
     /// device. Without a persistent device nothing changes; disk failures
@@ -468,8 +476,13 @@ impl AppState {
         else {
             return StateEvent::SettingsChanged.into();
         };
-        self.config
+        let saved = self
+            .config
             .edit(|config| config.set_dictation_toggle(&key, next));
+        if let Err(error) = saved {
+            tracing::warn!(%error, "dictation toggle refused");
+            return StateEvent::SettingsChanged.into();
+        }
         self.persist_and_reload("dictation toggle setting");
         self.refresh_binding_projections();
         self.for_current_device(StateEvent::BindingsChanged)
