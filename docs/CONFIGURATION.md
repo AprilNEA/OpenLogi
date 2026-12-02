@@ -772,6 +772,23 @@ Top = { action = { CustomShortcut = "Cmd+Shift+P" }, icon = "Keyboard", label = 
 
 `ShowActionsRing` is rejected inside a ring slot to prevent recursive rings.
 
+To select a complete device layout while a modifier is held, add a TOML table:
+
+```toml
+[devices."serial:example".action_ring.modifiers.Shift.slots]
+Top = { action = "Copy" }
+Right = { action = "Paste" }
+```
+
+At opening, the first held key with a configured layout wins in this order:
+`Ctrl`, `Shift`, `Alt` (Option), `Meta` (Command, Windows or Super). Empty slots
+stay empty. Releasing the key leaves the open ring alone. Without a match, the
+ring uses the application layout, then the default. macOS, Windows, X11 and Plasma Wayland
+with KWin keystate v5 support the modifier query. On Plasma, the agent asks the
+compositor once without taking keyboard focus or opening a keyboard device.
+Sessions without this protocol on Wayland, and sessions where the query fails,
+use the usual application or default layout. Desktop edits preserve these tables.
+
 The ring chooses a slot by direction. A slot lights up as soon as the pointer
 leaves the centre circle. Inside the circle nothing is chosen: a click there,
 or a held trigger released there, closes the ring. While the ring is open, aim

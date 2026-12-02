@@ -614,11 +614,25 @@ impl Running {
             self.ring_haptics.end_session(dismissed);
             return;
         }
+        let held = if self
+            .orchestrator
+            .lock()
+            .await
+            .ring_uses_modifiers(device_key)
+        {
+            tokio::task::spawn_blocking(openlogi_hook::held_modifiers)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        } else {
+            openlogi_hook::KeyModifiers::default()
+        };
         if let Some(session) = self
             .orchestrator
             .lock()
             .await
-            .action_ring_session(device_key)
+            .action_ring_session(device_key, held)
         {
             let haptic_route = session.haptic_route.clone();
             let invocation = self.inputs.ring.begin(session);
