@@ -748,6 +748,8 @@ applying_light_setting = "Применение настройки освещен
 auto_on_with_camera = "Автовключение с камерой"
 camera_light_auto_description = "Включать свет при использовании любой камеры и выключать, когда камеры неактивны."
 keyboard_lighting_description = "Применяется OpenLogi, пока он запущен, и не сохраняется в клавиатуре."
+light_the_device = "Turn on the lighting"
+device_lighting_description = "Applied by OpenLogi while it runs, not saved on the device."
 custom_color = "Свой цвет"
 
 [action_ring]
