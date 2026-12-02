@@ -25,9 +25,10 @@ use openlogi_core::device::DeviceInventory;
 use openlogi_core::hid::HostSlot;
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform, HidppOperation,
-    LightCommand, MicGain, OnboardState, PointerSpeed, ReceiverSelector, ReportRate,
-    ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
+    ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform, HeadphoneVolume,
+    HidppOperation, LightCommand, MicGain, MicPattern, OnboardState, PointerSpeed,
+    ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
+    WriteError,
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
@@ -697,6 +698,40 @@ impl Agent for AgentServer {
         mute: bool,
     ) -> Result<bool, WriteError> {
         self.shared.set_mic_mute(&route, mute).await
+    }
+
+    async fn read_headphone_volume(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<HeadphoneVolume, WriteError> {
+        self.shared.read_headphone_volume(&route).await
+    }
+
+    async fn set_headphone_volume(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        volume: HeadphoneVolume,
+    ) -> Result<HeadphoneVolume, WriteError> {
+        self.shared.set_headphone_volume(&route, volume).await
+    }
+
+    async fn read_mic_pattern(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<MicPattern, WriteError> {
+        self.shared.read_mic_pattern(&route).await
+    }
+
+    async fn set_mic_pattern(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        pattern: MicPattern,
+    ) -> Result<MicPattern, WriteError> {
+        self.shared.set_mic_pattern(&route, pattern).await
     }
 }
 

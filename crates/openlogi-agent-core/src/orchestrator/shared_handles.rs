@@ -9,8 +9,8 @@ use openlogi_core::hid::HostSlot;
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, DpiTarget, EasySwitchHosts,
-    FnLockState, ForceSensingInfo, HidppOperation, MicGain, PointerSpeed, ReportRate,
-    ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
+    FnLockState, ForceSensingInfo, HeadphoneVolume, HidppOperation, MicGain, MicPattern,
+    PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use tracing::warn;
 
@@ -105,6 +105,8 @@ pub(super) struct WriteOrders {
     sidetone: WriteOrder,
     mic_gain: WriteOrder,
     mic_mute: WriteOrder,
+    headphone_volume: WriteOrder,
+    mic_pattern: WriteOrder,
     backlight: WriteOrder,
     host_name: WriteOrder,
     pub(super) host_switch: WriteOrder,
@@ -271,6 +273,27 @@ impl SharedHandles {
         self.device(route)
             .run(HidppOperation::ReadMicMute, |c| async move {
                 openlogi_hid::get_mic_mute_on(&c).await
+            })
+            .await
+    }
+
+    /// Read the headphone output level of the microphone at `route`.
+    pub async fn read_headphone_volume(
+        &self,
+        route: &DeviceRoute,
+    ) -> Result<HeadphoneVolume, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadHeadphoneVolume, |c| async move {
+                openlogi_hid::get_headphone_volume_on(&c).await
+            })
+            .await
+    }
+
+    /// Read the polar pattern of the microphone at `route`.
+    pub async fn read_mic_pattern(&self, route: &DeviceRoute) -> Result<MicPattern, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadMicPattern, |c| async move {
+                openlogi_hid::get_mic_pattern_on(&c).await
             })
             .await
     }
@@ -448,6 +471,47 @@ impl SharedHandles {
                 &ticket,
                 |c| async move { openlogi_hid::set_mic_mute_on(&c, mute).await },
                 |c| async move { openlogi_hid::get_mic_mute_on(&c).await },
+            )
+            .await
+    }
+
+    /// Write `volume` to the headphone output of the microphone at `route`
+    /// and return the volume it confirms. When a newer volume write for the
+    /// microphone is requested before this one gets its turn, this one reads
+    /// the microphone instead of writing a volume that is about to be
+    /// replaced.
+    pub async fn set_headphone_volume(
+        &self,
+        route: &DeviceRoute,
+        volume: HeadphoneVolume,
+    ) -> Result<HeadphoneVolume, WriteError> {
+        let ticket = self.write_orders.headphone_volume.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteHeadphoneVolume,
+                &ticket,
+                |c| async move { openlogi_hid::set_headphone_volume_on(&c, volume).await },
+                |c| async move { openlogi_hid::get_headphone_volume_on(&c).await },
+            )
+            .await
+    }
+
+    /// Select `pattern` on the microphone at `route` and return the pattern
+    /// it confirms. When a newer pattern write for the microphone is
+    /// requested before this one gets its turn, this one reads the
+    /// microphone instead.
+    pub async fn set_mic_pattern(
+        &self,
+        route: &DeviceRoute,
+        pattern: MicPattern,
+    ) -> Result<MicPattern, WriteError> {
+        let ticket = self.write_orders.mic_pattern.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteMicPattern,
+                &ticket,
+                |c| async move { openlogi_hid::set_mic_pattern_on(&c, pattern).await },
+                |c| async move { openlogi_hid::get_mic_pattern_on(&c).await },
             )
             .await
     }
