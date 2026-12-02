@@ -797,18 +797,35 @@ fn safari_target_never_relaxes_device_isolation() {
             }
         }
     }
-    if cfg!(target_os = "macos") {
-        for id in [ButtonId::Back, ButtonId::Forward] {
-            for pressed in [true, false] {
-                assert_eq!(
-                    handle_button(id, pressed, None, &hooks, &dispatcher, || Some(417)),
-                    EventDisposition::Suppress,
-                    "unattributed auxiliary presses must still reach configured bindings"
-                );
-            }
+    assert!(owner.shutdown());
+    assert!(matches!(
+        events.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
+    ));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn unattributed_auxiliary_presses_reach_safari_bindings() {
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(HookMaps {
+        bindings: BTreeMap::from([
+            (ButtonId::Back, Action::BrowserBack.into()),
+            (ButtonId::Forward, Action::BrowserForward.into()),
+        ]),
+        ..HookMaps::default()
+    }));
+    for id in [ButtonId::Back, ButtonId::Forward] {
+        for pressed in [true, false] {
+            assert_eq!(
+                handle_button(id, pressed, None, &[], &hooks, &dispatcher, || Some(417)),
+                EventDisposition::Suppress,
+                "unattributed auxiliary presses must still reach configured bindings"
+            );
         }
     }
     assert!(owner.shutdown());
+    while events.try_recv().is_ok() {}
     assert!(matches!(
         events.try_recv(),
         Err(mpsc::TryRecvError::Disconnected)
