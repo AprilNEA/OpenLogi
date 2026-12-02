@@ -48,6 +48,12 @@ impl AppState {
         self.pointer.reads.report_rate_load(key)
     }
 
+    /// True while a fresh report-rate read is in flight after a settings revision.
+    #[must_use]
+    pub(crate) fn report_rate_read_validating(&self, key: &DeviceKey) -> bool {
+        self.pointer.reads.report_rate_validating(key)
+    }
+
     /// Persist `rate` for the active mouse and write it through the agent.
     /// The panel shows `rate` at once; the mouse's read-back arrives as
     /// [`Self::apply_report_rate_written`]. No-op when no device is selected,

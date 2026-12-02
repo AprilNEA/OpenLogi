@@ -93,6 +93,10 @@ pub(crate) struct DeviceReads {
     test_backlight: BTreeMap<DeviceKey, BacklightLoad>,
     #[cfg(test)]
     test_report_rate: BTreeMap<DeviceKey, ReportRateLoad>,
+    #[cfg(test)]
+    test_backlight_revalidating: BTreeSet<DeviceKey>,
+    #[cfg(test)]
+    test_report_rate_revalidating: BTreeSet<DeviceKey>,
 }
 
 /// The Easy-Switch host renames sent to one device that have not been
@@ -1168,6 +1172,57 @@ impl DeviceReads {
     #[cfg(test)]
     pub(crate) fn set_backlight_load_for_test(&mut self, key: DeviceKey, load: BacklightLoad) {
         self.test_backlight.insert(key, load);
+    }
+
+    /// True while a backlight answer is in flight after a settings revision.
+    /// The on-screen `Ready` load may still describe the previous profile.
+    #[must_use]
+    pub(crate) fn backlight_validating(&self, key: &DeviceKey) -> bool {
+        #[cfg(test)]
+        if self.test_backlight_revalidating.contains(key) {
+            return true;
+        }
+        self.backlight
+            .get(key)
+            .is_some_and(|read| read.query.snapshot().is_validating)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_backlight_revalidating_for_test(
+        &mut self,
+        key: DeviceKey,
+        revalidating: bool,
+    ) {
+        if revalidating {
+            self.test_backlight_revalidating.insert(key);
+        } else {
+            self.test_backlight_revalidating.remove(&key);
+        }
+    }
+
+    /// True while a report-rate answer is in flight after a settings revision.
+    #[must_use]
+    pub(crate) fn report_rate_validating(&self, key: &DeviceKey) -> bool {
+        #[cfg(test)]
+        if self.test_report_rate_revalidating.contains(key) {
+            return true;
+        }
+        self.report_rate
+            .get(key)
+            .is_some_and(|read| read.query.snapshot().is_validating)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_report_rate_revalidating_for_test(
+        &mut self,
+        key: DeviceKey,
+        revalidating: bool,
+    ) {
+        if revalidating {
+            self.test_report_rate_revalidating.insert(key);
+        } else {
+            self.test_report_rate_revalidating.remove(&key);
+        }
     }
 
     /// Start the Easy-Switch host query unless the same device route is

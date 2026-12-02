@@ -108,6 +108,12 @@ impl AppState {
         self.pointer.reads.backlight_load(key)
     }
 
+    /// True while a fresh backlight read is in flight after a settings revision.
+    #[must_use]
+    pub(crate) fn backlight_read_validating(&self, key: &DeviceKey) -> bool {
+        self.pointer.reads.backlight_validating(key)
+    }
+
     /// `key`'s keyboard came back online: re-run any failed backlight read even
     /// when `settings_revision` did not move across sleep/wake.
     pub(super) fn backlight_reconnected(&mut self, key: &DeviceKey) {

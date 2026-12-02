@@ -56,7 +56,7 @@ impl TelemetryStore {
     /// Drop persisted in-session charging pace so a reopen requires a fresh live step.
     fn reset_persisted_charging_progress(&mut self) {
         for history in self.devices.values_mut() {
-            history.phase.clear_persisted_charging_pace();
+            history.on_persisted_load();
         }
     }
 }
@@ -138,6 +138,11 @@ impl Default for DeviceBatteryHistory {
 }
 
 impl DeviceBatteryHistory {
+    /// Clears an in-session charging pace restored from disk; owned by the history record.
+    fn on_persisted_load(&mut self) {
+        self.phase.clear_persisted_charging_pace();
+    }
+
     fn calibrated_health(&self) -> Option<u8> {
         let total_samples = self
             .learned_drain_per_day
@@ -1046,11 +1051,11 @@ pub(crate) fn observe_state_telemetry_at(state: &mut AppState, now_secs: u64) {
     telemetry.flush();
 }
 
-/// Returns `true` only when `record` is online, advertises a power-affecting
+/// Returns `true` when `record` is online, advertises a power-affecting
 /// capability (`backlight` or `report_rate`), and that read is still pending
-/// (`Unknown` or `Loading`). Devices that do not support the capability or
-/// whose read already resolved (`Ready`, `Failed`, or `Unsupported`) are not
-/// blocked from learning.
+/// (`Unknown` or `Loading`) or revalidating after a settings revision (stale
+/// `Ready` may still be on screen). Devices without the capability, or whose
+/// read already settled, are not blocked from learning.
 fn device_has_pending_power_read(state: &AppState, record: &DeviceRecord) -> bool {
     if !record.is_online() {
         return false;
@@ -1060,15 +1065,15 @@ fn device_has_pending_power_read(state: &AppState, record: &DeviceRecord) -> boo
     };
     let key = record.device_key();
     let backlight_pending = caps.backlight
-        && matches!(
+        && (matches!(
             state.backlight_load_for(&key),
             None | Some(BacklightLoad::Unknown | BacklightLoad::Loading)
-        );
+        ) || state.backlight_read_validating(&key));
     let report_rate_pending = caps.report_rate
-        && matches!(
+        && (matches!(
             state.report_rate_load_for(&key),
             None | Some(ReportRateLoad::Unknown | ReportRateLoad::Loading)
-        );
+        ) || state.report_rate_read_validating(&key));
     backlight_pending || report_rate_pending
 }
 
@@ -2082,6 +2087,76 @@ mod tests {
         assert_eq!(
             samples, 1,
             "restart must preserve the prior anchor until settings reply arrives"
+        );
+    }
+
+    #[test]
+    fn settings_revision_change_waits_for_fresh_profile() {
+        let _lock = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        let caps = Capabilities {
+            backlight: true,
+            ..Default::default()
+        };
+        let battery_80 = BatteryInfo {
+            percentage: Some(80),
+            level: BatteryLevel::Good,
+            status: BatteryStatus::Discharging,
+        };
+        let mut state =
+            test_state_with_devices(vec![mx_keys_mini_device(Some(caps), Some(battery_80))]);
+        let dev_key = state.devices()[0].device_key();
+        let cfg_key = state.devices()[0].config_key.clone();
+        let t0 = 1_800_000_000;
+
+        state.device_reads_mut().set_backlight_load_for_test(
+            dev_key.clone(),
+            crate::state::BacklightLoad::Ready(Arc::new(manual_backlight(4, 15))),
+        );
+        observe_state_telemetry_at(&mut state, t0);
+        let (_, old_sig, _) = nominal_profile_for_device(&state, &state.devices()[0]);
+
+        let battery_75 = BatteryInfo {
+            percentage: Some(75),
+            level: BatteryLevel::Good,
+            status: BatteryStatus::Discharging,
+        };
+        state.devices_mut().records[0].battery = Some(battery_75);
+        state
+            .device_reads_mut()
+            .set_backlight_revalidating_for_test(dev_key.clone(), true);
+        observe_state_telemetry_at(&mut state, t0 + 600);
+        assert_eq!(
+            state.battery_telemetry().phase_for(&cfg_key),
+            Some(&BatteryPhase::Discharging {
+                percentage: 80,
+                timestamp_secs: t0,
+                signature: old_sig.clone(),
+            }),
+            "stale Ready during revalidation must not re-anchor or learn under the old profile"
+        );
+        assert_eq!(state.battery_telemetry().query(&cfg_key, &old_sig).2, 0);
+
+        state
+            .device_reads_mut()
+            .set_backlight_revalidating_for_test(dev_key.clone(), false);
+        let mut backlight_off = manual_backlight(0, 15);
+        backlight_off.enabled = false;
+        state.device_reads_mut().set_backlight_load_for_test(
+            dev_key,
+            crate::state::BacklightLoad::Ready(Arc::new(backlight_off)),
+        );
+        observe_state_telemetry_at(&mut state, t0 + 900);
+        let (_, new_sig, _) = nominal_profile_for_device(&state, &state.devices()[0]);
+        assert_ne!(old_sig, new_sig);
+        assert_eq!(
+            state.battery_telemetry().phase_for(&cfg_key),
+            Some(&BatteryPhase::Discharging {
+                percentage: 75,
+                timestamp_secs: t0 + 900,
+                signature: new_sig,
+            }),
+            "fresh settings must anchor under the new profile without borrowing the old signature"
         );
     }
 
