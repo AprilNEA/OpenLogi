@@ -259,7 +259,6 @@ fn slot_element(
     // towards must not shift under the pointer, and a pointer that lands on a
     // slot while the ring is still opening must hover it.
     let (left, top) = layout.slot_origin(slot);
-    let session_id = view.invocation.session_id;
     let ink = slot_ink(hover_t);
     Some(
         div()
@@ -297,7 +296,7 @@ fn slot_element(
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.close(OverlayCommand::Activate { session_id, slot }, window, cx);
+                this.choose(slot, window, cx);
             }))
             .into_any_element(),
     )

@@ -130,7 +130,7 @@ impl Motion {
 
     /// Remember the disc a click chose, so its press and stroke play into the
     /// exit.
-    fn commit(&mut self, slot: ActionRingSlot, now: Instant) {
+    pub(super) fn commit(&mut self, slot: ActionRingSlot, now: Instant) {
         self.pressed = Some((slot, now));
     }
 
@@ -509,7 +509,6 @@ fn node_element(
     let (shift_x, shift_y) = layout.gather_shift(slot, reach);
     let (w, h) = layout.node_size();
     let fit = layout.fit;
-    let session_id = view.invocation.session_id;
     // The pointer moves nothing: the hover is colour and shade alone. A
     // click presses the disc in and back.
     let (sink, kept) = press.unwrap_or((0.0, 1.0));
@@ -570,10 +569,7 @@ fn node_element(
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                if let RingLook::Porcelain(motion) = &mut this.look {
-                    motion.commit(slot, Instant::now());
-                }
-                this.close(OverlayCommand::Activate { session_id, slot }, window, cx);
+                this.choose(slot, window, cx);
             }))
             .into_any_element(),
     )

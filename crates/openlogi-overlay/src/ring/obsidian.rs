@@ -29,11 +29,11 @@ use openlogi_ui::ring_style::obsidian::{
     text,
 };
 
+use super::RingView;
 use super::motion::{
     Stage, blend_shadows, ease_out_cubic, ellipse_path, gather_shift, hex, lerp_angle,
     paint_gradient_arc, slot_heading, smooth_towards, spring_towards, stage_at, sweep_arc,
 };
-use super::{RingLook, RingView};
 use crate::ipc::OverlayCommand;
 
 /// How fast a card lifts and its halo rises or fades: the prototype's 230 ms
@@ -268,7 +268,7 @@ impl Motion {
 
     /// Remember the card a click chose, so its wave and the hub's flash play
     /// into the exit.
-    fn commit(&mut self, slot: ActionRingSlot, now: Instant) {
+    pub(super) fn commit(&mut self, slot: ActionRingSlot, now: Instant) {
         self.click.commit(slot, now);
     }
 
@@ -1026,7 +1026,6 @@ fn card_node(
     // The glass shrinks about its own centre, inside the hit box.
     let fit = layout.fit * scale;
     let (glass_w, glass_h) = (w * scale, h * scale);
-    let session_id = view.invocation.session_id;
     let CardLook {
         rise,
         border,
@@ -1096,10 +1095,7 @@ fn card_node(
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                if let RingLook::Obsidian(motion) = &mut this.look {
-                    motion.commit(slot, Instant::now());
-                }
-                this.close(OverlayCommand::Activate { session_id, slot }, window, cx);
+                this.choose(slot, window, cx);
             }))
             .into_any_element(),
     )

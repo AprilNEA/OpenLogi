@@ -73,6 +73,11 @@ impl Default for Motion {
 }
 
 impl Motion {
+    /// Remember the card a click chose, so its press plays into the exit.
+    pub(super) fn commit(&mut self, slot: ActionRingSlot, now: Instant) {
+        self.click.commit(slot, now);
+    }
+
     /// Whether the exit is already playing.
     pub(super) const fn is_closing(&self) -> bool {
         self.close_started.is_some()
@@ -384,7 +389,6 @@ fn card_node(
     let (left, top) = layout.slot_origin(slot);
     let (shift_x, shift_y) = layout.gather_shift(slot, reach);
     let (w, h) = layout.card_size();
-    let session_id = view.invocation.session_id;
     let (sink, kept) = press.unwrap_or((0.0, 1.0));
     // The card keeps its centre as it changes shape, and as it shrinks under
     // the gather and the press.
@@ -448,10 +452,7 @@ fn card_node(
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                if let RingLook::ObsidianSignal(motion) = &mut this.look {
-                    motion.click.commit(slot, Instant::now());
-                }
-                this.close(OverlayCommand::Activate { session_id, slot }, window, cx);
+                this.choose(slot, window, cx);
             }))
             .into_any_element(),
     )

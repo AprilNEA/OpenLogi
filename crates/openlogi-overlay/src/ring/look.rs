@@ -130,6 +130,22 @@ impl RingLook {
         }
     }
 
+    /// Take a click on `slot` as the ring's choice: false once the exit is
+    /// playing, so neither a second click nor one after a cancel changes
+    /// what the ring shows, since its command would not be sent.
+    fn choose(&mut self, slot: ActionRingSlot, now: Instant) -> bool {
+        if self.is_closing() {
+            return false;
+        }
+        match self {
+            Self::Classic | Self::InMotion(_) => {}
+            Self::Obsidian(motion) => motion.commit(slot, now),
+            Self::Porcelain(motion) => motion.commit(slot, now),
+            Self::ObsidianSignal(motion) => motion.commit(slot, now),
+        }
+        true
+    }
+
     /// Start the exit of a look that has one: `None` for a look that goes at
     /// once, `Some(false)` when the exit is already playing.
     fn begin_close(&mut self, now: Instant) -> Option<bool> {
@@ -202,6 +218,20 @@ impl RingView {
                 let _ = self.commands.send(command);
                 session::dismiss_from_window(cx, window, session_id);
             }
+        }
+    }
+
+    /// A theme's slot clicked: activate it and play the exit, unless the
+    /// ring is already closing.
+    pub(super) fn choose(
+        &mut self,
+        slot: ActionRingSlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.look.choose(slot, Instant::now()) {
+            let session_id = self.invocation.session_id;
+            self.close(OverlayCommand::Activate { session_id, slot }, window, cx);
         }
     }
 
@@ -494,6 +524,26 @@ mod tests {
             "the upstream ring goes at once"
         );
         assert!(!classic.is_closing());
+    }
+
+    #[test]
+    fn a_closing_look_refuses_another_choice() {
+        let now = Instant::now();
+        for theme in THEMED {
+            let mut chosen = RingLook::from(theme);
+            assert!(chosen.choose(ActionRingSlot::Top, now), "{theme:?}");
+            chosen.begin_close(now);
+            assert!(
+                !chosen.choose(ActionRingSlot::Left, now),
+                "{theme:?}: a second click during the exit changes nothing"
+            );
+            let mut cancelled = RingLook::from(theme);
+            cancelled.begin_close(now);
+            assert!(
+                !cancelled.choose(ActionRingSlot::Top, now),
+                "{theme:?}: a click after a cancel changes nothing"
+            );
+        }
     }
 
     fn invocation(theme: ActionRingTheme) -> ActionRingInvocation {
