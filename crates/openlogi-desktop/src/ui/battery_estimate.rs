@@ -1015,7 +1015,9 @@ pub(crate) fn observe_state_telemetry_at(state: &mut AppState, now_secs: u64) {
         .iter()
         .filter(|record| record.persistent)
         .map(|record| {
-            let (nominal_full_hours, signature, _) = nominal_profile_for_device(state, record);
+            let profile = nominal_profile_for_device(state, record);
+            let nominal_full_hours = profile.as_ref().map_or(0, |(hours, _, _)| *hours);
+            let signature = profile.map(|(_, signature, _)| signature);
             let is_charging = record.battery.as_ref().is_some_and(|b| {
                 matches!(
                     b.status,
@@ -1025,7 +1027,7 @@ pub(crate) fn observe_state_telemetry_at(state: &mut AppState, now_secs: u64) {
             let known_sig = if is_charging && record.capabilities.is_none() {
                 None
             } else {
-                (!device_has_pending_power_read(state, record)).then_some(signature)
+                signature.filter(|_| !device_has_pending_power_read(state, record))
             };
             DeviceObservation {
                 config_key: record.config_key.clone(),
@@ -1117,7 +1119,7 @@ pub(crate) fn estimate_for_device(
         pct
     };
 
-    let (nominal_full_hours, signature, config_note) = nominal_profile_for_device(state, record);
+    let (nominal_full_hours, signature, config_note) = nominal_profile_for_device(state, record)?;
 
     let (health_pct, learned_drain, learned_samples) = state
         .battery_telemetry()
@@ -1223,10 +1225,11 @@ fn rgb_power_state_for_device(state: &AppState, record: &DeviceRecord) -> RgbPow
     }
 }
 
-/// Returns `(nominal_full_charge_hours, config_signature, localized_config_note)`.
+/// Returns `(nominal_full_charge_hours, config_signature, localized_config_note)`,
+/// or `None` when no measured capability selects a duration profile.
 ///
 /// Strictly gates on `record.capabilities` and `Load::Ready` so unprobed or
-/// failed reads never fabricate hardware settings.
+/// failed reads never fabricate hardware settings, and never on model name.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -1235,23 +1238,21 @@ fn rgb_power_state_for_device(state: &AppState, record: &DeviceRecord) -> RgbPow
 pub(crate) fn nominal_profile_for_device(
     state: &AppState,
     record: &DeviceRecord,
-) -> (u32, String, Option<String>) {
-    let model_lower = record.model_name.to_ascii_lowercase();
+) -> Option<(u32, String, Option<String>)> {
+    let caps = record.capabilities?;
     let key = record.device_key();
 
     match record.kind {
         DeviceKind::Keyboard => {
-            let has_backlight = record.capabilities.is_some_and(|c| c.backlight);
-
-            if has_backlight {
+            if caps.backlight {
                 if let Some(BacklightLoad::Ready(bl)) = state.backlight_load_for(&key) {
-                    return keyboard_backlight_profile(&model_lower, **bl);
+                    return Some(keyboard_backlight_profile(**bl));
                 }
-                return (120 * 24, "kbd:unmeasured".to_owned(), None);
+                return Some((120 * 24, "kbd:unmeasured".to_owned(), None));
             }
 
             // Check RGB lighting for gaming keyboards
-            match rgb_power_state_for_device(state, record) {
+            Some(match rgb_power_state_for_device(state, record) {
                 RgbPowerState::On => {
                     let note = tr!("device.battery_note_rgb_on").into();
                     (40, "kbd:rgb-on".to_owned(), Some(note))
@@ -1262,11 +1263,10 @@ pub(crate) fn nominal_profile_for_device(
                 }
                 RgbPowerState::Unknown => (40, "kbd:rgb-unknown".to_owned(), None),
                 RgbPowerState::Unsupported => (120 * 24, "kbd:standard".to_owned(), None),
-            }
+            })
         }
         DeviceKind::Mouse | DeviceKind::Trackball | DeviceKind::Touchpad => {
-            let has_report_rate = record.capabilities.is_some_and(|c| c.report_rate);
-            let rate_hz = if has_report_rate {
+            let rate_hz = if caps.report_rate {
                 match state.report_rate_load_for(&key) {
                     Some(ReportRateLoad::Ready(info)) => Some(u16::from(info.current)),
                     _ => None,
@@ -1276,21 +1276,7 @@ pub(crate) fn nominal_profile_for_device(
             };
             let rgb_state = rgb_power_state_for_device(state, record);
 
-            if model_lower.contains("mx master") {
-                return (70 * 24, "mouse:mx-master".to_owned(), None);
-            }
-            if model_lower.contains("mx anywhere") {
-                return (70 * 24, "mouse:mx-anywhere".to_owned(), None);
-            }
-            if model_lower.contains("mx vertical") || model_lower.contains("lift") {
-                return (120 * 24, "mouse:ergo".to_owned(), None);
-            }
-            if has_report_rate
-                || rgb_state != RgbPowerState::Unsupported
-                || model_lower.contains("g502")
-                || model_lower.contains("pro x")
-                || model_lower.contains("g pro")
-            {
+            if caps.report_rate || rgb_state != RgbPowerState::Unsupported {
                 let mut base_hours: f32 = match rgb_state {
                     RgbPowerState::On => 45.0,
                     RgbPowerState::Unknown => 90.0,
@@ -1313,19 +1299,18 @@ pub(crate) fn nominal_profile_for_device(
                     (RgbPowerState::Unknown | RgbPowerState::Unsupported, None) => None,
                 };
                 let rgb_token = rgb_state.token();
-                let hz_token = if has_report_rate {
+                let hz_token = if caps.report_rate {
                     rate_hz.map_or_else(|| "unknown".to_owned(), |hz| hz.to_string())
                 } else {
                     "fixed".to_owned()
                 };
                 let sig = format!("mouse:gaming:rgb={rgb_token}:hz={hz_token}");
-                return (base_hours.round().max(10.0) as u32, sig, note);
+                return Some((base_hours.round().max(10.0) as u32, sig, note));
             }
 
-            (65 * 24, "mouse:generic".to_owned(), None)
+            Some((65 * 24, "mouse:generic".to_owned(), None))
         }
-        DeviceKind::Headset => (24, "headset:default".to_owned(), None),
-        _ => (30 * 24, "other:default".to_owned(), None),
+        _ => None,
     }
 }
 
@@ -1335,15 +1320,8 @@ pub(crate) fn nominal_profile_for_device(
     clippy::cast_sign_loss,
     reason = "bounded backlight hours and drain factors fit within f32/u32"
 )]
-fn keyboard_backlight_profile(
-    model_lower: &str,
-    bl: BacklightState,
-) -> (u32, String, Option<String>) {
-    let off_hours: u32 = if model_lower.contains("mx keys") {
-        150 * 24
-    } else {
-        120 * 24
-    };
+fn keyboard_backlight_profile(bl: BacklightState) -> (u32, String, Option<String>) {
+    let off_hours: u32 = 150 * 24;
 
     let effectively_off = !bl.enabled
         || matches!(
@@ -1604,6 +1582,26 @@ mod tests {
     }
 
     #[test]
+    fn unknown_capabilities_do_not_select_named_duration_defaults() {
+        let battery = BatteryInfo {
+            percentage: Some(60),
+            level: BatteryLevel::Good,
+            status: BatteryStatus::Discharging,
+        };
+        let mut master = gaming_mouse_device(None, Some(battery.clone()));
+        master.codename = Some("MX Master 3S".into());
+        let mut headset = gaming_mouse_device(Some(Capabilities::default()), Some(battery));
+        headset.kind = DeviceKind::Headset;
+        headset.codename = Some("PRO X".into());
+        for device in [master, headset] {
+            let state = test_state_with_devices(vec![device]);
+            let record = &state.devices()[0];
+            assert_eq!(nominal_profile_for_device(&state, record), None);
+            assert!(estimate_for_device(&state, record).is_none());
+        }
+    }
+
+    #[test]
     fn absent_or_unready_backlight_never_fabricates_level_4_fallback() {
         let _lock = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
@@ -1617,10 +1615,10 @@ mod tests {
         let state_no_caps =
             test_state_with_devices(vec![mx_keys_mini_device(None, Some(battery.clone()))]);
         let rec_no_caps = &state_no_caps.devices()[0];
-        let (hours, sig, note) = nominal_profile_for_device(&state_no_caps, rec_no_caps);
-        assert_eq!(hours, 120 * 24);
-        assert_eq!(sig, "kbd:standard");
-        assert_eq!(note, None);
+        assert_eq!(
+            nominal_profile_for_device(&state_no_caps, rec_no_caps),
+            None
+        );
 
         // Case 2: capabilities.backlight == true, but BacklightLoad is Unknown / not Ready
         let caps = Capabilities {
@@ -1630,7 +1628,8 @@ mod tests {
         let state_unready =
             test_state_with_devices(vec![mx_keys_mini_device(Some(caps), Some(battery))]);
         let rec_unready = &state_unready.devices()[0];
-        let (hours2, sig2, note2) = nominal_profile_for_device(&state_unready, rec_unready);
+        let (hours2, sig2, note2) = nominal_profile_for_device(&state_unready, rec_unready)
+            .expect("measured capabilities select a profile");
         assert_eq!(hours2, 120 * 24);
         assert_eq!(sig2, "kbd:unmeasured");
         assert_eq!(note2, None);
@@ -1801,8 +1800,10 @@ mod tests {
             status: BatteryStatus::Discharging,
         };
 
-        let mut state =
-            test_state_with_devices(vec![mx_keys_mini_device(None, Some(coarse_good.clone()))]);
+        let mut state = test_state_with_devices(vec![mx_keys_mini_device(
+            Some(Capabilities::default()),
+            Some(coarse_good.clone()),
+        )]);
         let key = state.devices()[0].config_key.clone();
         let t0 = 1_700_000_000;
         observe_state_telemetry_at(&mut state, t0);
@@ -1853,7 +1854,8 @@ mod tests {
         let mouse_record = state.devices()[1].clone();
 
         // Before report rate is Ready: signature uses hz=unknown (never unwrap_or(1000))
-        let (_, sig_unknown, note_unknown) = nominal_profile_for_device(&state, &mouse_record);
+        let (_, sig_unknown, note_unknown) = nominal_profile_for_device(&state, &mouse_record)
+            .expect("measured capabilities select a profile");
         assert_eq!(sig_unknown, "mouse:gaming:rgb=off:hz=unknown");
         assert_eq!(note_unknown, None);
 
@@ -1865,7 +1867,8 @@ mod tests {
                 supported: vec![ReportRate::from(1000), ReportRate::from(2000)],
             })),
         );
-        let (hours_2k, sig_2k, note_2k) = nominal_profile_for_device(&state, &mouse_record);
+        let (hours_2k, sig_2k, note_2k) = nominal_profile_for_device(&state, &mouse_record)
+            .expect("measured capabilities select a profile");
         assert_eq!(sig_2k, "mouse:gaming:rgb=off:hz=2000");
         assert_eq!(note_2k.as_deref(), Some("2000Hz"));
         assert!(hours_2k < 130);
@@ -2032,7 +2035,8 @@ mod tests {
             crate::state::BacklightLoad::Ready(Arc::new(manual_backlight(4, 15))),
         );
         observe_state_telemetry_at(&mut state, t0);
-        let (_, expected_sig, _) = nominal_profile_for_device(&state, &state.devices()[0]);
+        let (_, expected_sig, _) = nominal_profile_for_device(&state, &state.devices()[0])
+            .expect("measured capabilities select a profile");
         assert_eq!(
             state.battery_telemetry().phase_for(&cfg_key),
             Some(&BatteryPhase::Discharging {
@@ -2114,7 +2118,8 @@ mod tests {
             crate::state::BacklightLoad::Ready(Arc::new(manual_backlight(4, 15))),
         );
         observe_state_telemetry_at(&mut state, t0);
-        let (_, old_sig, _) = nominal_profile_for_device(&state, &state.devices()[0]);
+        let (_, old_sig, _) = nominal_profile_for_device(&state, &state.devices()[0])
+            .expect("measured capabilities select a profile");
 
         let battery_75 = BatteryInfo {
             percentage: Some(75),
@@ -2159,7 +2164,8 @@ mod tests {
             crate::state::BacklightLoad::Ready(Arc::new(backlight_off)),
         );
         observe_state_telemetry_at(&mut state, t0 + 900);
-        let (_, new_sig, _) = nominal_profile_for_device(&state, &state.devices()[0]);
+        let (_, new_sig, _) = nominal_profile_for_device(&state, &state.devices()[0])
+            .expect("measured capabilities select a profile");
         assert_ne!(old_sig, new_sig);
         assert_eq!(
             state.battery_telemetry().phase_for(&cfg_key),
@@ -2208,14 +2214,16 @@ mod tests {
             crate::state::BacklightLoad::Ready(Arc::new(auto_bl(2))),
         );
         observe_state_telemetry_at(&mut state, t0);
-        let (_, sig_lvl2, _) = nominal_profile_for_device(&state, &state.devices()[0]);
+        let (_, sig_lvl2, _) = nominal_profile_for_device(&state, &state.devices()[0])
+            .expect("measured capabilities select a profile");
 
         // 2. 10 minutes later, ambient room light changes sensor current_level to 6 (still 90%)
         state.device_reads_mut().set_backlight_load_for_test(
             dev_key.clone(),
             crate::state::BacklightLoad::Ready(Arc::new(auto_bl(6))),
         );
-        let (_, sig_lvl6, _) = nominal_profile_for_device(&state, &state.devices()[0]);
+        let (_, sig_lvl6, _) = nominal_profile_for_device(&state, &state.devices()[0])
+            .expect("measured capabilities select a profile");
         assert_eq!(
             sig_lvl2, sig_lvl6,
             "automatic mode signature must not depend on transient ambient sensor level"
@@ -2241,7 +2249,8 @@ mod tests {
             dev_key,
             crate::state::BacklightLoad::Ready(Arc::new(auto_bl(5))),
         );
-        let (hours_lvl5, sig_lvl5, _) = nominal_profile_for_device(&state, &state.devices()[0]);
+        let (hours_lvl5, sig_lvl5, _) = nominal_profile_for_device(&state, &state.devices()[0])
+            .expect("measured capabilities select a profile");
         state.battery_telemetry_mut().observe_device(
             &cfg_key,
             true,
@@ -2273,7 +2282,8 @@ mod tests {
         let record = state.devices()[0].clone();
 
         // 1. Fresh RGB keyboard with `lighting: None` -> unknown lighting profile (40h, kbd:rgb-unknown), NOT kbd:standard
-        let (hours_unset, sig_unset, note_unset) = nominal_profile_for_device(&state, &record);
+        let (hours_unset, sig_unset, note_unset) = nominal_profile_for_device(&state, &record)
+            .expect("measured capabilities select a profile");
         assert_eq!(hours_unset, 40);
         assert_eq!(sig_unset, "kbd:rgb-unknown");
         assert_eq!(note_unset, None);
@@ -2284,7 +2294,8 @@ mod tests {
             color: openlogi_core::color::Rgb::WHITE,
             brightness: 80,
         });
-        let (hours_on, sig_on, note_on) = nominal_profile_for_device(&state, &record);
+        let (hours_on, sig_on, note_on) = nominal_profile_for_device(&state, &record)
+            .expect("measured capabilities select a profile");
         assert_eq!(hours_on, 40);
         assert_eq!(sig_on, "kbd:rgb-on");
         assert_eq!(note_on.as_deref(), Some("RGB on"));
@@ -2295,7 +2306,8 @@ mod tests {
             color: openlogi_core::color::Rgb::WHITE,
             brightness: 0,
         });
-        let (hours_zero, sig_zero, note_zero) = nominal_profile_for_device(&state, &record);
+        let (hours_zero, sig_zero, note_zero) = nominal_profile_for_device(&state, &record)
+            .expect("measured capabilities select a profile");
         assert_eq!(hours_zero, 180 * 24);
         assert_eq!(sig_zero, "kbd:rgb-off");
         assert_eq!(note_zero.as_deref(), Some("RGB off"));
@@ -2306,7 +2318,8 @@ mod tests {
             color: openlogi_core::color::Rgb::new(0, 0, 0),
             brightness: 100,
         });
-        let (hours_black, sig_black, note_black) = nominal_profile_for_device(&state, &record);
+        let (hours_black, sig_black, note_black) = nominal_profile_for_device(&state, &record)
+            .expect("measured capabilities select a profile");
         assert_eq!(hours_black, 180 * 24);
         assert_eq!(sig_black, "kbd:rgb-off");
         assert_eq!(note_black.as_deref(), Some("RGB off"));
@@ -2333,7 +2346,8 @@ mod tests {
 
         // 1. Anchor at 80% on initial state creation — even though report_rate is unsupported,
         // learning must NOT be blocked and the device immediately enters Discharging phase!
-        let (nominal_hours, sig, _) = nominal_profile_for_device(&state, &state.devices()[0]);
+        let (nominal_hours, sig, _) = nominal_profile_for_device(&state, &state.devices()[0])
+            .expect("measured capabilities select a profile");
         assert_eq!(sig, "mouse:gaming:rgb=unknown:hz=fixed");
         let Some(BatteryPhase::Discharging {
             percentage: 80,
@@ -2944,7 +2958,10 @@ mod tests {
             level: BatteryLevel::Full,
             status: BatteryStatus::Discharging,
         };
-        let mut state = test_state_with_devices(vec![mx_keys_mini_device(None, Some(battery_90))]);
+        let mut state = test_state_with_devices(vec![mx_keys_mini_device(
+            Some(Capabilities::default()),
+            Some(battery_90),
+        )]);
         let cfg_key = state.devices()[0].config_key.clone();
         let sig = "kbd:standard";
         let nominal_hours = 120 * 24;
