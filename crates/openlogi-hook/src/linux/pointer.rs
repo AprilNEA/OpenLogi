@@ -96,9 +96,6 @@ impl PointerPollSession {
         !self.broken.get()
     }
 
-    /// Called before each scheduled cursor sample when the watcher polls.
-    pub fn charge_cursor_sample_connection(&self) {}
-
     #[must_use]
     pub fn budget(&self) -> PointerPollBudget {
         PointerPollBudget {
