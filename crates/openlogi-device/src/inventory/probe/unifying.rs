@@ -46,6 +46,14 @@ fn first_missing_uid(product_id: u16) -> bool {
         .is_ok_and(|mut warned| warned.insert(product_id))
 }
 
+fn log_missing_receiver_uid(product_id: u16) {
+    if first_missing_uid(product_id) {
+        tracing::warn!("Unifying receiver UID unavailable; cache isolation may be degraded");
+    } else {
+        debug!("Unifying receiver UID unavailable");
+    }
+}
+
 /// Probe a Unifying receiver under its register phase, held to the end: a
 /// slot whose feature walk exposes no marketing name reads its codename from
 /// the receiver's `0xB5` register *after* the walk, and an error reply to
@@ -137,11 +145,7 @@ pub(super) async fn probe_unifying_receiver(
         // UID fetch failed — use the product ID as a weaker discriminant so
         // two receivers with the same PID still collide, but a receiver and a
         // direct device never share a cache entry.
-        if first_missing_uid(info.product_id) {
-            tracing::warn!("Unifying receiver UID unavailable; cache isolation may be degraded");
-        } else {
-            debug!("Unifying receiver UID unavailable");
-        }
+        log_missing_receiver_uid(info.product_id);
         receiver_uid_fallback = format!("pid:{:04x}", info.product_id);
         &receiver_uid_fallback
     };
@@ -492,12 +496,62 @@ pub(in crate::inventory) fn parse_codename(response: &[u8]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::first_missing_uid;
+    use std::sync::{Arc, Mutex};
+
+    use super::{first_missing_uid, log_missing_receiver_uid};
+    use tracing::{Level, Subscriber};
+
+    struct LogLevelCapture(Arc<Mutex<Vec<Level>>>);
+
+    impl Subscriber for LogLevelCapture {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata.level() <= &Level::DEBUG
+        }
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            self.0.lock().unwrap().push(*event.metadata().level());
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
 
     #[test]
     fn missing_uid_is_reported_once_per_receiver() {
         assert!(first_missing_uid(0xfff1));
         assert!(!first_missing_uid(0xfff1));
         assert!(first_missing_uid(0xfff2));
+    }
+
+    /// Counter-proof: restoring unconditional `tracing::warn!` in
+    /// `log_missing_receiver_uid` makes the second identical product ID emit WARN
+    /// instead of DEBUG and this test fails on `levels[1]`.
+    #[test]
+    fn missing_uid_log_levels() {
+        let levels = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = LogLevelCapture(levels.clone());
+        let dispatch = tracing::Dispatch::new(subscriber);
+
+        tracing::dispatcher::with_default(&dispatch, || {
+            log_missing_receiver_uid(0xc534);
+            log_missing_receiver_uid(0xc534);
+            log_missing_receiver_uid(0xc53a);
+        });
+
+        let levels = levels.lock().unwrap();
+        assert_eq!(
+            levels.as_slice(),
+            &[Level::WARN, Level::DEBUG, Level::WARN],
+            "first miss warns, repeats debug, new receiver warns again"
+        );
     }
 }
