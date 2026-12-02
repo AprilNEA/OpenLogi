@@ -56,10 +56,13 @@ v10 adds the per-device `disabled_keys` policy. Older readers reject a v10
 header before parsing its fields. A v9 file without the policy still loads.
 v11 adds the `[flow]` section. Older readers reject a v11 header before
 parsing its fields. A v10 file without the section loads with Flow disabled.
+v12 adds the per-device `gesture_hold` gate. Older readers reject a v12
+header before parsing its fields. An 11 file without the gate still loads and
+keeps the 160 ms default.
 
 ## Shape
 
-`schema_version` is required and currently `11`. `selected_device` is an
+`schema_version` is required and currently `12`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
@@ -191,6 +194,14 @@ Common device fields are:
   `[app_settings.momentum_scrolling]`. Absent, the mouse follows the app-wide
   table. The desktop's Pointer tab writes it, and removes it when the mouse is
   set back to the Settings › General value
+- `gesture_hold` for a mouse whose gesture button swipes: how long the button
+  must be held before its travel may commit to a direction, in milliseconds,
+  `40` to `1000`, default `160`. That gate is why a flick released sooner than
+  the default is read as a plain click; lower it for a quick hold-and-flick,
+  raise it if a click whose cursor drifted registers as a swipe. Unlike a
+  binding, it is read when the capture session arms, so editing it restores and
+  re-diverts the mouse's captured controls once — set it while the mouse is
+  idle instead of between gestures.
 - `bindings`: a button maps to one action, an independent short/long action
   pair, or a gesture-direction map.
   `Thumbwheel` is the thumb wheel's capacitive tap, bindable from the wheel's
