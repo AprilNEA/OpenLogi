@@ -385,6 +385,18 @@ impl Runtime {
                     AppState::apply(cx, |state| state.apply_mic_mute_written(&key, result));
                 });
             }
+            ipc::GuiUpdate::HeadphoneVolumeWritten { key, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_headphone_volume_written(&key, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::MicPatternWritten { key, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| state.apply_mic_pattern_written(&key, result));
+                });
+            }
             ipc::GuiUpdate::ForceSensingWritten {
                 key,
                 write,

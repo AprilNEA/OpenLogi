@@ -44,8 +44,8 @@ use std::time::{Duration, Instant};
 
 use openlogi_core::hid::{
     BacklightState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, LightCommand, MicGain, PointerSpeed, ReportRateInfo, SidetoneLevel,
-    WriteError,
+    ForceSensingInfo, HeadphoneVolume, LightCommand, MicGain, MicPattern, PointerSpeed,
+    ReportRateInfo, SidetoneLevel, WriteError,
 };
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{
@@ -74,11 +74,13 @@ pub use request::PollEventMonitor;
 pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig, PairDevice,
     PairFlowPeer, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock,
-    ReadForceSensing, ReadMicGain, ReadMicMute, ReadOnboard, ReadPointerSpeed, ReadReportRate,
-    ReadSidetone, ReadSmartShift, ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt,
-    RetryConnection, SetBacklight, SetDisableKeys, SetDpi, SetFnLock, SetForceSensing, SetLight,
-    SetLightManualPower, SetLighting, SetMicGain, SetMicMute, SetPointerSpeed, SetReportRate,
-    SetSidetone, SetSmartShift, StartFlowPairing, StartPairing, StopFlowPairing, UnpairDevice,
+    ReadForceSensing, ReadHeadphoneVolume, ReadMicGain, ReadMicMute, ReadMicPattern, ReadOnboard,
+    ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift, ReloadConfig,
+    RenameEasySwitchHost, RequestAccessibilityPrompt, RetryConnection, SetBacklight,
+    SetDisableKeys, SetDpi, SetFnLock, SetForceSensing, SetHeadphoneVolume, SetLight,
+    SetLightManualPower, SetLighting, SetMicGain, SetMicMute, SetMicPattern, SetPointerSpeed,
+    SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing, StartPairing, StopFlowPairing,
+    UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -212,6 +214,24 @@ pub enum GuiUpdate {
         key: DeviceKey,
         /// The confirmed mute state, or why the write did not land.
         result: Result<bool, WriteError>,
+    },
+    /// What a microphone confirms after a headphone volume write the GUI
+    /// asked for: the volume it took, or the typed refusal. Answers
+    /// [`SetHeadphoneVolume`].
+    HeadphoneVolumeWritten {
+        /// The microphone that was written.
+        key: DeviceKey,
+        /// The confirmed volume, or why the write did not land.
+        result: Result<HeadphoneVolume, WriteError>,
+    },
+    /// What a microphone confirms after a polar pattern write the GUI asked
+    /// for: the pattern it took, or the typed refusal. Answers
+    /// [`SetMicPattern`].
+    MicPatternWritten {
+        /// The microphone that was written.
+        key: DeviceKey,
+        /// The confirmed pattern, or why the write did not land.
+        result: Result<MicPattern, WriteError>,
     },
     /// What a force-sensing button reports after a press-force write the GUI
     /// asked for: the force it took, or the typed refusal. Answers

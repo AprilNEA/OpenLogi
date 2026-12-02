@@ -1598,21 +1598,41 @@ fn a_sidetone_headset_opens_on_the_audio_tab() {
     assert_eq!(DetailTab::default_for(&headset), DetailTab::Audio);
 }
 
-/// A Yeti X measures microphone gain and mute and no sidetone; either one
-/// alone also earns the Audio tab.
+/// A Yeti X measures microphone gain, mute, headphone volume and polar
+/// pattern and no sidetone; any one of them alone also earns the Audio tab.
 #[test]
 fn a_microphone_opens_on_the_audio_tab() {
-    for (mic_gain, mic_mute) in [(true, true), (true, false), (false, true)] {
-        let caps = Some(Capabilities {
-            mic_gain,
-            mic_mute,
+    let all = Capabilities {
+        mic_gain: true,
+        mic_mute: true,
+        headphone_volume: true,
+        mic_pattern: true,
+        ..Capabilities::default()
+    };
+    let one_each = [
+        Capabilities {
+            mic_gain: true,
             ..Capabilities::default()
-        });
-        let mic = record(DeviceKind::Unknown, caps);
+        },
+        Capabilities {
+            mic_mute: true,
+            ..Capabilities::default()
+        },
+        Capabilities {
+            headphone_volume: true,
+            ..Capabilities::default()
+        },
+        Capabilities {
+            mic_pattern: true,
+            ..Capabilities::default()
+        },
+    ];
+    for caps in std::iter::once(all).chain(one_each) {
+        let mic = record(DeviceKind::Unknown, Some(caps));
         assert_eq!(
             DetailTab::tabs_for(&mic),
             vec![DetailTab::Audio, DetailTab::Device],
-            "gain {mic_gain}, mute {mic_mute}"
+            "{caps:?}"
         );
         assert_eq!(DetailTab::default_for(&mic), DetailTab::Audio);
     }

@@ -1,16 +1,279 @@
-//! Microphone gain and mute: a slider release or a switch flip writes the
-//! microphone through the agent, nothing is saved, and the controls show the
-//! microphone's own reading.
+//! Microphone gain, mute, headphone volume and polar pattern: a slider
+//! release, a switch flip or a pattern pick writes the microphone through the
+//! agent, nothing is saved, and the controls show the microphone's own
+//! reading.
 
 use super::fn_lock::drain;
 use super::pointer_speed::install;
 use super::*;
-use crate::services::ipc::{Command, ReadMicGain, ReadMicMute, SetMicGain, SetMicMute};
-use crate::state::{MicGainLoad, MicMuteLoad};
-use openlogi_core::hid::{DeviceRoute, MicGain};
+use crate::services::ipc::{
+    Command, ReadHeadphoneVolume, ReadMicGain, ReadMicMute, ReadMicPattern, SetHeadphoneVolume,
+    SetMicGain, SetMicMute, SetMicPattern,
+};
+use crate::state::{HeadphoneVolumeLoad, MicGainLoad, MicMuteLoad, MicPatternLoad};
+use openlogi_core::hid::{DeviceRoute, HeadphoneVolume, MicGain, MicPattern};
 
 fn gain(raw: u8) -> MicGain {
     MicGain::try_new(raw).expect("a gain in range")
+}
+
+fn volume(raw: u8) -> HeadphoneVolume {
+    HeadphoneVolume::try_new(raw).expect("a volume in range")
+}
+
+/// A direct device with the headphone volume and polar pattern features of
+/// a Yeti X, or a subset of them, and no gain or mute.
+fn output_inventory(headphone_volume: bool, mic_pattern: bool) -> DeviceInventory {
+    let mut inventory = direct_inventory([0x0a, 0xaf, 0x00, 0x01]);
+    inventory.paired[0].kind = DeviceKind::Unknown;
+    inventory.paired[0].capabilities = Some(Capabilities {
+        headphone_volume,
+        mic_pattern,
+        ..Capabilities::default()
+    });
+    inventory
+}
+
+fn output_state(
+    headphone_volume: bool,
+    mic_pattern: bool,
+) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
+    mic_state_from(output_inventory(headphone_volume, mic_pattern))
+}
+
+/// The headphone volume and pattern reads the state has queued, answered
+/// with `reading`. Returns the routes each was asked on.
+fn answer_output_reads(
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+    reading: (HeadphoneVolume, MicPattern),
+) -> (Option<DeviceRoute>, Option<DeviceRoute>) {
+    let (mut volume_route, mut pattern_route) = (None, None);
+    for command in drain(receiver) {
+        match command {
+            Command::ReadHeadphoneVolume(ReadHeadphoneVolume { route, reply }) => {
+                assert!(volume_route.is_none(), "one volume read at a time");
+                let _ = reply.send(Ok(reading.0));
+                volume_route = Some(route);
+            }
+            Command::ReadMicPattern(ReadMicPattern { route, reply }) => {
+                assert!(pattern_route.is_none(), "one pattern read at a time");
+                let _ = reply.send(Ok(reading.1));
+                pattern_route = Some(route);
+            }
+            _ => {}
+        }
+    }
+    (volume_route, pattern_route)
+}
+
+fn current_output_loads(cx: &gpui::TestAppContext) -> (HeadphoneVolumeLoad, MicPatternLoad) {
+    cx.read(|cx| {
+        let state = AppState::try_read(cx).expect("state installed");
+        (
+            state.current_headphone_volume_load(),
+            state.current_mic_pattern_load(),
+        )
+    })
+}
+
+#[test]
+fn a_volume_release_writes_the_microphone_and_saves_nothing() {
+    let (mut state, mut receiver) = output_state(true, true);
+    drain(&mut receiver);
+    let record = state.current_record().expect("the microphone is selected");
+    let key = record.device_key();
+    let route = record.route.clone().expect("a direct route");
+
+    let events = state.commit_headphone_volume(volume(40));
+
+    assert_eq!(events, [StateEvent::MicrophoneChanged(key.clone())]);
+    let commands = drain(&mut receiver);
+    let [
+        Command::SetHeadphoneVolume(SetHeadphoneVolume {
+            route: written_route,
+            volume: written,
+            key: written_key,
+        }),
+    ] = commands.as_slice()
+    else {
+        panic!("expected one volume write and no config reload: the microphone keeps the volume");
+    };
+    assert_eq!(*written_route, route);
+    assert_eq!(*written, volume(40));
+    assert_eq!(*written_key, key);
+}
+
+#[test]
+fn a_pattern_pick_writes_the_microphone_and_saves_nothing() {
+    let (mut state, mut receiver) = output_state(true, true);
+    drain(&mut receiver);
+    let record = state.current_record().expect("the microphone is selected");
+    let key = record.device_key();
+    let route = record.route.clone().expect("a direct route");
+
+    let events = state.commit_mic_pattern(MicPattern::Omnidirectional);
+
+    assert_eq!(events, [StateEvent::MicrophoneChanged(key.clone())]);
+    let commands = drain(&mut receiver);
+    let [
+        Command::SetMicPattern(SetMicPattern {
+            route: written_route,
+            pattern,
+            key: written_key,
+        }),
+    ] = commands.as_slice()
+    else {
+        panic!("expected one pattern write and no config reload: the microphone keeps it");
+    };
+    assert_eq!(*written_route, route);
+    assert_eq!(*pattern, MicPattern::Omnidirectional);
+    assert_eq!(*written_key, key);
+}
+
+/// Headphone volume and pattern are separate features from each other and
+/// from gain and mute: a microphone without one is never written through it.
+#[test]
+fn volume_and_pattern_are_inert_without_their_feature() {
+    let (mut state, mut receiver) = output_state(false, true);
+    drain(&mut receiver);
+    assert!(!state.current_headphone_volume_supported());
+    assert!(state.current_mic_pattern_supported());
+    assert!(!state.current_mic_gain_supported() && !state.current_mic_mute_supported());
+    let _ = state.commit_headphone_volume(volume(40));
+    let _ = state.commit_mic_gain(gain(60));
+    assert!(drain(&mut receiver).is_empty());
+
+    let (mut state, mut receiver) = output_state(true, false);
+    drain(&mut receiver);
+    assert!(state.current_headphone_volume_supported());
+    assert!(!state.current_mic_pattern_supported());
+    let _ = state.commit_mic_pattern(MicPattern::Stereo);
+    let _ = state.commit_mic_mute(true);
+    assert!(drain(&mut receiver).is_empty());
+
+    let (mut state, mut receiver) = mic_state(true, true);
+    drain(&mut receiver);
+    assert!(!state.current_headphone_volume_supported());
+    assert!(!state.current_mic_pattern_supported());
+    let _ = state.commit_headphone_volume(volume(40));
+    let _ = state.commit_mic_pattern(MicPattern::Stereo);
+    assert!(drain(&mut receiver).is_empty());
+}
+
+#[test]
+fn an_offline_microphone_gets_no_volume_or_pattern_write() {
+    let mut inventory = output_inventory(true, true);
+    inventory.paired[0].online = false;
+    let (mut state, mut receiver) = mic_state_from(inventory);
+    drain(&mut receiver);
+    assert!(state.current_headphone_volume_supported() && state.current_mic_pattern_supported());
+    assert_eq!(state.current_headphone_volume_route(), None);
+    assert_eq!(state.current_mic_pattern_route(), None);
+
+    let _ = state.commit_headphone_volume(volume(40));
+    let _ = state.commit_mic_pattern(MicPattern::Cardioid);
+
+    assert!(drain(&mut receiver).is_empty());
+}
+
+#[gpui::test]
+fn volume_and_pattern_land_and_a_refusal_reads_them_again(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = output_state(true, true);
+    let key = state.current_record().expect("microphone").device_key();
+    install(state, cx);
+    let (volume_route, pattern_route) =
+        answer_output_reads(&mut receiver, (volume(30), MicPattern::Cardioid));
+    let volume_route = volume_route.expect("the state asked for the volume");
+    let pattern_route = pattern_route.expect("the state asked for the pattern");
+    cx.run_until_parked();
+    assert_eq!(
+        current_output_loads(cx),
+        (
+            Load::Ready(Arc::new(volume(30))),
+            Load::Ready(Arc::new(MicPattern::Cardioid))
+        )
+    );
+
+    let events = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            let events = state.apply_headphone_volume_written(&key, Ok(volume(55)));
+            events.and(state.apply_mic_pattern_written(&key, Ok(MicPattern::Stereo)))
+        })
+    });
+    assert_eq!(events, [StateEvent::MicrophoneChanged(key.clone())]);
+    assert_eq!(
+        current_output_loads(cx),
+        (
+            Load::Ready(Arc::new(volume(55))),
+            Load::Ready(Arc::new(MicPattern::Stereo))
+        )
+    );
+
+    let _ = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            let events =
+                state.apply_headphone_volume_written(&key, Err(WriteError::AgentUnavailable));
+            events.and(state.apply_mic_pattern_written(&key, Err(WriteError::AgentUnavailable)))
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        answer_output_reads(&mut receiver, (volume(35), MicPattern::Bidirectional)),
+        (Some(volume_route), Some(pattern_route)),
+        "each refusal sends its read back to the microphone"
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        current_output_loads(cx),
+        (
+            Load::Ready(Arc::new(volume(35))),
+            Load::Ready(Arc::new(MicPattern::Bidirectional))
+        )
+    );
+}
+
+/// The microphone's knobs work while it is unplugged from this host too, so
+/// a reconnect reads its volume and pattern again.
+#[gpui::test]
+fn a_reconnect_reads_volume_and_pattern_again(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = output_state(true, true);
+    install(state, cx);
+    let (volume_route, pattern_route) =
+        answer_output_reads(&mut receiver, (volume(30), MicPattern::Cardioid));
+    cx.run_until_parked();
+
+    let mut offline = output_inventory(true, true);
+    offline.paired[0].online = false;
+    let _ = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.refresh_inventories(&[offline], &[], &AssetResolver::new(), &[])
+        })
+    });
+    cx.run_until_parked();
+    drain(&mut receiver);
+    let _ = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.refresh_inventories(
+                &[output_inventory(true, true)],
+                &[],
+                &AssetResolver::new(),
+                &[],
+            )
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        answer_output_reads(&mut receiver, (volume(90), MicPattern::Omnidirectional)),
+        (volume_route, pattern_route)
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        current_output_loads(cx),
+        (
+            Load::Ready(Arc::new(volume(90))),
+            Load::Ready(Arc::new(MicPattern::Omnidirectional))
+        )
+    );
 }
 
 /// A direct device with the Yeti X's capabilities, or a subset of them.

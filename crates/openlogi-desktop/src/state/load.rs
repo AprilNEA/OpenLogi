@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use openlogi_core::hid::{
     BacklightState, DisableKeysState, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo,
-    MicGain, OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
+    HeadphoneVolume, MicGain, MicPattern, OnboardState, PointerSpeed, ReportRateInfo,
+    SidetoneLevel, SmartShiftStatus,
 };
 
 /// State projected from an swr-backed device query: unqueried, in flight,
@@ -53,12 +54,19 @@ pub type PointerSpeedLoad = Load<Arc<PointerSpeed>>;
 /// Per-headset sidetone (`0x8300`) load state. See [`Load`]. The headset
 /// stores the level itself, so the read is the only record.
 pub type SidetoneLoad = Load<Arc<SidetoneLevel>>;
-/// Per-microphone gain (`0x8360`) load state. See [`Load`]. The microphone
-/// stores the gain itself, so the read is the only record.
+/// Per-microphone gain (field 1 of `0x8370`) load state. See [`Load`]. The
+/// microphone stores the gain itself, so the read is the only record.
 pub type MicGainLoad = Load<Arc<MicGain>>;
-/// Per-microphone mute (`0x8370`) load state, `true` when muted. See
-/// [`Load`]. The microphone stores it itself, so the read is the only record.
+/// Per-microphone mute (field 0 of `0x8370`) load state, `true` when muted.
+/// See [`Load`]. The microphone stores it itself, so the read is the only
+/// record.
 pub type MicMuteLoad = Load<Arc<bool>>;
+/// Per-microphone headphone volume (`0x8360`) load state. See [`Load`]. The
+/// microphone stores the volume itself, so the read is the only record.
+pub type HeadphoneVolumeLoad = Load<Arc<HeadphoneVolume>>;
+/// Per-microphone polar pattern (`0x8330`) load state. See [`Load`]. The
+/// microphone stores the pattern itself, so the read is the only record.
+pub type MicPatternLoad = Load<Arc<MicPattern>>;
 /// Per-device press-force (`0x19c0`) load state. See [`Load`]. The read is
 /// the force the button clicks at now, the range the device accepts, and
 /// whether software may change it.

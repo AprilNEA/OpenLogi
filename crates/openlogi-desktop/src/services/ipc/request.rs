@@ -19,9 +19,9 @@ use std::future::Future;
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, MicGain, OnboardState,
-    PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
-    WriteError,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, HeadphoneVolume, LightCommand, MicGain,
+    MicPattern, OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
+    SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::{
     AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
@@ -305,6 +305,57 @@ impl Request for SetMicMute {
 
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::MicMuteWritten {
+            key: self.key,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Write a microphone's headphone volume now, answered as
+/// [`GuiUpdate::HeadphoneVolumeWritten`] with the volume the microphone
+/// confirms.
+pub struct SetHeadphoneVolume {
+    pub route: DeviceRoute,
+    pub volume: HeadphoneVolume,
+    pub key: DeviceKey,
+}
+
+impl Request for SetHeadphoneVolume {
+    type Answer = Result<HeadphoneVolume, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_headphone_volume(context::current(), self.route.clone(), self.volume)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::HeadphoneVolumeWritten {
+            key: self.key,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Select a microphone's polar pattern now, answered as
+/// [`GuiUpdate::MicPatternWritten`] with the pattern the microphone confirms.
+pub struct SetMicPattern {
+    pub route: DeviceRoute,
+    pub pattern: MicPattern,
+    pub key: DeviceKey,
+}
+
+impl Request for SetMicPattern {
+    type Answer = Result<MicPattern, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mic_pattern(context::current(), self.route.clone(), self.pattern)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::MicPatternWritten {
             key: self.key,
             result: or_unavailable(outcome),
         });
@@ -674,6 +725,46 @@ impl Request for ReadMicMute {
     async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
         client
             .read_mic_mute(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Read a microphone's headphone volume; the answer goes back over `reply`.
+pub struct ReadHeadphoneVolume {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<HeadphoneVolume, WriteError>>,
+}
+
+impl Request for ReadHeadphoneVolume {
+    type Answer = Result<HeadphoneVolume, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_headphone_volume(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Read a microphone's polar pattern; the answer goes back over `reply`.
+pub struct ReadMicPattern {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<MicPattern, WriteError>>,
+}
+
+impl Request for ReadMicPattern {
+    type Answer = Result<MicPattern, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_mic_pattern(context::current(), self.route.clone())
             .await
     }
 
@@ -1244,6 +1335,8 @@ commands! {
     SetSidetone,
     SetMicGain,
     SetMicMute,
+    SetHeadphoneVolume,
+    SetMicPattern,
     SetForceSensing,
     SetBacklight,
     RenameEasySwitchHost,
@@ -1255,6 +1348,8 @@ commands! {
     ReadSidetone,
     ReadMicGain,
     ReadMicMute,
+    ReadHeadphoneVolume,
+    ReadMicPattern,
     ReadForceSensing,
     ReadBacklight,
     ReadEasySwitchHosts,
