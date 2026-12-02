@@ -17,6 +17,7 @@ pub mod add_device;
 pub mod flow;
 pub mod main_window;
 pub mod settings;
+pub mod unpair_failed;
 pub mod update_consent;
 
 #[cfg(test)]
