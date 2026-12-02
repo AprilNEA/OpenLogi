@@ -78,6 +78,17 @@ fn vendor_report_id(usage: HidUsage) -> Option<u8> {
         .map(|bit| SHORT_REPORT_ID + bit)
 }
 
+/// Whether `usage` is the short-report (`0x10`) sibling of the matched
+/// vendor-page `long` collection. The Yeti X splits its HID++ interface into
+/// `0x0701` short, `0x0702` long and `0x0704` very long. It answers refused
+/// requests with short error reports, which reach the host only through
+/// `0x0701`.
+fn is_short_beside(usage: HidUsage, long: HidUsage) -> bool {
+    long.page == LOGITECH_VENDOR_PAGE
+        && usage != long
+        && vendor_report_id(usage) == Some(SHORT_REPORT_ID)
+}
+
 fn vendor_report_beside(usage: HidUsage, long: HidUsage) -> Option<u8> {
     if long.page != LOGITECH_VENDOR_PAGE || usage == long {
         return None;
@@ -413,9 +424,11 @@ fn short_collection<'a>(
     if super::is_long_only_collection(super::hid_usage(long_info)) {
         return None;
     }
-    siblings
-        .iter()
-        .find(|d| d.usage_page == 0xff00 && d.usage_id == 0x0001)
+    let long = super::hid_usage(long_info);
+    siblings.iter().find(|d| {
+        (d.usage_page == 0xff00 && d.usage_id == 0x0001)
+            || is_short_beside(super::hid_usage(d), long)
+    })
 }
 
 /// macOS and Linux deliver every collection of an interface through one
@@ -635,6 +648,20 @@ mod tests {
             id: 0x0002,
         };
         assert_eq!(vendor_report_id(receiver_long), None);
+    }
+
+    #[test]
+    fn the_short_vendor_sibling_of_a_vendor_long_collection_is_its_short_endpoint() {
+        let yeti_long = vendor(0x0702);
+        assert!(is_short_beside(vendor(0x0701), yeti_long));
+        // The very-long sibling is a vendor collection, not the short one.
+        assert!(!is_short_beside(vendor(0x0704), yeti_long));
+        // Only a vendor-page long collection takes a vendor-page short sibling.
+        let receiver_long = HidUsage {
+            page: 0xff00,
+            id: 0x0002,
+        };
+        assert!(!is_short_beside(vendor(0x0701), receiver_long));
     }
 
     #[test]
