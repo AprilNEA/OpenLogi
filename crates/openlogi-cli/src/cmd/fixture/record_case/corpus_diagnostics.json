@@ -116,6 +116,37 @@
     "controls": null,
     "raw_battery": "0x1000 BatteryStatus: discharge_level=90 next_level=50 status=Discharging"
   },
+  "g815-001": {
+    "cases": ["backlight-state", "dpi-info", "feature-table", "raw-battery", "reprogrammable-controls", "smartshift-status", "wheel-mode"],
+    "features": [
+      [0, 1, 0],
+      [1, 1, 0],
+      [3, 2, 0],
+      [5, 0, 0],
+      [32, 0, 0],
+      [194, 0, 0],
+      [208, 0, 0],
+      [7104, 0, 0],
+      [17698, 0, 0],
+      [17728, 0, 0],
+      [32784, 0, 0],
+      [32800, 0, 0],
+      [32816, 0, 0],
+      [32832, 0, 0],
+      [32864, 0, 0],
+      [32881, 0, 0],
+      [32897, 2, 0],
+      [33024, 0, 0],
+      [6145, 0, 96],
+      [6146, 0, 96],
+      [6150, 5, 96],
+      [6320, 0, 96],
+      [7680, 0, 64],
+      [7856, 0, 96]
+    ],
+    "controls": null,
+    "raw_battery": null
+  },
   "g915-001": {
     "cases": ["backlight-state", "dpi-info", "feature-table", "raw-battery", "reprogrammable-controls", "smartshift-status", "wheel-mode"],
     "features": [
