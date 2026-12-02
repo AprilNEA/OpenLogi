@@ -942,18 +942,20 @@ async fn follow_departure(
         return;
     }
     for target in targets {
-        if follower_is_offline(target, keyboard, registry) {
-            // Its own Easy-Switch channel already took it to another
-            // computer, so the receiver cannot reach it (#2584).
-            info!(route = %target, host, "linked device is not on this host; nothing to move");
-            continue;
-        }
+        // Inventory may not have republished a device that came back just
+        // now, so it is still asked: only its answer is final.
+        let reported_offline = follower_is_offline(target, keyboard, registry);
         match follow_on(target, departure, registry, channel_pool).await {
             Ok(Some(slot)) => {
                 info!(route = %target, host = slot, "linked device followed the keyboard");
             }
             Ok(None) => {
                 debug!(route = %target, host, "linked device already uses the keyboard's host");
+            }
+            Err(error) if reported_offline => {
+                // Its own Easy-Switch channel already took it to another
+                // computer, so the receiver cannot reach it (#2584).
+                info!(%error, route = %target, host, "linked device is not on this host; nothing to move");
             }
             Err(error) => {
                 info!(%error, route = %target, host, "linked device could not follow the keyboard");

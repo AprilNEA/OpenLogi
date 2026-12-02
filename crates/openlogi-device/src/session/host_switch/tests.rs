@@ -1297,25 +1297,44 @@ async fn a_switch_to_an_empty_keyboard_slot_leaves_the_mouse() {
     );
 }
 
-/// Move the mouse of [`bolt_pair`] after its keyboard to host 1, with the
-/// mouse's slot published by inventory when `mouse_online`, and return every
-/// report written.
-async fn follow_with_mouse(mouse_online: bool) -> Vec<Vec<u8>> {
+/// Where the mouse of [`bolt_pair`] is when its keyboard leaves.
+#[derive(Clone, Copy)]
+enum MouseState {
+    /// Inventory publishes its slot and it answers.
+    Published,
+    /// It answers, but inventory has not republished its slot since it came
+    /// back.
+    Returned,
+    /// It is on another computer: inventory withdrew its slot and the
+    /// receiver answers `ConnectFail` for it.
+    Away,
+}
+
+/// Move the mouse of [`bolt_pair`] after its keyboard to host 1 and return
+/// every report written.
+async fn follow_with_mouse(mouse: MouseState) -> Vec<Vec<u8>> {
     let keyboard = PairedKeyboard {
         change_host_version: 2,
         announces: true,
         hosts_info: false,
         host_key: None,
     };
-    let (raw, handle) =
-        ScriptedRawHidChannel::with_dynamic_responder(move |request| bolt_pair(request, keyboard));
+    let away = matches!(mouse, MouseState::Away);
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+        if away && request.len() >= 4 && request[1] == MOUSE_SLOT {
+            // HID++ 1.0 error: ConnectFail.
+            return Some(vec![
+                0x10, MOUSE_SLOT, 0x8f, request[2], request[3], 0x04, 0,
+            ]);
+        }
+        bolt_pair(request, keyboard)
+    });
     let channel = raw_scripted_channel(raw).await;
     let registry = ChannelRegistry::default();
     let routes = [bolt_route(KEYBOARD_SLOT), bolt_route(MOUSE_SLOT)];
-    let published = if mouse_online {
-        &routes[..]
-    } else {
-        &routes[..1]
+    let published = match mouse {
+        MouseState::Published => &routes[..],
+        MouseState::Returned | MouseState::Away => &routes[..1],
     };
     registry.replace_node(
         NodeId::from("bolt-receiver".to_owned()),
@@ -1341,17 +1360,28 @@ async fn follow_with_mouse(mouse_online: bool) -> Vec<Vec<u8>> {
 
 #[tokio::test]
 async fn a_linked_device_on_another_computer_is_left_alone() {
-    let writes = follow_with_mouse(false).await;
+    let writes = follow_with_mouse(MouseState::Away).await;
     assert!(
-        !writes.iter().any(|report| report[1] == MOUSE_SLOT),
-        "an offline mouse is neither opened nor moved"
+        !writes
+            .iter()
+            .any(|report| report[1] == MOUSE_SLOT && report[2] != 0x00),
+        "an unreachable mouse gets nothing past the ping"
     );
 }
 
 #[tokio::test]
 async fn a_linked_device_on_this_host_still_follows() {
-    let writes = follow_with_mouse(true).await;
+    let writes = follow_with_mouse(MouseState::Published).await;
     assert!(moves_mouse_to_host_1(&writes));
+}
+
+#[tokio::test]
+async fn a_linked_device_that_returned_before_inventory_saw_it_still_follows() {
+    let writes = follow_with_mouse(MouseState::Returned).await;
+    assert!(
+        moves_mouse_to_host_1(&writes),
+        "a mouse that answers is moved even before its route is republished"
+    );
 }
 
 #[tokio::test]
