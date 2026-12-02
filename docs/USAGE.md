@@ -5,6 +5,22 @@ The `openlogi` command-line tool. For install and configuration, see the
 
 For the desktop app's Add Device flow, see [wireless pairing](PAIRING.md).
 
+## Receiver slots in Settings
+
+Open **Settings → Receivers** to inspect every pairing slot on each connected
+receiver: which device sits in each slot, whether it is connected, which slots
+are empty, and which hold an **old pairing** of a device that already appears as
+one card in the device list. An old pairing is a leftover slot the app folded into
+that card; use **Unpair** on that row to drop only that slot.
+
+Bolt and Unifying receivers show all slots up to their fixed capacity (six on
+both families). When the receiver family does not publish a fixed slot count,
+the page lists only the occupied slots. A device on a direct USB or Bluetooth
+link does not appear here — it has no receiver behind it.
+
+`openlogi list` remains the CLI view of receiver slots; the Settings page is the
+same inventory in the GUI.
+
 ```sh
 openlogi list                 # paired devices: slot, codename, kind, online, battery
 openlogi assets sync          # pre-fetch device renders from the fastest available mirror

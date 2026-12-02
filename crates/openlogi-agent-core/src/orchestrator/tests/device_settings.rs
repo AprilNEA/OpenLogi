@@ -741,6 +741,26 @@ fn a_reconnect_links_each_pair_that_the_device_is_part_of() {
 }
 
 #[test]
+fn host_switch_target_prefers_online_bolt_pairing() {
+    let config = linking(&[("keyboard", &["mouse"])]);
+    let unit = [0, 0, 0, 42];
+    let mut stale = dev("mouse", 2, false);
+    stale.unit_id = unit;
+    let mut live = dev("mouse", 4, true);
+    live.unit_id = unit;
+    let devices = [keyboard_with_unit("keyboard", 1, 1, true), stale, live];
+
+    let links = host_switch_links(&config, &devices);
+
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        links[0].targets,
+        vec![bolt(4)],
+        "the online route must win over an older offline slot"
+    );
+}
+
+#[test]
 fn host_switch_links_keep_sleeping_targets_but_require_online_keyboard() {
     let mut config = Config::default();
     config
