@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::future::pending;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use clap::Parser as _;
 use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo};
@@ -166,7 +167,16 @@ async fn reload_reports_lost_acknowledgement() {
             stopped.await.unwrap();
         },
     );
-    let result = envelope(execute(&client, ApiCommand::Reload, None).await);
+    // agent::call times out after five seconds; the test must not wait forever if
+    // that guard regresses.
+    let result = envelope(
+        tokio::time::timeout(
+            Duration::from_secs(6),
+            execute(&client, ApiCommand::Reload, None),
+        )
+        .await
+        .expect("reload should finish within the agent call budget"),
+    );
     assert_eq!(result["ok"], false);
     assert_eq!(result["error"]["code"], "config_reload_unknown");
     assert!(
