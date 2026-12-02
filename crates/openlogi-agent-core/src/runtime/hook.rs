@@ -194,13 +194,14 @@ impl GestureHold {
 enum PressPhase {
     /// A gesture press whose lifecycle the runtime accepted. At most one
     /// button per thread holds: a gesture press is first admitted by
-    /// [`ButtonPresses::admit_gesture`], which refuses it while another
+    /// [`ButtonPresses::admit_from`], which refuses it while another
     /// button's hold is live and ends one that went stale.
     HeldAsGesture { hold: GestureHold },
     /// A remapped press whose lifecycle the runtime accepted. Its release is
     /// suppressed too, even when moving the pointer restores a native binding
-    /// before the physical release.
-    Suppressed,
+    /// before the physical release. The token is the press to cancel when
+    /// attribution is lost before that release.
+    Suppressed { press: PressToken },
     /// A press judged against a HID++ diversion. Its release follows the
     /// press, even if the capture session ends in between.
     Diverted(DivertedPress),
@@ -212,7 +213,7 @@ enum PressPhase {
 impl PressPhase {
     fn disposition(&self) -> EventDisposition {
         match self {
-            Self::HeldAsGesture { .. } | Self::Suppressed => EventDisposition::Suppress,
+            Self::HeldAsGesture { .. } | Self::Suppressed { .. } => EventDisposition::Suppress,
             Self::Diverted(diverted) => diverted.disposition(),
             Self::Passthrough => EventDisposition::PassThrough,
         }
@@ -269,66 +270,113 @@ enum HoldAdmission {
     Refuse,
 }
 
+/// A button and the device attributed to its press. macOS's one tap thread
+/// sees every mouse, so two devices pressing the same button stay apart.
+type PressKey = (ButtonId, Option<EventDevice>);
+
 /// The [`PressPhase`] of every OS-hook button down on one callback thread.
 #[derive(Default)]
 struct ButtonPresses {
-    phases: HashMap<ButtonId, PressPhase>,
+    phases: HashMap<PressKey, PressPhase>,
 }
 
 impl ButtonPresses {
-    /// Record a press of `id` in `phase`, returning the phase it displaced,
-    /// which only a lost release leaves behind.
+    /// Record an unattributed press of `id`. Tests drive the machine without a
+    /// device; the hook itself calls [`Self::press_at`].
+    #[cfg(test)]
     fn press(&mut self, id: ButtonId, phase: PressPhase) -> Option<PressPhase> {
-        self.apply(id, PressEvent::Pressed(phase))
+        self.press_at(id, None, phase)
     }
 
-    /// Release `id`, returning the press it ends, or `None` for a stray release.
+    fn press_at(
+        &mut self,
+        id: ButtonId,
+        source: Option<&EventDevice>,
+        phase: PressPhase,
+    ) -> Option<PressPhase> {
+        self.apply((id, source.cloned()), PressEvent::Pressed(phase))
+    }
+
+    /// Release an unattributed press of `id`.
+    #[cfg(test)]
     fn release(&mut self, id: ButtonId) -> Option<PressPhase> {
-        self.apply(id, PressEvent::Released)
+        self.release_at(id, None)
+    }
+
+    fn release_at(&mut self, id: ButtonId, source: Option<&EventDevice>) -> Option<PressPhase> {
+        self.apply((id, source.cloned()), PressEvent::Released)
+    }
+
+    /// Drop `source`'s press of `id`. Used when that device's release can no
+    /// longer be recognized. A suppressed press carries its token in the phase.
+    fn take_source(&mut self, id: ButtonId, source: &EventDevice) -> Option<PressPhase> {
+        self.phases.remove(&(id, Some(source.clone())))
     }
 
     /// The OS interrupted capture: a hold ends without firing anything.
     fn interrupt(&mut self) {
-        self.phases.retain(|_, phase| {
-            matches!(
-                press_transition(Some(phase), PressEvent::CaptureInterrupted),
-                NextPhase::Keep
-            )
-        });
-    }
-
-    /// Apply `event` to `id`, returning the phase it ended or displaced.
-    fn apply(&mut self, id: ButtonId, event: PressEvent) -> Option<PressPhase> {
-        match press_transition(self.phases.get(&id), event) {
-            NextPhase::Keep => None,
-            NextPhase::Up => self.phases.remove(&id),
-            NextPhase::Enter(phase) => self.phases.insert(id, phase),
+        let ended: Vec<PressKey> = self
+            .phases
+            .iter()
+            .filter_map(|(key, phase)| {
+                let keep = matches!(
+                    press_transition(Some(phase), PressEvent::CaptureInterrupted),
+                    NextPhase::Keep
+                );
+                (!keep).then_some(key.clone())
+            })
+            .collect();
+        for key in ended {
+            self.phases.remove(&key);
         }
     }
 
-    /// Admit a gesture press of `id` to the hold. With several gesture buttons
-    /// the first live hold wins, so a second button cannot hijack accumulated
-    /// motion. The caller obtains a fresh [`PressToken`] only after this
-    /// admission step.
+    /// Apply `event` to `key`, returning the phase it ended or displaced.
+    fn apply(&mut self, key: PressKey, event: PressEvent) -> Option<PressPhase> {
+        match press_transition(self.phases.get(&key), event) {
+            NextPhase::Keep => None,
+            NextPhase::Up => self.phases.remove(&key),
+            NextPhase::Enter(phase) => self.phases.insert(key, phase),
+        }
+    }
+
+    #[cfg(test)]
+    fn admit_gesture(&mut self, id: ButtonId, now: Instant) -> HoldAdmission {
+        self.admit_from(id, None, now)
+    }
+
+    /// Admit a gesture press of `id` from `source` to the hold. With several
+    /// gesture buttons the first live hold wins, so a second button — or the
+    /// same button from another device — cannot hijack accumulated motion.
+    /// The caller obtains a fresh [`PressToken`] only after this admission step.
     ///
     /// Two presses recover a hold whose button-up was lost (nothing else ever
     /// clears it when the OS drops a release without an interrupt): a re-press
-    /// of the held button itself, whose new phase replaces the hold, and any
-    /// press once the hold has aged past [`HOLD_STALE_AFTER`], without which
-    /// every other gesture button would stay refused indefinitely.
-    fn admit_gesture(&mut self, id: ButtonId, now: Instant) -> HoldAdmission {
-        let other = self.phases.iter().find_map(|(&button, phase)| match phase {
-            PressPhase::HeldAsGesture { hold } if button != id => Some((button, hold)),
-            _ => None,
-        });
-        let Some((button, hold)) = other else {
+    /// of the held button by the same device, whose new phase replaces the
+    /// hold, and any press once the hold has aged past [`HOLD_STALE_AFTER`],
+    /// without which every other gesture button would stay refused indefinitely.
+    fn admit_from(
+        &mut self,
+        id: ButtonId,
+        source: Option<&EventDevice>,
+        now: Instant,
+    ) -> HoldAdmission {
+        let other = self
+            .phases
+            .iter()
+            .find_map(|(&(button, ref held), phase)| match phase {
+                PressPhase::HeldAsGesture { hold } if button != id || held.as_ref() != source => {
+                    Some((button, held.clone(), hold.press.clone(), hold.started_at))
+                }
+                _ => None,
+            });
+        let Some((button, held, stale, started_at)) = other else {
             return HoldAdmission::Begin;
         };
-        if now.saturating_duration_since(hold.started_at) < HOLD_STALE_AFTER {
+        if now.saturating_duration_since(started_at) < HOLD_STALE_AFTER {
             return HoldAdmission::Refuse;
         }
-        let stale = hold.press.clone();
-        self.phases.remove(&button);
+        self.phases.remove(&(button, held));
         HoldAdmission::Replace(stale)
     }
 
@@ -336,13 +384,13 @@ impl ButtonPresses {
     /// its exact press token and held button. Returns `None` while still too
     /// short, already fired, or not holding.
     fn accumulate(&mut self, dx: i32, dy: i32) -> Option<(PressToken, ButtonId, GestureDirection)> {
-        let (button, hold) = self
-            .phases
-            .iter_mut()
-            .find_map(|(&button, phase)| match phase {
-                PressPhase::HeldAsGesture { hold } => Some((button, hold)),
-                _ => None,
-            })?;
+        let (button, hold) =
+            self.phases
+                .iter_mut()
+                .find_map(|(&(button, _), phase)| match phase {
+                    PressPhase::HeldAsGesture { hold } => Some((button, hold)),
+                    _ => None,
+                })?;
         hold.swipe
             .accumulate(dx, dy)
             .map(|dir| (hold.press.clone(), button, dir))
@@ -434,18 +482,38 @@ fn handle_button(
     id: ButtonId,
     pressed: bool,
     device: Option<&EventDevice>,
+    invalidated_sources: &[EventDevice],
     hooks: &SharedHookMaps,
     dispatcher: &ActionDispatcher,
     capture_safari_pid: impl FnOnce() -> Option<i32>,
 ) -> EventDisposition {
     // Primary L/R always pass through (suppressing them would brick the mouse).
-    if !id.is_os_hook_button() || !button_source_may_remap(id, device) {
+    if !id.is_os_hook_button() {
+        return EventDisposition::PassThrough;
+    }
+    // An attributed press can lose its attribution mid-press (its holder became
+    // unreadable, was unplugged, or its release was ambiguous). The release that
+    // would end that press never arrives as that device's, so cancel only that
+    // device's hold or binding.
+    for source in invalidated_sources {
+        let phase = PRESSES.with_borrow_mut(|presses| presses.take_source(id, source));
+        match phase {
+            Some(PressPhase::HeldAsGesture { hold }) => {
+                dispatcher.cancel_stale_hook_press(&hold.press);
+            }
+            Some(PressPhase::Suppressed { press }) => {
+                dispatcher.cancel_stale_hook_press(&press);
+            }
+            _ => {}
+        }
+    }
+    if !button_source_may_remap(id, device) {
         return EventDisposition::PassThrough;
     }
     if !pressed {
         // Drop the PRESSES borrow before any queueing (re-entrancy freeze hazard).
-        let released = PRESSES.with_borrow_mut(|presses| presses.release(id));
-        return end_press(id, released, hooks, dispatcher);
+        let released = PRESSES.with_borrow_mut(|presses| presses.release_at(id, device));
+        return end_press(id, device, released, hooks, dispatcher);
     }
     // `try_read` only: a blocking read on the tap thread freezes every pointer
     // event while a config rebuild holds the write lock. Fail open if unavailable.
@@ -463,6 +531,7 @@ fn handle_button(
         Some(diverted) => PressPhase::Diverted(diverted),
         None => start_press(
             id,
+            device,
             binding,
             is_gesture,
             ActionDispatchTarget::for_pointer(pointer, capture_safari_pid),
@@ -471,13 +540,13 @@ fn handle_button(
     };
     let disposition = phase.disposition();
     // A lifecycle the runtime accepted for this press replaces a lost one on
-    // the same button. Any other press must end a displaced hold's lifecycle
-    // itself, or a shortcut it holds stays down.
+    // the same button from the same device. Any other press must end a
+    // displaced hold's lifecycle itself, or a shortcut it holds stays down.
     let restarted = matches!(
         phase,
-        PressPhase::HeldAsGesture { .. } | PressPhase::Suppressed
+        PressPhase::HeldAsGesture { .. } | PressPhase::Suppressed { .. }
     );
-    let displaced = PRESSES.with_borrow_mut(|presses| presses.press(id, phase));
+    let displaced = PRESSES.with_borrow_mut(|presses| presses.press_at(id, device, phase));
     if !restarted && let Some(PressPhase::HeldAsGesture { hold }) = displaced {
         dispatcher.cancel_stale_hook_press(&hold.press);
     }
@@ -488,39 +557,39 @@ fn handle_button(
 /// enters.
 fn start_press(
     id: ButtonId,
+    device: Option<&EventDevice>,
     binding: Option<Binding>,
     is_gesture: bool,
     target: ActionDispatchTarget,
     dispatcher: &ActionDispatcher,
 ) -> PressPhase {
     if is_gesture {
-        // A refused admission — a second gesture button pressed mid-hold —
-        // falls through to the single-action path: the first hold wins and
-        // this press still means its plain click.
+        // A refused admission — a second gesture button, or the same button
+        // from another device, pressed mid-hold — falls through to the
+        // single-action path: the first hold wins and this press still means
+        // its plain click.
         let now = Instant::now();
-        match PRESSES.with_borrow_mut(|presses| presses.admit_gesture(id, now)) {
+        match PRESSES.with_borrow_mut(|presses| presses.admit_from(id, device, now)) {
             HoldAdmission::Refuse => {}
             admission => {
                 if let HoldAdmission::Replace(stale) = &admission {
                     dispatcher.cancel_stale_hook_press(stale);
                 }
-                return dispatcher.try_hook_button_down(id, None, target).map_or(
-                    PressPhase::Passthrough,
-                    |press| PressPhase::HeldAsGesture {
+                return dispatcher
+                    .try_hook_button_down(device, id, None, target)
+                    .map_or(PressPhase::Passthrough, |press| PressPhase::HeldAsGesture {
                         hold: GestureHold::new(press, now),
-                    },
-                );
+                    });
             }
         }
     }
-    let accepted = binding.is_some_and(|binding| {
-        !binding_is_native_click(id, &binding)
-            && dispatcher
-                .try_hook_button_down(id, Some(&binding), target)
-                .is_some()
+    let accepted = binding.and_then(|binding| {
+        (!binding_is_native_click(id, &binding))
+            .then(|| dispatcher.try_hook_button_down(device, id, Some(&binding), target))
+            .flatten()
     });
-    if accepted {
-        PressPhase::Suppressed
+    if let Some(press) = accepted {
+        PressPhase::Suppressed { press }
     } else {
         PressPhase::Passthrough
     }
@@ -530,6 +599,7 @@ fn start_press(
 /// press's disposition and end the lifecycle the runtime accepted for it.
 fn end_press(
     id: ButtonId,
+    device: Option<&EventDevice>,
     released: Option<PressPhase>,
     hooks: &SharedHookMaps,
     dispatcher: &ActionDispatcher,
@@ -550,10 +620,10 @@ fn end_press(
                     dispatcher.try_dispatch_while_pressed(&press, &action);
                 }
             }
-            dispatcher.try_hook_button_up(id);
+            dispatcher.try_hook_button_up(device, id);
         }
-        PressPhase::Suppressed => {
-            dispatcher.try_hook_button_up(id);
+        PressPhase::Suppressed { .. } => {
+            dispatcher.try_hook_button_up(device, id);
         }
         PressPhase::Diverted(_) | PressPhase::Passthrough => {}
     }
@@ -687,10 +757,12 @@ pub fn start(
                     id,
                     pressed,
                     device,
+                    invalidated_sources,
                 } => handle_button(
                     id,
                     pressed,
                     device.as_ref(),
+                    &invalidated_sources,
                     &hooks,
                     &dispatcher,
                     openlogi_hook::frontmost_safari_pid,
