@@ -411,6 +411,16 @@ impl Runtime {
                     });
                 });
             }
+            ipc::GuiUpdate::MicGainWritten { key, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| state.apply_mic_gain_written(&key, result));
+                });
+            }
+            ipc::GuiUpdate::MicMuteWritten { key, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| state.apply_mic_mute_written(&key, result));
+                });
+            }
             ipc::GuiUpdate::ForceSensingWritten {
                 key,
                 write,

@@ -156,7 +156,7 @@ impl DetailTab {
         if record.light_capabilities.is_some() {
             tabs.push(Self::Light);
         }
-        if caps.sidetone {
+        if caps.sidetone || caps.mic_gain || caps.mic_mute {
             tabs.push(Self::Audio);
         }
         tabs.push(Self::Device);
@@ -395,6 +395,7 @@ impl AppView {
             | StateEvent::ReportRateChanged(_)
             | StateEvent::PointerSpeedChanged(_)
             | StateEvent::SidetoneChanged(_)
+            | StateEvent::MicrophoneChanged(_)
             | StateEvent::ForceSensingChanged(_)
             | StateEvent::DeviceRemovalFailed { .. }
             | StateEvent::StalePairingRemovalFailed { .. }

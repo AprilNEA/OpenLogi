@@ -43,7 +43,7 @@ pub use light::LightCommandStatus;
 pub(crate) use load::Load;
 pub use load::{
     BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
-    PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
+    MicGainLoad, MicMuteLoad, PointerSpeedLoad, ReportRateLoad, SmartShiftLoad,
 };
 pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 
@@ -96,6 +96,7 @@ mod inventory;
 mod light;
 mod lighting;
 mod load;
+mod microphone;
 mod onboard;
 mod os_layout;
 mod pointer;
@@ -237,6 +238,7 @@ impl AppState {
             state.load_current::<openlogi_core::hid::ReportRateInfo>(cx);
             state.load_current::<openlogi_core::hid::PointerSpeed>(cx);
             state.load_current::<openlogi_core::hid::SidetoneLevel>(cx);
+            state.load_current_microphone(cx);
             state.load_current::<openlogi_core::hid::ForceSensingInfo>(cx);
             state.load_current::<openlogi_core::hid::BacklightState>(cx);
             state.load_current::<openlogi_core::hid::EasySwitchHosts>(cx);

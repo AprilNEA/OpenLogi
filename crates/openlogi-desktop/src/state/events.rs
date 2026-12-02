@@ -52,6 +52,8 @@ pub(crate) enum StateEvent {
     ReportRateChanged(ConfigKey),
     PointerSpeedChanged(ConfigKey),
     SidetoneChanged(ConfigKey),
+    /// The microphone's gain or mute read landed or changed.
+    MicrophoneChanged(ConfigKey),
     ForceSensingChanged(ConfigKey),
     BacklightChanged(ConfigKey),
     EasySwitchChanged(ConfigKey),
@@ -88,6 +90,7 @@ impl StateEvent {
             | Self::ReportRateChanged(key)
             | Self::PointerSpeedChanged(key)
             | Self::SidetoneChanged(key)
+            | Self::MicrophoneChanged(key)
             | Self::ForceSensingChanged(key)
             | Self::BacklightChanged(key)
             | Self::EasySwitchChanged(key)
@@ -236,6 +239,7 @@ impl AppState {
             | StateEvent::ReportRateChanged(_)
             | StateEvent::PointerSpeedChanged(_)
             | StateEvent::SidetoneChanged(_)
+            | StateEvent::MicrophoneChanged(_)
             | StateEvent::ForceSensingChanged(_)
             | StateEvent::BacklightChanged(_)
             | StateEvent::EasySwitchChanged(_)

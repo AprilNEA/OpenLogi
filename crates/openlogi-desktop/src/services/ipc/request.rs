@@ -18,7 +18,7 @@ use std::pin::Pin;
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, HostSlot, LightCommand, OnboardState,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, HostSlot, LightCommand, MicGain, OnboardState,
     PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
     WriteError,
 };
@@ -360,6 +360,57 @@ impl Request for SetSidetone {
         let _ = updates.send(GuiUpdate::SidetoneWritten {
             key: self.key,
             write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Write a microphone's input gain now, answered as
+/// [`GuiUpdate::MicGainWritten`] with the gain the microphone confirms.
+pub struct SetMicGain {
+    pub route: DeviceRoute,
+    pub gain: MicGain,
+    pub key: DeviceKey,
+}
+
+impl Request for SetMicGain {
+    type Answer = Result<MicGain, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mic_gain(context::current(), self.route.clone(), self.gain)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::MicGainWritten {
+            key: self.key,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Mute or unmute a microphone now, answered as
+/// [`GuiUpdate::MicMuteWritten`] with the state the microphone confirms.
+pub struct SetMicMute {
+    pub route: DeviceRoute,
+    /// `true` mutes the microphone.
+    pub mute: bool,
+    pub key: DeviceKey,
+}
+
+impl Request for SetMicMute {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mic_mute(context::current(), self.route.clone(), self.mute)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::MicMuteWritten {
+            key: self.key,
             result: or_unavailable(outcome),
         });
     }
@@ -1007,6 +1058,8 @@ read_requests! {
     ReadReportRate: ReportRateInfo => read_report_rate,
     ReadPointerSpeed: PointerSpeed => read_pointer_speed,
     ReadSidetone: SidetoneLevel => read_sidetone,
+    ReadMicGain: MicGain => read_mic_gain,
+    ReadMicMute: bool => read_mic_mute,
     ReadForceSensing: ForceSensingInfo => read_force_sensing,
     ReadBacklight: BacklightState => read_backlight,
     ReadEasySwitchHosts: EasySwitchHosts => read_easy_switch_hosts,
@@ -1064,6 +1117,8 @@ commands! {
     SetReportRate,
     SetPointerSpeed,
     SetSidetone,
+    SetMicGain,
+    SetMicMute,
     SetForceSensing,
     SetBacklight,
     RenameEasySwitchHost,
@@ -1073,6 +1128,8 @@ commands! {
     ReadReportRate,
     ReadPointerSpeed,
     ReadSidetone,
+    ReadMicGain,
+    ReadMicMute,
     ReadForceSensing,
     ReadBacklight,
     ReadEasySwitchHosts,

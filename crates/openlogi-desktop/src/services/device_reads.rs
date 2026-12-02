@@ -11,7 +11,7 @@ use std::time::Duration;
 use gpui::{Context, Subscription};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, HostSlot, OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel,
+    ForceSensingInfo, HostSlot, MicGain, OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel,
     SmartShiftStatus, WriteError,
 };
 use swr_core::{
@@ -23,7 +23,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::ipc::{
     Command, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
-    ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
+    ReadMicGain, ReadMicMute, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone,
+    ReadSmartShift,
 };
 use crate::state::{
     AppState, ConfigKey, DeviceRecord, HostRenameRefusal, Load, StateEvent, WriteId, WriteTracker,
@@ -266,6 +267,60 @@ impl DeviceSetting for SidetoneLevel {
     }
 }
 
+impl DeviceSetting for MicGain {
+    const KIND: &'static str = "mic-gain";
+    type Writes = ();
+
+    fn supported(record: &DeviceRecord) -> bool {
+        record.capabilities.is_some_and(|caps| caps.mic_gain)
+    }
+
+    fn reads(reads: &DeviceReads) -> &Reads<Self> {
+        &reads.mic_gain
+    }
+
+    fn reads_mut(reads: &mut DeviceReads) -> &mut Reads<Self> {
+        &mut reads.mic_gain
+    }
+
+    fn request(route: DeviceRoute, reply: Reply<Self>) -> Command {
+        ReadMicGain { route, reply }.into()
+    }
+
+    fn changed(key: DeviceKey) -> StateEvent {
+        StateEvent::MicrophoneChanged(key)
+    }
+}
+
+/// Whether a microphone is muted, the one setting a device answers with a bare
+/// `bool`.
+pub(crate) type MicMute = bool;
+
+impl DeviceSetting for MicMute {
+    const KIND: &'static str = "mic-mute";
+    type Writes = ();
+
+    fn supported(record: &DeviceRecord) -> bool {
+        record.capabilities.is_some_and(|caps| caps.mic_mute)
+    }
+
+    fn reads(reads: &DeviceReads) -> &Reads<Self> {
+        &reads.mic_mute
+    }
+
+    fn reads_mut(reads: &mut DeviceReads) -> &mut Reads<Self> {
+        &mut reads.mic_mute
+    }
+
+    fn request(route: DeviceRoute, reply: Reply<Self>) -> Command {
+        ReadMicMute { route, reply }.into()
+    }
+
+    fn changed(key: DeviceKey) -> StateEvent {
+        StateEvent::MicrophoneChanged(key)
+    }
+}
+
 impl DeviceSetting for ForceSensingInfo {
     const KIND: &'static str = "force-sensing";
     type Writes = ();
@@ -408,6 +463,8 @@ pub(crate) struct DeviceReads {
     report_rate: Reads<ReportRateInfo>,
     pointer_speed: Reads<PointerSpeed>,
     sidetone: Reads<SidetoneLevel>,
+    mic_gain: Reads<MicGain>,
+    mic_mute: Reads<MicMute>,
     force_sensing: Reads<ForceSensingInfo>,
     backlight: Reads<BacklightState>,
     easy_switch: Reads<EasySwitchHosts>,
@@ -477,8 +534,8 @@ impl BacklightWrites {
 macro_rules! for_each_setting {
     ($setting:ident => $body:expr) => {
         for_each_setting!(@ $setting $body;
-            DpiInfo SmartShiftStatus FnLockState ReportRateInfo PointerSpeed
-            SidetoneLevel ForceSensingInfo BacklightState EasySwitchHosts OnboardState)
+            DpiInfo SmartShiftStatus FnLockState ReportRateInfo PointerSpeed SidetoneLevel
+            MicGain MicMute ForceSensingInfo BacklightState EasySwitchHosts OnboardState)
     };
     (@ $setting:ident $body:expr; $($read:ident)*) => {
         $({
@@ -702,6 +759,8 @@ impl DeviceReads {
         }
         self.refresh::<FnLockState>(key);
         self.refresh::<SidetoneLevel>(key);
+        self.refresh::<MicGain>(key);
+        self.refresh::<MicMute>(key);
         self.refresh::<ReportRateInfo>(key);
         self.refresh::<PointerSpeed>(key);
         self.refresh::<ForceSensingInfo>(key);

@@ -177,6 +177,7 @@ impl AppState {
             self.retry_failed_reads(key);
             self.pointer.refused_pointer_speeds.remove(key);
             self.pointer.refused_force_sensing.remove(key);
+            self.microphone_reconnected(key);
         }
         for key in &disable_keys_invalidated {
             self.invalidate_disable_keys(key);
