@@ -698,6 +698,8 @@ mod tests {
             "action-ring-preview-disc",
             "action-ring-preview-cell",
         ];
+        // The slots render localized captions.
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
         cx.update(gpui_kit::init);
         install_app_state(cx);
         for theme in ActionRingTheme::ALL {
