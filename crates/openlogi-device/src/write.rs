@@ -34,6 +34,7 @@ mod hires_wheel;
 mod key_display;
 mod lighting;
 mod litra;
+mod microphone;
 mod onboard;
 mod os_layout;
 mod pointer_scaling;
@@ -90,13 +91,17 @@ pub use litra::{
     encode_command as encode_litra_command, find_litra, litra_model_for_route, matches_litra,
     read_state as read_litra_state, watch as watch_litra,
 };
+pub use microphone::{
+    get_mic_gain, get_mic_gain_on, get_mic_mute, get_mic_mute_on, set_mic_gain, set_mic_gain_on,
+    set_mic_mute, set_mic_mute_on,
+};
 pub use onboard::{get_onboard, get_onboard_on};
 pub use openlogi_core::hid::{DisableKeysMask, DisableKeysState};
 pub use openlogi_core::hid::{
     EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind,
 };
 pub use openlogi_core::hid::{
-    ForceSensingInfo, PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel,
+    ForceSensingInfo, MicGain, PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel,
 };
 pub use os_layout::{HostOs, OsLayoutOutcome, OsVersion, keep_os_layout_on};
 pub use pointer_scaling::{
