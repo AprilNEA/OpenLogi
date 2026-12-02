@@ -16,7 +16,7 @@ use gpui::{
 };
 use openlogi_core::binding::{Action, ActionRingSize, ActionRingSlot};
 use openlogi_ipc::ActionRingInvocation;
-use openlogi_ui::action_icons::RING_CANCEL_ICON;
+use openlogi_ui::action_icons::{RING_CANCEL_ICON, ring_slot_image};
 use openlogi_ui::color::{self, neutral};
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -478,18 +478,12 @@ impl ActiveRing {
                         slot.bg(colors.slot)
                     }
                 })
-                .child(match &presentation.glyph {
-                    Some(text) => div()
-                        .text_size(px(glyph_size))
-                        .text_color(glyph)
-                        .child(text.clone())
-                        .into_any_element(),
-                    None => svg()
-                        .path(icon_path)
-                        .size(px(glyph_size))
-                        .text_color(glyph)
-                        .into_any_element(),
-                })
+                .child(ring_slot_image(
+                    presentation.glyph.as_deref(),
+                    icon_path,
+                    px(glyph_size),
+                    glyph,
+                ))
                 .into_any_element(),
         )
     }
