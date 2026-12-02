@@ -8,6 +8,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::{
     LazyLock, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -527,13 +529,45 @@ pub(super) fn run_shell_command(cmd: &str) {
 /// this wait.
 const UINPUT_SETTLE: std::time::Duration = std::time::Duration::from_millis(1200);
 
-static VIRTUAL_INPUT: LazyLock<Option<Mutex<VirtualDevice>>> = LazyLock::new(|| {
-    let device = build()
-        .map_err(|e| tracing::warn!("failed to create uinput action device: {e}"))
-        .ok()?;
-    std::thread::sleep(UINPUT_SETTLE);
-    Some(Mutex::new(device))
-});
+/// Shared action-injector uinput device. Failed creation stays retryable so
+/// early [`prepare_device`] before udev access does not block a later action.
+struct ActionDevice {
+    slot: Mutex<Option<Mutex<VirtualDevice>>>,
+    init: Mutex<()>,
+}
+
+impl ActionDevice {
+    const fn new() -> Self {
+        Self {
+            slot: Mutex::new(None),
+            init: Mutex::new(()),
+        }
+    }
+
+    fn ensure_ready(&self) -> bool {
+        if self.slot.lock().is_ok_and(|guard| guard.is_some()) {
+            return true;
+        }
+        let Ok(_init) = self.init.lock() else {
+            return false;
+        };
+        if self.slot.lock().is_ok_and(|guard| guard.is_some()) {
+            return true;
+        }
+        let Some(device) = create_settled_device() else {
+            return false;
+        };
+        if let Ok(mut guard) = self.slot.lock() {
+            if guard.is_none() {
+                *guard = Some(Mutex::new(device));
+            }
+            return guard.is_some();
+        }
+        false
+    }
+}
+
+static VIRTUAL_INPUT: ActionDevice = ActionDevice::new();
 
 #[rustfmt::skip]
 const KEY_CAPABILITIES: &[KeyCode] = &[
@@ -584,6 +618,39 @@ const KEY_CAPABILITIES: &[KeyCode] = &[
     KeyCode::BTN_SIDE, KeyCode::BTN_EXTRA,
 ];
 
+#[cfg(test)]
+pub(super) static TEST_BUILD_FAILURES: AtomicUsize = AtomicUsize::new(0);
+
+fn create_settled_device() -> Option<VirtualDevice> {
+    #[cfg(test)]
+    if test_simulate_build_failure() {
+        tracing::warn!("failed to create uinput action device: access denied (test)");
+        return None;
+    }
+    let device = build()
+        .map_err(|e| tracing::warn!("failed to create uinput action device: {e}"))
+        .ok()?;
+    std::thread::sleep(UINPUT_SETTLE);
+    Some(device)
+}
+
+#[cfg(test)]
+fn test_simulate_build_failure() -> bool {
+    TEST_BUILD_FAILURES
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        .is_ok()
+}
+
+#[cfg(test)]
+pub(super) fn ensure_action_device_for_test() -> bool {
+    VIRTUAL_INPUT.ensure_ready()
+}
+
+#[cfg(test)]
+pub(super) fn action_device_is_ready_for_test() -> bool {
+    VIRTUAL_INPUT.slot.lock().is_ok_and(|guard| guard.is_some())
+}
+
 fn build() -> io::Result<VirtualDevice> {
     let mut keys = AttributeSet::<KeyCode>::default();
     for &k in KEY_CAPABILITIES {
@@ -614,32 +681,46 @@ fn build() -> io::Result<VirtualDevice> {
 /// picked it up before the first action. A press that lands first waits for
 /// the settle instead of being dropped.
 pub(super) fn prepare_device() {
-    force_on_worker(&VIRTUAL_INPUT);
+    spawn_on_uinput_worker(|| {
+        let _ = VIRTUAL_INPUT.ensure_ready();
+    });
 }
 
-fn force_on_worker<T: Send + Sync>(cell: &'static LazyLock<T>) {
+fn spawn_on_uinput_worker(work: impl FnOnce() + Send + 'static) {
     if let Err(e) = std::thread::Builder::new()
         .name("openlogi-uinput".into())
-        .spawn(move || {
-            LazyLock::force(cell);
-        })
+        .spawn(work)
     {
         tracing::warn!("could not create the uinput action device early: {e}");
     }
 }
 
+#[cfg(test)]
+fn force_on_worker<T: Send + Sync>(cell: &'static LazyLock<T>) {
+    spawn_on_uinput_worker(move || {
+        LazyLock::force(cell);
+    });
+}
+
 fn emit(events: &[InputEvent]) {
-    if let Some(m) = &*VIRTUAL_INPUT {
-        if let Ok(mut guard) = m.lock() {
-            if let Err(e) = guard.emit(events) {
-                tracing::warn!("uinput action emit failed: {e}");
-            }
-        } else {
-            tracing::warn!("uinput action device mutex poisoned");
+    if !VIRTUAL_INPUT.ensure_ready() {
+        tracing::debug!("uinput action device unavailable — action skipped");
+        return;
+    }
+    let Ok(slot) = VIRTUAL_INPUT.slot.lock() else {
+        tracing::warn!("uinput action device mutex poisoned");
+        return;
+    };
+    let Some(m) = slot.as_ref() else {
+        tracing::debug!("uinput action device unavailable — action skipped");
+        return;
+    };
+    if let Ok(mut guard) = m.lock() {
+        if let Err(e) = guard.emit(events) {
+            tracing::warn!("uinput action emit failed: {e}");
         }
     } else {
-        // Device creation failed at init; already logged once in LazyLock.
-        tracing::debug!("uinput action device unavailable — action skipped");
+        tracing::warn!("uinput action device mutex poisoned");
     }
 }
 
@@ -785,16 +866,19 @@ fn push_scroll_axes(
 /// be created or if the node hasn't appeared yet (udev typically creates it
 /// within a few milliseconds of the `ioctl`).
 pub(super) fn device_node() -> Option<std::path::PathBuf> {
-    // Touch the LazyLock to force initialisation.
-    let _ = &*VIRTUAL_INPUT;
+    if !VIRTUAL_INPUT.ensure_ready() {
+        return None;
+    }
     // Give udev a moment to create the /dev node.
     std::thread::sleep(std::time::Duration::from_millis(150));
-    if let Some(m) = &*VIRTUAL_INPUT
-        && let Ok(mut guard) = m.lock()
-    {
-        return guard.enumerate_dev_nodes_blocking().ok()?.flatten().next();
-    }
-    None
+    let Ok(slot) = VIRTUAL_INPUT.slot.lock() else {
+        return None;
+    };
+    let m = slot.as_ref()?;
+    let Ok(mut guard) = m.lock() else {
+        return None;
+    };
+    guard.enumerate_dev_nodes_blocking().ok()?.flatten().next()
 }
 
 /// Convert a [`KeyCombo`] modifier bitmask
@@ -1727,6 +1811,7 @@ pub(super) fn launch_program(target: &str) -> bool {
 mod tests {
     use std::path::Path;
     use std::process::Command;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use evdev::{KeyCode, RelativeAxisCode};
     use openlogi_core::binding::{HeldKeys, KeyCombo, KeyboardUsage, NativeAction, Shortcut};
@@ -2613,20 +2698,37 @@ mod tests {
         }
     }
 
+    static UINPUT_WORKER_WAITING: AtomicBool = AtomicBool::new(false);
+    static UINPUT_WORKER_RELEASE: AtomicBool = AtomicBool::new(false);
+    static BUILT_ON: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        UINPUT_WORKER_WAITING.store(true, Ordering::SeqCst);
+        while !UINPUT_WORKER_RELEASE.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::thread::current().name().unwrap_or_default().to_owned()
+    });
+
     #[test]
     fn the_action_device_is_created_off_the_caller_thread() {
         // The agent prepares the device at startup (#2694): the settle wait must
         // run on a worker, never on the thread that asked for it.
-        static BUILT_ON: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            std::thread::current().name().unwrap_or_default().to_owned()
-        });
+        UINPUT_WORKER_RELEASE.store(false, Ordering::SeqCst);
+        UINPUT_WORKER_WAITING.store(false, Ordering::SeqCst);
         let start = std::time::Instant::now();
         force_on_worker(&BUILT_ON);
+        let wait_deadline = start + std::time::Duration::from_secs(5);
+        while !UINPUT_WORKER_WAITING.load(Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < wait_deadline,
+                "the uinput worker never started"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         assert!(
-            start.elapsed() < std::time::Duration::from_millis(200),
+            std::sync::LazyLock::get(&BUILT_ON).is_none(),
             "the caller waited for the device"
         );
+        UINPUT_WORKER_RELEASE.store(true, Ordering::SeqCst);
         let deadline = start + std::time::Duration::from_secs(5);
         while std::sync::LazyLock::get(&BUILT_ON).is_none() {
             assert!(
@@ -2636,5 +2738,24 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_eq!(*BUILT_ON, "openlogi-uinput");
+    }
+
+    #[test]
+    fn failed_device_preparation_is_retried_after_access() {
+        use std::sync::atomic::Ordering;
+
+        use super::{
+            TEST_BUILD_FAILURES, action_device_is_ready_for_test, ensure_action_device_for_test,
+        };
+
+        TEST_BUILD_FAILURES.store(1, Ordering::SeqCst);
+        assert!(!ensure_action_device_for_test());
+        assert!(!action_device_is_ready_for_test());
+
+        if !Path::new("/dev/uinput").exists() {
+            return;
+        }
+        assert!(ensure_action_device_for_test());
+        assert!(action_device_is_ready_for_test());
     }
 }
