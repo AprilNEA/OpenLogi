@@ -233,9 +233,17 @@ Common device fields are:
   choose it from Recent applications to use the identifier the agent observed.
   Identifiers differ between platforms, so a profile keyed by one of them does
   not match on another. Key the profile `app:<alias>` instead to share it
-  across platforms (see [Application aliases](#application-aliases)). An
-  overlay holds one action per button; gesture-direction maps live in
-  `bindings`
+  across platforms (see [Application aliases](#application-aliases)). On Linux,
+  X11, XWayland, GNOME, and KDE Plasma all report `WM_CLASS` (Plasma reads
+  KWin's `resourceClass`). GNOME needs its
+  [companion extension](../crates/openlogi-hook/gnome-shell-extension/README.md).
+  KDE Plasma needs the
+  [companion KWin script](../crates/openlogi-hook/kwin-script/README.md); without
+  it, and on any other Wayland compositor, only XWayland windows match and a
+  native Wayland window has no per-app profile. wlroots compositors (sway,
+  Hyprland) report the xdg-shell `app_id` instead, which does not match a
+  `WM_CLASS` key. An overlay holds one action per button; gesture-direction
+  maps live in `bindings`
 - `gshift_bindings` for G-series mice: the G-Shift layer, one action per
   button, for example `G7 = "Copy"`. While a button bound to `GShift` is held,
   a button in this layer runs its layer action; a button the layer leaves out
@@ -610,6 +618,16 @@ GestureButton = { TapKeyHoldingModifiers = "Cmd+Tab" }
 MiddleClick = { OpenApplication = { path = "~/Downloads", display_name = "Downloads" } }
 DpiToggle = { short = "ShowDesktop", long = "MissionControl" }
 ```
+
+In the desktop app, `CustomShortcut` can also be bound directly without editing
+`config.toml`: select a key in a keyboard's **Keys** tab and choose **Power
+User → Custom Shortcut** in the inspector, or select an **Actions Ring** slot
+and choose **Custom Shortcut**. Both editors accept the `Modifier+Key` (or
+single-key) chord syntax below — such as `Cmd+Shift+P`, `Ctrl+Alt+T`,
+`Super+End`, or `PageUp`. The keyboard editor shows an inline error on Save
+for bare modifiers (such as `Ctrl+Shift`) or unrecognised key names and keeps
+the draft open. The Actions Ring editor uses **Add** and leaves invalid input
+unchanged without showing an error.
 
 On Linux, `OpenApplication` decides how to run `path` in this order:
 

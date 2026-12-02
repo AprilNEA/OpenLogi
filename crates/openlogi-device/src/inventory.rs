@@ -17,7 +17,7 @@ use crate::ChannelRegistry;
 use crate::backend::{BackendError, HidBackend, NodeId, NodeInfo};
 use crate::channel::route::{DeviceRoute, find_receiver};
 use crate::pairing::ReceiverIdentityCache;
-use ledger::{NodeLedger, SettledNode};
+use ledger::{ChannelAction, NodeLedger, SettledNode};
 
 mod cache;
 mod channel_cache;
@@ -155,6 +155,7 @@ fn settle_probe<Node: Eq + Hash + Clone>(
     match verdict {
         ProbeVerdict::Deferred => ledger.defer(node),
         ProbeVerdict::AliveButIncomplete => ledger.settle_arrival_replay_failure(node),
+        ProbeVerdict::Partial => ledger.settle_incomplete(node, inventory),
         verdict => ledger.settle(node, verdict.is_healthy(), inventory),
     }
 }
@@ -167,7 +168,7 @@ fn settle_unhealthy_node<Node: Eq + Hash + Clone>(
 ) -> Option<DeviceInventory> {
     *all_complete = false;
     *all_healthy = false;
-    ledger.settle(node, false, None).inventory
+    ledger.settle_without_channel(node).inventory
 }
 
 /// Enumerate all Logitech HID++ receivers visible to the current process and
@@ -709,12 +710,12 @@ impl Enumerator {
             // really is dead times out again on the repair pass and is replaced
             // then, with the ledger replaying its last-good inventory
             // meanwhile, so nothing disappears from the GUI in between.
-            if settled.evict_channel {
+            if let ChannelAction::Retire(retirement) = settled.channel {
                 if let Some(registry) = &self.registry {
                     registry.remove_node(&node);
                 }
                 if self.channels.evict(&node) {
-                    self.ledger.record_eviction(&node);
+                    self.ledger.record_eviction(&node, retirement);
                     warn!("node probe keeps failing — retiring its channel before reopen");
                 }
             } else if let Some(registry) = &self.registry {
