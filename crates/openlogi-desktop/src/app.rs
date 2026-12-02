@@ -156,7 +156,12 @@ impl DetailTab {
         if record.light_capabilities.is_some() {
             tabs.push(Self::Light);
         }
-        if caps.sidetone || caps.mic_gain || caps.mic_mute {
+        if caps.sidetone
+            || caps.mic_gain
+            || caps.mic_mute
+            || caps.headphone_volume
+            || caps.mic_pattern
+        {
             tabs.push(Self::Audio);
         }
         tabs.push(Self::Device);

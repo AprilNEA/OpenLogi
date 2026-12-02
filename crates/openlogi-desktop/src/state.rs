@@ -43,7 +43,8 @@ pub use light::LightCommandStatus;
 pub(crate) use load::Load;
 pub use load::{
     BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
-    MicGainLoad, MicMuteLoad, PointerSpeedLoad, ReportRateLoad, SmartShiftLoad,
+    HeadphoneVolumeLoad, MicGainLoad, MicMuteLoad, MicPatternLoad, PointerSpeedLoad,
+    ReportRateLoad, SmartShiftLoad,
 };
 pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 

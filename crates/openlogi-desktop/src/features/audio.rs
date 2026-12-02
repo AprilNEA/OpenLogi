@@ -1,8 +1,9 @@
 //! Sidetone plays the microphone back into the earcups, so the wearer hears
 //! their own voice. Its slider runs from 0 % (off) to 100 %, as HID++ `0x8300`
-//! documents. A microphone's gain slider runs from 0 % to 100 % too
-//! (`0x8360`), and its mute (`0x8370`) is a switch. The device keeps each
-//! value itself, so nothing is saved.
+//! documents. A microphone's gain slider (field 1 of `0x8370`) and headphone
+//! volume slider (`0x8360`) run from 0 % to 100 % too, its mute (field 0 of
+//! `0x8370`) is a switch, and its polar pattern (`0x8330`) is a segmented
+//! control. The device keeps each value itself, so nothing is saved.
 
 use std::sync::Arc;
 
@@ -11,15 +12,20 @@ use gpui::{
     AnyElement, App, Context, IntoElement, ParentElement, Render, SharedString, Styled,
     Subscription, Window, div,
 };
-use gpui_kit::component::{Selectable as _, slider::Slider, v_flex};
-use openlogi_core::hid::{MicGain, SidetoneLevel};
+use gpui_kit::component::{
+    Selectable as _,
+    button::{Button, ButtonGroup},
+    slider::Slider,
+    v_flex,
+};
+use openlogi_core::hid::{HeadphoneVolume, MicGain, MicPattern, SidetoneLevel};
 
 use crate::state::{AppState, ConfigKey, Load, StateEvent, StateEvents};
 use crate::ui::commit_slider::{DeviceSlider, SliderRange, SliderUnit};
 use crate::ui::components::{Toggle, toggle_row};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::status::{retry_line, status_line};
-use crate::ui::theme::{self, Palette, Typography as _};
+use crate::ui::theme::{self, Palette, SelectableStyle as _, Typography as _};
 
 /// The Audio tab's icon, from the shared action-icon set.
 pub const AUDIO_ICON: &str = "action-icons/volume-2.svg";
@@ -28,6 +34,7 @@ pub const AUDIO_ICON: &str = "action-icons/volume-2.svg";
 pub struct AudioPanel {
     sidetone: Option<DeviceSlider<SidetoneLevel>>,
     mic_gain: Option<DeviceSlider<MicGain>>,
+    headphone_volume: Option<DeviceSlider<HeadphoneVolume>>,
     _state_obs: Subscription,
 }
 
@@ -42,6 +49,7 @@ impl AudioPanel {
         Self {
             sidetone: None,
             mic_gain: None,
+            headphone_volume: None,
             _state_obs: state_obs,
         }
     }
@@ -53,6 +61,8 @@ impl Render for AudioPanel {
         let sidetone = ReadFacts::sidetone(cx);
         let mic_gain = ReadFacts::mic_gain(cx);
         let mic_mute = ReadFacts::mic_mute(cx);
+        let headphone_volume = ReadFacts::headphone_volume(cx);
+        let mic_pattern = ReadFacts::mic_pattern(cx);
         sync_slider(
             &mut self.sidetone,
             sidetone.as_ref(),
@@ -69,6 +79,14 @@ impl Render for AudioPanel {
             mic_gain.as_ref(),
             SliderRange::new(MicGain::MIN, MicGain::MAX),
             AppState::commit_mic_gain,
+            window,
+            cx,
+        );
+        sync_slider(
+            &mut self.headphone_volume,
+            headphone_volume.as_ref(),
+            SliderRange::new(HeadphoneVolume::MIN, HeadphoneVolume::MAX),
+            AppState::commit_headphone_volume,
             window,
             cx,
         );
@@ -96,6 +114,17 @@ impl Render for AudioPanel {
                 )
             }))
             .children(mic_mute.map(|facts| mute_section(facts, pal)))
+            .children(mic_pattern.map(|facts| pattern_section(facts, pal, cx)))
+            .children(headphone_volume.map(|facts| {
+                level_section(
+                    &facts,
+                    self.headphone_volume.as_ref(),
+                    &LevelCopy::headphone_volume(),
+                    HeadphoneVolume::percent,
+                    AppState::retry_headphone_volume_read,
+                    pal,
+                )
+            }))
     }
 }
 
@@ -124,6 +153,38 @@ impl ReadFacts<SidetoneLevel> {
             key: state.current_record()?.device_key(),
             load: state.current_sidetone_load(),
             reachable: state.current_sidetone_route().is_some(),
+        })
+    }
+}
+
+impl ReadFacts<HeadphoneVolume> {
+    /// The selected microphone's headphone volume facts, or `None` when
+    /// nothing is selected or the device has no `0x8360`.
+    fn headphone_volume(cx: &App) -> Option<Self> {
+        let state = AppState::try_read(cx)?;
+        if !state.current_headphone_volume_supported() {
+            return None;
+        }
+        Some(Self {
+            key: state.current_record()?.device_key(),
+            load: state.current_headphone_volume_load(),
+            reachable: state.current_headphone_volume_route().is_some(),
+        })
+    }
+}
+
+impl ReadFacts<MicPattern> {
+    /// The selected microphone's polar pattern facts, or `None` when nothing
+    /// is selected or the device has no `0x8330`.
+    fn mic_pattern(cx: &App) -> Option<Self> {
+        let state = AppState::try_read(cx)?;
+        if !state.current_mic_pattern_supported() {
+            return None;
+        }
+        Some(Self {
+            key: state.current_record()?.device_key(),
+            load: state.current_mic_pattern_load(),
+            reachable: state.current_mic_pattern_route().is_some(),
         })
     }
 }
@@ -208,6 +269,19 @@ impl LevelCopy {
             failed: tr!("audio.couldnt_read_mic_gain_click_to_retry"),
             unsupported: tr!("audio.mic_gain_unsupported"),
             percent: |percent| tr!("audio.mic_gain_percent", percent => percent),
+        }
+    }
+
+    fn headphone_volume() -> Self {
+        Self {
+            retry_id: "headphone-volume-retry",
+            title: tr!("audio.headphone_volume"),
+            description: tr!("audio.headphone_volume_description"),
+            offline: tr!("audio.device_offline_headphone_volume_is_unavailable"),
+            reading: tr!("audio.reading_headphone_volume"),
+            failed: tr!("audio.couldnt_read_headphone_volume_click_to_retry"),
+            unsupported: tr!("audio.headphone_volume_unsupported"),
+            percent: |percent| tr!("audio.headphone_volume_percent", percent => percent),
         }
     }
 }
@@ -298,4 +372,83 @@ fn mute_section(facts: ReadFacts<bool>, pal: Palette) -> AnyElement {
         )
         .child(body)
         .into_any_element()
+}
+
+/// The polar pattern row: a header, the patterns as a segmented control once
+/// the microphone's pattern is read (a status line until then), and what the
+/// setting does.
+fn pattern_section(facts: ReadFacts<MicPattern>, pal: Palette, cx: &App) -> AnyElement {
+    let body: AnyElement = if let Some(current) = facts.value() {
+        pattern_segment(current, cx).into_any_element()
+    } else {
+        let ReadFacts {
+            key,
+            load,
+            reachable,
+        } = facts;
+        match load {
+            _ if !reachable => {
+                status_line(tr!("audio.device_offline_mic_pattern_is_unavailable"), pal)
+                    .into_any_element()
+            }
+            Load::Ready(_) | Load::Unknown | Load::Loading => {
+                status_line(tr!("audio.reading_mic_pattern"), pal).into_any_element()
+            }
+            Load::Failed(_) => retry_line(
+                "mic-pattern-retry",
+                tr!("audio.couldnt_read_mic_pattern_click_to_retry"),
+                move |cx| AppState::apply(cx, |state| state.retry_mic_pattern_read(&key)),
+            )
+            .into_any_element(),
+            Load::Unsupported(_) => {
+                status_line(tr!("audio.mic_pattern_unsupported"), pal).into_any_element()
+            }
+        }
+    };
+    v_flex()
+        .gap_3()
+        .w_full()
+        .child(
+            div()
+                .text_body()
+                .text_color(pal.text_muted)
+                .child(tr!("audio.mic_pattern")),
+        )
+        .child(body)
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("audio.mic_pattern_description")),
+        )
+        .into_any_element()
+}
+
+/// Every pattern, in [`MicPattern::ALL`] order. Each button commits its own
+/// pattern: the group's own `on_click` hears only pointer clicks, so Enter
+/// and Space on a focused segment would not reach it.
+fn pattern_segment(current: MicPattern, cx: &App) -> ButtonGroup {
+    ButtonGroup::new("mic-pattern")
+        .outline()
+        .children(MicPattern::ALL.map(|pattern| {
+            let (id, label) = match pattern {
+                MicPattern::Cardioid => ("mic-pattern-cardioid", tr!("audio.mic_pattern_cardioid")),
+                MicPattern::Omnidirectional => (
+                    "mic-pattern-omnidirectional",
+                    tr!("audio.mic_pattern_omnidirectional"),
+                ),
+                MicPattern::Bidirectional => (
+                    "mic-pattern-bidirectional",
+                    tr!("audio.mic_pattern_bidirectional"),
+                ),
+                MicPattern::Stereo => ("mic-pattern-stereo", tr!("audio.mic_pattern_stereo")),
+            };
+            Button::new(id)
+                .label(label)
+                .selected(current == pattern)
+                .selected_segment(current == pattern, cx)
+                .on_click(move |_, _, cx| {
+                    AppState::apply(cx, |state| state.commit_mic_pattern(pattern));
+                })
+        }))
 }
