@@ -77,6 +77,25 @@ pub enum WarpError {
     Rejected(#[source] std::io::Error),
 }
 
+/// Maximum time a ring invocation may wait for a modifier snapshot.
+pub const MODIFIER_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Blocking modifier lookup for a single ring invocation.
+pub trait ModifierSource {
+    /// Return the held keys, or `None` if the desktop cannot report them.
+    fn held_modifiers(&self) -> Option<KeyModifiers>;
+}
+
+/// Reads modifiers from the current desktop session.
+#[derive(Default)]
+pub struct SystemModifierSource;
+
+impl ModifierSource for SystemModifierSource {
+    fn held_modifiers(&self) -> Option<KeyModifiers> {
+        held_modifiers()
+    }
+}
+
 /// Sample the held modifiers once on the current desktop. May block on the compositor.
 #[must_use]
 pub fn held_modifiers() -> Option<KeyModifiers> {
