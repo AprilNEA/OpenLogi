@@ -701,3 +701,37 @@ pub fn start_stream(
         session: open_session(unique_id, Purpose::Preview(mode))?,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{self, TryRecvError};
+
+    use dispatch2::DispatchObject;
+
+    use super::*;
+
+    #[test]
+    fn the_sample_queue_lives_exactly_as_long_as_its_output() {
+        let delegate = FrameDelegate::new(Arc::new(FrameSink {
+            latest: Mutex::new(None),
+            generation: AtomicU64::new(0),
+            target_width: AtomicU32::new(0),
+        }));
+        let (released, on_release) = mpsc::channel();
+        // The pool drains what the framework autoreleases, so the output and
+        // its queue are not kept past the drops below.
+        autoreleasepool(|_| {
+            let output = bgra_output(&delegate);
+            // SAFETY: a property read on a live output.
+            let queue = unsafe { output.sampleBufferCallbackQueue() }.expect("a sample queue");
+            queue.set_finalizer(move || {
+                let _ = released.send(());
+            });
+            drop(queue);
+            assert_eq!(on_release.try_recv(), Err(TryRecvError::Empty));
+        });
+        // The finalizer runs asynchronously, on the queue's target queue.
+        let outcome = on_release.recv_timeout(Duration::from_secs(5));
+        assert_eq!(outcome, Ok(()), "the queue outlived its output");
+    }
+}
