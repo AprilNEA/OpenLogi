@@ -639,7 +639,7 @@ fn xdg_autostart_reconcile_writes_and_removes_generated_entry() {
         render_xdg_autostart()
     );
     assert!(
-        !staged_xdg_autostart_path(&entry).exists(),
+        staged_files(entry.parent().unwrap()).is_empty(),
         "a successful publish must not leave a staged file behind"
     );
 
@@ -653,6 +653,27 @@ fn xdg_autostart_reconcile_writes_and_removes_generated_entry() {
     // Disabling again when already absent is a no-op.
     reconcile_xdg_autostart_at(&entry, false).expect("disable when absent");
     assert!(!entry.exists());
+}
+
+/// Staged `*.tmp` files left in `dir`.
+fn staged_files(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "tmp"))
+        .collect()
+}
+
+#[test]
+fn xdg_autostart_staging_paths_are_unique_per_call() {
+    let entry = Path::new("/tmp/autostart/openlogi-agent.desktop");
+    let first = staged_xdg_autostart_path(entry);
+    let second = staged_xdg_autostart_path(entry);
+    assert_ne!(first, second);
+    assert_eq!(first.parent(), entry.parent());
+    assert!(first.extension().is_some_and(|ext| ext == "tmp"));
 }
 
 #[test]
@@ -710,7 +731,7 @@ fn xdg_autostart_failed_publication() {
     assert!(reconcile_xdg_autostart_at(&absent_target, true).is_err());
     assert!(!absent_target.exists());
     assert!(
-        !staged_xdg_autostart_path(&absent_target).exists(),
+        staged_files(&dir.0).is_empty(),
         "a failed publish must not leave a staged file behind"
     );
 

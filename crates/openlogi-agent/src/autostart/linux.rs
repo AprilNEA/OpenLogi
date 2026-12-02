@@ -631,11 +631,18 @@ fn reconcile_xdg_autostart(enabled: bool) -> io::Result<()> {
     reconcile_xdg_autostart_at(&path, enabled)
 }
 
-/// `path` with `.tmp` appended. Appended, not swapped for the extension: two
-/// attempts must not share a staged file.
+/// A staging path beside `path`, unique to this call: the process id and a
+/// per-process counter keep concurrent publishers from sharing a staged file.
+/// The `.tmp` suffix keeps it out of the `*.desktop` set autostart scans.
 fn staged_xdg_autostart_path(path: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut staged = path.as_os_str().to_owned();
-    staged.push(".tmp");
+    staged.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     PathBuf::from(staged)
 }
 
@@ -644,14 +651,12 @@ fn staged_xdg_autostart_path(path: &Path) -> PathBuf {
 /// unchanged.
 fn publish_xdg_autostart_at(path: &Path, contents: &str) -> io::Result<()> {
     let staged = staged_xdg_autostart_path(path);
-    match std::fs::remove_file(&staged) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
     let write_result = (|| -> io::Result<()> {
         use std::io::Write as _;
-        let mut file = std::fs::File::create(&staged)?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staged)?;
         file.write_all(contents.as_bytes())?;
         file.sync_all()
     })();
