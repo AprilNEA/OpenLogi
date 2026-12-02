@@ -755,6 +755,9 @@ An Actions Ring entry wraps the action and may add an icon or literal label:
 Top = { action = { CustomShortcut = "Cmd+Shift+P" }, icon = "Keyboard", label = "Command Palette" }
 ```
 
+Set `glyph` on a slot to display a letter or emoji instead of its SVG icon.
+The value must be one extended grapheme cluster, for example `glyph = "🧠"`.
+
 `ShowActionsRing` is rejected inside a ring slot to prevent recursive rings.
 
 The ring chooses a slot by direction. A slot lights up as soon as the pointer
