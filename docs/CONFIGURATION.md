@@ -755,6 +755,21 @@ An Actions Ring entry wraps the action and may add an icon or literal label:
 Top = { action = { CustomShortcut = "Cmd+Shift+P" }, icon = "Keyboard", label = "Command Palette" }
 ```
 
+A slot can also open a named ring at the same centre. Select a child slot to
+run its action, or click the empty centre or right-click to cancel. A held
+trigger released on a submenu enters it; click to finish the selection.
+Named rings must contain at least one slot and can contain only leaf actions.
+The agent skips invalid ring references in memory and logs a warning.
+
+```toml
+[devices."receiver:aabbccdd:slot:1".action_ring.default.slots]
+Left = { action = { OpenRing = "editing" }, label = "Edit" }
+
+[devices."receiver:aabbccdd:slot:1".action_ring.rings.editing.slots]
+Top = { action = "Copy" }
+Bottom = { action = "Paste" }
+```
+
 `ShowActionsRing` is rejected inside a ring slot to prevent recursive rings.
 
 The ring chooses a slot by direction. A slot lights up as soon as the pointer

@@ -44,10 +44,8 @@ pub(super) fn action_library(
     library_scroll: &ScrollHandle,
     pal: Palette,
 ) -> impl IntoElement {
-    let current_action = current.map(ActionRingEntry::action).cloned();
-    let current_label = current_action
-        .as_ref()
-        .map_or_else(|| tr!("action_ring.empty_slot"), localized_action_label);
+    let current_action = current.and_then(ActionRingEntry::action).cloned();
+    let current_label = current.map_or_else(|| tr!("action_ring.empty_slot"), super::entry_caption);
 
     v_flex()
         .debug_selector(|| "ring-slot-editor".into())

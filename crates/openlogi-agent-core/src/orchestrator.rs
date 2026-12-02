@@ -2221,6 +2221,7 @@ impl Orchestrator {
             device_key: key.to_owned(),
             haptic_route,
             layout,
+            rings: ring.rings,
             language: self.config.app_settings.language.clone(),
             size: ring.size,
         })

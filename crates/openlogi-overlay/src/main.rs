@@ -140,6 +140,30 @@ fn main() -> Result<()> {
                     continue;
                 }
                 cx.update(|cx| {
+                    let session_id = invocation.session_id;
+                    let mut replaced = false;
+                    if invocation.parent.is_some() {
+                        for handle in cx.windows() {
+                            if let Some(ring) = handle.downcast::<ring::RingView>() {
+                                replaced |= ring
+                                    .update(cx, |view, window, cx| {
+                                        view.enter_child(&invocation, &live_session, window, cx)
+                                    })
+                                    .unwrap_or(false);
+                            }
+                        }
+                    }
+                    let timeout_commands = commands.clone();
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(DISPLAY_LIFETIME).await;
+                        if cx.update(|cx| close_ring_windows(cx, session_id)) {
+                            let _ = timeout_commands.send(OverlayCommand::Cancel { session_id });
+                        }
+                    })
+                    .detach();
+                    if replaced {
+                        return;
+                    }
                     close_all_ring_windows(cx);
                     let edge = gpui::px(Geometry::of(invocation.size).window);
                     #[cfg_attr(
@@ -160,8 +184,7 @@ fn main() -> Result<()> {
                         }
                     };
                     let commands = commands.clone();
-                    let timeout_commands = commands.clone();
-                    let session_id = invocation.session_id;
+
                     let Some(primary) = ring::open_windows(
                         cx,
                         placement.openings(),
@@ -183,16 +206,8 @@ fn main() -> Result<()> {
                     {
                         warn!(%error, "could not position Actions Ring window");
                         close_ring_windows(cx, session_id);
-                        let _ = timeout_commands.send(OverlayCommand::Cancel { session_id });
-                        return;
+                        let _ = commands.send(OverlayCommand::Cancel { session_id });
                     }
-                    cx.spawn(async move |cx| {
-                        cx.background_executor().timer(DISPLAY_LIFETIME).await;
-                        if cx.update(|cx| close_ring_windows(cx, session_id)) {
-                            let _ = timeout_commands.send(OverlayCommand::Cancel { session_id });
-                        }
-                    })
-                    .detach();
                 });
             }
         })
