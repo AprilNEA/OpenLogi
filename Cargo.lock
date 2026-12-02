@@ -6386,6 +6386,7 @@ version = "0.9.0"
 dependencies = [
  "gpui-pre",
  "openlogi-core",
+ "rust-i18n",
 ]
 
 [[package]]
