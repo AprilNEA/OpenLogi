@@ -17,17 +17,12 @@ use gpui::{
     Subscription, Window,
 };
 use gpui_kit::component::{Disableable as _, Selectable as _, h_flex, slider::Slider, v_flex};
-use openlogi_core::config::{
-    SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SMARTSHIFT_MIN_AUTO_DISENGAGE, ThumbwheelSensitivity,
-};
+use openlogi_core::config::{SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SMARTSHIFT_MIN_AUTO_DISENGAGE};
 use openlogi_core::hid::{
     SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque,
 };
 
-use crate::state::{
-    AppState, DeviceKey, DeviceRecord, SmartShiftLoad, SmartShiftWriteStatus, StateEvent,
-    StateEvents,
-};
+use crate::state::{AppState, DeviceKey, SmartShiftLoad, SmartShiftWriteStatus, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::components::{Pill, Toggle, toggle_row};
 use crate::ui::section::section_label;
@@ -58,9 +53,6 @@ pub struct SmartShiftPanel {
     /// The tunable torque (scrolling force) slider. Rendered only when the
     /// device supports tunable torque.
     torque: CommitSlider<TunableTorque>,
-    /// The per-device thumb-wheel sensitivity slider (device override; devices
-    /// without one follow the app-wide default from Settings → General).
-    wheel_sensitivity: CommitSlider<ThumbwheelSensitivity>,
     _state_obs: Subscription,
 }
 
@@ -103,21 +95,6 @@ impl SmartShiftPanel {
                 }
             },
         );
-        let wheel_sensitivity = CommitSlider::new(
-            SliderRange::new(ThumbwheelSensitivity::MIN, ThumbwheelSensitivity::MAX),
-            ThumbwheelSensitivity::DEFAULT,
-            cx,
-            |_, sensitivity, cx| {
-                AppState::apply(cx, |state| {
-                    state
-                        .current_record()
-                        .map(DeviceRecord::device_key)
-                        .map_or_else(StateEvents::none, |key| {
-                            state.commit_device_thumbwheel_sensitivity(&key, sensitivity)
-                        })
-                });
-            },
-        );
         let state_obs = AppState::repaint_on(cx, |event| {
             matches!(
                 event,
@@ -127,7 +104,6 @@ impl SmartShiftPanel {
         Self {
             threshold,
             torque,
-            wheel_sensitivity,
             _state_obs: state_obs,
         }
     }
@@ -206,7 +182,6 @@ impl SmartShiftPanel {
         .disabled(!sensitivity_enabled);
 
         let torque_row = self.torque_row(status, ratchet, window, cx);
-        let wheel_row = self.wheel_sensitivity_row(window, cx);
         let permanent_row = permanent_row(permanent, ratchet, restore_threshold, status, pal);
 
         v_flex()
@@ -216,7 +191,6 @@ impl SmartShiftPanel {
             .child(sensitivity_row)
             .children(torque_row)
             .child(permanent_row)
-            .child(wheel_row)
     }
 }
 
@@ -246,29 +220,6 @@ impl SmartShiftPanel {
                 .value(format!("{display}%"), [format!("{}%", TunableTorque::MAX)])
                 .description(tr!("pointer.scrolling_force_description"))
                 .disabled(!ratchet),
-        )
-    }
-
-    /// The per-device thumb-wheel sensitivity row: label, live value, slider.
-    /// Reads the selected device's effective value and re-seats the thumb on a
-    /// device switch / external config change, never mid-drag.
-    fn wheel_sensitivity_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SliderRow {
-        let committed = AppState::try_read(cx)
-            .and_then(|state| {
-                state
-                    .current_record()
-                    .map(|r| state.device_thumbwheel_sensitivity(&r.config_key))
-            })
-            .unwrap_or(ThumbwheelSensitivity::DEFAULT);
-        self.wheel_sensitivity.sync(committed, window, cx);
-        let display = self.wheel_sensitivity.shown(committed);
-        SliderRow::new(
-            tr!("pointer.thumb_wheel_sensitivity"),
-            Slider::new(self.wheel_sensitivity.slider()).horizontal(),
-        )
-        .value(
-            display.to_string(),
-            [ThumbwheelSensitivity::MAX.to_string()],
         )
     }
 }

@@ -44,13 +44,7 @@ pub(super) fn general_page(
             VerticalScrollSensitivity::MAX,
             VerticalScrollSensitivity::DEFAULT,
         ))
-        .item(sensitivity_item(
-            tr!("pointer.thumb_wheel_sensitivity"),
-            tr!("pointer.thumbwheel_sensitivity_description"),
-            thumbwheel,
-            ThumbwheelSensitivity::MAX,
-            ThumbwheelSensitivity::DEFAULT,
-        ));
+        .item(thumbwheel_sensitivity_item(thumbwheel));
     // Only macOS animates a desktop switch, so only macOS shows the switch.
     // `cfg!` keeps the item and its setter compiled, and used, everywhere.
     let group = if cfg!(target_os = "macos") {
@@ -231,6 +225,32 @@ fn sensitivity_item<T: SliderUnit + std::fmt::Display>(
                 .value(value.to_string(), [max.to_string()])
                 .when(value == default, |row| row.marker(tr!("common.default")))
                 .description(description.clone())
+                .compact()
+        }
+    })
+    .keywords([title, description])
+}
+
+fn thumbwheel_sensitivity_item(slider: Entity<SliderState>) -> SettingItem {
+    let title = tr!("pointer.thumb_wheel_sensitivity");
+    let description = tr!("pointer.thumbwheel_sensitivity_description");
+    SettingItem::render({
+        let (title, description) = (title.clone(), description.clone());
+        move |_, _, cx| {
+            let value = ThumbwheelSensitivity::from_slider(slider.read(cx).value().start());
+            let overrides =
+                AppState::try_read(cx).map_or(0, AppState::thumbwheel_sensitivity_override_count);
+            SliderRow::new(title.clone(), Slider::new(&slider).horizontal())
+                .value(value.to_string(), [ThumbwheelSensitivity::MAX.to_string()])
+                .when(value == ThumbwheelSensitivity::DEFAULT, |row| {
+                    row.marker(tr!("common.default"))
+                })
+                .description(description.clone())
+                .when(overrides > 0, |row| {
+                    row.hint(
+                        tr!("pointer.thumbwheel_sensitivity_override_count", count => overrides),
+                    )
+                })
                 .compact()
         }
     })
