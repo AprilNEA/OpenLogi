@@ -299,9 +299,8 @@ fn native_wheel_hook_handoff() {
 
     orch.set_os_mouse_hook_available(true);
     let hook_on = orch.wheel_mode_change(&orch.devices[0]);
-    assert_eq!(
-        openlogi_hook::scroll_inversion(),
-        openlogi_hook::SOFTWARE_SCROLL_INVERSION,
+    assert!(
+        orch.scroll_inversion_wanted(Some("a")),
         "software inversion follows the hook only where it can replace firmware"
     );
 
@@ -312,7 +311,7 @@ fn native_wheel_hook_handoff() {
         "firmware carries inversion when the hook is gone"
     );
     assert!(
-        !openlogi_hook::scroll_inversion(),
+        !orch.scroll_inversion_wanted(Some("a")),
         "software inversion stands down without the hook"
     );
 
@@ -359,9 +358,8 @@ fn publish_scroll_inversion_uses_the_link_override() {
     orch.current = 0;
     orch.set_os_mouse_hook_available(true);
     orch.rebuild();
-    assert_eq!(
-        openlogi_hook::scroll_inversion(),
-        openlogi_hook::SOFTWARE_SCROLL_INVERSION,
+    assert!(
+        orch.scroll_inversion_wanted(Some("mouse")),
         "the link override turns software inversion on where it can replace firmware"
     );
 }
