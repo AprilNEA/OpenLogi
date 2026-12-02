@@ -346,24 +346,30 @@ pub(super) fn published_inventories<'a>(
     )
 }
 
+/// When one saved device still occupies more than one Bolt slot, pick the route
+/// host-switch and cookie writes should use: the online slot, or the lowest slot
+/// when every copy is asleep.
+fn preferred_device<'a>(devices: &'a [AgentDevice], key: &str) -> Option<&'a AgentDevice> {
+    devices
+        .iter()
+        .filter(|device| device.config_key == key)
+        .min_by(|a, b| b.online.cmp(&a.online).then_with(|| a.slot.cmp(&b.slot)))
+}
+
 pub(super) fn host_switch_links(config: &Config, devices: &[AgentDevice]) -> Vec<HostSwitchLink> {
     config
         .devices
         .iter()
         .filter_map(|(keyboard_key, settings)| {
-            let keyboard = devices
-                .iter()
-                .find(|device| device.config_key == *keyboard_key && device.online)?
+            let keyboard = preferred_device(devices, keyboard_key)
+                .filter(|device| device.online)?
                 .route
                 .clone()?;
             let targets = settings
                 .host_switch_targets
                 .iter()
                 .filter_map(|target_key| {
-                    devices
-                        .iter()
-                        .find(|device| device.config_key == *target_key)
-                        .and_then(|device| device.route.clone())
+                    preferred_device(devices, target_key).and_then(|device| device.route.clone())
                 })
                 .collect::<Vec<_>>();
             (!targets.is_empty()).then_some(HostSwitchLink { keyboard, targets })
@@ -553,10 +559,7 @@ fn host_switch_pairs(config: &Config) -> BTreeSet<(&str, &str)> {
 /// The byte that names `keyboard`, when `devices` holds its unit ID. A
 /// keyboard that is asleep reports no unit ID.
 fn lead_cookie(devices: &[AgentDevice], keyboard: &str) -> Option<LeadCookie> {
-    devices
-        .iter()
-        .find(|device| device.config_key == keyboard)
-        .and_then(|device| LeadCookie::for_unit_id(device.unit_id))
+    preferred_device(devices, keyboard).and_then(|device| LeadCookie::for_unit_id(device.unit_id))
 }
 
 /// The route of `follower` when OpenLogi can write to it now: it is enabled,
@@ -569,11 +572,9 @@ fn writable_follower(
     if !config.device_enabled(follower) {
         return None;
     }
-    devices
-        .iter()
-        .find(|device| device.config_key == follower && device.online)?
-        .route
-        .clone()
+    preferred_device(devices, follower)
+        .filter(|device| device.online)
+        .and_then(|device| device.route.clone())
 }
 
 /// The cookie writes that a config change asks for: clear each pair that

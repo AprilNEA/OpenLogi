@@ -86,6 +86,7 @@ Things OpenLogi does that Options+ won't:
 ### Devices
 
 - Logi Bolt and Unifying receivers, Bluetooth, and wired connections, with battery level and charge state
+- **Settings → Receivers** lists every pairing slot on each connected receiver, shows which are empty or old pairings of a device, and lets you remove one leftover slot at a time
 - Low-battery notices at the bottom of the screen, once per discharge, with no OS notification permission
 - An on-screen indicator when a keyboard turns Caps Lock on or off, plus Num Lock and Scroll Lock on Windows and Linux
 - On macOS, a menu-bar menu that lists each device with its battery or light state, flags a missing permission, and changes the settings you reach for most without opening the app: DPI preset, wheel mode, Fn lock, backlight, disabled keys, headset sidetone, and a light's power, brightness, and color temperature. Hold ⌥ to see how each device connects
@@ -163,7 +164,7 @@ Feature coverage depends on what each device reports; the app shows only the con
 | Mouse button remapping and gestures | ✓ | ✓ | ✓ |
 | Dedicated keyboard keys (media, emoji, screenshot, …) | ✓ | ✓ | ✓ |
 | Keyboard F-key (F1–F12) remapping | ✓ | ✓ | — |
-| Per-application profiles | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME with the [companion extension](crates/openlogi-hook/gnome-shell-extension/README.md) |
+| Per-application profiles | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME with the [companion extension](crates/openlogi-hook/gnome-shell-extension/README.md), KDE Plasma with the [companion KWin script](crates/openlogi-hook/kwin-script/README.md) |
 | Mouse profile follows the window under the pointer | ✓ | ✓ | X11 only |
 | Actions Ring at the cursor | ✓ | ✓ | ✓; GNOME Wayland needs the [companion extension](crates/openlogi-hook/gnome-shell-extension/README.md) |
 | Media keys | Native | Native | D-Bus MPRIS |
