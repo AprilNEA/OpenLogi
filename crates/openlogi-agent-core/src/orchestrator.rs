@@ -49,7 +49,7 @@ use crate::capture_plan::{
 use crate::flow::{FlowController, InventoryDevice};
 use crate::hardware::{
     DeviceAccess, DeviceOp, HardwareContext, KeptOsLayouts, VolatileMouseSettings, WriteOrder,
-    show_precision_led, write_pointer_speed_in_background,
+    WriteTicket, show_precision_led, write_pointer_speed_in_background,
 };
 use crate::notices::LowBatteryWatch;
 use crate::observable::ObservableState;
@@ -354,10 +354,19 @@ impl SharedHandles {
         fn_lock: bool,
     ) -> Result<FnLockState, WriteError> {
         let ticket = self.fn_lock_order.request(route);
+        self.write_fn_lock(route, fn_lock, &ticket).await
+    }
+
+    async fn write_fn_lock(
+        &self,
+        route: &DeviceRoute,
+        fn_lock: bool,
+        ticket: &WriteTicket,
+    ) -> Result<FnLockState, WriteError> {
         self.keyboard_device(route)
             .run_in_turn(
                 HidppOperation::WriteFnLock,
-                &ticket,
+                ticket,
                 |c| async move { openlogi_hid::set_fn_lock_on(&c, fn_lock).await },
                 |_| async {
                     Err(WriteError::WriteSuperseded {
@@ -408,9 +417,18 @@ impl SharedHandles {
         route: &DeviceRoute,
         speed: PointerSpeed,
     ) -> Result<PointerSpeed, WriteError> {
-        let AppWrite { ticket, restore } = self
+        let write = self
             .pointer_speeds
             .app_write(route, SavedSpeed::Scaled(Some(speed)));
+        self.write_pointer_speed(route, speed, write).await
+    }
+
+    async fn write_pointer_speed(
+        &self,
+        route: &DeviceRoute,
+        speed: PointerSpeed,
+        AppWrite { ticket, restore }: AppWrite,
+    ) -> Result<PointerSpeed, WriteError> {
         let speeds = Arc::clone(&self.pointer_speeds);
         self.device(route)
             .run_in_turn(
@@ -454,10 +472,19 @@ impl SharedHandles {
         force: u16,
     ) -> Result<ForceSensingInfo, WriteError> {
         let ticket = self.force_sensing_order.request(route);
+        self.write_force_sensing(route, force, &ticket).await
+    }
+
+    async fn write_force_sensing(
+        &self,
+        route: &DeviceRoute,
+        force: u16,
+        ticket: &WriteTicket,
+    ) -> Result<ForceSensingInfo, WriteError> {
         self.device(route)
             .run_in_turn(
                 HidppOperation::WriteForceSensing,
-                &ticket,
+                ticket,
                 |c| async move { openlogi_hid::set_force_sensing_on(&c, force).await },
                 |c| async move { openlogi_hid::get_force_sensing_on(&c).await },
             )
@@ -492,16 +519,18 @@ impl SharedHandles {
     /// nothing and answers [`WriteError::WriteSuperseded`], so its caller
     /// saves nothing: the newer write decides the DPI.
     pub async fn set_dpi(&self, route: &DeviceRoute, dpi: Dpi) -> Result<(), WriteError> {
-        self.write_dpi(route, Some(dpi)).await.map(|_| ())
+        let write = self
+            .pointer_speeds
+            .app_write(route, SavedSpeed::Dpi(Some(dpi)));
+        self.write_dpi(route, Some(dpi), write).await.map(|_| ())
     }
 
     async fn write_dpi(
         &self,
         route: &DeviceRoute,
         dpi: Option<Dpi>,
+        AppWrite { ticket, restore }: AppWrite,
     ) -> Result<Option<Dpi>, WriteError> {
-        let AppWrite { ticket, restore } =
-            self.pointer_speeds.app_write(route, SavedSpeed::Dpi(dpi));
         // A DPI shift returns here, not to the last preset picked. Recorded
         // when the write is requested, as a preset pick is, so a pick made
         // while this write runs is not overwritten when it finishes.

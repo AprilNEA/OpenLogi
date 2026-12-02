@@ -697,6 +697,24 @@ fn app_writes_end_the_precision_speed_until_one_lands() {
 }
 
 #[test]
+fn a_precision_press_after_reset_admission_keeps_its_speed() {
+    let speeds = one_mouse();
+    let route = route(1);
+    let reset = speeds.reserve_reset(&route);
+    speeds.toggle_precision(Some("a"), PrecisionPress::Assigned);
+    assert!(
+        speeds
+            .reset_write(
+                &route,
+                SavedSpeed::Scaled(Some(PointerSpeed::DEFAULT)),
+                reset
+            )
+            .is_none()
+    );
+    assert!(speeds.precision("a"));
+}
+
+#[test]
 fn a_late_restore_of_an_older_app_write_leaves_the_newer_one_owed() {
     let speeds = one_mouse();
     speeds.toggle_precision(Some("a"), PrecisionPress::Assigned);
