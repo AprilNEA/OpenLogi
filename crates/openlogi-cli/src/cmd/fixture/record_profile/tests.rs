@@ -10,8 +10,8 @@ use openlogi_core::device::DeviceInventory;
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightMode, BacklightState, BacklightStatus,
     DisableKeysMask, DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState,
-    ForceSensingInfo, HostConnection, LightCommand, PasskeyMethod, PointerSpeed, ReceiverSelector,
-    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
+    ForceSensingInfo, HostConnection, LightCommand, MicGain, PasskeyMethod, PointerSpeed,
+    ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
 };
 use openlogi_fixture::{
     CANONICAL_DEVICE_PROFILE_JSON, SyntheticIdentityKind, classify_synthetic_identity_bytes,
@@ -49,6 +49,8 @@ enum ReadFamily {
     ForceSensing,
     DisableKeys,
     Sidetone,
+    MicGain,
+    MicMute,
 }
 
 #[derive(Clone)]
@@ -525,6 +527,46 @@ impl Agent for TestAgent {
         _level: SidetoneLevel,
     ) -> Result<SidetoneLevel, WriteError> {
         unreachable!("profile capture must never write the sidetone")
+    }
+
+    async fn read_mic_gain(
+        self,
+        _: TarpcContext,
+        route: DeviceRoute,
+    ) -> Result<MicGain, WriteError> {
+        self.read(
+            ReadFamily::MicGain,
+            &route,
+            |settings| &settings.mic_gain,
+            0x8360,
+        )
+    }
+
+    async fn set_mic_gain(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _gain: MicGain,
+    ) -> Result<MicGain, WriteError> {
+        unreachable!("profile capture must never write the microphone gain")
+    }
+
+    async fn read_mic_mute(self, _: TarpcContext, route: DeviceRoute) -> Result<bool, WriteError> {
+        self.read(
+            ReadFamily::MicMute,
+            &route,
+            |settings| &settings.mic_mute,
+            0x8370,
+        )
+    }
+
+    async fn set_mic_mute(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _mute: bool,
+    ) -> Result<bool, WriteError> {
+        unreachable!("profile capture must never write the microphone mute")
     }
 
     async fn read_disable_keys(

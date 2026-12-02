@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
-use openlogi_core::device::{DeviceInventory, PairedDevice, StandaloneDevice};
-use openlogi_core::hid::{DeviceRoute, WriteError};
+use openlogi_core::device::{Capabilities, DeviceInventory, PairedDevice, StandaloneDevice};
+use openlogi_core::hid::{DeviceRoute, MicGain, SidetoneLevel, WriteError};
 use openlogi_fixture::{
     DeviceProfile, FIXTURE_SCHEMA_VERSION, ProfileDeviceSettings, ProfileSetting, ProfileSupport,
 };
@@ -346,10 +346,11 @@ async fn capture_hidpp_settings(
         || agent::call(client.read_force_sensing(context::current(), source_route.clone())),
     )
     .await?;
-    let sidetone = gated_read("sidetone", device.online, capabilities.sidetone, || {
-        agent::call(client.read_sidetone(context::current(), source_route.clone()))
-    })
-    .await?;
+    let AudioSettings {
+        sidetone,
+        mic_gain,
+        mic_mute,
+    } = capture_audio_settings(client, source_route, device.online, capabilities).await?;
 
     Ok(ProfileDeviceSettings {
         route: profile_route,
@@ -364,8 +365,43 @@ async fn capture_hidpp_settings(
         force_sensing,
         disable_keys,
         sidetone,
+        mic_gain,
+        mic_mute,
         lighting: profile_support(capabilities.lighting),
         light: ProfileSupport::Unsupported,
+    })
+}
+
+/// The audio families of one HID++ device: a headset's sidetone and a
+/// microphone's gain and mute.
+struct AudioSettings {
+    sidetone: ProfileSetting<SidetoneLevel>,
+    mic_gain: ProfileSetting<MicGain>,
+    mic_mute: ProfileSetting<bool>,
+}
+
+async fn capture_audio_settings(
+    client: &AgentClient,
+    source_route: &DeviceRoute,
+    online: bool,
+    capabilities: Capabilities,
+) -> Result<AudioSettings> {
+    let sidetone = gated_read("sidetone", online, capabilities.sidetone, || {
+        agent::call(client.read_sidetone(context::current(), source_route.clone()))
+    })
+    .await?;
+    let mic_gain = gated_read("microphone gain", online, capabilities.mic_gain, || {
+        agent::call(client.read_mic_gain(context::current(), source_route.clone()))
+    })
+    .await?;
+    let mic_mute = gated_read("microphone mute", online, capabilities.mic_mute, || {
+        agent::call(client.read_mic_mute(context::current(), source_route.clone()))
+    })
+    .await?;
+    Ok(AudioSettings {
+        sidetone,
+        mic_gain,
+        mic_mute,
     })
 }
 
@@ -446,6 +482,8 @@ fn capture_standalone(source: &StandaloneDevice) -> Result<ProfileCaptureParts> 
         force_sensing: ProfileSetting::Unsupported,
         disable_keys: ProfileSetting::Unsupported,
         sidetone: ProfileSetting::Unsupported,
+        mic_gain: ProfileSetting::Unsupported,
+        mic_mute: ProfileSetting::Unsupported,
         lighting: ProfileSupport::Unsupported,
         light: profile_support(light_supported),
     };

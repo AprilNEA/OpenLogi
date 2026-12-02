@@ -247,6 +247,15 @@ pub struct Capabilities {
     /// identity.
     #[serde(default)]
     pub change_host: bool,
+    /// A microphone's input gain can be read and changed — HID++ `0x8360
+    /// MicGain`. Appended after `change_host`: crosses the IPC and the
+    /// persisted identity.
+    #[serde(default)]
+    pub mic_gain: bool,
+    /// A microphone can be muted and unmuted — HID++ `0x8370 MicSettings`.
+    /// Appended after `mic_gain`: crosses the IPC and the persisted identity.
+    #[serde(default)]
+    pub mic_mute: bool,
 }
 
 impl Capabilities {
@@ -307,6 +316,8 @@ impl Capabilities {
             m_keys: ids.contains(&0x8020),
             macro_record: ids.contains(&0x8030),
             change_host: ids.contains(&0x1814),
+            mic_gain: ids.contains(&0x8360),
+            mic_mute: ids.contains(&0x8370),
         }
     }
 
@@ -937,6 +948,8 @@ mod tests {
                     m_keys: false,
                     macro_record: false,
                     change_host: false,
+                    mic_gain: false,
+                    mic_mute: false,
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -1066,6 +1079,8 @@ mod tests {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                mic_gain: false,
+                mic_mute: false,
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);
@@ -1099,6 +1114,8 @@ mod tests {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                mic_gain: false,
+                mic_mute: false,
             }
         );
         // A G713: the gaming-key features and onboard profiles, no
@@ -1140,6 +1157,12 @@ mod tests {
         // The G535's table: sidetone, and battery through 0x1f20.
         let headset = Capabilities::from_feature_ids(&[0x0001, 0x0003, 0x0005, 0x8300, 0x1f20]);
         assert!(headset.sidetone && !headset.buttons && !headset.pointer);
+        assert!(!headset.mic_gain && !headset.mic_mute);
+        // The Yeti X: gain through 0x8360, mute through 0x8370, no sidetone.
+        let mic = Capabilities::from_feature_ids(&[0x0001, 0x0003, 0x0005, 0x8360, 0x8370]);
+        assert!(mic.mic_gain && mic.mic_mute && !mic.sidetone);
+        let gain_only = Capabilities::from_feature_ids(&[0x0001, 0x8360]);
+        assert!(gain_only.mic_gain && !gain_only.mic_mute);
     }
 
     #[test]
