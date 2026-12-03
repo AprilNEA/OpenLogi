@@ -10,6 +10,7 @@ use crate::services::ipc::{
     Command, ReadHeadphoneVolume, ReadMicGain, ReadMicMute, ReadMicPattern, SetHeadphoneVolume,
     SetMicGain, SetMicMute, SetMicPattern,
 };
+use crate::state::StateEvents;
 use crate::state::{HeadphoneVolumeLoad, MicGainLoad, MicMuteLoad, MicPatternLoad};
 use openlogi_core::hid::{DeviceRoute, HeadphoneVolume, MicGain, MicPattern};
 
@@ -32,6 +33,39 @@ fn output_inventory(headphone_volume: bool, mic_pattern: bool) -> DeviceInventor
         ..Capabilities::default()
     });
     inventory
+}
+
+/// The write number of the one microphone write `commands` holds; other
+/// commands queued alongside it are ignored.
+fn written_number(commands: &[Command]) -> u64 {
+    let writes: Vec<u64> = commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::SetMicGain(SetMicGain { write, .. })
+            | Command::SetMicMute(SetMicMute { write, .. })
+            | Command::SetHeadphoneVolume(SetHeadphoneVolume { write, .. })
+            | Command::SetMicPattern(SetMicPattern { write, .. }) => Some(*write),
+            _ => None,
+        })
+        .collect();
+    let [write] = writes.as_slice() else {
+        panic!(
+            "expected exactly one microphone write, got {}",
+            writes.len()
+        );
+    };
+    *write
+}
+
+/// Commit through `commit` on the installed state and return the write
+/// number it sent.
+fn commit_in(
+    cx: &mut gpui::TestAppContext,
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+    commit: impl FnOnce(&mut AppState) -> StateEvents,
+) -> u64 {
+    let _ = cx.update(|cx| AppState::update(cx, |state, _| commit(state)));
+    written_number(&drain(receiver))
 }
 
 fn output_state(
@@ -93,6 +127,7 @@ fn a_volume_release_writes_the_microphone_and_saves_nothing() {
             route: written_route,
             volume: written,
             key: written_key,
+            ..
         }),
     ] = commands.as_slice()
     else {
@@ -120,6 +155,7 @@ fn a_pattern_pick_writes_the_microphone_and_saves_nothing() {
             route: written_route,
             pattern,
             key: written_key,
+            ..
         }),
     ] = commands.as_slice()
     else {
@@ -194,10 +230,16 @@ fn volume_and_pattern_land_and_a_refusal_reads_them_again(cx: &mut gpui::TestApp
         )
     );
 
+    let volume_write = commit_in(cx, &mut receiver, |state| {
+        state.commit_headphone_volume(volume(55))
+    });
+    let pattern_write = commit_in(cx, &mut receiver, |state| {
+        state.commit_mic_pattern(MicPattern::Stereo)
+    });
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            let events = state.apply_headphone_volume_written(&key, Ok(volume(55)));
-            events.and(state.apply_mic_pattern_written(&key, Ok(MicPattern::Stereo)))
+            let events = state.apply_headphone_volume_written(&key, volume_write, Ok(volume(55)));
+            events.and(state.apply_mic_pattern_written(&key, pattern_write, Ok(MicPattern::Stereo)))
         })
     });
     assert_eq!(events, [StateEvent::MicrophoneChanged(key.clone())]);
@@ -209,11 +251,24 @@ fn volume_and_pattern_land_and_a_refusal_reads_them_again(cx: &mut gpui::TestApp
         )
     );
 
+    let volume_write = commit_in(cx, &mut receiver, |state| {
+        state.commit_headphone_volume(volume(60))
+    });
+    let pattern_write = commit_in(cx, &mut receiver, |state| {
+        state.commit_mic_pattern(MicPattern::Omnidirectional)
+    });
     let _ = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            let events =
-                state.apply_headphone_volume_written(&key, Err(WriteError::AgentUnavailable));
-            events.and(state.apply_mic_pattern_written(&key, Err(WriteError::AgentUnavailable)))
+            let events = state.apply_headphone_volume_written(
+                &key,
+                volume_write,
+                Err(WriteError::AgentUnavailable),
+            );
+            events.and(state.apply_mic_pattern_written(
+                &key,
+                pattern_write,
+                Err(WriteError::AgentUnavailable),
+            ))
         })
     });
     cx.run_until_parked();
@@ -356,6 +411,7 @@ fn a_gain_release_writes_the_microphone_and_saves_nothing() {
             route: written_route,
             gain: written,
             key: written_key,
+            ..
         }),
     ] = commands.as_slice()
     else {
@@ -383,6 +439,7 @@ fn a_mute_flip_writes_the_microphone_and_saves_nothing() {
             route: written_route,
             mute,
             key: written_key,
+            ..
         }),
     ] = commands.as_slice()
     else {
@@ -445,10 +502,12 @@ fn the_readings_land_and_a_refusal_reads_the_microphone_again(cx: &mut gpui::Tes
         )
     );
 
+    let gain_write = commit_in(cx, &mut receiver, |state| state.commit_mic_gain(gain(70)));
+    let mute_write = commit_in(cx, &mut receiver, |state| state.commit_mic_mute(true));
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            let events = state.apply_mic_gain_written(&key, Ok(gain(70)));
-            events.and(state.apply_mic_mute_written(&key, Ok(true)))
+            let events = state.apply_mic_gain_written(&key, gain_write, Ok(gain(70)));
+            events.and(state.apply_mic_mute_written(&key, mute_write, Ok(true)))
         })
     });
     assert_eq!(events, [StateEvent::MicrophoneChanged(key.clone())]);
@@ -457,10 +516,17 @@ fn the_readings_land_and_a_refusal_reads_the_microphone_again(cx: &mut gpui::Tes
         (Load::Ready(Arc::new(gain(70))), Load::Ready(Arc::new(true)))
     );
 
+    let gain_write = commit_in(cx, &mut receiver, |state| state.commit_mic_gain(gain(75)));
+    let mute_write = commit_in(cx, &mut receiver, |state| state.commit_mic_mute(false));
     let _ = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            let events = state.apply_mic_gain_written(&key, Err(WriteError::AgentUnavailable));
-            events.and(state.apply_mic_mute_written(&key, Err(WriteError::AgentUnavailable)))
+            let events =
+                state.apply_mic_gain_written(&key, gain_write, Err(WriteError::AgentUnavailable));
+            events.and(state.apply_mic_mute_written(
+                &key,
+                mute_write,
+                Err(WriteError::AgentUnavailable),
+            ))
         })
     });
     cx.run_until_parked();
@@ -517,4 +583,103 @@ fn a_reconnect_reads_the_microphone_again(cx: &mut gpui::TestAppContext) {
         current_loads(cx),
         (Load::Ready(Arc::new(gain(80))), Load::Ready(Arc::new(true)))
     );
+}
+
+/// Two quick choices: the microphone's answer to the first arrives after the
+/// second was sent. It must not pull the control back to the first value,
+/// and the second answer still lands.
+#[gpui::test]
+fn an_older_answer_does_not_replace_a_newer_choice(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = mic_state(true, true);
+    let key = state.current_record().expect("microphone").device_key();
+    install(state, cx);
+    let _ = answer_reads(&mut receiver, (gain(50), false));
+    cx.run_until_parked();
+
+    let first = commit_in(cx, &mut receiver, |state| state.commit_mic_gain(gain(40)));
+    let second = commit_in(cx, &mut receiver, |state| state.commit_mic_gain(gain(70)));
+    assert_ne!(first, second);
+
+    let events = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.apply_mic_gain_written(&key, first, Ok(gain(40)))
+        })
+    });
+    assert!(events.is_empty(), "an older answer changes nothing");
+    assert_eq!(current_loads(cx).0, Load::Ready(Arc::new(gain(70))));
+
+    let _ = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.apply_mic_gain_written(&key, second, Ok(gain(70)))
+        })
+    });
+    assert_eq!(current_loads(cx).0, Load::Ready(Arc::new(gain(70))));
+
+    // A second answer to the same write is stale too.
+    cx.run_until_parked();
+    drain(&mut receiver);
+    let events = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.apply_mic_gain_written(&key, second, Err(WriteError::AgentUnavailable))
+        })
+    });
+    assert!(events.is_empty());
+    cx.run_until_parked();
+    assert!(
+        drain(&mut receiver).is_empty(),
+        "a stale refusal sends no read"
+    );
+}
+
+/// Each setting is numbered on its own: a pending gain write does not make
+/// a mute answer stale.
+#[gpui::test]
+fn writes_of_different_settings_do_not_supersede_each_other(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = mic_state(true, true);
+    let key = state.current_record().expect("microphone").device_key();
+    install(state, cx);
+    let _ = answer_reads(&mut receiver, (gain(50), false));
+    cx.run_until_parked();
+
+    let mute_write = commit_in(cx, &mut receiver, |state| state.commit_mic_mute(true));
+    let _gain_write = commit_in(cx, &mut receiver, |state| state.commit_mic_gain(gain(60)));
+    let events = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.apply_mic_mute_written(&key, mute_write, Ok(true))
+        })
+    });
+    assert_eq!(events, [StateEvent::MicrophoneChanged(key)]);
+    assert_eq!(current_loads(cx).1, Load::Ready(Arc::new(true)));
+}
+
+/// The microphone's own knobs change it without telling the host, so the
+/// window coming to the front reads every setting again.
+#[gpui::test]
+fn bringing_the_window_forward_reads_the_microphone_again(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = mic_state(true, true);
+    install(state, cx);
+    let (gain_route, mute_route) = answer_reads(&mut receiver, (gain(50), false));
+    cx.run_until_parked();
+
+    let _ = cx.update(|cx| AppState::update(cx, |state, _| state.refresh_current_microphone()));
+    cx.run_until_parked();
+    assert_eq!(
+        answer_reads(&mut receiver, (gain(20), true)),
+        (gain_route, mute_route)
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        current_loads(cx),
+        (Load::Ready(Arc::new(gain(20))), Load::Ready(Arc::new(true)))
+    );
+}
+
+#[test]
+fn bringing_the_window_forward_reads_nothing_without_a_microphone() {
+    let mut inventory = mic_inventory(false, false);
+    inventory.paired[0].capabilities = Some(Capabilities::default());
+    let (mut state, mut receiver) = mic_state_from(inventory);
+    drain(&mut receiver);
+    assert!(state.refresh_current_microphone().is_empty());
+    assert!(drain(&mut receiver).is_empty());
 }

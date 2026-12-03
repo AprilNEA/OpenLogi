@@ -7,9 +7,11 @@
 //! the Audio tab shows it, as for headset sidetone.
 //!
 //! A release of a slider, a flip of the mute switch or a pick of a pattern
-//! writes the microphone. Its answer is the value the microphone confirms. A
-//! refusal reads the microphone again, so the control returns to the
-//! microphone's own value.
+//! writes the microphone. Each write is numbered per setting, and only the
+//! newest write's answer counts: an older answer arriving after a newer
+//! choice changes nothing, so the control stays on the newer choice. That
+//! answer is the value the microphone confirms. A refusal reads the
+//! microphone again, so the control returns to the microphone's own value.
 
 use openlogi_core::hid::{DeviceRoute, HeadphoneVolume, MicGain, MicPattern, WriteError};
 use tracing::{debug, warn};
@@ -19,6 +21,15 @@ use super::devices::DeviceRecord;
 use super::events::StateEvents;
 use super::load::{HeadphoneVolumeLoad, MicGainLoad, MicMuteLoad, MicPatternLoad};
 use super::{AppState, StateEvent};
+
+/// The four microphone settings, each written and answered on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum MicSetting {
+    Gain,
+    Mute,
+    HeadphoneVolume,
+    Pattern,
+}
 
 impl AppState {
     /// Whether the active device is a microphone with gain (field 1 of HID++
@@ -138,7 +149,13 @@ impl AppState {
             return events;
         };
         self.pointer.reads.set_mic_gain_ready(&key, gain);
-        self.send_ipc(crate::services::ipc::SetMicGain { route, gain, key });
+        let write = self.next_mic_write(&key, MicSetting::Gain);
+        self.send_ipc(crate::services::ipc::SetMicGain {
+            route,
+            gain,
+            key,
+            write,
+        });
         events
     }
 
@@ -155,7 +172,13 @@ impl AppState {
             return events;
         };
         self.pointer.reads.set_mic_mute_ready(&key, mute);
-        self.send_ipc(crate::services::ipc::SetMicMute { route, mute, key });
+        let write = self.next_mic_write(&key, MicSetting::Mute);
+        self.send_ipc(crate::services::ipc::SetMicMute {
+            route,
+            mute,
+            key,
+            write,
+        });
         events
     }
 
@@ -173,7 +196,13 @@ impl AppState {
             return events;
         };
         self.pointer.reads.set_headphone_volume_ready(&key, volume);
-        self.send_ipc(crate::services::ipc::SetHeadphoneVolume { route, volume, key });
+        let write = self.next_mic_write(&key, MicSetting::HeadphoneVolume);
+        self.send_ipc(crate::services::ipc::SetHeadphoneVolume {
+            route,
+            volume,
+            key,
+            write,
+        });
         events
     }
 
@@ -190,23 +219,31 @@ impl AppState {
             return events;
         };
         self.pointer.reads.set_mic_pattern_ready(&key, pattern);
+        let write = self.next_mic_write(&key, MicSetting::Pattern);
         self.send_ipc(crate::services::ipc::SetMicPattern {
             route,
             pattern,
             key,
+            write,
         });
         events
     }
 
-    /// The microphone's answer to a [`Self::commit_mic_gain`] write: show the
-    /// confirmed gain, or — when the microphone refused or could not be
+    /// The microphone's answer to the [`Self::commit_mic_gain`] write
+    /// numbered `write`. Only the newest write's answer counts; an older one
+    /// changes nothing. The newest shows the confirmed gain, or — when the microphone refused or could not be
     /// reached — read it again so the optimistic value does not stand in for
     /// its own.
     pub fn apply_mic_gain_written(
         &mut self,
         key: &DeviceKey,
+        write: u64,
         result: Result<MicGain, WriteError>,
     ) -> StateEvents {
+        if !self.take_mic_write(key, MicSetting::Gain, write) {
+            debug!(key = %key, write, "a newer microphone gain write is pending — ignoring this answer");
+            return StateEvents::none();
+        }
         match result {
             Ok(gain) => self.pointer.reads.set_mic_gain_ready(key, gain),
             Err(error) => {
@@ -222,8 +259,13 @@ impl AppState {
     pub fn apply_mic_mute_written(
         &mut self,
         key: &DeviceKey,
+        write: u64,
         result: Result<bool, WriteError>,
     ) -> StateEvents {
+        if !self.take_mic_write(key, MicSetting::Mute, write) {
+            debug!(key = %key, write, "a newer microphone mute write is pending — ignoring this answer");
+            return StateEvents::none();
+        }
         match result {
             Ok(muted) => self.pointer.reads.set_mic_mute_ready(key, muted),
             Err(error) => {
@@ -239,8 +281,13 @@ impl AppState {
     pub fn apply_headphone_volume_written(
         &mut self,
         key: &DeviceKey,
+        write: u64,
         result: Result<HeadphoneVolume, WriteError>,
     ) -> StateEvents {
+        if !self.take_mic_write(key, MicSetting::HeadphoneVolume, write) {
+            debug!(key = %key, write, "a newer microphone headphone volume write is pending — ignoring this answer");
+            return StateEvents::none();
+        }
         match result {
             Ok(volume) => self.pointer.reads.set_headphone_volume_ready(key, volume),
             Err(error) => {
@@ -256,8 +303,13 @@ impl AppState {
     pub fn apply_mic_pattern_written(
         &mut self,
         key: &DeviceKey,
+        write: u64,
         result: Result<MicPattern, WriteError>,
     ) -> StateEvents {
+        if !self.take_mic_write(key, MicSetting::Pattern, write) {
+            debug!(key = %key, write, "a newer microphone polar pattern write is pending — ignoring this answer");
+            return StateEvents::none();
+        }
         match result {
             Ok(pattern) => self.pointer.reads.set_mic_pattern_ready(key, pattern),
             Err(error) => {
@@ -266,6 +318,29 @@ impl AppState {
             }
         }
         StateEvent::MicrophoneChanged(key.clone()).into()
+    }
+
+    /// Number a new write of `setting` to `key` and remember it as the
+    /// newest, so [`Self::take_mic_write`] can tell its answer from an
+    /// older one's.
+    fn next_mic_write(&mut self, key: &DeviceKey, setting: MicSetting) -> u64 {
+        let write = self.pointer.next_mic_write;
+        self.pointer.next_mic_write = write.saturating_add(1);
+        self.pointer
+            .pending_mic_writes
+            .insert((key.clone(), setting), write);
+        write
+    }
+
+    /// Whether `write` is the newest pending write of `setting` to `key`; if
+    /// so it is no longer pending.
+    fn take_mic_write(&mut self, key: &DeviceKey, setting: MicSetting, write: u64) -> bool {
+        let slot = (key.clone(), setting);
+        if self.pointer.pending_mic_writes.get(&slot) != Some(&write) {
+            return false;
+        }
+        self.pointer.pending_mic_writes.remove(&slot);
+        true
     }
 
     /// Re-run `key`'s exhausted gain read — the "click to retry" affordance
@@ -291,6 +366,28 @@ impl AppState {
     pub(crate) fn retry_mic_pattern_read(&mut self, key: &DeviceKey) -> StateEvents {
         self.pointer.reads.retry_mic_pattern(key);
         StateEvent::MicrophoneChanged(key.clone()).into()
+    }
+
+    /// Read the active microphone's settings again. Its knobs, mute button
+    /// and pattern button change them without telling the host, so the
+    /// window coming to the front re-reads whatever it shows. No-op unless
+    /// the active device is a microphone already being read.
+    pub(crate) fn refresh_current_microphone(&mut self) -> StateEvents {
+        let Some(key) = self
+            .current_record()
+            .filter(|record| {
+                has_mic_gain(record)
+                    || has_mic_mute(record)
+                    || has_headphone_volume(record)
+                    || has_mic_pattern(record)
+            })
+            .map(DeviceRecord::device_key)
+        else {
+            return StateEvents::none();
+        };
+        debug!(key = %key, "window active — re-reading the microphone");
+        self.microphone_reconnected(&key);
+        StateEvents::none()
     }
 
     /// `key`'s microphone came back online: read it again in case another

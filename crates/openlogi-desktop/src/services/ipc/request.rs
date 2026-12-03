@@ -372,6 +372,9 @@ pub struct SetMicGain {
     pub route: DeviceRoute,
     pub gain: MicGain,
     pub key: DeviceKey,
+    /// Which write this is, echoed in the answer so an older answer can be
+    /// told from the newest.
+    pub write: u64,
 }
 
 impl Request for SetMicGain {
@@ -386,6 +389,7 @@ impl Request for SetMicGain {
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::MicGainWritten {
             key: self.key,
+            write: self.write,
             result: or_unavailable(outcome),
         });
     }
@@ -398,6 +402,9 @@ pub struct SetMicMute {
     /// `true` mutes the microphone.
     pub mute: bool,
     pub key: DeviceKey,
+    /// Which write this is, echoed in the answer so an older answer can be
+    /// told from the newest.
+    pub write: u64,
 }
 
 impl Request for SetMicMute {
@@ -412,6 +419,7 @@ impl Request for SetMicMute {
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::MicMuteWritten {
             key: self.key,
+            write: self.write,
             result: or_unavailable(outcome),
         });
     }
@@ -424,6 +432,9 @@ pub struct SetHeadphoneVolume {
     pub route: DeviceRoute,
     pub volume: HeadphoneVolume,
     pub key: DeviceKey,
+    /// Which write this is, echoed in the answer so an older answer can be
+    /// told from the newest.
+    pub write: u64,
 }
 
 impl Request for SetHeadphoneVolume {
@@ -438,6 +449,7 @@ impl Request for SetHeadphoneVolume {
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::HeadphoneVolumeWritten {
             key: self.key,
+            write: self.write,
             result: or_unavailable(outcome),
         });
     }
@@ -449,6 +461,9 @@ pub struct SetMicPattern {
     pub route: DeviceRoute,
     pub pattern: MicPattern,
     pub key: DeviceKey,
+    /// Which write this is, echoed in the answer so an older answer can be
+    /// told from the newest.
+    pub write: u64,
 }
 
 impl Request for SetMicPattern {
@@ -463,6 +478,7 @@ impl Request for SetMicPattern {
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::MicPatternWritten {
             key: self.key,
+            write: self.write,
             result: or_unavailable(outcome),
         });
     }
