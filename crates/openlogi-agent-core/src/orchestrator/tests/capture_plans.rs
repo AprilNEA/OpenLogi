@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use openlogi_core::config::ThumbwheelSensitivity;
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::reprog_controls::BACK_CIDS;
+use openlogi_hid::session::gesture::ThumbwheelCapture;
 use openlogi_hid::thumbwheel::WheelDirection;
 
 use super::*;
@@ -223,8 +224,7 @@ fn published_plans_handle_native_and_software_thumbwheel_inversion() {
     {
         let published = orch.shared.capture_plans.borrow();
         let plan = published.plans().first().expect("planned");
-        assert!(!plan.target.spec.capture_thumbwheel);
-        assert_eq!(plan.target.spec.thumbwheel_native_direction, None);
+        assert_eq!(plan.target.spec.thumbwheel, ThumbwheelCapture::Native);
         assert!(plan.dispatch.invert_thumbwheel);
         assert_eq!(
             orch.thumbwheel_inversion_change(&orch.devices[0]),
@@ -238,10 +238,9 @@ fn published_plans_handle_native_and_software_thumbwheel_inversion() {
     {
         let published = orch.shared.capture_plans.borrow();
         let plan = published.plans().first().expect("planned");
-        assert!(plan.target.spec.capture_thumbwheel);
         assert_eq!(
-            plan.target.spec.thumbwheel_native_direction,
-            Some(WheelDirection::Inverted)
+            plan.target.spec.thumbwheel,
+            ThumbwheelCapture::CaptureAndRestore(WheelDirection::Inverted)
         );
         assert!(plan.dispatch.invert_thumbwheel);
         assert_eq!(orch.thumbwheel_inversion_change(&orch.devices[0]), None);
@@ -259,8 +258,10 @@ fn published_plans_handle_native_and_software_thumbwheel_inversion() {
     {
         let published = orch.shared.capture_plans.borrow();
         let plan = published.plans().first().expect("planned");
-        assert!(plan.target.spec.capture_thumbwheel);
-        assert_eq!(plan.target.spec.thumbwheel_native_direction, None);
+        assert_eq!(
+            plan.target.spec.thumbwheel,
+            ThumbwheelCapture::CaptureOriginal
+        );
         assert!(plan.dispatch.invert_thumbwheel);
         assert_eq!(orch.thumbwheel_inversion_change(&orch.devices[0]), None);
     }
@@ -271,7 +272,7 @@ fn published_plans_handle_native_and_software_thumbwheel_inversion() {
     {
         let published = orch.shared.capture_plans.borrow();
         let plan = published.plans().first().expect("planned");
-        assert!(!plan.target.spec.capture_thumbwheel);
+        assert_eq!(plan.target.spec.thumbwheel, ThumbwheelCapture::Native);
         assert!(!plan.dispatch.invert_thumbwheel);
         assert_eq!(orch.thumbwheel_inversion_change(&orch.devices[0]), None);
     }

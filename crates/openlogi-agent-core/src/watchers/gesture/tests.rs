@@ -1,10 +1,19 @@
+use std::collections::BTreeMap;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 use super::*;
+use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
 use crate::watchers::retry::wait_for_deadline;
 use openlogi_core::binding::{Action, Binding, ButtonId, GestureDirection};
 use openlogi_core::config::{ThumbwheelSensitivity, VerticalScrollSensitivity};
-use openlogi_hid::{CaptureChannelSlot, DeviceRoute};
+use openlogi_device::test_support::publish_scripted_channel;
+use openlogi_device::thumbwheel::{self, WheelDirection};
+use openlogi_hid::session::gesture::ThumbwheelCapture;
+use openlogi_hid::{CaptureChannelSlot, DeviceRoute, device_io_channel};
 
 fn route() -> DeviceRoute {
     DeviceRoute::Direct {
@@ -199,6 +208,7 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
             capture_plans,
             receiver_requests: access.subscribe_requests(),
             access: device_access,
+            thumbwheel: ThumbwheelCoordinator::default(),
             outputs: GestureOutputs::new(actions.dispatcher(), scroll.input(), Arc::default()),
             shutdown,
         }));
@@ -1031,4 +1041,244 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
 
     scroll.shutdown();
     actions.shutdown();
+}
+
+struct TeardownThumbwheelChannel {
+    handle: openlogi_hid::replay::ReplayChannelHandle,
+    state: Arc<Mutex<[u8; 2]>>,
+    delay_teardown: Arc<AtomicBool>,
+    restore_entered_rx: oneshot::Receiver<()>,
+    restore_release_tx: std::sync::mpsc::Sender<()>,
+    post_teardown_rx: oneshot::Receiver<()>,
+}
+
+async fn publish_teardown_thumbwheel_channel(
+    registry: &openlogi_hid::ChannelRegistry,
+    route: DeviceRoute,
+) -> TeardownThumbwheelChannel {
+    let state = Arc::new(Mutex::new([0x00u8, 0x01]));
+    let wire_state = Arc::clone(&state);
+    let delay_teardown = Arc::new(AtomicBool::new(false));
+    let delay_flag = Arc::clone(&delay_teardown);
+    let (restore_entered_tx, restore_entered_rx) = oneshot::channel();
+    let restore_entered_tx = Mutex::new(Some(restore_entered_tx));
+    let (restore_release_tx, restore_release_rx) = std::sync::mpsc::channel();
+    let restore_release_rx = Mutex::new(Some(restore_release_rx));
+    let (post_teardown_tx, post_teardown_rx) = oneshot::channel();
+    let post_teardown_tx = Mutex::new(Some(post_teardown_tx));
+
+    let (_shared, handle) =
+        publish_scripted_channel(registry, "tw-teardown", route, move |request| {
+            let mut payload = [0u8; 16];
+            match (request[2], request[3] >> 4) {
+                (0x00, 0x01) => payload[0] = 4,
+                (0x00, 0x00) => {
+                    if u16::from_be_bytes([request[4], request[5]]) == thumbwheel::FEATURE_ID {
+                        payload[0] = 0x06;
+                    }
+                }
+                (0x06, 0x00) => {
+                    payload[0..2].copy_from_slice(&20u16.to_be_bytes());
+                    payload[2..4].copy_from_slice(&120u16.to_be_bytes());
+                    payload[4] = 1; // positive_is_forward
+                    payload[5] = 0;
+                }
+                (0x06, 0x01) => {
+                    let cur = *wire_state.lock().expect("state");
+                    payload[0] = cur[0];
+                    payload[1] = cur[1];
+                }
+                (0x06, 0x02) => {
+                    if request[4] == 0x00 && request[5] == 0x01 && delay_flag.load(Ordering::SeqCst)
+                    {
+                        if let Some(tx) = restore_entered_tx.lock().expect("entered").take() {
+                            let _ = tx.send(());
+                        }
+                        if let Some(rx) = restore_release_rx.lock().expect("release").take() {
+                            let _ = rx.recv_timeout(Duration::from_secs(3));
+                        }
+                    }
+                    let mut cur = wire_state.lock().expect("state");
+                    cur.copy_from_slice(&request[4..6]);
+                    if request[4] == 0x00
+                        && request[5] == 0x00
+                        && let Some(tx) = post_teardown_tx.lock().expect("post").take()
+                    {
+                        let _ = tx.send(());
+                    }
+                    payload[0] = cur[0];
+                    payload[1] = cur[1];
+                }
+                _ => return None,
+            }
+            let mut reply = Vec::with_capacity(20);
+            reply.push(0x11);
+            reply.extend_from_slice(&request[1..4]);
+            reply.extend_from_slice(&payload);
+            Some(reply)
+        })
+        .await;
+
+    TeardownThumbwheelChannel {
+        handle,
+        state,
+        delay_teardown,
+        restore_entered_rx,
+        restore_release_tx,
+        post_teardown_rx,
+    }
+}
+
+fn start_thumbwheel_gesture_manager(
+    device_access: &DeviceAccess,
+    receiver_access: &ReceiverAccess,
+    capture_plans: SharedCapturePlans,
+    thumbwheel: ThumbwheelCoordinator,
+) -> (
+    crate::runtime::ActionRuntime,
+    ScrollRuntime,
+    oneshot::Sender<()>,
+    tokio::task::JoinHandle<crate::watchers::shutdown::ManagerCompletion>,
+) {
+    let (ring, _ring_rx) = mpsc::unbounded_channel();
+    let actions = crate::runtime::ActionRuntime::new(
+        Arc::default(),
+        Arc::default(),
+        device_access.clone(),
+        ring,
+    )
+    .unwrap();
+    let scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
+        false,
+        VerticalScrollSensitivity::default(),
+    )))
+    .unwrap();
+    let (shutdown_tx, shutdown) = oneshot::channel();
+    let manager_task = tokio::spawn(manage(GestureManagerContext {
+        capture_plans,
+        access: device_access.clone(),
+        thumbwheel,
+        receiver_requests: receiver_access.subscribe_requests(),
+        outputs: GestureOutputs::new(actions.dispatcher(), scroll.input(), Arc::default()),
+        shutdown,
+    }));
+    (actions, scroll, shutdown_tx, manager_task)
+}
+
+fn thumbwheel_report_writes(handle: &openlogi_hid::replay::ReplayChannelHandle) -> Vec<[u8; 2]> {
+    handle
+        .written_reports()
+        .into_iter()
+        .filter(|report| report.len() >= 7 && report[2] == 0x06 && report[3] >> 4 == 0x02)
+        .map(|report| [report[4], report[5]])
+        .collect()
+}
+
+#[tokio::test]
+async fn thumbwheel_capture_to_native_direction() {
+    let registry = openlogi_hid::ChannelRegistry::default();
+    let route = route();
+    let key = physical_key();
+    let TeardownThumbwheelChannel {
+        handle,
+        state,
+        delay_teardown,
+        restore_entered_rx,
+        restore_release_tx,
+        post_teardown_rx,
+    } = publish_teardown_thumbwheel_channel(&registry, route.clone()).await;
+
+    let (_signal, device_io) = device_io_channel();
+    let receiver_access = ReceiverAccess::default();
+    let device_access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry,
+        receiver_access: receiver_access.clone(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let thumbwheel = ThumbwheelCoordinator::default();
+
+    // 1. Captured plan with inversion ON -> teardown remembers Inverted.
+    let mut captured_plan = plan();
+    captured_plan.target.spec.thumbwheel =
+        ThumbwheelCapture::CaptureAndRestore(WheelDirection::Inverted);
+    let mut routes = BTreeMap::new();
+    routes.insert(key.clone(), route.clone());
+    let (plans_tx, capture_plans) = watch::channel(Arc::new(CapturePublication::new(
+        vec![captured_plan],
+        routes.clone(),
+    )));
+
+    let (mut actions, mut scroll, shutdown_tx, manager_task) = start_thumbwheel_gesture_manager(
+        &device_access,
+        &receiver_access,
+        capture_plans.clone(),
+        thumbwheel.clone(),
+    );
+
+    // Wait for arm_thumbwheel to divert the wheel ([0x01, 0x00]).
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while *state.lock().expect("state") != [0x01, 0x00] {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("capture arms thumb wheel");
+
+    // 2. Delay teardown, then reload config to native + Default (inverted = false).
+    delay_teardown.store(true, Ordering::SeqCst);
+    let mut native_map = BTreeMap::new();
+    native_map.insert(
+        key,
+        NativeThumbwheelTarget {
+            route: route.clone(),
+            unit_id: None,
+            inverted: false,
+        },
+    );
+    let _ = plans_tx.send(Arc::new(
+        CapturePublication::new(Vec::new(), routes).with_native_thumbwheel(native_map),
+    ));
+
+    // Mirror reload pushing the new native setting while teardown is still running.
+    let reload_ticket = thumbwheel.request(&route);
+    write_thumbwheel_inversion_in_background(
+        device_access.op(&route),
+        reload_ticket,
+        false,
+        capture_plans,
+        thumbwheel,
+    );
+
+    // Wait until teardown reaches `restore(Inverted)` on the device.
+    tokio::time::timeout(Duration::from_secs(2), restore_entered_rx)
+        .await
+        .expect("teardown enters within 2s")
+        .expect("entered channel open");
+
+    // Let teardown write its stale `Inverted` ([0x00, 0x01]).
+    let _ = restore_release_tx.send(());
+
+    // Post-teardown reconciliation must overwrite that stale restore with `Default` ([0x00, 0x00]).
+    tokio::time::timeout(Duration::from_secs(2), post_teardown_rx)
+        .await
+        .expect("post-teardown native write arrives")
+        .expect("post channel open");
+
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        receiver_access.acquire_exclusive(crate::receiver_access::ExclusiveAccessReason::Pairing),
+    )
+    .await
+    .expect("post-teardown worker completes");
+
+    let _ = shutdown_tx.send(());
+    let _ = tokio::time::timeout(Duration::from_secs(2), manager_task).await;
+    scroll.shutdown();
+    actions.shutdown();
+
+    let writes = thumbwheel_report_writes(&handle);
+    assert_eq!(writes, vec![[0x01, 0x00], [0x00, 0x01], [0x00, 0x00]]);
+    assert_eq!(*state.lock().expect("state"), [0x00, 0x00]);
 }

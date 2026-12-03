@@ -17,7 +17,7 @@
 //! at the cadence these fire at (≤ once per slider release / button press)
 //! and avoids holding a long-lived async runtime alongside GPUI's executor.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -48,7 +48,76 @@ mod write_order;
 
 pub use context::HardwareContext;
 pub(crate) use disable_keys::{write_disabled_keys_in_background, write_manual_disable_keys};
-pub(crate) use write_order::{WriteOrder, WriteTicket};
+pub(crate) use write_order::{ReservedTurn, WriteOrder, WriteTicket};
+
+/// Coordinates every path that mutates native `0x2150` thumb-wheel polarity
+/// (config reload, reconnect reapply, post-teardown reconciliation) with
+/// gesture capture diversion barriers on the same route.
+#[derive(Clone, Default)]
+pub struct ThumbwheelCoordinator {
+    order: WriteOrder,
+    active_captures: Arc<Mutex<HashMap<String, usize>>>,
+}
+
+impl ThumbwheelCoordinator {
+    /// Reserve a new native thumb-wheel write ticket in request order.
+    #[must_use]
+    pub(crate) fn request(&self, route: &DeviceRoute) -> WriteTicket {
+        self.order.request(route)
+    }
+
+    /// Synchronously mark `route` as captured so native thumb-wheel writes
+    /// stand down, returning a turn barrier that waits for any already-started
+    /// write-through transaction on `route` to finish draining before `divert`.
+    #[must_use]
+    pub(crate) fn begin_capture(&self, route: &DeviceRoute) -> Arc<ReservedTurn<()>> {
+        let mut active = self
+            .active_captures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *active.entry(route.to_string()).or_insert(0) += 1;
+        self.order.reserve(route)
+    }
+
+    /// Release thumb-wheel capture ownership on `route` once firmware teardown
+    /// finishes.
+    pub(crate) fn end_capture(&self, route: &DeviceRoute) {
+        let mut active = self
+            .active_captures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let key = route.to_string();
+        if let Some(count) = active.get_mut(&key) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                active.remove(&key);
+            }
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn is_capture_active(&self, route: &DeviceRoute) -> bool {
+        let active = self
+            .active_captures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        active.get(&route.to_string()).copied().unwrap_or(0) > 0
+    }
+}
+
+/// Per-step budget for a single reload/post-teardown native `0x2150`
+/// write-through pass (`7 * 700 ms = 4.9 s <= WRITE_TIMEOUT`).
+const THUMBWHEEL_RELOAD_STEP_BUDGET: Duration = Duration::from_millis(700);
+/// Per-step budget for the first reconnect attempt (`7 * 200 ms = 1.4 s`).
+const THUMBWHEEL_REAPPLY_FIRST_STEP_BUDGET: Duration = Duration::from_millis(200);
+/// Per-step budget for the reconnect retry (`7 * 500 ms = 3.5 s`); combined
+/// worst case with the first attempt is `4.9 s <= WRITE_TIMEOUT`.
+const THUMBWHEEL_REAPPLY_RETRY_STEP_BUDGET: Duration = Duration::from_millis(500);
+
+#[cfg(test)]
+const fn thumbwheel_attempt_budget(step: Duration) -> Duration {
+    step.saturating_mul(openlogi_hid::THUMBWHEEL_WRITE_MAX_STEPS)
+}
 
 /// Upper bound on a single HID++ write. `hidpp` has no request timeout of its
 /// own, so without this an asleep / unresponsive device would hang (and leak)
@@ -1294,106 +1363,151 @@ impl VolatileMouseSettings {
 /// scheduled: a pick the user makes before the reapply reaches the mouse is
 /// newer, and the reapply then leaves the rate to it rather than writing the
 /// configured one over it.
+struct ReapplyTaskContext {
+    settings: VolatileMouseSettings,
+    report_rate: Option<(ReportRate, WriteTicket)>,
+    thumbwheel_write: Option<(bool, WriteTicket)>,
+    access: DeviceAccess,
+    route: DeviceRoute,
+    thumbwheel_unit: Option<[u8; 4]>,
+    capture_plans: SharedCapturePlans,
+    thumbwheel: ThumbwheelCoordinator,
+}
+
+async fn apply_mouse_volatile_settings(ctx: ReapplyTaskContext) {
+    let ReapplyTaskContext {
+        settings:
+            VolatileMouseSettings {
+                wheel,
+                dpi,
+                smartshift,
+                ..
+            },
+        report_rate,
+        thumbwheel_write,
+        access,
+        route,
+        thumbwheel_unit,
+        capture_plans,
+        thumbwheel,
+    } = ctx;
+    let index = route.device_index();
+    let _lease = access.receiver_access.acquire_for_io().await;
+    if !access.device_io.allows_io() {
+        debug!(
+            index,
+            "host device I/O suspended — volatile reapply skipped"
+        );
+        return;
+    }
+    let thumbwheel_op = DeviceOp {
+        access: access.clone(),
+        route: route.clone(),
+        unit: thumbwheel_unit,
+    };
+    let op = DeviceOp {
+        access,
+        route,
+        unit: None,
+    };
+    let turn = op.access.transport_turns.turn_for(&op.route);
+    if let Some(change) = wheel {
+        let result = timed_on_current_channel(&op, &turn, |shared| {
+            reapply_native_wheel(change, shared, &capture_plans, &op.access)
+        })
+        .await;
+        log_wheel_result(index, change, result);
+    }
+    if let Some((inverted, ticket)) = thumbwheel_write {
+        let result = reapply_native_thumbwheel(
+            inverted,
+            &thumbwheel_op,
+            ticket,
+            &turn,
+            &capture_plans,
+            &thumbwheel,
+        )
+        .await;
+        log_thumbwheel_result(index, inverted, Ok(result));
+    }
+    if let Some(dpi) = dpi {
+        let result = timed_on_current_channel(&op, &turn, |shared| async move {
+            openlogi_hid::set_dpi_on(&shared, dpi).await
+        })
+        .await;
+        log_outcome(index, "DPI write", result, |()| {
+            debug!(index, %dpi, "DPI written to device");
+        });
+    }
+    if let Some((rate, ticket)) = report_rate {
+        let result = within_turn(
+            &ticket,
+            &turn,
+            || async {
+                let shared = op.resolve()?;
+                openlogi_hid::set_report_rate_on(&shared, rate)
+                    .await
+                    .map(Some)
+            },
+            || async { Ok(None) },
+        )
+        .await;
+        log_outcome(index, "report-rate write", result, |info| {
+            if let Some(info) = info {
+                debug!(index, rate = %info.current, "report rate written to device");
+            } else {
+                debug!(index, %rate, "report-rate reapply superseded by a newer write");
+            }
+        });
+    }
+    if let Some(ss) = smartshift {
+        let result = timed_on_current_channel(&op, &turn, |shared| async move {
+            openlogi_hid::set_smartshift_on(&shared, ss).await
+        })
+        .await;
+        log_outcome(index, "SmartShift write", result, |()| {
+            debug!(index, status = ?ss, "SmartShift config written");
+        });
+    }
+}
+
 pub(crate) fn reapply_mouse_volatile_in_background(
     op: &DeviceOp,
     settings: VolatileMouseSettings,
     report_rate_order: &WriteOrder,
+    thumbwheel: &ThumbwheelCoordinator,
     capture_plans: &SharedCapturePlans,
 ) {
-    match op.resolve() {
+    match op.route_channel() {
         Ok(shared) => drop(shared),
         Err(reason) => {
             debug!(route = %op.route, %reason, "volatile reapply skipped");
             return;
         }
     }
-    let VolatileMouseSettings {
-        wheel,
-        thumbwheel_inverted,
-        dpi,
-        report_rate,
-        smartshift,
-    } = settings;
     // Numbered only once the reapply will run: a ticket that never writes
     // would still supersede a pick already waiting for its turn.
-    let report_rate = report_rate.map(|rate| (rate, report_rate_order.request(&op.route)));
-    let access = op.access.clone();
-    let route = op.route.clone();
-    let index = route.device_index();
-    let capture_plans = capture_plans.clone();
+    let report_rate = settings
+        .report_rate
+        .map(|rate| (rate, report_rate_order.request(&op.route)));
+    let thumbwheel_write = settings
+        .thumbwheel_inverted
+        .map(|inverted| (inverted, thumbwheel.request(&op.route)));
+    let ctx = ReapplyTaskContext {
+        settings,
+        report_rate,
+        thumbwheel_write,
+        access: op.access.clone(),
+        route: op.route.clone(),
+        thumbwheel_unit: op.unit,
+        capture_plans: capture_plans.clone(),
+        thumbwheel: thumbwheel.clone(),
+    };
     std::thread::spawn(move || {
         let Some(rt) = one_shot_runtime("volatile reapply") else {
             return;
         };
-        rt.block_on(async move {
-            let _lease = access.receiver_access.acquire_for_io().await;
-            if !access.device_io.allows_io() {
-                debug!(
-                    index,
-                    "host device I/O suspended — volatile reapply skipped"
-                );
-                return;
-            }
-            let op = DeviceOp {
-                access,
-                route,
-                unit: None,
-            };
-            let turn = op.access.transport_turns.turn_for(&op.route);
-            if let Some(change) = wheel {
-                let result = timed_on_current_channel(&op, &turn, |shared| {
-                    reapply_native_wheel(change, shared, &capture_plans, &op.access)
-                })
-                .await;
-                log_wheel_result(index, change, result);
-            }
-            if let Some(inverted) = thumbwheel_inverted {
-                let result = timed_on_current_channel(&op, &turn, |shared| {
-                    reapply_native_thumbwheel(inverted, shared, &capture_plans, &op.access)
-                })
-                .await;
-                log_thumbwheel_result(index, inverted, result);
-            }
-            if let Some(dpi) = dpi {
-                let result = timed_on_current_channel(&op, &turn, |shared| async move {
-                    openlogi_hid::set_dpi_on(&shared, dpi).await
-                })
-                .await;
-                log_outcome(index, "DPI write", result, |()| {
-                    debug!(index, %dpi, "DPI written to device");
-                });
-            }
-            if let Some((rate, ticket)) = report_rate {
-                let result = within_turn(
-                    &ticket,
-                    &turn,
-                    || async {
-                        let shared = op.resolve()?;
-                        openlogi_hid::set_report_rate_on(&shared, rate)
-                            .await
-                            .map(Some)
-                    },
-                    || async { Ok(None) },
-                )
-                .await;
-                log_outcome(index, "report-rate write", result, |info| {
-                    if let Some(info) = info {
-                        debug!(index, rate = %info.current, "report rate written to device");
-                    } else {
-                        debug!(index, %rate, "report-rate reapply superseded by a newer write");
-                    }
-                });
-            }
-            if let Some(ss) = smartshift {
-                let result = timed_on_current_channel(&op, &turn, |shared| async move {
-                    openlogi_hid::set_smartshift_on(&shared, ss).await
-                })
-                .await;
-                log_outcome(index, "SmartShift write", result, |()| {
-                    debug!(index, status = ?ss, "SmartShift config written");
-                });
-            }
-        });
+        rt.block_on(apply_mouse_volatile_settings(ctx));
     });
 }
 
@@ -1486,37 +1600,64 @@ fn log_wheel_result(
 }
 
 /// Spawn an OS thread that reconciles the configured native `0x2150`
-/// thumb-wheel inversion for `op`'s device. Stands down when `capture_plans`
-/// diverts the thumb wheel.
-pub fn write_thumbwheel_inversion_in_background(
+/// thumb-wheel inversion for `op`'s device in `ticket`'s order. Stands down
+/// when `capture_plans` diverts the thumb wheel or `coordinator` marks it
+/// captured, and never drops an in-flight `setThumbwheelReporting` write.
+pub(crate) fn write_thumbwheel_inversion_in_background(
     op: DeviceOp,
+    ticket: WriteTicket,
     inverted: bool,
     capture_plans: SharedCapturePlans,
+    coordinator: ThumbwheelCoordinator,
 ) {
+    if let Err(reason) = op.route_channel() {
+        debug!(route = %op.route, label = "thumbwheel inversion write", %reason, "background write skipped");
+        return;
+    }
     let index = op.route.device_index();
-    let route = op.route.clone();
-    op.spawn_write(
-        "thumbwheel inversion write",
-        move |shared| async move {
-            write_native_thumbwheel_inversion(inverted, &shared, &capture_plans, &route).await
-        },
-        move |result| log_thumbwheel_result(index, inverted, result),
-    );
+    let turn = op.access.transport_turns.turn_for(&op.route);
+    std::thread::spawn(move || {
+        let Some(rt) = one_shot_runtime("thumbwheel inversion write") else {
+            return;
+        };
+        let result = rt.block_on(async move {
+            let _lease = op.access.receiver_access.acquire_for_io().await;
+            let result = write_native_thumbwheel_inversion(
+                inverted,
+                &op,
+                &ticket,
+                &turn,
+                &capture_plans,
+                &coordinator,
+                THUMBWHEEL_RELOAD_STEP_BUDGET,
+            )
+            .await;
+            drop(ticket);
+            result
+        });
+        log_thumbwheel_result(index, inverted, Ok(result));
+    });
 }
 
 async fn reapply_native_thumbwheel(
     inverted: bool,
-    shared: SharedChannel,
+    op: &DeviceOp,
+    ticket: WriteTicket,
+    turn: &TransportTurn,
     plans: &SharedCapturePlans,
-    access: &DeviceAccess,
+    coordinator: &ThumbwheelCoordinator,
 ) -> Result<NativeWheelWrite, WriteError> {
-    let apply = || write_native_thumbwheel_inversion(inverted, &shared, plans, shared.route());
-    let result = tokio::time::timeout(Duration::from_secs(1), apply())
-        .await
-        .unwrap_or(Err(WriteError::RequestTimedOut {
-            operation: HidppOperation::WriteWheelMode,
-        }));
-    if matches!(
+    let result = write_native_thumbwheel_inversion(
+        inverted,
+        op,
+        &ticket,
+        turn,
+        plans,
+        coordinator,
+        THUMBWHEEL_REAPPLY_FIRST_STEP_BUDGET,
+    )
+    .await;
+    let should_retry = matches!(
         result,
         Err(WriteError::RequestTimedOut { .. }
             | WriteError::DeviceUnreachable { .. }
@@ -1524,37 +1665,90 @@ async fn reapply_native_thumbwheel(
                 kind: openlogi_hid::HidppFeatureErrorKind::Busy,
                 ..
             })
-    ) && access.device_io.allows_io()
-        && !access.receiver_access.exclusive_requested()
-        && access.registry.is_current(&shared)
-    {
+    ) && ticket.is_current()
+        && op.access.device_io.allows_io()
+        && !op.access.receiver_access.exclusive_requested()
+        && !plans.borrow().diverts_thumbwheel(&op.route)
+        && !coordinator.is_capture_active(&op.route)
+        && op.route_channel().is_ok();
+    if should_retry {
         debug!(
-            index = shared.route().device_index(),
+            index = op.route.device_index(),
             "checking thumbwheel mode again after an unanswered reconnect operation"
         );
-        return apply().await;
+        return write_native_thumbwheel_inversion(
+            inverted,
+            op,
+            &ticket,
+            turn,
+            plans,
+            coordinator,
+            THUMBWHEEL_REAPPLY_RETRY_STEP_BUDGET,
+        )
+        .await;
     }
     result
 }
 
 async fn write_native_thumbwheel_inversion(
     inverted: bool,
-    shared: &SharedChannel,
+    op: &DeviceOp,
+    ticket: &WriteTicket,
+    turn: &TransportTurn,
     capture_plans: &SharedCapturePlans,
-    route: &DeviceRoute,
+    coordinator: &ThumbwheelCoordinator,
+    step_budget: Duration,
 ) -> Result<NativeWheelWrite, WriteError> {
-    if capture_plans.borrow().diverts_thumbwheel(route) {
-        return Ok(NativeWheelWrite::StoodDown);
-    }
-    openlogi_hid::set_thumbwheel_inversion_on(shared, inverted).await?;
-    if capture_plans.borrow().diverts_thumbwheel(route) {
-        warn!(
-            %route,
-            inverted,
-            "native thumbwheel inversion written as capture took the thumbwheel"
-        );
-    }
-    Ok(NativeWheelWrite::Written)
+    let stands_down = || {
+        capture_plans.borrow().diverts_thumbwheel(&op.route)
+            || coordinator.is_capture_active(&op.route)
+    };
+    ticket
+        .write_or(
+            turn.lock(),
+            || async {
+                if !op.access.device_io.allows_io() {
+                    return Err(WriteError::DeviceNotFound);
+                }
+                if stands_down() {
+                    return Ok(NativeWheelWrite::StoodDown);
+                }
+                let shared = op.route_channel()?;
+                let result = openlogi_hid::set_thumbwheel_inversion_write_through_on(
+                    &shared,
+                    inverted,
+                    op.unit,
+                    step_budget,
+                    || {
+                        if !op.access.device_io.allows_io() {
+                            return Err(WriteError::DeviceNotFound);
+                        }
+                        if !ticket.is_current() || stands_down() {
+                            return Err(WriteError::WriteSuperseded {
+                                operation: HidppOperation::WriteWheelMode,
+                            });
+                        }
+                        Ok(())
+                    },
+                )
+                .await;
+                match result {
+                    Ok(()) => Ok(NativeWheelWrite::Written),
+                    Err(WriteError::WriteSuperseded { .. }) if stands_down() => {
+                        Ok(NativeWheelWrite::StoodDown)
+                    }
+                    Err(error) => Err(error),
+                }
+            },
+            || async {
+                debug!(
+                    index = op.route.device_index(),
+                    inverted, "native thumbwheel inversion superseded by a newer write"
+                );
+                Ok(NativeWheelWrite::StoodDown)
+            },
+        )
+        .await
 }
 
 fn log_thumbwheel_result(
@@ -1845,10 +2039,15 @@ async fn timed<T>(
 mod tests {
     use std::cell::Cell;
     use std::sync::RwLock;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
     use super::*;
     use crate::capture_plan::CapturePublication;
+    use openlogi_device::session::gesture::{
+        CaptureHost, CaptureSpec, ThumbwheelCapture, run_capture_session,
+    };
+    use openlogi_device::test_support::{ScriptedRawHidHandle, publish_scripted_channel};
+    use openlogi_device::thumbwheel::{self};
     use openlogi_hid::device_io_channel;
 
     fn device_op(
@@ -2091,6 +2290,7 @@ mod tests {
                 ..VolatileMouseSettings::default()
             },
             &rates,
+            &ThumbwheelCoordinator::default(),
             &no_capture_plans(),
         );
 
@@ -2400,6 +2600,7 @@ mod tests {
                 ..VolatileMouseSettings::default()
             },
             &WriteOrder::default(),
+            &ThumbwheelCoordinator::default(),
             &no_capture_plans(),
         );
         wait_until_a_worker_holds_the_receiver(&receiver_access).await;
@@ -2495,6 +2696,7 @@ mod tests {
                     ..VolatileMouseSettings::default()
                 },
                 &WriteOrder::default(),
+                &ThumbwheelCoordinator::default(),
                 &plans,
             ),
         }
@@ -2841,5 +3043,430 @@ mod tests {
         let started = tokio::time::Instant::now();
 
         assert_eq!(within_led_budget(started, async { 7 }).await, Some(7));
+    }
+
+    async fn publish_thumbwheel_channel(
+        registry: &ChannelRegistry,
+        name: &str,
+        route: DeviceRoute,
+        initial: [u8; 2],
+        unit_id: Option<[u8; 4]>,
+    ) -> (SharedChannel, ScriptedRawHidHandle, Arc<Mutex<[u8; 2]>>) {
+        let state = Arc::new(Mutex::new(initial));
+        let wire_state = Arc::clone(&state);
+        let (shared, handle) = publish_scripted_channel(registry, name, route, move |request| {
+            let mut payload = [0u8; 16];
+            match (request[2], request[3] >> 4) {
+                (0x00, 0x01) => payload[0] = 4,
+                (0x00, 0x00) => {
+                    let feature_id = u16::from_be_bytes([request[4], request[5]]);
+                    if feature_id == thumbwheel::FEATURE_ID {
+                        payload[0] = 0x06;
+                    } else if unit_id.is_some() && feature_id == 0x0003 {
+                        payload[0] = 0x05;
+                    }
+                }
+                (0x05, 0x00) => {
+                    if let Some(unit) = unit_id {
+                        payload[1..5].copy_from_slice(&unit);
+                    }
+                }
+                (0x06, 0x01) => {
+                    let cur = *wire_state.lock().expect("thumbwheel state");
+                    payload[0] = cur[0];
+                    payload[1] = cur[1];
+                }
+                (0x06, 0x02) => {
+                    let mut cur = wire_state.lock().expect("thumbwheel state");
+                    cur.copy_from_slice(&request[4..6]);
+                    payload[0] = cur[0];
+                    payload[1] = cur[1];
+                }
+                _ => return None,
+            }
+            let mut reply = Vec::with_capacity(20);
+            reply.push(0x11);
+            reply.extend_from_slice(&request[1..4]);
+            reply.extend_from_slice(&payload);
+            Some(reply)
+        })
+        .await;
+        (shared, handle, state)
+    }
+
+    fn thumbwheel_writes(handle: &ScriptedRawHidHandle) -> Vec<[u8; 2]> {
+        handle
+            .written_reports()
+            .into_iter()
+            .filter(|report| report.len() >= 7 && report[2] == 0x06 && report[3] >> 4 == 0x02)
+            .map(|report| [report[4], report[5]])
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn thumbwheel_reload_write_order() {
+        let registry = ChannelRegistry::default();
+        let route = DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb034,
+        };
+        let (_shared, handle, state) =
+            publish_thumbwheel_channel(&registry, "tw-order", route.clone(), [0x00, 0x01], None)
+                .await;
+        let (_signal, device_io) = device_io_channel();
+        let receiver_access = ReceiverAccess::default();
+        let access = DeviceAccess {
+            channel: Arc::default(),
+            registry,
+            receiver_access: receiver_access.clone(),
+            device_io,
+            transport_turns: TransportTurns::default(),
+        };
+        let coordinator = ThumbwheelCoordinator::default();
+        let plans = no_capture_plans();
+
+        // Reserve older ticket (inverted = true) before newer ticket (inverted = false).
+        let older_ticket = coordinator.request(&route);
+        let newer_ticket = coordinator.request(&route);
+
+        // Hold the transport lock briefly so `ticket_off` and `ticket_on` queue in
+        // a known order regardless of scheduler jitter, then spawn the newer
+        // worker FIRST and the older worker LAST.
+        let turn = access.transport_turns.turn_for(&route);
+        let held = turn.lock().await;
+        write_thumbwheel_inversion_in_background(
+            access.op(&route),
+            newer_ticket,
+            false,
+            plans.clone(),
+            coordinator.clone(),
+        );
+        write_thumbwheel_inversion_in_background(
+            access.op(&route),
+            older_ticket,
+            true,
+            plans,
+            coordinator,
+        );
+        wait_until_a_worker_holds_the_receiver(&receiver_access).await;
+        drop(held);
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            receiver_access
+                .acquire_exclusive(crate::receiver_access::ExclusiveAccessReason::Pairing),
+        )
+        .await
+        .expect("both workers finish cleanly");
+
+        assert_eq!(*state.lock().expect("state"), [0x00, 0x00]);
+        assert_eq!(thumbwheel_writes(&handle), vec![[0x00, 0x00]]);
+    }
+
+    struct DelayedThumbwheelChannel {
+        handle: openlogi_hid::replay::ReplayChannelHandle,
+        state: Arc<Mutex<[u8; 2]>>,
+        entered_rx: std::sync::mpsc::Receiver<()>,
+        release_tx: std::sync::mpsc::Sender<()>,
+        diverted_rx: std::sync::mpsc::Receiver<()>,
+    }
+
+    async fn publish_delayed_thumbwheel_channel(
+        registry: &ChannelRegistry,
+        route: DeviceRoute,
+    ) -> DelayedThumbwheelChannel {
+        let state = Arc::new(Mutex::new([0x00u8, 0x00]));
+        let wire_state = Arc::clone(&state);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let entered_tx = Mutex::new(Some(entered_tx));
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Mutex::new(Some(release_rx));
+        let (diverted_tx, diverted_rx) = std::sync::mpsc::channel();
+        let diverted_tx = Mutex::new(Some(diverted_tx));
+        let (_shared, handle) =
+            publish_scripted_channel(registry, "tw-delay", route, move |request| {
+                let mut payload = [0u8; 16];
+                match (request[2], request[3] >> 4) {
+                    (0x00, 0x01) => payload[0] = 4,
+                    (0x00, 0x00) => {
+                        if u16::from_be_bytes([request[4], request[5]]) == thumbwheel::FEATURE_ID {
+                            payload[0] = 0x06;
+                        }
+                    }
+                    (0x06, 0x00) => {
+                        payload[0..2].copy_from_slice(&20u16.to_be_bytes());
+                        payload[2..4].copy_from_slice(&120u16.to_be_bytes());
+                        payload[4] = 1;
+                    }
+                    (0x06, 0x01) => {
+                        let cur = *wire_state.lock().expect("state");
+                        payload[0] = cur[0];
+                        payload[1] = cur[1];
+                    }
+                    (0x06, 0x02) => {
+                        if request[4] == 0x00
+                            && let Some(tx) = entered_tx.lock().expect("entered").take()
+                        {
+                            let _ = tx.send(());
+                            if let Some(rx) = release_rx.lock().expect("release").take() {
+                                let _ = rx.recv();
+                            }
+                        }
+                        let mut cur = wire_state.lock().expect("state");
+                        cur.copy_from_slice(&request[4..6]);
+                        if request[4] == 0x01
+                            && let Some(tx) = diverted_tx.lock().expect("diverted").take()
+                        {
+                            let _ = tx.send(());
+                        }
+                        payload[0] = cur[0];
+                        payload[1] = cur[1];
+                    }
+                    _ => return None,
+                }
+                let mut reply = Vec::with_capacity(20);
+                reply.push(0x11);
+                reply.extend_from_slice(&request[1..4]);
+                reply.extend_from_slice(&payload);
+                Some(reply)
+            })
+            .await;
+        DelayedThumbwheelChannel {
+            handle,
+            state,
+            entered_rx,
+            release_tx,
+            diverted_rx,
+        }
+    }
+
+    #[tokio::test]
+    async fn thumbwheel_cancelled_native_write_before_divert() {
+        let registry = ChannelRegistry::default();
+        let route = DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb034,
+        };
+        let DelayedThumbwheelChannel {
+            handle,
+            state,
+            entered_rx,
+            release_tx,
+            diverted_rx,
+        } = publish_delayed_thumbwheel_channel(&registry, route.clone()).await;
+
+        let (_signal, device_io) = device_io_channel();
+        let receiver_access = ReceiverAccess::default();
+        let access = DeviceAccess {
+            channel: Arc::default(),
+            registry: registry.clone(),
+            receiver_access: receiver_access.clone(),
+            device_io: device_io.clone(),
+            transport_turns: TransportTurns::default(),
+        };
+        let coordinator = ThumbwheelCoordinator::default();
+        let ticket = coordinator.request(&route);
+        write_thumbwheel_inversion_in_background(
+            access.op(&route),
+            ticket,
+            true,
+            no_capture_plans(),
+            coordinator.clone(),
+        );
+
+        // Wait until the native write-through HID report is actively in flight.
+        tokio::task::spawn_blocking(move || entered_rx.recv().expect("native write enters"))
+            .await
+            .expect("join entered");
+
+        // Now capture claims the thumbwheel while the native write is stalled.
+        let barrier = coordinator.begin_capture(&route);
+        let (sink, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let capture_route = route.clone();
+        let divert_task = tokio::spawn(async move {
+            barrier.wait().await;
+            drop(barrier);
+            run_capture_session(
+                capture_route,
+                CaptureSpec {
+                    thumbwheel: ThumbwheelCapture::CaptureOriginal,
+                    ..CaptureSpec::default()
+                },
+                CaptureHost {
+                    sink,
+                    shutdown: stop_rx,
+                    channel_slot: Arc::default(),
+                    registry: &registry,
+                    device_io,
+                },
+            )
+            .await
+        });
+        tokio::task::yield_now().await;
+
+        // Release the stalled native write-through; it drains before capture diverts.
+        let _ = release_tx.send(());
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::task::spawn_blocking(move || diverted_rx.recv().expect("divert runs")),
+        )
+        .await
+        .expect("divert ran")
+        .expect("join divert wait");
+        assert_eq!(*state.lock().expect("state"), [0x01, 0x00]);
+        assert_eq!(thumbwheel_writes(&handle), vec![[0x00, 0x01], [0x01, 0x00]]);
+
+        let _ = stop_tx.send(openlogi_device::CaptureSessionStop::Shutdown);
+        let _ = tokio::time::timeout(Duration::from_secs(2), divert_task).await;
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            receiver_access
+                .acquire_exclusive(crate::receiver_access::ExclusiveAccessReason::Pairing),
+        )
+        .await
+        .expect("native worker finishes cleanly");
+    }
+
+    #[tokio::test]
+    async fn thumbwheel_receiver_slot_replacement() {
+        let registry = ChannelRegistry::default();
+        let route = DeviceRoute::Bolt {
+            receiver_uid: "rx-replace".into(),
+            slot: 1,
+        };
+        let (_shared, handle, state) = publish_thumbwheel_channel(
+            &registry,
+            "tw-slot",
+            route.clone(),
+            [0x00, 0x00],
+            Some([9, 9, 9, 9]),
+        )
+        .await;
+        let (_signal, device_io) = device_io_channel();
+        let receiver_access = ReceiverAccess::default();
+        let access = DeviceAccess {
+            channel: Arc::default(),
+            registry,
+            receiver_access: receiver_access.clone(),
+            device_io,
+            transport_turns: TransportTurns::default(),
+        };
+        let coordinator = ThumbwheelCoordinator::default();
+        let ticket = coordinator.request(&route);
+
+        write_thumbwheel_inversion_in_background(
+            access.op(&route).confirming(Some([1, 2, 3, 4])),
+            ticket,
+            true,
+            no_capture_plans(),
+            coordinator,
+        );
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !handle
+                .written_reports()
+                .iter()
+                .any(|r| r.len() >= 7 && r[2] == 0x05 && r[3] >> 4 == 0x00)
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("0x0003 preflight runs");
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            receiver_access
+                .acquire_exclusive(crate::receiver_access::ExclusiveAccessReason::Pairing),
+        )
+        .await
+        .expect("slot-mismatch write refuses promptly");
+
+        assert_eq!(*state.lock().expect("state"), [0x00, 0x00]);
+        assert!(thumbwheel_writes(&handle).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn thumbwheel_reapply_deadline_budget() {
+        let reload_budget = thumbwheel_attempt_budget(THUMBWHEEL_RELOAD_STEP_BUDGET);
+        let first_budget = thumbwheel_attempt_budget(THUMBWHEEL_REAPPLY_FIRST_STEP_BUDGET);
+        let retry_budget = thumbwheel_attempt_budget(THUMBWHEEL_REAPPLY_RETRY_STEP_BUDGET);
+        assert!(reload_budget <= WRITE_TIMEOUT);
+        assert!(first_budget + retry_budget <= WRITE_TIMEOUT);
+
+        let registry = ChannelRegistry::default();
+        let route = DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb034,
+        };
+        let state = Arc::new(Mutex::new([0x00u8, 0x00]));
+        let wire_state = Arc::clone(&state);
+        let pings = Arc::new(AtomicU8::new(0));
+        let ping_count = Arc::clone(&pings);
+        let (_shared, handle) =
+            publish_scripted_channel(&registry, "tw-budget", route.clone(), move |request| {
+                let mut payload = [0u8; 16];
+                match (request[2], request[3] >> 4) {
+                    (0x00, 0x01) => {
+                        // Drop the very first ping so attempt 1 times out inside its own step budget.
+                        if ping_count.fetch_add(1, Ordering::SeqCst) == 0 {
+                            return None;
+                        }
+                        payload[0] = 4;
+                    }
+                    (0x00, 0x00)
+                        if u16::from_be_bytes([request[4], request[5]])
+                            == thumbwheel::FEATURE_ID =>
+                    {
+                        payload[0] = 0x06;
+                    }
+                    (0x06, 0x01) => {
+                        let cur = *wire_state.lock().expect("state");
+                        payload[0] = cur[0];
+                        payload[1] = cur[1];
+                    }
+                    (0x06, 0x02) => {
+                        let mut cur = wire_state.lock().expect("state");
+                        cur.copy_from_slice(&request[4..6]);
+                        payload[0] = cur[0];
+                        payload[1] = cur[1];
+                    }
+                    _ => return None,
+                }
+                let mut reply = Vec::with_capacity(20);
+                reply.push(0x11);
+                reply.extend_from_slice(&request[1..4]);
+                reply.extend_from_slice(&payload);
+                Some(reply)
+            })
+            .await;
+
+        let (_signal, device_io) = device_io_channel();
+        let turns = TransportTurns::default();
+        let access = DeviceAccess {
+            channel: Arc::default(),
+            registry,
+            receiver_access: ReceiverAccess::default(),
+            device_io,
+            transport_turns: turns.clone(),
+        };
+        let coordinator = ThumbwheelCoordinator::default();
+        let ticket = coordinator.request(&route);
+        let turn = turns.turn_for(&route);
+        let started = tokio::time::Instant::now();
+
+        let result = reapply_native_thumbwheel(
+            true,
+            &access.op(&route),
+            ticket,
+            &turn,
+            &no_capture_plans(),
+            &coordinator,
+        )
+        .await;
+
+        assert_eq!(result, Ok(NativeWheelWrite::Written));
+        assert!(started.elapsed() < WRITE_TIMEOUT);
+        assert_eq!(*state.lock().expect("state"), [0x00, 0x01]);
+        assert_eq!(thumbwheel_writes(&handle), vec![[0x00, 0x01]]);
+        assert_eq!(pings.load(Ordering::SeqCst), 2);
     }
 }
