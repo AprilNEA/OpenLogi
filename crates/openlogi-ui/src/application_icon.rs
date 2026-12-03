@@ -97,13 +97,15 @@ fn icon(subject: Subject, cx: &mut App) -> ApplicationIcon {
         let icon = lookup
             .await
             .map_or(ApplicationIcon::Missing, ApplicationIcon::Ready);
-        cx.update(|cx| {
-            cx.default_global::<Icons>().0.insert(subject, icon);
-            cx.refresh_windows();
-        });
+        cx.update(|cx| arrive(subject, icon, cx));
     })
     .detach();
     ApplicationIcon::Loading
+}
+
+fn arrive(subject: Subject, icon: ApplicationIcon, cx: &mut App) {
+    cx.default_global::<Icons>().0.insert(subject, icon);
+    cx.refresh_windows();
 }
 
 fn resolve(subject: &Subject) -> Option<Arc<RenderImage>> {
