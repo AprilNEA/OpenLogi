@@ -22,6 +22,7 @@ use openlogi_core::binding::{
     ActionRingConfig, ActionRingEntry, ActionRingLayout, ActionRingSize, ActionRingSlot,
 };
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
+use openlogi_ui::application_icon::ring_slot_image;
 
 use self::editor::{PowerUserInputs, action_library};
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
@@ -118,6 +119,16 @@ impl Render for ActionRingPanel {
         );
         let power_user = self.power_user_inputs(window, cx);
         let view = cx.entity();
+        let preview = ring_preview(&layout, self.selected_slot, &view, pal, cx);
+        let library = action_library(
+            self.selected_slot,
+            layout.slots.get(&self.selected_slot),
+            &application_input,
+            &shortcut_input,
+            &power_user,
+            &self.library_scroll,
+            cx,
+        );
 
         v_flex()
             .w_full()
@@ -155,18 +166,10 @@ impl Render for ActionRingPanel {
                             .flex_none()
                             .w(px(PREVIEW_SIZE))
                             .gap_4()
-                            .child(ring_preview(&layout, self.selected_slot, &view, pal))
+                            .child(preview)
                             .child(ring_switches(&ring, haptics_supported, pal, cx)),
                     )
-                    .child(action_library(
-                        self.selected_slot,
-                        layout.slots.get(&self.selected_slot),
-                        &application_input,
-                        &shortcut_input,
-                        &power_user,
-                        &self.library_scroll,
-                        pal,
-                    )),
+                    .child(library),
             )
     }
 }
@@ -288,7 +291,8 @@ fn ring_preview(
     selected_slot: ActionRingSlot,
     view: &Entity<ActionRingPanel>,
     pal: Palette,
-) -> impl IntoElement {
+    cx: &mut App,
+) -> impl IntoElement + use<> {
     div()
         .relative()
         .flex_none()
@@ -331,6 +335,7 @@ fn ring_preview(
                 selected_slot == slot,
                 view,
                 pal,
+                cx,
             )
         }))
 }
@@ -341,14 +346,15 @@ fn slot_button(
     selected: bool,
     view: &Entity<ActionRingPanel>,
     pal: Palette,
-) -> impl IntoElement {
+    cx: &mut App,
+) -> impl IntoElement + use<> {
     let index = slot.index();
     let (left, top) = slot.placement(PREVIEW_SIZE, PREVIEW_RADIUS, PREVIEW_SLOT_SIZE);
     let label = entry.map_or_else(
         || tr!("action_ring.empty_slot").to_string(),
         |entry| entry_caption(entry).to_string(),
     );
-    let icon_path = entry.map(|entry| entry.image().icon.asset_path());
+    let image = entry.map(ActionRingEntry::image);
     let accessible_label = label.clone();
     let selected_view = view.clone();
 
@@ -381,14 +387,22 @@ fn slot_button(
         .cursor_pointer()
         .accessibility_label(accessible_label)
         .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-        .when_some(icon_path, |button, path| {
-            button.child(svg().path(path).size(px(20.0)).text_color(if selected {
-                pal.text_primary
-            } else {
-                pal.text_muted
-            }))
+        .when_some(image, |button, image| {
+            button.child(ring_slot_image(
+                image.application,
+                px(PREVIEW_SLOT_SIZE),
+                svg()
+                    .path(image.icon.asset_path())
+                    .size(px(20.0))
+                    .text_color(if selected {
+                        pal.text_primary
+                    } else {
+                        pal.text_muted
+                    }),
+                cx,
+            ))
         })
-        .when(icon_path.is_none(), |button| {
+        .when(image.is_none(), |button| {
             button.child(Icon::new(IconName::Plus).size_4())
         })
         .pressable_fill(selected, pal)
