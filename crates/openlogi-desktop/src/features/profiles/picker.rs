@@ -16,7 +16,9 @@ use gpui_kit::component::{
     v_flex,
 };
 
-use super::catalog::{AppCatalogPicker, ApplicationIconState, ProfileIconCache};
+use openlogi_ui::application_icon::{ApplicationIcon, profile_icon};
+
+use super::catalog::AppCatalogPicker;
 use super::shell::application_mark;
 use super::{AddAppChoices, CatalogPresentation, ProfileChoice, ProfileScopeActions};
 use crate::features::binding_editor::{compact_panel, divider, title};
@@ -32,7 +34,6 @@ pub(super) fn add_app_popover(
     id_base: &'static str,
     choices: AddAppChoices,
     catalog: Entity<AppCatalogPicker>,
-    icons: ProfileIconCache,
     actions: ProfileScopeActions,
     pal: Palette,
 ) -> impl IntoElement {
@@ -61,9 +62,7 @@ pub(super) fn add_app_popover(
                 window,
                 cx,
             );
-            add_app_content(
-                id_base, &choices, &catalog, &icons, &actions, pal, cx,
-            )
+            add_app_content(id_base, &choices, &catalog, &actions, pal, cx)
         })
 }
 
@@ -71,7 +70,6 @@ fn add_app_content(
     id_base: &'static str,
     choices: &AddAppChoices,
     catalog: &Entity<AppCatalogPicker>,
-    icons: &ProfileIconCache,
     actions: &ProfileScopeActions,
     pal: Palette,
     cx: &mut Context<PopoverState>,
@@ -82,18 +80,13 @@ fn add_app_content(
     let query = search.read(cx).value().trim().to_lowercase();
     let show_applications = catalog_state.expanded() || !query.is_empty();
     let list_scroll = catalog_state.list_scroll();
-    catalog.update(cx, |picker, cx| {
-        for choice in &choices.recent {
-            picker.ensure_icon(&choice.icon, cx);
-        }
-    });
     let recent_rows = choices
         .recent
         .iter()
         .filter(|choice| profile_matches_query(choice, &query))
         .cloned()
         .map(|choice| {
-            let icon = icons.state(&choice.icon);
+            let icon = profile_icon(&choice.icon, cx);
             application_row(id_base, choice, icon, actions.clone(), pal, popover.clone())
         })
         .collect::<Vec<_>>();
@@ -109,7 +102,6 @@ fn add_app_content(
         && application_rows.is_empty()
         && (query.is_empty() || recent_rows.is_empty());
     let catalog_for_toggle = catalog.clone();
-    let list_catalog = catalog.clone();
     let list_popover = popover.clone();
     let list_len = application_rows.len();
     let application_rows = Arc::new(application_rows);
@@ -159,7 +151,6 @@ fn add_app_content(
             card.child(catalog_list(
                 id_base,
                 application_rows,
-                list_catalog,
                 actions.clone(),
                 list_popover,
                 &list_scroll,
@@ -177,7 +168,6 @@ fn add_app_content(
 fn catalog_list(
     id_base: &'static str,
     rows: Arc<Vec<ProfileChoice>>,
-    catalog: Entity<AppCatalogPicker>,
     actions: ProfileScopeActions,
     popover: WeakEntity<PopoverState>,
     scroll: &UniformListScrollHandle,
@@ -191,23 +181,20 @@ fn catalog_list(
         .child(
             uniform_list(format!("{id_base}:application-catalog-list"), count, {
                 move |visible_range, _window, cx| {
-                    catalog.update(cx, |picker, cx| {
-                        visible_range
-                            .map(|index| {
-                                let choice = rows[index].clone();
-                                picker.ensure_icon(&choice.icon, cx);
-                                let icon = picker.icon_state(&choice.icon);
-                                application_row(
-                                    id_base,
-                                    choice,
-                                    icon,
-                                    actions.clone(),
-                                    pal,
-                                    popover.clone(),
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                    })
+                    visible_range
+                        .map(|index| {
+                            let choice = rows[index].clone();
+                            let icon = profile_icon(&choice.icon, cx);
+                            application_row(
+                                id_base,
+                                choice,
+                                icon,
+                                actions.clone(),
+                                pal,
+                                popover.clone(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
                 }
             })
             .track_scroll(scroll)
@@ -276,7 +263,7 @@ fn profile_matches_query(choice: &ProfileChoice, query: &str) -> bool {
 fn application_row(
     id_base: &'static str,
     choice: ProfileChoice,
-    icon: ApplicationIconState,
+    icon: ApplicationIcon,
     actions: ProfileScopeActions,
     pal: Palette,
     popover: WeakEntity<PopoverState>,

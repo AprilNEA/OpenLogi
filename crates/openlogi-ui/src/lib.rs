@@ -12,4 +12,6 @@
 
 pub mod action_icons;
 #[cfg(feature = "gpui")]
+pub mod application_icon;
+#[cfg(feature = "gpui")]
 pub mod color;

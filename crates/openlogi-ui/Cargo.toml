@@ -18,10 +18,16 @@ openlogi-core = { path = "../openlogi-core" }
 # agent can read the embedded action icons (to draw keypad LCD keys) without
 # linking a UI toolkit; both GPUI frontends take the default.
 gpui = { workspace = true, optional = true }
+appcatalog = { version = "0.1.1", optional = true }
+image = { version = "0.25", default-features = false, optional = true }
+tracing = { workspace = true, optional = true }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 
 [features]
 default = ["gpui"]
-gpui = ["dep:gpui"]
+gpui = ["dep:gpui", "dep:appcatalog", "dep:image", "dep:tracing"]
 
 [lints]
 workspace = true
