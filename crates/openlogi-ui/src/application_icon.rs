@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use appcatalog::{Application, ApplicationIdentity, IdentityKind};
 use gpui::{AnyElement, App, Global, IntoElement, Pixels, RenderImage, Styled as _, img};
@@ -94,27 +94,34 @@ fn icon(subject: Subject, cx: &mut App) -> ApplicationIcon {
 }
 
 fn resolve(subject: &Subject) -> Option<Arc<RenderImage>> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
     let identities = match subject {
-        Subject::Profile(identifier) if cfg!(target_os = "macos") => {
-            vec![ApplicationIdentity::new(
-                IdentityKind::MacBundleIdentifier,
-                identifier.as_str(),
-            )]
-        }
-        Subject::Profile(_) => return None,
-        Subject::Target(path) => match appcatalog::applications() {
-            Ok(applications) => application_at(Path::new(path), &applications)?
-                .identities
-                .clone(),
-            Err(error) => {
-                tracing::warn!(%error, "could not list installed applications");
-                return None;
-            }
-        },
+        Subject::Profile(identifier) => vec![ApplicationIdentity::new(
+            IdentityKind::MacBundleIdentifier,
+            identifier.as_str(),
+        )],
+        Subject::Target(path) => application_at(Path::new(path), installed()?)?
+            .identities
+            .clone(),
     };
     identities
         .iter()
         .find_map(|identity| render(identity, subject.edge()))
+}
+
+fn installed() -> Option<&'static [Application]> {
+    static INSTALLED: OnceLock<Option<Vec<Application>>> = OnceLock::new();
+    INSTALLED
+        .get_or_init(|| {
+            appcatalog::applications()
+                .inspect_err(
+                    |error| tracing::warn!(%error, "could not list installed applications"),
+                )
+                .ok()
+        })
+        .as_deref()
 }
 
 fn application_at<'a>(path: &Path, applications: &'a [Application]) -> Option<&'a Application> {
