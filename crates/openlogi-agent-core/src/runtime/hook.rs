@@ -542,27 +542,15 @@ fn is_flash_source(device: Option<&EventDevice>) -> bool {
     })
 }
 
-/// Remap path for Middle/Back/Forward. Must stay lock-light and non-blocking.
-fn handle_button(
+/// An attributed press can lose its attribution mid-press (its holder became
+/// unreadable, was unplugged, or its release was ambiguous). The release that
+/// would end that press never arrives as that device's, so cancel only that
+/// device's hold or binding.
+fn cancel_invalidated(
     id: ButtonId,
-    pressed: bool,
-    device: Option<&EventDevice>,
     invalidated_sources: &[EventDevice],
-    hooks: &SharedHookMaps,
     dispatcher: &ActionDispatcher,
-    capture_safari_pid: impl FnOnce() -> Option<i32>,
-) -> EventDisposition {
-    if is_flash_source(device) {
-        return handle_flash_button(id, pressed, hooks, dispatcher, capture_safari_pid);
-    }
-    // Primary L/R always pass through (suppressing them would brick the mouse).
-    if !id.is_os_hook_button() {
-        return EventDisposition::PassThrough;
-    }
-    // An attributed press can lose its attribution mid-press (its holder became
-    // unreadable, was unplugged, or its release was ambiguous). The release that
-    // would end that press never arrives as that device's, so cancel only that
-    // device's hold or binding.
+) {
     for source in invalidated_sources {
         let phase = PRESSES.with_borrow_mut(|presses| presses.take_source(id, source));
         match phase {
@@ -574,6 +562,29 @@ fn handle_button(
             }
             _ => {}
         }
+    }
+}
+
+/// Remap path for Middle/Back/Forward. Must stay lock-light and non-blocking.
+fn handle_button(
+    id: ButtonId,
+    pressed: bool,
+    device: Option<&EventDevice>,
+    invalidated_sources: &[EventDevice],
+    hooks: &SharedHookMaps,
+    dispatcher: &ActionDispatcher,
+    capture_safari_pid: impl FnOnce() -> Option<i32>,
+) -> EventDisposition {
+    // Before any early return: the event that reports a lost attribution
+    // may itself be unattributed, or a button the hook otherwise ignores,
+    // while the press it orphans is a flash mouse's agent button.
+    cancel_invalidated(id, invalidated_sources, dispatcher);
+    if is_flash_source(device) {
+        return handle_flash_button(id, pressed, device, hooks, dispatcher, capture_safari_pid);
+    }
+    // Primary L/R always pass through (suppressing them would brick the mouse).
+    if !id.is_os_hook_button() {
+        return EventDisposition::PassThrough;
     }
     if !button_source_may_remap(device) {
         return EventDisposition::PassThrough;
@@ -705,6 +716,7 @@ fn end_press(
 fn handle_flash_button(
     id: ButtonId,
     pressed: bool,
+    device: Option<&EventDevice>,
     hooks: &SharedHookMaps,
     dispatcher: &ActionDispatcher,
     capture_safari_pid: impl FnOnce() -> Option<i32>,
@@ -714,8 +726,8 @@ fn handle_flash_button(
     };
     if !pressed {
         // Drop the PRESSES borrow before any queueing (re-entrancy freeze hazard).
-        let released = PRESSES.with_borrow_mut(|presses| presses.release(id));
-        return end_press(id, released, hooks, dispatcher);
+        let released = PRESSES.with_borrow_mut(|presses| presses.release_at(id, device));
+        return end_press(id, device, released, hooks, dispatcher);
     }
     // The slot's binding is the flash mouse's own, not a layer of the selected
     // device, and so is the focus check its press carries.
@@ -728,6 +740,7 @@ fn handle_flash_button(
             let is_gesture = matches!(binding, Binding::Gesture(_));
             start_press(
                 id,
+                device,
                 Some(binding),
                 is_gesture,
                 ActionDispatchTarget::for_pointer(pointer, capture_safari_pid),
@@ -739,9 +752,9 @@ fn handle_flash_button(
     let disposition = phase.disposition();
     let restarted = matches!(
         phase,
-        PressPhase::HeldAsGesture { .. } | PressPhase::Suppressed
+        PressPhase::HeldAsGesture { .. } | PressPhase::Suppressed { .. }
     );
-    let displaced = PRESSES.with_borrow_mut(|presses| presses.press(id, phase));
+    let displaced = PRESSES.with_borrow_mut(|presses| presses.press_at(id, device, phase));
     if !restarted && let Some(PressPhase::HeldAsGesture { hold }) = displaced {
         dispatcher.cancel_stale_hook_press(&hold.press);
     }
