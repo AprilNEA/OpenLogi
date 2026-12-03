@@ -11,7 +11,9 @@ use gpui::{AnyElement, App, Global, IntoElement, Pixels, RenderImage, Styled as 
 use openlogi_core::binding::ApplicationTarget;
 use openlogi_core::paths::bundle_identifier;
 
+// The profile picker's 32 pt row icon tiles at 2x.
 const PROFILE_ICON_EDGE: u32 = 64;
+// The Large ring's hovered 62 pt slot, inscribed, at 2x.
 const RING_ICON_EDGE: u32 = 88;
 
 /// An application's icon as a frontend sees it right now.
@@ -51,13 +53,13 @@ pub fn ring_slot_image(
 }
 
 fn target_icon(target: &ApplicationTarget, cx: &mut App) -> ApplicationIcon {
-    icon(Subject::Target(target.clone()), cx)
+    icon(Subject::Target(target.launch_path().into_owned()), cx)
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Subject {
     Profile(String),
-    Target(ApplicationTarget),
+    Target(String),
 }
 
 impl Subject {
@@ -75,14 +77,18 @@ struct Icons(HashMap<Subject, ApplicationIcon>);
 impl Global for Icons {}
 
 fn icon(subject: Subject, cx: &mut App) -> ApplicationIcon {
-    let icons = &mut cx.default_global::<Icons>().0;
-    if let Some(icon) = icons.get(&subject) {
+    if let Some(icon) = cx
+        .try_global::<Icons>()
+        .and_then(|icons| icons.0.get(&subject))
+    {
         return icon.clone();
     }
     if !cfg!(target_os = "macos") {
         return ApplicationIcon::Missing;
     }
-    icons.insert(subject.clone(), ApplicationIcon::Loading);
+    cx.default_global::<Icons>()
+        .0
+        .insert(subject.clone(), ApplicationIcon::Loading);
     let lookup = cx.background_executor().spawn({
         let subject = subject.clone();
         async move { resolve(&subject) }
@@ -103,7 +109,7 @@ fn icon(subject: Subject, cx: &mut App) -> ApplicationIcon {
 fn resolve(subject: &Subject) -> Option<Arc<RenderImage>> {
     let identifier = match subject {
         Subject::Profile(identifier) => identifier.clone(),
-        Subject::Target(target) => bundle_identifier(Path::new(target.launch_path().as_ref()))?,
+        Subject::Target(path) => bundle_identifier(Path::new(path))?,
     };
     render(
         &ApplicationIdentity::new(IdentityKind::MacBundleIdentifier, identifier),
@@ -138,7 +144,9 @@ fn image_from_rgba(width: u32, height: u32, mut rgba: Vec<u8>) -> Option<Arc<Ren
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::f32::consts::FRAC_1_SQRT_2;
+    use std::rc::Rc;
 
     use gpui::{
         Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
@@ -200,19 +208,33 @@ mod tests {
 
     #[gpui::test]
     fn a_resolved_application_replaces_the_glyph_inside_the_slot(cx: &mut TestAppContext) {
-        let target = ApplicationTarget::new("/Applications/Example.app", "Example").unwrap();
         let icon = image_from_rgba(1, 1, vec![0; 4]).expect("a 1×1 frame");
         cx.update(|cx| {
             cx.default_global::<Icons>().0.insert(
-                Subject::Target(target.clone()),
+                Subject::Target("/Applications/Example.app".to_owned()),
                 ApplicationIcon::Ready(icon),
             );
         });
+        let notified = Rc::new(Cell::new(0));
+        cx.update(|cx| {
+            let notified = Rc::clone(&notified);
+            cx.observe_global::<Icons>(move |_| notified.set(notified.get() + 1))
+                .detach();
+        });
+        let renamed = ApplicationTarget::new("/Applications/Example.app", "Renamed").unwrap();
 
-        let (_, cx) = cx.add_window_view(|_, _| Slot(target));
+        let (_, cx) = cx.add_window_view(|_, _| Slot(renamed));
         cx.run_until_parked();
         cx.update(|window, cx| drop(window.draw(cx)));
-        assert!(cx.debug_bounds("glyph").is_none());
+        assert!(
+            cx.debug_bounds("glyph").is_none(),
+            "the icon is cached by path, whatever the target is called"
+        );
+        assert_eq!(
+            notified.get(),
+            0,
+            "drawing a cached icon leaves the cache unchanged"
+        );
         let drawn = cx.debug_bounds("slot").expect("the slot is drawn").size;
         for side in [drawn.width, drawn.height] {
             assert!(
