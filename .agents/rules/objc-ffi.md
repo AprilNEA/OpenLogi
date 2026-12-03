@@ -27,7 +27,7 @@ files; **keep this table in sync when you add or move one**:
 | File | What it carries |
 |---|---|
 | `openlogi-agent/src/activity_macos.rs` | the device-I/O gate's levels: the `IOPMConnection` powerd subscription (hand-declared SPI, see below) and the `CGSessionCopyCurrentDictionary` console read |
-| `openlogi-agent/src/status_item.rs` | safe `objc2` wrappers over `NSStatusItem` / `NSMenu` / `NSMenuItem` |
+| `openlogi-agent/src/status_item.rs` | safe `objc2` wrappers over `NSStatusItem` / `NSMenu` / `NSMenuItem`, plus the `UNUserNotificationCenter` low-battery banners and their `define_class!` presentation delegate |
 | `openlogi-agent/src/tray.rs` | the menu-bar semantics, `MenuTarget` + `SessionTarget` (`define_class!`), the Accessory `NSApplication` loop, the `NSWorkspace` session (fast-user-switch) notifications |
 | `openlogi-agent-core/src/watchers/camera.rs` | the CoreMediaIO "camera is running" property read |
 | `openlogi-camera/src/capture_macos.rs` | `AVCaptureSession` capture + the `define_class!` frame delegate, and the Camera TCC prompt |
@@ -260,7 +260,9 @@ under a `SAFETY` comment. Where it currently lives on macOS:
 
 - `agent/status_item.rs` — `NSMenuItem::initWithTitle_action_keyEquivalent` +
   `setTarget:` (raw selector; the target is a *weak* reference, which is why the
-  tray keeps `MenuTarget` alive for the app's lifetime).
+  tray keeps `MenuTarget` alive for the app's lifetime), plus the
+  notification delegate's `msg_send![super(this), init]` and the `NSError`
+  dereferences in the `UNUserNotificationCenter` completion handlers.
 - `agent/activity_macos.rs` — the `IOPMConnection` calls, its C callback (the
   `param` is the gate the `PowerConnection` keeps alive, and `Drop` drains the
   delivery queue before that `Arc` goes), and the `CGSession` dictionary cast.
@@ -363,7 +365,7 @@ framework crates, then verify that `Cargo.lock` still carries one version-aligne
 Every ObjC / Core-framework crate is declared **once** in the workspace table —
 `objc2`, `objc2-app-kit`, `objc2-foundation`, `objc2-core-foundation`,
 `objc2-core-graphics`, `objc2-application-services`, `objc2-io-kit`,
-`objc2-service-management`, `objc2-security`, `block2`, `core-graphics`, `core-foundation`. The header-gated ones carry
+`objc2-service-management`, `objc2-security`, `objc2-user-notifications`, `block2`, `core-graphics`, `core-foundation`. The header-gated ones carry
 `default-features = false` there, and each member inherits with
 `workspace = true` and adds only the feature modules it uses. A new one belongs
 in that table too, never inline in a member manifest: the unified version is what

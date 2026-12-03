@@ -25,7 +25,7 @@ use openlogi_core::config::{
 };
 use openlogi_core::device::{
     BatteryInfo, Capabilities, ChangedOnLight, DeviceInventory, DeviceKind, LightCapabilities,
-    LightState, StandaloneDevice, prettify_codename,
+    LightState, StandaloneDevice,
 };
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 use openlogi_hid::{
@@ -1324,7 +1324,14 @@ impl Orchestrator {
     /// that is disabled, unselected or not asking for inversion turns the flag
     /// off, so the hook stops transforming as soon as the setting is withdrawn.
     fn publish_scroll_inversion(&self, key: Option<&str>) {
-        let wanted = self.os_mouse_hook_available
+        openlogi_hook::set_scroll_inversion(self.wants_scroll_inversion(key));
+    }
+
+    /// Whether the capture layer should reverse the wheel for `key`, as
+    /// [`Self::publish_scroll_inversion`] publishes it. Tests assert on this
+    /// rather than the hook's process-wide flag, which parallel tests share.
+    fn wants_scroll_inversion(&self, key: Option<&str>) -> bool {
+        self.os_mouse_hook_available
             && openlogi_hook::SOFTWARE_SCROLL_INVERSION
             && key.is_some_and(|key| {
                 if !self.config.device_enabled(key) {
@@ -1338,8 +1345,7 @@ impl Orchestrator {
                             device.effective_invert_scroll(&stable_id(dev).route_key())
                         })
                     })
-            });
-        openlogi_hook::set_scroll_inversion(wanted);
+            })
     }
 
     /// Republish the runtime views derived from the device set + config: the
@@ -1824,6 +1830,10 @@ impl Orchestrator {
             let Some(battery) = device.battery.as_ref() else {
                 continue;
             };
+            if !self.config.battery_preferences(&device.config_key).warn_low {
+                self.low_battery.observe_muted(&device.config_key, battery);
+                continue;
+            }
             if !self.low_battery.take_reading(
                 &self.config.app_settings,
                 &device.config_key,
@@ -1831,20 +1841,9 @@ impl Orchestrator {
             ) {
                 continue;
             }
-            // The same precedence the tray and the GUI use: a user-assigned
-            // name, then the product name the settings app persisted, then the
-            // firmware codename.
             let name = self
                 .config
-                .device_custom_name(&device.config_key)
-                .map(str::to_owned)
-                .or_else(|| {
-                    self.config
-                        .device_identity(&device.config_key)
-                        .map(|identity| identity.display_name.trim().to_owned())
-                        .filter(|name| !name.is_empty())
-                })
-                .or_else(|| device.codename.as_deref().map(prettify_codename));
+                .device_display_name(Some(&device.config_key), device.codename.as_deref());
             info!(device = %device.config_key, ?battery, "announcing a low battery");
             self.observable.notices().post(
                 NoticeKind::LowBattery {
@@ -2177,6 +2176,12 @@ impl Orchestrator {
             InventoryState::Ready { inventories, .. } => inventories.clone(),
             InventoryState::Pending | InventoryState::Unavailable => Vec::new(),
         }
+    }
+
+    /// Paired battery devices projected using the same configuration identity as the GUI.
+    #[must_use]
+    pub fn battery_observations(&self) -> Vec<crate::battery::Observation> {
+        crate::battery::observations(&self.config, &self.inventory())
     }
 
     /// The latest standalone raw-HID inventory snapshot.
