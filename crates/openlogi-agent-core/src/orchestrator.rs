@@ -969,6 +969,7 @@ impl Orchestrator {
         orch.rebuild();
         orch.observable
             .set_launch_at_login(orch.config.app_settings.launch_at_login);
+        crate::watchers::pointer::set_profile_target(orch.config.app_settings.mouse_profile_target);
         orch
     }
 
@@ -1065,9 +1066,9 @@ impl Orchestrator {
                 gestures.remove(button);
             }
         }
-        let shift_bindings = key
-            .map(|key| shift_bindings_for(&self.config, key))
-            .unwrap_or_default();
+        let shift_bindings = key.map_or_else(Default::default, |key| {
+            shift_bindings_for(&self.config, key)
+        });
         HookMaps {
             bindings,
             gestures,
@@ -1316,25 +1317,28 @@ impl Orchestrator {
     /// Tell the capture layer whether to reverse the wheel for the selected
     /// device.
     ///
-    /// Only for devices with no native `0x2121` invert bit: one that has it
-    /// gets the firmware write from [`configured_wheel_mode`] instead, and
-    /// doing both would cancel out. A device that is disabled, unselected or
-    /// not asking for inversion turns the flag off, so the hook stops
-    /// transforming as soon as the setting is withdrawn.
+    /// The wheel's own `0x2121` invert bit is left clear
+    /// ([`configured_wheel_mode`]), because it would reverse the zoom macOS
+    /// derives from the same signal. Reversing here instead keeps the wheel
+    /// settings working and lets the hook leave a zooming wheel alone. A device
+    /// that is disabled, unselected or not asking for inversion turns the flag
+    /// off, so the hook stops transforming as soon as the setting is withdrawn.
     fn publish_scroll_inversion(&self, key: Option<&str>) {
-        let wanted = key.is_some_and(|key| {
-            self.config.device_enabled(key)
-                && self.config.invert_scroll(key)
-                && self
-                    .devices
+        let wanted = self.os_mouse_hook_available
+            && openlogi_hook::SOFTWARE_SCROLL_INVERSION
+            && key.is_some_and(|key| {
+                if !self.config.device_enabled(key) {
+                    return false;
+                }
+                self.devices
                     .iter()
                     .find(|device| device.config_key == key)
-                    .is_some_and(|device| {
-                        device
-                            .capabilities
-                            .is_some_and(|capabilities| !capabilities.scroll_inversion)
+                    .is_some_and(|dev| {
+                        self.config.devices.get(key).is_some_and(|device| {
+                            device.effective_invert_scroll(&stable_id(dev).route_key())
+                        })
                     })
-        });
+            });
         openlogi_hook::set_scroll_inversion(wanted);
     }
 
@@ -1469,8 +1473,7 @@ impl Orchestrator {
             let before_shift = guard
                 .by_key
                 .get(&dev.config_key)
-                .map(|state| state.before_shift.clone())
-                .unwrap_or_default();
+                .map_or_else(Default::default, |state| state.before_shift.clone());
             let nearest = current.and_then(|dpi| crate::dpi::nearest_preset(&presets, dpi));
             let same_presets = previous.filter(|state| state.presets == presets);
             by_key.insert(
@@ -1602,6 +1605,14 @@ impl Orchestrator {
         }
         self.os_mouse_hook_available = available;
         self.publish_capture_plans();
+        let key = self.current_key();
+        if available {
+            self.apply_native_wheel_modes();
+            self.publish_scroll_inversion(key);
+        } else {
+            self.publish_scroll_inversion(key);
+            self.apply_native_wheel_modes();
+        }
     }
 
     /// Apply a fresh inventory snapshot. Always refreshes the snapshot the IPC
@@ -1820,10 +1831,19 @@ impl Orchestrator {
             ) {
                 continue;
             }
+            // The same precedence the tray and the GUI use: a user-assigned
+            // name, then the product name the settings app persisted, then the
+            // firmware codename.
             let name = self
                 .config
                 .device_custom_name(&device.config_key)
                 .map(str::to_owned)
+                .or_else(|| {
+                    self.config
+                        .device_identity(&device.config_key)
+                        .map(|identity| identity.display_name.trim().to_owned())
+                        .filter(|name| !name.is_empty())
+                })
                 .or_else(|| device.codename.as_deref().map(prettify_codename));
             info!(device = %device.config_key, ?battery, "announcing a low battery");
             self.observable.notices().post(
@@ -2140,7 +2160,12 @@ impl Orchestrator {
     /// fields with its divert, and a write here would select native
     /// reporting under it.
     fn wheel_mode_change(&self, dev: &AgentDevice) -> Option<crate::hardware::WheelModeChange> {
-        configured_wheel_mode(&self.config, dev, self.os_mouse_hook_available)
+        configured_wheel_mode(
+            &self.config,
+            dev,
+            self.os_mouse_hook_available,
+            self.current_key(),
+        )
     }
 
     /// The latest inventory snapshot (for the IPC `inventory()` poll). Empty
@@ -2435,6 +2460,9 @@ impl Orchestrator {
             &mut self.follower_cookies(),
         );
         self.write_follower_cookies(writes);
+        // Focused mode ignores pointer contexts, so the watcher parks; a
+        // switch back to pointer mode resumes it with an immediate query.
+        crate::watchers::pointer::set_profile_target(self.config.app_settings.mouse_profile_target);
         self.changed_lights(&previous_lights)
     }
 
