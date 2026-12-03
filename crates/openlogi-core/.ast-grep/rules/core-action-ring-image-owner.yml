@@ -1,0 +1,27 @@
+# Owner: openlogi_core::binding::ActionRingImage — what an Actions Ring slot
+# shows: its custom icon alone, else its action's icon, and for an Open
+# Application slot the application's own icon over it. ActionRingEntry::image
+# answers for a slot, ActionRingImage::for_action for an action alone.
+id: core-action-ring-image-owner
+language: rust
+severity: error
+message: What a ring slot shows is openlogi_core's ActionRingEntry::image (ActionRingImage::for_action for an action alone); read it instead of falling back from a custom icon to the action's icon here.
+note: |
+  The agent and the settings preview each chose between a slot's custom icon
+  and its action's icon on their own, so an Open Application slot would have
+  needed a third copy to show the application's icon in both. See "Single
+  source of truth" in AGENTS.md.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/binding/action_ring.rs
+rule:
+  any:
+    - pattern: $ENTRY.custom_icon().$FALLBACK($$$)
+    - pattern: $ICON.unwrap_or_else(|| ActionRingIcon::for_action($ACTION))
+    - pattern: $ICON.unwrap_or(ActionRingIcon::for_action($ACTION))
+    - pattern: $ICON.map_or_else(|| ActionRingIcon::for_action($ACTION), $USE)
+    - pattern: $ICON.map_or(ActionRingIcon::for_action($ACTION), $USE)
+constraints:
+  FALLBACK:
+    regex: ^(unwrap_or|unwrap_or_else|map_or|map_or_else|or|or_else)$

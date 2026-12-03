@@ -22,7 +22,7 @@
 //! Local packaged macOS builds stamped with dev-channel identifiers use the
 //! same layout under an `openlogi-dev` app directory.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use etcetera::{BaseStrategy, base_strategy::Xdg};
@@ -87,7 +87,9 @@ impl Profile {
 
         #[cfg(target_os = "macos")]
         {
-            if let Some(identifier) = current_bundle_identifier()
+            if let Some(identifier) = std::env::current_exe()
+                .ok()
+                .and_then(|exe| bundle_identifier(&exe))
                 && crate::brand::is_dev_id(&identifier)
             {
                 return Self::Dev;
@@ -138,10 +140,15 @@ pub fn is_dev_profile() -> bool {
     Profile::current() == Profile::Dev
 }
 
-#[cfg(target_os = "macos")]
-fn current_bundle_identifier() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    for ancestor in exe.ancestors() {
+/// The identifier of the macOS application bundle that holds `path`: the
+/// nearest enclosing `.app` whose `Info.plist` names a non-blank one. `None`
+/// outside any bundle, and on other platforms.
+#[must_use]
+pub fn bundle_identifier(path: &Path) -> Option<String> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = path;
+    #[cfg(target_os = "macos")]
+    for ancestor in path.ancestors() {
         if !ancestor
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
@@ -157,6 +164,8 @@ fn current_bundle_identifier() -> Option<String> {
             .as_dictionary()
             .and_then(|dictionary| dictionary.get("CFBundleIdentifier"))
             .and_then(plist::Value::as_string)
+            .map(str::trim)
+            .filter(|identifier| !identifier.is_empty())
         else {
             continue;
         };
@@ -297,5 +306,58 @@ mod tests {
                 .expect("production socket")
                 .ends_with("openlogi/agent.sock")
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_path_names_the_bundle_that_holds_it() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let bundle = |path: &Path, identifier: Option<&str>| {
+            std::fs::create_dir_all(path.join("Contents/MacOS")).expect("bundle dirs");
+            let key = identifier.map_or_else(String::new, |identifier| {
+                format!("<key>CFBundleIdentifier</key><string>{identifier}</string>")
+            });
+            std::fs::write(
+                path.join("Contents/Info.plist"),
+                format!(r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>{key}</dict></plist>"#),
+            )
+            .expect("Info.plist");
+        };
+        let outer = root.path().join("Outer.app");
+        let inner = outer.join("Contents/Applications/Inner.app");
+        let unnamed = root.path().join("Unnamed.app");
+        let blank = outer.join("Contents/Applications/Blank.app");
+        bundle(&outer, Some("org.example.outer"));
+        bundle(&inner, Some("org.example.inner"));
+        bundle(&unnamed, None);
+        bundle(&blank, Some(" "));
+        let folder = root.path().join("Documents");
+        std::fs::create_dir(&folder).expect("folder");
+        let script = root.path().join("run.sh");
+        std::fs::write(&script, "#!/bin/sh\n").expect("script");
+        let named = |path: &Path| bundle_identifier(path);
+
+        assert_eq!(named(&outer).as_deref(), Some("org.example.outer"));
+        assert_eq!(
+            named(Path::new(&format!("{}/", outer.display()))).as_deref(),
+            Some("org.example.outer")
+        );
+        assert_eq!(
+            named(&outer.join("Contents/MacOS/Outer")).as_deref(),
+            Some("org.example.outer")
+        );
+        assert_eq!(named(&inner).as_deref(), Some("org.example.inner"));
+        assert_eq!(
+            named(&inner.join("Contents/MacOS/Inner")).as_deref(),
+            Some("org.example.inner")
+        );
+        assert_eq!(
+            named(&blank.join("Contents/MacOS/Blank")).as_deref(),
+            Some("org.example.outer"),
+            "a blank identifier names no bundle, so the enclosing one answers"
+        );
+        assert_eq!(named(&unnamed), None);
+        assert_eq!(named(&folder), None);
+        assert_eq!(named(&script), None);
     }
 }

@@ -13,7 +13,7 @@ use gpui_kit::component::{
 };
 use openlogi_core::app::{AppAliases, profile_key_for};
 
-pub(crate) use self::catalog::{AppCatalogPicker, ProfileIconCache};
+pub(crate) use self::catalog::AppCatalogPicker;
 use self::shell::ProfileScopeShell;
 use crate::state::{AppState, DeviceKey};
 use crate::ui::theme::{self, Typography as _};
@@ -129,7 +129,6 @@ impl ProfileScopeActions {
 
 /// Build the Buttons workspace's profile selector.
 pub(crate) fn button_profile_scope_bar(
-    icons: &ProfileIconCache,
     catalog: &Entity<AppCatalogPicker>,
     cx: &mut App,
 ) -> Option<ProfileScopeShell> {
@@ -167,14 +166,12 @@ pub(crate) fn button_profile_scope_bar(
         "button-profile",
         model,
         catalog.clone(),
-        icons.clone(),
         actions,
     ))
 }
 
 /// Build the Actions Ring workspace's independent profile selector.
 pub(crate) fn action_ring_profile_scope_bar(
-    icons: &ProfileIconCache,
     catalog: &Entity<AppCatalogPicker>,
     cx: &mut App,
 ) -> Option<ProfileScopeShell> {
@@ -213,7 +210,6 @@ pub(crate) fn action_ring_profile_scope_bar(
         "action-ring-profile",
         model,
         catalog.clone(),
-        icons.clone(),
         actions,
     ))
 }
@@ -292,11 +288,6 @@ fn profile_scope_model(
     let mut unavailable = persisted_ids;
     unavailable.extend(observed_ids.iter().cloned());
     unavailable.extend(editing_app.iter().cloned());
-    catalog.update(cx, |picker, cx| {
-        for profile in &profiles {
-            picker.ensure_icon(&profile.icon, cx);
-        }
-    });
     let catalog_presentation = catalog.read(cx).available_profiles(&observed_ids, |app| {
         unavailable.contains(app) || coverage.covers(app)
     });

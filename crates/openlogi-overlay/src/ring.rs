@@ -17,6 +17,7 @@ use gpui::{
 use openlogi_core::binding::{Action, ActionRingSize, ActionRingSlot};
 use openlogi_ipc::ActionRingInvocation;
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
+use openlogi_ui::application_icon::ring_slot_image;
 use openlogi_ui::color::{self, neutral};
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -489,7 +490,12 @@ impl RingView {
         Geometry::of(self.invocation.size)
     }
 
-    fn slot_element(&self, slot: ActionRingSlot, colors: RingColors) -> Option<gpui::AnyElement> {
+    fn slot_element(
+        &self,
+        slot: ActionRingSlot,
+        colors: RingColors,
+        cx: &mut App,
+    ) -> Option<gpui::AnyElement> {
         let presentation = self.invocation.slots.get(&slot)?;
         let icon_path = presentation.icon.asset_path();
         let selected = self.hovered == Some(slot);
@@ -534,7 +540,12 @@ impl RingView {
                         slot.bg(colors.slot)
                     }
                 })
-                .child(svg().path(icon_path).size(px(glyph_size)).text_color(glyph))
+                .child(ring_slot_image(
+                    presentation.application.as_ref(),
+                    px(size),
+                    svg().path(icon_path).size(px(glyph_size)).text_color(glyph),
+                    cx,
+                ))
                 .into_any_element(),
         )
     }
@@ -542,7 +553,7 @@ impl RingView {
 
 impl RingView {
     /// The ring's square panel. Both placements anchor this same element.
-    fn panel(&self, colors: RingColors) -> Div {
+    fn panel(&self, colors: RingColors, cx: &mut App) -> Div {
         let geometry = self.geometry();
         let window = geometry.window;
         let footprint = geometry.footprint();
@@ -562,7 +573,7 @@ impl RingView {
         });
         let slots = ActionRingSlot::ALL
             .into_iter()
-            .filter_map(|slot| self.slot_element(slot, colors))
+            .filter_map(|slot| self.slot_element(slot, colors, cx))
             .collect::<Vec<_>>();
 
         div()
@@ -762,7 +773,7 @@ impl Render for RingView {
                     .absolute()
                     .left(origin.x)
                     .top(origin.y)
-                    .child(self.panel(colors))
+                    .child(self.panel(colors, cx))
             });
         let click_pointer = self.pointer.clone();
         let filled: Vec<_> = self.invocation.slots.keys().copied().collect();
@@ -1094,6 +1105,7 @@ mod tests {
                     label: "Copy".to_string(),
                     literal: true,
                     icon: ActionRingIcon::Copy,
+                    application: None,
                 },
             )]
             .into(),

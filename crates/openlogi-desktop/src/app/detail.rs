@@ -39,7 +39,7 @@ use crate::features::pointer::dpi::DpiPanel;
 use crate::features::pointer::momentum::{MomentumPanel, confirm_turning_off_with_smooth_wheel};
 use crate::features::pointer::smartshift::SmartShiftPanel;
 use crate::features::profiles::{
-    AppCatalogPicker, ProfileIconCache, action_ring_profile_scope_bar, button_profile_scope_bar,
+    AppCatalogPicker, action_ring_profile_scope_bar, button_profile_scope_bar,
 };
 use crate::state::{AppState, BindingLayer, DeviceRecord, Load, StateEvents};
 use crate::ui::battery::BatteryIndicator;
@@ -125,7 +125,6 @@ pub(super) struct DetailPanels<'a> {
 /// device's tab set.
 pub(super) fn detail_content(
     panels: &DetailPanels<'_>,
-    profile_icons: &ProfileIconCache,
     app_catalog: &gpui::Entity<AppCatalogPicker>,
     tabs: &[DetailTab],
     active: DetailTab,
@@ -136,15 +135,11 @@ pub(super) fn detail_content(
         .and_then(AppState::current_record)
         .is_some_and(DeviceRecord::is_online);
     let content = match active {
-        DetailTab::Buttons => {
-            buttons_tab(panels.mouse_model, profile_icons, app_catalog, cx).into_any_element()
-        }
+        DetailTab::Buttons => buttons_tab(panels.mouse_model, app_catalog, cx).into_any_element(),
         DetailTab::ActionsRing => {
-            action_ring_tab(panels.action_ring, profile_icons, app_catalog, cx).into_any_element()
+            action_ring_tab(panels.action_ring, app_catalog, cx).into_any_element()
         }
-        DetailTab::Keys => {
-            keys_tab(panels.keyboard_model, profile_icons, app_catalog, cx).into_any_element()
-        }
+        DetailTab::Keys => keys_tab(panels.keyboard_model, app_catalog, cx).into_any_element(),
         DetailTab::Pointer => pointer_tab(
             panels.dpi_panel,
             panels.smartshift_panel,
@@ -286,7 +281,6 @@ fn detail_tab_icon(tab: DetailTab) -> &'static str {
 /// binding inspector.
 fn buttons_tab(
     mouse_model: &gpui::Entity<MouseModelView>,
-    profile_icons: &ProfileIconCache,
     app_catalog: &gpui::Entity<AppCatalogPicker>,
     cx: &mut Context<AppView>,
 ) -> impl IntoElement {
@@ -295,7 +289,7 @@ fn buttons_tab(
         .w_full()
         .min_w_0()
         .min_h_0()
-        .children(button_profile_scope_bar(profile_icons, app_catalog, cx))
+        .children(button_profile_scope_bar(app_catalog, cx))
         .children(gshift_layer_bar(cx))
         .child(mouse_model.clone())
 }
@@ -375,7 +369,6 @@ fn tab_body(
 /// keys bind per app.
 fn keys_tab(
     keyboard_model: &gpui::Entity<FunctionRowView>,
-    profile_icons: &ProfileIconCache,
     app_catalog: &gpui::Entity<AppCatalogPicker>,
     cx: &mut Context<AppView>,
 ) -> impl IntoElement {
@@ -387,7 +380,7 @@ fn keys_tab(
         .min_w_0()
         .min_h_0()
         .when(profiles, |tab| {
-            tab.children(button_profile_scope_bar(profile_icons, app_catalog, cx))
+            tab.children(button_profile_scope_bar(app_catalog, cx))
         })
         .child(
             tab_body(
@@ -401,7 +394,6 @@ fn keys_tab(
 
 fn action_ring_tab(
     panel: &gpui::Entity<ActionRingPanel>,
-    profile_icons: &ProfileIconCache,
     app_catalog: &gpui::Entity<AppCatalogPicker>,
     cx: &mut Context<AppView>,
 ) -> impl IntoElement {
@@ -410,11 +402,7 @@ fn action_ring_tab(
         .w_full()
         .min_w_0()
         .min_h_0()
-        .children(action_ring_profile_scope_bar(
-            profile_icons,
-            app_catalog,
-            cx,
-        ))
+        .children(action_ring_profile_scope_bar(app_catalog, cx))
         .child(tab_body(
             DetailTab::ActionsRing,
             ContentWidth::Medium,

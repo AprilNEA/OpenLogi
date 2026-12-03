@@ -14,7 +14,9 @@ use gpui_kit::component::{
     spinner::Spinner,
 };
 
-use super::catalog::{AppCatalogPicker, ApplicationIconState, ProfileIconCache};
+use openlogi_ui::application_icon::{ApplicationIcon, profile_icon};
+
+use super::catalog::AppCatalogPicker;
 use super::picker::add_app_popover;
 use super::{ProfileChoice, ProfileScopeActions, ProfileScopeModel};
 use crate::ui::components::control_button;
@@ -30,7 +32,6 @@ pub(crate) struct ProfileScopeShell {
     id_base: &'static str,
     model: ProfileScopeModel,
     catalog: Entity<AppCatalogPicker>,
-    icons: ProfileIconCache,
     actions: ProfileScopeActions,
 }
 
@@ -39,14 +40,12 @@ impl ProfileScopeShell {
         id_base: &'static str,
         model: ProfileScopeModel,
         catalog: Entity<AppCatalogPicker>,
-        icons: ProfileIconCache,
         actions: ProfileScopeActions,
     ) -> Self {
         Self {
             id_base,
             model,
             catalog,
-            icons,
             actions,
         }
     }
@@ -55,11 +54,15 @@ impl ProfileScopeShell {
 impl RenderOnce for ProfileScopeShell {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = theme::palette(cx);
-        profile_scope_content(self, pal)
+        profile_scope_content(self, pal, cx)
     }
 }
 
-fn profile_scope_content(shell: ProfileScopeShell, pal: Palette) -> impl IntoElement + use<> {
+fn profile_scope_content(
+    shell: ProfileScopeShell,
+    pal: Palette,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
     let default_selected = shell.model.editing_app.is_none();
     let selected_profile = shell
         .model
@@ -85,7 +88,7 @@ fn profile_scope_content(shell: ProfileScopeShell, pal: Palette) -> impl IntoEle
                 format!("{}:app:{}", shell.id_base, profile.app),
                 profile.name.clone(),
                 Some(application_mark(
-                    shell.icons.state(&profile.icon),
+                    profile_icon(&profile.icon, cx),
                     &profile.name,
                     TAB_ICON_EDGE,
                     pal,
@@ -146,7 +149,6 @@ fn profile_scope_content(shell: ProfileScopeShell, pal: Palette) -> impl IntoEle
             shell.id_base,
             shell.model.choices,
             shell.catalog,
-            shell.icons,
             shell.actions.clone(),
             pal,
         ))
@@ -187,7 +189,7 @@ fn profile_tab(
 }
 
 pub(super) fn application_mark(
-    icon: ApplicationIconState,
+    icon: ApplicationIcon,
     name: &str,
     edge: f32,
     pal: Palette,
@@ -198,13 +200,13 @@ pub(super) fn application_mark(
         .items_center()
         .justify_center();
     match icon {
-        ApplicationIconState::Ready(icon) => slot.child(img(icon).size(px(edge)).flex_none()),
-        ApplicationIconState::Loading => slot.child(
+        ApplicationIcon::Ready(icon) => slot.child(img(icon).size(px(edge)).flex_none()),
+        ApplicationIcon::Loading => slot.child(
             Spinner::new()
                 .with_size(px(edge * 0.6))
                 .color(pal.text_muted),
         ),
-        ApplicationIconState::Missing => {
+        ApplicationIcon::Missing => {
             let initial = name
                 .chars()
                 .find(|character| !character.is_whitespace())

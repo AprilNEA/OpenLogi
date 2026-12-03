@@ -1,0 +1,23 @@
+# Owner: openlogi_core::binding::ApplicationTarget::launch_path — what the
+# operating system opens for an Open Application target: its configured path
+# with a leading `~` expanded to the home directory.
+id: core-launch-path-owner
+language: rust
+severity: error
+message: What an Open Application target opens is ApplicationTarget::launch_path; read it instead of expanding the configured path here.
+note: |
+  The injector expanded `~` itself, and the ring needed the same path to
+  find the application's icon, so a second expansion could disagree with
+  what a press opens. The rule deliberately reserves every shellexpand use
+  to the owner: a future packaging or fixture use goes through
+  launch_path or extends it. See "Single source of truth" in AGENTS.md.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/binding/application_target.rs
+rule:
+  any:
+    - pattern: shellexpand::$EXPAND($$$)
+    - all:
+        - kind: use_declaration
+        - regex: ^use\s+shellexpand\b

@@ -763,6 +763,17 @@ An Actions Ring entry wraps the action and may add an icon or literal label:
 Top = { action = { CustomShortcut = "Cmd+Shift+P" }, icon = "Keyboard", label = "Command Palette" }
 ```
 
+An `OpenApplication` slot without an `icon` shows the application's own icon,
+in the ring and in the desktop app's preview. On macOS, `path` is an
+application bundle or a path inside one, such as its executable, and a leading
+`~` stands for the home directory. The icon is the one Launch Services has
+registered for the bundle identifier of the `.app` that holds the path, so a
+second copy with the same identifier, or a bundle macOS has not registered,
+can show another copy's icon or the glyph. On other platforms, while the icon
+loads, and when it cannot be found, the slot shows the `Applications` glyph; a
+miss is remembered until the overlay or the settings app restarts. Any `icon`,
+`"Applications"` included, keeps the glyph.
+
 `ShowActionsRing` is rejected inside a ring slot to prevent recursive rings.
 
 The ring chooses a slot by direction. A slot lights up as soon as the pointer

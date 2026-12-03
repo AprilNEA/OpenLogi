@@ -30,8 +30,8 @@ mod tests;
 
 pub use action::{Action, HeldKeys, WorkflowStep};
 pub use action_ring::{
-    ActionRingConfig, ActionRingEntry, ActionRingIcon, ActionRingLayout, ActionRingSize,
-    ActionRingSlot, RingAction, RingActionError,
+    ActionRingConfig, ActionRingEntry, ActionRingIcon, ActionRingImage, ActionRingLayout,
+    ActionRingSize, ActionRingSlot, RingAction, RingActionError,
 };
 pub use application_target::{ApplicationTarget, ApplicationTargetError};
 pub use button::{ButtonId, GridKey, GridSlot, KeypadPage, ParseButtonIdError};

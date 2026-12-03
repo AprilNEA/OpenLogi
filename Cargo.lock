@@ -6108,6 +6108,7 @@ dependencies = [
  "rust-i18n",
  "serde",
  "sha2 0.10.9",
+ "shellexpand",
  "strum 0.27.2",
  "sys-locale",
  "tempfile",
@@ -6320,7 +6321,6 @@ dependencies = [
  "opener",
  "openlogi-core",
  "serde",
- "shellexpand",
  "tracing",
  "tracing-subscriber",
  "windows-sys 0.61.2",
@@ -6385,8 +6385,11 @@ dependencies = [
 name = "openlogi-ui"
 version = "0.9.0"
 dependencies = [
+ "appcatalog",
  "gpui-pre",
+ "image",
  "openlogi-core",
+ "tracing",
 ]
 
 [[package]]

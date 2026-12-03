@@ -43,11 +43,19 @@ impl ApplicationTarget {
         Ok(Self { path, display_name })
     }
 
-    /// Platform path or URL passed to the operating system. A leading `~` is
-    /// expanded by the injector immediately before opening.
+    /// Platform path or URL as configured; `launch_path` is what the
+    /// operating system opens.
     #[must_use]
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    /// What the operating system opens: [`Self::path`] with a leading `~`
+    /// expanded to the home directory.
+    #[cfg(feature = "fs")]
+    #[must_use]
+    pub fn launch_path(&self) -> std::borrow::Cow<'_, str> {
+        shellexpand::tilde(&self.path)
     }
 
     /// Name displayed in configuration and overlay UI.
@@ -105,5 +113,24 @@ mod tests {
         let encoded = toml::to_string(&target).expect("target serialization failed");
         assert!(encoded.contains("path = \"https://example.test\""));
         assert_eq!(toml::from_str::<ApplicationTarget>(&encoded), Ok(target));
+    }
+
+    #[test]
+    #[cfg(feature = "fs")]
+    fn a_leading_tilde_launches_from_the_home_directory() {
+        let launch = |path| {
+            ApplicationTarget::new(path, "X")
+                .expect("valid target failed")
+                .launch_path()
+                .into_owned()
+        };
+        let home = launch("~");
+        assert!(!home.starts_with('~'), "the home directory resolves");
+        assert_eq!(
+            launch("~/Applications/X.app"),
+            format!("{home}/Applications/X.app")
+        );
+        assert_eq!(launch("/Applications/X.app"), "/Applications/X.app");
+        assert_eq!(launch("https://example.test/~x"), "https://example.test/~x");
     }
 }

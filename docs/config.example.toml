@@ -103,7 +103,7 @@ haptics = true
 
 [devices."receiver:aabbccdd:slot:1".action_ring.default.slots]
 Top = { action = "Copy", icon = "Keyboard" }
-Right = { action = { OpenApplication = { path = "/Applications/Safari.app", display_name = "Safari" } }, icon = "Applications" }
+Right = { action = { OpenApplication = { path = "/Applications/Safari.app", display_name = "Safari" } } }
 Bottom = { action = "ShowDesktop", label = "Desktop" }
 
 [devices."receiver:aabbccdd:slot:1".lighting]

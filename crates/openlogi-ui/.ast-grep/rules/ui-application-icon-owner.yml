@@ -1,0 +1,25 @@
+# Owner: openlogi-ui's application_icon — the one place an installed
+# application's icon is rendered, cached for the process, and repainted on
+# arrival. The settings app's profiles and both frontends' Actions Ring slots
+# read it through profile_icon and ring_slot_image.
+id: ui-application-icon-owner
+language: rust
+severity: error
+message: Read an application's icon through openlogi_ui::application_icon (profile_icon, ring_slot_image); it owns rendering, the per-process cache and the repaint, so a second renderer would resolve and hold every icon twice.
+note: |
+  The settings app rendered profile icons with its own cache, and the
+  Actions Ring needed the same icons in the overlay, which cannot link the
+  settings app. See "Single source of truth" in AGENTS.md.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-ui/src/application_icon.rs
+rule:
+  any:
+    - pattern: appcatalog::application_icon($$$)
+    - all:
+        - kind: use_declaration
+        - regex: ^use\s+appcatalog\b
+        - has:
+            pattern: application_icon
+            stopBy: end

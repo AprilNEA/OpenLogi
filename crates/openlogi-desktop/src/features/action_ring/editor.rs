@@ -1,7 +1,7 @@
 //! Categorized action, shortcut, path, and icon editor for one ring slot.
 
 use gpui::{
-    Entity, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
+    App, Entity, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
     StatefulInteractiveElement as _, Styled, div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder as _, px, rgb, svg,
 };
@@ -10,9 +10,10 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
-    Action, ActionRingEntry, ActionRingIcon, ActionRingSlot, ApplicationTarget, Category, KeyCombo,
-    RingAction,
+    Action, ActionRingEntry, ActionRingIcon, ActionRingImage, ActionRingSlot, ApplicationTarget,
+    Category, KeyCombo, RingAction,
 };
+use openlogi_ui::application_icon::ring_slot_image;
 
 use super::action_icons::action_icon_path;
 use crate::features::binding_editor::editor_section;
@@ -25,6 +26,8 @@ use crate::ui::theme::{self, Palette, Typography as _};
 /// Height of the fade over the library's bottom edge. The library ends with
 /// as much padding, so its last row can scroll clear of the fade.
 const LIBRARY_FADE_H: f32 = 24.;
+
+const ICON_BUTTON_SIZE: f32 = 32.;
 
 /// The three single-field Power User inputs the ring's slot editor exposes.
 /// [`PowerUserKind::Workflow`] needs a multi-step list editor this panel
@@ -42,8 +45,9 @@ pub(super) fn action_library(
     shortcut_input: &Entity<InputState>,
     power_user: &PowerUserInputs,
     library_scroll: &ScrollHandle,
-    pal: Palette,
-) -> impl IntoElement {
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let pal = theme::palette(cx);
     let current_action = current.map(ActionRingEntry::action).cloned();
     let current_label = current_action
         .as_ref()
@@ -96,6 +100,7 @@ pub(super) fn action_library(
                         action,
                         current.and_then(ActionRingEntry::custom_icon),
                         pal,
+                        cx,
                     ))
                 })
                 .child(path_editor(slot, application_input, pal))
@@ -195,14 +200,20 @@ fn icon_editor(
     action: &Action,
     current: Option<ActionRingIcon>,
     pal: Palette,
-) -> impl IntoElement {
-    let default_path = action_icon_path(action);
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let glyph = |path| Icon::empty().path(path).size_4().text_color(pal.text_muted);
+    let default_image = ActionRingImage::for_action(action);
     let default = icon_button(
         "ring-default-icon",
-        default_path,
+        ring_slot_image(
+            default_image.application,
+            px(ICON_BUTTON_SIZE),
+            glyph(default_image.icon.asset_path()),
+            cx,
+        ),
         tr!("action_ring.use_action_icon"),
         current.is_none(),
-        pal,
     )
     .on_click(move |_, _, cx| commit_icon(slot, None, cx));
 
@@ -217,10 +228,9 @@ fn icon_editor(
                     .map(move |(index, icon)| {
                         icon_button(
                             ("ring-custom-icon", index),
-                            icon.asset_path(),
+                            glyph(icon.asset_path()),
                             rust_i18n::t!(icon.translation_key()),
                             current == Some(icon),
-                            pal,
                         )
                         .on_click(move |_, _, cx| commit_icon(slot, Some(icon), cx))
                     }),
@@ -230,16 +240,16 @@ fn icon_editor(
 
 fn icon_button(
     id: impl Into<gpui::ElementId>,
-    path: &'static str,
+    content: impl IntoElement,
     label: impl Into<gpui::SharedString>,
     selected: bool,
-    pal: Palette,
 ) -> Button {
     Button::new(id)
-        .size(px(32.0))
-        .rounded(px(16.0))
+        .size(px(ICON_BUTTON_SIZE))
+        .rounded(px(ICON_BUTTON_SIZE / 2.0))
+        .p_0()
         .selected(selected)
-        .icon(Icon::empty().path(path).text_color(pal.text_muted))
+        .child(content)
         .tooltip(label)
 }
 
@@ -473,7 +483,7 @@ mod tests {
                 &self.shortcut,
                 &self.power_user,
                 &self.library_scroll,
-                theme::palette(cx),
+                cx,
             ))
         }
     }

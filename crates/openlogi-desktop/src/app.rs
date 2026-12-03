@@ -28,7 +28,7 @@ use crate::features::mouse::view::MouseModelView;
 use crate::features::pointer::dpi::DpiPanel;
 use crate::features::pointer::momentum::{MomentumPanel, MomentumScope};
 use crate::features::pointer::smartshift::SmartShiftPanel;
-use crate::features::profiles::{AppCatalogPicker, ProfileIconCache};
+use crate::features::profiles::AppCatalogPicker;
 use crate::services::assets::user_cache_root;
 use crate::state::{AgentLink, AppState, DeviceRecord, RemovalOrigin, StateEvent, StateEvents};
 use crate::ui::caption;
@@ -253,7 +253,6 @@ pub struct AppView {
     camera_lens: Entity<CameraPanelPart>,
     light_panel: Entity<LightPanel>,
     audio_panel: Entity<AudioPanel>,
-    profile_icons: ProfileIconCache,
     app_catalog: Entity<AppCatalogPicker>,
     /// Redraw the profile picker after discovery, filtering, or expansion changes.
     _app_catalog_obs: Subscription,
@@ -346,8 +345,7 @@ impl AppView {
         let camera_lens = cx.new(|cx| CameraPanelPart::lens(camera_controls.clone(), cx));
         let light_panel = cx.new(LightPanel::new);
         let audio_panel = cx.new(AudioPanel::new);
-        let profile_icons = ProfileIconCache::default();
-        let app_catalog = cx.new(|cx| AppCatalogPicker::new(profile_icons.clone(), window, cx));
+        let app_catalog = cx.new(|cx| AppCatalogPicker::new(window, cx));
         let app_catalog_obs = cx.observe(&app_catalog, |_, _, cx| cx.notify());
         let state_obs = cx.subscribe(&state, |view, _, event: &StateEvent, cx| {
             if view.repaints_for(event, cx) {
@@ -372,7 +370,6 @@ impl AppView {
             camera_lens,
             light_panel,
             audio_panel,
-            profile_icons,
             app_catalog,
             _app_catalog_obs: app_catalog_obs,
             appearance_obs: None,
@@ -795,7 +792,6 @@ impl AppView {
                         light_panel: &self.light_panel,
                         audio_panel: &self.audio_panel,
                     },
-                    &self.profile_icons,
                     &self.app_catalog,
                     &tabs,
                     active,
