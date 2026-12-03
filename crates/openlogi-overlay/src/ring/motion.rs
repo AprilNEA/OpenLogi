@@ -18,6 +18,39 @@ pub(super) const ENTER_SECS: f32 = 0.294;
 pub(super) const EXIT: Duration = Duration::from_millis(196);
 pub(super) const EXIT_SECS: f32 = EXIT.as_secs_f32();
 
+/// A ring's exit once it starts: when, and the slot whose click started it,
+/// if any. The choice lives in the exit, so a ring records one only by
+/// starting to close, and keeps it once the exit plays.
+#[derive(Clone, Copy)]
+pub(super) struct Exit {
+    pub(super) started: Instant,
+    chosen: Option<ActionRingSlot>,
+}
+
+impl Exit {
+    /// Start the exit in `exit`, with the click's `chosen` slot playing into
+    /// it. Returns false, changing nothing, when the exit is already playing.
+    pub(super) fn begin(
+        exit: &mut Option<Self>,
+        chosen: Option<ActionRingSlot>,
+        now: Instant,
+    ) -> bool {
+        if exit.is_some() {
+            return false;
+        }
+        *exit = Some(Self {
+            started: now,
+            chosen,
+        });
+        true
+    }
+
+    /// The slot a click chose and when it landed.
+    pub(super) fn choice(self) -> Option<(ActionRingSlot, Instant)> {
+        self.chosen.map(|slot| (slot, self.started))
+    }
+}
+
 pub(super) const ELLIPSE_STEPS: u8 = 48;
 pub(super) const ARC_STEPS: u8 = 18;
 pub(super) const ARC_PIECES: u8 = 8;
@@ -392,6 +425,36 @@ pub(super) fn smooth_towards(current: f32, target: f32, dt: f32, tau: f32) -> f3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_exit_keeps_the_choice_it_started_with() {
+        let now = Instant::now();
+        let later = now + Duration::from_millis(50);
+        let mut chosen = None;
+        assert!(Exit::begin(&mut chosen, Some(ActionRingSlot::Top), now));
+        assert!(
+            !Exit::begin(&mut chosen, Some(ActionRingSlot::Left), later),
+            "a second click during the exit starts nothing"
+        );
+        let choice = chosen.and_then(Exit::choice);
+        assert_eq!(
+            choice,
+            Some((ActionRingSlot::Top, now)),
+            "and changes nothing"
+        );
+        let mut cancelled = None;
+        assert!(Exit::begin(&mut cancelled, None, now));
+        assert!(!Exit::begin(
+            &mut cancelled,
+            Some(ActionRingSlot::Top),
+            later
+        ));
+        assert_eq!(
+            cancelled.and_then(Exit::choice),
+            None,
+            "a click after a cancel shows no choice"
+        );
+    }
 
     #[test]
     fn smooth_towards_approaches_without_overshoot() {

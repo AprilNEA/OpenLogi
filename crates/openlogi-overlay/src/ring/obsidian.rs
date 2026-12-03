@@ -31,7 +31,7 @@ use openlogi_ui::ring_style::obsidian::{
 
 use super::RingView;
 use super::motion::{
-    Stage, blend_shadows, ease_out_cubic, ellipse_path, gather_shift, hex, lerp_angle,
+    Exit, Stage, blend_shadows, ease_out_cubic, ellipse_path, gather_shift, hex, lerp_angle,
     paint_gradient_arc, slot_heading, smooth_towards, spring_towards, stage_at, sweep_arc,
 };
 use crate::ipc::OverlayCommand;
@@ -96,10 +96,9 @@ pub(super) struct Motion {
     hub_t: f32,
     /// When the current hover began, for the rim's arrival turn.
     rim_born: Option<(ActionRingSlot, Instant)>,
-    click: Click,
     born: Instant,
     last_tick: Instant,
-    close_started: Option<Instant>,
+    exit: Option<Exit>,
 }
 
 /// One card's halo: its size as a fraction of the full one, how fast that is
@@ -187,12 +186,13 @@ impl Aim {
 
 /// The card a click chose, for the wave it sends out and the flash through
 /// the hub, which play into the exit.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(super) struct Click(Option<(ActionRingSlot, Instant)>);
 
 impl Click {
-    pub(super) fn commit(&mut self, slot: ActionRingSlot, now: Instant) {
-        self.0 = Some((slot, now));
+    /// The click that started `exit`, if one did.
+    pub(super) fn of(exit: Option<Exit>) -> Self {
+        Self(exit.and_then(Exit::choice))
     }
 
     /// The chosen card, if any.
@@ -243,10 +243,9 @@ impl Default for Motion {
             aim: Aim::default(),
             hub_t: 0.0,
             rim_born: None,
-            click: Click::default(),
             born: now,
             last_tick: now,
-            close_started: None,
+            exit: None,
         }
     }
 }
@@ -254,22 +253,13 @@ impl Default for Motion {
 impl Motion {
     /// Whether the exit is already playing.
     pub(super) const fn is_closing(&self) -> bool {
-        self.close_started.is_some()
+        self.exit.is_some()
     }
 
-    /// Start the exit. Returns false when the exit is already playing.
-    pub(super) fn begin_close(&mut self, now: Instant) -> bool {
-        if self.close_started.is_some() {
-            return false;
-        }
-        self.close_started = Some(now);
-        true
-    }
-
-    /// Remember the card a click chose, so its wave and the hub's flash play
-    /// into the exit.
-    pub(super) fn commit(&mut self, slot: ActionRingSlot, now: Instant) {
-        self.click.commit(slot, now);
+    /// Start the exit, with the card a click chose, if any, playing into it.
+    /// Returns false when the exit is already playing, which keeps its choice.
+    pub(super) fn begin_close(&mut self, chosen: Option<ActionRingSlot>, now: Instant) -> bool {
+        Exit::begin(&mut self.exit, chosen, now)
     }
 
     fn advance(
@@ -320,7 +310,7 @@ impl Motion {
     /// How far open the ring is this frame: the dial grows in and the cards
     /// gather out from the centre, and back on closing, as Porcelain's do.
     fn stage(&self, now: Instant, reduce: bool) -> Stage {
-        stage_at(self.born, self.close_started, now, reduce)
+        stage_at(self.born, self.exit.map(|exit| exit.started), now, reduce)
     }
 
     /// Advance the clocks to `now`, with the pointer at `pointer` within a
@@ -353,7 +343,7 @@ impl Motion {
             rim: self.rim_angle(now, reduce),
             wave: self.wave(now, reduce),
             flash: self.flash(now, reduce),
-            committed: self.click.slot(),
+            committed: Click::of(self.exit).slot(),
             aim: self.aim,
             hub_t: self.hub_t,
             stage: self.stage(now, reduce),
@@ -374,12 +364,12 @@ impl Motion {
 
     /// The click wave, while it plays: its card, its scale and its alpha.
     fn wave(&self, now: Instant, reduce: bool) -> Option<(ActionRingSlot, f32, f32)> {
-        self.click.wave(now, reduce)
+        Click::of(self.exit).wave(now, reduce)
     }
 
     /// How bright the hub's flash is, 0 when none plays.
     fn flash(&self, now: Instant, reduce: bool) -> f32 {
-        self.click.flash(now, reduce)
+        Click::of(self.exit).flash(now, reduce)
     }
 }
 
@@ -1165,7 +1155,7 @@ mod tests {
         let now = motion.born;
         assert!(motion.wave(now, false).is_none());
         assert!(motion.flash(now, false) < 0.001);
-        motion.commit(ActionRingSlot::Bottom, now);
+        assert!(motion.begin_close(Some(ActionRingSlot::Bottom), now));
         let (slot, scale, alpha) = motion
             .wave(now + std::time::Duration::from_millis(100), false)
             .expect("the wave plays after a click");

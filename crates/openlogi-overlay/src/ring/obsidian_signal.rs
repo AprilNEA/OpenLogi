@@ -27,7 +27,7 @@ use openlogi_ui::ring_style::obsidian_signal::{
     chassis_shadow, cross, glyph, hub_border, hub_shadow, hub_shadow_hovered, signal, text,
 };
 
-use super::motion::{Stage, blend_shadows, gather_shift, press_at, smooth_towards, stage_at};
+use super::motion::{Exit, Stage, blend_shadows, gather_shift, press_at, smooth_towards, stage_at};
 use super::obsidian::{Aim, Click, Hub, HubLook, centred_in, dial_canvas, hub_element};
 use super::{RingLook, RingView};
 use crate::ipc::OverlayCommand;
@@ -49,10 +49,9 @@ pub(super) struct Motion {
     aim: Aim,
     /// 0 with the hub showing the cancel cross, 1 showing the hovered action.
     hub_t: f32,
-    click: Click,
     born: Instant,
     last_tick: Instant,
-    close_started: Option<Instant>,
+    exit: Option<Exit>,
 }
 
 impl Default for Motion {
@@ -64,32 +63,23 @@ impl Default for Motion {
             hub_press_t: 0.0,
             aim: Aim::default(),
             hub_t: 0.0,
-            click: Click::default(),
             born: now,
             last_tick: now,
-            close_started: None,
+            exit: None,
         }
     }
 }
 
 impl Motion {
-    /// Remember the card a click chose, so its press plays into the exit.
-    pub(super) fn commit(&mut self, slot: ActionRingSlot, now: Instant) {
-        self.click.commit(slot, now);
-    }
-
     /// Whether the exit is already playing.
     pub(super) const fn is_closing(&self) -> bool {
-        self.close_started.is_some()
+        self.exit.is_some()
     }
 
-    /// Start the exit. Returns false when the exit is already playing.
-    pub(super) fn begin_close(&mut self, now: Instant) -> bool {
-        if self.close_started.is_some() {
-            return false;
-        }
-        self.close_started = Some(now);
-        true
+    /// Start the exit, with the card a click chose, if any, playing into it.
+    /// Returns false when the exit is already playing, which keeps its choice.
+    pub(super) fn begin_close(&mut self, chosen: Option<ActionRingSlot>, now: Instant) -> bool {
+        Exit::begin(&mut self.exit, chosen, now)
     }
 
     fn advance(&mut self, hovered: Option<ActionRingSlot>, now: Instant, reduce: bool) {
@@ -117,13 +107,13 @@ impl Motion {
     /// The pressed card, while the click's press plays: its slot, how far it
     /// sinks and how much of its size it keeps.
     fn press(&self, now: Instant, reduce: bool) -> Option<(ActionRingSlot, f32, f32)> {
-        let (slot, started) = self.click.started().filter(|_| !reduce)?;
+        let (slot, started) = Click::of(self.exit).started().filter(|_| !reduce)?;
         press_at(started, now).map(|(sink, kept)| (slot, sink, kept))
     }
 
     /// How far open the ring is this frame.
     fn stage(&self, now: Instant, reduce: bool) -> Stage {
-        stage_at(self.born, self.close_started, now, reduce)
+        stage_at(self.born, self.exit.map(|exit| exit.started), now, reduce)
     }
 
     /// Advance the clocks to `now` and copy out what this frame draws.
@@ -134,12 +124,13 @@ impl Motion {
         reduce: bool,
     ) -> Frame {
         self.advance(hovered, now, reduce);
+        let click = Click::of(self.exit);
         Frame {
             hover_t: self.hover_t,
             aim: self.aim,
-            wave: self.click.wave(now, reduce),
-            flash: self.click.flash(now, reduce),
-            chosen: self.click.slot(),
+            wave: click.wave(now, reduce),
+            flash: click.flash(now, reduce),
+            chosen: click.slot(),
             press: self.press(now, reduce),
             hub_t: self.hub_t,
             hub_press_t: self.hub_press_t,
@@ -570,7 +561,7 @@ mod tests {
         assert!(motion.hover_t[left] < 0.1 && motion.hub_press_t < 0.1);
         // A click presses the card in, then it eases back; reduced motion
         // presses nothing.
-        motion.click.commit(ActionRingSlot::Left, now);
+        assert!(motion.begin_close(Some(ActionRingSlot::Left), now));
         let (slot, sink, kept) = motion
             .press(now + Duration::from_millis(80), false)
             .expect("the card is pressed");

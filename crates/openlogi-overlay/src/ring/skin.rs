@@ -23,8 +23,8 @@ use openlogi_ui::ring_style::in_motion::{
 
 use super::RingView;
 use super::motion::{
-    Presence, ease_out_back, ease_out_cubic, ellipse_path, lerp_angle, presence_at, radial_spoke,
-    slot_heading, smooth_towards,
+    Exit, Presence, ease_out_back, ease_out_cubic, ellipse_path, lerp_angle, presence_at,
+    radial_spoke, slot_heading, smooth_towards,
 };
 use crate::ipc::OverlayCommand;
 
@@ -47,7 +47,7 @@ pub(super) struct Motion {
     arc_angle: f32,
     born: Instant,
     last_tick: Instant,
-    close_started: Option<Instant>,
+    exit: Option<Exit>,
 }
 
 impl Default for Motion {
@@ -59,7 +59,7 @@ impl Default for Motion {
             arc_angle: 0.0,
             born: now,
             last_tick: now,
-            close_started: None,
+            exit: None,
         }
     }
 }
@@ -67,16 +67,12 @@ impl Default for Motion {
 impl Motion {
     /// Whether the exit is already playing.
     pub(super) const fn is_closing(&self) -> bool {
-        self.close_started.is_some()
+        self.exit.is_some()
     }
 
     /// Start the exit. Returns false when the exit is already playing.
     pub(super) fn begin_close(&mut self, now: Instant) -> bool {
-        if self.close_started.is_some() {
-            return false;
-        }
-        self.close_started = Some(now);
-        true
+        Exit::begin(&mut self.exit, None, now)
     }
 
     fn advance(&mut self, hovered: Option<ActionRingSlot>, now: Instant, reduce: bool) {
@@ -108,7 +104,7 @@ impl Motion {
     }
 
     fn presence(&self, now: Instant, reduce: bool) -> Presence {
-        presence_at(self.born, self.close_started, now, reduce)
+        presence_at(self.born, self.exit.map(|exit| exit.started), now, reduce)
     }
 
     fn elapsed(&self, now: Instant) -> f32 {

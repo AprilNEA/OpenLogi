@@ -31,7 +31,7 @@ use openlogi_ui::ring_style::porcelain::{
 };
 
 use super::motion::{
-    Stage, blend_shadows, ease_out_cubic, ellipse_path, gather_shift, keyframes, press_at,
+    Exit, Stage, blend_shadows, ease_out_cubic, ellipse_path, gather_shift, keyframes, press_at,
     slot_heading, smooth_towards, stage_at, wrap_to_pi,
 };
 use super::{RingLook, RingView};
@@ -78,11 +78,11 @@ pub(super) struct Motion {
     aim_t: f32,
     /// 0 with the hub showing the cancel cross, 1 showing the hovered action.
     hub_t: f32,
-    /// The disc a click chose, for its press and the stroke under it.
-    pressed: Option<(ActionRingSlot, Instant)>,
     born: Instant,
     last_tick: Instant,
-    close_started: Option<Instant>,
+    /// The exit, with the disc a click chose for its press and the stroke
+    /// under it.
+    exit: Option<Exit>,
 }
 
 /// A turn of the needle from one heading to another.
@@ -105,10 +105,9 @@ impl Default for Motion {
             turn: None,
             aim_t: 0.0,
             hub_t: 0.0,
-            pressed: None,
             born: now,
             last_tick: now,
-            close_started: None,
+            exit: None,
         }
     }
 }
@@ -116,22 +115,13 @@ impl Default for Motion {
 impl Motion {
     /// Whether the exit is already playing.
     pub(super) const fn is_closing(&self) -> bool {
-        self.close_started.is_some()
+        self.exit.is_some()
     }
 
-    /// Start the exit. Returns false when the exit is already playing.
-    pub(super) fn begin_close(&mut self, now: Instant) -> bool {
-        if self.close_started.is_some() {
-            return false;
-        }
-        self.close_started = Some(now);
-        true
-    }
-
-    /// Remember the disc a click chose, so its press and stroke play into the
-    /// exit.
-    pub(super) fn commit(&mut self, slot: ActionRingSlot, now: Instant) {
-        self.pressed = Some((slot, now));
+    /// Start the exit, with the disc a click chose, if any, playing into it.
+    /// Returns false when the exit is already playing, which keeps its choice.
+    pub(super) fn begin_close(&mut self, chosen: Option<ActionRingSlot>, now: Instant) -> bool {
+        Exit::begin(&mut self.exit, chosen, now)
     }
 
     fn advance(&mut self, hovered: Option<ActionRingSlot>, now: Instant, reduce: bool) {
@@ -191,14 +181,14 @@ impl Motion {
     /// The pressed disc, while the click's press plays: its slot, how far it
     /// sinks and how much of its size it keeps.
     fn press(&self, now: Instant, reduce: bool) -> Option<(ActionRingSlot, f32, f32)> {
-        let (slot, started) = self.pressed.filter(|_| !reduce)?;
+        let (slot, started) = self.exit.and_then(Exit::choice).filter(|_| !reduce)?;
         press_at(started, now).map(|(sink, kept)| (slot, sink, kept))
     }
 
     /// The stroke under the pressed caption, while it plays: its slot, how
     /// wide it is of its full width, and its alpha.
     fn mark(&self, now: Instant, reduce: bool) -> Option<(ActionRingSlot, f32, f32)> {
-        let (slot, started) = self.pressed.filter(|_| !reduce)?;
+        let (slot, started) = self.exit.and_then(Exit::choice).filter(|_| !reduce)?;
         let t = now.saturating_duration_since(started).as_secs_f32() / MARK_SECS;
         (t < 1.0).then(|| {
             let (width, alpha) = keyframes(&MARK_KEYS, t, ease_out_cubic);
@@ -208,7 +198,7 @@ impl Motion {
 
     /// How far open the ring is this frame.
     fn stage(&self, now: Instant, reduce: bool) -> Stage {
-        stage_at(self.born, self.close_started, now, reduce)
+        stage_at(self.born, self.exit.map(|exit| exit.started), now, reduce)
     }
 
     /// Advance the clocks to `now` and copy out what this frame draws.
@@ -820,7 +810,7 @@ mod tests {
         let ms = |ms: u64| now + Duration::from_millis(ms);
         assert!(motion.press(now, false).is_none());
         assert!(motion.mark(now, false).is_none());
-        motion.commit(ActionRingSlot::Bottom, now);
+        assert!(motion.begin_close(Some(ActionRingSlot::Bottom), now));
         let (slot, sink, kept) = motion.press(ms(80), false).expect("the disc is pressed");
         assert_eq!(slot, ActionRingSlot::Bottom);
         assert!(
@@ -895,7 +885,7 @@ mod tests {
             assert!((reach - 1.0).abs() < 0.001 && (scale - 1.0).abs() < 0.001);
             assert!((opacity - 1.0).abs() < 0.001);
         }
-        assert!(motion.begin_close(ms(1000)));
+        assert!(motion.begin_close(None, ms(1000)));
         let closing = motion.stage(ms(1100), false);
         assert!(
             closing.dial.0 < 1.0 && closing.nodes[0].0 < 1.0,
@@ -916,7 +906,7 @@ mod tests {
                 .iter()
                 .all(|&(reach, _, _)| (reach - 1.0).abs() < f32::EPSILON)
         );
-        still.begin_close(still.born);
+        still.begin_close(None, still.born);
         assert!(still.stage(still.born, true).dial.1 < f32::EPSILON);
     }
 }

@@ -129,31 +129,16 @@ impl RingLook {
         }
     }
 
-    /// Take a click on `slot` as the ring's choice: false once the exit is
-    /// playing, so neither a second click nor one after a cancel changes
-    /// what the ring shows, since its command would not be sent.
-    fn choose(&mut self, slot: ActionRingSlot, now: Instant) -> bool {
-        if self.is_closing() {
-            return false;
-        }
-        match self {
-            Self::Classic | Self::InMotion(_) => {}
-            Self::Obsidian(motion) => motion.commit(slot, now),
-            Self::Porcelain(motion) => motion.commit(slot, now),
-            Self::ObsidianSignal(motion) => motion.commit(slot, now),
-        }
-        true
-    }
-
-    /// Start the exit of a look that has one: `None` for a look that goes at
-    /// once, `Some(false)` when the exit is already playing.
-    fn begin_close(&mut self, now: Instant) -> Option<bool> {
+    /// Start the exit of a look that has one, with the slot a click `chosen`
+    /// playing into it: `None` for a look that goes at once, `Some(false)`
+    /// when the exit is already playing, which keeps the choice it has.
+    fn begin_close(&mut self, chosen: Option<ActionRingSlot>, now: Instant) -> Option<bool> {
         match self {
             Self::Classic => None,
             Self::InMotion(motion) => Some(motion.begin_close(now)),
-            Self::Obsidian(motion) => Some(motion.begin_close(now)),
-            Self::Porcelain(motion) => Some(motion.begin_close(now)),
-            Self::ObsidianSignal(motion) => Some(motion.begin_close(now)),
+            Self::Obsidian(motion) => Some(motion.begin_close(chosen, now)),
+            Self::Porcelain(motion) => Some(motion.begin_close(chosen, now)),
+            Self::ObsidianSignal(motion) => Some(motion.begin_close(chosen, now)),
         }
     }
 }
@@ -191,10 +176,14 @@ impl RingView {
         cx: &mut Context<Self>,
     ) {
         let session_id = self.invocation.session_id;
+        let chosen = match command {
+            OverlayCommand::Activate { slot, .. } => Some(slot),
+            _ => None,
+        };
         let exit = if cx.reduce_motion() {
             None
         } else {
-            self.look.begin_close(Instant::now())
+            self.look.begin_close(chosen, Instant::now())
         };
         match exit {
             Some(false) => {}
@@ -228,10 +217,8 @@ impl RingView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.look.choose(slot, Instant::now()) {
-            let session_id = self.invocation.session_id;
-            self.close(OverlayCommand::Activate { session_id, slot }, window, cx);
-        }
+        let session_id = self.invocation.session_id;
+        self.close(OverlayCommand::Activate { session_id, slot }, window, cx);
     }
 
     /// A theme's slot reporting the pointer entering (`hovered`) or leaving
@@ -505,44 +492,24 @@ mod tests {
             let mut look = RingLook::from(theme);
             assert!(!look.is_closing(), "{theme:?} opens with no exit playing");
             assert_eq!(
-                look.begin_close(now),
+                look.begin_close(None, now),
                 Some(true),
                 "{theme:?} plays its exit"
             );
             assert!(look.is_closing());
             assert_eq!(
-                look.begin_close(now),
+                look.begin_close(None, now),
                 Some(false),
                 "{theme:?} does not restart an exit that is playing"
             );
         }
         let mut classic = RingLook::from(ActionRingTheme::Classic);
         assert_eq!(
-            classic.begin_close(now),
+            classic.begin_close(None, now),
             None,
             "the classic ring goes at once"
         );
         assert!(!classic.is_closing());
-    }
-
-    #[test]
-    fn a_closing_look_refuses_another_choice() {
-        let now = Instant::now();
-        for theme in THEMED {
-            let mut chosen = RingLook::from(theme);
-            assert!(chosen.choose(ActionRingSlot::Top, now), "{theme:?}");
-            chosen.begin_close(now);
-            assert!(
-                !chosen.choose(ActionRingSlot::Left, now),
-                "{theme:?}: a second click during the exit changes nothing"
-            );
-            let mut cancelled = RingLook::from(theme);
-            cancelled.begin_close(now);
-            assert!(
-                !cancelled.choose(ActionRingSlot::Top, now),
-                "{theme:?}: a click after a cancel changes nothing"
-            );
-        }
     }
 
     fn invocation(theme: ActionRingTheme) -> ActionRingInvocation {
