@@ -411,26 +411,32 @@ impl Runtime {
                     });
                 });
             }
-            ipc::GuiUpdate::MicGainWritten { key, result } => {
-                cx.update(|cx| {
-                    AppState::apply(cx, |state| state.apply_mic_gain_written(&key, result));
-                });
-            }
-            ipc::GuiUpdate::MicMuteWritten { key, result } => {
-                cx.update(|cx| {
-                    AppState::apply(cx, |state| state.apply_mic_mute_written(&key, result));
-                });
-            }
-            ipc::GuiUpdate::HeadphoneVolumeWritten { key, result } => {
+            ipc::GuiUpdate::MicGainWritten { key, write, result } => {
                 cx.update(|cx| {
                     AppState::apply(cx, |state| {
-                        state.apply_headphone_volume_written(&key, result)
+                        state.apply_mic_gain_written(&key, write, result)
                     });
                 });
             }
-            ipc::GuiUpdate::MicPatternWritten { key, result } => {
+            ipc::GuiUpdate::MicMuteWritten { key, write, result } => {
                 cx.update(|cx| {
-                    AppState::apply(cx, |state| state.apply_mic_pattern_written(&key, result));
+                    AppState::apply(cx, |state| {
+                        state.apply_mic_mute_written(&key, write, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::HeadphoneVolumeWritten { key, write, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_headphone_volume_written(&key, write, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::MicPatternWritten { key, write, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_mic_pattern_written(&key, write, result)
+                    });
                 });
             }
             ipc::GuiUpdate::ForceSensingWritten {

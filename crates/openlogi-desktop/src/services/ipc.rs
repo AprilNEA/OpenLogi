@@ -212,6 +212,8 @@ pub enum GuiUpdate {
     MicGainWritten {
         /// The microphone that was written.
         key: DeviceKey,
+        /// Which write this answers: [`SetMicGain::write`].
+        write: crate::state::WriteId,
         /// The confirmed gain, or why the write did not land.
         result: Result<MicGain, WriteError>,
     },
@@ -220,6 +222,8 @@ pub enum GuiUpdate {
     MicMuteWritten {
         /// The microphone that was written.
         key: DeviceKey,
+        /// Which write this answers: [`SetMicMute::write`].
+        write: crate::state::WriteId,
         /// The confirmed mute state, or why the write did not land.
         result: Result<bool, WriteError>,
     },
@@ -229,6 +233,8 @@ pub enum GuiUpdate {
     HeadphoneVolumeWritten {
         /// The microphone that was written.
         key: DeviceKey,
+        /// Which write this answers: [`SetHeadphoneVolume::write`].
+        write: crate::state::WriteId,
         /// The confirmed volume, or why the write did not land.
         result: Result<HeadphoneVolume, WriteError>,
     },
@@ -238,6 +244,8 @@ pub enum GuiUpdate {
     MicPatternWritten {
         /// The microphone that was written.
         key: DeviceKey,
+        /// Which write this answers: [`SetMicPattern::write`].
+        write: crate::state::WriteId,
         /// The confirmed pattern, or why the write did not land.
         result: Result<MicPattern, WriteError>,
     },
