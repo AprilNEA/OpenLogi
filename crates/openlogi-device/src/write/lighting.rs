@@ -193,13 +193,16 @@ impl LightingWrite {
             }
             LightingMethod::Effects => {
                 return scope
-                    .read(set_color_effects(channel, index, r, g, b))
+                    .read(set_color_effects(channel, shared.route(), r, g, b))
                     .await
                     .map(|()| None);
             }
             LightingMethod::Auto => {}
         }
-        match scope.read(set_color_effects(channel, index, r, g, b)).await {
+        match scope
+            .read(set_color_effects(channel, shared.route(), r, g, b))
+            .await
+        {
             Err(WriteError::FeatureUnsupported { feature_hex })
                 if feature_hex == COLOR_LED_EFFECTS_FEATURE =>
             {
@@ -439,14 +442,16 @@ async fn resolve_feature_index(
 /// Every reported zone is enumerated, as Logi Options+ and Solaar do; the
 /// caller's write deadline, not a zone cap, bounds a malformed count.
 /// Every target is located before the first write, so a keyboard without a
-/// fixed colour is left untouched for the next path.
+/// fixed colour is left untouched for the next path. A zone that holds one of
+/// the device's own status colours ([`status_colour_zones`]) is never a target.
 async fn set_color_effects(
     channel: &Arc<HidppChannel>,
-    index: u8,
+    route: &DeviceRoute,
     r: u8,
     g: u8,
     b: u8,
 ) -> Result<(), WriteError> {
+    let index = route.device_index();
     let mut device = Device::new(Arc::clone(channel), index)
         .await
         .map_err(|_| WriteError::DeviceUnreachable { index })?;
@@ -461,7 +466,12 @@ async fn set_color_effects(
     params[0] = r;
     params[1] = g;
     params[2] = b;
-    let targets = fixed_color_targets(&feature, index, zone_count).await?;
+    let status_zones = status_colour_zones(route);
+    let targets: Vec<(u8, u8)> = fixed_color_targets(&feature, index, zone_count)
+        .await?
+        .into_iter()
+        .filter(|(zone, _)| !status_zones.contains(zone))
+        .collect();
     if targets.is_empty() {
         debug!(index, zone_count, "no 0x8070 zone offers a fixed colour");
         return Err(WriteError::FeatureUnsupported {
@@ -485,6 +495,26 @@ async fn set_color_effects(
         "set keyboard colour via typed 0x8070"
     );
     Ok(())
+}
+
+/// The `0x8070` zones of the device on `route` that hold a status colour the
+/// device shows on its own, not a light a solid colour is meant for.
+///
+/// The Yeti X (`046d:0aaf`) reports twelve zones, and zone 1 is the colour its
+/// knob ring turns while the microphone is muted (zone 0 is the ring while
+/// live). Painting zone 1 with the chosen colour, or black for "off", hides
+/// the mute signal. Found on one Yeti X by giving each zone its own colour,
+/// pressing mute, and checking the mute reading and the input level in each
+/// state.
+fn status_colour_zones(route: &DeviceRoute) -> &'static [u8] {
+    const YETI_X_MUTE_ZONE: u8 = 1;
+    match route {
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0x0aaf,
+        } => &[YETI_X_MUTE_ZONE],
+        _ => &[],
+    }
 }
 
 /// The `(zone, effect index)` of the fixed-colour effect in each of zones

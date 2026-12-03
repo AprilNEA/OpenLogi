@@ -1703,16 +1703,49 @@ fn zone_effect_writes(handle: &crate::replay::ReplayChannelHandle) -> Vec<(u8, u
 async fn color_led_effects_shared(
     zones: ScriptedZones,
 ) -> (SharedChannel, crate::replay::ReplayChannelHandle) {
-    let (raw, handle) =
-        ScriptedRawHidChannel::with_dynamic_responder(color_led_effects_device(zones));
-    let shared = SharedChannel::new(
-        scripted_channel(raw).await,
+    color_led_effects_shared_at(
+        zones,
         DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xc33f,
         },
-    );
+    )
+    .await
+}
+
+async fn color_led_effects_shared_at(
+    zones: ScriptedZones,
+    route: DeviceRoute,
+) -> (SharedChannel, crate::replay::ReplayChannelHandle) {
+    let (raw, handle) =
+        ScriptedRawHidChannel::with_dynamic_responder(color_led_effects_device(zones));
+    let shared = SharedChannel::new(scripted_channel(raw).await, route);
     (shared, handle)
+}
+
+#[tokio::test]
+async fn a_fixed_colour_leaves_the_yeti_x_mute_colour_alone() -> Result<(), WriteError> {
+    // The Yeti X's first three zones as it reports them: zone 0 is the ring
+    // while live, zone 1 the colour it turns while muted, zone 2 the pattern
+    // icon. Painting zone 1 would hide the mute signal.
+    const ZONES: ScriptedZones = &[
+        (0x0001, &[0x0001, 0x000a]),
+        (0x0002, &[0x0001, 0x000a]),
+        (0x0003, &[0x0001]),
+    ];
+    let (shared, handle) = color_led_effects_shared_at(
+        ZONES,
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0x0aaf,
+        },
+    )
+    .await;
+
+    set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await?;
+
+    assert_eq!(zone_effect_writes(&handle), [(0, 0), (2, 0)]);
+    Ok(())
 }
 
 #[tokio::test]
