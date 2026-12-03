@@ -58,6 +58,8 @@ const EXTENDED_INDEX: u8 = 0x0f;
 const LEGACY_INDEX: u8 = 0x0e;
 /// HID++ 2.0 `Busy`.
 const BUSY: u8 = 0x08;
+/// HID++ 2.0 `InvalidArgument`.
+const INVALID_ARGUMENT: u8 = 0x02;
 
 /// Which report-rate feature a scripted mouse lists.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,6 +86,9 @@ struct Mouse {
     interval_ms: u8,
     /// Whether a write changes the rate.
     takes_writes: bool,
+    /// The HID++ error a rate write answers with instead of an
+    /// acknowledgement, if any.
+    refuses_writes: Option<u8>,
     /// Whether a rate read after a write fails with `Busy`.
     fails_read_back: bool,
     /// Every rate write, as its wire byte.
@@ -101,6 +106,7 @@ impl Mouse {
             connection: 0,
             interval_ms: 1,
             takes_writes: true,
+            refuses_writes: None,
             fails_read_back: false,
             writes: Vec::new(),
             rate_reads: Vec::new(),
@@ -141,6 +147,9 @@ impl Mouse {
             }
             (EXTENDED_INDEX, 0x03) => {
                 self.writes.push(request[4]);
+                if let Some(code) = self.refuses_writes {
+                    return Some(feature_error(request, code));
+                }
                 if self.takes_writes {
                     self.extended_rates[self.connection] = request[4];
                 }
@@ -154,6 +163,9 @@ impl Mouse {
             }
             (LEGACY_INDEX, 0x02) => {
                 self.writes.push(request[4]);
+                if let Some(code) = self.refuses_writes {
+                    return Some(feature_error(request, code));
+                }
                 if self.takes_writes {
                     self.interval_ms = request[4];
                 }
@@ -299,6 +311,54 @@ async fn a_rate_the_device_does_not_keep_is_not_applied() {
         }
     );
     assert_eq!(mouse.lock().expect("mouse lock").writes, [2]);
+}
+
+/// A G Pro Wireless in onboard mode lists 125–1000 Hz on `0x8060` but
+/// refuses a write of any of them with `InvalidArgument`, keeping the rate
+/// its profile sets.
+#[tokio::test]
+async fn a_listed_rate_the_device_refuses_is_not_applied() {
+    let mouse = Arc::new(Mutex::new(Mouse {
+        interval_ms: 1,
+        refuses_writes: Some(INVALID_ARGUMENT),
+        ..Mouse::legacy()
+    }));
+    let shared = mouse_channel(&mouse, behind_receiver()).await;
+
+    let error = set_report_rate_on(&shared, ReportRate::new(500))
+        .await
+        .expect_err("the onboard profile keeps 1 kHz");
+
+    assert_eq!(
+        error,
+        WriteError::ReportRateNotApplied {
+            requested: ReportRate::new(500),
+            actual: ReportRate::new(1000),
+        }
+    );
+    assert_eq!(mouse.lock().expect("mouse lock").writes, [2]);
+}
+
+#[tokio::test]
+async fn another_refusal_keeps_the_devices_error() {
+    let mouse = Arc::new(Mutex::new(Mouse {
+        refuses_writes: Some(BUSY),
+        ..Mouse::extended()
+    }));
+    let shared = mouse_channel(&mouse, direct()).await;
+
+    let error = set_report_rate_on(&shared, ReportRate::new(500))
+        .await
+        .expect_err("the mouse is busy");
+
+    assert_matches!(
+        error,
+        WriteError::HidppFeature {
+            operation: HidppOperation::WriteReportRate,
+            feature_hex: 0x8061,
+            kind: HidppFeatureErrorKind::Busy,
+        }
+    );
 }
 
 #[tokio::test]
