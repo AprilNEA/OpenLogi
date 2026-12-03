@@ -370,9 +370,11 @@ impl Runtime {
                     AppState::apply(cx, |state| state.apply_pointer_speed_written(&key, result));
                 });
             }
-            ipc::GuiUpdate::SidetoneWritten { key, result } => {
+            ipc::GuiUpdate::SidetoneWritten { key, write, result } => {
                 cx.update(|cx| {
-                    AppState::apply(cx, |state| state.apply_sidetone_written(&key, result));
+                    AppState::apply(cx, |state| {
+                        state.apply_sidetone_written(&key, write, result)
+                    });
                 });
             }
             ipc::GuiUpdate::ForceSensingWritten {

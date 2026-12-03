@@ -5,7 +5,7 @@ use super::fn_lock::drain;
 use super::pointer_speed::install;
 use super::*;
 use crate::services::ipc::{Command, ReadSidetone, SetSidetone};
-use crate::state::SidetoneLoad;
+use crate::state::{SidetoneLoad, StateEvents};
 use openlogi_core::hid::{DeviceRoute, SidetoneLevel};
 
 fn level(raw: u8) -> SidetoneLevel {
@@ -50,6 +50,27 @@ fn answer_read(
     answered.expect("the state asked the headset for its sidetone")
 }
 
+/// Release the slider at `raw` in the installed state and return the number
+/// the state gave that write.
+fn commit_in(
+    cx: &mut gpui::TestAppContext,
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+    raw: u8,
+) -> u64 {
+    let _ = cx.update(|cx| AppState::update(cx, |state, _| state.commit_sidetone(level(raw))));
+    let writes: Vec<u64> = drain(receiver)
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::SetSidetone(SetSidetone { write, .. }) => Some(write),
+            _ => None,
+        })
+        .collect();
+    let [write] = writes.as_slice() else {
+        panic!("expected one sidetone write, got {writes:?}");
+    };
+    *write
+}
+
 fn current_load(cx: &gpui::TestAppContext) -> SidetoneLoad {
     cx.read(|cx| {
         AppState::try_read(cx)
@@ -75,6 +96,7 @@ fn a_release_writes_the_headset_and_saves_nothing() {
             route: written_route,
             level: written,
             key: written_key,
+            ..
         }),
     ] = commands.as_slice()
     else {
@@ -133,17 +155,19 @@ fn the_reading_lands_and_a_refusal_reads_the_headset_again(cx: &mut gpui::TestAp
     cx.run_until_parked();
     assert_eq!(current_load(cx), Load::Ready(Arc::new(level(40))));
 
+    let write = commit_in(cx, &mut receiver, 30);
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_sidetone_written(&key, Ok(level(25)))
+            state.apply_sidetone_written(&key, write, Ok(level(25)))
         })
     });
     assert_eq!(events, [StateEvent::SidetoneChanged(key.clone())]);
     assert_eq!(current_load(cx), Load::Ready(Arc::new(level(25))));
 
+    let write = commit_in(cx, &mut receiver, 60);
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_sidetone_written(&key, Err(WriteError::AgentUnavailable))
+            state.apply_sidetone_written(&key, write, Err(WriteError::AgentUnavailable))
         })
     });
     assert_eq!(events, [StateEvent::SidetoneChanged(key)]);
@@ -155,6 +179,53 @@ fn the_reading_lands_and_a_refusal_reads_the_headset_again(cx: &mut gpui::TestAp
     );
     cx.run_until_parked();
     assert_eq!(current_load(cx), Load::Ready(Arc::new(level(25))));
+}
+
+/// Two quick releases: the headset's answer to the first arrives after the
+/// second was sent. It must not pull the slider back, and neither must a
+/// refusal of it; the second write's answer still lands.
+#[gpui::test]
+fn an_older_answer_does_not_replace_a_newer_release(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = headset_state(true);
+    let key = state.current_record().expect("headset").device_key();
+    install(state, cx);
+    let _ = answer_read(&mut receiver, level(40));
+    cx.run_until_parked();
+
+    let older = commit_in(cx, &mut receiver, 20);
+    let newer = commit_in(cx, &mut receiver, 80);
+    assert_ne!(older, newer);
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(level(80))));
+
+    let events = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.apply_sidetone_written(&key, older, Ok(level(20)))
+        })
+    });
+    assert_eq!(events, StateEvents::none());
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(level(80))));
+
+    cx.run_until_parked();
+    drain(&mut receiver);
+    let events = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.apply_sidetone_written(&key, older, Err(WriteError::AgentUnavailable))
+        })
+    });
+    assert_eq!(events, StateEvents::none());
+    cx.run_until_parked();
+    assert!(
+        drain(&mut receiver).is_empty(),
+        "a stale refusal reads nothing"
+    );
+
+    let events = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.apply_sidetone_written(&key, newer, Ok(level(80)))
+        })
+    });
+    assert_eq!(events, [StateEvent::SidetoneChanged(key)]);
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(level(80))));
 }
 
 /// The agent changed the sidetone itself — from the menu-bar menu — and
