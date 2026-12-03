@@ -764,10 +764,11 @@ Top = { action = { CustomShortcut = "Cmd+Shift+P" }, icon = "Keyboard", label = 
 ```
 
 An `OpenApplication` slot without an `icon` shows the application's own icon,
-in the ring and in the desktop app's preview. This works on macOS when `path`
-is an installed application or its executable. Elsewhere, and while the icon
-loads, the slot shows the `Applications` glyph. Any `icon`, `"Applications"`
-included, keeps the glyph.
+in the ring and in the desktop app's preview. On macOS this works when `path`
+is an application bundle or a path inside one, such as its executable; a
+leading `~` stands for the home directory. On other platforms, and while the
+icon loads, the slot shows the `Applications` glyph. Any `icon`,
+`"Applications"` included, keeps the glyph.
 
 `ShowActionsRing` is rejected inside a ring slot to prevent recursive rings.
 
