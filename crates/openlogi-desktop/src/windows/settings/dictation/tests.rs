@@ -1,14 +1,17 @@
-use gpui::{
-    Bounds, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, size,
-};
+#[cfg(target_os = "windows")]
+use gpui::{Bounds, ScrollDelta, ScrollEvent, point};
+use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
 use openlogi_core::binding::{Action, Binding};
-use openlogi_core::config::{Config, DeviceConfig, LinkConfig, LinkOverrides, UiScale};
+#[cfg(target_os = "windows")]
+use openlogi_core::config::UiScale;
+use openlogi_core::config::{Config, DeviceConfig, LinkConfig, LinkOverrides};
 use openlogi_core::device::Capabilities;
 
 use super::*;
 use crate::services::assets::AssetResolver;
 use crate::services::i18n::LOCALE_LOCK;
 use crate::state::Sources;
+#[cfg(target_os = "windows")]
 use crate::windows::{WindowRegistry, settings};
 
 const MOUSE: &str = "unit:6be9d300";
