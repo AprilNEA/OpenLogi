@@ -1401,6 +1401,7 @@ fn an_agent_button_runs_the_binding_of_its_own_profile() {
             agent_button(14),
             true,
             Some(&g700),
+            &[],
             &hooks,
             &dispatcher,
             || None
@@ -1417,10 +1418,49 @@ fn an_agent_button_runs_the_binding_of_its_own_profile() {
         agent_button(14),
         false,
         Some(&g700),
+        &[],
         &hooks,
         &dispatcher,
         || None,
     );
+    assert!(owner.shutdown());
+}
+
+/// A G700 agent-button press whose attribution is lost before its release
+/// ends, even when the event reporting the loss is itself unattributed.
+#[test]
+fn an_agent_button_press_that_loses_its_g700_ends() {
+    use super::super::button::ButtonRuntimeEvent;
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let hooks = g700_maps();
+    let g700 = g700_receiver();
+    assert_eq!(
+        handle_button(
+            agent_button(14),
+            true,
+            Some(&g700),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None
+        ),
+        EventDisposition::Suppress
+    );
+    let ButtonRuntimeEvent::Started(press) =
+        events.recv_timeout(Duration::from_secs(1)).expect("down")
+    else {
+        panic!("started");
+    };
+    handle_button(
+        agent_button(14),
+        false,
+        None,
+        std::slice::from_ref(&g700),
+        &hooks,
+        &dispatcher,
+        || None,
+    );
+    assert_stale_hold_ended(&events, &press);
     assert!(owner.shutdown());
 }
 
@@ -1435,6 +1475,7 @@ fn a_routed_agent_button_of_the_g700_runs_its_slots_binding() {
             agent_button(16),
             true,
             Some(&g700),
+            &[],
             &hooks,
             &dispatcher,
             || None
@@ -1452,6 +1493,7 @@ fn a_routed_agent_button_of_the_g700_runs_its_slots_binding() {
             agent_button(16),
             false,
             Some(&g700),
+            &[],
             &hooks,
             &dispatcher,
             || None
@@ -1483,7 +1525,7 @@ fn the_g700s_other_buttons_pass_through() {
     ] {
         for pressed in [true, false] {
             assert_eq!(
-                handle_button(id, pressed, Some(&g700), &hooks, &dispatcher, || None),
+                handle_button(id, pressed, Some(&g700), &[], &hooks, &dispatcher, || None),
                 EventDisposition::PassThrough,
                 "{id:?} pressed {pressed}"
             );
@@ -1512,6 +1554,7 @@ fn agent_buttons_of_another_mouse_are_not_routed() {
             agent_button(16),
             true,
             Some(&other),
+            &[],
             &hooks,
             &dispatcher,
             || None
@@ -1524,6 +1567,7 @@ fn agent_buttons_of_another_mouse_are_not_routed() {
             ButtonId::Back,
             true,
             Some(&other),
+            &[],
             &hooks,
             &dispatcher,
             || None
@@ -1547,6 +1591,7 @@ fn a_routed_button_without_a_binding_passes_through() {
                 agent_button(16),
                 pressed,
                 Some(&g700),
+                &[],
                 &hooks,
                 &dispatcher,
                 || None
@@ -1584,6 +1629,7 @@ fn g700_flash_gesture_swipe_boundary() {
             agent_button(16),
             pressed,
             Some(&g700),
+            &[],
             &hooks,
             &dispatcher,
             || None,
@@ -1678,6 +1724,7 @@ fn flash_button_callback_logging_boundary() {
                 agent_button(16),
                 pressed,
                 Some(&g700),
+                &[],
                 &hooks,
                 &dispatcher,
                 || None,
