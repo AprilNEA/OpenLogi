@@ -156,7 +156,9 @@ mod tests {
     };
     use openlogi_core::binding::ApplicationTarget;
 
-    use super::{ApplicationIcon, Icons, Subject, image_from_rgba, ring_slot_image, target_icon};
+    use super::{
+        ApplicationIcon, Icons, Subject, arrive, image_from_rgba, ring_slot_image, target_icon,
+    };
 
     #[test]
     fn an_rgba_icon_becomes_a_bgra_frame_of_its_own_size() {
@@ -244,5 +246,36 @@ mod tests {
                 "the icon is inscribed in the round slot, drew {drawn:?}"
             );
         }
+    }
+
+    #[gpui::test]
+    fn an_icon_that_arrives_later_replaces_the_glyph(cx: &mut TestAppContext) {
+        let target = ApplicationTarget::new("/Applications/Example.app", "Example").unwrap();
+        let subject = Subject::Target(target.launch_path().into_owned());
+        cx.update(|cx| {
+            cx.default_global::<Icons>()
+                .0
+                .insert(subject.clone(), ApplicationIcon::Loading);
+        });
+
+        let (_, cx) = cx.add_window_view(|_, _| Slot(target));
+        cx.update(|window, cx| drop(window.draw(cx)));
+        assert!(
+            cx.debug_bounds("glyph").is_some(),
+            "the glyph shows while loading"
+        );
+
+        let icon = image_from_rgba(1, 1, vec![0; 4]).expect("a 1×1 frame");
+        cx.update(|_, cx| arrive(subject, ApplicationIcon::Ready(icon), cx));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("glyph").is_none(),
+            "the arriving icon repaints the slot by itself"
+        );
+        let drawn = cx.debug_bounds("slot").expect("the slot is drawn").size;
+        assert!(
+            (f32::from(drawn.width) - SLOT * FRAC_1_SQRT_2).abs() < 1.0,
+            "the slot draws the icon, drew {drawn:?}"
+        );
     }
 }
