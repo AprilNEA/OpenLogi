@@ -44,6 +44,12 @@ and are not saved. The sidetone submenu offers fixed steps; a level the app set
 between them, such as 40%, shows checked in its place but greyed out, because
 choosing the level the headset already holds would change nothing.
 
+The Audio tab's microphone controls (gain, mute, headphone volume and polar
+pattern, on a Yeti X) write the microphone and are never saved here; the
+microphone keeps them itself. Its own knobs and buttons change them without
+telling the computer, so the app reads them again each time its window comes
+to the front.
+
 Schema versions newer than the running build are rejected before their fields
 are parsed. v1 binding maps and the v2–v3 gesture-owner layout migrate on load.
 The v3 physical-device-key transition cannot safely assign older model-scoped
