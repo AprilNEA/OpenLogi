@@ -538,6 +538,11 @@ whitespace or control characters, two peers share a name or public key, two
 layout entries use the same edge, a layout entry or `peer_channels` names a
 peer that `[[flow.peers]]` does not define, two device entries share a key, a
 device has no `self` slot, or two machines share one slot.
+
+After a Flow handoff to Windows, the first wheel notch can scroll in the opposite
+direction if you scroll before the mouse accepts its saved scroll direction.
+See [Windows wheel direction after handoff](FLOW-PROTOCOL.md#windows-wheel-direction-after-handoff).
+
 ### Battery menu and warnings
 
 On Windows, online battery-reporting devices can appear in the tray menu with
@@ -575,11 +580,6 @@ Warning history is stored in `battery-warnings.json` in the profile's state
 directory. Devices without their own serial or unit ID use session-only history.
 That history is discarded when the pairing disappears or its reported model changes;
 an offline device that remains paired keeps its history.
-
-
-After a Flow handoff to Windows, the first wheel notch can scroll in the opposite
-direction if you scroll before the mouse accepts its saved scroll direction.
-See [Windows wheel direction after handoff](FLOW-PROTOCOL.md#windows-wheel-direction-after-handoff).
 
 ## Actions
 
