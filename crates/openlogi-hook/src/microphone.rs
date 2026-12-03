@@ -49,10 +49,10 @@ pub fn top_window_of(executable: &str) -> Option<PointerTarget> {
 /// between two of them. The activation of a window completes asynchronously,
 /// so the caller polls for it instead of trusting the request.
 #[cfg_attr(
-    not(target_os = "windows"),
+    all(not(target_os = "windows"), not(test)),
     expect(
         dead_code,
-        reason = "only the Windows activation polls; tests run everywhere"
+        reason = "only the Windows activation polls; its tests run everywhere"
     )
 )]
 pub(crate) fn poll_until(
