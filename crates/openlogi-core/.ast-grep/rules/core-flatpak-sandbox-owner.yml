@@ -1,0 +1,15 @@
+# Owner: openlogi_core::sandbox — whether this process runs inside a Flatpak.
+id: core-flatpak-sandbox-owner
+language: rust
+severity: error
+message: Whether this process runs inside a Flatpak is openlogi_core::sandbox::is_flatpak's to answer; call it instead of probing /.flatpak-info here.
+note: |
+  The udev remedy and the agent's autostart both branch on the sandbox. See
+  "Single source of truth" in AGENTS.md.
+files:
+  - crates/**/*.rs
+  - xtask/**/*.rs
+ignores:
+  - crates/openlogi-core/**
+rule:
+  pattern: '"/.flatpak-info"'
