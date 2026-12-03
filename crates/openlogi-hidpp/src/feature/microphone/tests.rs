@@ -198,3 +198,53 @@ fn writes_the_gain_with_the_level_kind() {
         );
     });
 }
+
+fn short_reply(feature_index: u8, function: u8, payload: [u8; 3]) -> Message {
+    let header = MessageHeader {
+        device_index: 0xff,
+        feature_index,
+        function_id: U4::from_lo(function),
+        software_id: U4::from_lo(1),
+    };
+    Message::Short(header, payload)
+}
+
+#[test]
+fn a_short_read_reply_is_refused_not_read_as_zero() {
+    futures::executor::block_on(async {
+        let (channel, handle) = channel().await;
+        let feature = MicSettingsFeature::new(channel, 0xff, 8);
+        handle.queue_response(short_reply(8, 2, [0, 1, 0x02]).into());
+        assert!(matches!(
+            feature.get_gain().await,
+            Err(Hidpp20Error::UnsupportedResponse)
+        ));
+    });
+}
+
+#[test]
+fn a_read_reply_about_another_field_is_refused() {
+    futures::executor::block_on(async {
+        let (channel, handle) = channel().await;
+        let feature = MicSettingsFeature::new(channel, 0xff, 8);
+        // Asked for the gain (field 1), answered about mute (field 0).
+        handle.queue_response(reply(8, 2, &[0, 0, 0, 1]).into());
+        assert!(matches!(
+            feature.get_gain().await,
+            Err(Hidpp20Error::UnsupportedResponse)
+        ));
+    });
+}
+
+#[test]
+fn a_write_reply_without_the_kind_echo_is_refused() {
+    futures::executor::block_on(async {
+        let (channel, handle) = channel().await;
+        let feature = HeadphoneVolumeFeature::new(channel, 0xff, 7);
+        handle.queue_response(reply(7, 3, &[0, 0, 48]).into());
+        assert!(matches!(
+            feature.set_volume(48).await,
+            Err(Hidpp20Error::UnsupportedResponse)
+        ));
+    });
+}

@@ -159,14 +159,28 @@ impl MicSettingsFeature {
 }
 
 /// Function 2 with `[0, field]`; the value is the fourth reply byte.
+///
+/// The reply must carry all four bytes and echo `field`: a short reply has
+/// no byte 3, and a reply about another field is not this field's value.
 async fn read_field(endpoint: &FeatureEndpoint, field: u8) -> Result<u8, Hidpp20Error> {
-    Ok(endpoint.call(2, [0, field, 0]).await?.extend_payload()[3])
+    let reply = endpoint.call(2, [0, field, 0]).await?;
+    let payload = reply.extend_payload();
+    if reply.payload_len() < 4 || payload[1] != field {
+        return Err(Hidpp20Error::UnsupportedResponse);
+    }
+    Ok(payload[3])
 }
 
 /// Function 3 with `[0, kind, value]`; the echoed value is the third reply
 /// byte.
+///
+/// A reply that does not echo `kind` is not this write's answer.
 async fn write_field(endpoint: &FeatureEndpoint, kind: u8, value: u8) -> Result<u8, Hidpp20Error> {
-    Ok(endpoint.call(3, [0, kind, value]).await?.extend_payload()[2])
+    let payload = endpoint.call(3, [0, kind, value]).await?.extend_payload();
+    if payload[1] != kind {
+        return Err(Hidpp20Error::UnsupportedResponse);
+    }
+    Ok(payload[2])
 }
 
 fn level(raw: u8, max: u8) -> Result<u8, Hidpp20Error> {
