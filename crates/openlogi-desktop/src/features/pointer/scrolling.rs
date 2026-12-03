@@ -2,8 +2,8 @@
 //! with a horizontal thumb wheel, thumb-wheel inversion and sensitivity.
 
 use gpui::{
-    Context, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    Context, InteractiveElement as _, IntoElement, ParentElement, Render, SharedString, Styled,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::slider::Slider;
@@ -114,6 +114,7 @@ impl ScrollingPanel {
         let general_value = thumb.general_sensitivity.to_string();
         let scope_line = if thumb.has_override {
             h_flex()
+                .debug_selector(|| "thumbwheel-sensitivity-scope".into())
                 .gap_2()
                 .items_center()
                 .justify_between()
@@ -122,25 +123,32 @@ impl ScrollingPanel {
                     value => general_value
                 )))
                 .child(
-                    Button::new("thumbwheel-sensitivity-use-general")
-                        .ghost()
-                        .small()
-                        .label(tr!("pointer.thumbwheel_sensitivity_use_general"))
-                        .on_click(|_, _, cx| {
-                            AppState::apply(cx, |state| {
-                                let general = state.app_settings().thumbwheel_sensitivity;
-                                state
-                                    .current_record()
-                                    .map(DeviceRecord::device_key)
-                                    .map_or_else(StateEvents::none, |key| {
-                                        state.commit_device_thumbwheel_sensitivity(&key, general)
-                                    })
-                            });
-                        }),
+                    div()
+                        .debug_selector(|| "thumbwheel-sensitivity-use-general".into())
+                        .child(
+                            Button::new("thumbwheel-sensitivity-use-general")
+                                .ghost()
+                                .small()
+                                .label(tr!("pointer.thumbwheel_sensitivity_use_general"))
+                                .on_click(|_, _, cx| {
+                                    AppState::apply(cx, |state| {
+                                        let general = state.app_settings().thumbwheel_sensitivity;
+                                        state
+                                            .current_record()
+                                            .map(DeviceRecord::device_key)
+                                            .map_or_else(StateEvents::none, |key| {
+                                                state.commit_device_thumbwheel_sensitivity(
+                                                    &key, general,
+                                                )
+                                            })
+                                    });
+                                }),
+                        ),
                 )
                 .into_any_element()
         } else {
             div()
+                .debug_selector(|| "thumbwheel-sensitivity-scope".into())
                 .text_caption()
                 .text_color(pal.text_muted)
                 .child(tr!(
@@ -418,13 +426,15 @@ fn wheel_resolution_control(
 #[cfg(test)]
 mod tests {
     use gpui::{
-        AppContext as _, Context, IntoElement, Modifiers, ParentElement as _, Render, Styled as _,
-        TestAppContext, VisualTestContext, Window, div, px, size,
+        AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, Modifiers,
+        ParentElement as _, Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement as _,
+        Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, size,
     };
-    use gpui_kit::component::WindowExt;
-    use openlogi_core::config::{Config, MomentumScrolling};
+    use gpui_kit::component::{Root, WindowExt};
+    use openlogi_core::config::{Config, MomentumScrolling, ThumbwheelSensitivity, UiScale};
+    use openlogi_core::device_order::PhysicalDeviceKey;
 
-    use super::{HiresWheel, smooth_wheel_caption, smooth_wheel_row};
+    use super::{HiresWheel, ScrollingPanel, smooth_wheel_caption, smooth_wheel_row};
     use crate::services::assets::AssetResolver;
     use crate::services::i18n::LOCALE_LOCK;
     use crate::state::tests::{KNOWN_MOUSE_KEY, direct_inventory};
@@ -594,5 +604,170 @@ mod tests {
             smooth_wheel_caption(HiresWheel::Nowhere),
             tr!("pointer.smooth_wheel_unsupported")
         );
+    }
+
+    struct ScrollablePointerHost {
+        panel: Entity<ScrollingPanel>,
+    }
+
+    impl Render for ScrollablePointerHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("scrolling-test-body")
+                .debug_selector(|| "scrolling-test-body".into())
+                .size_full()
+                .overflow_y_scroll()
+                .p_6()
+                // Preceding card space mirroring the Pointer tab at minimum width (2 cards above Scrolling).
+                .child(div().w(px(360.)).h(px(460.)))
+                .child(div().w(px(360.)).child(self.panel.clone()))
+        }
+    }
+
+    fn mount_scrolling_panel(
+        cx: &mut TestAppContext,
+        thumbwheel: bool,
+        thumbwheel_inversion: bool,
+        online: bool,
+        scale: UiScale,
+        config: Config,
+    ) -> &mut VisualTestContext {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let resolver = AssetResolver::new();
+            let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+            let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+            inventory.paired[0].online = online;
+            let caps = inventory.paired[0]
+                .capabilities
+                .as_mut()
+                .expect("fixture mouse has capabilities");
+            caps.thumbwheel = thumbwheel;
+            caps.thumbwheel_inversion = thumbwheel_inversion;
+            let state = cx.new(|_| {
+                let mut state = AppState::new(Sources {
+                    inventories: &[inventory],
+                    ..Sources::in_memory(config, &resolver, commands)
+                });
+                let _ = state.select_device(0);
+                state
+            });
+            AppState::set_global(state, cx);
+        });
+        let (_view, cx) = cx.add_window_view(move |window, cx| {
+            theme::apply_scale(window, scale);
+            let panel = cx.new(ScrollingPanel::new);
+            let host = cx.new(|_| ScrollablePointerHost { panel });
+            Root::new(host, window, cx)
+        });
+        cx.simulate_resize(size(px(720.), px(680.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx
+    }
+
+    fn scroll_scrolling_host_to_bottom(cx: &mut VisualTestContext) {
+        for _ in 0..2 {
+            let body = cx
+                .debug_bounds("scrolling-test-body")
+                .expect("scrollable host renders");
+            cx.simulate_event(ScrollEvent {
+                position: point(body.left() + px(8.), px(300.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+                ..Default::default()
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    }
+
+    fn assert_thumbwheel_controls_active(cx: &mut TestAppContext, online: bool) {
+        let min_window_h = px(680.);
+        let mut config = Config::ephemeral();
+        config.app_settings.ui_scale = UiScale::ExtraLarge;
+        if !online {
+            config.adopt_route(
+                &PhysicalDeviceKey::parse(KNOWN_MOUSE_KEY).expect("valid physical key"),
+                "direct:046d:b023",
+                None,
+            );
+        }
+        config.set_device_thumbwheel_sensitivity(
+            KNOWN_MOUSE_KEY,
+            Some(ThumbwheelSensitivity::try_new(if online { 20 } else { 22 }).unwrap()),
+        );
+        let visual = mount_scrolling_panel(cx, true, true, online, UiScale::ExtraLarge, config);
+        assert!(visual.update(|_, cx| {
+            AppState::try_read(cx)
+                .unwrap()
+                .current_record()
+                .is_some_and(|r| r.is_online() == online && r.config_key == KNOWN_MOUSE_KEY)
+        }));
+        scroll_scrolling_host_to_bottom(visual);
+        let scope = visual
+            .debug_bounds("thumbwheel-sensitivity-scope")
+            .expect("thumbwheel scope hint renders");
+        assert!(
+            scope.top() >= px(0.) && scope.bottom() <= min_window_h + px(1.),
+            "last thumbwheel control must scroll into MIN_WINDOW at 125% scale: {scope:?}"
+        );
+
+        let toggle = visual
+            .debug_bounds("invert-thumbwheel-row-control")
+            .expect("invert thumbwheel toggle renders");
+        assert!(
+            !visual.update(|_, cx| AppState::try_read(cx).unwrap().current_invert_thumbwheel())
+        );
+        visual.simulate_click(toggle.center(), Modifiers::default());
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual.update(|_, cx| AppState::try_read(cx).unwrap().current_invert_thumbwheel()));
+        visual.simulate_click(toggle.center(), Modifiers::default());
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            !visual.update(|_, cx| AppState::try_read(cx).unwrap().current_invert_thumbwheel())
+        );
+
+        let reset = visual
+            .debug_bounds("thumbwheel-sensitivity-use-general")
+            .expect("reset button renders when overridden");
+        visual.simulate_click(reset.center(), Modifiers::default());
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!visual.update(|_, cx| {
+            AppState::try_read(cx)
+                .unwrap()
+                .current_has_thumbwheel_sensitivity_override()
+        }));
+        assert_eq!(
+            visual.update(|_, cx| {
+                AppState::try_read(cx)
+                    .unwrap()
+                    .device_thumbwheel_sensitivity(KNOWN_MOUSE_KEY)
+            }),
+            ThumbwheelSensitivity::DEFAULT
+        );
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn scrolling_panel_thumbwheel_controls(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+
+        // 1. Supported online mouse: toggle inversion, reset sensitivity, reach last control at MIN_WINDOW + 125%.
+        assert_thumbwheel_controls_active(cx, true);
+
+        // 2. Unsupported mouse: thumb-wheel section is hidden.
+        let mut unsupported_cfg = Config::ephemeral();
+        unsupported_cfg.app_settings.ui_scale = UiScale::ExtraLarge;
+        let visual =
+            mount_scrolling_panel(cx, false, false, true, UiScale::ExtraLarge, unsupported_cfg);
+        assert!(visual.debug_bounds("invert-thumbwheel-row").is_none());
+        assert!(
+            visual
+                .debug_bounds("thumbwheel-sensitivity-scope")
+                .is_none()
+        );
+        visual.update(|window, _| window.remove_window());
+
+        // 3. Offline mouse with cached thumb-wheel capability: controls stay available and writable.
+        assert_thumbwheel_controls_active(cx, false);
     }
 }

@@ -248,7 +248,12 @@ fn thumbwheel_sensitivity_item(slider: Entity<SliderState>) -> SettingItem {
                 .description(description.clone())
                 .when(overrides > 0, |row| {
                     row.hint(
-                        tr!("pointer.thumbwheel_sensitivity_override_count", count => overrides),
+                        gpui::div()
+                            .debug_selector(|| "thumbwheel-sensitivity-override-count".into())
+                            .child(tr!(
+                                "pointer.thumbwheel_sensitivity_override_count",
+                                count => overrides
+                            )),
                     )
                 })
                 .compact()
@@ -308,13 +313,20 @@ fn open_login_items_button(cx: &App) -> BaseButton {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::super::{SettingsPage, SettingsView};
     use super::*;
+    use crate::features::pointer::scrolling::ScrollingPanel;
     use crate::services::{assets::AssetResolver, i18n::LOCALE_LOCK};
+    use crate::state::tests::{KNOWN_MOUSE_KEY, direct_inventory};
     use crate::state::{ConfigPersistence, Sources};
     use crate::windows::{WindowRegistry, settings};
     use gpui::{
         AppContext as _, Bounds, Modifiers, TestAppContext, VisualTestContext, point, px, size,
     };
+    use gpui_kit::component::Root;
     use openlogi_core::config::{Config, UiScale};
 
     #[gpui::test]
@@ -384,5 +396,132 @@ mod tests {
             });
         }
         rust_i18n::set_locale("en");
+    }
+
+    fn mount_general_settings_window(
+        cx: &mut TestAppContext,
+        initial_override: ThumbwheelSensitivity,
+    ) -> (VisualTestContext, Rc<Cell<bool>>, gpui::Subscription) {
+        cx.update(|cx| {
+            let mut config = Config::ephemeral();
+            config.set_device_thumbwheel_sensitivity(KNOWN_MOUSE_KEY, Some(initial_override));
+            let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+            inventory.paired[0]
+                .capabilities
+                .as_mut()
+                .expect("fixture mouse has capabilities")
+                .thumbwheel = true;
+            let (commands, _) = tokio::sync::mpsc::unbounded_channel();
+            let resolver = AssetResolver::new();
+            let mut state = AppState::new(Sources {
+                inventories: &[inventory],
+                ..Sources::in_memory(config, &resolver, commands)
+            });
+            let _ = state.select_device(0);
+            AppState::set_global(cx.new(|_| state), cx);
+        });
+        let mut settings_view = None;
+        let settings_handle = cx.open_window(size(px(920.), px(640.)), |window, cx| {
+            let view = cx.new(|cx| SettingsView::new(SettingsPage::General, window, cx));
+            settings_view = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let settings_view = settings_view.unwrap();
+        let mut settings_visual = VisualTestContext::from_window(settings_handle.into(), cx);
+        settings_visual.simulate_resize(size(px(920.), px(640.)));
+        settings_visual.update(|window, cx| window.draw(cx).clear(cx));
+        let notified = Rc::new(Cell::new(false));
+        let observer = settings_visual.update(|_, cx| {
+            let notified = notified.clone();
+            cx.observe(&settings_view, move |_, _| notified.set(true))
+        });
+        cx.run_until_parked();
+        (settings_visual, notified, observer)
+    }
+
+    #[gpui::test]
+    fn thumbwheel_override_count_refresh(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::register_builtin_themes(cx);
+        });
+
+        let (mut settings_visual, notified, _observer) =
+            mount_general_settings_window(cx, ThumbwheelSensitivity::try_new(24).unwrap());
+        assert!(
+            settings_visual
+                .debug_bounds("thumbwheel-sensitivity-override-count")
+                .is_some(),
+            "override count hint should render initially"
+        );
+
+        let (_scrolling_view, scrolling_cx) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(ScrollingPanel::new), window, cx));
+        scrolling_cx.simulate_resize(size(px(720.), px(1200.)));
+        scrolling_cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let reset_btn = scrolling_cx
+            .debug_bounds("thumbwheel-sensitivity-use-general")
+            .expect("ScrollingPanel renders reset button when overridden");
+        assert!(
+            reset_btn.bottom() <= px(1200.),
+            "reset button must stay inside scrolling test viewport: {reset_btn:?}"
+        );
+        notified.set(false);
+        scrolling_cx.simulate_click(reset_btn.center(), Modifiers::default());
+        scrolling_cx.update(|window, cx| window.draw(cx).clear(cx));
+        scrolling_cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| AppState::try_read(cx)
+                .unwrap()
+                .thumbwheel_sensitivity_override_count()),
+            0,
+            "clicking reset button must clear device thumbwheel override"
+        );
+        assert!(
+            notified.get(),
+            "SettingsView must observe StateEvent::DeviceConfigChanged and call cx.notify()"
+        );
+
+        // Draw the already-open Settings window without triggering extra events:
+        // SettingsView::observe_state must have marked it dirty on DeviceConfigChanged.
+        settings_visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            settings_visual
+                .debug_bounds("thumbwheel-sensitivity-override-count")
+                .is_none(),
+            "override count hint must clear after DeviceConfigChanged"
+        );
+
+        notified.set(false);
+        cx.update(|cx| {
+            AppState::apply(cx, |state| {
+                let key = state
+                    .current_record()
+                    .expect("fixture device is selected")
+                    .device_key();
+                state.commit_device_thumbwheel_sensitivity(
+                    &key,
+                    ThumbwheelSensitivity::try_new(30).unwrap(),
+                )
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            notified.get(),
+            "SettingsView must observe StateEvent::DeviceConfigChanged when override is added"
+        );
+        settings_visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            settings_visual
+                .debug_bounds("thumbwheel-sensitivity-override-count")
+                .is_some(),
+            "override count hint must reappear when a device override is added"
+        );
+
+        settings_visual.update(|window, _| window.remove_window());
     }
 }
