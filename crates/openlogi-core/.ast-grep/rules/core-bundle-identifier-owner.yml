@@ -1,0 +1,18 @@
+# Owner: openlogi_core::paths::bundle_identifier — the identifier of the macOS
+# application bundle that holds a path: the nearest enclosing `.app` whose
+# Info.plist names one.
+id: core-bundle-identifier-owner
+language: rust
+severity: error
+message: A bundle's identifier is openlogi_core::paths::bundle_identifier's; ask it instead of reading Info.plist here.
+note: |
+  The instance role read the running bundle's identifier, and the ring needed
+  the identifier of an Open Application target's bundle for its icon. See
+  "Single source of truth" in AGENTS.md.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/paths.rs
+rule:
+  kind: string_literal
+  regex: CFBundleIdentifier
