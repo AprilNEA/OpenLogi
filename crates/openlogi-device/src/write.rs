@@ -113,7 +113,10 @@ pub use smartshift::{
     get_smartshift_status, get_smartshift_status_on, set_smartshift, set_smartshift_on,
     set_smartshift_sensitivity, set_smartshift_torque, toggle_smartshift, toggle_smartshift_on,
 };
-pub use thumbwheel::{set_thumbwheel_inversion, set_thumbwheel_inversion_on};
+pub use thumbwheel::{
+    THUMBWHEEL_WRITE_MAX_STEPS, set_thumbwheel_inversion, set_thumbwheel_inversion_on,
+    set_thumbwheel_inversion_write_through_on,
+};
 pub use unit_id::get_unit_id_on;
 
 // commands_for_light_settings operates purely on openlogi_core config/device
@@ -168,9 +171,17 @@ fn register_feature<F: CreatableFeature + 'static>(
 async fn open_feature_write_through<F: CreatableFeature + 'static>(
     device: &mut Device,
 ) -> Result<Arc<F>, WriteError> {
+    open_feature_write_through_with_timeout::<F>(device, hidpp::channel::SEND_RESPONSE_TIMEOUT)
+        .await
+}
+
+async fn open_feature_write_through_with_timeout<F: CreatableFeature + 'static>(
+    device: &mut Device,
+    timeout: std::time::Duration,
+) -> Result<Arc<F>, WriteError> {
     let info = device
         .root()
-        .get_feature_write_through(F::ID)
+        .get_feature_write_through_with_timeout(F::ID, timeout)
         .await
         .map_err(|error| classify_hidpp_error(error, HidppOperation::ResolveFeature, F::ID))?;
     register_feature::<F>(device, info).map(|(feature, _)| feature)

@@ -1048,7 +1048,7 @@ fn reporting_writes(handle: &crate::replay::ReplayChannelHandle) -> Vec<[u8; 2]>
 
 fn thumbwheel_spec() -> CaptureSpec {
     CaptureSpec {
-        capture_thumbwheel: true,
+        thumbwheel: ThumbwheelCapture::CaptureOriginal,
         ..CaptureSpec::default()
     }
 }
@@ -1105,8 +1105,9 @@ async fn thumbwheel_restore_keeps_the_native_inversion_found_before_capture() {
 #[tokio::test]
 async fn thumbwheel_restore_applies_configured_native_direction_when_restoring_native() {
     let spec = CaptureSpec {
-        capture_thumbwheel: true,
-        thumbwheel_native_direction: Some(crate::thumbwheel::WheelDirection::Inverted),
+        thumbwheel: ThumbwheelCapture::CaptureAndRestore(
+            crate::thumbwheel::WheelDirection::Inverted,
+        ),
         ..CaptureSpec::default()
     };
     assert_eq!(
@@ -1117,6 +1118,32 @@ async fn thumbwheel_restore_applies_configured_native_direction_when_restoring_n
     assert_eq!(
         arm_then_restore_thumbwheel_with_spec([0x01, 0x00], spec).await,
         vec![[0x01, 0x00], [0x01, 0x00]]
+    );
+}
+
+#[test]
+fn thumbwheel_capture_refuses_restore_direction_without_capture() {
+    assert_eq!(
+        ThumbwheelCapture::try_new(false, None),
+        Ok(ThumbwheelCapture::Native)
+    );
+    assert_eq!(
+        ThumbwheelCapture::try_new(true, None),
+        Ok(ThumbwheelCapture::CaptureOriginal)
+    );
+    assert_eq!(
+        ThumbwheelCapture::try_new(true, Some(crate::thumbwheel::WheelDirection::Inverted)),
+        Ok(ThumbwheelCapture::CaptureAndRestore(
+            crate::thumbwheel::WheelDirection::Inverted
+        ))
+    );
+    assert_eq!(
+        ThumbwheelCapture::try_new(false, Some(crate::thumbwheel::WheelDirection::Inverted)),
+        Err(InvalidThumbwheelCapture)
+    );
+    assert_eq!(
+        ThumbwheelCapture::try_new(false, Some(crate::thumbwheel::WheelDirection::Default)),
+        Err(InvalidThumbwheelCapture)
     );
 }
 

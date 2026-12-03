@@ -163,7 +163,7 @@ async fn armed_thumbwheel_capture() -> GestureCapture {
     let channel = scripted_channel(raw).await;
     let device = Device::new(channel.clone(), 0xff).await.unwrap();
     let spec = CaptureSpec {
-        capture_thumbwheel: true,
+        thumbwheel: ThumbwheelCapture::CaptureOriginal,
         ..CaptureSpec::default()
     };
     let mut armed = ArmedControls::default();

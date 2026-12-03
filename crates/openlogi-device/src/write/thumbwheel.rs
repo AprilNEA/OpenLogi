@@ -1,15 +1,25 @@
 //! HID++ `0x2150 Thumbwheel` native reporting inversion reads and writes.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use hidpp::{channel::HidppChannel, device::Device};
-use tracing::debug;
+use hidpp::channel::{ChannelError, HidppChannel, SEND_RESPONSE_TIMEOUT};
+use hidpp::device::{Device, DeviceError};
+use tracing::{debug, info};
 
+use super::unit_id::unit_id_write_through_within;
 use super::{HidppOperation, WriteError, classify_hidpp_error, with_route};
 use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
 use crate::thumbwheel::{self, ReportingMode, Thumbwheel, ThumbwheelStatus, WheelDirection};
+
+/// Maximum sequential HID++ steps executed by
+/// [`set_thumbwheel_inversion_write_through_on`]:
+/// 1 ping + 2 steps for `0x0003` unit ID verification (`getFeature` +
+/// `getDeviceInfo`) + 1 `0x2150` feature resolve + 1 `getThumbwheelStatus` +
+/// 1 `setThumbwheelReporting` + 1 read-back `getThumbwheelStatus`.
+pub const THUMBWHEEL_WRITE_MAX_STEPS: u32 = 7;
 
 /// Write the device's native `0x2150` thumb-wheel inversion flag.
 ///
@@ -39,17 +49,85 @@ pub async fn set_thumbwheel_inversion_on(
     set_thumbwheel_inversion_on_channel(shared.channel(), shared.device_index(), inverted).await
 }
 
+/// Write thumb-wheel inversion on `shared` inside an owned write-through
+/// transaction whose checkpoints run before every HID++ step and each HID++ step
+/// uses at most `step_timeout`.
+///
+/// When `expected_unit` is `Some(unit)`, reads `0x0003` `DeviceInformation` on
+/// the same channel before writing `0x2150` and refuses a mismatched device with
+/// [`WriteError::DeviceNotFound`]. Once `setThumbwheelReporting` starts, the
+/// native write drains to completion even if `check` would stop new work.
+pub async fn set_thumbwheel_inversion_write_through_on(
+    shared: &SharedChannel,
+    inverted: bool,
+    expected_unit: Option<[u8; 4]>,
+    step_timeout: Duration,
+    check: impl Fn() -> Result<(), WriteError>,
+) -> Result<(), WriteError> {
+    set_thumbwheel_inversion_with(
+        shared.channel(),
+        shared.device_index(),
+        inverted,
+        expected_unit,
+        step_timeout,
+        check,
+    )
+    .await
+}
+
 async fn set_thumbwheel_inversion_on_channel(
     channel: &Arc<HidppChannel>,
     index: u8,
     inverted: bool,
 ) -> Result<(), WriteError> {
-    let device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    set_thumbwheel_inversion_with(
+        channel,
+        index,
+        inverted,
+        None,
+        SEND_RESPONSE_TIMEOUT,
+        || Ok(()),
+    )
+    .await
+}
+
+async fn set_thumbwheel_inversion_with(
+    channel: &Arc<HidppChannel>,
+    index: u8,
+    inverted: bool,
+    expected_unit: Option<[u8; 4]>,
+    step_timeout: Duration,
+    check: impl Fn() -> Result<(), WriteError>,
+) -> Result<(), WriteError> {
+    check()?;
+    let mut device =
+        Device::new_write_through_with_timeout(Arc::clone(channel), index, step_timeout)
+            .await
+            .map_err(|error| match error {
+                DeviceError::Channel(ChannelError::Timeout) => WriteError::RequestTimedOut {
+                    operation: HidppOperation::WriteWheelMode,
+                },
+                _ => WriteError::DeviceUnreachable { index },
+            })?;
+    if let Some(expected) = expected_unit {
+        check()?;
+        let found =
+            unit_id_write_through_within(&mut device, HidppOperation::WriteWheelMode, step_timeout)
+                .await?;
+        if found != Some(expected) {
+            debug!(
+                index,
+                ?expected,
+                ?found,
+                "another device answers on route; refusing thumbwheel write"
+            );
+            return Err(WriteError::DeviceNotFound);
+        }
+    }
+    check()?;
     let info = device
         .root()
-        .get_feature(thumbwheel::FEATURE_ID)
+        .get_feature_write_through_with_timeout(thumbwheel::FEATURE_ID, step_timeout)
         .await
         .map_err(|error| {
             classify_hidpp_error(
@@ -62,7 +140,8 @@ async fn set_thumbwheel_inversion_on_channel(
             feature_hex: thumbwheel::FEATURE_ID,
         })?;
     let tw = Thumbwheel::new(Arc::clone(channel), index, info.index);
-    let current = tw.get_status().await.map_err(|error| {
+    check()?;
+    let current = tw.get_status_within(step_timeout).await.map_err(|error| {
         classify_hidpp_error(error, HidppOperation::ReadWheelMode, thumbwheel::FEATURE_ID)
     })?;
     let desired = desired_status(current, inverted);
@@ -75,7 +154,8 @@ async fn set_thumbwheel_inversion_on_channel(
         return Ok(());
     }
 
-    tw.set_reporting(desired.mode, desired.direction)
+    check()?;
+    tw.set_reporting_within(desired.mode, desired.direction, step_timeout)
         .await
         .map_err(|error| {
             classify_hidpp_error(
@@ -84,11 +164,11 @@ async fn set_thumbwheel_inversion_on_channel(
                 thumbwheel::FEATURE_ID,
             )
         })?;
-    let read_back = tw.get_status().await.map_err(|error| {
+    let read_back = tw.get_status_within(step_timeout).await.map_err(|error| {
         classify_hidpp_error(error, HidppOperation::ReadWheelMode, thumbwheel::FEATURE_ID)
     })?;
     validate_applied(read_back, desired)?;
-    debug!(
+    info!(
         index,
         ?read_back,
         "thumbwheel inversion written and verified"
@@ -122,14 +202,56 @@ fn validate_applied(actual: ThumbwheelStatus, desired: ThumbwheelStatus) -> Resu
 mod tests {
     use std::sync::Mutex;
 
+    use hidpp::feature::{CreatableFeature as _, device_information::DeviceInformationFeature};
+    use tracing::{Level, Subscriber};
+
     use super::*;
     use crate::channel::scripted::{ScriptedRawHidChannel, scripted_channel};
 
     const THUMBWHEEL_INDEX: u8 = 0x06;
+    const DEVICE_INFO_INDEX: u8 = 0x05;
+    static THUMBWHEEL_LOG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-    fn stateful_thumbwheel(
+    struct LogLevelCapture(Arc<Mutex<Vec<Level>>>);
+
+    impl Subscriber for LogLevelCapture {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata
+                .target()
+                .starts_with("openlogi_device::write::thumbwheel")
+                && metadata.level() <= &Level::DEBUG
+        }
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            if event
+                .metadata()
+                .target()
+                .starts_with("openlogi_device::write::thumbwheel")
+            {
+                self.0
+                    .lock()
+                    .expect("log capture")
+                    .push(*event.metadata().level());
+            }
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    fn stateful_thumbwheel_with_unit(
         has_feature: bool,
         initial: [u8; 2],
+        unit_id: Option<[u8; 4]>,
     ) -> (ScriptedRawHidChannel, crate::replay::ReplayChannelHandle) {
         let state = Mutex::new(initial);
         ScriptedRawHidChannel::with_dynamic_responder(move |request| {
@@ -140,10 +262,16 @@ mod tests {
             match (request[2], request[3] >> 4) {
                 (0x00, 0x01) => payload[0] = 4,
                 (0x00, 0x00) => {
-                    if has_feature
-                        && u16::from_be_bytes([request[4], request[5]]) == thumbwheel::FEATURE_ID
-                    {
+                    let feature_id = u16::from_be_bytes([request[4], request[5]]);
+                    if has_feature && feature_id == thumbwheel::FEATURE_ID {
                         payload[0] = THUMBWHEEL_INDEX;
+                    } else if unit_id.is_some() && feature_id == DeviceInformationFeature::ID {
+                        payload[0] = DEVICE_INFO_INDEX;
+                    }
+                }
+                (DEVICE_INFO_INDEX, 0x00) => {
+                    if let Some(unit) = unit_id {
+                        payload[1..5].copy_from_slice(&unit);
                     }
                 }
                 (THUMBWHEEL_INDEX, 0x01) => {
@@ -167,6 +295,13 @@ mod tests {
         })
     }
 
+    fn stateful_thumbwheel(
+        has_feature: bool,
+        initial: [u8; 2],
+    ) -> (ScriptedRawHidChannel, crate::replay::ReplayChannelHandle) {
+        stateful_thumbwheel_with_unit(has_feature, initial, None)
+    }
+
     fn status_writes(handle: &crate::replay::ReplayChannelHandle) -> Vec<[u8; 2]> {
         handle
             .written_reports()
@@ -181,6 +316,7 @@ mod tests {
     #[tokio::test]
     async fn enabling_inversion_writes_native_inverted_and_verifies_readback()
     -> Result<(), WriteError> {
+        let _lock = THUMBWHEEL_LOG_LOCK.lock().await;
         let (raw, handle) = stateful_thumbwheel(true, [0x00, 0x00]);
         let shared = SharedChannel::new(
             scripted_channel(raw).await,
@@ -199,6 +335,7 @@ mod tests {
     #[tokio::test]
     async fn disabling_inversion_clears_sign_and_preserves_diverted_mode() -> Result<(), WriteError>
     {
+        let _lock = THUMBWHEEL_LOG_LOCK.lock().await;
         let (raw, handle) = stateful_thumbwheel(true, [0x01, 0x01]);
         let shared = SharedChannel::new(
             scripted_channel(raw).await,
@@ -216,6 +353,7 @@ mod tests {
 
     #[tokio::test]
     async fn unchanged_status_skips_write() -> Result<(), WriteError> {
+        let _lock = THUMBWHEEL_LOG_LOCK.lock().await;
         let (raw, handle) = stateful_thumbwheel(true, [0x00, 0x01]);
         let shared = SharedChannel::new(
             scripted_channel(raw).await,
@@ -233,6 +371,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_feature_returns_unsupported() {
+        let _lock = THUMBWHEEL_LOG_LOCK.lock().await;
         let (raw, _handle) = stateful_thumbwheel(false, [0x00, 0x00]);
         let shared = SharedChannel::new(
             scripted_channel(raw).await,
@@ -249,5 +388,59 @@ mod tests {
                 feature_hex: 0x2150
             })
         ));
+    }
+
+    #[tokio::test]
+    async fn thumbwheel_applied_change_log_level() -> Result<(), WriteError> {
+        let _lock = THUMBWHEEL_LOG_LOCK.lock().await;
+        let (raw, _handle) = stateful_thumbwheel(true, [0x00, 0x00]);
+        let shared = SharedChannel::new(
+            scripted_channel(raw).await,
+            DeviceRoute::Direct {
+                vendor_id: 0x046d,
+                product_id: 0xb034,
+            },
+        );
+        let levels = Arc::new(Mutex::new(Vec::new()));
+        let dispatch = tracing::Dispatch::new(LogLevelCapture(Arc::clone(&levels)));
+        let _guard = tracing::dispatcher::set_default(&dispatch);
+        tracing::callsite::rebuild_interest_cache();
+
+        set_thumbwheel_inversion_on(&shared, true).await?;
+        let after_write = std::mem::take(&mut *levels.lock().expect("log capture"));
+        assert!(
+            after_write.contains(&Level::INFO),
+            "confirmed change must log at info, got {after_write:?}"
+        );
+
+        set_thumbwheel_inversion_on(&shared, true).await?;
+        let after_noop = std::mem::take(&mut *levels.lock().expect("log capture"));
+        assert_eq!(after_noop, vec![Level::DEBUG]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn thumbwheel_unit_id_mismatch_refuses_before_writing() {
+        let _lock = THUMBWHEEL_LOG_LOCK.lock().await;
+        let (raw, handle) = stateful_thumbwheel_with_unit(true, [0x00, 0x00], Some([9, 9, 9, 9]));
+        let shared = SharedChannel::new(
+            scripted_channel(raw).await,
+            DeviceRoute::Bolt {
+                receiver_uid: "rx".into(),
+                slot: 1,
+            },
+        );
+
+        let result = set_thumbwheel_inversion_write_through_on(
+            &shared,
+            true,
+            Some([1, 2, 3, 4]),
+            SEND_RESPONSE_TIMEOUT,
+            || Ok(()),
+        )
+        .await;
+
+        assert!(matches!(result, Err(WriteError::DeviceNotFound)));
+        assert!(status_writes(&handle).is_empty());
     }
 }

@@ -365,16 +365,16 @@ pub(super) async fn arm_controls_into(
         arm_wheel_hold_controls(device, chan, slot, &rc, &controls, spec, armed).await?;
     }
 
-    if spec.capture_thumbwheel
+    if spec.thumbwheel.is_captured()
         && let Some(info) = device.root().get_feature(thumbwheel::FEATURE_ID).await?
     {
         arm_thumbwheel(
             Thumbwheel::new(Arc::clone(chan), slot, info.index),
-            spec.thumbwheel_native_direction,
+            spec.thumbwheel.restore_direction(),
             armed,
         )
         .await?;
-    } else if spec.capture_thumbwheel {
+    } else if spec.thumbwheel.is_captured() {
         arm_gesture_thumbwheel(device, chan, slot, armed).await?;
     }
 
