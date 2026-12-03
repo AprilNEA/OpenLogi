@@ -180,7 +180,8 @@ impl ActionRingManager {
         let mut actions = BTreeMap::new();
         let mut slots = BTreeMap::new();
         for (slot, entry) in spec.layout.slots {
-            let icon = entry.image().icon;
+            let image = entry.image();
+            let (icon, application) = (image.icon, image.application.cloned());
             let (action, custom_label) = entry.into_parts();
             let literal = custom_label.is_some();
             slots.insert(
@@ -189,6 +190,7 @@ impl ActionRingManager {
                     label: custom_label.unwrap_or_else(|| action.label()),
                     literal,
                     icon,
+                    application,
                 },
             );
             actions.insert(slot, action);
@@ -392,7 +394,7 @@ impl ActionRingManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openlogi_core::binding::{ActionRingConfig, ActionRingIcon};
+    use openlogi_core::binding::{ActionRingConfig, ActionRingIcon, ApplicationTarget, RingAction};
 
     fn spec() -> ActionRingSessionSpec {
         ActionRingSessionSpec {
@@ -429,10 +431,39 @@ mod tests {
                 label: "Cut".to_string(),
                 literal: false,
                 icon: ActionRingIcon::Keyboard,
+                application: None,
             }
         );
         assert_eq!(invocation.language.as_deref(), Some("fr"));
         assert_eq!(invocation.size, ActionRingSize::Large);
+    }
+
+    #[test]
+    fn an_open_application_slot_names_its_application_unless_given_an_icon() {
+        let manager = ActionRingManager::default();
+        let safari = ApplicationTarget::new("/Applications/Safari.app", "Safari")
+            .expect("valid application target");
+        let open_safari = RingAction::new(Action::OpenApplication(safari.clone()))
+            .expect("open application must be a valid ring action");
+        let mut spec = spec();
+        spec.layout
+            .set_action(ActionRingSlot::Top, Some(open_safari.clone()));
+        spec.layout
+            .set_action(ActionRingSlot::Bottom, Some(open_safari));
+        spec.layout
+            .set_icon(ActionRingSlot::Bottom, Some(ActionRingIcon::Star));
+
+        let invocation = manager.begin(spec);
+        let top = &invocation.slots[&ActionRingSlot::Top];
+        assert_eq!(
+            (top.icon, top.application.as_ref()),
+            (ActionRingIcon::Applications, Some(&safari))
+        );
+        let bottom = &invocation.slots[&ActionRingSlot::Bottom];
+        assert_eq!(
+            (bottom.icon, bottom.application.as_ref()),
+            (ActionRingIcon::Star, None)
+        );
     }
 
     #[tokio::test]

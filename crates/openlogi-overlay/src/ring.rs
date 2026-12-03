@@ -1094,6 +1094,7 @@ mod tests {
                     label: "Copy".to_string(),
                     literal: true,
                     icon: ActionRingIcon::Copy,
+                    application: None,
                 },
             )]
             .into(),
