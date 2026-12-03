@@ -303,7 +303,11 @@ fn deferred_and_failed_probes_do_not_publish_fresh_battery_readings() {
         freshness: BatteryFreshness::Current,
     });
     ledger.settle(&1, true, Some(known.clone()));
-    for replay in [ledger.defer(&1), ledger.settle(&1, false, None)] {
+    for replay in [
+        ledger.defer(&1),
+        ledger.settle(&1, false, None),
+        ledger.settle_without_channel(&1),
+    ] {
         let replay = replay.inventory.unwrap();
         let battery = replay.paired[0].battery.as_ref().unwrap();
         assert_eq!(battery.percentage, Some(8));
