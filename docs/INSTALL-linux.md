@@ -191,7 +191,9 @@ flatpak kill org.openlogi.OpenLogi
 ```
 
 Then launch it again. There is no user service to enable — unlike the packages,
-the application launches its own agent.
+the application launches its own agent. **Settings → General → Launch at
+login** starts that agent at login through the desktop's Background portal; see
+[Autostart](#autostart-launch-at-login).
 
 ## Build from source
 
@@ -325,6 +327,13 @@ that survives package upgrades.
 OpenLogi never overwrites or deletes a unit it did not generate, at either
 location, and it only turns off an autostart it turned on. Enabling the service
 yourself with the command above keeps working regardless of the GUI toggle.
+
+The Flatpak has no systemd unit. The toggle asks the desktop's Background
+portal instead, which writes `~/.config/autostart/org.openlogi.OpenLogi.desktop`
+to start the agent inside the sandbox at login, and removes it when the toggle
+is turned off. Some desktops ask once whether OpenLogi may run in the
+background; if that was declined, allow it again in the desktop's app
+permissions (GNOME: Settings → Apps → OpenLogi).
 
 ## Verify the installation
 
