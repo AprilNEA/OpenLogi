@@ -459,7 +459,7 @@ fn run_workflow(steps: &[WorkflowStep]) {
 /// fires when the button is pressed (or use the `inject_action` example).
 pub fn execute(action: &Action) {
     if let Action::OpenApplication(target) = action {
-        let expanded = shellexpand::tilde(target.path());
+        let expanded = target.launch_path();
         // On Linux an executable path or a bare command name has to be
         // spawned; `xdg-open` would only try to *open* it. Everything the
         // desktop can genuinely open falls through to the opener below.
