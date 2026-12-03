@@ -553,7 +553,7 @@ receivers. The card reports the agent's live publication status and device count
 The option is off by default and is only shown on macOS.
 
 Alternatively, set `macos_battery_widget = true` in the existing `[app_settings]`
-section. After a hand edit, reopen the GUI to reload the file.
+section. After a hand edit, run `openlogi api reload` or reopen the GUI.
 Configuration reloads take effect without restarting the agent, including
 switching the feature off and changing a device's custom name.
 

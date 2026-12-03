@@ -13,7 +13,7 @@ use openlogi_agent_core::observable::ObservableState;
 use openlogi_agent_core::orchestrator::Orchestrator;
 use openlogi_core::config::Config;
 use openlogi_core::device::{BatteryStatus, BatteryWidgetStatus, DeviceInventory, DeviceKind};
-use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
+use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 use openlogi_core::hid::{DeviceRoute, ReceiverBrand, find_receiver};
 use tokio::sync::{Mutex, watch};
 use tokio::time::{Interval, MissedTickBehavior};
@@ -490,12 +490,12 @@ fn online_accessories(
                         })
                 });
             let reading = battery.map(|(percentage, status)| AccessoryPower {
-                name: config_key
-                    .as_ref()
-                    .and_then(|key| config.device_custom_name(key.as_str()))
-                    .or(paired.codename.as_deref())
-                    .unwrap_or("Logitech Device")
-                    .to_owned(),
+                name: config
+                    .device_display_name(
+                        config_key.as_ref().map(PhysicalDeviceKey::as_str),
+                        paired.codename.as_deref(),
+                    )
+                    .unwrap_or_else(|| "Logitech Device".to_owned()),
                 identifier: identifier.clone(),
                 category,
                 percentage,

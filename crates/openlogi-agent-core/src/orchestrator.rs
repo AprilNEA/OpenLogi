@@ -25,7 +25,7 @@ use openlogi_core::config::{
 };
 use openlogi_core::device::{
     BatteryInfo, Capabilities, ChangedOnLight, DeviceInventory, DeviceKind, LightCapabilities,
-    LightState, StandaloneDevice, prettify_codename,
+    LightState, StandaloneDevice,
 };
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 use openlogi_hid::{
@@ -1834,20 +1834,9 @@ impl Orchestrator {
             ) {
                 continue;
             }
-            // The same precedence the tray and the GUI use: a user-assigned
-            // name, then the product name the settings app persisted, then the
-            // firmware codename.
             let name = self
                 .config
-                .device_custom_name(&device.config_key)
-                .map(str::to_owned)
-                .or_else(|| {
-                    self.config
-                        .device_identity(&device.config_key)
-                        .map(|identity| identity.display_name.trim().to_owned())
-                        .filter(|name| !name.is_empty())
-                })
-                .or_else(|| device.codename.as_deref().map(prettify_codename));
+                .device_display_name(Some(&device.config_key), device.codename.as_deref());
             info!(device = %device.config_key, ?battery, "announcing a low battery");
             self.observable.notices().post(
                 NoticeKind::LowBattery {

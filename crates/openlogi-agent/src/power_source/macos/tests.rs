@@ -128,6 +128,38 @@ fn updates_only_changed_readings_and_uses_physical_custom_name() {
 }
 
 #[test]
+fn unnamed_device_uses_the_persisted_product_name() {
+    let mut config = enabled_config();
+    let mut inv = inventory();
+    inv.paired[0].codename = Some("SYNTHETIC MOUSE".into());
+    inv.paired[0].model_info = Some(DeviceModelInfo {
+        entity_count: 1,
+        serial_number: None,
+        unit_id: [1, 2, 3, 4],
+        transports: DeviceTransports::default(),
+        model_ids: [0xb034, 0, 0],
+        extended_model_id: 0,
+    });
+    config.set_device_identity(
+        "unit:01020304",
+        openlogi_core::config::DeviceIdentity {
+            display_name: "MX Master 3S".to_owned(),
+            model_info: None,
+            codename: Some("SYNTHETIC MOUSE".to_owned()),
+            kind: DeviceKind::Mouse,
+            capabilities: openlogi_core::device::Capabilities::default(),
+            light_capabilities: None,
+            driver_id: None,
+            registry_model_id: None,
+        },
+    );
+    let mut publisher = PowerSourcePublisher::new(FakeBackend::default());
+    publisher.reconcile(&config, &[inv], Instant::now());
+    let reading = publisher.backend.live.values().next().unwrap();
+    assert_eq!(reading.name, "MX Master 3S");
+}
+
+#[test]
 fn full_charge_transition_is_published_without_losing_external_power_state() {
     let now = Instant::now();
     let config = enabled_config();
