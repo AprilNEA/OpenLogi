@@ -1734,18 +1734,18 @@ async fn write_native_thumbwheel_inversion(
                 .await;
                 match result {
                     Ok(()) => Ok(NativeWheelWrite::Written),
-                    Err(WriteError::WriteSuperseded { .. }) if stands_down() => {
+                    Err(WriteError::WriteSuperseded { .. })
+                        if ticket.is_current() && stands_down() =>
+                    {
                         Ok(NativeWheelWrite::StoodDown)
                     }
                     Err(error) => Err(error),
                 }
             },
             || async {
-                debug!(
-                    index = op.route.device_index(),
-                    inverted, "native thumbwheel inversion superseded by a newer write"
-                );
-                Ok(NativeWheelWrite::StoodDown)
+                Err(WriteError::WriteSuperseded {
+                    operation: HidppOperation::WriteWheelMode,
+                })
             },
         )
         .await
@@ -1760,6 +1760,13 @@ fn log_thumbwheel_result(
         debug!(
             index,
             inverted, "native thumbwheel mode not written: a capture session owns the thumbwheel"
+        );
+        return;
+    }
+    if let Ok(Err(WriteError::WriteSuperseded { .. })) = &result {
+        debug!(
+            index,
+            inverted, "native thumbwheel inversion superseded by a newer write"
         );
         return;
     }
@@ -3468,5 +3475,55 @@ mod tests {
         assert_eq!(*state.lock().expect("state"), [0x00, 0x01]);
         assert_eq!(thumbwheel_writes(&handle), vec![[0x00, 0x01]]);
         assert_eq!(pings.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn thumbwheel_superseded_write_result() {
+        let registry = ChannelRegistry::default();
+        let route = DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb034,
+        };
+        let (_shared, handle, state) = publish_thumbwheel_channel(
+            &registry,
+            "tw-superseded",
+            route.clone(),
+            [0x00, 0x00],
+            None,
+        )
+        .await;
+        let (_signal, device_io) = device_io_channel();
+        let turns = TransportTurns::default();
+        let access = DeviceAccess {
+            channel: Arc::default(),
+            registry,
+            receiver_access: ReceiverAccess::default(),
+            device_io,
+            transport_turns: turns.clone(),
+        };
+        let coordinator = ThumbwheelCoordinator::default();
+        let older_ticket = coordinator.request(&route);
+        let _newer_ticket = coordinator.request(&route);
+        let turn = turns.turn_for(&route);
+
+        let result = write_native_thumbwheel_inversion(
+            true,
+            &access.op(&route),
+            &older_ticket,
+            &turn,
+            &no_capture_plans(),
+            &coordinator,
+            THUMBWHEEL_RELOAD_STEP_BUDGET,
+        )
+        .await;
+
+        assert_eq!(
+            result,
+            Err(WriteError::WriteSuperseded {
+                operation: HidppOperation::WriteWheelMode,
+            })
+        );
+        assert_eq!(*state.lock().expect("state"), [0x00, 0x00]);
+        assert!(thumbwheel_writes(&handle).is_empty());
     }
 }
