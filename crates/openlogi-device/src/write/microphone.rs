@@ -18,7 +18,7 @@ use hidpp::{
     protocol::v20::Hidpp20Error,
 };
 use openlogi_core::hid::{HeadphoneVolume, MicGain, MicPattern};
-use tracing::debug;
+use tracing::info;
 
 use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
 use crate::SharedChannel;
@@ -137,7 +137,7 @@ async fn write_gain(
         .map_err(|e| classify_settings(e, OP))?;
     let applied = MicGain::try_new(raw)
         .map_err(|_| classify_settings(Hidpp20Error::UnsupportedResponse, OP))?;
-    debug!(index, %gain, %applied, "microphone gain written");
+    info!(index, %gain, %applied, "microphone gain written");
     Ok(applied)
 }
 
@@ -158,7 +158,7 @@ async fn write_mute(
         .set_mute(mute)
         .await
         .map_err(|e| classify_settings(e, HidppOperation::WriteMicMute))?;
-    debug!(index, mute, applied, "microphone mute written");
+    info!(index, mute, applied, "microphone mute written");
     Ok(applied)
 }
 
@@ -185,7 +185,7 @@ async fn write_volume(
         .map_err(|e| classify_volume(e, OP))?;
     let applied = HeadphoneVolume::try_new(raw)
         .map_err(|_| classify_volume(Hidpp20Error::UnsupportedResponse, OP))?;
-    debug!(index, %volume, %applied, "microphone headphone volume written");
+    info!(index, %volume, %applied, "microphone headphone volume written");
     Ok(applied)
 }
 
@@ -208,7 +208,7 @@ async fn write_pattern(
         .await
         .map_err(|e| classify_pattern(e, HidppOperation::WriteMicPattern))?;
     let applied = from_wire(echoed);
-    debug!(
+    info!(
         index,
         ?pattern,
         ?applied,
