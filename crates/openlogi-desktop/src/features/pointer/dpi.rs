@@ -69,16 +69,22 @@ struct DpiPanelSnapshot {
     /// flash mouse's played profile, which also needs at least one; `None`
     /// for a device whose presets live in configuration, unbounded.
     flash_slots: Option<usize>,
+    /// Whether a flash mouse's DPI modes are being written: the presets
+    /// shown may be the ones the write replaces, and a change built on them
+    /// would undo it.
+    presets_locked: bool,
 }
 
 impl DpiPanelSnapshot {
     fn can_add_preset(&self) -> bool {
-        self.flash_slots
-            .is_none_or(|slots| self.presets.len() < slots)
+        !self.presets_locked
+            && self
+                .flash_slots
+                .is_none_or(|slots| self.presets.len() < slots)
     }
 
     fn can_remove_preset(&self) -> bool {
-        self.flash_slots.is_none() || self.presets.len() > 1
+        !self.presets_locked && (self.flash_slots.is_none() || self.presets.len() > 1)
     }
 }
 
@@ -296,6 +302,7 @@ fn dpi_panel_snapshot(cx: &mut Context<DpiPanel>) -> DpiPanelSnapshot {
                 presets: s.dpi_presets(),
                 reachable: record.route.is_some(),
                 flash_slots: s.current_flash_dpi_slots(),
+                presets_locked: s.current_flash_edit_busy(),
             })
         })
         .unwrap_or_else(|| DpiPanelSnapshot {
@@ -305,6 +312,7 @@ fn dpi_panel_snapshot(cx: &mut Context<DpiPanel>) -> DpiPanelSnapshot {
             status: DpiLoad::Unsupported(tr!("device.no_active_device").to_string()),
             reachable: false,
             flash_slots: None,
+            presets_locked: false,
         })
 }
 

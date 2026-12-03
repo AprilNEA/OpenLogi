@@ -248,3 +248,58 @@ fn a_g700_without_a_readable_profile_holds_no_dpi_preset() {
     assert!(state.dpi_presets().is_empty());
     assert!(state.config.dpi_presets(&config_key).is_empty());
 }
+
+/// A DPI the G700 took is saved to its played profile's DPI mode by a flash
+/// write the agent queues. Until a reading shows that write, the presets
+/// shown are the modes it replaces, and a preset change built on them would
+/// write them back over the save.
+#[test]
+fn flash_dpi_save_refreshes_presets_boundary() {
+    let (mut state, key, _config_key) = g700_state(Config::ephemeral());
+    let _ = state.apply_dpi_written(&key, 0, Dpi::new(1000), Ok(()));
+    assert!(
+        state.current_flash_edit_busy(),
+        "the presets wait for a reading"
+    );
+    assert!(
+        state
+            .pointer
+            .flash_edits
+            .get_mut(&key)
+            .expect("the wait")
+            .begin_modes()
+            .is_none(),
+        "no preset change is built on the old modes"
+    );
+
+    // One idle reading may have been in flight from before the save.
+    let idle = listing(&[2, 3, 4], &[5], FlashWrite::Idle);
+    settle(&mut state, &key, &idle);
+    assert!(state.current_flash_edit_busy());
+    settle(
+        &mut state,
+        &key,
+        &listing(&[2, 3, 4], &[5], FlashWrite::Pending),
+    );
+    assert!(state.current_flash_edit_busy());
+    settle(&mut state, &key, &idle);
+    assert!(
+        !state.current_flash_edit_busy(),
+        "the reading after the write shows the saved mode"
+    );
+}
+
+/// A DPI write the mouse refused saves nothing, so the presets stay free.
+#[test]
+fn a_refused_flash_dpi_write_leaves_the_presets_free() {
+    let (mut state, key, _config_key) = g700_state(Config::ephemeral());
+    let _ = state.apply_dpi_written(
+        &key,
+        0,
+        Dpi::new(1000),
+        Err(WriteError::DpiUnsupported {
+            requested: Dpi::new(1000),
+        }),
+    );
+    assert!(!state.current_flash_edit_busy());
+}

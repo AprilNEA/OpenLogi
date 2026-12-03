@@ -617,12 +617,16 @@ impl DeviceReads {
                 Load::Ready(reading)
                     if matches!(reading.write, FlashWrite::Pending | FlashWrite::Writing)
             );
+            let awaited_before = state.flash_modes_awaited(&observed_key);
             if let (Load::Ready(reading), Some(read_at)) = (&load, read_at) {
                 state.settle_flash_copy(&observed_key, reading, read_at);
             }
+            // The reading that ends a wait may show nothing new, yet the DPI
+            // presets it locked are free again.
+            let wait_ended = awaited_before && !state.flash_modes_awaited(&observed_key);
             let reads = state.device_reads_mut();
             let played_before = reads.played_flash_profile(&observed_key);
-            if reads.update_flash_profiles(&observed_key, flight, load) {
+            if reads.update_flash_profiles(&observed_key, flight, load) || wait_ended {
                 let played = reads.played_flash_profile(&observed_key);
                 if played_before.is_some() && played != played_before {
                     reads.refresh_flash_bindings(&observed_key);
@@ -631,7 +635,10 @@ impl DeviceReads {
                 }
                 cx.emit(StateEvent::OnboardChanged(observed_key.clone()));
             }
-            if writing && reads.flash_polls.insert(observed_key.clone()) {
+            // A wait for DPI modes ends only on a later reading, idle or not.
+            let awaited = state.flash_modes_awaited(&observed_key);
+            let reads = state.device_reads_mut();
+            if (writing || awaited) && reads.flash_polls.insert(observed_key.clone()) {
                 let key = observed_key.clone();
                 cx.spawn(async move |state, cx| {
                     cx.background_executor().timer(FLASH_WRITE_POLL).await;
