@@ -21,6 +21,7 @@ pub(super) fn record(active: impl Fn() -> bool) -> Result<KeyCombo, RecordingErr
     if !objc2_core_graphics::CGPreflightListenEventAccess() {
         return Err(RecordingError::InputMonitoring);
     }
+    ensure_recordable(crate::secure_input_enabled())?;
     let events = RefCell::new(Vec::new());
     let disabled = Cell::new(false);
     CGEventTap::with_enabled(
@@ -53,21 +54,49 @@ pub(super) fn record(active: impl Fn() -> bool) -> Result<KeyCombo, RecordingErr
                 if disabled.get() {
                     return Err(RecordingError::Unavailable);
                 }
-                for (kind, event) in events.borrow_mut().drain(..) {
-                    if !active() {
-                        return Err(RecordingError::Cancelled);
-                    }
-                    if let Some((key, edge)) = translate(kind, &event)
-                        && let Some(result) = recording.handle(key, edge)
-                    {
-                        return result;
-                    }
+                let mut events = events.borrow_mut();
+                let edges = events
+                    .drain(..)
+                    .filter_map(|(kind, event)| translate(kind, &event));
+                if let Some(chord) =
+                    record_batch(&mut recording, edges, &active, crate::secure_input_enabled)?
+                {
+                    return Ok(chord);
                 }
             }
             Err(RecordingError::Cancelled)
         },
     )
     .map_err(|()| RecordingError::Unavailable)?
+}
+
+fn record_batch(
+    recording: &mut ShortcutRecording,
+    edges: impl Iterator<Item = (PhysicalKey, KeyEdge)>,
+    active: impl Fn() -> bool,
+    secure_input: impl Fn() -> bool,
+) -> Result<Option<KeyCombo>, RecordingError> {
+    ensure_recordable(secure_input())?;
+    for (key, edge) in edges {
+        if !active() {
+            return Err(RecordingError::Cancelled);
+        }
+        if let Some(result) =
+            recording.handle_with_layout(key, edge, openlogi_inject::macos_recorded_usage)
+        {
+            ensure_recordable(secure_input())?;
+            return result.map(Some);
+        }
+    }
+    Ok(None)
+}
+
+fn ensure_recordable(secure_input: bool) -> Result<(), RecordingError> {
+    if secure_input {
+        Err(RecordingError::Unavailable)
+    } else {
+        Ok(())
+    }
 }
 
 fn translate(kind: CGEventType, event: &CGEvent) -> Option<(PhysicalKey, KeyEdge)> {
@@ -108,6 +137,22 @@ mod tests {
         event::CGEventFlags,
         event_source::{CGEventSource, CGEventSourceStateID},
     };
+
+    #[test]
+    fn secure_input_during_capture_discards_a_partial_chord() {
+        let command = PhysicalKey::Usage(KeyboardUsage::try_new(0xe3).unwrap());
+        let mut recording = ShortcutRecording::default();
+        let down = [(command, KeyEdge::Down)].into_iter();
+        assert_eq!(
+            record_batch(&mut recording, down, || true, || false),
+            Ok(None)
+        );
+        let up = [(command, KeyEdge::Up)].into_iter();
+        assert_eq!(
+            record_batch(&mut recording, up, || true, || true),
+            Err(RecordingError::Unavailable)
+        );
+    }
 
     #[test]
     fn releasing_right_option_while_left_option_is_still_down() {

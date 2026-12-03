@@ -23,6 +23,7 @@ use openlogi_core::binding::{
 };
 use openlogi_core::scroll::ScrollDelta;
 
+use super::windows_keys::{VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RWIN};
 use super::{HeldKey, HeldOutput, KeyPhase, ScrollQuantizer};
 
 mod keyboard_layout;
@@ -46,8 +47,6 @@ const VK_DOWN: u16 = 0x28;
 const VK_SHIFT: u16 = 0x10;
 const VK_CONTROL: u16 = 0x11;
 const VK_MENU: u16 = 0x12;
-const VK_LWIN: u16 = 0x5B;
-const VK_RWIN: u16 = 0x5C;
 const VK_SNAPSHOT: u16 = 0x2C;
 const VK_BROWSER_BACK: u16 = 0xA6;
 const VK_BROWSER_FORWARD: u16 = 0xA7;
@@ -171,8 +170,8 @@ fn is_extended_key(vk: u16) -> bool {
             | VK_DELETE
             | VK_LWIN
             | VK_RWIN
-            | 0xa3 // VK_RCONTROL
-            | 0xa5 // VK_RMENU
+            | VK_RCONTROL
+            | VK_RMENU
             | VK_DIVIDE
     )
 }
@@ -443,25 +442,23 @@ impl ModifiersDown {
     fn contains(&self, vk: u16) -> bool {
         self.0.contains(&vk)
     }
-
-    /// These modifiers as the keys a held chord owns.
-    fn held_keys(&self) -> Vec<HeldKey> {
-        [
-            HeldKey::Control,
-            HeldKey::Shift,
-            HeldKey::Alt,
-            HeldKey::Super,
-        ]
-        .into_iter()
-        .filter(|&key| modifier_vk(key).is_some_and(|vk| self.contains(vk)))
-        .collect()
-    }
 }
 
-/// The held-chord modifiers down right now, as [`ModifiersDown::current`]
-/// reads them. A hold that takes one of them posts neither of its edges.
-pub(super) fn held_modifiers_down(held: &HeldOutput) -> Vec<HeldKey> {
-    ModifiersDown::current(held).held_keys()
+/// Physical modifier outputs already down when acquiring a hold. A right
+/// modifier must not claim the left modifier's output (or vice versa).
+pub(super) fn held_modifiers_down(_held: &HeldOutput) -> Vec<HeldKey> {
+    held_modifier_keys(async_key_down)
+}
+
+fn held_modifier_keys(is_down: impl Fn(u16) -> bool) -> Vec<HeldKey> {
+    (0xe0..=0xe7)
+        .filter_map(|code| {
+            let usage = KeyboardUsage::try_new(code).ok()?;
+            super::hid_usage_to_windows(code)
+                .filter(|vk| is_down(*vk))
+                .map(|_| HeldKey::key(usage))
+        })
+        .collect()
 }
 
 /// Whether the chord modifier `vk` is down. `VK_CONTROL`, `VK_SHIFT` and
@@ -697,11 +694,11 @@ mod tests {
     use super::{
         ForegroundLayout, HeldKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
         KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, ModifiersDown, VK_BROWSER_BACK,
-        VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_INSERT, VK_LEFT,
-        VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT,
-        VK_PRIOR, VK_RIGHT, VK_SHIFT, VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE,
-        VK_VOLUME_UP, chord_inputs, combo, combo_inputs, held_key, is_extended_key, key_input,
-        send_inputs, shell_command,
+        VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DIVIDE, VK_DOWN, VK_END, VK_HOME, VK_INSERT,
+        VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU,
+        VK_NEXT, VK_PRIOR, VK_RCONTROL, VK_RIGHT, VK_RMENU, VK_RWIN, VK_SHIFT, VK_SNAPSHOT, VK_UP,
+        VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP, chord_inputs, combo, combo_inputs, held_key,
+        held_modifier_keys, is_extended_key, key_input, send_inputs, shell_command,
     };
 
     fn usage(label: &str) -> KeyboardUsage {
@@ -712,11 +709,20 @@ mod tests {
     }
 
     #[test]
-    fn keypad_inputs_keep_their_identity_on_both_edges() {
+    fn keypad_and_sided_modifier_inputs_keep_their_identity_on_both_edges() {
+        use super::super::windows_keys::{VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_RSHIFT};
         let layout = ForegroundLayout::current();
         // Set-1 scan codes: Enter shares 1C, slash shares 35, and keypad 1
         // shares 4F with End. Only the E0 bit distinguishes those pairs.
         for (label, vk, scan, extended) in [
+            ("left_ctrl", VK_LCONTROL, 0x1d, 0),
+            ("right_ctrl", VK_RCONTROL, 0x1d, KEYEVENTF_EXTENDEDKEY),
+            ("left_shift", VK_LSHIFT, 0x2a, 0),
+            ("right_shift", VK_RSHIFT, 0x36, 0),
+            ("left_option", VK_LMENU, 0x38, 0),
+            ("right_option", VK_RMENU, 0x38, KEYEVENTF_EXTENDEDKEY),
+            ("left_super", VK_LWIN, 0x5b, KEYEVENTF_EXTENDEDKEY),
+            ("right_super", VK_RWIN, 0x5c, KEYEVENTF_EXTENDEDKEY),
             ("Enter", 0x0d, 0x1c, 0),
             ("NumpadEnter", 0x0d, 0x1c, KEYEVENTF_EXTENDEDKEY),
             ("NumpadDivide", 0x6f, 0x35, KEYEVENTF_EXTENDEDKEY),
@@ -992,15 +998,20 @@ mod tests {
     /// (#2417).
     #[test]
     fn modifiers_down_name_the_keys_a_hold_owns() {
+        use super::super::windows_keys::{VK_LCONTROL, VK_LMENU, VK_LSHIFT};
         assert_eq!(
-            ModifiersDown(vec![VK_CONTROL, VK_LWIN]).held_keys(),
+            held_modifier_keys(|vk| [VK_LCONTROL, VK_LWIN].contains(&vk)),
             [HeldKey::Control, HeldKey::Super]
         );
         assert_eq!(
-            ModifiersDown(vec![VK_SHIFT, VK_MENU]).held_keys(),
+            held_modifier_keys(|vk| [VK_LSHIFT, VK_LMENU].contains(&vk)),
             [HeldKey::Shift, HeldKey::Alt]
         );
-        assert!(ModifiersDown::default().held_keys().is_empty());
+        assert_eq!(
+            held_modifier_keys(|vk| vk == VK_RCONTROL),
+            [HeldKey::key(usage("right_ctrl"))]
+        );
+        assert!(held_modifier_keys(|_| false).is_empty());
     }
 
     /// The keys with no faithful scan code keep the plain virtual-key form
@@ -1135,6 +1146,10 @@ mod tests {
         (VK_INSERT, 0x52),
         (VK_DELETE, 0x53),
         (VK_LWIN, 0x5B),
+        (VK_RWIN, 0x5C),
+        (VK_RCONTROL, 0x1D),
+        (VK_RMENU, 0x38),
+        (VK_DIVIDE, 0x35),
     ];
 
     /// Every extended key has to be flagged and to carry the scan code of the

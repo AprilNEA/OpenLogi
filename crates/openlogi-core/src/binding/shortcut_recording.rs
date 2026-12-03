@@ -69,10 +69,20 @@ impl ShortcutRecording {
         key: PhysicalKey,
         edge: KeyEdge,
     ) -> Option<Result<KeyCombo, RecordingError>> {
+        self.handle_with_layout(key, edge, |key, _| Some(key))
+    }
+
+    /// Track physical releases, resolving the saved trigger in the active layout on key-down.
+    pub fn handle_with_layout(
+        &mut self,
+        key: PhysicalKey,
+        edge: KeyEdge,
+        resolve: impl FnOnce(KeyboardUsage, Modifiers) -> Option<KeyboardUsage>,
+    ) -> Option<Result<KeyCombo, RecordingError>> {
         match edge {
             KeyEdge::Down if !self.down.contains(&key) => {
                 self.down.push(key);
-                self.press(key);
+                self.press(key, resolve);
                 None
             }
             KeyEdge::Up => {
@@ -102,7 +112,11 @@ impl ShortcutRecording {
         }
     }
 
-    fn press(&mut self, key: PhysicalKey) {
+    fn press(
+        &mut self,
+        key: PhysicalKey,
+        resolve: impl FnOnce(KeyboardUsage, Modifiers) -> Option<KeyboardUsage>,
+    ) {
         if matches!(self.candidate, Candidate::Invalid(_)) {
             return;
         }
@@ -130,7 +144,11 @@ impl ShortcutRecording {
                 PhysicalKey::Unknown(_) => None,
             })
             .collect::<Modifiers>();
-        let chord = KeyCombo::from_keys(modifiers, usage);
+        let Some(trigger) = resolve(usage, modifiers) else {
+            self.candidate = Candidate::Invalid(RecordingError::Unsupported);
+            return;
+        };
+        let chord = KeyCombo::from_keys(modifiers, trigger);
         self.candidate = if chord.valid_recorded_trigger() {
             Candidate::Chord {
                 combo: chord,

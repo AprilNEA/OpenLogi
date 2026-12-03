@@ -786,7 +786,10 @@ click the pencil, press the shortcut, and release all its keys to save it.
 Click the pencil again to replace the shortcut. Clicking × or moving focus
 away cancels recording and keeps the previous binding. Escape itself can be recorded.
 On Linux, recorded keyboard shortcuts are read-only.
-The macOS agent needs Input Monitoring. A single modifier keeps its side (for
+The macOS agent needs Input Monitoring. If Secure Input is active during
+recording, the previous binding is kept. Typing keys follow the keyboard layout:
+recording Command+A on a French AZERTY keyboard saves Command+A.
+A single modifier keeps its side (for
 example, `right_option`). In a chord such as `Ctrl+Space`, either Control key
 records the same binding. Recorded chords list modifiers in Ctrl, Alt, Shift,
 Super order. On macOS the ring displays the Super key as Command, including

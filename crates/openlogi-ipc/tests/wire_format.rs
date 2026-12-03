@@ -131,10 +131,16 @@ fn custom_shortcut_capture_appends_its_rpc_and_preserves_modifier_side() {
         &AgentResponse::RecordCustomShortcut(Ok("right_option".parse().unwrap())),
         "3a0000e6",
     );
-    assert_wire(
-        &AgentResponse::RecordCustomShortcut(Err(RecordingError::InputMonitoring)),
-        "3a0104",
-    );
+    for (error, bytes) in [
+        (RecordingError::Cancelled, "3a0100"),
+        (RecordingError::NeedsModifier, "3a0101"),
+        (RecordingError::MultipleKeys, "3a0102"),
+        (RecordingError::Unsupported, "3a0103"),
+        (RecordingError::InputMonitoring, "3a0104"),
+        (RecordingError::Unavailable, "3a0105"),
+    ] {
+        assert_wire(&AgentResponse::RecordCustomShortcut(Err(error)), bytes);
+    }
 }
 
 #[test]

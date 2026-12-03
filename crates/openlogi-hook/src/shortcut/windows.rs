@@ -76,7 +76,9 @@ pub(super) fn record(active: impl Fn() -> bool) -> Result<KeyCombo, RecordingErr
                     }
                     edge => edge,
                 };
-                if let Some(result) = recording.handle(key, edge) {
+                if let Some(result) = recording.handle_with_layout(key, edge, |usage, _| {
+                    openlogi_inject::windows_recorded_usage(usage, event.vkCode)
+                }) {
                     break 'listen result;
                 }
             }

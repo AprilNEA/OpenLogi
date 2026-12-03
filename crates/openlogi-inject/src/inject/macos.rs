@@ -85,6 +85,7 @@ use app_services::symbol as app_services_symbol;
 pub(super) use browser::ax_browser_navigate;
 use dock::{app_expose, launchpad, mission_control, show_desktop};
 use keyboard_layout::layout_key;
+pub use keyboard_layout::macos_recorded_usage;
 use keycode::hid_usage_to_macos;
 pub(super) use keycode::pressed_usage;
 pub use keycode::{macos_modifier_down, macos_to_hid_usage};
@@ -540,9 +541,17 @@ pub(super) fn press_combo(combo: &KeyCombo) {
 /// keys a layout never moves, and characters it types only with Shift or
 /// Option, keep their US ANSI position (see [`keyboard_layout`]).
 fn key_for(usage: KeyboardUsage, command: bool) -> Option<u16> {
+    resolve_key(usage, command, layout_key)
+}
+
+fn resolve_key(
+    usage: KeyboardUsage,
+    command: bool,
+    lookup: impl FnOnce(char, bool) -> Option<u16>,
+) -> Option<u16> {
     usage
         .ascii_char()
-        .and_then(|ch| layout_key(ch, command))
+        .and_then(|ch| lookup(ch, command))
         .or_else(|| hid_usage_to_macos(usage.code()))
 }
 
@@ -597,16 +606,10 @@ fn held_key_event(
         HeldKey::Shift => 0x38,
         HeldKey::Alt => 0x3a,
         HeldKey::Control => 0x3b,
+        HeldKey::Key(usage) if usage.modifier().is_some() => hid_usage_to_macos(usage.code())?,
         HeldKey::Key(usage) => held_key(usage, phase, *modifiers)?,
     };
-    let mut flags = held_modifier_flags(*modifiers);
-    if let HeldKey::Key(usage) = key
-        && phase == KeyPhase::Down
-        && let Some((side, family)) = keycode::modifier_flags(usage.code())
-    {
-        flags |= side | family;
-    }
-    Some((vk, flags))
+    Some((vk, held_modifier_flags(*modifiers)))
 }
 
 fn held_key(usage: KeyboardUsage, phase: KeyPhase, modifiers: HeldModifiers) -> Option<u16> {
@@ -636,20 +639,20 @@ fn held_key_down(vk: u16) -> bool {
 }
 
 fn held_modifier_flags(modifiers: HeldModifiers) -> CGEventFlags {
-    let mut flags = CGEventFlags::CGEventFlagNull;
-    if modifiers.contains(HeldKey::Command) {
-        flags |= CGEventFlags::CGEventFlagCommand;
-    }
-    if modifiers.contains(HeldKey::Shift) {
-        flags |= CGEventFlags::CGEventFlagShift;
-    }
-    if modifiers.contains(HeldKey::Control) {
-        flags |= CGEventFlags::CGEventFlagControl;
-    }
-    if modifiers.contains(HeldKey::Alt) {
-        flags |= CGEventFlags::CGEventFlagAlternate;
-    }
-    flags
+    // Generic (left) modifier edges use the device-independent flags that
+    // WindowServer expects for symbolic hotkeys. Preserve explicit right keys.
+    modifiers
+        .usages()
+        .fold(CGEventFlags::CGEventFlagNull, |flags, usage| {
+            let Some((side, family)) = keycode::modifier_flags(usage) else {
+                return flags;
+            };
+            if usage >= 0xe4 {
+                flags | family | side
+            } else {
+                flags | family
+            }
+        })
 }
 
 fn combo_flags(combo: &KeyCombo) -> CGEventFlags {

@@ -65,6 +65,13 @@ impl KeyboardUsage {
         }
     }
 
+    /// Shortcut keys whose positions can change with the typing layout.
+    pub fn typing_keys() -> impl Iterator<Item = Self> {
+        (0x04..=0x38)
+            .filter_map(|code| Self::try_new(code).ok())
+            .filter(|key| key.ascii_char().is_some())
+    }
+
     fn label(self) -> String {
         let code = self.into_inner();
         match code {
