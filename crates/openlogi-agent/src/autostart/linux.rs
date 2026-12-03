@@ -47,12 +47,30 @@ mod portal;
 /// Idempotent; failures are logged, not propagated — startup must not abort
 /// because an autostart directory is read-only or systemd is unavailable.
 pub(super) fn reconcile(enabled: bool) {
-    if openlogi_core::sandbox::is_flatpak() {
-        portal::reconcile(enabled);
-        return;
-    }
-    if let Err(e) = apply(enabled) {
-        warn!(error = %e, enabled, "agent systemd unit reconcile failed");
+    reconcile_in(
+        openlogi_core::sandbox::is_flatpak(),
+        enabled,
+        portal::reconcile,
+        |enabled| {
+            if let Err(e) = apply(enabled) {
+                warn!(error = %e, enabled, "agent systemd unit reconcile failed");
+            }
+        },
+    );
+}
+
+/// [`reconcile`] over an injectable sandbox answer and the two routes, so the
+/// choice between them can be tested without a sandbox, a bus, or systemd.
+fn reconcile_in(
+    in_flatpak: bool,
+    enabled: bool,
+    portal: impl FnOnce(bool),
+    systemd: impl FnOnce(bool),
+) {
+    if in_flatpak {
+        portal(enabled);
+    } else {
+        systemd(enabled);
     }
     if let Err(e) = reconcile_xdg_autostart(enabled) {
         warn!(
@@ -241,11 +259,15 @@ fn enablement_marker_path() -> io::Result<PathBuf> {
 
 /// Enable the unit and record that this app is the one that did.
 fn enable_unit() {
-    claim_enablement(|| run_systemctl(&["enable", UNIT_NAME]));
+    let Ok(marker) = enablement_marker_path() else {
+        return;
+    };
+    claim_enablement_at(&marker, || run_systemctl(&["enable", UNIT_NAME]));
 }
 
 /// Run `enable`, the step that turns autostart on, under this app's claim on
-/// the enablement.
+/// the enablement at `marker`. Shared with [`portal`], so both routes keep
+/// the same ownership rules.
 ///
 /// The claim is recorded *before* enabling. An enablement this app cannot
 /// record is one a later reconcile could never withdraw, leaving autostart
@@ -258,21 +280,12 @@ fn enable_unit() {
 /// Claiming an enablement the user made by hand is deliberate: reaching the
 /// toggle at all is an explicit request for this app to manage autostart, and
 /// the setting has to mean what it says when it is switched back off.
-fn claim_enablement(enable: impl FnOnce() -> bool) {
-    let Ok(marker) = enablement_marker_path() else {
-        return;
-    };
-    enable_unit_with(&marker, enable);
-}
-
-/// The ordering and rollback rules of [`enable_unit`], over an injectable
-/// marker path and enable step so the state transitions can be tested.
 ///
 /// A claim that already existed is left alone when `enable` fails: the failure
 /// may be transient (no session bus yet at login), and dropping a claim made by
 /// an earlier reconcile would leave an enablement this app owns with nothing
 /// able to withdraw it. Only a claim *this* call created is rolled back.
-fn enable_unit_with(marker: &Path, enable: impl FnOnce() -> bool) {
+fn claim_enablement_at(marker: &Path, enable: impl FnOnce() -> bool) {
     let claimed_now = match record_enablement_at(marker) {
         Ok(claimed_now) => claimed_now,
         Err(e) => {
@@ -305,7 +318,7 @@ fn clear_marker_at(marker: &Path) {
 /// Created exclusively, so the answer is decided by the filesystem and not by
 /// a check made a moment earlier: of any number of callers racing for a
 /// missing marker, exactly one is told it made the claim. The rollback in
-/// [`enable_unit_with`] trusts that answer, and a second "yes" there would let
+/// [`claim_enablement_at`] trusts that answer, and a second "yes" there would let
 /// one caller's failure withdraw a claim another caller still holds.
 fn record_enablement_at(path: &Path) -> io::Result<bool> {
     if let Some(parent) = path.parent() {
@@ -324,30 +337,51 @@ fn record_enablement_at(path: &Path) -> io::Result<bool> {
 
 /// Disable the unit, if this app is the one that enabled it.
 fn disable_unit_if_ours() {
-    withdraw_enablement(|| run_systemctl(&["disable", UNIT_NAME]));
+    let Ok(marker) = enablement_marker_path() else {
+        return;
+    };
+    withdraw_enablement_at(&marker, || {
+        if run_systemctl(&["disable", UNIT_NAME]) {
+            Withdrawal::Done
+        } else {
+            Withdrawal::Failed
+        }
+    });
+}
+
+/// What a disable step did with the enablement it was asked to withdraw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Withdrawal {
+    /// Autostart is off: the claim is dropped.
+    Done,
+    /// Autostart may still be on: the claim stays, so the next reconcile
+    /// retries rather than stranding an enablement this app is still
+    /// responsible for.
+    Failed,
+    /// Asked for, and not yet confirmed: the claim stays, and whatever
+    /// confirms the removal drops it.
+    Pending,
 }
 
 /// Run `disable`, the step that turns autostart off, only when this app
-/// recorded making the enablement.
+/// recorded making the enablement at `marker`. Shared with [`portal`], so both
+/// routes keep the same ownership rules.
 ///
 /// A missing marker means the enablement came from somewhere else — the
 /// install instructions, another tool, the user — and is not ours to remove.
 /// Losing the marker therefore fails safe: autostart keeps working, and the
-/// user can still turn it off the way they turned it on.
-fn withdraw_enablement(disable: impl FnOnce() -> bool) {
-    let Ok(marker) = enablement_marker_path() else {
-        return;
-    };
+/// user can still turn it off the way they turned it on. For the same reason
+/// the marker goes only once autostart is known to be off, never when the
+/// removal has merely been asked for.
+fn withdraw_enablement_at(marker: &Path, disable: impl FnOnce() -> Withdrawal) {
     if !marker.exists() {
         debug!("autostart enablement was not made by OpenLogi; leaving it alone");
         return;
     }
-    if !disable() {
-        // Keep the marker so the next reconcile retries rather than stranding
-        // an enablement this app is still responsible for.
-        return;
+    match disable() {
+        Withdrawal::Done => clear_marker_at(marker),
+        Withdrawal::Failed | Withdrawal::Pending => {}
     }
-    clear_marker_at(&marker);
 }
 
 /// Path to the generated unit:
