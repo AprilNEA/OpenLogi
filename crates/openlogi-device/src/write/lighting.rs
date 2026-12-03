@@ -378,7 +378,8 @@ async fn resolve_feature_index(
 /// would surface as an error. Every reported zone is enumerated, as Logi Options+
 /// and Solaar do; the caller's write deadline, not a zone cap, bounds a malformed
 /// count. Every target is located before the first write, so a keyboard without a
-/// fixed colour is left untouched for the next path.
+/// fixed colour is left untouched for the next path. A zone that holds one of
+/// the device's own status colours ([`status_colour_zones`]) is never a target.
 async fn set_color_effects(
     shared: &SharedChannel,
     color: openlogi_core::color::Rgb,
@@ -394,7 +395,12 @@ async fn set_color_effects(
     let mut params = [0u8; ZONE_EFFECT_PARAM_COUNT];
     let (r, g, b) = color.components();
     params[..3].copy_from_slice(&[r, g, b]);
-    let targets = fixed_color_targets(&feature, index, zone_count).await?;
+    let status_zones = status_colour_zones(shared.route());
+    let targets: Vec<EffectTarget> = fixed_color_targets(&feature, index, zone_count)
+        .await?
+        .into_iter()
+        .filter(|target| !status_zones.contains(&target.area))
+        .collect();
     if targets.is_empty() {
         debug!(
             index = index.get(),
@@ -421,6 +427,26 @@ async fn set_color_effects(
         "set keyboard colour via typed 0x8070"
     );
     Ok(())
+}
+
+/// The `0x8070` zones of the device on `route` that hold a status colour the
+/// device shows on its own, not a light a solid colour is meant for.
+///
+/// The Yeti X (`046d:0aaf`) reports twelve zones, and zone 1 is the colour its
+/// knob ring turns while the microphone is muted (zone 0 is the ring while
+/// live). Painting zone 1 with the chosen colour, or black for "off", hides
+/// the mute signal. Found on one Yeti X by giving each zone its own colour,
+/// pressing mute, and checking the mute reading and the input level in each
+/// state.
+fn status_colour_zones(route: &DeviceRoute) -> &'static [u8] {
+    const YETI_X_MUTE_ZONE: u8 = 1;
+    match route {
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0x0aaf,
+        } => &[YETI_X_MUTE_ZONE],
+        _ => &[],
+    }
 }
 
 /// Targets read from the device's own effect lists as Logi
