@@ -203,12 +203,13 @@ fn icon_editor(
     cx: &mut App,
 ) -> impl IntoElement + use<> {
     let glyph = |path| Icon::empty().path(path).size_4().text_color(pal.text_muted);
+    let default_image = ActionRingImage::for_action(action);
     let default = icon_button(
         "ring-default-icon",
         ring_slot_image(
-            ActionRingImage::for_action(action).application,
+            default_image.application,
             px(ICON_BUTTON_SIZE),
-            glyph(action_icon_path(action)),
+            glyph(default_image.icon.asset_path()),
             cx,
         ),
         tr!("action_ring.use_action_icon"),
