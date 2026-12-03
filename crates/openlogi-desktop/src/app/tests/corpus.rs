@@ -121,13 +121,20 @@ fn reviewed_detail_tabs(id: &str) -> Vec<DetailTab> {
             DetailTab::Pointer,
             DetailTab::Device,
         ],
+        // The G604 exposes pointer and lighting capabilities, but no mapped
+        // reprogrammable controls yet.
+        "g604-001" => vec![DetailTab::Pointer, DetailTab::Lighting, DetailTab::Device],
         // A keyboard with HID++ controls and no pointer sensor gets Keys and
         // the ring editor. Its Fn lock, OS layout, backlight, Easy-Switch, and
         // disabled-key settings are cards on the Device tab, not extra tabs.
         // The keypad (kind Numpad, a measured 0x1b04 table, no pointer
         // sensor) is configured on Keys too, and a key can open the Actions
         // Ring, so the ring editor follows it.
-        "mx-mechanical-mini-mac-001" | "mx-keys-s-001" | "mx-creative-keypad-001" => {
+        "mx-mechanical-mini-mac-001"
+        | "mx-keys-s-001"
+        | "mx-keys-mac-001"
+        | "pop-icon-keys-001"
+        | "mx-creative-keypad-001" => {
             vec![DetailTab::Keys, DetailTab::ActionsRing, DetailTab::Device]
         }
         // The G305 has no ReprogControls, so it is a gaming mouse with the
@@ -157,7 +164,10 @@ fn reviewed_detail_tabs(id: &str) -> Vec<DetailTab> {
         // The PRO keyboard has the G512's 0x8070/0x8080 lighting pair but no
         // 0x1b04, so it has no HID++ controls for a Keys tab. Once its asset
         // depot is downloaded, Keys (the OS-hook F-row) and the ring follow.
-        "pro-gaming-keyboard-001" => vec![DetailTab::Lighting, DetailTab::Device],
+        // The G815 is the same with the G915's 0x8071/0x8081 pair.
+        "pro-gaming-keyboard-001" | "g815-001" => {
+            vec![DetailTab::Lighting, DetailTab::Device]
+        }
         id => panic!("{id}: add reviewed desktop panel expectations"),
     }
 }
