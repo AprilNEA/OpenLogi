@@ -141,8 +141,8 @@ pub fn is_dev_profile() -> bool {
 }
 
 /// The identifier of the macOS application bundle that holds `path`: the
-/// nearest enclosing `.app` whose `Info.plist` names one. `None` outside any
-/// bundle, and on other platforms.
+/// nearest enclosing `.app` whose `Info.plist` names a non-blank one. `None`
+/// outside any bundle, and on other platforms.
 #[must_use]
 pub fn bundle_identifier(path: &Path) -> Option<String> {
     #[cfg(not(target_os = "macos"))]
@@ -164,6 +164,8 @@ pub fn bundle_identifier(path: &Path) -> Option<String> {
             .as_dictionary()
             .and_then(|dictionary| dictionary.get("CFBundleIdentifier"))
             .and_then(plist::Value::as_string)
+            .map(str::trim)
+            .filter(|identifier| !identifier.is_empty())
         else {
             continue;
         };
@@ -324,9 +326,11 @@ mod tests {
         let outer = root.path().join("Outer.app");
         let inner = outer.join("Contents/Applications/Inner.app");
         let unnamed = root.path().join("Unnamed.app");
+        let blank = outer.join("Contents/Applications/Blank.app");
         bundle(&outer, Some("org.example.outer"));
         bundle(&inner, Some("org.example.inner"));
         bundle(&unnamed, None);
+        bundle(&blank, Some(" "));
         let folder = root.path().join("Documents");
         std::fs::create_dir(&folder).expect("folder");
         let script = root.path().join("run.sh");
@@ -346,6 +350,11 @@ mod tests {
         assert_eq!(
             named(&inner.join("Contents/MacOS/Inner")).as_deref(),
             Some("org.example.inner")
+        );
+        assert_eq!(
+            named(&blank.join("Contents/MacOS/Blank")).as_deref(),
+            Some("org.example.outer"),
+            "a blank identifier names no bundle, so the enclosing one answers"
         );
         assert_eq!(named(&unnamed), None);
         assert_eq!(named(&folder), None);
