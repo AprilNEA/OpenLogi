@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use openlogi_core::app::ForegroundApp;
-use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot};
+use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot, ActionRingTheme};
 use openlogi_core::config::{ConfigRevision, FlowPeerName, FlowPublicKey, Lighting};
 use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
@@ -194,7 +194,10 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// v47: `ActionRingInvocation::theme` appended with [`ActionRingTheme`]
+///      (`Classic`, `InMotion`, `Obsidian`, `Porcelain`, `ObsidianSignal`), so
+///      a ring opens in the theme its device picked.
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -835,6 +838,8 @@ pub struct ActionRingInvocation {
     pub language: Option<String>,
     /// How large the overlay draws this ring.
     pub size: ActionRingSize,
+    /// How the overlay draws this ring.
+    pub theme: ActionRingTheme,
 }
 
 /// The ring the overlay should be showing, stamped with its generation.

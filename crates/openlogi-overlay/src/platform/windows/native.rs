@@ -24,9 +24,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{NoticePlacement, RingPlacement};
+use crate::ring::WindowEdge;
 
 impl RingPlacement {
-    pub(crate) fn capture(_cx: &mut App, edge: Pixels) -> Result<Self> {
+    pub(crate) fn capture(_cx: &mut App, edge: WindowEdge) -> Result<Self> {
         let sample = sample_monitor()?;
         Ok(Self {
             display_id: sample.display_id,

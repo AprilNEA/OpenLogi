@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use openlogi_core::action_ring::DISPLAY_LIFETIME;
 use openlogi_core::binding::{
-    Action, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot,
+    Action, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot, ActionRingTheme,
 };
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::{
@@ -60,6 +60,8 @@ pub struct ActionRingSessionSpec {
     pub language: Option<String>,
     /// How large the overlay draws the ring.
     pub size: ActionRingSize,
+    /// How the overlay draws the ring.
+    pub theme: ActionRingTheme,
 }
 
 /// A validated slot activation returned to the action dispatcher.
@@ -199,6 +201,7 @@ impl ActionRingManager {
             slots,
             language: spec.language,
             size: spec.size,
+            theme: spec.theme,
         };
         let mut state = self.state();
         state.active = Some(Session {
@@ -402,6 +405,7 @@ mod tests {
             layout: ActionRingConfig::default().default,
             language: None,
             size: ActionRingSize::default(),
+            theme: ActionRingTheme::Classic,
         }
     }
 

@@ -6,7 +6,7 @@ use gpui::{
 use tracing::warn;
 
 use crate::notice::{bottom_centre, notice_window_options};
-use crate::ring::{Placement, clamp_window_origin, ring_window_options};
+use crate::ring::{Placement, WindowEdge, clamp_window_origin, ring_window_options};
 
 /// Captured placement for one invocation, before its windows are opened.
 pub(crate) struct RingPlacement {
@@ -19,7 +19,7 @@ impl RingPlacement {
         reason = "the Windows placement capture is fallible"
     )]
     /// Where to open a ring whose window is `edge` across.
-    pub(crate) fn capture(cx: &mut gpui::App, edge: Pixels) -> anyhow::Result<Self> {
+    pub(crate) fn capture(cx: &mut gpui::App, edge: WindowEdge) -> anyhow::Result<Self> {
         if on_wayland() {
             let displays = cx.displays();
             if !displays.is_empty() {
@@ -162,9 +162,13 @@ fn cursor_screen(cx: &gpui::App) -> CursorScreen {
     }
 }
 
-fn positioned_window(cx: &gpui::App, edge: Pixels) -> (WindowOptions, Placement) {
-    let size = Size::new(edge, edge);
+fn positioned_window(cx: &gpui::App, edge: WindowEdge) -> (WindowOptions, Placement) {
     let screen = cursor_screen(cx);
+    // A themed ring shrinks to a display shorter than it.
+    let edge = screen
+        .bounds
+        .map_or(edge.design, |bounds| edge.fit(bounds.size));
+    let size = Size::new(edge, edge);
     let center = screen
         .cursor
         .or_else(|| screen.bounds.map(|bounds| bounds.center()))

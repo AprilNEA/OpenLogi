@@ -34,8 +34,8 @@ use std::fmt::Write;
 use bincode::Options;
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{
-    Action, ActionRingIcon, ActionRingSize, ActionRingSlot, ButtonId, GKey, GKeyProfile, GKeySlot,
-    GridKey, GridSlot, KeyCombo, KeypadPage, ModeKey,
+    Action, ActionRingIcon, ActionRingSize, ActionRingSlot, ActionRingTheme, ButtonId, GKey,
+    GKeyProfile, GKeySlot, GridKey, GridSlot, KeyCombo, KeypadPage, ModeKey,
 };
 use openlogi_core::config::{
     ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, ScrollResolution,
@@ -119,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 46);
+    assert_eq!(PROTOCOL_VERSION, 47);
 }
 
 #[test]
@@ -554,10 +554,17 @@ fn action_ring_types() {
             )]),
             language: Some("fr".to_string()),
             size: ActionRingSize::Large,
+            theme: ActionRingTheme::InMotion,
         },
-        // The size is one trailing byte after the locale.
-        "2a01000343757400070102667202",
+        // The size is one trailing byte after the locale; the theme
+        // one more after the size.
+        "2a0100034375740007010266720201",
     );
+    assert_wire(&ActionRingTheme::Classic, "00");
+    assert_wire(&ActionRingTheme::InMotion, "01");
+    assert_wire(&ActionRingTheme::Obsidian, "02");
+    assert_wire(&ActionRingTheme::Porcelain, "03");
+    assert_wire(&ActionRingTheme::ObsidianSignal, "04");
     // The literal flag is one byte between label and icon.
     assert_wire(
         &ActionRingPresentation {

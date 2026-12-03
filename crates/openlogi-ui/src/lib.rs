@@ -13,3 +13,5 @@
 pub mod action_icons;
 #[cfg(feature = "gpui")]
 pub mod color;
+#[cfg(feature = "gpui")]
+pub mod ring_style;

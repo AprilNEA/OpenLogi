@@ -14,8 +14,8 @@ use super::{
     ThumbwheelSensitivity,
 };
 use crate::binding::{
-    Action, ActionRingConfig, ActionRingIcon, ActionRingSize, ActionRingSlot, Binding, ButtonId,
-    GKeyProfile, GamingLayout, KeypadPage, RingAction, default_binding_on,
+    Action, ActionRingConfig, ActionRingIcon, ActionRingSize, ActionRingSlot, ActionRingTheme,
+    Binding, ButtonId, GKeyProfile, GamingLayout, KeypadPage, RingAction, default_binding_on,
 };
 use crate::hid::{Dpi, PointerSpeed, ReportRate};
 
@@ -77,6 +77,15 @@ impl Config {
             .or_default()
             .action_ring
             .size = size;
+    }
+
+    /// Choose how the overlay draws `device_key`'s ring.
+    pub fn set_action_ring_theme(&mut self, device_key: &str, theme: ActionRingTheme) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .action_ring
+            .theme = theme;
     }
 
     /// Replace or clear one slot in the default Actions Ring layout.

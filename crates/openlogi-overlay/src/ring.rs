@@ -5,6 +5,9 @@
 //! to its display. Wayland allows
 //! neither half of that, so there each display gets a window covering it and
 //! the same panel is drawn at the pointer, in the one window that heard it last.
+//!
+//! The invocation's theme picks the look. `Classic` is this file's ring;
+//! every other theme is drawn by [`look`] and the theme modules beside it.
 
 use gpui::{
     App, AppContext as _, Bounds, BoxShadow, ClickEvent, Context, Div, Entity, Hsla,
@@ -14,7 +17,7 @@ use gpui::{
     WindowOptions, canvas, div, linear_color_stop, linear_gradient, point,
     prelude::FluentBuilder as _, px, svg,
 };
-use openlogi_core::binding::{Action, ActionRingSize, ActionRingSlot};
+use openlogi_core::binding::{ActionRingSize, ActionRingSlot};
 use openlogi_ipc::ActionRingInvocation;
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 use openlogi_ui::color::{self, neutral};
@@ -23,6 +26,17 @@ use tokio::sync::mpsc;
 
 use crate::ipc::OverlayCommand;
 use crate::session::{self, ClickAwaySession, ShowingRing};
+
+// The themes beside the classic ring.
+mod look;
+mod motion;
+mod obsidian;
+mod obsidian_signal;
+mod porcelain;
+mod skin;
+
+pub(crate) use look::WindowEdge;
+use look::{RingLook, slot_caption};
 
 /// The ring's dimensions at one [`ActionRingSize`], in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -419,6 +433,8 @@ pub(crate) struct RingView {
     _pointer_changes: Subscription,
     /// Publishes click-away identity for exactly this view's lifetime.
     _showing: ShowingRing,
+    /// How the ring looks, and the motion state that look needs.
+    look: RingLook,
 }
 
 impl RingView {
@@ -434,6 +450,7 @@ impl RingView {
         cx: &mut Context<Self>,
     ) -> Self {
         let showing = live.showing(invocation.session_id);
+        let look = RingLook::from(invocation.theme);
         let pointer_changes = cx.observe_in(&pointer, window, |this, pointer, window, cx| {
             // A window that stopped drawing the panel has no slot under the pointer.
             if pointer
@@ -453,6 +470,7 @@ impl RingView {
             pointer,
             _pointer_changes: pointer_changes,
             _showing: showing,
+            look,
         }
     }
 
@@ -548,17 +566,7 @@ impl RingView {
         let footprint = geometry.footprint();
         let hovered_label = self.hovered.and_then(|slot| {
             let presentation = self.invocation.slots.get(&slot)?;
-            // User-authored labels render verbatim: passing them through the
-            // localization table would translate any label that happens to
-            // collide with a known key ("Copy" → "Copier" under fr).
-            let label = if presentation.literal {
-                presentation.label.clone()
-            } else if let Some(key) = Action::translation_key_for_label(&presentation.label) {
-                rust_i18n::t!(key).into_owned()
-            } else {
-                presentation.label.clone()
-            };
-            Some((slot, SharedString::from(label)))
+            Some((slot, slot_caption(presentation)))
         });
         let slots = ActionRingSlot::ALL
             .into_iter()
@@ -747,6 +755,10 @@ fn label_tail(horizontal: Grow, points_up: bool) -> impl IntoElement {
 
 impl Render for RingView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A themed ring draws and hit-tests its own panel.
+        if !self.look.is_classic() {
+            return self.render_themed(window, cx);
+        }
         let session_id = self.invocation.session_id;
         let root_commands = self.commands.clone();
         let placement = self.placement;
@@ -825,6 +837,7 @@ impl Render for RingView {
                 let _ = cancel_commands.send(OverlayCommand::Cancel { session_id });
                 session::dismiss_from_window(cx, window, session_id);
             })
+            .into_any_element()
     }
 }
 
@@ -1099,6 +1112,7 @@ mod tests {
             .into(),
             language: None,
             size,
+            theme: openlogi_core::binding::ActionRingTheme::Classic,
         }
     }
 

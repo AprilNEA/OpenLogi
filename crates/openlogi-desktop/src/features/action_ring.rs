@@ -2,6 +2,8 @@
 
 mod action_icons;
 mod editor;
+// The theme picker and the themed previews.
+mod themed_preview;
 
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
@@ -42,6 +44,8 @@ pub struct ActionRingPanel {
     type_text_input: Option<Entity<InputState>>,
     applescript_input: Option<Entity<InputState>>,
     shell_command_input: Option<Entity<InputState>>,
+    /// The Actions Ring theme picker.
+    theme_select: Option<Entity<themed_preview::ThemeSelect>>,
     library_scroll: ScrollHandle,
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
     state_obs: Subscription,
@@ -60,6 +64,7 @@ impl ActionRingPanel {
             type_text_input: None,
             applescript_input: None,
             shell_command_input: None,
+            theme_select: None,
             library_scroll: ScrollHandle::new(),
             state_obs,
         }
@@ -119,6 +124,7 @@ impl Render for ActionRingPanel {
             cx,
         );
         let power_user = self.power_user_inputs(window, cx);
+        let theme_select = self.theme_select(ring.theme, window, cx);
         let view = cx.entity();
 
         v_flex()
@@ -157,8 +163,20 @@ impl Render for ActionRingPanel {
                             .flex_none()
                             .w(px(PREVIEW_SIZE))
                             .gap_4()
-                            .child(ring_preview(&layout, self.selected_slot, &view, pal))
-                            .child(ring_switches(&ring, haptics_supported, pal, cx)),
+                            .child(themed_preview::ring_preview(
+                                ring.theme,
+                                &layout,
+                                self.selected_slot,
+                                &view,
+                                pal,
+                            ))
+                            .child(ring_switches(
+                                &ring,
+                                haptics_supported,
+                                &theme_select,
+                                pal,
+                                cx,
+                            )),
                     )
                     .child(action_library(
                         self.selected_slot,
@@ -178,6 +196,7 @@ impl Render for ActionRingPanel {
 fn ring_switches(
     ring: &ActionRingConfig,
     haptics_supported: bool,
+    theme_select: &Entity<themed_preview::ThemeSelect>,
     pal: Palette,
     cx: &App,
 ) -> impl IntoElement {
@@ -203,6 +222,7 @@ fn ring_switches(
             tr!("action_ring.ring_size_description"),
             size_segment(ring.size, cx),
         ))
+        .child(themed_preview::theme_row(theme_select, pal))
         .when(haptics_supported, |switches| {
             switches.child(toggle_row(
                 "ring-haptics-row",

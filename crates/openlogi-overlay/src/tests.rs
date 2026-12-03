@@ -133,6 +133,7 @@ fn test_invocation() -> openlogi_ipc::ActionRingInvocation {
         .into(),
         language: None,
         size: openlogi_core::binding::ActionRingSize::Medium,
+        theme: openlogi_core::binding::ActionRingTheme::Classic,
     }
 }
 

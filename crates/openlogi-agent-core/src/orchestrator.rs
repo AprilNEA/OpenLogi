@@ -2223,6 +2223,7 @@ impl Orchestrator {
             layout,
             language: self.config.app_settings.language.clone(),
             size: ring.size,
+            theme: ring.theme,
         })
     }
 

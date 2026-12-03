@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use crate::notice::{BOTTOM_MARGIN, notice_window_options};
-use crate::ring::{Placement, ring_window_options};
+use crate::ring::{Placement, WindowEdge, ring_window_options};
 
 #[cfg(target_os = "windows")]
 mod native;
@@ -20,8 +20,9 @@ pub(crate) struct RingPlacement {
     /// The selected monitor's effective DPI, used only to express the
     /// bootstrap bounds in that monitor's logical pixels.
     dpi: u32,
-    /// The ring window's side, in logical pixels.
-    edge: Pixels,
+    /// The ring window's side, in logical pixels, and whether a themed ring
+    /// may shrink to the display.
+    edge: WindowEdge,
 }
 
 impl RingPlacement {
@@ -59,8 +60,16 @@ impl RingPlacement {
         reason = "a ring window of a few hundred DIP scaled by a native display DPI fits in screen-sized i32 pixels"
     )]
     fn bounds(&self, dpi: u32) -> Bounds<DevicePixels> {
-        let edge =
-            DevicePixels((f64::from(self.edge.as_f32()) * f64::from(dpi) / 96.0).round() as i32);
+        let full = (f64::from(self.edge.design.as_f32()) * f64::from(dpi) / 96.0).round() as i32;
+        // The physical half of `WindowEdge::fit`. A themed ring on a
+        // display shorter than it takes the shorter side, and the theme scales
+        // its layout to match; the classic ring keeps its size.
+        let edge = DevicePixels(if self.edge.shrinks {
+            full.min(self.display.size.width.0)
+                .min(self.display.size.height.0)
+        } else {
+            full
+        });
         let half = DevicePixels(edge.0 / 2);
         let desired = self.cursor - point(half, half);
         // If the display is smaller than the ring, anchor to its top-left
@@ -160,7 +169,10 @@ mod tests {
                 size(DevicePixels(rect.2 - rect.0), DevicePixels(rect.3 - rect.1)),
             ),
             dpi: 96,
-            edge: gpui::px(360.0),
+            edge: WindowEdge {
+                design: gpui::px(360.0),
+                shrinks: false,
+            },
         }
     }
 
@@ -345,5 +357,58 @@ mod tests {
     fn a_work_area_smaller_than_the_notice_anchors_it_top_left() {
         let bounds = notice((0, 0, 200, 60), (0, 0, 200, 60), 96).bounds(96);
         assert_eq!(bounds.origin, point(DevicePixels(0), DevicePixels(0)));
+    }
+
+    /// An In Motion placement at the same spot as [`placement`].
+    fn themed(
+        theme: openlogi_core::binding::ActionRingTheme,
+        cursor: (i32, i32),
+        rect: (i32, i32, i32, i32),
+    ) -> RingPlacement {
+        RingPlacement {
+            edge: WindowEdge::of(theme, openlogi_core::binding::ActionRingSize::Medium),
+            ..placement(cursor, rect)
+        }
+    }
+
+    #[test]
+    fn a_display_shorter_than_a_themed_ring_gets_a_ring_its_own_height() {
+        use openlogi_core::binding::ActionRingTheme;
+        // 1280×720 at 200%: the full In Motion ring would be 960 px on a
+        // 720 px display, with its bottom slot below the screen. It shrinks
+        // to 720 instead and spans the display top to bottom.
+        let bounds = themed(ActionRingTheme::InMotion, (640, 360), (0, 0, 1280, 720)).bounds(192);
+        assert_eq!(bounds.origin, point(DevicePixels(280), DevicePixels(0)));
+        assert_eq!(bounds.size, size(DevicePixels(720), DevicePixels(720)));
+        // Narrower than tall: the shorter side wins, and the clamp range
+        // stays valid on the long side too.
+        let bounds = themed(ActionRingTheme::InMotion, (-100, -50), (-200, -100, 0, 0)).bounds(192);
+        assert_eq!(bounds.origin, point(DevicePixels(-150), DevicePixels(-100)));
+        assert_eq!(bounds.size, size(DevicePixels(100), DevicePixels(100)));
+    }
+
+    #[test]
+    fn each_themed_ring_is_placed_at_its_own_size() {
+        use openlogi_core::binding::ActionRingTheme;
+        for (theme, edge) in [
+            (ActionRingTheme::InMotion, 480),
+            (ActionRingTheme::Obsidian, 440),
+            (ActionRingTheme::Porcelain, 400),
+            (ActionRingTheme::ObsidianSignal, 400),
+        ] {
+            // Centred on the cursor at 100%.
+            let bounds = themed(theme, (900, 600), (0, 0, 1920, 1080)).bounds(96);
+            assert_eq!(
+                bounds.origin,
+                point(DevicePixels(900 - edge / 2), DevicePixels(600 - edge / 2)),
+                "{theme:?}"
+            );
+            assert_eq!(bounds.size, size(DevicePixels(edge), DevicePixels(edge)));
+            // 1280×720 at 200%: the doubled ring would overhang, so it takes
+            // the 720 px height.
+            let bounds = themed(theme, (640, 360), (0, 0, 1280, 720)).bounds(192);
+            assert_eq!(bounds.origin, point(DevicePixels(280), DevicePixels(0)));
+            assert_eq!(bounds.size, size(DevicePixels(720), DevicePixels(720)));
+        }
     }
 }
