@@ -802,6 +802,8 @@ left_slot = "Left slot"
 top_left_slot = "Top-left slot"
 
 [keyboard]
+left_key = "左 %{key}"
+right_key = "右 %{key}"
 disabled_keys = "禁用按键"
 caps_lock = "Caps Lock"
 num_lock = "Num Lock"

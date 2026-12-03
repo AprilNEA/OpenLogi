@@ -76,6 +76,8 @@ fn chord_action_labels_resolve() {
     let label = |action: Action| localized_action_label(&action).to_string();
 
     rust_i18n::set_locale("zh-CN");
+    let left = label(Action::CustomShortcut(chord("left_ctrl")));
+    let right = label(Action::CustomShortcut(chord("Shift+right_super")));
     let hold = label(Action::HoldShortcut(chord("Cmd+Tab")));
     let switcher = label(Action::TapKeyHoldingModifiers(chord("Cmd+Tab")));
     let bare_key = label(Action::TapKeyHoldingModifiers(chord("F5")));
@@ -86,6 +88,15 @@ fn chord_action_labels_resolve() {
     ));
     rust_i18n::set_locale("en");
 
+    assert_eq!(left, "左 Ctrl");
+    let logo = if cfg!(target_os = "macos") {
+        "Command"
+    } else if cfg!(target_os = "windows") {
+        "Windows"
+    } else {
+        "Super"
+    };
+    assert_eq!(right, format!("Shift+右 {logo}"));
     assert_eq!(hold, "按住 Cmd+Tab");
     assert_eq!(switcher, "按住 Cmd，点按 Tab");
     assert_eq!(bare_key, "点按 F5");

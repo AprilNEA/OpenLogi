@@ -186,7 +186,10 @@ impl ActionRingManager {
             slots.insert(
                 slot,
                 ActionRingPresentation {
-                    label: custom_label.unwrap_or_else(|| action.label()),
+                    label: custom_label.unwrap_or_else(|| match &action {
+                        Action::CustomShortcut(combo) => combo.rendered_label(),
+                        _ => action.label(),
+                    }),
                     literal,
                     icon,
                 },

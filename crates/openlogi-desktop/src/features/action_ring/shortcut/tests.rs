@@ -11,27 +11,23 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     cx.run_until_parked();
 }
 
-fn assert_focus_stays_in_field(cx: &mut VisualTestContext) {
+fn assert_focused_field(editor: &Entity<ShortcutEditor>, cx: &mut VisualTestContext) {
     let field = cx.debug_bounds("ring-shortcut-input").unwrap();
     cx.update(|window, cx| {
         let field = field.scale(window.scale_factor());
         let quads = window.painted_quads();
-        let focus = theme::palette(cx).ring;
+        let pal = theme::palette(cx);
+        let focus = pal.ring;
+        editor.update(cx, |editor, cx| {
+            let mut field = editor.field(pal, window, cx);
+            let mut reference = div().focus_ring(pal);
+            assert_eq!(field.style().box_shadow, reference.style().box_shadow);
+        });
         assert!(
             quads
                 .iter()
                 .any(|q| q.bounds == field && q.border_color == focus)
         );
-        for quad in quads.iter().filter(|q| {
-            q.border_widths.top > gpui::ScaledPixels::default()
-                && q.bounds.contains(&field.center())
-        }) {
-            assert_eq!(
-                quad.bounds.intersect(&field),
-                quad.bounds,
-                "focus extends beyond input"
-            );
-        }
     });
 }
 
@@ -82,12 +78,12 @@ fn editing_keeps_the_hint_text_size_and_inset(cx: &mut TestAppContext) {
         cx.simulate_input(&hint);
         let editing = cx.update(|window, cx| {
             window.draw(cx).clear(cx);
-            let EditMode::Text { input, .. } = &editor.read(cx).capture.as_ref().unwrap().mode
-            else {
+            let EditorState::EditingText { input, .. } = &editor.read(cx).state else {
                 panic!("expected a focused text input")
             };
             input.read(cx).range_to_bounds(&(0..hint.len())).unwrap()
         });
+        assert_focused_field(&editor, cx);
         assert!(
             (editing.size.width - idle.size.width).abs() <= gpui::px(1.),
             "{scale:?}: {idle:?} -> {editing:?}"
@@ -134,7 +130,7 @@ fn pencil_commits_only_the_current_recording(cx: &mut TestAppContext) {
     click(cx, "ring-record-shortcut");
     let old = capture();
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert_focus_stays_in_field(cx);
+    assert_focused_field(&editor, cx);
     assert_eq!(cx.debug_bounds("ring-shortcut-input"), Some(field));
     assert_eq!(cx.debug_bounds("ring-cancel-recording"), Some(pencil));
     cx.simulate_keystrokes("escape");
@@ -146,15 +142,15 @@ fn pencil_commits_only_the_current_recording(cx: &mut TestAppContext) {
     let current = capture();
     cx.update(|window, cx| {
         assert!(window.is_window_active());
-        assert!(
-            editor
-                .read(cx)
-                .capture
-                .as_ref()
-                .unwrap()
-                .focus
-                .is_focused(window)
-        );
+        assert!(editor.read(cx).state.focus().unwrap().is_focused(window));
+    });
+    // A queued text submission and a second start must leave this recording active.
+    cx.update(|window, cx| {
+        let stale = cx.new(|cx| InputState::new(window, cx));
+        editor.update(cx, |editor, cx| {
+            editor.transition(EditEvent::Submit(&stale), window, cx);
+            editor.transition(EditEvent::Start, window, cx);
+        });
     });
     assert_display(cx, &tr!("action_ring.recording_prompt"));
     cx.update(|window, cx| {
@@ -187,14 +183,22 @@ fn pencil_commits_only_the_current_recording(cx: &mut TestAppContext) {
     });
     click(cx, "ring-record-shortcut");
     click(cx, "ring-cancel-recording");
-    assert_display(cx, "right_option");
+    let key = if cfg!(target_os = "macos") {
+        "Option"
+    } else {
+        "Alt"
+    };
+    assert_display(cx, &tr!("keyboard.right_key", key => key));
     assert_top_slot(cx, &Action::CustomShortcut("right_option".parse().unwrap()));
 }
 
 #[gpui::test]
 fn recording_rejects_a_platform_alias_in_another_slot(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (sender, mut commands) = tokio::sync::mpsc::unbounded_channel();
     cx.update(|cx| {
-        let state = cx.new(|_| crate::state::tests::state_with_a_known_mouse());
+        gpui_kit::init(cx);
+        let state = cx.new(|_| crate::state::tests::known_mouse_with_commands(sender));
         AppState::set_global(state, cx);
         let slot = ActionRingSlot::Top;
         let original = Action::CustomShortcut("F8".parse().unwrap());
@@ -204,40 +208,33 @@ fn recording_rejects_a_platform_alias_in_another_slot(cx: &mut TestAppContext) {
             Some(Action::CustomShortcut("Cmd+K".parse().unwrap())),
             cx,
         );
-        let layout = AppState::try_read(cx).unwrap().current_action_ring_layout();
-        let scope = Scope::for_entry(slot, layout.slots.get(&slot), cx).unwrap();
-        let editor = cx.new(|_| ShortcutEditor::new(scope));
-        let (alias, distinct) = if cfg!(target_os = "macos") {
-            ("Super+K", "Ctrl+K")
-        } else {
-            ("Ctrl+K", "Super+K")
-        };
-        editor.update(cx, |editor, cx| {
-            editor.finish(Ok(alias.parse().unwrap()), cx);
-        });
-        assert_eq!(
-            editor.read(cx).error,
-            Some("action_ring.shortcut_already_used")
-        );
-        assert_eq!(
-            AppState::try_read(cx)
-                .unwrap()
-                .current_action_ring_layout()
-                .slots[&slot]
-                .action(),
-            &original
-        );
-
-        let distinct: openlogi_core::binding::KeyCombo = distinct.parse().unwrap();
-        editor.update(cx, |editor, cx| editor.finish(Ok(distinct.clone()), cx));
-        assert_eq!(editor.read(cx).error, None);
-        assert_eq!(
-            AppState::try_read(cx)
-                .unwrap()
-                .current_action_ring_layout()
-                .slots[&slot]
-                .action(),
-            &Action::CustomShortcut(distinct)
-        );
     });
+    let (editor, cx) = cx.add_window_view(|_, cx| {
+        let slot = ActionRingSlot::Top;
+        let layout = AppState::try_read(cx).unwrap().current_action_ring_layout();
+        ShortcutEditor::new(Scope::for_entry(slot, layout.slots.get(&slot), cx).unwrap())
+    });
+    cx.update(|window, _| window.activate_window());
+    let (alias, distinct) = if cfg!(target_os = "macos") {
+        ("Super+K", "Ctrl+K")
+    } else {
+        ("Ctrl+K", "Super+K")
+    };
+    for (recorded, expected, error) in [
+        (alias, "F8", Some("action_ring.shortcut_already_used")),
+        (distinct, distinct, None),
+    ] {
+        click(cx, "ring-record-shortcut");
+        let reply = loop {
+            match commands.try_recv().expect("recording command") {
+                Command::RecordShortcut(reply) => break reply,
+                Command::ReloadConfig(_) => {}
+                _ => panic!("unexpected command"),
+            }
+        };
+        reply.send(Ok(recorded.parse().unwrap())).unwrap();
+        cx.run_until_parked();
+        assert_top_slot(cx, &Action::CustomShortcut(expected.parse().unwrap()));
+        cx.update(|_, cx| assert_eq!(editor.read(cx).state.error(), error));
+    }
 }

@@ -424,7 +424,9 @@ macro_rules! derive_action_core {
                 match self {
                     $( Action::$variant => $label.into(), )*
                     Action::SetDpiPreset(i) => format!("DPI Preset {}", i + 1),
-                    Action::CustomShortcut(combo) => combo.custom_shortcut_label(),
+                    Action::CustomShortcut(combo) => combo.custom_shortcut_label(|side, key| {
+                        match side { super::KeySide::Left => format!("Left {key}"), super::KeySide::Right => format!("Right {key}") }
+                    }),
                     Action::TypeText(s) => format!("Type \"{s}\""),
                     Action::RunAppleScript(_) => "Run AppleScript".into(),
                     Action::RunShellCommand(_) => "Run Command".into(),

@@ -802,6 +802,8 @@ left_slot = "Left slot"
 top_left_slot = "Top-left slot"
 
 [keyboard]
+left_key = "Vasen %{key}"
+right_key = "Oikea %{key}"
 disabled_keys = "Käytöstä poistetut näppäimet"
 caps_lock = "Caps Lock"
 num_lock = "Num Lock"

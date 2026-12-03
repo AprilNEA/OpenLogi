@@ -802,6 +802,8 @@ left_slot = "Left slot"
 top_left_slot = "Top-left slot"
 
 [keyboard]
+left_key = "%{key} izquierda"
+right_key = "%{key} derecha"
 disabled_keys = "Teclas desactivadas"
 caps_lock = "Bloq Mayús"
 num_lock = "Bloq Num"

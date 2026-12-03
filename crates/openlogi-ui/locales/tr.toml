@@ -802,6 +802,8 @@ left_slot = "Left slot"
 top_left_slot = "Top-left slot"
 
 [keyboard]
+left_key = "Sol %{key}"
+right_key = "Sağ %{key}"
 disabled_keys = "Devre dışı tuşlar"
 caps_lock = "Caps Lock"
 num_lock = "Num Lock"

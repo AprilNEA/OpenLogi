@@ -122,6 +122,26 @@ impl KeyboardUsage {
     }
 }
 
+/// Side of a modifier key shown on a shortcut keycap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeySide {
+    /// Left-hand modifier.
+    Left,
+    /// Right-hand modifier.
+    Right,
+}
+
+impl KeySide {
+    /// Catalog template taking the modifier name as `key`.
+    #[must_use]
+    pub const fn translation_key(self) -> &'static str {
+        match self {
+            Self::Left => "keyboard.left_key",
+            Self::Right => "keyboard.right_key",
+        }
+    }
+}
+
 /// Unsupported USB HID usage found in a shortcut payload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 #[error("unsupported keyboard usage: {0:#04x}")]
@@ -238,17 +258,34 @@ impl KeyCombo {
         Self::from_keys(self.modifiers.resolve_primary(), self.key)
     }
 
-    /// Display the recorded physical keys using the host's keycap names.
-    pub(super) fn custom_shortcut_label(&self) -> String {
-        if cfg!(target_os = "macos") {
-            let key = match self.key.code() {
-                0xe3 => "Left Command".to_owned(),
-                0xe7 => "Right Command".to_owned(),
-                _ => self.rendered_key(),
+    /// Format a shortcut for this host, translating sided keycaps through the
+    /// supplied catalog lookup. Stored chords always use portable key names.
+    pub fn custom_shortcut_label(&self, sided_key: impl FnOnce(KeySide, &str) -> String) -> String {
+        let key = if let Some(modifier) = self.key.modifier() {
+            let name = match modifier {
+                Modifiers::CONTROL => "Ctrl",
+                Modifiers::SHIFT => "Shift",
+                Modifiers::OPTION if cfg!(target_os = "macos") => "Option",
+                Modifiers::OPTION => "Alt",
+                _ if cfg!(target_os = "macos") => "Command",
+                _ if cfg!(target_os = "windows") => "Windows",
+                _ => "Super",
             };
+            sided_key(
+                if self.key.code() < 0xe4 {
+                    KeySide::Left
+                } else {
+                    KeySide::Right
+                },
+                name,
+            )
+        } else {
+            self.rendered_key()
+        };
+        if cfg!(target_os = "macos") {
             self.physical_keys().format_custom_shortcut("Command", key)
         } else {
-            self.portable_custom_shortcut_label()
+            self.format_custom_shortcut("Super", key)
         }
     }
 

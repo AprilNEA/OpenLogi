@@ -802,6 +802,8 @@ left_slot = "Feld links"
 top_left_slot = "Feld oben links"
 
 [keyboard]
+left_key = "%{key} links"
+right_key = "%{key} rechts"
 disabled_keys = "Deaktivierte Tasten"
 caps_lock = "Feststelltaste"
 num_lock = "Num-Taste"

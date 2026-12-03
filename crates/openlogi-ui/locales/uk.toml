@@ -802,6 +802,8 @@ left_slot = "Left slot"
 top_left_slot = "Top-left slot"
 
 [keyboard]
+left_key = "Ліва %{key}"
+right_key = "Права %{key}"
 disabled_keys = "Вимкнені клавіші"
 caps_lock = "Caps Lock"
 num_lock = "Num Lock"

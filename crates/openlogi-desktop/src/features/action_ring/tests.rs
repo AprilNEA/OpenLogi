@@ -63,6 +63,7 @@ fn draw_panel(cx: &mut TestAppContext, width: f32) -> &mut VisualTestContext {
 
 #[gpui::test]
 fn the_slot_editor_wraps_below_the_ring_in_a_narrow_column(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let cx = draw_panel(cx, NARROW_W);
 
     let editor = cx
@@ -80,6 +81,7 @@ fn the_slot_editor_wraps_below_the_ring_in_a_narrow_column(cx: &mut TestAppConte
 
 #[gpui::test]
 fn the_side_by_side_slot_editor_ends_at_the_ring_size_control(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let cx = draw_panel(cx, 800.);
     for scale in UiScale::ALL {
         cx.update(|window, cx| {
@@ -98,6 +100,7 @@ fn the_side_by_side_slot_editor_ends_at_the_ring_size_control(cx: &mut TestAppCo
 /// the caption a few words per line.
 #[gpui::test]
 fn the_ring_size_segment_sits_under_its_caption(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let cx = draw_panel(cx, NARROW_W);
 
     let row = cx

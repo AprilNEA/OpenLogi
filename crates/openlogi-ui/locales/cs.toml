@@ -802,6 +802,8 @@ left_slot = "Levá pozice"
 top_left_slot = "Pozice vlevo nahoře"
 
 [keyboard]
+left_key = "Levá %{key}"
+right_key = "Pravá %{key}"
 disabled_keys = "Vypnuté klávesy"
 caps_lock = "Caps Lock"
 num_lock = "Num Lock"

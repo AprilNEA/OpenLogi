@@ -802,6 +802,8 @@ left_slot = "Left slot"
 top_left_slot = "Top-left slot"
 
 [keyboard]
+left_key = "왼쪽 %{key}"
+right_key = "오른쪽 %{key}"
 disabled_keys = "비활성화된 키"
 caps_lock = "Caps Lock"
 num_lock = "Num Lock"

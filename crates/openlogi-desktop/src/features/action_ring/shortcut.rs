@@ -6,7 +6,7 @@ use crate::{
     services::ipc::Command,
     state::{AppState, DeviceKey},
     ui::components::{control_input, localize_placeholder},
-    ui::theme::{self, Palette, Typography as _},
+    ui::theme::{self, FocusRingStyle as _, Palette, Typography as _},
 };
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
@@ -63,70 +63,137 @@ impl Scope {
     }
 }
 
-enum EditMode {
-    Keys {
-        _task: Task<()>,
-        _keys: Subscription,
-    },
-    Text {
-        input: Entity<InputState>,
-        _events: Subscription,
-    },
-}
-
-struct Capture {
-    focus: FocusHandle,
-    mode: EditMode,
+struct EditFocus {
+    handle: FocusHandle,
     _blur: Subscription,
     _window: Subscription,
 }
 
+impl EditFocus {
+    fn new(handle: FocusHandle, window: &mut Window, cx: &mut Context<ShortcutEditor>) -> Self {
+        window.focus(&handle, cx);
+        let source = handle.clone();
+        let blur = cx.on_focus_out(&handle, window, move |this, _, window, cx| {
+            this.transition(EditEvent::Cancel(&source), window, cx);
+        });
+        let source = handle.clone();
+        let activation = cx.observe_window_activation(window, move |this, window, cx| {
+            if !window.is_window_active() {
+                this.transition(EditEvent::Cancel(&source), window, cx);
+            }
+        });
+        Self {
+            handle,
+            _blur: blur,
+            _window: activation,
+        }
+    }
+}
+
+enum EditorState {
+    Idle,
+    Recording {
+        focus: EditFocus,
+        _task: Task<()>,
+        _keys: Subscription,
+    },
+    EditingText {
+        focus: EditFocus,
+        input: Entity<InputState>,
+        invalid: bool,
+        _events: Subscription,
+    },
+    RecordingFailed(&'static str),
+}
+
+impl EditorState {
+    fn focus(&self) -> Option<&FocusHandle> {
+        match self {
+            Self::Recording { focus, .. } | Self::EditingText { focus, .. } => Some(&focus.handle),
+            _ => None,
+        }
+    }
+
+    fn error(&self) -> Option<&'static str> {
+        match self {
+            Self::EditingText { invalid: true, .. } => {
+                Some("action_ring.custom_action_invalid_input")
+            }
+            Self::RecordingFailed(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+enum EditEvent<'a> {
+    Start,
+    Cancel(&'a FocusHandle),
+    Submit(&'a Entity<InputState>),
+    Recorded(&'a FocusHandle, openlogi_ipc::RecordedShortcut),
+}
+
 pub(super) struct ShortcutEditor {
     pub(super) scope: Scope,
-    capture: Option<Capture>,
-    error: Option<&'static str>,
+    state: EditorState,
 }
 
 impl ShortcutEditor {
     pub(super) fn new(scope: Scope) -> Self {
         Self {
             scope,
-            capture: None,
-            error: None,
+            state: EditorState::Idle,
         }
     }
 
-    fn cancel(&mut self, cx: &mut Context<Self>) {
-        if let Some(capture) = self.capture.take() {
-            if matches!(capture.mode, EditMode::Text { .. }) {
-                self.error = None;
+    fn transition(&mut self, event: EditEvent<'_>, window: &mut Window, cx: &mut Context<Self>) {
+        self.state = match (&mut self.state, event) {
+            (EditorState::Idle | EditorState::RecordingFailed(_), EditEvent::Start) => {
+                if let Some(kind) = self.scope.item.text {
+                    self.edit_text(kind, window, cx)
+                } else {
+                    Self::record_keys(window, cx)
+                }
             }
-            cx.notify();
-        }
-    }
-
-    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.error = None;
-        let (focus, mode) = if let Some(kind) = self.scope.item.text {
-            self.edit_text(kind, window, cx)
-        } else if let Some(session) = self.record_keys(window, cx) {
-            session
-        } else {
-            return;
+            (state, EditEvent::Cancel(source)) if state.focus() == Some(source) => {
+                EditorState::Idle
+            }
+            (
+                EditorState::EditingText {
+                    focus,
+                    input,
+                    invalid,
+                    ..
+                },
+                EditEvent::Submit(source),
+            ) if input == source
+                && focus.handle.is_focused(window)
+                && window.is_window_active() =>
+            {
+                if self.scope.current_layout(cx).is_some() {
+                    let text = input.read(cx).value().to_string();
+                    let Some(action) = self.scope.item.apply_text(text, &self.scope.action) else {
+                        *invalid = true;
+                        cx.notify();
+                        return;
+                    };
+                    self.commit(action, cx);
+                }
+                window.blur(cx);
+                EditorState::Idle
+            }
+            (EditorState::Recording { focus, .. }, EditEvent::Recorded(source, result))
+                if &focus.handle == source =>
+            {
+                if source.is_focused(window) && window.is_window_active() {
+                    let error = self.finish(result, cx);
+                    window.blur(cx);
+                    error.map_or(EditorState::Idle, EditorState::RecordingFailed)
+                } else {
+                    EditorState::Idle
+                }
+            }
+            _ => return,
         };
-        window.focus(&focus, cx);
-        let blur = cx.on_focus_out(&focus, window, |this, _, _, cx| this.cancel(cx));
-        let activation = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
-                this.cancel(cx);
-            }
-        });
-        self.capture = Some(Capture {
-            focus,
-            mode,
-            _blur: blur,
-            _window: activation,
-        });
         cx.notify();
     }
 
@@ -135,92 +202,62 @@ impl ShortcutEditor {
         kind: PowerUserKind,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (FocusHandle, EditMode) {
+    ) -> EditorState {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(text_editor_placeholder(kind))
                 .default_value(text_editor_seed(Some(&self.scope.action), kind))
         });
-        let focus = input.read(cx).focus_handle(cx);
+        let focus = EditFocus::new(input.read(cx).focus_handle(cx), window, cx);
         let events = cx.subscribe_in(
             &input,
             window,
             |this, input, event: &InputEvent, window, cx| {
-                if !matches!(event, InputEvent::PressEnter { .. })
-                    || !window.is_window_active()
-                    || !input.read(cx).focus_handle(cx).is_focused(window)
-                {
-                    return;
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.transition(EditEvent::Submit(input), window, cx);
                 }
-                if this.scope.current_layout(cx).is_some() {
-                    let text = input.read(cx).value().to_string();
-                    let Some(action) = this.scope.item.apply_text(text, &this.scope.action) else {
-                        this.error = Some("action_ring.custom_action_invalid_input");
-                        cx.notify();
-                        return;
-                    };
-                    this.commit(action, cx);
-                }
-                this.cancel(cx);
-                window.blur(cx);
             },
         );
-        (
+        EditorState::EditingText {
             focus,
-            EditMode::Text {
-                input,
-                _events: events,
-            },
-        )
+            input,
+            invalid: false,
+            _events: events,
+        }
     }
 
-    fn record_keys(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<(FocusHandle, EditMode)> {
+    fn record_keys(window: &mut Window, cx: &mut Context<Self>) -> EditorState {
         let (reply, result) = tokio::sync::oneshot::channel();
         let sent = AppState::try_read(cx)
             .is_some_and(|s| s.ipc_sender().send(Command::RecordShortcut(reply)).is_ok());
         if !sent {
-            self.error = Some("action_ring.recording_unavailable");
-            cx.notify();
-            return None;
+            return EditorState::RecordingFailed("action_ring.recording_unavailable");
         }
-        let focus = cx.focus_handle();
-        let capture_focus = focus.clone();
+        let focus = EditFocus::new(cx.focus_handle(), window, cx);
+        let capture_focus = focus.handle.clone();
         let keys = cx.intercept_keystrokes(move |_, window, cx| {
             if capture_focus.is_focused(window) {
                 cx.stop_propagation();
             }
         });
+        let source = focus.handle.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = result.await.unwrap_or(Err(RecordingError::Unavailable));
             let _ = cx.update(|window, cx| {
                 this.update(cx, |this, cx| {
-                    let focused = this
-                        .capture
-                        .as_ref()
-                        .is_some_and(|capture| capture.focus.is_focused(window));
-                    if focused && window.is_window_active() {
-                        this.finish(result, cx);
-                        window.blur(cx);
-                    }
-                    this.cancel(cx);
+                    this.transition(EditEvent::Recorded(&source, result), window, cx);
                 })
             });
         });
-        Some((
+        EditorState::Recording {
             focus,
-            EditMode::Keys {
-                _task: task,
-                _keys: keys,
-            },
-        ))
+            _task: task,
+            _keys: keys,
+        }
     }
 
     fn edit_button(&self, cx: &Context<Self>) -> Button {
-        let recording = self.capture.is_some();
+        let recording = self.state.focus().is_some();
         let (id, icon, label) = if recording {
             (
                 "ring-cancel-recording",
@@ -248,20 +285,24 @@ impl ShortcutEditor {
             .tooltip(label)
             .on_click(cx.listener(move |this, _, window, cx| {
                 if recording {
-                    this.cancel(cx);
+                    if let Some(source) = this.state.focus().cloned() {
+                        this.transition(EditEvent::Cancel(&source), window, cx);
+                    }
                     window.blur(cx);
                 } else {
-                    this.start(window, cx);
+                    this.transition(EditEvent::Start, window, cx);
                 }
             }))
     }
 
-    fn finish(&mut self, result: openlogi_ipc::RecordedShortcut, cx: &mut Context<Self>) {
-        let Some((ring, layout)) = self.scope.current_layout(cx) else {
-            return;
-        };
+    fn finish(
+        &mut self,
+        result: openlogi_ipc::RecordedShortcut,
+        cx: &mut Context<Self>,
+    ) -> Option<&'static str> {
+        let (ring, layout) = self.scope.current_layout(cx)?;
         let slot = self.scope.slot;
-        self.error = match result {
+        match result {
             Err(RecordingError::Cancelled) => None,
             Err(RecordingError::NeedsModifier) => Some("action_ring.shortcut_needs_modifier"),
             Err(RecordingError::MultipleKeys) => Some("action_ring.shortcut_multiple_keys"),
@@ -288,8 +329,7 @@ impl ShortcutEditor {
                     None
                 }
             }
-        };
-        cx.notify();
+        }
     }
     fn commit(&mut self, action: Action, cx: &mut Context<Self>) {
         if action != self.scope.action {
@@ -299,7 +339,7 @@ impl ShortcutEditor {
     }
 
     fn field_label(&self, can_edit: bool, pal: Palette, cx: &App) -> impl IntoElement + use<> {
-        let recording = self.capture.is_some();
+        let recording = self.state.focus().is_some();
         let (label, color): (SharedString, _) = if let Some(kind) = self.scope.item.text {
             let value = text_editor_seed(Some(&self.scope.action), kind);
             if value.is_empty() {
@@ -310,7 +350,10 @@ impl ShortcutEditor {
         } else if recording {
             (tr!("action_ring.recording_prompt"), pal.text_primary)
         } else if matches!(self.scope.action, Action::CustomShortcut(_)) {
-            (self.scope.action.label().into(), pal.text_primary)
+            (
+                crate::ui::action::localized_action_label(&self.scope.action),
+                pal.text_primary,
+            )
         } else if can_edit {
             (tr!("actions.unbound"), pal.text_muted)
         } else {
@@ -327,22 +370,19 @@ impl ShortcutEditor {
             .when(recording, |label| label.bg(cx.theme().selection))
             .child(label)
     }
-}
-
-impl Render for ShortcutEditor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let pal = theme::palette(cx);
+    fn field(
+        &self,
+        pal: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let can_edit =
             self.scope.item.text.is_some() || cfg!(any(target_os = "macos", target_os = "windows"));
-        let recording = self.capture.is_some();
-        let input = self
-            .capture
-            .as_ref()
-            .and_then(|capture| match &capture.mode {
-                EditMode::Text { input, .. } => Some(input),
-                EditMode::Keys { .. } => None,
-            });
-        let field = h_flex()
+        let input = match &self.state {
+            EditorState::EditingText { input, .. } => Some(input),
+            _ => None,
+        };
+        h_flex()
             .id("ring-shortcut-field")
             .debug_selector(|| "ring-shortcut-input".into())
             .h(super::editor::ACTION_ROW_HEIGHT)
@@ -355,11 +395,11 @@ impl Render for ShortcutEditor {
             .bg(pal.control)
             .border_1()
             .border_color(pal.border)
-            .when(recording, |field| field.border_color(pal.ring))
-            .when_some(
-                self.capture.as_ref().filter(|_| input.is_none()),
-                |field, capture| field.track_focus(&capture.focus),
-            )
+            .when_some(self.state.focus(), |field, focus| {
+                field
+                    .when(input.is_none(), |field| field.track_focus(focus))
+                    .when(focus.is_focused(window), |field| field.focus_ring(pal))
+            })
             .when_some(input, |field, input| {
                 if let Some(kind) = self.scope.item.text {
                     localize_placeholder(input, text_editor_placeholder(kind), window, cx);
@@ -377,37 +417,44 @@ impl Render for ShortcutEditor {
             .when(input.is_none(), |field| {
                 field.child(self.field_label(can_edit, pal, cx))
             })
-            .when(can_edit, |field| field.child(self.edit_button(cx)));
-        let editor =
-            v_flex()
-                .min_w_0()
-                .py_1()
-                .gap_1()
-                .child(field)
-                .when_some(self.error, |el, error| {
-                    el.child(
-                        div()
-                            .text_caption()
-                            .text_color(pal.text_danger)
-                            .child(tr!(error)),
-                    )
-                });
+            .when(can_edit, |field| field.child(self.edit_button(cx)))
+    }
+}
+
+impl Render for ShortcutEditor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = theme::palette(cx);
+        let field = self.field(pal, window, cx);
+        let editor = v_flex().min_w_0().py_1().gap_1().child(field).when_some(
+            self.state.error(),
+            |el, error| {
+                el.child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_danger)
+                        .child(tr!(error)),
+                )
+            },
+        );
         #[cfg(target_os = "macos")]
-        let editor = editor.when(self.error == Some("tray.input_monitoring_needed"), |el| {
-            el.child(
-                Button::new("ring-grant-input")
-                    .compact()
-                    .label(tr!("agent.open_settings"))
-                    .on_click(|event, window, cx| {
-                        crate::platform::permission_guide::open(
-                            openlogi_permissions::Permission::InputMonitoring,
-                            event,
-                            window,
-                            cx,
-                        );
-                    }),
-            )
-        });
+        let editor = editor.when(
+            self.state.error() == Some("tray.input_monitoring_needed"),
+            |el| {
+                el.child(
+                    Button::new("ring-grant-input")
+                        .compact()
+                        .label(tr!("agent.open_settings"))
+                        .on_click(|event, window, cx| {
+                            crate::platform::permission_guide::open(
+                                openlogi_permissions::Permission::InputMonitoring,
+                                event,
+                                window,
+                                cx,
+                            );
+                        }),
+                )
+            },
+        );
         editor
     }
 }
