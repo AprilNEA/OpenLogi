@@ -680,6 +680,11 @@ mod picker {
 
 #[test]
 fn only_a_keyboard_is_told_its_keys_light() {
+    // Each side resolves a translation; hold the lock so a parallel locale
+    // change cannot split the comparison.
+    let _locale = crate::services::i18n::LOCALE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     assert_eq!(
         light_row_copy(Some(DeviceKind::Keyboard)).0,
         tr!("device.light_the_keys")
