@@ -1324,7 +1324,14 @@ impl Orchestrator {
     /// that is disabled, unselected or not asking for inversion turns the flag
     /// off, so the hook stops transforming as soon as the setting is withdrawn.
     fn publish_scroll_inversion(&self, key: Option<&str>) {
-        let wanted = self.os_mouse_hook_available
+        openlogi_hook::set_scroll_inversion(self.wants_scroll_inversion(key));
+    }
+
+    /// Whether the capture layer should reverse the wheel for `key`, as
+    /// [`Self::publish_scroll_inversion`] publishes it. Tests assert on this
+    /// rather than the hook's process-wide flag, which parallel tests share.
+    fn wants_scroll_inversion(&self, key: Option<&str>) -> bool {
+        self.os_mouse_hook_available
             && openlogi_hook::SOFTWARE_SCROLL_INVERSION
             && key.is_some_and(|key| {
                 if !self.config.device_enabled(key) {
@@ -1338,8 +1345,7 @@ impl Orchestrator {
                             device.effective_invert_scroll(&stable_id(dev).route_key())
                         })
                     })
-            });
-        openlogi_hook::set_scroll_inversion(wanted);
+            })
     }
 
     /// Republish the runtime views derived from the device set + config: the
