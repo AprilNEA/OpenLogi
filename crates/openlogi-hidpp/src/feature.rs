@@ -43,6 +43,7 @@ pub mod illumination;
 pub mod led_control;
 pub mod lock_key_state;
 pub mod macro_record;
+pub mod microphone;
 pub mod mode_status;
 pub mod mouse_button_spy;
 pub mod mouse_pointer;

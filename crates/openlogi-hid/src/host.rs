@@ -26,9 +26,9 @@ use openlogi_device::inventory::hid_only::HidOnlyProduct;
 use openlogi_device::inventory::{Enumerator, InventoryError};
 use openlogi_device::pairing::PairingReceiver;
 use openlogi_device::write::{
-    self as device, Dpi, DpiInfo, FeatureEntry, FirmwareEntity, HapticWaveform, LightingMethod,
-    LitraModel, PointerScaling, ReprogControlEntry, ScrollResolution, ScrollWheelMode,
-    SidetoneLevel,
+    self as device, Dpi, DpiInfo, FeatureEntry, FirmwareEntity, HapticWaveform, HeadphoneVolume,
+    LightingMethod, LitraModel, MicGain, MicPattern, PointerScaling, ReprogControlEntry,
+    ScrollResolution, ScrollWheelMode, SidetoneLevel,
 };
 use openlogi_device::{ButtonSpyError, ButtonSpyWatch, LightWatch};
 use openlogi_device::{DeviceIoGate, DeviceIoSignal, DeviceRoute};
@@ -83,6 +83,56 @@ pub async fn set_sidetone(
     level: SidetoneLevel,
 ) -> Result<SidetoneLevel, WriteError> {
     device::set_sidetone(&*native_backend(), route, level).await
+}
+
+/// Read the gain of the microphone `route` reaches.
+pub async fn get_mic_gain(route: &DeviceRoute) -> Result<MicGain, WriteError> {
+    device::get_mic_gain(&*native_backend(), route).await
+}
+
+/// Write a gain to the microphone `route` reaches and return the gain it
+/// confirms.
+pub async fn set_mic_gain(route: &DeviceRoute, gain: MicGain) -> Result<MicGain, WriteError> {
+    device::set_mic_gain(&*native_backend(), route, gain).await
+}
+
+/// Read the headphone volume of the microphone `route` reaches.
+pub async fn get_headphone_volume(route: &DeviceRoute) -> Result<HeadphoneVolume, WriteError> {
+    device::get_headphone_volume(&*native_backend(), route).await
+}
+
+/// Write a headphone volume to the microphone `route` reaches and return
+/// the volume it confirms.
+pub async fn set_headphone_volume(
+    route: &DeviceRoute,
+    volume: HeadphoneVolume,
+) -> Result<HeadphoneVolume, WriteError> {
+    device::set_headphone_volume(&*native_backend(), route, volume).await
+}
+
+/// Read the polar pattern of the microphone `route` reaches.
+pub async fn get_mic_pattern(route: &DeviceRoute) -> Result<MicPattern, WriteError> {
+    device::get_mic_pattern(&*native_backend(), route).await
+}
+
+/// Select a polar pattern on the microphone `route` reaches and return the
+/// pattern it confirms.
+pub async fn set_mic_pattern(
+    route: &DeviceRoute,
+    pattern: MicPattern,
+) -> Result<MicPattern, WriteError> {
+    device::set_mic_pattern(&*native_backend(), route, pattern).await
+}
+
+/// Read whether the microphone `route` reaches is muted.
+pub async fn get_mic_mute(route: &DeviceRoute) -> Result<bool, WriteError> {
+    device::get_mic_mute(&*native_backend(), route).await
+}
+
+/// Mute or unmute the microphone `route` reaches and return the state it
+/// confirms.
+pub async fn set_mic_mute(route: &DeviceRoute, mute: bool) -> Result<bool, WriteError> {
+    device::set_mic_mute(&*native_backend(), route, mute).await
 }
 
 /// Read the pointer-motion scaling of the device `route` reaches.

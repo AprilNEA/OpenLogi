@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use openlogi_core::device::{Capabilities, DeviceInventory, LightCapabilities, StandaloneDevice};
 use openlogi_core::hid::{
     BacklightState, BacklightStatus, DIRECT_DEVICE_INDEX, DeviceRoute, DisableKeysState, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, PointerSpeed, ReportRateInfo, ScrollWheelMode,
-    SidetoneLevel, SmartShiftStatus,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, HeadphoneVolume, MicGain, MicPattern,
+    PointerSpeed, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
 };
 use serde::{Deserialize, Deserializer, Serialize, de};
 use thiserror::Error;
@@ -213,6 +213,23 @@ pub struct ProfileDeviceSettings {
     /// profiles recorded before it existed keep loading.
     #[serde(default = "ProfileSetting::unsupported")]
     pub sidetone: ProfileSetting<SidetoneLevel>,
+    /// Microphone gain (field 1 of `0x8370`) read state. Defaults to
+    /// unsupported so profiles recorded before it existed keep loading.
+    #[serde(default = "ProfileSetting::unsupported")]
+    pub mic_gain: ProfileSetting<MicGain>,
+    /// Microphone mute (field 0 of `0x8370`) read state, `true` when muted.
+    /// Defaults to unsupported so profiles recorded before it existed keep
+    /// loading.
+    #[serde(default = "ProfileSetting::unsupported")]
+    pub mic_mute: ProfileSetting<bool>,
+    /// Microphone headphone volume (`0x8360`) read state. Defaults to
+    /// unsupported so profiles recorded before it existed keep loading.
+    #[serde(default = "ProfileSetting::unsupported")]
+    pub headphone_volume: ProfileSetting<HeadphoneVolume>,
+    /// Microphone polar pattern (`0x8330`) read state. Defaults to
+    /// unsupported so profiles recorded before it existed keep loading.
+    #[serde(default = "ProfileSetting::unsupported")]
+    pub mic_pattern: ProfileSetting<MicPattern>,
     /// RGB keyboard-lighting write support.
     pub lighting: ProfileSupport,
     /// Standalone-light command support.
@@ -653,99 +670,142 @@ fn validate_setting_support(
     facts: &ProfileRouteFacts,
 ) -> Result<(), FixtureError> {
     if facts.standalone {
-        if settings.dpi.supports_feature()
-            || settings.smartshift.supports_feature()
-            || settings.wheel.supports_feature()
-            || settings.backlight.supports_feature()
-            || settings.report_rate.supports_feature()
-            || settings.easy_switch.supports_feature()
-            || settings.pointer_speed.supports_feature()
-            || settings.force_sensing.supports_feature()
-            || settings.disable_keys.supports_feature()
-            || settings.sidetone.supports_feature()
-            || settings.lighting.is_supported()
-        {
-            return Err(FixtureError::invalid(
-                "device profile",
-                format!(
-                    "standalone route {} declares a HID++ setting",
-                    settings.route
-                ),
-            ));
-        }
-        let light_supported = facts.light_capabilities.is_some_and(|capabilities| {
-            capabilities.power
-                || capabilities.brightness.is_some()
-                || capabilities.temperature.is_some()
-        });
-        if settings.light.is_supported() != light_supported {
-            return Err(FixtureError::invalid(
-                "device profile",
-                format!(
-                    "route {} light support does not match its capabilities",
-                    settings.route
-                ),
-            ));
-        }
+        validate_standalone_settings(settings, facts)
     } else {
-        if settings.light.is_supported() {
-            return Err(FixtureError::invalid(
-                "device profile",
-                format!("HID++ route {} declares raw-light support", settings.route),
-            ));
-        }
-        if let Some(capabilities) = facts.capabilities {
-            let families = [
-                ("DPI", settings.dpi.supports_feature(), capabilities.pointer),
-                (
-                    "wheel",
-                    settings.wheel.supports_feature(),
-                    capabilities.hires_wheel,
-                ),
-                (
-                    "lighting",
-                    settings.lighting.is_supported(),
-                    capabilities.lighting,
-                ),
-                (
-                    "report rate",
-                    settings.report_rate.supports_feature(),
-                    capabilities.report_rate,
-                ),
-                (
-                    "backlight",
-                    settings.backlight.supports_feature(),
-                    capabilities.backlight,
-                ),
-                (
-                    "Easy-Switch",
-                    settings.easy_switch.supports_feature(),
-                    capabilities.easy_switch,
-                ),
-                (
-                    "pointer speed",
-                    settings.pointer_speed.supports_feature(),
-                    capabilities.pointer_scaling,
-                ),
-                (
-                    "press force",
-                    settings.force_sensing.supports_feature(),
-                    capabilities.force_sensing,
-                ),
-                (
-                    "Disable Keys",
-                    settings.disable_keys.supports_feature(),
-                    capabilities.disable_keys,
-                ),
-                (
-                    "sidetone",
-                    settings.sidetone.supports_feature(),
-                    capabilities.sidetone,
-                ),
-            ];
-            for (family, declared, advertised) in families {
-                validate_capability_support(settings, family, declared, advertised)?;
-            }
+        validate_hidpp_settings(settings, facts)
+    }
+}
+
+/// A standalone (raw-HID) route declares no HID++ setting, and its light
+/// support matches its light capabilities.
+fn validate_standalone_settings(
+    settings: &ProfileDeviceSettings,
+    facts: &ProfileRouteFacts,
+) -> Result<(), FixtureError> {
+    if settings.dpi.supports_feature()
+        || settings.smartshift.supports_feature()
+        || settings.wheel.supports_feature()
+        || settings.backlight.supports_feature()
+        || settings.report_rate.supports_feature()
+        || settings.easy_switch.supports_feature()
+        || settings.pointer_speed.supports_feature()
+        || settings.force_sensing.supports_feature()
+        || settings.disable_keys.supports_feature()
+        || settings.sidetone.supports_feature()
+        || settings.mic_gain.supports_feature()
+        || settings.mic_mute.supports_feature()
+        || settings.headphone_volume.supports_feature()
+        || settings.mic_pattern.supports_feature()
+        || settings.lighting.is_supported()
+    {
+        return Err(FixtureError::invalid(
+            "device profile",
+            format!(
+                "standalone route {} declares a HID++ setting",
+                settings.route
+            ),
+        ));
+    }
+    let light_supported = facts.light_capabilities.is_some_and(|capabilities| {
+        capabilities.power
+            || capabilities.brightness.is_some()
+            || capabilities.temperature.is_some()
+    });
+    if settings.light.is_supported() != light_supported {
+        return Err(FixtureError::invalid(
+            "device profile",
+            format!(
+                "route {} light support does not match its capabilities",
+                settings.route
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// A HID++ route declares no raw-light support, and each setting family it
+/// declares matches the capabilities it advertises.
+fn validate_hidpp_settings(
+    settings: &ProfileDeviceSettings,
+    facts: &ProfileRouteFacts,
+) -> Result<(), FixtureError> {
+    if settings.light.is_supported() {
+        return Err(FixtureError::invalid(
+            "device profile",
+            format!("HID++ route {} declares raw-light support", settings.route),
+        ));
+    }
+    if let Some(capabilities) = facts.capabilities {
+        let families = [
+            ("DPI", settings.dpi.supports_feature(), capabilities.pointer),
+            (
+                "wheel",
+                settings.wheel.supports_feature(),
+                capabilities.hires_wheel,
+            ),
+            (
+                "lighting",
+                settings.lighting.is_supported(),
+                capabilities.lighting,
+            ),
+            (
+                "report rate",
+                settings.report_rate.supports_feature(),
+                capabilities.report_rate,
+            ),
+            (
+                "backlight",
+                settings.backlight.supports_feature(),
+                capabilities.backlight,
+            ),
+            (
+                "Easy-Switch",
+                settings.easy_switch.supports_feature(),
+                capabilities.easy_switch,
+            ),
+            (
+                "pointer speed",
+                settings.pointer_speed.supports_feature(),
+                capabilities.pointer_scaling,
+            ),
+            (
+                "press force",
+                settings.force_sensing.supports_feature(),
+                capabilities.force_sensing,
+            ),
+            (
+                "Disable Keys",
+                settings.disable_keys.supports_feature(),
+                capabilities.disable_keys,
+            ),
+            (
+                "sidetone",
+                settings.sidetone.supports_feature(),
+                capabilities.sidetone,
+            ),
+            (
+                "microphone gain",
+                settings.mic_gain.supports_feature(),
+                capabilities.mic_gain,
+            ),
+            (
+                "microphone mute",
+                settings.mic_mute.supports_feature(),
+                capabilities.mic_mute,
+            ),
+            (
+                "headphone volume",
+                settings.headphone_volume.supports_feature(),
+                capabilities.headphone_volume,
+            ),
+            (
+                "polar pattern",
+                settings.mic_pattern.supports_feature(),
+                capabilities.mic_pattern,
+            ),
+        ];
+        for (family, declared, advertised) in families {
+            validate_capability_support(settings, family, declared, advertised)?;
         }
     }
     Ok(())
