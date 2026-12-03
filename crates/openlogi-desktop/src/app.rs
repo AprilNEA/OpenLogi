@@ -271,6 +271,9 @@ pub struct AppView {
     /// Explains a forget the receiver refused, which needs the window.
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
     removal_obs: Subscription,
+    /// Re-reads settings the device's own controls can change behind the
+    /// app's back each time the window comes to the front.
+    _activation_obs: Subscription,
     /// Whether the last frame was the fail-closed configuration-error screen.
     /// A successful save must redraw that screen even though the error is gone.
     config_issue_visible: bool,
@@ -361,6 +364,11 @@ impl AppView {
             }
         });
         let removal_obs = explain_refused_removals(&state, window, cx);
+        let activation_obs = cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                AppState::apply(cx, AppState::refresh_current_microphone);
+            }
+        });
         Self {
             focus_handle,
             route: Route::Home,
@@ -384,6 +392,7 @@ impl AppView {
             appearance_obs: None,
             state_obs,
             removal_obs,
+            _activation_obs: activation_obs,
             config_issue_visible: false,
             accessibility_dismissed: false,
             active_tab: DetailTab::Buttons,
