@@ -16,7 +16,8 @@ pub struct Observation {
     pub session_key: String,
     /// Offline pairings retain session history but never appear in the menu.
     pub online: bool,
-    /// User-assigned alias, or the firmware's device name.
+    /// The user's alias, the persisted product name, or the tidied codename,
+    /// in that order; "Logitech" without any.
     pub name: String,
     /// The latest reading, which may explicitly be a last-good cache replay.
     pub battery: Option<BatteryInfo>,
@@ -49,11 +50,11 @@ pub(super) fn observations(config: &Config, inventories: &[DeviceInventory]) -> 
                 .map_or_else(BatteryPreferences::default, |key| {
                     config.battery_preferences(key.as_str())
                 });
-            let name = resolved_key
-                .as_ref()
-                .and_then(|key| config.devices.get(key.as_str()))
-                .and_then(|device| device.custom_name.clone())
-                .or_else(|| paired.codename.clone())
+            let name = config
+                .device_display_name(
+                    resolved_key.as_ref().map(PhysicalDeviceKey::as_str),
+                    paired.codename.as_deref(),
+                )
                 .unwrap_or_else(|| "Logitech".to_owned());
             let navigation_key = if paired.online || history_key.is_some() {
                 canonical_device_key(&stable, Some(&identity))
@@ -196,6 +197,40 @@ mod tests {
             let serial_only = observations(&Config::default(), &[enriched]).remove(0);
             assert_eq!(serial_only.history_key.as_deref(), Some("serial:abc"));
         }
+    }
+
+    #[test]
+    fn native_rows_use_the_overlay_notice_name() {
+        let mut config = Config::default();
+        let product = inventory(0xc548, 1, [1, 2, 3, 4]);
+        product_name(&mut config, "MX Keys S");
+        let rows = observations(&config, std::slice::from_ref(&product));
+        assert_eq!(rows[0].name, "MX Keys S");
+
+        config.set_device_custom_name("unit:01020304", Some("Desk keyboard".into()));
+        let rows = observations(&config, std::slice::from_ref(&product));
+        assert_eq!(rows[0].name, "Desk keyboard");
+
+        let mut shouted = product;
+        shouted.paired[0].codename = Some("MX KEYS".into());
+        let rows = observations(&Config::default(), &[shouted]);
+        assert_eq!(rows[0].name, "MX Keys");
+    }
+
+    fn product_name(config: &mut Config, name: &str) {
+        config.set_device_identity(
+            "unit:01020304",
+            openlogi_core::config::DeviceIdentity {
+                display_name: name.to_owned(),
+                model_info: None,
+                codename: Some("Keyboard".to_owned()),
+                kind: DeviceKind::Keyboard,
+                capabilities: openlogi_core::device::Capabilities::default(),
+                light_capabilities: None,
+                driver_id: None,
+                registry_model_id: None,
+            },
+        );
     }
 
     #[test]

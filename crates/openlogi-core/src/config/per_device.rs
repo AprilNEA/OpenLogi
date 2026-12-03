@@ -177,6 +177,27 @@ impl Config {
             .and_then(|device| device.custom_name.as_deref())
     }
 
+    /// The name low-battery notices and the native battery surfaces give a
+    /// device: the user-assigned name, then the product name the settings app
+    /// persisted, then the tidied firmware codename. `None` when none is known;
+    /// each caller picks its own fallback.
+    #[must_use]
+    pub fn device_display_name(
+        &self,
+        device_key: Option<&str>,
+        codename: Option<&str>,
+    ) -> Option<String> {
+        device_key
+            .and_then(|key| {
+                self.device_custom_name(key).map(str::to_owned).or_else(|| {
+                    self.device_identity(key)
+                        .map(|identity| identity.display_name.trim().to_owned())
+                        .filter(|name| !name.is_empty())
+                })
+            })
+            .or_else(|| codename.map(crate::device::prettify_codename))
+    }
+
     /// Set the user-assigned name for `device_key`, or clear it to use the
     /// hardware model name again.
     pub fn set_device_custom_name(&mut self, device_key: &str, custom_name: Option<String>) {
