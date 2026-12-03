@@ -35,9 +35,9 @@ use super::features::{BatteryProbe, ProbedFeatures};
 /// (the cache is a warm-start optimization, not data anyone must keep). The
 /// note below covers the current version only; git history has the earlier ones.
 ///
-/// v21 adds the `Capabilities::drag_hold` flag (Back/Forward raw-XY
-/// reporting).
-const SCHEMA_VERSION: u32 = 21;
+/// v22: a cached `Capabilities::thumbwheel` from a Gestures2 descriptor now
+/// needs a divertable gesture 46, so older snapshots re-probe.
+const SCHEMA_VERSION: u32 = 22;
 
 impl ProbeCacheError {
     /// Report why a store could not keep a snapshot.

@@ -140,7 +140,8 @@ pub struct Capabilities {
     #[serde(default)]
     pub hires_wheel: bool,
     /// Either the dedicated HID++ `0x2150 Thumbwheel` feature or a legacy `0x6501
-    /// Gestures2` descriptor (gesture id 46, used by MX Master 2S).
+    /// Gestures2` descriptor (gesture id 46, used by MX Master 2S). The gesture-46
+    /// descriptor counts only when the firmware lets software divert it.
     #[serde(default)]
     pub thumbwheel: bool,
     /// Programmable haptic feedback — reverse-engineered HID++ `0x19b0`.
