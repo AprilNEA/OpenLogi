@@ -11,7 +11,7 @@ use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::Action;
+use super::{Action, ApplicationTarget};
 use crate::app::{AppAliases, overlay_for, profile_key_for};
 
 mod icon;
@@ -176,6 +176,31 @@ fn validate_ring_action(action: &Action) -> Result<(), RingActionError> {
     }
 }
 
+/// What an Actions Ring slot shows: its icon, which the application's own
+/// icon replaces once a frontend has resolved it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActionRingImage<'a> {
+    /// Drawn until the application's icon resolves, and when it cannot.
+    pub icon: ActionRingIcon,
+    /// The application whose own icon the slot shows.
+    pub application: Option<&'a ApplicationTarget>,
+}
+
+impl<'a> ActionRingImage<'a> {
+    /// What a slot running `action` shows without a custom icon: an Open
+    /// Application slot shows the application's own icon.
+    #[must_use]
+    pub fn for_action(action: &'a Action) -> Self {
+        Self {
+            icon: ActionRingIcon::for_action(action),
+            application: match action {
+                Action::OpenApplication(target) => Some(target),
+                _ => None,
+            },
+        }
+    }
+}
+
 /// One populated Actions Ring slot.
 ///
 /// Keeping the action and optional presentation icon in one value makes an
@@ -213,6 +238,19 @@ impl ActionRingEntry {
         self.icon
     }
 
+    /// What this slot shows: its custom icon alone, else what its action
+    /// shows by default.
+    #[must_use]
+    pub fn image(&self) -> ActionRingImage<'_> {
+        match self.icon {
+            Some(icon) => ActionRingImage {
+                icon,
+                application: None,
+            },
+            None => ActionRingImage::for_action(self.action()),
+        }
+    }
+
     /// User-provided display label, or `None` to derive one from
     /// [`Self::action`]. Free text: the overlay's localization pass returns
     /// unknown keys verbatim, so user labels render as written.
@@ -221,11 +259,11 @@ impl ActionRingEntry {
         self.label.as_deref()
     }
 
-    /// Consume the entry into its executable action and presentation
-    /// overrides (icon, label).
+    /// Consume the entry into its executable action and custom label; read
+    /// [`Self::image`] first for what the slot shows.
     #[must_use]
-    pub fn into_parts(self) -> (Action, Option<ActionRingIcon>, Option<String>) {
-        (self.action.into_action(), self.icon, self.label)
+    pub fn into_parts(self) -> (Action, Option<String>) {
+        (self.action.into_action(), self.label)
     }
 
     fn replace_action(&mut self, action: RingAction) {
@@ -527,6 +565,45 @@ mod tests {
         layout.set_icon(ActionRingSlot::Top, Some(ActionRingIcon::Keyboard));
         layout.set_action(ActionRingSlot::Top, None);
         assert!(!layout.slots.contains_key(&ActionRingSlot::Top));
+    }
+
+    #[test]
+    fn an_open_application_slot_shows_the_application_until_given_an_icon() {
+        let safari = ApplicationTarget::new("/Applications/Safari.app", "Safari")
+            .expect("valid application target");
+        let mut layout = ActionRingLayout::default();
+        layout.set_action(
+            ActionRingSlot::Top,
+            Some(
+                RingAction::new(Action::OpenApplication(safari.clone()))
+                    .expect("open application must be a valid ring action"),
+            ),
+        );
+
+        assert_eq!(
+            layout.slots[&ActionRingSlot::Top].image(),
+            ActionRingImage {
+                icon: ActionRingIcon::Applications,
+                application: Some(&safari),
+            }
+        );
+        assert_eq!(
+            layout.slots[&ActionRingSlot::Bottom].image(),
+            ActionRingImage {
+                icon: ActionRingIcon::for_action(&Action::PlayPause),
+                application: None,
+            }
+        );
+
+        layout.set_icon(ActionRingSlot::Top, Some(ActionRingIcon::Applications));
+        assert_eq!(
+            layout.slots[&ActionRingSlot::Top].image(),
+            ActionRingImage {
+                icon: ActionRingIcon::Applications,
+                application: None,
+            },
+            "a chosen icon, even the default one, keeps the glyph"
+        );
     }
 
     #[test]

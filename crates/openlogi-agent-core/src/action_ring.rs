@@ -10,9 +10,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use openlogi_core::action_ring::DISPLAY_LIFETIME;
-use openlogi_core::binding::{
-    Action, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot,
-};
+use openlogi_core::binding::{Action, ActionRingLayout, ActionRingSize, ActionRingSlot};
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, Generation, OBSERVE_HOLD,
@@ -182,14 +180,15 @@ impl ActionRingManager {
         let mut actions = BTreeMap::new();
         let mut slots = BTreeMap::new();
         for (slot, entry) in spec.layout.slots {
-            let (action, custom_icon, custom_label) = entry.into_parts();
+            let icon = entry.image().icon;
+            let (action, custom_label) = entry.into_parts();
             let literal = custom_label.is_some();
             slots.insert(
                 slot,
                 ActionRingPresentation {
                     label: custom_label.unwrap_or_else(|| action.label()),
                     literal,
-                    icon: custom_icon.unwrap_or_else(|| ActionRingIcon::for_action(&action)),
+                    icon,
                 },
             );
             actions.insert(slot, action);
@@ -393,7 +392,7 @@ impl ActionRingManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openlogi_core::binding::ActionRingConfig;
+    use openlogi_core::binding::{ActionRingConfig, ActionRingIcon};
 
     fn spec() -> ActionRingSessionSpec {
         ActionRingSessionSpec {
