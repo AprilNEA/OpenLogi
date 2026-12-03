@@ -1,11 +1,11 @@
 //! Specific device feature implementations.
 
-use std::{any::Any, sync::Arc};
+use std::{any::Any, sync::Arc, time::Duration};
 
 use crate::{
     channel::{
         AbandonedReply, HidppChannel, HidppMessage, LONG_REPORT_LENGTH, MessageListenerGuard,
-        RequestSwIds,
+        RequestSwIds, SEND_RESPONSE_TIMEOUT,
     },
     emitter::EventEmitter,
     nibble::U4,
@@ -270,8 +270,23 @@ impl FeatureEndpoint {
         function: u8,
         args: [u8; 3],
     ) -> Result<v20::Message, Hidpp20Error> {
+        self.call_write_through_with_timeout(function, args, SEND_RESPONSE_TIMEOUT)
+            .await
+    }
+
+    /// [`Self::call_write_through`] with an explicit response `timeout`.
+    pub(crate) async fn call_write_through_with_timeout(
+        &self,
+        function: u8,
+        args: [u8; 3],
+        timeout: Duration,
+    ) -> Result<v20::Message, Hidpp20Error> {
         self.chan
-            .send_v20_write_through(v20::Message::Short(self.header(function), args), |_| true)
+            .send_v20_write_through_with_timeout(
+                v20::Message::Short(self.header(function), args),
+                |_| true,
+                timeout,
+            )
             .await
     }
 

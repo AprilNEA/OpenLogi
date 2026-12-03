@@ -1,5 +1,7 @@
 //! Implements functionality specific to HID++2.0.
 
+use std::time::Duration;
+
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 use thiserror::Error;
 
@@ -192,6 +194,25 @@ impl HidppChannel {
         decode_v20_response(response)
     }
 
+    /// Sends a HID++2.0 message across the channel and waits up to `timeout`
+    /// for a response that matches the message header.
+    pub async fn send_v20_with_timeout(
+        &self,
+        msg: Message,
+        timeout: Duration,
+    ) -> Result<Message, Hidpp20Error> {
+        let header = msg.header();
+        let response = self
+            .send_with(
+                msg.into(),
+                v20_response_predicate(header),
+                timeout,
+                AbandonedReply::Quarantine,
+            )
+            .await?;
+        decode_v20_response(response)
+    }
+
     /// Sends a HID++2.0 message without timing out its native write, then waits
     /// up to [`SEND_RESPONSE_TIMEOUT`] for the matching response.
     ///
@@ -206,6 +227,17 @@ impl HidppChannel {
         msg: Message,
         matches_payload: impl Fn(&Message) -> bool + Send + 'static,
     ) -> Result<Message, Hidpp20Error> {
+        self.send_v20_write_through_with_timeout(msg, matches_payload, SEND_RESPONSE_TIMEOUT)
+            .await
+    }
+
+    /// [`Self::send_v20_write_through`] with an explicit response `timeout`.
+    pub async fn send_v20_write_through_with_timeout(
+        &self,
+        msg: Message,
+        matches_payload: impl Fn(&Message) -> bool + Send + 'static,
+        timeout: Duration,
+    ) -> Result<Message, Hidpp20Error> {
         let matches_header = v20_response_predicate(msg.header());
         let response = self
             .send_write_through(
@@ -215,7 +247,7 @@ impl HidppChannel {
                     matches_header(raw)
                         && (response.header().feature_index == 0xff || matches_payload(&response))
                 },
-                SEND_RESPONSE_TIMEOUT,
+                timeout,
             )
             .await?;
         decode_v20_response(response)

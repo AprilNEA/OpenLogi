@@ -4,6 +4,8 @@
 #[cfg(test)]
 mod tests;
 
+use std::time::Duration;
+
 use num_enum::{FromPrimitive, IntoPrimitive};
 use openlogi_hidpp_derive::Feature;
 
@@ -54,8 +56,25 @@ impl DeviceInformationFeature {
     /// Retrieves general information about the device and its capabilities.
     pub async fn get_device_info(&self) -> Result<DeviceInformation, Hidpp20Error> {
         let payload = self.endpoint.call(0, [0; 3]).await?.extend_payload();
+        Ok(Self::decode_device_info(&payload))
+    }
 
-        Ok(DeviceInformation {
+    /// [`Self::get_device_info`] draining the native request before waiting up
+    /// to `timeout` for the response.
+    pub async fn get_device_info_write_through_with_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<DeviceInformation, Hidpp20Error> {
+        let payload = self
+            .endpoint
+            .call_write_through_with_timeout(0, [0; 3], timeout)
+            .await?
+            .extend_payload();
+        Ok(Self::decode_device_info(&payload))
+    }
+
+    fn decode_device_info(payload: &[u8; 16]) -> DeviceInformation {
+        DeviceInformation {
             entity_count: payload[0],
             unit_id: [payload[1], payload[2], payload[3], payload[4]],
             transport: DeviceTransport::from_bits_retain(payload[6]),
@@ -66,7 +85,7 @@ impl DeviceInformationFeature {
             ],
             extended_model_id: payload[13],
             capabilities: DeviceInformationCapabilities::from(payload[14]),
-        })
+        }
     }
 
     /// Retrieves information about the firmware of a specific entity,

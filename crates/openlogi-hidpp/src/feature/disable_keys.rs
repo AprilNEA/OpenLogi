@@ -6,7 +6,11 @@
 
 use openlogi_hidpp_derive::Feature;
 
-use crate::{feature::FeatureEndpoint, protocol::v20::Hidpp20Error};
+use crate::{
+    channel::SEND_RESPONSE_TIMEOUT,
+    feature::FeatureEndpoint,
+    protocol::{WriteCompletion, v20::Hidpp20Error},
+};
 
 bitflags::bitflags! {
     /// The set of keys a [`DisableKeysFeature`] device can disable.
@@ -60,8 +64,7 @@ impl DisableKeysFeature {
 
     /// Retrieves the set of keys currently disabled.
     pub async fn get_disabled_keys(&self) -> Result<DisableableKeys, Hidpp20Error> {
-        self.keys(1, [0; 3], crate::protocol::WriteCompletion::Bounded)
-            .await
+        self.keys(1, [0; 3], WriteCompletion::Bounded).await
     }
 
     /// Replaces the set of disabled keys and returns the device's echo.
@@ -75,20 +78,20 @@ impl DisableKeysFeature {
         self.keys(
             2,
             [keys.bits(), 0, 0],
-            crate::protocol::WriteCompletion::Drain,
+            WriteCompletion::Drain(SEND_RESPONSE_TIMEOUT),
         )
         .await
     }
 
     /// Capability query for an owner that drains every submitted native report.
     pub async fn get_capabilities_write_through(&self) -> Result<DisableableKeys, Hidpp20Error> {
-        self.keys(0, [0; 3], crate::protocol::WriteCompletion::Drain)
+        self.keys(0, [0; 3], WriteCompletion::Drain(SEND_RESPONSE_TIMEOUT))
             .await
     }
 
     /// State query for an owner that drains every submitted native report.
     pub async fn get_disabled_keys_write_through(&self) -> Result<DisableableKeys, Hidpp20Error> {
-        self.keys(1, [0; 3], crate::protocol::WriteCompletion::Drain)
+        self.keys(1, [0; 3], WriteCompletion::Drain(SEND_RESPONSE_TIMEOUT))
             .await
     }
 
@@ -96,12 +99,14 @@ impl DisableKeysFeature {
         &self,
         function: u8,
         args: [u8; 3],
-        completion: crate::protocol::WriteCompletion,
+        completion: WriteCompletion,
     ) -> Result<DisableableKeys, Hidpp20Error> {
         let response = match completion {
-            crate::protocol::WriteCompletion::Bounded => self.endpoint.call(function, args).await,
-            crate::protocol::WriteCompletion::Drain => {
-                self.endpoint.call_write_through(function, args).await
+            WriteCompletion::Bounded => self.endpoint.call(function, args).await,
+            WriteCompletion::Drain(timeout) => {
+                self.endpoint
+                    .call_write_through_with_timeout(function, args, timeout)
+                    .await
             }
         }?;
         let payload = response.extend_payload();
