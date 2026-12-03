@@ -43,7 +43,7 @@ impl ApplicationTarget {
         Ok(Self { path, display_name })
     }
 
-    /// Platform path or URL as configured; [`Self::launch_path`] is what the
+    /// Platform path or URL as configured; `launch_path` is what the
     /// operating system opens.
     #[must_use]
     pub fn path(&self) -> &str {
