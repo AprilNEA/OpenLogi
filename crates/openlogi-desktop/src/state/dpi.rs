@@ -215,6 +215,7 @@ impl AppState {
             Ok(()) => {
                 self.pointer.reads.set_dpi_current(key, dpi);
                 self.persist_dpi(key, dpi);
+                self.flash_dpi_saved(key);
                 Some(dpi)
             }
             Err(WriteError::DpiNotApplied { actual, .. }) => {

@@ -45,11 +45,7 @@ impl AppState {
     /// (the G700): the agent writes them there.
     #[must_use]
     pub fn current_flash_layout(&self) -> Option<&'static GamingLayout> {
-        self.current_record()
-            .and_then(|record| {
-                GamingButtons::for_device(&record.model_key, record.capabilities.as_ref())
-            })
-            .and_then(GamingButtons::flash_layout)
+        self.current_record().and_then(flash_layout_of)
     }
 
     /// What the selected flash-bindings mouse holds, as the agent last read
@@ -208,13 +204,13 @@ impl AppState {
                     .and_then(|profiles| PendingCopy::of(&profiles, *profile)),
                 _ => None,
             };
-            let Some(attempt) = state
-                .pointer
-                .flash_edits
-                .entry(key.clone())
-                .or_default()
-                .begin(copy)
-            else {
+            let edits = state.pointer.flash_edits.entry(key.clone()).or_default();
+            let begun = if matches!(edit, FlashProfileEdit::DpiModes(_)) {
+                edits.begin_modes()
+            } else {
+                edits.begin(copy)
+            };
+            let Some(attempt) = begun else {
                 debug!("a profile edit is in flight — this one dropped");
                 return;
             };
@@ -304,6 +300,31 @@ impl AppState {
         {
             self.persist_and_reload("flash profile copy");
         }
+    }
+
+    /// Whether the flash mouse `key` waits for a reading of DPI modes the
+    /// agent queued: its profiles are read again until one shows them.
+    #[must_use]
+    pub(crate) fn flash_modes_awaited(&self, key: &DeviceKey) -> bool {
+        self.pointer
+            .flash_edits
+            .get(key)
+            .is_some_and(super::flash_edit::FlashEdits::awaits_modes)
+    }
+
+    /// The flash mouse `key` took a DPI the agent saves to its played
+    /// profile: its DPI modes are read again, and no preset change is built
+    /// on the old ones until a reading shows the save.
+    pub(super) fn flash_dpi_saved(&mut self, key: &DeviceKey) {
+        if self.devices.record(key).and_then(flash_layout_of).is_none() {
+            return;
+        }
+        self.pointer
+            .flash_edits
+            .entry(key.clone())
+            .or_default()
+            .dpi_saved();
+        self.pointer.reads.refresh_flash_profiles(key);
     }
 
     /// The agent left: a copy it queued is decided by the next idle reading
@@ -490,6 +511,12 @@ fn active_memory(
             _ => OnboardMemory::Off,
         })
         .or(requested)
+}
+
+/// The binding layout of `record`'s mouse when its flash holds its bindings.
+fn flash_layout_of(record: &DeviceRecord) -> Option<&'static GamingLayout> {
+    GamingButtons::for_device(&record.model_key, record.capabilities.as_ref())
+        .and_then(GamingButtons::flash_layout)
 }
 
 #[cfg(test)]

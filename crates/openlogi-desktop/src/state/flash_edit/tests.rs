@@ -208,3 +208,74 @@ fn only_a_listed_profile_can_be_copied_from() {
         "an empty slot"
     );
 }
+
+#[test]
+fn a_change_of_dpi_modes_waits_for_a_reading_that_shows_it() {
+    let mut edits = FlashEdits::default();
+    let attempt = edits.begin_modes().expect("idle");
+    edits.answered(attempt, Ok(()));
+    assert!(edits.busy(), "the answer alone shows nothing");
+    assert!(edits.awaits_modes());
+
+    let idle = listing(&[2, 3, 4], &[5], FlashWrite::Idle);
+    read(&mut edits, &idle);
+    assert!(edits.busy(), "the first idle reading may predate the write");
+    read(&mut edits, &idle);
+    assert!(!edits.busy(), "the second began after the answer");
+}
+
+#[test]
+fn a_seen_modes_write_ends_on_the_idle_reading_after_it() {
+    let mut edits = FlashEdits::default();
+    edits.dpi_saved();
+    read(&mut edits, &listing(&[2, 3, 4], &[5], FlashWrite::Writing));
+    assert!(edits.busy());
+    read(&mut edits, &listing(&[2, 3, 4], &[5], FlashWrite::Idle));
+    assert!(!edits.busy());
+}
+
+#[test]
+fn a_failed_modes_write_frees_the_presets() {
+    let mut edits = FlashEdits::default();
+    edits.dpi_saved();
+    read(
+        &mut edits,
+        &listing(&[2, 3, 4], &[5], FlashWrite::Failed("gone".into())),
+    );
+    assert!(!edits.busy());
+}
+
+#[test]
+fn a_refused_modes_change_waits_for_nothing() {
+    let mut edits = FlashEdits::default();
+    let attempt = edits.begin_modes().expect("idle");
+    edits.answered(attempt, Err("refused".into()));
+    assert!(!edits.busy());
+    assert_eq!(edits.refusal(), Some("refused"));
+}
+
+#[test]
+fn a_modes_wait_restarts_when_the_agent_leaves() {
+    let mut edits = FlashEdits::default();
+    edits.dpi_saved();
+    let idle = listing(&[2, 3, 4], &[5], FlashWrite::Idle);
+    read(&mut edits, &idle);
+    edits.agent_left();
+    read(&mut edits, &idle);
+    assert!(
+        edits.busy(),
+        "a reconnect may hand back a reading from before"
+    );
+    read(&mut edits, &idle);
+    assert!(!edits.busy());
+}
+
+#[test]
+fn a_dpi_save_leaves_an_edit_in_flight_alone() {
+    let mut edits = FlashEdits::default();
+    let attempt = edits.begin(Some(copy_of_profile_2())).expect("idle");
+    edits.dpi_saved();
+    edits.answered(attempt, Ok(()));
+    assert!(!edits.awaits_modes(), "the copy's wait goes on");
+    assert!(edits.busy());
+}

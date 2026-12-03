@@ -1,6 +1,7 @@
 //! Where the profile edits the settings app asks of one flash mouse (the
 //! G700) stand: one at a time, from the click to the agent's answer and, for
-//! a copy, until the copy's page shows on the mouse. One state and one
+//! a copy, until the copy's page shows on the mouse, and for a change to the
+//! DPI modes, until a reading shows the mouse holds it. One state and one
 //! transition per event, so an answer or a reading that arrives late cannot
 //! undo a later edit.
 
@@ -56,12 +57,13 @@ enum State {
     #[default]
     Idle,
     /// An edit was sent and its answer has not come.
-    Submitting {
-        attempt: Attempt,
-        copy: Option<PendingCopy>,
-    },
+    Submitting { attempt: Attempt, then: AfterAnswer },
     /// The agent queued a copy; it waits for the copy's page to show.
     AwaitingCopy { copy: PendingCopy, end: CopyEnd },
+    /// The agent queued a change to the played profile's DPI modes; it waits
+    /// for a reading that shows them, as the next change is built on that
+    /// reading and replaces them whole.
+    AwaitingModes(ModesEnd),
     /// The agent refused the last edit, and why.
     Refused(String),
 }
@@ -81,6 +83,32 @@ enum CopyEnd {
     /// before it left, decides. One from before, which a reconnect may
     /// hand back while the fresh one is read, does not.
     AgentLeft { after: Option<Instant> },
+}
+
+/// What an accepted edit waits for once the agent answers it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AfterAnswer {
+    /// Nothing: the next reading shows it, and no edit is built on it.
+    Nothing,
+    /// The copy's page.
+    Copy(PendingCopy),
+    /// A reading of the DPI modes it wrote.
+    Modes,
+}
+
+/// Which idle reading ends the wait for DPI modes the agent queued.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ModesEnd {
+    /// No idle reading has come since the agent answered: one may have been
+    /// in flight from before, and show the modes the change replaces.
+    #[default]
+    Unseen,
+    /// One idle reading came, without the write showing. The next one began
+    /// after it, so after the answer: it shows the write queued or done.
+    IdleOnce,
+    /// A reading showed the write queued or running: the next idle one
+    /// comes after it.
+    Seen,
 }
 
 /// A copy that landed: the page it copied and the page it landed on.
@@ -104,13 +132,32 @@ impl FlashEdits {
     /// identity, or `None` while another edit is in flight: the settings app
     /// offers none then.
     pub(crate) fn begin(&mut self, copy: Option<PendingCopy>) -> Option<Attempt> {
+        self.start(copy.map_or(AfterAnswer::Nothing, AfterAnswer::Copy))
+    }
+
+    /// Start a change to the played profile's DPI modes, like [`Self::begin`].
+    pub(crate) fn begin_modes(&mut self) -> Option<Attempt> {
+        self.start(AfterAnswer::Modes)
+    }
+
+    fn start(&mut self, then: AfterAnswer) -> Option<Attempt> {
         if self.busy() {
             return None;
         }
         self.last += 1;
         let attempt = Attempt(self.last);
-        self.state = State::Submitting { attempt, copy };
+        self.state = State::Submitting { attempt, then };
         Some(attempt)
+    }
+
+    /// The mouse took a DPI the agent saves to its played profile's DPI
+    /// mode, a write the agent queues. Until a reading shows it, the modes
+    /// read before are stale, so no change built on them is offered. An edit
+    /// already in flight is left to end as it does.
+    pub(crate) fn dpi_saved(&mut self) {
+        if !self.busy() {
+            self.state = State::AwaitingModes(ModesEnd::Unseen);
+        }
     }
 
     /// The agent answered `attempt`, or it could not be sent (`Err`). An
@@ -118,7 +165,7 @@ impl FlashEdits {
     pub(crate) fn answered(&mut self, attempt: Attempt, result: Result<(), String>) {
         let State::Submitting {
             attempt: current,
-            copy,
+            then,
         } = &self.state
         else {
             return;
@@ -126,13 +173,14 @@ impl FlashEdits {
         if *current != attempt {
             return;
         }
-        self.state = match (result, copy.clone()) {
+        self.state = match (result, then.clone()) {
             (Err(error), _) => State::Refused(error),
-            (Ok(()), Some(copy)) => State::AwaitingCopy {
+            (Ok(()), AfterAnswer::Copy(copy)) => State::AwaitingCopy {
                 copy,
                 end: CopyEnd::Unseen,
             },
-            (Ok(()), None) => State::Idle,
+            (Ok(()), AfterAnswer::Modes) => State::AwaitingModes(ModesEnd::Unseen),
+            (Ok(()), AfterAnswer::Nothing) => State::Idle,
         };
     }
 
@@ -140,13 +188,18 @@ impl FlashEdits {
     /// ends a running one before it goes, so the first idle reading taken
     /// after this, from whichever agent answers next, says whether the copy
     /// landed.
+    ///
+    /// DPI modes it queued are waited for afresh: the reading a reconnect
+    /// hands back first may be one from before.
     pub(crate) fn agent_left(&mut self) {
-        if let State::AwaitingCopy { end, .. } = &mut self.state
-            && *end == CopyEnd::Unseen
-        {
-            *end = CopyEnd::AgentLeft {
-                after: self.last_read,
-            };
+        match &mut self.state {
+            State::AwaitingCopy { end, .. } if *end == CopyEnd::Unseen => {
+                *end = CopyEnd::AgentLeft {
+                    after: self.last_read,
+                };
+            }
+            State::AwaitingModes(end) => *end = ModesEnd::Unseen,
+            _ => {}
         }
     }
 
@@ -161,6 +214,18 @@ impl FlashEdits {
     ) -> Option<LandedCopy> {
         let fresh = |after: Option<Instant>| after.is_none_or(|after| read_at > after);
         self.last_read = self.last_read.max(Some(read_at));
+        if let State::AwaitingModes(end) = &mut self.state {
+            *end = match (&profiles.write, *end) {
+                (FlashWrite::Pending | FlashWrite::Writing, _) => ModesEnd::Seen,
+                (FlashWrite::Idle, ModesEnd::Unseen) => ModesEnd::IdleOnce,
+                (FlashWrite::Idle, ModesEnd::IdleOnce | ModesEnd::Seen)
+                | (FlashWrite::Failed(_), _) => {
+                    self.state = State::Idle;
+                    return None;
+                }
+            };
+            return None;
+        }
         let State::AwaitingCopy { copy, end } = &mut self.state else {
             return None;
         };
@@ -191,14 +256,21 @@ impl FlashEdits {
         }
     }
 
-    /// Whether an edit is in flight: sent and unanswered, or a copy that has
-    /// not shown yet.
+    /// Whether an edit is in flight: sent and unanswered, a copy that has
+    /// not shown yet, or DPI modes no reading shows yet.
     #[must_use]
     pub(crate) fn busy(&self) -> bool {
         matches!(
             self.state,
-            State::Submitting { .. } | State::AwaitingCopy { .. }
+            State::Submitting { .. } | State::AwaitingCopy { .. } | State::AwaitingModes(_)
         )
+    }
+
+    /// Whether it waits for a reading of DPI modes the agent queued, which
+    /// only another reading ends.
+    #[must_use]
+    pub(crate) fn awaits_modes(&self) -> bool {
+        matches!(self.state, State::AwaitingModes(_))
     }
 
     /// Why the agent refused the last edit.
