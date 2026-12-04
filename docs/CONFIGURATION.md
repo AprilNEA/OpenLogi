@@ -154,6 +154,12 @@ other generated keys. Do not substitute a model id such as `2b042`.
 Direct peripherals keyed as `unit:<hex>` or `serial:<s>` follow the usual
 schema-5 rule: the HID++ serial from `0x0003` wins when present. When it does
 not, a non-zero HID++ unit id keeps the `unit:` entry you already have.
+When Linux Bluetooth enumerates a device as vendor/product `0000:0000`, OpenLogi
+still opens it when the HID node carries a Logitech HID++ collection and
+assigns configuration after the firmware's unit id or serial is read. Pair the
+mouse in the OS Bluetooth settings first; see `docs/DECISIONS.md` for udev
+access on those nodes.
+
 OpenLogi only copies the host transport's stable serial (Bluetooth address,
 USB descriptor serial, and similar) into the inventory identity when the unit
 id is all zero, so reconnects that used to mint a new `unit:` key each time can

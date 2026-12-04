@@ -157,6 +157,21 @@ fn create_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
 }
 
+/// Whether this node is Logitech hardware the hook may manage.
+///
+/// A Bluetooth-direct node can report vendor 0: BlueZ does not forward the
+/// DIS plug-and-play ID into the uhid device it creates for HID-over-GATT
+/// peripherals
+/// (unmerged BlueZ series "Fix zero VID&PID on HoG initial connection"), so
+/// the evdev id is bus 5 with vendor/product 0. A zero-vendor node is only
+/// accepted when its name is one Logitech mice name themselves
+/// ("MX Master 3S", "MX Anywhere 3", "Lift for Mac", "Logitech …"), so
+/// foreign hardware with a broken Device Information Service is never grabbed.
+fn is_logitech_node(vendor_id: u32, name: Option<&str>) -> bool {
+    vendor_id == LOGITECH_VENDOR_ID
+        || (vendor_id == 0 && name.is_some_and(crate::logitech_like_product_name))
+}
+
 fn find_mouse_devices() -> Vec<(std::path::PathBuf, Device)> {
     evdev::enumerate()
         // Only Logitech mice: the hook exists to remap devices OpenLogi
@@ -164,7 +179,7 @@ fn find_mouse_devices() -> Vec<(std::path::PathBuf, Device)> {
         // events through the virtual device and apply foreign remaps to it.
         // `input_id().vendor()` is u16; crate::LOGITECH_VENDOR_ID is u32.
         .filter(|(path, d)| {
-            let ours = u32::from(d.input_id().vendor()) == LOGITECH_VENDOR_ID;
+            let ours = is_logitech_node(u32::from(d.input_id().vendor()), d.name());
             if !ours
                 && d.supported_keys()
                     .is_some_and(|keys| keys.contains(KeyCode::BTN_LEFT))
@@ -230,8 +245,10 @@ fn is_hookable_mouse(
     if name.is_some_and(uinput::is_own_device) {
         return false;
     }
-    // OpenLogi only remaps Logitech hardware — never grab foreign vendors.
-    if vendor_id != LOGITECH_VENDOR_ID {
+    // OpenLogi only remaps Logitech hardware — never grab foreign vendors
+    // (a zero-vendor Bluetooth node is accepted only on a Logitech-looking
+    // name; see [`is_logitech_node`]).
+    if !is_logitech_node(vendor_id, name) {
         return false;
     }
     // A mouse clicks and moves relatively; nothing else qualifies. This alone
@@ -540,14 +557,24 @@ fn dispatch(
 
 /// The device a grabbed mouse's events name as their source.
 ///
-/// Ids only. Every hooked device is a Logitech relative-pointer mouse (see
-/// `find_mouse_devices`), and without a name `source_is_remappable` stays
-/// true for all of them, as it was before button events named a device.
+/// Every hooked device is a Logitech relative-pointer mouse (see
+/// `find_mouse_devices`). The evdev name is carried so zero-vendor Bluetooth
+/// nodes still satisfy [`EventDevice::is_logitech`].
 fn event_source(device: &Device) -> EventDevice {
+    let vendor = u32::from(device.input_id().vendor());
+    let mut vendor_id = vendor;
+    let product_name = device.name().map(str::to_owned);
+    if vendor == 0
+        && product_name
+            .as_deref()
+            .is_some_and(crate::logitech_like_product_name)
+    {
+        vendor_id = LOGITECH_VENDOR_ID;
+    }
     EventDevice {
-        vendor_id: Some(u32::from(device.input_id().vendor())),
+        vendor_id: Some(vendor_id),
         product_id: Some(u32::from(device.input_id().product())),
-        product_name: None,
+        product_name,
     }
 }
 
@@ -1063,6 +1090,24 @@ mod tests {
     }
 
     #[test]
+    fn zero_vendor_logitech_name_is_hookable() {
+        let mut caps = Caps::mouse();
+        caps.vendor_id = 0;
+        for name in ["MX Master 3S", "Logitech Lift", "Lift for Mac"] {
+            caps.name = Some(name);
+            assert!(caps.is_hookable(), "{name} with vendor 0 must hook");
+        }
+    }
+
+    #[test]
+    fn zero_vendor_foreign_name_is_not_hookable() {
+        let mut caps = Caps::mouse();
+        caps.vendor_id = 0;
+        caps.name = Some("Generic Bluetooth Mouse");
+        assert!(!caps.is_hookable());
+    }
+
+    #[test]
     fn non_logitech_mouse_is_not_hookable() {
         let mut caps = Caps::mouse();
         caps.name = Some("Apple SPI Trackpad");
@@ -1196,6 +1241,16 @@ mod tests {
 
     /// A button names the device it was read from (#2158), and that name
     /// keeps every hooked device remappable, as an unnamed button was.
+    #[test]
+    fn zero_vendor_button_source_stays_remappable() {
+        let source = EventDevice {
+            vendor_id: Some(LOGITECH_VENDOR_ID),
+            product_id: Some(0),
+            product_name: Some("MX Master 3S".to_owned()),
+        };
+        assert!(crate::source_is_remappable(Some(&source)));
+    }
+
     #[test]
     fn dispatched_buttons_name_their_source_and_stay_remappable() {
         let source = EventDevice {

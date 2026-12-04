@@ -122,6 +122,35 @@ fn event_disposition_equality() {
     assert_ne!(EventDisposition::PassThrough, EventDisposition::Suppress);
 }
 
+/// Regression: Bluetooth HoG nodes with vendor id 0 are identified by name.
+/// Counter-proof: remove the `product_name` branch in `EventDevice::is_logitech`
+/// and the zero-vendor device is not remappable.
+#[test]
+fn zero_vendor_logitech_name_is_remappable_via_product_name() {
+    let hog_mouse = EventDevice {
+        vendor_id: Some(0),
+        product_id: Some(0),
+        product_name: Some("MX Master 3S".into()),
+    };
+    assert!(source_is_remappable(Some(&hog_mouse)));
+
+    let generic = EventDevice {
+        vendor_id: Some(0),
+        product_id: Some(0),
+        product_name: Some("Wireless Mouse".into()),
+    };
+    assert!(!source_is_remappable(Some(&generic)));
+}
+
+#[test]
+fn logitech_like_product_name_accepts_logi_prefix() {
+    use crate::logitech_like_product_name;
+
+    assert!(logitech_like_product_name("Logi MX Keys"));
+    assert!(logitech_like_product_name("logitech bluetooth mouse"));
+    assert!(!logitech_like_product_name("Wireless Mouse"));
+}
+
 /// Remap policy is fail-closed: only known Logitech non-trackpad sources.
 #[test]
 fn source_is_remappable_policy() {

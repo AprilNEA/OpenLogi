@@ -327,13 +327,18 @@ pub(crate) fn watch_nodes()
     HID_BACKEND.watch().map_err(backend_error)
 }
 
-/// The vendor ids of the devices behind the node `id` names, or `None` when it
-/// could not be queried.
-pub(crate) async fn node_vendor_ids(
-    id: &async_hid::DeviceId,
-) -> Option<impl Iterator<Item = u16> + use<>> {
+/// Whether a node's arrival should trigger a Logitech rescan, or `None` when
+/// the node could not be queried.
+///
+/// Matches [`NativeBackend::refresh`]: Logitech's vendor id, or a zero-vendor
+/// node only when it carries a HID++ collection (BlueZ HoG before DIS ids).
+pub(crate) async fn node_arrival_concerns_logitech(id: &async_hid::DeviceId) -> Option<bool> {
     match HID_BACKEND.query_devices(id).await {
-        Ok(devices) => Some(devices.map(|device| device.vendor_id)),
+        Ok(devices) => Some(
+            devices
+                .into_iter()
+                .any(|device| device.vendor_id == LOGITECH_VENDOR_ID || is_hidpp_node(&device)),
+        ),
         Err(error) => {
             debug!(%error, "arriving HID node could not be queried");
             None
@@ -386,6 +391,16 @@ pub(crate) fn is_hidpp_node(device: &async_hid::Device) -> bool {
 /// Litra Glow intentionally uses the same BLE usage collection as Logitech
 /// HID++ peripherals, so the full product/usage tuple must be excluded here;
 /// the collection itself remains a valid HID++ candidate for other products.
+///
+/// A zero vendor id is also accepted: BlueZ does not forward the DIS
+/// plug-and-play ID
+/// into the uhid device it creates for HID-over-GATT peripherals, so a
+/// Bluetooth-direct Logitech node can enumerate as `0005:0000:0000` (bus 5,
+/// no VID/PID) — see the unmerged BlueZ series "Fix zero VID&PID on HoG
+/// initial connection". The Logitech HID++ vendor collections matched below
+/// are specific enough on their own: no other vendor exposes `0xFF43`
+/// collections with these usages, so a zero-vendor node carrying one is
+/// treated as Logitech rather than dropped.
 fn is_hidpp_candidate(
     vendor_id: u16,
     product_id: u16,
@@ -393,7 +408,7 @@ fn is_hidpp_candidate(
     usage_id: u16,
     receiver_child: bool,
 ) -> bool {
-    vendor_id == LOGITECH_VENDOR_ID
+    (vendor_id == LOGITECH_VENDOR_ID || vendor_id == 0)
         && is_hidpp_long_collection(usage_page, usage_id)
         && !matches_litra(vendor_id, product_id, usage_page, usage_id)
         && !receiver_child

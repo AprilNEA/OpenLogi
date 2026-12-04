@@ -12,6 +12,8 @@ use std::sync::Arc;
 
 use hidpp::{
     channel::HidppChannel,
+    device::Device,
+    feature::device_information::DeviceInformationFeature,
     receiver::{self, Receiver},
 };
 
@@ -26,6 +28,45 @@ use tracing::{debug, warn};
 use crate::backend::{BackendError, HidBackend, NodeInfo};
 use crate::host_lock::{RECEIVER_REGISTER_TIMEOUT, lock_receiver_registers};
 use crate::write::WriteError;
+
+/// Whether an enumerated node answers a [`DeviceRoute::Direct`] lookup.
+fn direct_node_matches_route(node: &NodeInfo, vendor_id: u16, product_id: u16) -> bool {
+    if node.vendor_id == vendor_id && node.product_id == product_id {
+        return true;
+    }
+    // BlueZ HoG: the HID node stays at 0:0 while inventory routes use probed
+    // model PIDs (see `direct_receiver_hid_ids`). Only match when the route
+    // names Logitech with a concrete product id.
+    node.vendor_id == 0
+        && node.product_id == 0
+        && vendor_id == LOGITECH_VENDOR_ID
+        && product_id != 0
+}
+
+fn direct_model_ids_match_product(model_ids: [u16; 3], product_id: u16) -> bool {
+    model_ids.contains(&product_id)
+}
+
+/// After a channel is open on a BlueZ zero-enumeration node, confirm the device
+/// behind it reports the model PID the route names.
+async fn direct_channel_reports_product(channel: Arc<HidppChannel>, product_id: u16) -> bool {
+    let Ok(device) = Device::new(channel, DIRECT_DEVICE_INDEX).await else {
+        return false;
+    };
+    let Some(feature) = device.get_feature::<DeviceInformationFeature>() else {
+        return false;
+    };
+    match feature.get_device_info().await {
+        Ok(info) => direct_model_ids_match_product(info.model_id, product_id),
+        Err(error) => {
+            debug!(
+                ?error,
+                "DeviceInformation read failed during direct route match"
+            );
+            false
+        }
+    }
+}
 
 /// Enumerate HID++ candidates and open the channel that reaches `route`.
 ///
@@ -58,7 +99,7 @@ pub(crate) async fn open_route_channel(
             vendor_id,
             product_id,
         } = route
-            && (node.vendor_id != *vendor_id || node.product_id != *product_id)
+            && !direct_node_matches_route(&node, *vendor_id, *product_id)
         {
             continue;
         }
@@ -99,7 +140,20 @@ pub(crate) async fn open_route_channel(
                     return Ok(Some(channel));
                 }
             }
-            DeviceRoute::Direct { .. } => return Ok(Some(channel)),
+            DeviceRoute::Direct {
+                vendor_id,
+                product_id,
+            } => {
+                if node.vendor_id == 0
+                    && node.product_id == 0
+                    && *vendor_id == LOGITECH_VENDOR_ID
+                    && *product_id != 0
+                    && !direct_channel_reports_product(Arc::clone(&channel), *product_id).await
+                {
+                    continue;
+                }
+                return Ok(Some(channel));
+            }
             DeviceRoute::RawHid { .. } => unreachable!("raw HID route entered HID++ channel path"),
         }
     }
@@ -143,4 +197,55 @@ pub(crate) async fn find_raw_route_node(
         matched = Some(node);
     }
     Ok(matched)
+}
+
+#[cfg(test)]
+mod direct_route_tests {
+    use openlogi_device_registry::LOGITECH_VENDOR_ID;
+
+    use crate::backend::NodeInfo;
+
+    use super::direct_node_matches_route;
+
+    fn zero_hog_node(name: &str) -> NodeInfo {
+        NodeInfo {
+            id: crate::backend::NodeId::from(format!("node-{name}")),
+            vendor_id: 0,
+            product_id: 0,
+            usage_page: 0xff43,
+            usage_id: 0x0202,
+            name: name.into(),
+            manufacturer: None,
+            serial_number: None,
+        }
+    }
+
+    // Zero-enumeration nodes are channel-open candidates for every probed
+    // direct route; `direct_channel_reports_product` picks the right device.
+    #[test]
+    fn zero_enumeration_nodes_are_direct_route_candidates_until_device_info() {
+        let mouse_node = zero_hog_node("MX Master 3S");
+        assert!(direct_node_matches_route(
+            &mouse_node,
+            LOGITECH_VENDOR_ID,
+            0xb034
+        ));
+        assert!(direct_node_matches_route(
+            &mouse_node,
+            LOGITECH_VENDOR_ID,
+            0x407c
+        ));
+    }
+
+    #[test]
+    fn direct_model_ids_match_product_disambiguates_zero_enumeration_routes() {
+        assert!(super::direct_model_ids_match_product(
+            [0xb034, 0, 0],
+            0xb034
+        ));
+        assert!(!super::direct_model_ids_match_product(
+            [0xb034, 0, 0],
+            0x407c
+        ));
+    }
 }

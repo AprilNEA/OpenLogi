@@ -15,8 +15,38 @@ use hidpp::register::battery::{
     ChargeReading, ChargingState as HidppRegisterChargingState, StatusLevel as HidppStatusLevel,
     StatusReading,
 };
-use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind};
+use openlogi_core::device::{
+    BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind, DeviceModelInfo,
+};
+use openlogi_device_registry::LOGITECH_VENDOR_ID;
 use openlogi_device_registry::keypad::find_keypad;
+
+/// HID vendor/product ids published for a direct device route.
+///
+/// BlueZ HoG nodes enumerate as `0005:0000:0000` until the host forwards DIS
+/// PnP ids. After a successful probe, the firmware's per-transport model PIDs
+/// disambiguate otherwise identical enumeration tuples.
+pub(crate) fn direct_receiver_hid_ids(
+    node_vendor: u16,
+    node_product: u16,
+    model: Option<&DeviceModelInfo>,
+) -> (u16, u16) {
+    if node_vendor == LOGITECH_VENDOR_ID {
+        return (node_vendor, node_product);
+    }
+    if node_vendor != 0 || node_product != 0 {
+        return (node_vendor, node_product);
+    }
+    let Some(model) = model else {
+        return (node_vendor, node_product);
+    };
+    let product_id = model.model_ids.into_iter().find(|id| *id != 0).unwrap_or(0);
+    if product_id == 0 {
+        (node_vendor, node_product)
+    } else {
+        (LOGITECH_VENDOR_ID, product_id)
+    }
+}
 
 /// Trim NUL padding and whitespace from a `DeviceInformation` serial; an
 /// all-padding serial collapses to `None`.
@@ -705,6 +735,75 @@ mod tests {
             .ok()
             .map(map_legacy_battery_status);
         assert_eq!(mapped, Some(BatteryStatus::Unknown));
+    }
+
+    #[test]
+    fn direct_receiver_hid_ids_backfills_zero_enumeration_from_model() {
+        use openlogi_core::device::{DeviceInventory, DeviceModelInfo, DeviceTransports};
+        use openlogi_core::hid::route::{DIRECT_DEVICE_INDEX, DeviceRoute};
+        use openlogi_device_registry::LOGITECH_VENDOR_ID;
+
+        use super::direct_receiver_hid_ids;
+        use openlogi_core::device::ReceiverInfo;
+
+        assert_eq!(
+            direct_receiver_hid_ids(0x046d, 0xb034, None),
+            (0x046d, 0xb034)
+        );
+        let model = DeviceModelInfo {
+            entity_count: 1,
+            serial_number: None,
+            unit_id: [0xfc, 0, 0, 0],
+            transports: DeviceTransports {
+                bluetooth: true,
+                ..DeviceTransports::default()
+            },
+            model_ids: [0xb034, 0, 0],
+            extended_model_id: 0x0b,
+        };
+        assert_eq!(
+            direct_receiver_hid_ids(0, 0, Some(&model)),
+            (LOGITECH_VENDOR_ID, 0xb034)
+        );
+        let keyboard = DeviceModelInfo {
+            entity_count: 1,
+            serial_number: None,
+            unit_id: [0x12, 0, 0, 0],
+            transports: DeviceTransports {
+                bluetooth: true,
+                ..DeviceTransports::default()
+            },
+            model_ids: [0x407c, 0, 0],
+            extended_model_id: 0x0b,
+        };
+        assert_eq!(
+            direct_receiver_hid_ids(0, 0, Some(&keyboard)),
+            (LOGITECH_VENDOR_ID, 0x407c)
+        );
+
+        let mouse_inv = DeviceInventory {
+            receiver: ReceiverInfo {
+                name: "mouse".into(),
+                vendor_id: LOGITECH_VENDOR_ID,
+                product_id: 0xb034,
+                unique_id: None,
+            },
+            paired: vec![],
+        };
+        let keyboard_inv = DeviceInventory {
+            receiver: ReceiverInfo {
+                name: "keyboard".into(),
+                vendor_id: LOGITECH_VENDOR_ID,
+                product_id: 0x407c,
+                unique_id: None,
+            },
+            paired: vec![],
+        };
+        let mouse_route =
+            DeviceRoute::for_slot(&mouse_inv, DIRECT_DEVICE_INDEX).expect("mouse route");
+        let keyboard_route =
+            DeviceRoute::for_slot(&keyboard_inv, DIRECT_DEVICE_INDEX).expect("keyboard route");
+        assert_ne!(mouse_route, keyboard_route);
     }
 
     #[test]
