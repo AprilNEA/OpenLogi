@@ -210,16 +210,20 @@ impl RgbEngine {
             .await?;
         scope.check()?;
         let fresh = !previous.control.contains(SwControlFlags::ALL_CLUSTERS);
+        // Power-mode control and both activity events let the firmware dim the
+        // lighting when idle while the host wakes it on the next key press (see
+        // `wake`). The claim sends them even when it finds the clusters held.
+        let claim = previous.control | SwControlFlags::ALL_CLUSTERS | SwControlFlags::POWER_MODES;
+        let events = previous.events
+            | EventsNotificationFlags::USER_ACTIVITY
+            | EventsNotificationFlags::NO_USER_ACTIVITY_TIMEOUT;
 
         // Recovery is owed from BEFORE sending the claim: losing its reply does
         // not mean firmware ignored it. The owner retains this future until all
         // submitted native writes and any compensation finish; no async Drop task.
         let result = async {
             feature
-                .set_sw_control(
-                    previous.control | SwControlFlags::ALL_CLUSTERS,
-                    previous.events,
-                )
+                .set_sw_control(claim, events)
                 .await
                 .map_err(classify)?;
             body(fresh).await?;
@@ -303,7 +307,7 @@ pub(super) async fn release(
     Ok(())
 }
 
-async fn device(channel: &Arc<HidppChannel>, index: u8) -> Result<Device, WriteError> {
+pub(super) async fn device(channel: &Arc<HidppChannel>, index: u8) -> Result<Device, WriteError> {
     Device::new(Arc::clone(channel), index)
         .await
         .map_err(|_| WriteError::DeviceUnreachable { index })
@@ -347,7 +351,7 @@ async fn discover(
     Ok((statics, complete))
 }
 
-fn classify(error: Hidpp20Error) -> WriteError {
+pub(super) fn classify(error: Hidpp20Error) -> WriteError {
     match error {
         Hidpp20Error::Channel(ChannelError::Timeout) => WriteError::RequestTimedOut {
             operation: HidppOperation::Lighting,

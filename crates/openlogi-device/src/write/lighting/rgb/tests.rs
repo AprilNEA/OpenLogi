@@ -38,8 +38,13 @@ async fn device(
 
 // Nonzero pre-existing control/event flags catch restoring zero, clearing
 // unrelated bits on claim, or mistakenly treating the claim as the snapshot.
+// The claim adds cluster and power-mode control and both activity events.
 const PREVIOUS: [u8; 3] = [1, 0x82, 0x45];
-const CLAIM: [u8; 3] = [1, 0x83, 0x45];
+const CLAIM: [u8; 3] = [1, 0x83, 0x47];
+/// The release clears only cluster control from the recorded flags.
+const RELEASE: [u8; 3] = PREVIOUS;
+/// The control flags [`held`] reports: the snapshot with the clusters held.
+const HELD: u8 = PREVIOUS[1] | 1;
 
 fn is_control(request: &[u8], payload: [u8; 3]) -> bool {
     request[2] == 8 && request[3] >> 4 == 5 && request[4..7] == payload
@@ -122,6 +127,21 @@ fn partial(empty: bool) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'st
             if !empty && request[4..6] == [1, 0] {
                 reply[6..8].copy_from_slice(&2u16.to_be_bytes());
             }
+        }
+        Some(reply)
+    }
+}
+
+/// `respond`, but `manageSwControl` reads `control` and `events`.
+fn reporting(
+    respond: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static,
+    control: u8,
+    events: u8,
+) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
+    move |request| {
+        let mut reply = respond(request)?;
+        if request[2] == 8 && request[3] >> 4 == 5 && request[4] == 0 {
+            reply[5..7].copy_from_slice(&[control, events]);
         }
         Some(reply)
     }
@@ -224,7 +244,7 @@ async fn rgb_per_key_paints_under_a_compensated_claim_with_a_static_base() {
 async fn rgb_per_key_under_held_control_paints_once() {
     let (shared, handle) = device(held(partial(false))).await;
     let lease = write().apply_on(&shared, || false, || true).await.unwrap();
-    assert_eq!(lease, Some(self::lease(CLAIM[1], Some(UNIT))));
+    assert_eq!(lease, Some(self::lease(HELD, Some(UNIT))));
     let reports = handle.written_reports();
     assert_eq!(control_writes(&reports), [CLAIM.as_slice()]);
     assert_eq!(reports.iter().filter(|r| is_paint(r)).count(), 1);
@@ -352,6 +372,48 @@ async fn rgb_partial_engine_without_per_key_falls_back_before_claiming() {
 }
 
 #[tokio::test]
+async fn rgb_claim_takes_power_modes_and_both_activity_events() {
+    // Without power-mode control and the activity events, the G915 TKL stays
+    // dark after its idle timeouts. Only a claim that took the clusters from
+    // the firmware replays the first per-key frame.
+    for (control, events, paints) in [(0x00, 0x00, 2), (0x01, 0x00, 1), (0x03, 0x06, 1)] {
+        let (shared, handle) = device(reporting(partial(false), control, events)).await;
+        write().apply_on(&shared, || false, || true).await.unwrap();
+        let reports = handle.written_reports();
+        assert_eq!(
+            control_writes(&reports),
+            [[1, 0x03, 0x06].as_slice()],
+            "control {control:#04x}"
+        );
+        assert_eq!(
+            reports.iter().filter(|r| is_paint(r)).count(),
+            paints,
+            "control {control:#04x}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn rgb_failure_after_the_claim_restores_a_stale_power_mode_claim() {
+    let respond = reporting(partial(false), 0x02, 0x06);
+    let (shared, handle) = device(move |request| {
+        if is_paint(request) {
+            return Some(feature_error(request, 9));
+        }
+        respond(request)
+    })
+    .await;
+    write()
+        .apply_on(&shared, || false, || true)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        control_writes(&handle.written_reports()),
+        [[1, 0x03, 0x06].as_slice(), [1, 0x02, 0x06].as_slice()]
+    );
+}
+
+#[tokio::test]
 async fn rgb_release_clears_only_cluster_control_and_keeps_the_events() {
     for already_held in [false, true] {
         let (shared, handle) = if already_held {
@@ -365,14 +427,14 @@ async fn rgb_release_clears_only_cluster_control_and_keeps_the_events() {
             .unwrap()
             .unwrap();
         // Every write identifies the device, held control or not.
-        let previous = if already_held { CLAIM[1] } else { PREVIOUS[1] };
+        let previous = if already_held { HELD } else { PREVIOUS[1] };
         assert_eq!(lease, self::lease(previous, Some(UNIT)));
 
         release_rgb_control(&shared, lease, || true).await.unwrap();
         let reports = handle.written_reports();
         assert_eq!(
             control_writes(&reports),
-            [CLAIM.as_slice(), PREVIOUS.as_slice()],
+            [CLAIM.as_slice(), RELEASE.as_slice()],
             "a lease taken over a stale claim still hands the clusters back"
         );
     }
@@ -608,7 +670,7 @@ async fn rgb_held_writes_identify_the_device_they_reached() {
         .unwrap()
         .unwrap();
 
-    assert_eq!(lease, self::lease(CLAIM[1], Some(OTHER_UNIT)));
+    assert_eq!(lease, self::lease(HELD, Some(OTHER_UNIT)));
     assert_eq!(
         handle
             .written_reports()
@@ -624,7 +686,7 @@ async fn rgb_held_writes_identify_the_device_they_reached() {
     release_rgb_control(&shared, lease, || true).await.unwrap();
     assert_eq!(
         control_writes(&handle.written_reports()),
-        [CLAIM.as_slice(), PREVIOUS.as_slice()]
+        [CLAIM.as_slice(), RELEASE.as_slice()]
     );
 }
 
@@ -643,7 +705,7 @@ async fn rgb_without_device_information_claims_and_releases_unchecked() {
     release_rgb_control(&shared, lease, || true).await.unwrap();
     assert_eq!(
         control_writes(&handle.written_reports()),
-        [CLAIM.as_slice(), PREVIOUS.as_slice()]
+        [CLAIM.as_slice(), RELEASE.as_slice()]
     );
 }
 

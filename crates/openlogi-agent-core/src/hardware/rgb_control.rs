@@ -119,13 +119,16 @@ impl<B: PartialEq, L: Claim> WriteTicket<'_, B, L> {
     /// write goes through, so dropping a route's lease when a snapshot shows
     /// its device gone could erase a claim already taken on its replacement.
     /// The release checks the device instead.
-    pub(crate) fn record(self, route: &DeviceRoute, binding: B, lease: L) {
+    ///
+    /// Returns whether `lease` was stored: `false` when it continues the
+    /// recorded claim.
+    pub(crate) fn record(self, route: &DeviceRoute, binding: B, lease: L) -> bool {
         let mut held = self.leases.lock();
         let key = route.to_string();
-        if held
+        let new = held
             .get(&key)
-            .is_none_or(|held| held.binding != binding || !lease.continues(&held.lease))
-        {
+            .is_none_or(|held| held.binding != binding || !lease.continues(&held.lease));
+        if new {
             held.insert(
                 key,
                 Held {
@@ -135,6 +138,7 @@ impl<B: PartialEq, L: Claim> WriteTicket<'_, B, L> {
                 },
             );
         }
+        new
     }
 }
 
@@ -173,21 +177,22 @@ mod tests {
         leases
     }
 
-    fn record(leases: &Leases<u8, Lease>, slot: u8, connection: u8, lease: Lease) {
+    fn record(leases: &Leases<u8, Lease>, slot: u8, connection: u8, lease: Lease) -> bool {
         leases
             .admit()
             .unwrap()
-            .record(&route(slot), connection, lease);
+            .record(&route(slot), connection, lease)
     }
 
     #[tokio::test(start_paused = true)]
     async fn keeps_the_first_lease_per_connection_and_replaces_another_connection() {
         let leases = Leases::default();
-        record(&leases, 1, 1, Lease(0x82, Some(7)));
-        record(&leases, 1, 1, Lease(0x83, Some(7)));
-        record(&leases, 1, 1, Lease(0x84, Some(7)));
-        record(&leases, 2, 1, Lease(0x84, None));
-        record(&leases, 2, 2, Lease(0x85, None));
+        // Only a stored lease starts a wake listener.
+        assert!(record(&leases, 1, 1, Lease(0x82, Some(7))));
+        assert!(!record(&leases, 1, 1, Lease(0x83, Some(7))));
+        assert!(!record(&leases, 1, 1, Lease(0x84, Some(7))));
+        assert!(record(&leases, 2, 1, Lease(0x84, None)));
+        assert!(record(&leases, 2, 2, Lease(0x85, None)));
 
         let closed = sorted(leases.close(Instant::now()).await);
         assert_eq!(

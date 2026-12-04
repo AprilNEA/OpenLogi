@@ -44,6 +44,7 @@ mod context;
 mod disable_keys;
 mod light;
 mod rgb_control;
+mod rgb_wake;
 mod write_order;
 
 pub use context::HardwareContext;
@@ -516,8 +517,20 @@ impl DeviceOp {
                     || device_io.allows_io() && registry.is_current(&channel),
                 )
                 .await?;
-            if let Some(lease) = lease {
-                ticket.record(&route, channel.downgrade(), lease);
+            // A new lease means a new claim on this connection, so it gets its own
+            // wake listener; a lease that continues the claim keeps the first one.
+            if let Some(lease) = lease
+                && ticket.record(&route, channel.downgrade(), lease)
+            {
+                rgb_wake::spawn(
+                    &route,
+                    channel,
+                    rgb_wake::WakeAccess {
+                        registry,
+                        receiver_access,
+                        device_io,
+                    },
+                );
             }
             Ok(())
         })
