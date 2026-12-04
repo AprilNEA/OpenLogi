@@ -31,27 +31,73 @@ struct Started {
     at: Instant,
 }
 
-/// The remembered start windows, by lower-case executable name, and whether
-/// a watcher thread is keeping them current.
-#[derive(Default)]
-struct StartWindows {
-    windows: HashMap<String, Started>,
-    watched: bool,
+/// The remembered start windows, by lower-case executable name. While any
+/// is remembered one watcher thread keeps them current; every transition
+/// goes through the methods below.
+#[derive(Debug, Default)]
+enum StartWindows {
+    /// Nothing remembered and no watcher running.
+    #[default]
+    Idle,
+    /// A watcher runs. Its map may be empty until its next look, when it
+    /// ends.
+    Watching(HashMap<String, Started>),
 }
 
 impl StartWindows {
-    /// Drop each window whose recording ended, or never began within
-    /// [`START_GRACE`]. A recording ended by keyboard or by the application
-    /// itself is not this toggle's to end in that window any more; a later
-    /// one may run in another window.
-    fn prune(&mut self, recording: &[String], now: Instant) {
-        self.windows.retain(|exe, started| {
-            if recording.contains(exe) {
-                started.seen = true;
-                return true;
+    /// Remember `started` for `exe`. Answers whether a watcher must be
+    /// started for it; one already running takes it over.
+    fn remember(&mut self, exe: String, started: Started) -> bool {
+        match self {
+            Self::Idle => {
+                *self = Self::Watching(HashMap::from([(exe, started)]));
+                true
             }
-            !started.seen && now.saturating_duration_since(started.at) < START_GRACE
-        });
+            Self::Watching(windows) => {
+                windows.insert(exe, started);
+                false
+            }
+        }
+    }
+
+    /// Take the window `exe`'s dictation started in, if one is remembered.
+    fn take(&mut self, exe: &str) -> Option<PointerTarget> {
+        match self {
+            Self::Idle => None,
+            Self::Watching(windows) => windows.remove(exe).map(|started| started.window),
+        }
+    }
+
+    /// The watcher's look at the microphone: `recording` is `None` when it
+    /// could not be read. Drops each window whose recording ended, or never
+    /// began within [`START_GRACE`]: a recording ended by keyboard or by the
+    /// application itself is not this toggle's to end in that window any
+    /// more, and a later one may run in another window. Answers whether the
+    /// watcher keeps running; once nothing is left it ends.
+    fn look(&mut self, recording: Option<&[String]>, now: Instant) -> bool {
+        let Self::Watching(windows) = self else {
+            return false;
+        };
+        if let Some(recording) = recording {
+            windows.retain(|exe, started| {
+                if recording.contains(exe) {
+                    started.seen = true;
+                    return true;
+                }
+                !started.seen && now.saturating_duration_since(started.at) < START_GRACE
+            });
+        }
+        if windows.is_empty() {
+            *self = Self::Idle;
+            return false;
+        }
+        true
+    }
+
+    /// The watcher could not be started: nothing remembered can be kept
+    /// current, so nothing stays remembered.
+    fn watcher_failed(&mut self) {
+        *self = Self::Idle;
     }
 }
 
@@ -110,12 +156,9 @@ impl DictationToggles {
         self.started.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Keep the remembered windows current from a thread of its own, which
-    /// ends once none is left.
+    /// Start the thread that keeps the remembered windows current; it ends
+    /// once none is left.
     fn watch(&self) {
-        if std::mem::replace(&mut self.start_windows().watched, true) {
-            return;
-        }
         let started = Arc::clone(&self.started);
         let spawned = thread::Builder::new()
             .name("openlogi-dictation".into())
@@ -124,20 +167,14 @@ impl DictationToggles {
                     thread::sleep(WATCH_INTERVAL);
                     let recording = openlogi_hook::recording_applications();
                     let mut windows = started.lock().unwrap_or_else(PoisonError::into_inner);
-                    if let Some(recording) = recording {
-                        windows.prune(&recording, Instant::now());
-                    }
-                    if windows.windows.is_empty() {
-                        windows.watched = false;
+                    if !windows.look(recording.as_deref(), Instant::now()) {
                         return;
                     }
                 }
             });
         if let Err(error) = spawned {
             warn!(%error, "could not watch the dictation windows — start windows are not remembered");
-            let mut windows = self.start_windows();
-            windows.windows.clear();
-            windows.watched = false;
+            self.start_windows().watcher_failed();
         }
     }
 
@@ -192,11 +229,7 @@ impl DictationToggles {
         };
         let exe = app.exe.to_lowercase();
         if app.focus {
-            let started_in = self
-                .start_windows()
-                .windows
-                .remove(&exe)
-                .map(|started| started.window);
+            let started_in = self.start_windows().take(&exe);
             let focused = started_in.is_some_and(|window| desktop.focus(window))
                 || desktop
                     .top_window_of(&exe)
@@ -212,7 +245,8 @@ impl DictationToggles {
     }
 
     /// Remember, as of `now`, the foreground window of each application
-    /// whose dictation the press may have started. Answers whether any was.
+    /// whose dictation the press may have started. Answers whether a watcher
+    /// must be started for them.
     fn started_on(
         &mut self,
         desktop: &mut impl Desktop,
@@ -223,7 +257,7 @@ impl DictationToggles {
         let Some(toggle) = self.toggle_for(control, action) else {
             return false;
         };
-        let mut remembered = false;
+        let mut needs_watcher = false;
         for app in toggle.apps.iter().filter(|app| app.focus) {
             let exe = app.exe.to_lowercase();
             if let Some(window) = desktop.foreground_window_of(&exe) {
@@ -232,11 +266,10 @@ impl DictationToggles {
                     seen: false,
                     at: now,
                 };
-                self.start_windows().windows.insert(exe, started);
-                remembered = true;
+                needs_watcher |= self.start_windows().remember(exe, started);
             }
         }
-        remembered
+        needs_watcher
     }
 }
 
@@ -365,7 +398,7 @@ mod tests {
     #[test]
     fn a_closed_or_unknown_start_window_falls_back_to_the_topmost_one() {
         let remembered = toggles();
-        remembered.start_windows().windows.insert(
+        remembered.start_windows().remember(
             "claude.exe".into(),
             Started {
                 window: FIRST,
@@ -430,8 +463,8 @@ mod tests {
         };
         assert!(toggles.started_on(&mut desktop, &haptic(), &shortcut("Ctrl+D"), start));
         let claude = ["claude.exe".to_owned()];
-        toggles.start_windows().prune(&claude, start);
-        toggles.start_windows().prune(&[], start);
+        assert!(toggles.start_windows().look(Some(&claude[..]), start));
+        assert!(!toggles.start_windows().look(Some(&[][..]), start));
         let mut desktop = Fake {
             top: Some(SECOND),
             ..recording("claude.exe")
@@ -449,9 +482,71 @@ mod tests {
             ..Fake::default()
         };
         toggles.started_on(&mut desktop, &haptic(), &shortcut("Ctrl+D"), start);
-        toggles.start_windows().prune(&[], start + START_GRACE / 2);
-        assert!(toggles.start_windows().windows.contains_key("claude.exe"));
-        toggles.start_windows().prune(&[], start + START_GRACE);
-        assert!(toggles.start_windows().windows.is_empty());
+        assert!(
+            toggles
+                .start_windows()
+                .look(Some(&[][..]), start + START_GRACE / 2)
+        );
+        assert!(
+            !toggles
+                .start_windows()
+                .look(Some(&[][..]), start + START_GRACE)
+        );
+        assert!(matches!(*toggles.start_windows(), StartWindows::Idle));
+    }
+
+    fn started_at(window: PointerTarget, at: Instant) -> Started {
+        Started {
+            window,
+            seen: false,
+            at,
+        }
+    }
+
+    #[test]
+    fn dictation_watcher_state_boundary() {
+        let now = Instant::now();
+        let mut windows = StartWindows::Idle;
+        assert!(
+            !windows.look(Some(&[][..]), now),
+            "no watcher runs for nothing"
+        );
+        assert_eq!(windows.take("claude.exe"), None);
+
+        assert!(
+            windows.remember("claude.exe".into(), started_at(FIRST, now)),
+            "the first window starts a watcher"
+        );
+        assert!(
+            !windows.remember("handy.exe".into(), started_at(SECOND, now)),
+            "a running watcher takes a later window over"
+        );
+        assert!(
+            windows.look(None, now + START_GRACE),
+            "an unread microphone drops nothing"
+        );
+        assert_eq!(windows.take("claude.exe"), Some(FIRST));
+        assert_eq!(windows.take("handy.exe"), Some(SECOND));
+        assert!(
+            !windows.remember("claude.exe".into(), started_at(FIRST, now)),
+            "an emptied map keeps its watcher until it looks"
+        );
+        assert_eq!(windows.take("claude.exe"), Some(FIRST));
+        assert!(
+            !windows.look(None, now),
+            "the watcher ends once nothing is left"
+        );
+        assert!(matches!(windows, StartWindows::Idle));
+
+        assert!(windows.remember("claude.exe".into(), started_at(FIRST, now)));
+        windows.watcher_failed();
+        assert!(
+            matches!(windows, StartWindows::Idle),
+            "a failed watcher start forgets the window"
+        );
+        assert!(
+            windows.remember("claude.exe".into(), started_at(FIRST, now)),
+            "the next press tries to start a watcher again"
+        );
     }
 }
