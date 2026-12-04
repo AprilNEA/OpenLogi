@@ -749,14 +749,15 @@ fn gshift_layer_roundtrips_and_needs_host_mode() {
 }
 
 #[test]
-fn control_bindings_roundtrip_without_replacing_plain_clicks() {
+fn modifier_bindings_roundtrip_without_replacing_plain_clicks() {
     let mut cfg = Config::default();
     cfg.set_binding("mouse", ButtonId::Back, Binding::Single(Action::Copy));
-    cfg.devices
-        .entry("mouse".into())
-        .or_default()
-        .control_bindings
-        .insert(ButtonId::Back, Action::ScrollDown);
+    cfg.set_mouse_modifier_binding(
+        "mouse",
+        crate::config::MouseModifier::Control,
+        ButtonId::Back,
+        Some(Action::ScrollDown),
+    );
     cfg.set_mouse_modifier_binding(
         "mouse",
         crate::config::MouseModifier::Command,
@@ -817,6 +818,22 @@ fn control_bindings_roundtrip_without_replacing_plain_clicks() {
             .and_then(|bindings| bindings.get(&ButtonId::Forward)),
         Some(&Action::Undo)
     );
+}
+
+#[test]
+fn legacy_modifier_tables_migrate_to_one_modifier_map() {
+    let loaded: Config =
+        toml::from_str("schema_version = 11\n[devices.mouse.control_bindings]\nBack = \"Copy\"\n")
+            .expect("dev-build modifier table loads");
+    assert_eq!(
+        loaded
+            .mouse_modifier_overrides("mouse", crate::config::MouseModifier::Control)
+            .and_then(|map| map.get(&ButtonId::Back)),
+        Some(&Action::Copy)
+    );
+    let saved = toml::to_string(&loaded).expect("serialize migrated config");
+    assert!(saved.contains("[devices.mouse.modifier_bindings.control]"));
+    assert!(!saved.contains("[devices.mouse.control_bindings]"));
 }
 
 #[test]

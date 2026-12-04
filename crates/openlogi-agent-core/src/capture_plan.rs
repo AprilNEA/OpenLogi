@@ -394,7 +394,7 @@ pub fn plan_for_device(
         })
         .filter(|(_, button)| !oshook.contains_key(button))
         .filter(|entry| !divert_wheel_buttons.contains(entry))
-        .filter(|(_, button)| needs_plain_diversion(config, config_key, &bindings, *button))
+        .filter(|(_, button)| needs_plain_diversion(config, config_key, layout, &bindings, *button))
         .collect();
     let thumbwheel_bindings_nondefault = [
         ButtonId::Thumbwheel,
@@ -414,7 +414,9 @@ pub fn plan_for_device(
             route,
             spec: CaptureSpec {
                 capture_thumbwheel: thumbwheel_sensitivity != ThumbwheelSensitivity::DEFAULT
-                    || thumbwheel_bindings_nondefault,
+                    || thumbwheel_bindings_nondefault
+                    || (cfg!(any(target_os = "macos", target_os = "windows"))
+                        && config.has_mouse_modifier_binding(config_key, ButtonId::Thumbwheel)),
                 divert_gesture_sources: GESTURE_SOURCE_BUTTONS
                     .into_iter()
                     .filter(|(_, button)| gesture_bindings.contains_key(button))
@@ -459,10 +461,12 @@ fn modifier_map(config: &Config, key: &str, modifier: MouseModifier) -> BTreeMap
 fn needs_plain_diversion(
     config: &Config,
     config_key: &str,
+    layout: Option<&GamingLayout>,
     bindings: &BTreeMap<ButtonId, Binding>,
     button: ButtonId,
 ) -> bool {
     if cfg!(any(target_os = "macos", target_os = "windows"))
+        && button.accepts_modifier_action(layout, config.app_settings.capture_mouse_events)
         && config.has_mouse_modifier_binding(config_key, button)
     {
         return true;
@@ -502,6 +506,22 @@ mod tests {
             receiver_uid: "cafe".into(),
             slot: 2,
         }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn modifier_only_thumbwheel_capture() {
+        let mut config = Config::default();
+        let plain = plan_for_device(&config, "mouse", route(), None, 0, true);
+        assert!(!plain.target.spec.capture_thumbwheel);
+        config.set_mouse_modifier_binding(
+            "mouse",
+            MouseModifier::Command,
+            ButtonId::Thumbwheel,
+            Some(Action::Copy),
+        );
+        let modified = plan_for_device(&config, "mouse", route(), None, 0, true);
+        assert!(modified.target.spec.capture_thumbwheel);
     }
 
     /// Only a plan that hands its main wheel to capture marks that wheel as
@@ -823,12 +843,12 @@ mod tests {
     #[test]
     fn control_binding_diverts_a_normally_native_side_button() {
         let mut config = Config::default();
-        config
-            .devices
-            .entry("mouse".into())
-            .or_default()
-            .control_bindings
-            .insert(ButtonId::Back, Action::ScrollDown);
+        config.set_mouse_modifier_binding(
+            "mouse",
+            MouseModifier::Control,
+            ButtonId::Back,
+            Some(Action::ScrollDown),
+        );
 
         let plan = plan_for_device(&config, "mouse", route(), None, 0, true);
         assert_eq!(

@@ -56,12 +56,12 @@ v10 adds the per-device `disabled_keys` policy. Older readers reject a v10
 header before parsing its fields. A v9 file without the policy still loads.
 v11 adds the `[flow]` section. Older readers reject a v11 header before
 parsing its fields. A v10 file without the section loads with Flow disabled.
-v12 adds per-device mouse modifier bindings. Older readers reject a v12 header
+Mouse modifier bindings are optional tables in the v11 schema. Older readers reject files containing these tables
 before parsing those tables; v11 files load with no modifier actions.
 
 ## Shape
 
-`schema_version` is required and currently `12`. `selected_device` is an
+`schema_version` is required and currently `11`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
@@ -711,12 +711,13 @@ from other devices: hold it on the mouse, type on the keyboard, and the
 keystroke arrives modified. Combine modifiers with `+`, as in `HoldModifier =
 "Ctrl+Shift"`, using the chord modifier names above.
 
-On macOS and Windows, `shift_mouse_bindings`, `control_bindings`, `option_bindings`, and
-`command_bindings` give a mouse button a different action while the
-corresponding keyboard modifier is held. In the Buttons inspector, select a
+On macOS and Windows, `modifier_bindings` gives a mouse button a different
+action while the corresponding keyboard modifier is held. Its subtable names
+are `shift`, `control`, `option`, and `command`. In the Buttons inspector, select a
 mouse button, choose **Add modifier action**, choose the action, then choose
-Shift, Control, Option, or Command. On Windows, `option_bindings` means Alt and
-`command_bindings` means the Windows key; the UI uses those names. Existing
+Shift, Control, Option, or Command. On Windows, `option` means Alt;
+the Windows-key layer is withheld until its Start-menu and reserved-shortcut
+behavior can be tested on hardware. Existing
 modifier actions appear as editable rows. A normal mouse-button press fires
 the selected action; the plain action remains independent.
 The action picker includes **Record** for custom keyboard shortcuts; no
@@ -724,7 +725,7 @@ zoom-specific action is needed. For example, this assigns Option + Back to
 Copy while plain Back keeps its own action:
 
 ```toml
-[devices."<physical-key>".option_bindings]
+[devices."<physical-key>".modifier_bindings.option]
 Back = "Copy"
 ```
 
