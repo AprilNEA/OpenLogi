@@ -239,7 +239,13 @@ mod direct_route_tests {
 
     #[test]
     fn direct_model_ids_match_product_disambiguates_zero_enumeration_routes() {
-        assert!(super::direct_model_ids_match_product([0xb034, 0, 0], 0xb034));
-        assert!(!super::direct_model_ids_match_product([0xb034, 0, 0], 0x407c));
+        assert!(super::direct_model_ids_match_product(
+            [0xb034, 0, 0],
+            0xb034
+        ));
+        assert!(!super::direct_model_ids_match_product(
+            [0xb034, 0, 0],
+            0x407c
+        ));
     }
 }
