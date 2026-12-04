@@ -732,6 +732,8 @@ Back = "Copy"
 If multiple configured modifiers are held for the same button, precedence is
 Command, Control, Option, then Shift.
 
+![Editing a modifier action in the Buttons inspector](images/mouse-modifier-edit-action.png)
+
 ![Back button with a separate Command action in the Buttons inspector](images/mouse-modifier-actions.png)
 
 On macOS the held modifier composes through the virtual HID keyboard that
