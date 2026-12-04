@@ -1765,7 +1765,6 @@ pub(super) fn launch_program(target: &str) -> bool {
 mod tests {
     use std::path::Path;
     use std::process::Command;
-    use std::sync::atomic::Ordering;
 
     use evdev::{KeyCode, RelativeAxisCode};
     use openlogi_core::binding::{HeldKeys, KeyCombo, KeyboardUsage, NativeAction, Shortcut};
@@ -2668,12 +2667,13 @@ printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
     #[test]
     fn a_press_during_creation_waits_for_the_device() {
         use super::{ActionDevice, spawn_on_uinput_worker};
-        use std::sync::atomic::AtomicUsize;
-        use std::sync::{Arc, Barrier};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier, mpsc};
 
         let device = Arc::new(ActionDevice::<u32>::new());
         let builds = Arc::new(AtomicUsize::new(0));
         let started = Arc::new(Barrier::new(2));
+        let (release_tx, release_rx) = mpsc::channel::<()>();
         let worker = spawn_on_uinput_worker({
             let device = Arc::clone(&device);
             let builds = Arc::clone(&builds);
@@ -2683,7 +2683,7 @@ printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
                     || {
                         builds.fetch_add(1, Ordering::SeqCst);
                         started.wait();
-                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        release_rx.recv().ok()?;
                         Some(7)
                     },
                     |_| (),
@@ -2693,14 +2693,29 @@ printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
         .expect("spawn uinput worker");
 
         started.wait();
-        let emitted = device.with(
-            || {
-                builds.fetch_add(1, Ordering::SeqCst);
-                None
-            },
-            |value| *value,
+
+        let (press_done_tx, press_done_rx) = mpsc::channel();
+        let press_device = Arc::clone(&device);
+        let press_builds = Arc::clone(&builds);
+        let press = std::thread::spawn(move || {
+            let emitted = press_device.with(
+                || {
+                    press_builds.fetch_add(1, Ordering::SeqCst);
+                    None
+                },
+                |value| *value,
+            );
+            let _ = press_done_tx.send(emitted);
+        });
+
+        assert!(
+            press_done_rx.try_recv().is_err(),
+            "press must block on creation while the worker holds the slot lock"
         );
+        release_tx.send(()).expect("release worker creation");
+        press.join().expect("press thread panicked");
         worker.join().expect("worker panicked");
+        let emitted = press_done_rx.recv().expect("press result");
         assert_eq!(emitted, Some(7));
         assert_eq!(builds.load(Ordering::SeqCst), 1);
     }
