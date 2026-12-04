@@ -1,9 +1,10 @@
 use hidpp::device::Device;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::accum::handle_reprog;
 use super::arm::arm_controls_into;
 use super::*;
+use crate::SharedChannel;
 use crate::backend::NodeId;
 use crate::channel::scripted::{ScriptedRawHidChannel, scripted_channel};
 use crate::reprog_controls::RawControlEvent;
@@ -19,10 +20,31 @@ mod accumulator;
 mod foreign_change;
 mod gesture46;
 mod main_wheel;
+mod reload;
 mod restore;
 mod session;
 mod thumb_wheel;
 mod wheel_hold;
+
+/// A capture over `armed` whose owner never asks for another spec.
+async fn gesture_capture(armed: ArmedControls) -> GestureCapture {
+    let (raw, _) = ScriptedRawHidChannel::with_dynamic_responder(|_| Some(vec![0; 20]));
+    let channel = scripted_channel(raw).await;
+    let shared = SharedChannel::new(
+        channel,
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb034,
+        },
+    );
+    GestureCapture::new(
+        armed,
+        CaptureSpec::default(),
+        watch::channel(CaptureSpec::default()).1,
+        mpsc::unbounded_channel().0,
+        shared,
+    )
+}
 
 fn reporting(
     diverted: bool,

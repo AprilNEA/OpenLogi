@@ -523,15 +523,5 @@ async fn monitor<A: ArmedCapture>(
 
 /// Ping the device through the session's channel, and classify the result.
 async fn ping_outcome(root: &RootFeature) -> PingOutcome {
-    match root.ping(0x5a).await {
-        Err(v20::Hidpp20Error::Channel(
-            hidpp::channel::ChannelError::Timeout | hidpp::channel::ChannelError::NoResponse,
-        )) => PingOutcome::AllSilent,
-        // A pong, feature error, or unsupported response all prove that this
-        // channel still receives device replies.
-        Ok(_) | Err(v20::Hidpp20Error::Feature(_) | v20::Hidpp20Error::UnsupportedResponse) => {
-            PingOutcome::Delivered
-        }
-        Err(_) => PingOutcome::ChannelFailed,
-    }
+    PingOutcome::of(&root.ping(0x5a).await)
 }

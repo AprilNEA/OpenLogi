@@ -360,7 +360,7 @@ fn movement(high_res: bool, vertical: i16, horizontal: i16) -> v20::Message {
 async fn movement_reports_reach_the_dispatcher_as_main_wheel_input() {
     let armed = arm(0, 0, SetReply::Apply, &spec(None, None)).await;
     armed.result.unwrap();
-    let capture = GestureCapture::new(armed.controls);
+    let capture = gesture_capture(armed.controls).await;
     let (sink, mut inputs) = mpsc::unbounded_channel();
     let handler = capture.report_handler(0xff, sink);
     handler(&movement(true, 16, 0));
@@ -532,4 +532,45 @@ async fn a_high_resolution_divert_hands_back_the_configured_resolution() {
         mode_writes(&handle),
         [[DIVERTED | HIGH_RES, PRIORITY, RATE], [0, PRIORITY, RATE]]
     );
+}
+
+/// A reload that still diverts the main wheel keeps it diverted, and keeps
+/// the native resolution saved before the session first diverted it.
+#[tokio::test]
+async fn a_live_reload_keeps_the_main_wheel_diverted_and_its_restore() {
+    for smooth_after in [true, false] {
+        let mut high_spec = spec(None, None);
+        if let Some(divert) = high_spec.divert_main_wheel.as_mut() {
+            divert.high_resolution = true;
+        }
+        let mut armed = arm(0, 0, SetReply::Apply, &high_spec).await;
+        armed.result.as_ref().unwrap();
+
+        let route = DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xc08b,
+        };
+        let shared = SharedChannel::new(armed.channel.clone(), route);
+        let mut reload_spec = spec(None, None);
+        if let Some(divert) = reload_spec.divert_main_wheel.as_mut() {
+            divert.high_resolution = smooth_after;
+        }
+        assert!(armed.controls.reconfigure(&shared, &reload_spec).await);
+        assert_eq!(
+            *armed.mode.lock().unwrap(),
+            [DIVERTED | HIGH_RES, PRIORITY, RATE],
+            "the reload must not hand the still-captured wheel back"
+        );
+        let wheel = armed.controls.main_wheel.as_ref().expect("still diverted");
+        assert_eq!(
+            wheel.restore_resolution,
+            Some(hires_wheel::WheelResolution::Low)
+        );
+        let handle = restore(armed).await;
+        assert_eq!(
+            mode_writes(&handle),
+            [[DIVERTED | HIGH_RES, PRIORITY, RATE], [0, PRIORITY, RATE]],
+            "smooth after reload: {smooth_after}"
+        );
+    }
 }

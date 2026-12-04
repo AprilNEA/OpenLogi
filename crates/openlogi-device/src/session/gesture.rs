@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use hidpp::feature::hires_wheel::{self, HiResWheelEvent};
 use hidpp::protocol::v20;
 use openlogi_core::binding::{ButtonId, GestureDirection};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tracing::{debug, info};
 
 use crate::SharedChannel;
@@ -88,6 +88,9 @@ pub enum CapturedInput {
     /// an echo. Linux 7.3's `hid-logitech-hidpp` re-reports a diverted
     /// Back/Forward on a Bluetooth Signature M650 as evdev buttons (#2158).
     ButtonDiverted(ButtonId),
+    /// A button this session no longer diverts after a live reload. The hook
+    /// forgets the diversion it recorded at arming so native edges pass again.
+    ButtonUndiverted(ButtonId),
     /// A diverted button's physical up edge.
     ButtonUp(ButtonId),
     /// An instantaneous firmware-reported tap with no observable hold
@@ -229,42 +232,192 @@ pub struct CaptureSpec {
 /// transport replacement or loss may return
 /// [`CaptureSessionOutcome::RestorePending`] for the caller to retry on the
 /// current inventory channel.
+///
+/// `spec` is followed live: a new value is applied on the open channel
+/// instead of restarting the session, so a control both specs divert the same
+/// way keeps its diversion throughout.
 pub async fn run_capture_session(
     route: DeviceRoute,
-    spec: CaptureSpec,
+    mut spec: watch::Receiver<CaptureSpec>,
     host: CaptureHost<'_>,
 ) -> Result<CaptureSessionOutcome, CaptureSessionFailure> {
     let shared = host.channel_for(&route)?;
-    let armed = arm_controls(&shared, &spec, host.registry).await?;
+    let armed_spec = spec.borrow_and_update().clone();
+    let armed = arm_controls(&shared, &armed_spec, host.registry).await?;
     for button in armed.diverted_buttons() {
         let _ = host.sink.send(CapturedInput::ButtonDiverted(button));
     }
     if armed.onboard.as_ref().is_some_and(ArmedOnboard::is_host) {
         let _ = host.sink.send(CapturedInput::HostModeEntered);
     }
-    Ok(run_capture(shared, GestureCapture::new(armed), host).await)
+    let capture = GestureCapture::new(armed, armed_spec, spec, host.sink.clone(), shared.clone());
+    Ok(run_capture(shared, capture, host).await)
 }
 
 /// Gesture capture as [`run_capture`] drives it: the armed controls, and the
 /// accumulator their reports feed.
 struct GestureCapture {
     armed: ArmedControls,
+    /// Decode tables for the report handler and the phase a reload is in.
     /// Behind a `Mutex` because the channel's read thread invokes the report
     /// handler by shared reference.
+    capture_state: Arc<Mutex<CaptureState>>,
+    /// Behind a `Mutex` for the same reason as `capture_state`.
     accum: Arc<Mutex<CaptureAccum>>,
     /// The status of the last thumb-wheel report, for [`thumbwheel_input`].
-    /// Behind a `Mutex` for the same reason as `accum`.
+    /// Behind a `Mutex` for the same reason as `capture_state`.
     thumb_status: Arc<Mutex<RotationStatus>>,
+    /// The spec `armed` matches.
+    armed_spec: CaptureSpec,
+    /// The owner's latest spec for this session.
+    requested: watch::Receiver<CaptureSpec>,
+    sink: mpsc::UnboundedSender<CapturedInput>,
     spy_edges: Arc<Mutex<SpyEdges>>,
+    shared: SharedChannel,
+}
+
+type SpyRoutes = Option<(u8, Vec<(u8, ButtonId)>)>;
+
+/// Reprogrammed-control and host-mode spy decode tables the listener reads.
+#[derive(Clone)]
+struct CaptureRoutes {
+    report: ReportRoutes,
+    spy: SpyRoutes,
+}
+
+impl CaptureRoutes {
+    fn from_armed(armed: &ArmedControls) -> Self {
+        Self {
+            report: ReportRoutes::new(armed),
+            spy: armed.onboard.as_ref().and_then(ArmedOnboard::spy),
+        }
+    }
+
+    fn matches_armed(&self, armed: &ArmedControls) -> bool {
+        Self::from_armed(armed) == *self
+    }
+}
+
+impl PartialEq for CaptureRoutes {
+    fn eq(&self, other: &Self) -> bool {
+        self.spy == other.spy
+            && self.report.reprog_index == other.report.reprog_index
+            && self.report.gesture_cids == other.report.gesture_cids
+            && self.report.gesture_button_set == other.report.gesture_button_set
+            && self.report.thumb_index == other.report.thumb_index
+            && self.report.gesture_thumb_index == other.report.gesture_thumb_index
+            && self.report.thumb_resolution == other.report.thumb_resolution
+            && self.report.dpi_set == other.report.dpi_set
+            && self.report.button_set == other.report.button_set
+            && self.report.wheel_set == other.report.wheel_set
+            && self.report.hires_per_notch == other.report.hires_per_notch
+            && self.report.main_wheel == other.report.main_wheel
+    }
+}
+
+/// Whether the listener decodes against the armed controls or a reload-frozen
+/// snapshot while firmware is being rewritten.
+enum CaptureState {
+    Active(CaptureRoutes),
+    Reloading(CaptureRoutes),
+}
+
+impl CaptureState {
+    fn handler_routes(&self) -> &CaptureRoutes {
+        match self {
+            Self::Active(routes) | Self::Reloading(routes) => routes,
+        }
+    }
+
+    fn begin_reload(&mut self) -> CaptureRoutes {
+        let before = self.handler_routes().clone();
+        *self = Self::Reloading(before.clone());
+        before
+    }
+
+    fn finish_reload(&mut self, armed: &ArmedControls) -> CaptureRoutes {
+        let after = CaptureRoutes::from_armed(armed);
+        debug_assert!(after.matches_armed(armed));
+        *self = Self::Active(after.clone());
+        after
+    }
 }
 
 impl GestureCapture {
-    fn new(armed: ArmedControls) -> Self {
+    fn new(
+        armed: ArmedControls,
+        armed_spec: CaptureSpec,
+        requested: watch::Receiver<CaptureSpec>,
+        sink: mpsc::UnboundedSender<CapturedInput>,
+        shared: SharedChannel,
+    ) -> Self {
         Self {
+            capture_state: Arc::new(Mutex::new(CaptureState::Active(CaptureRoutes::from_armed(
+                &armed,
+            )))),
             armed,
             accum: Arc::default(),
             thumb_status: Arc::new(Mutex::new(RotationStatus::Inactive)),
+            armed_spec,
+            requested,
+            sink,
             spy_edges: Arc::default(),
+            shared,
+        }
+    }
+}
+
+/// Which armed control each `0x1b04`, `0x2150` and `0x2121` report belongs to.
+#[derive(Clone)]
+struct ReportRoutes {
+    reprog_index: Option<u8>,
+    gesture_cids: Vec<u16>,
+    gesture_button_set: Vec<(u16, ButtonId)>,
+    thumb_index: Option<u8>,
+    gesture_thumb_index: Option<u8>,
+    thumb_resolution: WheelResolution,
+    dpi_set: Vec<u16>,
+    button_set: Vec<(u16, ButtonId)>,
+    wheel_set: Vec<(u16, ButtonId)>,
+    hires_per_notch: Option<NonZeroU8>,
+    main_wheel: Option<(u8, NonZeroU8)>,
+}
+
+impl ReportRoutes {
+    fn new(armed: &ArmedControls) -> Self {
+        Self {
+            reprog_index: armed.reprog.as_ref().map(ReprogControlsV4::feature_index),
+            gesture_cids: armed.gesture_cids.clone(),
+            gesture_button_set: armed.gesture_button_cids.clone(),
+            thumb_index: armed
+                .thumb
+                .as_ref()
+                .and_then(ArmedThumb::as_thumbwheel)
+                .map(|thumb| thumb.wheel.feature_index()),
+            gesture_thumb_index: armed.thumb.as_ref().and_then(ArmedThumb::gesture46_index),
+            thumb_resolution: armed
+                .thumb
+                .as_ref()
+                .map_or(WheelResolution::UNKNOWN, |thumb| {
+                    thumb
+                        .as_thumbwheel()
+                        .map_or(WheelResolution::UNKNOWN, ArmedThumbwheel::resolution)
+                }),
+            dpi_set: armed.dpi_cids.clone(),
+            // A wheel-hold button's press and release are ordinary button
+            // edges; only the raw wheel it unlocks needs its own attribution.
+            button_set: armed
+                .button_cids
+                .iter()
+                .chain(&armed.wheel_button_cids)
+                .copied()
+                .collect(),
+            wheel_set: armed.wheel_button_cids.clone(),
+            hires_per_notch: armed.hires_per_notch,
+            main_wheel: armed
+                .main_wheel
+                .as_ref()
+                .map(|wheel| (wheel.feature_index, wheel.per_notch)),
         }
     }
 }
@@ -299,48 +452,43 @@ impl ArmedCapture for GestureCapture {
         device_index: u8,
         sink: mpsc::UnboundedSender<CapturedInput>,
     ) -> impl Fn(&v20::Message) + Send + Sync + 'static {
-        let armed = &self.armed;
+        let capture_state = Arc::clone(&self.capture_state);
         let accum = Arc::clone(&self.accum);
         let thumb_status = Arc::clone(&self.thumb_status);
-        let reprog_index = armed.reprog.as_ref().map(ReprogControlsV4::feature_index);
-        let gesture_cids = armed.gesture_cids.clone();
-        let gesture_button_set = armed.gesture_button_cids.clone();
-        let thumbwheel = armed.thumb.as_ref().and_then(ArmedThumb::as_thumbwheel);
-        let thumb_index = thumbwheel.map(|thumb| thumb.wheel.feature_index());
-        let thumb_resolution =
-            thumbwheel.map_or(WheelResolution::UNKNOWN, ArmedThumbwheel::resolution);
-        let gesture_thumb_index = armed.thumb.as_ref().and_then(ArmedThumb::gesture46_index);
-        let dpi_set = armed.dpi_cids.clone();
-        // A wheel-hold button's press and release are ordinary button edges;
-        // only the raw wheel it unlocks needs its own attribution.
-        let button_set: Vec<(u16, ButtonId)> = armed
-            .button_cids
-            .iter()
-            .chain(&armed.wheel_button_cids)
-            .copied()
-            .collect();
-        let wheel_set = armed.wheel_button_cids.clone();
-        let hires_per_notch = armed.hires_per_notch;
-        let main_wheel = armed
-            .main_wheel
-            .as_ref()
-            .map(|wheel| (wheel.feature_index, wheel.per_notch));
-        let spy = armed.onboard.as_ref().and_then(ArmedOnboard::spy);
         let spy_edges = Arc::clone(&self.spy_edges);
         spy_edges
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .attach(sink.clone());
         move |msg| {
-            if let Some((spy_index, captured)) = &spy
-                && let Some(mask) = spy::decode_mask(msg, device_index, *spy_index)
+            let routes = capture_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .handler_routes()
+                .clone();
+            let spy = routes.spy;
+            if let Some((spy_index, captured)) = spy
+                && let Some(mask) = spy::decode_mask(msg, device_index, spy_index)
             {
                 spy_edges
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .on_mask(mask, captured, &sink);
+                    .on_mask(mask, &captured, &sink);
                 return;
             }
+            let ReportRoutes {
+                reprog_index,
+                ref gesture_cids,
+                ref gesture_button_set,
+                thumb_index,
+                gesture_thumb_index,
+                thumb_resolution,
+                ref dpi_set,
+                ref button_set,
+                ref wheel_set,
+                hires_per_notch,
+                main_wheel,
+            } = routes.report;
             if let Some(idx) = reprog_index
                 && let Some(event) = reprog_controls::decode_event(msg, device_index, idx)
             {
@@ -349,10 +497,10 @@ impl ArmedCapture for GestureCapture {
                 let mut acc = accum.lock().unwrap_or_else(PoisonError::into_inner);
                 acc.on_event(
                     event,
-                    &gesture_cids,
-                    &dpi_set,
-                    &gesture_button_set,
-                    &button_set,
+                    gesture_cids,
+                    dpi_set,
+                    gesture_button_set,
+                    button_set,
                     &sink,
                 );
                 return;
@@ -363,7 +511,7 @@ impl ArmedCapture for GestureCapture {
                 accum
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .on_raw_wheel(event, &wheel_set, hires_per_notch, &sink);
+                    .on_raw_wheel(event, wheel_set, hires_per_notch, &sink);
                 return;
             }
             if let Some(idx) = thumb_index
@@ -418,6 +566,62 @@ impl ArmedCapture for GestureCapture {
             .interrupt();
     }
 
+    async fn retarget_requested(&self) {
+        let mut request = self.requested.clone();
+        loop {
+            if *request.borrow_and_update() != self.armed_spec {
+                return;
+            }
+            if request.changed().await.is_err() {
+                // The owner is gone; only shutdown ends the session now.
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    async fn retarget(&mut self) -> Result<(), CaptureError> {
+        let spec = self.requested.borrow_and_update().clone();
+        let before_buttons = self.armed.diverted_buttons();
+        let before = {
+            let mut state = self
+                .capture_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            state.begin_reload()
+        };
+        if !self.armed.reconfigure(&self.shared, &spec).await {
+            *self
+                .capture_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = CaptureState::Active(before);
+            return Err(super::capture_restore::CaptureError::Hidpp(
+                "control capture reload failed".into(),
+            ));
+        }
+        let after_buttons = self.armed.diverted_buttons();
+        // Published before the routes that decode their first press.
+        for button in after_buttons.difference(&before_buttons).copied() {
+            let _ = self.sink.send(CapturedInput::ButtonDiverted(button));
+        }
+        let after = {
+            let mut state = self
+                .capture_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            state.finish_reload(&self.armed)
+        };
+        self.reconcile_input_after_reload(&before.report, &after.report);
+        for button in before_buttons.difference(&after_buttons).copied() {
+            let _ = self.sink.send(CapturedInput::ButtonUndiverted(button));
+        }
+        self.armed_spec = spec;
+        debug!(
+            index = self.shared.device_index(),
+            "control capture reloaded"
+        );
+        Ok(())
+    }
+
     async fn rearm(&self) -> bool {
         self.armed.rearm().await
     }
@@ -432,6 +636,82 @@ impl ArmedCapture for GestureCapture {
 
     fn into_pending(self, retired: &SharedChannel) -> Option<PendingCaptureRestore> {
         self.armed.into_pending(retired)
+    }
+}
+
+impl GestureCapture {
+    fn reconcile_input_after_reload(&self, before: &ReportRoutes, after: &ReportRoutes) {
+        let mut acc = self.accum.lock().unwrap_or_else(PoisonError::into_inner);
+        let after_buttons = after.button_set.clone();
+        let after_gestures = after.gesture_cids.clone();
+        let after_gesture_buttons = after.gesture_button_set.clone();
+        acc.reconcile_after_reload(
+            |cid| ReportRoutes::reconcile_capture_unchanged(cid, before, after),
+            |cid| {
+                after_buttons
+                    .iter()
+                    .find(|(c, _)| *c == cid)
+                    .map(|&(_, button)| button)
+                    .or_else(|| {
+                        if after_gestures.contains(&cid)
+                            || after_gesture_buttons.iter().any(|(c, _)| *c == cid)
+                        {
+                            GESTURE_SOURCE_BUTTONS
+                                .into_iter()
+                                .find(|&(c, _)| c == cid)
+                                .map(|(_, button)| button)
+                                .or_else(|| {
+                                    after_gesture_buttons
+                                        .iter()
+                                        .find(|&&(c, _)| c == cid)
+                                        .map(|&(_, button)| button)
+                                })
+                        } else {
+                            None
+                        }
+                    })
+            },
+            !after.dpi_set.is_empty(),
+            &self.sink,
+        );
+        if before.thumb_index != after.thumb_index
+            || before.gesture_thumb_index != after.gesture_thumb_index
+        {
+            *self
+                .thumb_status
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = RotationStatus::Inactive;
+        }
+    }
+}
+
+impl ReportRoutes {
+    fn reconcile_capture_unchanged(cid: u16, before: &Self, after: &Self) -> bool {
+        let before_gesture = before.gesture_cids.contains(&cid);
+        let after_gesture = after.gesture_cids.contains(&cid);
+        let before_gesture_button = before
+            .gesture_button_set
+            .iter()
+            .find(|(c, _)| *c == cid)
+            .map(|(_, button)| *button);
+        let after_gesture_button = after
+            .gesture_button_set
+            .iter()
+            .find(|(c, _)| *c == cid)
+            .map(|(_, button)| *button);
+        let before_button = before
+            .button_set
+            .iter()
+            .find(|(c, _)| *c == cid)
+            .map(|(_, button)| *button);
+        let after_button = after
+            .button_set
+            .iter()
+            .find(|(c, _)| *c == cid)
+            .map(|(_, button)| *button);
+        (before_gesture && after_gesture)
+            || (before_gesture_button == after_gesture_button && before_gesture_button.is_some())
+            || (before_button == after_button && before_button.is_some())
     }
 }
 
