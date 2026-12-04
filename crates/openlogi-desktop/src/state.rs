@@ -42,7 +42,7 @@ pub use light::LightCommandStatus;
 pub(crate) use load::Load;
 pub use load::{
     BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
-    OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
+    KeyBrightnessLoad, OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
 };
 pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 
@@ -98,6 +98,8 @@ mod force_sensing;
 mod gaming_keys;
 mod host_switch;
 mod inventory;
+mod key_brightness;
+mod key_faces;
 mod light;
 mod lighting;
 mod load;
@@ -265,6 +267,7 @@ impl AppState {
             state.load_current_pointer_speed(cx);
             state.load_current_sidetone(cx);
             state.load_current_force_sensing(cx);
+            state.load_current_key_brightness(cx);
             state.load_current_backlight(cx);
             state.load_current_easy_switch(cx);
             state.load_current_disable_keys(cx);
