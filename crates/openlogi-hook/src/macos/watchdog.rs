@@ -1,8 +1,9 @@
 //! Testable state and timing for the macOS HID tap safety watchdogs.
 
 use std::panic::Location;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
 use tracing::error;
@@ -17,6 +18,13 @@ pub(super) const CALLBACK_POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// been frozen with the rest of the process. Every other gap is charged in
 /// full; [`CallbackWatchdog`] documents which epoch read a gap is judged by.
 pub(super) const CALLBACK_OBSERVATION_GAP: Duration = CALLBACK_POLL_INTERVAL.saturating_mul(5);
+/// With no callback for this long, the callback watchdog stops polling and
+/// sleeps until the next callback wakes it: nothing can be stuck in a callback
+/// that is not running, and the polls are most of an idle agent's wake-ups.
+pub(super) const CALLBACK_IDLE_BEFORE_PARK: Duration = Duration::from_secs(1);
+/// The longest a parked callback watchdog sleeps before looking again, so it
+/// still notices the tap stopping.
+pub(super) const CALLBACK_IDLE_RECHECK: Duration = Duration::from_secs(5);
 pub(super) const TAP_SHUTDOWN_BUDGET: Duration = Duration::from_millis(1_500);
 /// How long the tap thread may stay inside one between-slice capability probe
 /// before the watchdog treats it as wedged.
@@ -152,25 +160,72 @@ struct OutOfOrder {
 /// entries. One Release store publishes each whole state, so an Acquire load
 /// cannot observe "entered" without its matching timestamp as it could with
 /// separate flag and timestamp atomics.
+///
+/// It also lets the callback watchdog sleep through idle time: the watchdog
+/// parks only after [`CALLBACK_IDLE_BEFORE_PARK`] without a callback, and the
+/// next callback entry wakes it before doing anything else that could stall.
 #[derive(Debug, Default)]
-pub(super) struct CallbackActivity(AtomicU64);
+pub(super) struct CallbackActivity {
+    /// Zero while idle, else the entry time.
+    state: AtomicU64,
+    /// The most recent entry time; zero before the first.
+    last_entry_ms: AtomicU64,
+    /// The watchdog is parked, or about to park, and needs an unpark.
+    watchdog_parked: AtomicBool,
+    /// The watchdog thread, registered by its first [`Self::park_while_idle`].
+    watchdog: OnceLock<Thread>,
+}
 
 impl CallbackActivity {
     pub fn enter(&self, entered_at_ms: u64) {
         debug_assert_ne!(entered_at_ms, 0);
-        self.0.store(entered_at_ms, Ordering::Release);
+        // SeqCst pairs with the watchdog's SeqCst flag store and state load in
+        // `park_while_idle`: one of the two always sees the other, so an entry
+        // can never slip past a watchdog that is about to park.
+        self.state.store(entered_at_ms, Ordering::SeqCst);
+        self.last_entry_ms.store(entered_at_ms, Ordering::Relaxed);
+        if self.watchdog_parked.load(Ordering::SeqCst)
+            && self.watchdog_parked.swap(false, Ordering::SeqCst)
+            && let Some(watchdog) = self.watchdog.get()
+        {
+            watchdog.unpark();
+        }
     }
 
     pub fn exit(&self) {
-        self.0.store(0, Ordering::Release);
+        self.state.store(0, Ordering::Release);
     }
 
     pub fn entered_at_ms(&self) -> Option<u64> {
-        match self.0.load(Ordering::Acquire) {
+        match self.state.load(Ordering::Acquire) {
             0 => None,
             entered_at_ms => Some(entered_at_ms),
         }
     }
+
+    /// Watchdog side, called from the watchdog thread only: when no callback
+    /// has run for [`CALLBACK_IDLE_BEFORE_PARK`] as of `now_ms`, sleep until
+    /// the next entry or `timeout`. Returns whether it slept, so the caller
+    /// can restart its schedule instead of charging the sleep as watched time.
+    pub fn park_while_idle(&self, now_ms: u64, timeout: Duration) -> bool {
+        self.watchdog.get_or_init(thread::current);
+        if !idle_long_enough(now_ms, self.last_entry_ms.load(Ordering::Relaxed)) {
+            return false;
+        }
+        self.watchdog_parked.store(true, Ordering::SeqCst);
+        let idle = self.state.load(Ordering::SeqCst) == 0;
+        if idle {
+            thread::park_timeout(timeout);
+        }
+        self.watchdog_parked.store(false, Ordering::SeqCst);
+        idle
+    }
+}
+
+/// Whether a callback last entered at `last_entry_ms` (zero: never) has been
+/// idle long enough at `now_ms` for its watchdog to stop polling.
+fn idle_long_enough(now_ms: u64, last_entry_ms: u64) -> bool {
+    Duration::from_millis(now_ms.saturating_sub(last_entry_ms)) >= CALLBACK_IDLE_BEFORE_PARK
 }
 
 /// The tap thread's lifecycle, shared lock-free by the tap, stopper, and
@@ -829,6 +884,39 @@ mod tests {
         assert!(!signals.stop_requested());
         assert!(signals.take_os_disabled());
         assert!(!signals.take_os_disabled());
+    }
+
+    #[test]
+    fn the_callback_watchdog_parks_only_after_a_quiet_second() {
+        assert!(idle_long_enough(5_000, 0), "never entered");
+        assert!(idle_long_enough(5_000, 4_000));
+        assert!(!idle_long_enough(5_000, 4_500));
+        // A clock that reads before the last entry is not idle.
+        assert!(!idle_long_enough(4_000, 4_500));
+    }
+
+    #[test]
+    fn a_callback_entry_wakes_the_parked_watchdog() {
+        // Busy: the watchdog keeps polling.
+        let busy = CallbackActivity::default();
+        busy.enter(10_000);
+        busy.exit();
+        assert!(!busy.park_while_idle(10_100, Duration::from_secs(5)));
+
+        // The first thread to park becomes the one entries wake.
+        let activity = Arc::new(CallbackActivity::default());
+        let watchdog = Arc::clone(&activity);
+        let parked = thread::spawn(move || {
+            let started = Instant::now();
+            let slept = watchdog.park_while_idle(20_000, Duration::from_secs(5));
+            (slept, started.elapsed())
+        });
+        // Let it reach the park, then enter: it must wake at once.
+        thread::sleep(Duration::from_millis(50));
+        activity.enter(20_050);
+        let (slept, waited) = parked.join().unwrap();
+        assert!(slept);
+        assert!(waited < Duration::from_secs(1), "woke after {waited:?}");
     }
 
     #[test]
