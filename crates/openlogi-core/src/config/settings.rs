@@ -316,6 +316,10 @@ pub struct AppSettings {
     /// Logi Options+; off switches instantly. Only macOS reads it.
     #[serde(default = "default_true")]
     pub animate_desktop_switch: bool,
+    /// Whether held desktop-switch gestures track mouse movement on macOS 27
+    /// or later. Only applies while desktop switch animations are enabled.
+    #[serde(default)]
+    pub follow_hand_on_desktop_swipes: bool,
 }
 
 const SENSITIVITY_MIN: u8 = 1;
@@ -523,6 +527,7 @@ impl Default for AppSettings {
             low_battery_notifications: true,
             lock_key_notifications: true,
             animate_desktop_switch: true,
+            follow_hand_on_desktop_swipes: false,
         }
     }
 }

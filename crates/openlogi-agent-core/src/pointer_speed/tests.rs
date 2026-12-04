@@ -879,3 +879,19 @@ fn host_mode_owes_the_reconnect_write() {
     assert_eq!(write.target, dpi(DpiTarget::Lowest));
     assert_eq!(write.dpi(), None);
 }
+
+#[test]
+fn superseded_or_disconnected_writes_cannot_confirm_swipe_dpi() {
+    let speeds = PointerSpeeds::default();
+    let route = route(1);
+    speeds.publish(None, [dpi_mouse("mouse", 1, None)]);
+
+    let old = speeds.preset_write(&route, Dpi::new(800));
+    let latest = speeds.preset_write(&route, Dpi::new(1600));
+    speeds.confirm_dpi(&route, &old.ticket, Dpi::new(800));
+    assert_eq!(speeds.swipe_dpi("mouse", &route), None);
+
+    speeds.forget_dpi(&route);
+    speeds.confirm_dpi(&route, &latest.ticket, Dpi::new(1600));
+    assert_eq!(speeds.swipe_dpi("mouse", &route), None);
+}

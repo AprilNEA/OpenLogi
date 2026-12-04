@@ -61,6 +61,12 @@ pub use settings::{
     VerticalScrollSensitivity, WheelMode,
 };
 
+/// Whether this macOS version supports hand-following Dock swipe events.
+#[must_use]
+pub const fn supports_follow_hand_on_macos(major_version: isize) -> bool {
+    major_version >= 27
+}
+
 use crate::app::AppAliases;
 use crate::binding::Action;
 #[cfg(all(test, feature = "fs"))]

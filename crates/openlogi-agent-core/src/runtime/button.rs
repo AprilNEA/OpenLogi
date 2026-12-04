@@ -180,6 +180,7 @@ pub(crate) struct ActivePress {
     token: PressToken,
     behavior: PressBehavior,
     target: ActionDispatchTarget,
+    overview_triggered: bool,
 }
 
 /// Runtime-only state of the action semantics attached to one active press.
@@ -347,6 +348,13 @@ pub(crate) enum ButtonRuntimeEvent {
         press: ActivePress,
         action: Action,
     },
+    /// A desktop swipe admitted by an active gesture press whose source keeps
+    /// reporting travel until release. The source ends it, not this lifecycle.
+    SwipeStarted {
+        press: ActivePress,
+        action: Action,
+        travel: openlogi_inject::DesktopSwipeTravel,
+    },
 }
 
 /// Inputs cannot represent `Up + action` or a source-authored `Cancel`.
@@ -364,6 +372,11 @@ enum ButtonInput {
     /// The wheel moved while the press `token` was down.
     WheelWhilePressed {
         token: PressToken,
+    },
+    SwipeWhilePressed {
+        token: PressToken,
+        action: Action,
+        travel: openlogi_inject::DesktopSwipeTravel,
     },
 }
 
@@ -401,6 +414,25 @@ impl ButtonState {
         self.active
             .get(&token.key)
             .filter(|press| press.token.id == token.id)
+    }
+
+    fn trigger_gesture(&mut self, token: &PressToken, action: &Action) -> Option<ActivePress> {
+        let press = self
+            .active
+            .get_mut(&token.key)
+            .filter(|press| press.token == *token)?;
+        // Overview actions toggle a view. A continuous swipe can cross
+        // several repeat distances before the button is released.
+        if matches!(
+            action,
+            Action::MissionControl | Action::AppExpose | Action::ShowDesktop
+        ) {
+            if press.overview_triggered {
+                return None;
+            }
+            press.overview_triggered = true;
+        }
+        Some(press.clone())
     }
 
     fn cancel_press(&mut self, token: &PressToken) -> Option<ActivePress> {
@@ -641,6 +673,26 @@ impl ButtonInputHandle {
         )
     }
 
+    pub(crate) fn try_swipe_while_pressed(
+        &self,
+        token: &PressToken,
+        action: &Action,
+        travel: openlogi_inject::DesktopSwipeTravel,
+    ) -> bool {
+        let generation = self.generation.load(Ordering::Acquire);
+        if token.generation != generation {
+            return false;
+        }
+        self.try_input(
+            generation,
+            ButtonInput::SwipeWhilePressed {
+                token: token.clone(),
+                action: action.clone(),
+                travel,
+            },
+        )
+    }
+
     /// Tell the press `token` that the wheel moved while it was down, so a
     /// wheel-hold press does not also fire its click on release.
     pub(crate) fn try_wheel_while_pressed(&self, token: &PressToken) -> bool {
@@ -731,6 +783,7 @@ impl ButtonInputHandle {
             },
             behavior,
             target,
+            overview_triggered: false,
         }
     }
 

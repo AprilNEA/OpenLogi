@@ -74,6 +74,8 @@ struct State {
     restore: HashMap<String, u64>,
     /// The generation of the newest `restore` entry.
     restore_generation: u64,
+    /// Sensor DPI by physical route. A pending write has an entry with no DPI.
+    observed_dpi: HashMap<DeviceRoute, Option<Dpi>>,
 }
 
 impl State {
@@ -323,12 +325,12 @@ impl PointerSpeeds {
         if state.precision.remove(&key) {
             // The mouse stays owed its speed until this write lands.
             let restore = state.owe_restore(&key);
-            let write = self.write(route, saved.restored(), Some(restore));
+            let write = self.write(&mut state, route, saved.restored(), Some(restore));
             Some((false, write))
         } else {
             state.restore.remove(&key);
             state.precision.insert(key);
-            Some((true, self.precision_write(route, saved)))
+            Some((true, self.precision_write(&mut state, route, saved)))
         }
     }
 
@@ -348,16 +350,16 @@ impl PointerSpeeds {
         route: &DeviceRoute,
         saved: SavedSpeed,
     ) -> Option<SpeedWrite> {
-        let state = self.lock();
+        let mut state = self.lock();
         if state.precision.contains(key) {
-            return Some(self.precision_write(route.clone(), saved));
+            return Some(self.precision_write(&mut state, route.clone(), saved));
         }
         let Some(restore) = state.pending_restore(key) else {
             return saved
                 .value()
-                .map(|target| self.write(route.clone(), target, None));
+                .map(|target| self.write(&mut state, route.clone(), target, None));
         };
-        Some(self.write(route.clone(), saved.restored(), Some(restore)))
+        Some(self.write(&mut state, route.clone(), saved.restored(), Some(restore)))
     }
 
     /// A write that carried `restore` landed: the mouse no longer moves at
@@ -397,7 +399,7 @@ impl PointerSpeeds {
             }
         }
         AppWrite {
-            ticket: self.order.request(route),
+            ticket: self.request(&mut state, route),
             restore,
         }
     }
@@ -414,13 +416,13 @@ impl PointerSpeeds {
         route: &DeviceRoute,
         own: Option<&Restore>,
     ) -> Option<ShiftRestore> {
-        let state = self.lock();
+        let mut state = self.lock();
         let restore = state.pending_restore(key);
         if state.precision.contains(key) || restore.is_some() && restore.as_ref() != own {
             return None;
         }
         Some(ShiftRestore {
-            ticket: self.order.request(route),
+            ticket: self.request(&mut state, route),
             restore,
         })
     }
@@ -430,9 +432,11 @@ impl PointerSpeeds {
     /// owes.
     pub(crate) fn host_mode_write(&self, key: &str) -> Option<SpeedWrite> {
         let (route, saved) = {
-            let state = self.lock();
+            let mut state = self.lock();
             let mouse = state.online.get(key)?;
-            (mouse.route.clone(), mouse.saved)
+            let (route, saved) = (mouse.route.clone(), mouse.saved);
+            state.observed_dpi.remove(&route);
+            (route, saved)
         };
         self.reapply(key, &route, saved)
     }
@@ -462,7 +466,7 @@ impl PointerSpeeds {
                 state.pending_restore(&key)
             }
         });
-        self.place(route.clone(), restore)
+        self.place(&mut state, route.clone(), restore)
     }
 
     /// The writes a config reload owes. `change` tells what the reload
@@ -505,7 +509,7 @@ impl PointerSpeeds {
                 } else {
                     return None;
                 };
-                Some(self.write(route, target, restore))
+                Some(self.write(&mut state, route, target, restore))
             })
             .collect();
         // What is left of `ended` is offline: its reconnect owes the write.
@@ -513,6 +517,41 @@ impl PointerSpeeds {
             state.owe_restore(&key);
         }
         writes
+    }
+
+    /// The last DPI this route's current write confirmed, when precision
+    /// mode is not controlling the sensor.
+    pub(crate) fn swipe_dpi(&self, key: &str, route: &DeviceRoute) -> Option<Dpi> {
+        let state = self.lock();
+        let is_dpi_mouse = state
+            .online
+            .get(key)
+            .is_some_and(|mouse| matches!(mouse.saved, SavedSpeed::Dpi(_)));
+        if is_dpi_mouse && (state.precision.contains(key) || state.restore.contains_key(key)) {
+            return None;
+        }
+        state.observed_dpi.get(route).copied().flatten()
+    }
+
+    /// A reconnect loads onboard settings, invalidating even a pending write
+    /// that could still report success from the previous connection.
+    pub(crate) fn forget_dpi(&self, route: &DeviceRoute) {
+        self.lock().observed_dpi.remove(route);
+    }
+
+    /// Record only acknowledgments of the most recently requested write.
+    pub(crate) fn confirm_dpi(&self, route: &DeviceRoute, ticket: &WriteTicket, dpi: Dpi) {
+        let mut state = self.lock();
+        if ticket.is_current()
+            && let Some(current) = state.observed_dpi.get_mut(route)
+        {
+            *current = Some(dpi);
+        }
+    }
+
+    fn request(&self, state: &mut State, route: &DeviceRoute) -> WriteTicket {
+        state.observed_dpi.insert(route.clone(), None);
+        self.order.request(route)
     }
 
     /// Whether a reconnect still owes the mouse `key` names a restore.
@@ -531,18 +570,19 @@ impl PointerSpeeds {
     /// settles a restore ends the precision speed, so it darkens the LED.
     fn write(
         &self,
+        state: &mut State,
         route: DeviceRoute,
         target: SpeedTarget,
         restore: Option<Restore>,
     ) -> SpeedWrite {
-        self.place(route, restore).aimed(target)
+        self.place(state, route, restore).aimed(target)
     }
 
     /// The next place among `route`'s pointer-speed writes, for a write that
     /// settles `restore`. Settling one ends precision mode, so the LED goes
     /// dark.
-    fn place(&self, route: DeviceRoute, restore: Option<Restore>) -> SpeedPlace {
-        let ticket = self.order.request(&route);
+    fn place(&self, state: &mut State, route: DeviceRoute, restore: Option<Restore>) -> SpeedPlace {
+        let ticket = self.request(state, &route);
         let led = restore.as_ref().map(|_| false);
         SpeedPlace {
             route,
@@ -554,8 +594,13 @@ impl PointerSpeeds {
 
     /// A write of the precision speed of a mouse with `saved`. It lights the
     /// LED.
-    fn precision_write(&self, route: DeviceRoute, saved: SavedSpeed) -> SpeedWrite {
-        let ticket = self.order.request(&route);
+    fn precision_write(
+        &self,
+        state: &mut State,
+        route: DeviceRoute,
+        saved: SavedSpeed,
+    ) -> SpeedWrite {
+        let ticket = self.request(state, &route);
         SpeedWrite {
             route,
             target: saved.precision(),

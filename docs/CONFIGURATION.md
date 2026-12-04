@@ -146,6 +146,11 @@ optional physical device key.
   action returns when the last frame is posted, about 315 ms later. With the
   setting off, the agent posts two frames and the Dock changes Space at once.
   A change applies from the next switch. Windows and Linux ignore the setting.
+- `follow_hand_on_desktop_swipes` (default `false`, macOS 27 or later): Held
+  mouse gestures bound to Previous Desktop or Next Desktop drag the desktop
+  with the mouse until release. OpenLogi scales the travel using the DPI of
+  the mouse that sent the gesture. When DPI is unknown, the regular slide runs.
+  Turn on `animate_desktop_switch` to use this setting.
 
 `[devices."<physical-key>"]` contains per-device state. Receiver keys look like
 `receiver:<receiver-id>:slot:<number>`; direct, raw-HID, and camera devices use
