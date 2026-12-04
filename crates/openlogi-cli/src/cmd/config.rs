@@ -30,7 +30,7 @@ impl ConfigCmd {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, io, path::Path, process::ExitCode};
+    use std::{fs, io, path::Path, process::ExitCode, time::Duration};
 
     use clap::Parser;
     use openlogi_core::{
@@ -41,7 +41,7 @@ mod tests {
     use crate::Cli;
 
     async fn check(path: &Path) -> anyhow::Result<ExitCode> {
-        Cli::try_parse_from([
+        let cmd = Cli::try_parse_from([
             "openlogi".as_ref(),
             "config".as_ref(),
             "check".as_ref(),
@@ -49,9 +49,10 @@ mod tests {
         ])
         .unwrap()
         .cmd
-        .unwrap()
-        .run()
-        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), cmd.run())
+            .await
+            .expect("config check should finish within five seconds")
     }
 
     #[tokio::test]
