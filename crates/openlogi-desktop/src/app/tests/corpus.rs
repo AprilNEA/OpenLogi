@@ -99,25 +99,35 @@ fn contributed_corpus_projects_identity_battery_capabilities_and_detail_tabs() {
 }
 
 /// The detail tabs reviewed for each contributed profile's devices.
+/// The reviewed tabs on this host: the Animations tab is macOS-only.
 fn reviewed_detail_tabs(id: &str) -> Vec<DetailTab> {
+    let mut tabs = reviewed_tabs_on_macos(id);
+    tabs.retain(|tab| cfg!(target_os = "macos") || *tab != DetailTab::Animations);
+    tabs
+}
+
+fn reviewed_tabs_on_macos(id: &str) -> Vec<DetailTab> {
     match id {
         // The MX Ergo has no DPI or wheel feature. Its Pointer tab carries
         // the software scroll inversion, which Windows does not have.
         "mx-ergo-001" if openlogi_hook::SOFTWARE_SCROLL_INVERSION => vec![
             DetailTab::Buttons,
             DetailTab::ActionsRing,
+            DetailTab::Animations,
             DetailTab::Pointer,
             DetailTab::Device,
         ],
         "mx-ergo-001" => vec![
             DetailTab::Buttons,
             DetailTab::ActionsRing,
+            DetailTab::Animations,
             DetailTab::Device,
         ],
         "mx-master-4-001" | "mx-master-3s-001" | "mx-master-3-001" | "mx-master-2s-001"
         | "mx-anywhere-3s-001" => vec![
             DetailTab::Buttons,
             DetailTab::ActionsRing,
+            DetailTab::Animations,
             DetailTab::Pointer,
             DetailTab::Device,
         ],
