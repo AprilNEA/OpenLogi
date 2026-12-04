@@ -3,6 +3,63 @@ use openlogi_hid::thumbwheel::WheelResolution;
 use super::wheel::{ScrollScale, WheelOutput, WheelRotation};
 use super::*;
 
+#[test]
+fn modifier_action_pointer_scope() {
+    use std::collections::BTreeSet;
+
+    use crate::runtime::{FocusBinding, PointerSelection};
+    use openlogi_hook::PointerTarget;
+
+    let mut plan = crate::capture_plan::plan_for_device(
+        &openlogi_core::config::Config::default(),
+        crate::capture_plan::PlanDevice {
+            physical_key: openlogi_core::device_order::PhysicalDeviceKey::parse(
+                "receiver:cafe:slot:1",
+            )
+            .expect("physical key"),
+            config_key: "mouse",
+            route: openlogi_hid::DeviceRoute::Bolt {
+                receiver_uid: "cafe".into(),
+                slot: 1,
+            },
+            layout: None,
+        },
+        None,
+        0,
+        true,
+    )
+    .dispatch;
+    plan.bindings.insert(ButtonId::Back, Action::Paste.into());
+    plan.control_bindings.insert(ButtonId::Back, Action::Copy);
+    plan.pointer = Some(PointerSelection::new(
+        PointerTarget::Desktop,
+        BTreeSet::from([ButtonId::Back]),
+    ));
+
+    let (plain_binding, pointer, _) =
+        press_selection(&plan, ButtonId::Back, false, KeyModifiers::default());
+    assert_eq!(plain_binding, Some(Action::Paste.into()));
+    assert_eq!(
+        pointer.map(|pointer| pointer.focus),
+        Some(FocusBinding::Distinct)
+    );
+
+    let (modified, pointer, _) = press_selection(
+        &plan,
+        ButtonId::Back,
+        false,
+        KeyModifiers {
+            control: true,
+            ..KeyModifiers::default()
+        },
+    );
+    assert_eq!(modified, Some(Action::Copy.into()));
+    assert_eq!(
+        pointer.map(|pointer| pointer.focus),
+        Some(FocusBinding::Shared)
+    );
+}
+
 fn rotation(magnitude: i32) -> WheelRotation {
     let increments = i16::try_from(magnitude).expect("test magnitude fits in i16");
     WheelRotation::from_increments(increments).expect("non-zero test rotation")
@@ -186,4 +243,94 @@ fn shift_layer_stays_on_until_every_shift_button_is_released() {
     assert!(!held.release(&session, ButtonId::G7));
     assert!(held.release(&session, ButtonId::Forward));
     assert!(!held.active(&session));
+}
+
+#[test]
+fn modifier_gshift_press_boundary() {
+    use std::sync::Arc;
+
+    use crate::hardware::DeviceAccess;
+    use crate::receiver_access::ReceiverAccess;
+    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (ring, _ring_rx) = tokio::sync::mpsc::unbounded_channel();
+    let access = DeviceAccess {
+        channel: openlogi_hid::CaptureChannelSlot::default(),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let mut actions =
+        crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), access, ring)
+            .expect("action runtime");
+    let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
+        false,
+        openlogi_core::config::VerticalScrollSensitivity::default(),
+    )))
+    .expect("scroll runtime");
+    let mut dispatcher = InputDispatcher::new(GestureOutputs::new(
+        actions.dispatcher(),
+        scroll.input(),
+        Arc::default(),
+    ));
+    let session = HidppSessionId::with_epoch("mouse", 1);
+    let modified = openlogi_core::config::KeyModifiers {
+        command: true,
+        ..Default::default()
+    };
+    let mut plan = crate::capture_plan::plan_for_device(
+        &openlogi_core::config::Config::default(),
+        crate::capture_plan::PlanDevice {
+            physical_key: openlogi_core::device_order::PhysicalDeviceKey::parse(
+                "receiver:cafe:slot:1",
+            )
+            .expect("physical key"),
+            config_key: "mouse",
+            route: openlogi_hid::DeviceRoute::Bolt {
+                receiver_uid: "cafe".into(),
+                slot: 1,
+            },
+            layout: None,
+        },
+        None,
+        0,
+        true,
+    )
+    .dispatch;
+    plan.bindings.insert(ButtonId::G8, Action::GShift.into());
+    plan.command_bindings.insert(ButtonId::G8, Action::None);
+    dispatcher.dispatch_sampled(
+        &session,
+        &plan,
+        CapturedInput::ButtonDown(ButtonId::G8),
+        modified,
+    );
+    assert!(!dispatcher.shift_held.active(&session));
+    dispatcher.dispatch_sampled(
+        &session,
+        &plan,
+        CapturedInput::ButtonUp(ButtonId::G8),
+        KeyModifiers::default(),
+    );
+
+    plan.bindings.insert(ButtonId::G8, Action::None.into());
+    plan.command_bindings.insert(ButtonId::G8, Action::GShift);
+    dispatcher.dispatch_sampled(
+        &session,
+        &plan,
+        CapturedInput::ButtonDown(ButtonId::G8),
+        modified,
+    );
+    assert!(dispatcher.shift_held.active(&session));
+    dispatcher.dispatch_sampled(
+        &session,
+        &plan,
+        CapturedInput::ButtonUp(ButtonId::G8),
+        KeyModifiers::default(),
+    );
+    assert!(!dispatcher.shift_held.active(&session));
+    scroll.shutdown();
+    actions.shutdown();
 }
