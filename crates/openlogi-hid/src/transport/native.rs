@@ -24,8 +24,8 @@ use crate::recording::{
 
 use super::hotplug::LogitechNodes;
 use super::{
-    device_io_gate, enumerate_devices, is_hidpp_node, node_vendor_ids, open_hidpp_channel,
-    open_hidpp_channel_with_observer, watch_nodes,
+    device_io_gate, enumerate_devices, is_hidpp_node, node_arrival_concerns_logitech,
+    open_hidpp_channel, open_hidpp_channel_with_observer, watch_nodes,
 };
 
 /// One logical top-level collection exposed by an OS HID node.
@@ -267,9 +267,9 @@ async fn logitech_event(
 ) -> Option<HotplugEvent> {
     match event {
         DeviceEvent::Connected(id) => {
-            let vendor_ids = node_vendor_ids(&id).await;
+            let logitech = node_arrival_concerns_logitech(&id).await;
             nodes
-                .arrived(id, vendor_ids)
+                .arrived(id, logitech)
                 .then_some(HotplugEvent::Connected)
         }
         DeviceEvent::Disconnected(id) => nodes.departed(&id).then_some(HotplugEvent::Disconnected),

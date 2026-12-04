@@ -26,6 +26,16 @@ fn zero_vendor_hidpp_collection_is_a_hidpp_candidate() {
     assert!(!is_hidpp_candidate(0, 0, 0x0001, 0x0002, false));
 }
 
+// Regression: hotplug must not treat every zero-vendor node as Logitech.
+// Counter-proof: accept `vendor_id == 0` in the hotplug filter without the
+// HID++ collection gate (pre-PR behaviour) — unrelated Bluetooth mice still
+// trigger rescans; with the gate, only HID++ collections do.
+#[test]
+fn zero_vendor_generic_mouse_is_not_a_hidpp_candidate_for_hotplug() {
+    assert!(!is_hidpp_candidate(0, 0, 0x0001, 0x0002, false));
+    assert!(is_hidpp_candidate(0, 0, 0xff43, 0x0202, false));
+}
+
 #[test]
 fn litra_ble_collection_is_not_a_hidpp_candidate() {
     assert!(!is_hidpp_candidate(0x046d, 0xc900, 0xff43, 0x0202, false));

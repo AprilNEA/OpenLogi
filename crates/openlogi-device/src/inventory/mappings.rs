@@ -739,9 +739,12 @@ mod tests {
 
     #[test]
     fn direct_receiver_hid_ids_backfills_zero_enumeration_from_model() {
-        use super::direct_receiver_hid_ids;
-        use openlogi_core::device::{DeviceModelInfo, DeviceTransports};
+        use openlogi_core::device::{DeviceInventory, DeviceModelInfo, DeviceTransports};
+        use openlogi_core::hid::route::{DIRECT_DEVICE_INDEX, DeviceRoute};
         use openlogi_device_registry::LOGITECH_VENDOR_ID;
+
+        use super::direct_receiver_hid_ids;
+        use openlogi_core::device::ReceiverInfo;
 
         assert_eq!(
             direct_receiver_hid_ids(0x046d, 0xb034, None),
@@ -777,6 +780,30 @@ mod tests {
             direct_receiver_hid_ids(0, 0, Some(&keyboard)),
             (LOGITECH_VENDOR_ID, 0x407c)
         );
+
+        let mouse_inv = DeviceInventory {
+            receiver: ReceiverInfo {
+                name: "mouse".into(),
+                vendor_id: LOGITECH_VENDOR_ID,
+                product_id: 0xb034,
+                unique_id: None,
+            },
+            paired: vec![],
+        };
+        let keyboard_inv = DeviceInventory {
+            receiver: ReceiverInfo {
+                name: "keyboard".into(),
+                vendor_id: LOGITECH_VENDOR_ID,
+                product_id: 0x407c,
+                unique_id: None,
+            },
+            paired: vec![],
+        };
+        let mouse_route =
+            DeviceRoute::for_slot(&mouse_inv, DIRECT_DEVICE_INDEX).expect("mouse route");
+        let keyboard_route =
+            DeviceRoute::for_slot(&keyboard_inv, DIRECT_DEVICE_INDEX).expect("keyboard route");
+        assert_ne!(mouse_route, keyboard_route);
     }
 
     #[test]

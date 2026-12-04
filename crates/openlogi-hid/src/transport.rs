@@ -327,13 +327,18 @@ pub(crate) fn watch_nodes()
     HID_BACKEND.watch().map_err(backend_error)
 }
 
-/// The vendor ids of the devices behind the node `id` names, or `None` when it
-/// could not be queried.
-pub(crate) async fn node_vendor_ids(
-    id: &async_hid::DeviceId,
-) -> Option<impl Iterator<Item = u16> + use<>> {
+/// Whether a node's arrival should trigger a Logitech rescan, or `None` when
+/// the node could not be queried.
+///
+/// Matches [`NativeBackend::refresh`]: Logitech's vendor id, or a zero-vendor
+/// node only when it carries a HID++ collection (BlueZ HoG before DIS ids).
+pub(crate) async fn node_arrival_concerns_logitech(id: &async_hid::DeviceId) -> Option<bool> {
     match HID_BACKEND.query_devices(id).await {
-        Ok(devices) => Some(devices.map(|device| device.vendor_id)),
+        Ok(devices) => Some(
+            devices
+                .into_iter()
+                .any(|device| device.vendor_id == LOGITECH_VENDOR_ID || is_hidpp_node(&device)),
+        ),
         Err(error) => {
             debug!(%error, "arriving HID node could not be queried");
             None

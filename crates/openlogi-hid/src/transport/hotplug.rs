@@ -4,8 +4,6 @@ use std::collections::HashSet;
 use std::hash::Hash;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::LOGITECH_VENDOR_ID;
-
 /// The Logitech nodes whose removal has not been seen yet.
 ///
 /// A removed node can no longer be queried, so this is what tells its removal
@@ -42,27 +40,21 @@ impl<Id: Eq + Hash> LogitechNodes<Id> {
         );
     }
 
-    /// Whether a node's arrival concerns Logitech, given the vendor ids of the
-    /// devices behind it, or `None` when the node could not be queried. An
-    /// unqueried node counts, since hiding a Logitech arrival costs more than
-    /// one extra rescan, and the rescan it causes records the node if it is one.
-    pub(super) fn arrived(
-        &self,
-        id: Id,
-        vendor_ids: Option<impl IntoIterator<Item = u16>>,
-    ) -> bool {
-        let Some(vendor_ids) = vendor_ids else {
-            return true;
-        };
-        let logitech = vendor_ids.into_iter().any(|vendor_id| {
-            vendor_id == LOGITECH_VENDOR_ID
-                // BlueZ HoG nodes the HID++ filter already accepted.
-                || vendor_id == 0
-        });
-        if logitech {
-            self.nodes().insert(id);
+    /// Whether a node's arrival concerns Logitech.
+    ///
+    /// `logitech` is the arrival filter's answer when the node could be queried;
+    /// `None` when it could not. An unqueried node counts, since hiding a
+    /// Logitech arrival costs more than one extra rescan, and the rescan it
+    /// causes records the node if it is one.
+    pub(super) fn arrived(&self, id: Id, logitech: Option<bool>) -> bool {
+        match logitech {
+            None => true,
+            Some(true) => {
+                self.nodes().insert(id);
+                true
+            }
+            Some(false) => false,
         }
-        logitech
     }
 
     /// Whether a node's removal concerns Logitech.
@@ -74,30 +66,34 @@ impl<Id: Eq + Hash> LogitechNodes<Id> {
 #[cfg(test)]
 mod tests {
     use super::LogitechNodes;
-    use crate::LOGITECH_VENDOR_ID;
-
-    const APPLE: u16 = 0x05ac;
 
     #[test]
     fn another_vendors_node_raises_nothing_either_way() {
         let nodes = LogitechNodes::default();
         nodes.enumerated([(1, false)]);
         assert!(!nodes.departed(&1), "an enumerated node of another vendor");
-        assert!(!nodes.arrived(2, Some([APPLE, APPLE])));
+        assert!(!nodes.arrived(2, Some(false)));
         assert!(!nodes.departed(&2), "an arrived node of another vendor");
     }
 
     #[test]
-    fn zero_vendor_arrival_is_tracked_for_hog_nodes() {
+    fn zero_vendor_hidpp_arrival_is_tracked() {
         let nodes = LogitechNodes::default();
-        assert!(nodes.arrived(7, Some([0])));
+        assert!(nodes.arrived(7, Some(true)));
         assert!(nodes.departed(&7));
+    }
+
+    #[test]
+    fn zero_vendor_generic_collection_does_not_raise() {
+        let nodes = LogitechNodes::default();
+        assert!(!nodes.arrived(7, Some(false)));
+        assert!(!nodes.departed(&7));
     }
 
     #[test]
     fn a_logitech_arrival_and_its_removal_each_raise_once() {
         let nodes = LogitechNodes::default();
-        assert!(nodes.arrived(1, Some([LOGITECH_VENDOR_ID])));
+        assert!(nodes.arrived(1, Some(true)));
         assert!(nodes.departed(&1));
         assert!(
             !nodes.departed(&1),
@@ -108,7 +104,7 @@ mod tests {
     #[test]
     fn an_unqueried_arrival_raises_but_is_not_recorded() {
         let nodes = LogitechNodes::default();
-        assert!(nodes.arrived(1, None::<[u16; 0]>));
+        assert!(nodes.arrived(1, None));
         assert!(
             !nodes.departed(&1),
             "only the rescan it caused may record it"
@@ -120,7 +116,7 @@ mod tests {
     #[test]
     fn a_queried_node_without_devices_raises_nothing() {
         let nodes = LogitechNodes::default();
-        assert!(!nodes.arrived(1, Some([])));
+        assert!(!nodes.arrived(1, Some(false)));
         assert!(!nodes.departed(&1));
     }
 
