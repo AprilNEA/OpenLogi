@@ -43,8 +43,7 @@ pub(crate) fn modifier_binding_for(
     button: ButtonId,
     modifiers: KeyModifiers,
 ) -> Option<Binding> {
-    modifiers
-        .command
+    (modifiers.command && openlogi_core::config::MouseModifier::Command.supported_on_host())
         .then(|| command.get(&button))
         .flatten()
         .or_else(|| modifiers.control.then(|| control.get(&button)).flatten())
@@ -54,17 +53,36 @@ pub(crate) fn modifier_binding_for(
         .map(Binding::Single)
 }
 
+/// Keyboard state lookup shared by OS-hook and HID++ input producers.
+pub(crate) trait ModifierReader: Send + Sync {
+    fn read(&self) -> KeyModifiers;
+}
+
+pub(crate) struct LiveModifierReader;
+
+impl ModifierReader for LiveModifierReader {
+    fn read(&self) -> KeyModifiers {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            openlogi_hook::current_modifiers()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            KeyModifiers::default()
+        }
+    }
+}
+
 /// Physical keyboard modifiers when a mouse button arrives.
 #[must_use]
-pub(crate) fn mouse_modifiers() -> KeyModifiers {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        openlogi_hook::current_modifiers()
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        KeyModifiers::default()
-    }
+pub(crate) fn mouse_modifiers_from(reader: &dyn ModifierReader) -> KeyModifiers {
+    let mut physical = reader.read();
+    let synthetic = openlogi_inject::synthetic_modifiers();
+    physical.shift &= !synthetic.shift;
+    physical.control &= !synthetic.control;
+    physical.option &= !synthetic.option;
+    physical.command &= !synthetic.command;
+    physical
 }
 
 /// Wait for a runtime worker's next command, or until its earliest deadline.

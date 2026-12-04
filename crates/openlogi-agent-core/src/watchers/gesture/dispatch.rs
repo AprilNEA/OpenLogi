@@ -7,7 +7,7 @@ use std::num::NonZeroU8;
 use std::time::Instant;
 
 use openlogi_core::binding::{Action, Binding, ButtonId, HeldWheel, default_binding};
-use openlogi_core::config::ThumbwheelSensitivity;
+use openlogi_core::config::{KeyModifiers, ThumbwheelSensitivity};
 use openlogi_core::scroll::ScrollDelta;
 use openlogi_hid::CapturedInput;
 use openlogi_hid::thumbwheel::WheelResolution;
@@ -146,14 +146,14 @@ impl InputDispatcher {
         }
     }
 
-    /// Hold G-Shift if `button` is bound to it; `true` when it was.
+    /// Hold G-Shift if the action selected for `button` is G-Shift.
     fn start_gshift(
         &mut self,
         session: &HidppSessionId,
-        plan: &DispatchPlan,
         button: ButtonId,
+        binding: Option<&Binding>,
     ) -> bool {
-        let is_shift = plan.bindings.get(&button).is_some_and(Binding::is_gshift);
+        let is_shift = binding.is_some_and(Binding::is_gshift);
         if is_shift {
             debug!(key = session.device_key(), ?button, "G-Shift held");
             self.shift_held.press(session, button);
@@ -171,93 +171,70 @@ impl InputDispatcher {
         released
     }
 
-    /// `button`'s binding, from the G-Shift layer while G-Shift is held, and
-    /// the pointer identity that the press carries. A gesture source has no
-    /// binding: its click/swipe map owns the press.
-    fn binding_for<'p>(
+    fn dispatch_gesture(
         &self,
         session: &HidppSessionId,
-        plan: &'p DispatchPlan,
+        plan: &DispatchPlan,
         button: ButtonId,
-        is_gesture: bool,
-    ) -> (Option<&'p Binding>, Option<PointerPress>) {
-        let shifted = !is_gesture && self.shift_held.active(session);
-        let pointer = plan.pointer.as_ref().map(|pointer| {
-            if shift_binding(plan, button, shifted).is_some() {
-                pointer.unscoped_press()
-            } else {
-                pointer.press(button)
+        direction: openlogi_core::binding::GestureDirection,
+    ) {
+        let key = session.device_key();
+        let Some(press) = self.held_presses.get(session, button) else {
+            debug!(key, %button, ?direction, "gesture from a canceled button lifecycle — ignored");
+            return;
+        };
+        if let Some(action) = plan
+            .gesture_bindings
+            .get(&button)
+            .or_else(|| plan.side_gesture_bindings.get(&button))
+            .and_then(|map| map.get(&direction))
+        {
+            debug!(key, %button, ?direction, action = %action.label(), "gesture → action");
+            if !self
+                .outputs
+                .actions
+                .try_dispatch_while_pressed(press, action)
+            {
+                debug!(key, %button, ?direction, "gesture press no longer active — ignored");
             }
-        });
-        let binding = (!is_gesture)
-            .then(|| press_binding(plan, button, shifted))
-            .flatten();
-        (binding, pointer)
+        } else {
+            debug!(key, %button, ?direction, "gesture with no binding — ignored");
+        }
     }
 
     /// Route one captured input from `session` to its bound action or
     /// re-synthesised scroll output.
-    pub(super) fn dispatch(
+    pub(super) fn dispatch_sampled(
         &mut self,
         session: &HidppSessionId,
         plan: &DispatchPlan,
         input: CapturedInput,
+        modifiers: KeyModifiers,
     ) {
         let key = session.device_key();
         match input {
             CapturedInput::Gesture(button, direction) => {
-                let Some(press) = self.held_presses.get(session, button) else {
-                    debug!(key, %button, ?direction, "gesture from a canceled button lifecycle — ignored");
-                    return;
-                };
-                if let Some(action) = plan
-                    .gesture_bindings
-                    .get(&button)
-                    .or_else(|| plan.side_gesture_bindings.get(&button))
-                    .and_then(|map| map.get(&direction))
-                {
-                    debug!(key, %button, ?direction, action = %action.label(), "gesture → action");
-                    if !self
-                        .outputs
-                        .actions
-                        .try_dispatch_while_pressed(press, action)
-                    {
-                        debug!(key, %button, ?direction, "gesture press no longer active — ignored");
-                    }
-                } else {
-                    debug!(key, %button, ?direction, "gesture with no binding — ignored");
-                }
+                self.dispatch_gesture(session, plan, button, direction);
             }
             CapturedInput::ButtonDown(button) => {
-                if self.start_gshift(session, plan, button) {
+                let (binding, pointer, is_gesture) =
+                    press_selection(plan, button, self.shift_held.active(session), modifiers);
+                if self.start_gshift(session, button, binding.as_ref()) {
                     return;
                 }
-                let modifier_binding = crate::runtime::modifier_binding_for(
-                    &plan.control_bindings,
-                    &plan.command_bindings,
-                    &plan.shift_mouse_bindings,
-                    &plan.option_bindings,
-                    button,
-                    crate::runtime::mouse_modifiers(),
-                );
-                // A raw-XY gesture source owns its click/swipe map; its physical
-                // lifecycle is still tracked, but it must not also fire the
-                // single-action projection on down.
-                let is_gesture = plan.gesture_bindings.contains_key(&button)
-                    || plan.side_gesture_bindings.contains_key(&button);
-                let is_gesture = is_gesture && modifier_binding.is_none();
-                let (binding, pointer) = self.binding_for(session, plan, button, is_gesture);
-                let binding = modifier_binding.as_ref().or(binding);
-                let tracks_hold = is_gesture || binding.is_some_and(Binding::is_wheel_hold);
-                if let Some(binding) = binding {
+                let tracks_hold =
+                    is_gesture || binding.as_ref().is_some_and(Binding::is_wheel_hold);
+                if let Some(binding) = binding.as_ref() {
                     debug!(key, ?button, action = %binding.click_action().label(), "HID++ button → binding");
                 } else {
                     debug!(key, ?button, "HID++ button with no binding — ignored");
                 }
-                let press = self
-                    .outputs
-                    .actions
-                    .try_hidpp_button_down(session, button, binding, pointer);
+                let press = self.outputs.actions.try_hidpp_button_down(
+                    session,
+                    button,
+                    binding.as_ref(),
+                    pointer,
+                );
                 if tracks_hold {
                     if let Some(press) = press {
                         self.held_presses.start(session, button, press);
@@ -273,7 +250,9 @@ impl InputDispatcher {
                 self.outputs.actions.try_hidpp_button_up(session, button);
                 self.held_presses.end(session, button);
             }
-            CapturedInput::ButtonPulse(button) => self.dispatch_button_pulse(session, plan, button),
+            CapturedInput::ButtonPulse(button) => {
+                self.dispatch_button_pulse(session, plan, button, modifiers);
+            }
             CapturedInput::Scroll {
                 increments,
                 resolution,
@@ -308,6 +287,7 @@ impl InputDispatcher {
         session: &HidppSessionId,
         plan: &DispatchPlan,
         button: ButtonId,
+        modifiers: KeyModifiers,
     ) {
         let key = session.device_key();
         let modifier_binding = crate::runtime::modifier_binding_for(
@@ -316,7 +296,7 @@ impl InputDispatcher {
             &plan.shift_mouse_bindings,
             &plan.option_bindings,
             button,
-            crate::runtime::mouse_modifiers(),
+            modifiers,
         );
         let binding = modifier_binding
             .as_ref()
@@ -330,7 +310,13 @@ impl InputDispatcher {
             session,
             button,
             binding,
-            plan.pointer.as_ref().map(|pointer| pointer.press(button)),
+            plan.pointer.as_ref().map(|pointer| {
+                if modifier_binding.is_some() {
+                    pointer.unscoped_press()
+                } else {
+                    pointer.press(button)
+                }
+            }),
         );
     }
 
@@ -404,6 +390,44 @@ impl InputDispatcher {
             }
         }
     }
+}
+
+/// Resolve one HID++ down against the modifier and G-Shift layers before
+/// choosing pointer scope. Gesture sources without an override keep their
+/// lifecycle but do not fire the click projection on down.
+fn press_selection(
+    plan: &DispatchPlan,
+    button: ButtonId,
+    shifted: bool,
+    modifiers: KeyModifiers,
+) -> (Option<Binding>, Option<PointerPress>, bool) {
+    let modifier_binding = crate::runtime::modifier_binding_for(
+        &plan.control_bindings,
+        &plan.command_bindings,
+        &plan.shift_mouse_bindings,
+        &plan.option_bindings,
+        button,
+        modifiers,
+    );
+    let modified = modifier_binding.is_some();
+    let is_gesture = (plan.gesture_bindings.contains_key(&button)
+        || plan.side_gesture_bindings.contains_key(&button))
+        && !modified;
+    let shifted = shifted && !is_gesture;
+    let pointer = plan.pointer.as_ref().map(|pointer| {
+        if modified || shift_binding(plan, button, shifted).is_some() {
+            pointer.unscoped_press()
+        } else {
+            pointer.press(button)
+        }
+    });
+    let binding = modifier_binding.or_else(|| {
+        (!is_gesture)
+            .then(|| press_binding(plan, button, shifted))
+            .flatten()
+            .cloned()
+    });
+    (binding, pointer, is_gesture)
 }
 
 /// The horizontal scroll one held-wheel report stands for: away from the

@@ -490,6 +490,34 @@ fn handle_button(
     dispatcher: &ActionDispatcher,
     capture_safari_pid: impl FnOnce() -> Option<i32>,
 ) -> EventDisposition {
+    handle_button_with_reader(
+        id,
+        pressed,
+        device,
+        invalidated_sources,
+        hooks,
+        dispatcher,
+        ButtonLookups {
+            modifiers: &super::LiveModifierReader,
+            safari_pid: capture_safari_pid,
+        },
+    )
+}
+
+struct ButtonLookups<'a, F> {
+    modifiers: &'a dyn super::ModifierReader,
+    safari_pid: F,
+}
+
+fn handle_button_with_reader<F: FnOnce() -> Option<i32>>(
+    id: ButtonId,
+    pressed: bool,
+    device: Option<&EventDevice>,
+    invalidated_sources: &[EventDevice],
+    hooks: &SharedHookMaps,
+    dispatcher: &ActionDispatcher,
+    lookups: ButtonLookups<'_, F>,
+) -> EventDisposition {
     // Primary L/R always pass through (suppressing them would brick the mouse).
     if !id.is_os_hook_button() {
         return EventDisposition::PassThrough;
@@ -529,8 +557,9 @@ fn handle_button(
                 &maps.shift_mouse_bindings,
                 &maps.option_bindings,
                 id,
-                super::mouse_modifiers(),
+                super::mouse_modifiers_from(lookups.modifiers),
             );
+            let modified = modifier_binding.is_some();
             let (binding, is_gesture) = modifier_binding
                 .map_or((binding, is_gesture), |override_binding| {
                     (Some(override_binding), false)
@@ -538,7 +567,11 @@ fn handle_button(
             (
                 binding,
                 is_gesture,
-                maps.pointer_press(id),
+                if modified {
+                    maps.pointer.as_ref().map(PointerSelection::unscoped_press)
+                } else {
+                    maps.pointer_press(id)
+                },
                 maps.diverted_press(id, device),
             )
         });
@@ -549,7 +582,7 @@ fn handle_button(
             device,
             binding,
             is_gesture,
-            ActionDispatchTarget::for_pointer(pointer, capture_safari_pid),
+            ActionDispatchTarget::for_pointer(pointer, lookups.safari_pid),
             dispatcher,
         ),
     };

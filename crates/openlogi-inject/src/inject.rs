@@ -9,6 +9,8 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use std::sync::atomic::{AtomicU8, Ordering};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::sync::{LazyLock, Mutex, PoisonError};
 
@@ -17,6 +19,7 @@ use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, MouseBut
 use openlogi_core::binding::{KeyboardUsage, Modifiers};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use openlogi_core::binding::{Script, WorkflowStep};
+use openlogi_core::config::KeyModifiers;
 use openlogi_core::scroll::ScrollDelta;
 
 #[cfg(target_os = "macos")]
@@ -194,6 +197,30 @@ enum Press {
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 impl HeldOutput {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn posted_modifier_mask(&self) -> u8 {
+        let posted = |key| self.owners.get(&key).is_some_and(Owned::posted);
+        let mut mask = 0;
+        if posted(HeldKey::Shift) {
+            mask |= 1;
+        }
+        if posted(HeldKey::Control) {
+            mask |= 2;
+        }
+        if posted(HeldKey::Alt) {
+            mask |= 4;
+        }
+        #[cfg(target_os = "macos")]
+        if posted(HeldKey::Command) {
+            mask |= 8;
+        }
+        #[cfg(target_os = "windows")]
+        if posted(HeldKey::Super) {
+            mask |= 8;
+        }
+        mask
+    }
+
     /// [`Self::transition_around`] with no key down outside OpenLogi.
     #[cfg(any(target_os = "linux", target_os = "macos", test))]
     fn transition(
@@ -288,6 +315,29 @@ impl HeldOutput {
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 static HELD_OUTPUT: LazyLock<Mutex<HeldOutput>> =
     LazyLock::new(|| Mutex::new(HeldOutput::default()));
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+static POSTED_MODIFIERS: AtomicU8 = AtomicU8::new(0);
+
+/// Modifiers whose down edge OpenLogi posted for an active held action.
+/// A button trigger must ignore these when deciding what the user is holding.
+#[must_use]
+pub fn synthetic_modifiers() -> KeyModifiers {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let mask = POSTED_MODIFIERS.load(Ordering::Acquire);
+        KeyModifiers {
+            shift: mask & 1 != 0,
+            control: mask & 2 != 0,
+            option: mask & 4 != 0,
+            command: mask & 8 != 0,
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        KeyModifiers::default()
+    }
+}
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn held_keys(combo: &KeyCombo, held: HeldKeys) -> Vec<HeldKey> {
@@ -625,6 +675,9 @@ fn hold_transition(released: Option<&HeldChordKind>, pressed: Option<&HeldChordK
             // edges, then prove it reached the map's post-transition state.
             let modifiers = output.modifiers();
             let transition = output.transition(released, pressed);
+            let posted_after = output.posted_modifier_mask();
+            let posted_before = POSTED_MODIFIERS.load(Ordering::Relaxed);
+            POSTED_MODIFIERS.store(posted_before | posted_after, Ordering::Release);
             let modifiers = macos::hold_keys(&transition.up, KeyPhase::Up, modifiers);
             let modifiers = macos::hold_keys(&transition.down, KeyPhase::Down, modifiers);
             debug_assert_eq!(modifiers, output.modifiers());
@@ -636,6 +689,7 @@ fn hold_transition(released: Option<&HeldChordKind>, pressed: Option<&HeldChordK
                 let tapped = macos::hold_keys(&[key], KeyPhase::Up, tapped);
                 debug_assert_eq!(tapped, output.modifiers());
             }
+            POSTED_MODIFIERS.store(posted_after, Ordering::Release);
         }
         target_os = "linux" => {
             let mut output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
@@ -653,12 +707,16 @@ fn hold_transition(released: Option<&HeldChordKind>, pressed: Option<&HeldChordK
             // other held edge lands between the read and the send.
             let already_down = windows::held_modifiers_down(&output);
             let transition = output.transition_around(released, pressed, &already_down);
+            let posted_after = output.posted_modifier_mask();
+            let posted_before = POSTED_MODIFIERS.load(Ordering::Relaxed);
+            POSTED_MODIFIERS.store(posted_before | posted_after, Ordering::Release);
             windows::hold_keys(&transition.up, KeyPhase::Up);
             windows::hold_keys(&transition.down, KeyPhase::Down);
             if let Some(key) = transition.tap {
                 windows::hold_keys(&[key], KeyPhase::Down);
                 windows::hold_keys(&[key], KeyPhase::Up);
             }
+            POSTED_MODIFIERS.store(posted_after, Ordering::Release);
         }
         _ => {
             tracing::warn!(
@@ -1238,6 +1296,25 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     fn bare(label: &str) -> HeldChordKind {
         HeldChordKind::Modifiers(label.parse().expect("test modifier set must be valid"))
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn only_posted_held_modifiers_count_as_synthetic() {
+        let control = bare("Ctrl");
+        let mut output = HeldOutput::default();
+        #[cfg(target_os = "macos")]
+        let _ = output.transition(None, Some(&control));
+        #[cfg(target_os = "windows")]
+        let _ = output.transition_around(None, Some(&control), &[]);
+        assert_eq!(output.posted_modifier_mask() & 2, 2);
+
+        #[cfg(target_os = "windows")]
+        {
+            let mut physical = HeldOutput::default();
+            let _ = physical.transition_around(None, Some(&control), &[HeldKey::Control]);
+            assert_eq!(physical.posted_modifier_mask() & 2, 0);
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
