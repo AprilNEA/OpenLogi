@@ -473,6 +473,17 @@ impl BatteryPhase {
             .filter(|&p| p > 0 && p < 100);
 
         let Some(percentage) = valid_pct else {
+            // A power read still revalidating withholds the profile signature, but must
+            // not drop a live charging pace already measured from recent percentages.
+            if matches!(
+                self,
+                Self::Charging {
+                    progress: ChargingProgress::Live { .. }
+                        | ChargingProgress::AwaitingLiveStep { .. },
+                }
+            ) {
+                return false;
+            }
             let next = Self::Charging {
                 progress: ChargingProgress::Unmeasured,
             };
@@ -1250,20 +1261,23 @@ pub(crate) fn nominal_profile_for_device(
                 }
                 return Some((120 * 24, "kbd:unmeasured".to_owned(), None));
             }
-
-            // Check RGB lighting for gaming keyboards
-            Some(match rgb_power_state_for_device(state, record) {
-                RgbPowerState::On => {
-                    let note = tr!("device.battery_note_rgb_on").into();
-                    (40, "kbd:rgb-on".to_owned(), Some(note))
-                }
-                RgbPowerState::Off => {
-                    let note = tr!("device.battery_note_rgb_off").into();
-                    (180 * 24, "kbd:rgb-off".to_owned(), Some(note))
-                }
-                RgbPowerState::Unknown => (40, "kbd:rgb-unknown".to_owned(), None),
-                RgbPowerState::Unsupported => (120 * 24, "kbd:standard".to_owned(), None),
-            })
+            if caps.lighting {
+                return Some(match rgb_power_state_for_device(state, record) {
+                    RgbPowerState::On => {
+                        let note = tr!("device.battery_note_rgb_on").into();
+                        (40, "kbd:rgb-on".to_owned(), Some(note))
+                    }
+                    RgbPowerState::Off => {
+                        let note = tr!("device.battery_note_rgb_off").into();
+                        (180 * 24, "kbd:rgb-off".to_owned(), Some(note))
+                    }
+                    RgbPowerState::Unknown => (40, "kbd:rgb-unknown".to_owned(), None),
+                    RgbPowerState::Unsupported => {
+                        return None;
+                    }
+                });
+            }
+            None
         }
         DeviceKind::Mouse | DeviceKind::Trackball | DeviceKind::Touchpad => {
             let rate_hz = if caps.report_rate {
@@ -1308,7 +1322,7 @@ pub(crate) fn nominal_profile_for_device(
                 return Some((base_hours.round().max(10.0) as u32, sig, note));
             }
 
-            Some((65 * 24, "mouse:generic".to_owned(), None))
+            None
         }
         _ => None,
     }
@@ -1466,6 +1480,20 @@ mod tests {
         }
     }
 
+    fn measured_keyboard_caps() -> Capabilities {
+        Capabilities {
+            backlight: true,
+            ..Default::default()
+        }
+    }
+
+    fn measured_mouse_lighting_caps() -> Capabilities {
+        Capabilities {
+            lighting: true,
+            ..Default::default()
+        }
+    }
+
     fn gaming_mouse_device(
         capabilities: Option<Capabilities>,
         battery: Option<BatteryInfo>,
@@ -1599,6 +1627,31 @@ mod tests {
             assert_eq!(nominal_profile_for_device(&state, record), None);
             assert!(estimate_for_device(&state, record).is_none());
         }
+
+        let battery_measured = BatteryInfo {
+            percentage: Some(60),
+            level: BatteryLevel::Good,
+            status: BatteryStatus::Discharging,
+        };
+        let mut master_named = gaming_mouse_device(
+            Some(Capabilities::default()),
+            Some(battery_measured.clone()),
+        );
+        master_named.codename = Some("MX Master 3S".into());
+        let state_master = test_state_with_devices(vec![master_named]);
+        assert_eq!(
+            nominal_profile_for_device(&state_master, &state_master.devices()[0]),
+            None
+        );
+
+        let state_kbd = test_state_with_devices(vec![mx_keys_mini_device(
+            Some(Capabilities::default()),
+            Some(battery_measured),
+        )]);
+        assert_eq!(
+            nominal_profile_for_device(&state_kbd, &state_kbd.devices()[0]),
+            None
+        );
     }
 
     #[test]
@@ -1801,7 +1854,7 @@ mod tests {
         };
 
         let mut state = test_state_with_devices(vec![mx_keys_mini_device(
-            Some(Capabilities::default()),
+            Some(measured_keyboard_caps()),
             Some(coarse_good.clone()),
         )]);
         let key = state.devices()[0].config_key.clone();
@@ -1817,11 +1870,11 @@ mod tests {
             &key,
             true,
             Some(&coarse_low),
-            Some("kbd:standard"),
+            Some("kbd:unmeasured"),
             120 * 24,
             t0 + 2 * 86_400,
         );
-        let (health, learned, samples) = state.battery_telemetry().query(&key, "kbd:standard");
+        let (health, learned, samples) = state.battery_telemetry().query(&key, "kbd:unmeasured");
         assert_eq!(health, None);
         assert_eq!(learned, None);
         assert_eq!(samples, 0);
@@ -2484,7 +2537,7 @@ mod tests {
         let _lock = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
 
-        let caps = Capabilities::default();
+        let caps = measured_keyboard_caps();
         let t0 = 4_000_000_000_u64;
 
         // 1. Unknown capabilities (`None`): even if percentage rises from 50% to 55%,
@@ -2520,7 +2573,7 @@ mod tests {
             &key_50,
             true,
             Some(&charging_50),
-            Some("kbd:standard"),
+            Some("kbd:unmeasured"),
             120 * 24,
             t0,
         );
@@ -2528,7 +2581,7 @@ mod tests {
             &key_50,
             true,
             Some(&charging_55),
-            Some("kbd:standard"),
+            Some("kbd:unmeasured"),
             120 * 24,
             t0 + 300,
         );
@@ -2546,24 +2599,28 @@ mod tests {
 
         // Verify DeviceKind independence: a Trackball with the same live charging step
         // produces the exact same charging phase as a Keyboard.
-        let mut trackball = mx_keys_mini_device(Some(caps), Some(charging_55.clone()));
+        let trackball_caps = measured_mouse_lighting_caps();
+        let mut trackball = mx_keys_mini_device(Some(trackball_caps), Some(charging_55.clone()));
         trackball.kind = DeviceKind::Trackball;
         let mut state_tb = test_state_with_devices(vec![trackball]);
         let tb_key = state_tb.devices()[0].config_key.clone();
+        let (tb_nominal_hours, tb_sig, _) =
+            nominal_profile_for_device(&state_tb, &state_tb.devices()[0])
+                .expect("lighting capability selects a profile");
         state_tb.battery_telemetry_mut().observe_device(
             &tb_key,
             true,
             Some(&charging_50),
-            Some("other:standard"),
-            90 * 24,
+            Some(&tb_sig),
+            tb_nominal_hours,
             t0,
         );
         state_tb.battery_telemetry_mut().observe_device(
             &tb_key,
             true,
             Some(&charging_55),
-            Some("other:standard"),
-            90 * 24,
+            Some(&tb_sig),
+            tb_nominal_hours,
             t0 + 300,
         );
         let est_tb = estimate_for_device(&state_tb, &state_tb.devices()[0]).unwrap();
@@ -2575,7 +2632,7 @@ mod tests {
         let _lock = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
 
-        let caps = Capabilities::default();
+        let caps = measured_keyboard_caps();
         let t0 = 4_000_000_000_u64;
 
         // Between 80% and 99% (85% -> 90% over 12.5 minutes = 2.5 min/%): ChargingTo100.
@@ -2598,7 +2655,7 @@ mod tests {
             &key_90,
             true,
             Some(&charging_85),
-            Some("kbd:standard"),
+            Some("kbd:unmeasured"),
             120 * 24,
             t0,
         );
@@ -2606,7 +2663,7 @@ mod tests {
             &key_90,
             true,
             Some(&charging_90),
-            Some("kbd:standard"),
+            Some("kbd:unmeasured"),
             120 * 24,
             t0 + 750,
         );
@@ -2625,7 +2682,7 @@ mod tests {
         let _lock = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
 
-        let caps = Capabilities::default();
+        let caps = measured_keyboard_caps();
         let t0 = 4_000_000_000_u64;
 
         // Rising from 85% to 90% in 10 minutes (600s) under ChargingSlow is 2.0 min/%.
@@ -2647,7 +2704,7 @@ mod tests {
             &key,
             true,
             Some(&slow_85),
-            Some("kbd:standard"),
+            Some("kbd:unmeasured"),
             120 * 24,
             t0,
         );
@@ -2655,7 +2712,7 @@ mod tests {
             &key,
             true,
             Some(&slow_90),
-            Some("kbd:standard"),
+            Some("kbd:unmeasured"),
             120 * 24,
             t0 + 600,
         );
@@ -2673,7 +2730,7 @@ mod tests {
         let _lock = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
 
-        let caps = Capabilities::default();
+        let caps = measured_keyboard_caps();
         let t0 = 4_000_000_000_u64;
         let charging_50 = BatteryInfo {
             percentage: Some(50),
@@ -2695,7 +2752,7 @@ mod tests {
             &key,
             true,
             Some(&charging_50),
-            Some("kbd:standard"),
+            Some("kbd:unmeasured"),
             120 * 24,
             t0,
         );
@@ -2703,7 +2760,7 @@ mod tests {
             &key,
             true,
             Some(&charging_55),
-            Some("kbd:standard"),
+            Some("kbd:unmeasured"),
             120 * 24,
             t0 + 300,
         );
@@ -2740,7 +2797,7 @@ mod tests {
             &key,
             true,
             Some(&discharging_55),
-            Some("kbd:standard"),
+            Some("kbd:unmeasured"),
             120 * 24,
             t0 + 360,
         );
@@ -2756,7 +2813,7 @@ mod tests {
         let _lock = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
 
-        let caps = Capabilities::default();
+        let caps = measured_keyboard_caps();
         let t0 = 4_000_000_000_u64;
         let charging_50 = BatteryInfo {
             percentage: Some(50),
@@ -2790,7 +2847,7 @@ mod tests {
             &key,
             true,
             Some(&charging_50),
-            Some("kbd:standard"),
+            Some("kbd:unmeasured"),
             120 * 24,
             t0,
         );
@@ -2798,7 +2855,7 @@ mod tests {
             &key,
             true,
             Some(&charging_55),
-            Some("kbd:standard"),
+            Some("kbd:unmeasured"),
             120 * 24,
             t0 + 300,
         );
@@ -2813,7 +2870,7 @@ mod tests {
             &key,
             true,
             Some(&fault_55),
-            Some("kbd:standard"),
+            Some("kbd:unmeasured"),
             120 * 24,
             t0 + 600,
         );
@@ -2830,7 +2887,7 @@ mod tests {
             &key,
             true,
             Some(&charging_55),
-            Some("kbd:standard"),
+            Some("kbd:unmeasured"),
             120 * 24,
             t0 + 3_900,
         );
@@ -2845,7 +2902,7 @@ mod tests {
             &key,
             true,
             Some(&charging_56),
-            Some("kbd:standard"),
+            Some("kbd:unmeasured"),
             120 * 24,
             t0 + 4_020,
         );
@@ -2907,9 +2964,8 @@ mod tests {
         );
         assert_eq!(reloaded.live_charging_rate(key), None);
 
-        let caps = Capabilities::default();
         let mut state = test_state_with_devices(vec![mx_keys_mini_device(
-            Some(caps),
+            Some(measured_keyboard_caps()),
             Some(charging_55.clone()),
         )]);
         *state.battery_telemetry_mut() = reloaded;
@@ -2959,11 +3015,11 @@ mod tests {
             status: BatteryStatus::Discharging,
         };
         let mut state = test_state_with_devices(vec![mx_keys_mini_device(
-            Some(Capabilities::default()),
+            Some(measured_keyboard_caps()),
             Some(battery_90),
         )]);
         let cfg_key = state.devices()[0].config_key.clone();
-        let sig = "kbd:standard";
+        let sig = "kbd:unmeasured";
         let nominal_hours = 120 * 24;
         let mut now = 4_000_000_000_u64;
 
