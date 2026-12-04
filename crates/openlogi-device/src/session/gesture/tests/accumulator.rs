@@ -129,6 +129,16 @@ fn a_still_held_second_source_takes_over_when_the_holder_releases() {
 
     handle_reprog(&mut acc, press(), BOTH, &[], &[], &tx);
     handle_reprog(&mut acc, both_press(), BOTH, &[], &[], &tx);
+    // One raw-XY tick during overlap (dropped for ambiguity) so takeover knows
+    // a touch-sensor contact sample may have already been seen.
+    handle_reprog(
+        &mut acc,
+        RawControlEvent::RawXy { dx: 2, dy: 1 },
+        BOTH,
+        &[],
+        &[],
+        &tx,
+    );
     handle_reprog(&mut acc, panel_press(), BOTH, &[], &[], &tx);
     assert_eq!(
         next_gesture(&mut rx),
@@ -140,7 +150,7 @@ fn a_still_held_second_source_takes_over_when_the_holder_releases() {
     );
 
     acc.backdate_hold_for_test();
-    // The panel was already held through overlap, so takeover must not re-enter
+    // Overlap already ticked raw-XY, so takeover must not re-enter
     // the contact-drop phase; real motion is admitted on the first post-takeover
     // report (a stray jump later in the hold is still filtered by magnitude).
     handle_reprog(
@@ -212,6 +222,8 @@ fn raw_xy_during_a_two_source_overlap_is_dropped_not_misattributed() {
     );
 }
 
+/// Regression for takeover contact-spent after overlap raw-XY; counter-proof:
+/// [`overlap_takeover_counter_proof_held_membership_redrops_real_motion`].
 #[test]
 fn overlap_contact_then_takeover_does_not_redrop_real_motion() {
     // Press gesture, add panel, receive its contact jump during overlap (dropped
@@ -259,6 +271,54 @@ fn overlap_contact_then_takeover_does_not_redrop_real_motion() {
             GestureDirection::Right
         )),
         "takeover after overlap must admit the first real motion report"
+    );
+}
+
+#[test]
+fn overlap_without_raw_xy_takeover_still_drops_contact_jump() {
+    // Panel joins overlap but no raw-XY arrives before the gesture button
+    // releases: held membership must not mark contact spent; the first
+    // post-takeover sample is still the contact jump.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut acc = CaptureAccum::default();
+
+    handle_reprog(&mut acc, press(), BOTH, &[], &[], &tx);
+    handle_reprog(&mut acc, both_press(), BOTH, &[], &[], &tx);
+    handle_reprog(&mut acc, panel_press(), BOTH, &[], &[], &tx);
+    assert_eq!(
+        next_gesture(&mut rx),
+        Ok(CapturedInput::Gesture(
+            ButtonId::GestureButton,
+            GestureDirection::Click
+        ))
+    );
+    acc.backdate_hold_for_test();
+    handle_reprog(
+        &mut acc,
+        RawControlEvent::RawXy { dx: -3200, dy: 40 },
+        BOTH,
+        &[],
+        &[],
+        &tx,
+    );
+    assert!(
+        next_gesture(&mut rx).is_err(),
+        "contact jump after takeover must not commit when no overlap raw-XY was seen"
+    );
+    handle_reprog(
+        &mut acc,
+        RawControlEvent::RawXy { dx: 120, dy: 5 },
+        BOTH,
+        &[],
+        &[],
+        &tx,
+    );
+    assert_eq!(
+        next_gesture(&mut rx),
+        Ok(CapturedInput::Gesture(
+            ButtonId::HapticPanel,
+            GestureDirection::Right
+        ))
     );
 }
 

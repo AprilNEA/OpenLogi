@@ -191,6 +191,11 @@ pub(super) struct CaptureAccum {
     /// Diverted standard-button and wheel-hold CIDs held in the last event,
     /// in press order.
     buttons_down: Vec<u16>,
+    /// A raw-XY report arrived while two armed sources were held. Used at
+    /// takeover to decide whether a touch-sensor source's contact sample was
+    /// already ticked on the prior holder's filter — not merely whether the
+    /// source was held (held alone does not consume contact).
+    overlap_raw_xy_seen: bool,
 }
 
 #[cfg(test)]
@@ -291,14 +296,14 @@ impl CaptureAccum {
                         // discards its contact report; one already held during
                         // overlap has spent that sample on the prior holder's
                         // filter ticks.
-                        match held.first() {
-                            Some(&(cid, button)) => begin_hold(
-                                cid,
-                                button,
-                                held.len() > 1,
-                                self.gestures_down.contains(&cid),
-                            ),
-                            None => HoldState::Idle,
+                        if let Some(&(cid, button)) = held.first() {
+                            let contact_spent =
+                                self.overlap_raw_xy_seen && self.gestures_down.contains(&cid);
+                            self.overlap_raw_xy_seen = false;
+                            begin_hold(cid, button, held.len() > 1, contact_spent)
+                        } else {
+                            self.overlap_raw_xy_seen = false;
+                            HoldState::Idle
                         }
                     }
                 };
@@ -370,6 +375,10 @@ impl CaptureAccum {
         // While two armed sources are held the report could belong to either
         // control — drop it rather than miscommit a swipe through the holder's map.
         if *overlap {
+            // Record that raw-XY was seen during overlap so a later takeover
+            // knows a touch-sensor contact sample may already have been ticked.
+            // Held-state membership alone is not contact consumption.
+            self.overlap_raw_xy_seen = true;
             return;
         }
         // Drop a report that carries an absolute position instead of a delta:
@@ -467,6 +476,26 @@ mod jump_filter_tests {
     fn jump_filter_skips_awaiting_contact_when_contact_was_already_spent() {
         let mut f = JumpFilter::new(true, true);
         assert!(f.admit(120, 5));
+    }
+
+    /// Reverted line (pre-fix): `contact_spent = self.gestures_down.contains(&cid)`.
+    /// After overlap consumed a contact jump on the holder's filter, takeover with
+    /// `contact_spent: false` re-enters [`JumpPhase::AwaitingContact`] and drops the
+    /// first real motion report — which is why
+    /// `overlap_contact_then_takeover_does_not_redrop_real_motion` fails when that
+    /// line is restored.
+    #[test]
+    fn overlap_takeover_counter_proof_held_membership_redrops_real_motion() {
+        let mut reverted = JumpFilter::new(true, false);
+        assert!(
+            !reverted.admit(120, 5),
+            "takeover without contact_spent wrongly drops the first real motion"
+        );
+        let mut fixed = JumpFilter::new(true, true);
+        assert!(
+            fixed.admit(120, 5),
+            "overlap raw-XY must mark contact spent so real motion is admitted"
+        );
     }
 
     #[test]
