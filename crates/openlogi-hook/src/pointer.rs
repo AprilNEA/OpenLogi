@@ -9,6 +9,9 @@ use crate::macos::pointer as platform;
 #[cfg(target_os = "windows")]
 use crate::windows::pointer as platform;
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(crate) mod activity;
+
 /// Native window identity under the pointer, or an explicit non-window outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointerTarget {
