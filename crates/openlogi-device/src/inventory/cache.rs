@@ -251,6 +251,9 @@ pub(super) enum CacheOutcome {
     Fresh(CacheKey, Cached),
     Update(CacheKey, Cached),
     Seen(CacheKey),
+    /// Like [`Seen`], but the memoized probe was served without a blocking
+    /// refresh, so one-shot reconnect grace is consumed.
+    Served(CacheKey),
     Unkeyed,
 }
 
@@ -258,10 +261,17 @@ impl CacheOutcome {
     /// The entry this outcome keeps alive, if it has one.
     pub(super) fn key(&self) -> Option<&CacheKey> {
         match self {
-            Self::Fresh(key, _) | Self::Update(key, _) | Self::Seen(key) => Some(key),
+            Self::Fresh(key, _) | Self::Update(key, _) | Self::Seen(key) | Self::Served(key) => {
+                Some(key)
+            }
             Self::Unkeyed => None,
         }
     }
+}
+
+/// `Served` when the device has a stable key, else `Unkeyed`.
+pub(super) fn served(id: Option<CacheKey>) -> CacheOutcome {
+    id.map_or(CacheOutcome::Unkeyed, CacheOutcome::Served)
 }
 
 /// `Seen` when the device has a stable key, else `Unkeyed`.
@@ -433,7 +443,7 @@ async fn probe_or_reuse_registered(
                     refresh_battery(channel, index, probe, registers, Some(&c.probe)).await;
                 return (entry.probe.clone(), CacheOutcome::Update(key, entry));
             }
-            (c.probe.clone(), seen(id))
+            (c.probe.clone(), served(id))
         }
         None => (ProbedFeatures::default(), seen(id)),
     }

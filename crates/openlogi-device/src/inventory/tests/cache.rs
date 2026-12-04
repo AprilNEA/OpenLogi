@@ -177,6 +177,34 @@ fn probe_reuse_refuses_repeated_transitions() {
 }
 
 #[test]
+fn a_failed_seen_does_not_consume_reconnect_grace() {
+    let mut e = Enumerator::with_backend(ScriptedBackend::new(Vec::new()));
+    let direct = CacheKey::DirectSerial("d9:d2:69:b2:4b:96".to_string());
+    let aged = Instant::now()
+        .checked_sub(REFRESH_INTERVAL * 10)
+        .expect("the monotonic clock reaches back past the refresh interval");
+    let mut entry = cache_entry();
+    entry.reuse = ProbeReuse::Away { probed_at: aged };
+    e.cache.insert(direct.clone(), entry);
+
+    e.apply_outcomes(vec![CacheOutcome::Seen(direct.clone())]);
+    assert!(
+        e.cache.get(&direct).expect("entry kept").reuse.is_away(),
+        "a replayed failure must not consume reconnect grace"
+    );
+    assert!(
+        !needs_blocking_refresh(e.cache.get(&direct).expect("entry kept"), Instant::now()),
+        "grace must still defer a blocking refresh after a failed return"
+    );
+
+    e.apply_outcomes(vec![CacheOutcome::Served(direct.clone())]);
+    assert!(
+        !e.cache.get(&direct).expect("entry kept").reuse.is_away(),
+        "a successful serve consumes grace"
+    );
+}
+
+#[test]
 fn being_seen_resets_the_miss_counter() {
     let mut e = Enumerator::with_backend(ScriptedBackend::new(Vec::new()));
     let key = CacheKey::Bolt { unit_id: [9; 4] };

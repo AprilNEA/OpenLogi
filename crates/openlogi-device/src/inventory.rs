@@ -792,7 +792,16 @@ impl Enumerator {
                 }
                 CacheOutcome::Update(key, cached) => {
                     seen_keys.insert(key.clone());
-                    self.cache.insert(key, cached);
+                    self.cache.insert(key.clone(), cached);
+                    if let Some(entry) = self.cache.get_mut(&key) {
+                        entry.reuse.arrive();
+                    }
+                }
+                CacheOutcome::Served(key) => {
+                    seen_keys.insert(key.clone());
+                    if let Some(entry) = self.cache.get_mut(&key) {
+                        entry.reuse.arrive();
+                    }
                 }
                 CacheOutcome::Seen(key) => {
                     seen_keys.insert(key);
@@ -869,9 +878,6 @@ impl Enumerator {
     fn evict_unseen(&mut self, seen_keys: &HashSet<CacheKey>, frozen: &HashSet<CacheKey>) {
         for key in seen_keys {
             self.misses.remove(key);
-            if let Some(entry) = self.cache.get_mut(key) {
-                entry.reuse.arrive();
-            }
         }
         let missing: Vec<CacheKey> = self
             .cache
