@@ -1061,11 +1061,12 @@ async fn headset_stale_reprobe_preserves_unavailable_link_state() {
         enumerator.timeouts.arrival_drain = Duration::ZERO;
 
         assert_eq!(headset_state(&mut enumerator).await, before);
-        enumerator
+        let entry = enumerator
             .cache
             .get_mut(&key)
-            .expect("the initial probe is cached")
-            .probed_at = Instant::now()
+            .expect("the initial probe is cached");
+        entry.walked_at = None;
+        entry.probed_at = Instant::now()
             .checked_sub(REFRESH_INTERVAL + Duration::from_nanos(1))
             .expect("the refresh interval fits the monotonic clock");
         assert_eq!(

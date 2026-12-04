@@ -64,6 +64,13 @@ pub(super) struct ProbedFeatures {
     /// means only the serial-number read failed, while `true` with `None` means
     /// the whole device-information read failed.
     pub(super) identity_incomplete: bool,
+    /// A `0x0005` read *failed* (vs. the feature or the name being absent),
+    /// so `kind` or `marketing_name` may be missing data the device does
+    /// have. The cache memoizes such a walk, and repeats it at the next due
+    /// refresh. Never persisted: the walk of a restored entry is repeated
+    /// regardless.
+    #[serde(skip)]
+    pub(super) marketing_incomplete: bool,
     /// The battery feature answered that the battery-powered end is not
     /// linked: a headset dongle whose headset is switched off. Volatile like
     /// `battery`, so never persisted. The cache resolves both fields from
@@ -143,7 +150,7 @@ pub(super) enum ProbedProtocol {
         /// A capability read *failed* (vs. the device not having the
         /// capability), so `capabilities` understates what the device can do.
         /// Memoizing that would hide a panel in the GUI for
-        /// `REFRESH_INTERVAL`.
+        /// `REWALK_INTERVAL`.
         incomplete: bool,
     },
     /// HID++ 1.0: no feature table, so no capabilities to derive. The
@@ -321,19 +328,27 @@ pub(super) fn battery_feature_index(ids: impl IntoIterator<Item = u16>) -> Optio
     legacy.or(voltage).or(adc)
 }
 
+/// What feature `0x0005` said about the device.
+#[derive(Default)]
+struct MarketingIdentity {
+    kind: Option<DeviceKind>,
+    name: Option<String>,
+    /// A read failed, so a `None` above may be data the device does have.
+    incomplete: bool,
+}
+
 /// Read the marketing identity from HID++ `0x0005` when the device exposes it.
-async fn read_marketing_identity(
-    device: &Device,
-    slot: u8,
-) -> (Option<DeviceKind>, Option<String>) {
+async fn read_marketing_identity(device: &Device, slot: u8) -> MarketingIdentity {
     let Some(feature) = device.get_feature::<DeviceTypeAndNameFeature>() else {
-        return (None, None);
+        return MarketingIdentity::default();
     };
 
+    let mut incomplete = false;
     let kind = match feature.get_device_type().await {
         Ok(ty) => Some(map_device_type(ty)),
         Err(e) => {
             debug!(slot, error = ?e, "DeviceType read failed");
+            incomplete = true;
             None
         }
     };
@@ -342,10 +357,15 @@ async fn read_marketing_identity(
         Ok(_) => None,
         Err(e) => {
             debug!(slot, error = ?e, "DeviceName read failed");
+            incomplete = true;
             None
         }
     };
-    (kind, name)
+    MarketingIdentity {
+        kind,
+        name,
+        incomplete,
+    }
 }
 
 fn derive_capabilities(
@@ -399,12 +419,14 @@ pub(super) enum Refreshed {
     /// is reachable.
     Unreachable,
     /// The device answered the ping, so its channel delivers replies. The
-    /// probe after the ping is `None` when it ran past its budget.
+    /// probe after the ping is `None` when it ran past its budget, or when
+    /// the refresh had none to run in.
     Answered(Option<FeatureProbe>),
 }
 
 /// [`probe_features`] for a device the cache already knows, with the work
-/// after the protocol ping bounded by `walk_budget`.
+/// after the protocol ping bounded by `walk_budget`. Without a budget, the
+/// refresh is the ping alone and the answer carries no probe.
 ///
 /// The ping shows whether the device is reachable. The walk after it re-reads
 /// immutable data that the cache already holds, with one request per feature
@@ -419,23 +441,28 @@ pub(super) async fn refresh_features(
     slot: u8,
     subscriptions: Option<&EventSubscriptionHandle>,
     registers: Option<&ReceiverRegisterPhase>,
-    walk_budget: Duration,
+    walk_budget: Option<Duration>,
 ) -> Refreshed {
-    let walk = match Device::new(Arc::clone(channel), slot).await {
-        Ok(device) => {
+    let pinged = match Device::new(Arc::clone(channel), slot).await {
+        Ok(device) => Some(device),
+        Err(DeviceError::UnsupportedProtocolVersion) => None,
+        Err(e) => {
+            debug!(slot, error = ?e, "Device::new failed");
+            return Refreshed::Unreachable;
+        }
+    };
+    let Some(walk_budget) = walk_budget else {
+        return Refreshed::Answered(None);
+    };
+    let walk = match pinged {
+        Some(device) => {
             timeout(
                 walk_budget,
                 probe_hidpp20(device, channel, slot, subscriptions),
             )
             .await
         }
-        Err(DeviceError::UnsupportedProtocolVersion) => {
-            timeout(walk_budget, probe_hidpp10_held(channel, slot, registers)).await
-        }
-        Err(e) => {
-            debug!(slot, error = ?e, "Device::new failed");
-            return Refreshed::Unreachable;
-        }
+        None => timeout(walk_budget, probe_hidpp10_held(channel, slot, registers)).await,
     };
     if walk.is_err() {
         debug!(
@@ -572,14 +599,14 @@ async fn probe_hidpp20(
     // `0x0005` reports the device's own marketing type and name. The type is
     // the authoritative kind signal; the marketing name matters especially on
     // Windows Bluetooth, where the OS HID collection is often just `"Mouse"`.
-    let (kind, marketing_name) = read_marketing_identity(&device, slot).await;
+    let marketing = read_marketing_identity(&device, slot).await;
 
     (
         ProbedFeatures {
             battery: None,
             model_info,
-            kind,
-            marketing_name,
+            kind: marketing.kind,
+            marketing_name: marketing.name,
             protocol: capabilities.map_or(ProbedProtocol::Unanswered, |capabilities| {
                 ProbedProtocol::Hidpp20 {
                     capabilities,
@@ -587,6 +614,7 @@ async fn probe_hidpp20(
                 }
             }),
             identity_incomplete,
+            marketing_incomplete: marketing.incomplete,
             unlinked: false,
             refresh: Refresh::Answered,
         },
@@ -868,7 +896,7 @@ mod tests {
         let (raw, _) = ScriptedRawHidChannel::with_responder(ping_reply);
         let channel = scripted_channel(raw).await;
         let refreshed =
-            refresh_features(&channel, 0xff, None, None, Duration::from_millis(50)).await;
+            refresh_features(&channel, 0xff, None, None, Some(Duration::from_millis(50))).await;
         assert!(
             matches!(refreshed, Refreshed::Answered(None)),
             "the ping was answered, and the walk did not finish"
@@ -879,7 +907,8 @@ mod tests {
     async fn a_refresh_whose_ping_goes_unanswered_is_unreachable() {
         let (raw, _) = ScriptedRawHidChannel::with_failing_writes(|_| None, |_| true);
         let channel = scripted_channel(raw).await;
-        let refreshed = refresh_features(&channel, 0xff, None, None, Duration::from_secs(8)).await;
+        let refreshed =
+            refresh_features(&channel, 0xff, None, None, Some(Duration::from_secs(8))).await;
         assert!(matches!(refreshed, Refreshed::Unreachable));
     }
 
