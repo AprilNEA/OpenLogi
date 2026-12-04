@@ -17,11 +17,12 @@ use gpui_kit::component::{
 use openlogi_core::binding::{
     Action, ButtonId, GamingLayout, GestureDirection, default_binding, default_binding_on,
 };
+use openlogi_core::config::MouseModifier;
 
 use super::editor_mode::Selection;
 use super::force_sensing::{PressForce, force_sensing_row};
 use super::thumbwheel::{ThumbwheelDirection, ThumbwheelPreset, custom_pair_label};
-use super::view::MouseModelView;
+use super::view::{ModifierDraft, MouseModelView, PickerTarget};
 use crate::features::binding_editor::{
     ActionOffer, GESTURE_BUTTON_ICON, PickFn, action_icon_path, action_rows_with,
     application_editor, command_editor, editor_section, gesture_direction_icon,
@@ -39,6 +40,10 @@ pub(super) const INSPECTOR_W: f32 = 328.;
 pub(super) struct BindingInspectorData<'a> {
     pub selected: Option<&'a Selection>,
     pub bindings: &'a BTreeMap<ButtonId, Action>,
+    pub control_bindings: &'a BTreeMap<ButtonId, Action>,
+    pub command_bindings: &'a BTreeMap<ButtonId, Action>,
+    pub shift_mouse_bindings: &'a BTreeMap<ButtonId, Action>,
+    pub option_bindings: &'a BTreeMap<ButtonId, Action>,
     /// The device's G-series layout, which names the stock functions of its
     /// G buttons. `None` for a device without one.
     pub layout: Option<&'a GamingLayout>,
@@ -63,6 +68,8 @@ pub(super) struct BindingInspectorData<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct ActionPickerContext<'a> {
     pub open: bool,
+    pub modifier_open: Option<PickerTarget>,
+    pub modifier_draft: Option<&'a ModifierDraft>,
     pub search: &'a Entity<InputState>,
     pub shortcut_input: &'a Entity<InputState>,
     pub application_input: &'a Entity<InputState>,
@@ -79,6 +86,38 @@ pub(super) struct ActionPickerContext<'a> {
     /// Flips this card's own disclosure. The thumb wheel's rotation preset
     /// and its tap each pass their own, so opening one leaves the other alone.
     pub toggle: fn(&mut MouseModelView, &mut Window, &mut Context<MouseModelView>, bool),
+}
+
+impl ActionPickerContext<'_> {
+    fn for_modifier(mut self, modifier: MouseModifier) -> Self {
+        let (target, toggle) = match modifier {
+            MouseModifier::Shift => (
+                PickerTarget::Shift,
+                MouseModelView::toggle_shift_picker as _,
+            ),
+            MouseModifier::Control => (
+                PickerTarget::Control,
+                MouseModelView::toggle_control_picker as _,
+            ),
+            MouseModifier::Option => (
+                PickerTarget::Option,
+                MouseModelView::toggle_option_picker as _,
+            ),
+            MouseModifier::Command => (
+                PickerTarget::Command,
+                MouseModelView::toggle_command_picker as _,
+            ),
+        };
+        self.open = self.modifier_open == Some(target);
+        self.toggle = toggle;
+        self
+    }
+
+    fn for_add_modifier(mut self) -> Self {
+        self.open = self.modifier_open == Some(PickerTarget::AddModifier);
+        self.toggle = MouseModelView::toggle_add_modifier_picker;
+        self
+    }
 }
 
 /// Which custom-action editors rejected their last Add, so each shows an
@@ -237,6 +276,26 @@ fn button_inspector(
             pal,
         ))
         .child(current_action_card(&action, picker, pal))
+        .when(picker.open, |panel| {
+            panel.child(
+                div()
+                    .debug_selector(|| "inspector-current-action-picker".into())
+                    .child(action_library(
+                        "inspector-action",
+                        Some(&action),
+                        picker,
+                        ActionOffer {
+                            extra: data.extra_actions,
+                            hidden: data.hidden_actions,
+                        },
+                        Release::Delivered,
+                        &on_pick,
+                        pal,
+                        cx,
+                    )),
+            )
+        })
+        .children(modifier_binding_section(button, data, picker, pal, cx))
         .children(wheel_hold_section(
             button,
             data,
@@ -291,21 +350,6 @@ fn button_inspector(
             data.press_force
                 .map(|press_force| force_sensing_row(press_force, pal)),
         )
-        .when(picker.open, |panel| {
-            panel.child(action_library(
-                "inspector-action",
-                Some(&action),
-                picker,
-                ActionOffer {
-                    extra: data.extra_actions,
-                    hidden: data.hidden_actions,
-                },
-                Release::Delivered,
-                &on_pick,
-                pal,
-                cx,
-            ))
-        })
 }
 
 /// The heading's status line. A button that holds the wheel is customized
@@ -316,14 +360,215 @@ fn button_status(
     data: &BindingInspectorData<'_>,
     overridden: bool,
 ) -> gpui::SharedString {
-    let default =
-        *action == default_binding_on(data.layout, button) && !data.wheel_hold.contains(&button);
+    let default = *action == default_binding_on(data.layout, button)
+        && !data.wheel_hold.contains(&button)
+        && !data.control_bindings.contains_key(&button)
+        && !data.command_bindings.contains_key(&button)
+        && !data.shift_mouse_bindings.contains_key(&button)
+        && !data.option_bindings.contains_key(&button);
     match (data.editing_app, overridden, default) {
         (Some(app), true, _) => tr!("actions.overridden_in_app", app => app.to_string()),
         (Some(_), false, _) => tr!("profiles.inherited_from_default"),
         (None, _, true) => tr!("pointer.device_default"),
         (None, _, false) => tr!("profiles.customized"),
     }
+}
+
+/// Available keyboard modifiers for mouse click actions.
+fn modifier_bindings<'a>(
+    data: &'a BindingInspectorData<'_>,
+    modifier: MouseModifier,
+) -> &'a BTreeMap<ButtonId, Action> {
+    match modifier {
+        MouseModifier::Shift => data.shift_mouse_bindings,
+        MouseModifier::Control => data.control_bindings,
+        MouseModifier::Option => data.option_bindings,
+        MouseModifier::Command => data.command_bindings,
+    }
+}
+
+fn modifier_label(modifier: MouseModifier) -> gpui::SharedString {
+    match modifier {
+        MouseModifier::Shift => tr!("actions.modifier_shift"),
+        MouseModifier::Control => tr!("actions.modifier_control"),
+        MouseModifier::Option => tr!("actions.modifier_option"),
+        MouseModifier::Command => tr!("actions.modifier_command"),
+    }
+}
+
+fn modifier_card_id(modifier: MouseModifier) -> &'static str {
+    match modifier {
+        MouseModifier::Shift => "inspector-shift-action",
+        MouseModifier::Control => "inspector-control-action",
+        MouseModifier::Option => "inspector-option-action",
+        MouseModifier::Command => "inspector-command-action",
+    }
+}
+
+fn configured_modifier_card(
+    button: ButtonId,
+    modifier: MouseModifier,
+    action: &Action,
+    data: &BindingInspectorData<'_>,
+    picker: ActionPickerContext<'_>,
+    pal: Palette,
+    cx: &Context<MouseModelView>,
+) -> gpui::AnyElement {
+    let row_picker = picker.for_modifier(modifier);
+    let observer = picker.view.clone();
+    let on_pick: PickFn = Rc::new(move |action, _window, cx| {
+        AppState::apply(cx, |state| {
+            state.commit_mouse_modifier_binding(modifier, button, Some(action))
+        });
+        observer.update(cx, |view, cx| {
+            view.close_action_picker();
+            cx.notify();
+        });
+    });
+    let clear_view = picker.view.clone();
+    v_flex()
+        .gap_2()
+        .child(selection_card(
+            modifier_card_id(modifier),
+            tr!("actions.while_holding_modifier", modifier => modifier_label(modifier).to_string()),
+            action_icon_path(action),
+            localized_action_label(action),
+            row_picker,
+            pal,
+        ))
+        .child(
+            control_button(format!("inspector-remove-{modifier:?}-action"))
+                .debug_selector(move || format!("inspector-remove-{modifier:?}-action"))
+                .w_full()
+                .icon(IconName::Undo)
+                .label(tr!("actions.remove_modifier_action"))
+                .on_click(move |_, _, cx| {
+                    AppState::apply(cx, |state| {
+                        state.commit_mouse_modifier_binding(modifier, button, None)
+                    });
+                    clear_view.update(cx, |view, cx| {
+                        view.close_action_picker();
+                        cx.notify();
+                    });
+                }),
+        )
+        .when(row_picker.open, |panel| {
+            panel.child(action_library(
+                modifier_card_id(modifier),
+                Some(action),
+                row_picker,
+                ActionOffer {
+                    extra: data.extra_actions,
+                    hidden: data.hidden_actions,
+                },
+                Release::Delivered,
+                &on_pick,
+                pal,
+                cx,
+            ))
+        })
+        .into_any_element()
+}
+
+fn modifier_choice_row(
+    button: ButtonId,
+    draft: &ModifierDraft,
+    available: Vec<MouseModifier>,
+    picker: ActionPickerContext<'_>,
+    pal: Palette,
+) -> gpui::AnyElement {
+    v_flex()
+        .gap_2()
+        .child(editor_section(
+            tr!("actions.choose_modifier_for_action", action => localized_action_label(&draft.action).to_string()),
+            pal,
+        ))
+        .child(h_flex().gap_2().flex_wrap().children(available.into_iter().map(|modifier| {
+            let chosen_action = draft.action.clone();
+            let chosen_view = picker.view.clone();
+            control_button(format!("inspector-choose-{modifier:?}"))
+                .debug_selector(move || format!("inspector-choose-{modifier:?}"))
+                .label(modifier_label(modifier))
+                .on_click(move |_, _, cx| {
+                    AppState::apply(cx, |state| state.commit_mouse_modifier_binding(modifier, button, Some(chosen_action.clone())));
+                    chosen_view.update(cx, |model, cx| {
+                        model.clear_modifier_draft();
+                        cx.notify();
+                    });
+                })
+        })))
+        .into_any_element()
+}
+
+/// Choose an action first, then a keyboard modifier for a remappable button.
+fn modifier_binding_section(
+    button: ButtonId,
+    data: &BindingInspectorData<'_>,
+    picker: ActionPickerContext<'_>,
+    pal: Palette,
+    cx: &Context<MouseModelView>,
+) -> Option<gpui::AnyElement> {
+    if !cfg!(target_os = "macos")
+        || data.editing_app.is_some()
+        || matches!(button, ButtonId::LeftClick | ButtonId::RightClick)
+    {
+        return None;
+    }
+    let available: Vec<_> = MouseModifier::ALL
+        .into_iter()
+        .filter(|&modifier| !modifier_bindings(data, modifier).contains_key(&button))
+        .collect();
+    let draft = picker.modifier_draft.filter(|draft| draft.button == button);
+    let add_picker = picker.for_add_modifier();
+    let view = picker.view.clone();
+    let on_pick: PickFn = Rc::new(move |action, _window, cx| {
+        view.update(cx, |model, cx| {
+            model.stage_modifier_action(button, action);
+            cx.notify();
+        });
+    });
+    let add_view = picker.view.clone();
+    let mut panel = v_flex().gap_2();
+    for modifier in MouseModifier::ALL {
+        if let Some(action) = modifier_bindings(data, modifier).get(&button) {
+            panel = panel.child(configured_modifier_card(
+                button, modifier, action, data, picker, pal, cx,
+            ));
+        }
+    }
+    if let Some(draft) = draft {
+        panel = panel.child(modifier_choice_row(button, draft, available, picker, pal));
+    } else if !available.is_empty() {
+        panel = panel.child(
+            control_button("inspector-add-modifier-action")
+                .debug_selector(|| "inspector-add-modifier-action".into())
+                .w_full()
+                .icon(IconName::Plus)
+                .label(tr!("actions.add_modifier_action"))
+                .on_click(move |_, window, cx| {
+                    add_view.update(cx, |model, cx| {
+                        model.toggle_add_modifier_picker(window, cx, !add_picker.open);
+                        cx.notify();
+                    });
+                }),
+        );
+        if add_picker.open {
+            panel = panel.child(action_library(
+                "inspector-add-modifier-action",
+                None,
+                add_picker,
+                ActionOffer {
+                    extra: data.extra_actions,
+                    hidden: data.hidden_actions,
+                },
+                Release::Delivered,
+                &on_pick,
+                pal,
+                cx,
+            ));
+        }
+    }
+    Some(panel.into_any_element())
 }
 
 /// Back/Forward's wheel-hold control: the switch in the global profile, or,
@@ -491,6 +736,22 @@ fn gesture_inspector(
             pal,
         ))
         .child(current_action_card(&current, picker, pal))
+        .when(picker.open, |panel| {
+            panel.child(action_library(
+                "inspector-gesture-action",
+                Some(&current),
+                picker,
+                ActionOffer {
+                    extra: &[],
+                    hidden: data.hidden_actions,
+                },
+                Release::Delivered,
+                &on_pick,
+                pal,
+                cx,
+            ))
+        })
+        .children(modifier_binding_section(button, data, picker, pal, cx))
         .when(offer_wheel_hold, |panel| {
             panel.child(wheel_hold_row(button, false, picker.view, pal))
         })
@@ -510,21 +771,6 @@ fn gesture_inspector(
             data.press_force
                 .map(|press_force| force_sensing_row(press_force, pal)),
         )
-        .when(picker.open, |panel| {
-            panel.child(action_library(
-                "inspector-gesture-action",
-                Some(&current),
-                picker,
-                ActionOffer {
-                    extra: &[],
-                    hidden: data.hidden_actions,
-                },
-                Release::Delivered,
-                &on_pick,
-                pal,
-                cx,
-            ))
-        })
 }
 
 fn gesture_directions(
@@ -1301,9 +1547,14 @@ mod tests {
         gesture_maps: &'a BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
         wheel_hold: &'a BTreeSet<ButtonId>,
     ) -> BindingInspectorData<'a> {
+        static NO_CONTROL_BINDINGS: BTreeMap<ButtonId, Action> = BTreeMap::new();
         BindingInspectorData {
             selected: None,
             bindings,
+            control_bindings: &NO_CONTROL_BINDINGS,
+            command_bindings: &NO_CONTROL_BINDINGS,
+            shift_mouse_bindings: &NO_CONTROL_BINDINGS,
+            option_bindings: &NO_CONTROL_BINDINGS,
             layout: None,
             gesture_maps,
             dpi_gestures: false,

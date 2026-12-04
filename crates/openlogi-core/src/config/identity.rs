@@ -267,6 +267,7 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
         device.links.entry(key).or_insert(value);
     }
     fold_maps(device, &mut legacy, route_key);
+    fold_collections(device, &mut legacy, route_key);
 
     let link = device.links.entry(route_key.to_string()).or_default();
     if let Some(capabilities) = legacy
@@ -360,28 +361,6 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
         device.identity = legacy.identity.take();
     }
 
-    // Collections with no natural per-item override: take the legacy value
-    // wholesale when the canonical side is empty (i.e. never configured).
-    // Merging two curated lists is not a safe default — a DPI cycle is
-    // ordered and a host-switch list is positional — so a populated
-    // canonical side wins, and the list it displaces is logged.
-    macro_rules! fold_if_empty {
-        ($field:ident) => {
-            if device.$field.is_empty() {
-                device.$field = legacy.$field;
-            } else if !legacy.$field.is_empty() && device.$field != legacy.$field {
-                tracing::warn!(
-                    %route_key,
-                    field = stringify!($field),
-                    "list differs between merged entries; keeping the canonical one"
-                );
-            }
-        };
-    }
-    fold_if_empty!(dpi_presets);
-    fold_if_empty!(host_switch_targets);
-    fold_if_empty!(gshift_bindings);
-
     // `ActionRingConfig` has its own notion of "unset". Two configured rings
     // cannot be merged — the slots are positional — so the canonical one wins
     // and the displaced one is logged, as elsewhere.
@@ -401,6 +380,35 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
     if device.enabled && !legacy.enabled {
         device.enabled = false;
     }
+}
+
+/// Fold collections that have no meaningful per-item merge.
+fn fold_collections(device: &mut DeviceConfig, legacy: &mut DeviceConfig, route_key: &str) {
+    // Collections with no natural per-item override: take the legacy value
+    // wholesale when the canonical side is empty (i.e. never configured).
+    // Merging two curated lists is not a safe default — a DPI cycle is
+    // ordered and a host-switch list is positional — so a populated
+    // canonical side wins, and the list it displaces is logged.
+    macro_rules! fold_if_empty {
+        ($field:ident) => {
+            if device.$field.is_empty() {
+                device.$field = std::mem::take(&mut legacy.$field);
+            } else if !legacy.$field.is_empty() && device.$field != legacy.$field {
+                tracing::warn!(
+                    %route_key,
+                    field = stringify!($field),
+                    "list differs between merged entries; keeping the canonical one"
+                );
+            }
+        };
+    }
+    fold_if_empty!(dpi_presets);
+    fold_if_empty!(host_switch_targets);
+    fold_if_empty!(gshift_bindings);
+    fold_if_empty!(control_bindings);
+    fold_if_empty!(command_bindings);
+    fold_if_empty!(shift_mouse_bindings);
+    fold_if_empty!(option_bindings);
 }
 
 /// The map-valued halves of [`fold`], split out to keep that function inside

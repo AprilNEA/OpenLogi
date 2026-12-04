@@ -49,6 +49,168 @@ fn click_picker_control(cx: &mut VisualTestContext, selector: &'static str) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn configured_control_action_remains_editable(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let mut config = Config::ephemeral();
+    config.set_mouse_modifier_binding(
+        crate::state::tests::KNOWN_MOUSE_KEY,
+        openlogi_core::config::MouseModifier::Control,
+        ButtonId::Back,
+        Some(Action::ScrollDown),
+    );
+    let (view, cx) = wheel_hold_view(cx, false, config, ButtonId::Back);
+    assert!(cx.debug_bounds("inspector-control-action").is_some());
+    cx.update(|_, cx| {
+        let state = AppState::try_read(cx).unwrap();
+        assert_eq!(
+            state.control_bindings().get(&ButtonId::Back),
+            Some(&Action::ScrollDown),
+            "current key: {:?}",
+            state.current_record().map(|record| &record.config_key),
+        );
+    });
+    click_picker_control(cx, "inspector-current-action");
+    let current = cx.debug_bounds("inspector-current-action").unwrap();
+    let picker = cx.debug_bounds("inspector-current-action-picker").unwrap();
+    let control = cx.debug_bounds("inspector-control-action").unwrap();
+    assert!(picker.top() >= current.bottom());
+    assert!(control.top() >= picker.bottom());
+    click_picker_control(cx, "inspector-current-action");
+    assert!(cx.debug_bounds("inspector-remove-Control-action").is_some());
+    click_picker_control(cx, "inspector-remove-Control-action");
+    cx.update(|_, cx| {
+        assert!(
+            !AppState::try_read(cx)
+                .unwrap()
+                .control_bindings()
+                .contains_key(&ButtonId::Back)
+        );
+    });
+
+    assert!(cx.debug_bounds("inspector-add-modifier-action").is_some());
+    click_picker_control(cx, "inspector-add-modifier-action");
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.picker_target, PickerTarget::AddModifier);
+        assert!(view.mode.tap_disclosed());
+    });
+    assert!(
+        cx.debug_bounds("inspector-add-modifier-action-ScrollDown")
+            .is_some()
+    );
+    click_picker_control(cx, "inspector-current-action");
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.picker_target, PickerTarget::Plain);
+        assert!(view.mode.tap_disclosed());
+    });
+    assert!(cx.debug_bounds("inspector-action-ScrollDown").is_some());
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn adding_custom_shortcut_then_command_keeps_plain_and_control_actions(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let mut config = Config::ephemeral();
+    config.set_binding(
+        crate::state::tests::KNOWN_MOUSE_KEY,
+        ButtonId::Back,
+        openlogi_core::binding::Binding::Single(Action::Copy),
+    );
+    config.set_mouse_modifier_binding(
+        crate::state::tests::KNOWN_MOUSE_KEY,
+        openlogi_core::config::MouseModifier::Control,
+        ButtonId::Back,
+        Some(Action::ScrollDown),
+    );
+    let (view, cx) = wheel_hold_view(cx, false, config, ButtonId::Back);
+    assert!(cx.debug_bounds("inspector-command-action").is_none());
+    click_picker_control(cx, "inspector-add-modifier-action");
+    assert!(cx.debug_bounds("inspector-app-zoom-out-preset").is_none());
+    assert!(cx.debug_bounds("inspector-app-zoom-in-preset").is_none());
+    click_picker_control(cx, "inspector-add-modifier-action-custom-shortcut-input");
+    cx.simulate_input("Cmd+-");
+    click_picker_control(cx, "inspector-add-modifier-action-custom-shortcut-add");
+    assert!(cx.debug_bounds("inspector-choose-Command").is_some());
+    click_picker_control(cx, "inspector-choose-Command");
+    cx.update(|_, cx| {
+        let state = AppState::try_read(cx).unwrap();
+        assert_eq!(
+            state.command_bindings().get(&ButtonId::Back),
+            Some(&Action::CustomShortcut("Cmd+-".parse().unwrap()))
+        );
+        assert_eq!(
+            state.control_bindings().get(&ButtonId::Back),
+            Some(&Action::ScrollDown)
+        );
+        assert_eq!(
+            state.button_bindings().get(&ButtonId::Back),
+            Some(&Action::Copy)
+        );
+    });
+    assert!(cx.debug_bounds("inspector-remove-Command-action").is_some());
+    click_picker_control(cx, "inspector-remove-Command-action");
+    cx.update(|_, cx| {
+        assert!(
+            AppState::try_read(cx)
+                .unwrap()
+                .command_bindings()
+                .is_empty()
+        );
+    });
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn normal_action_can_be_assigned_to_option_after_selection(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, cx) = wheel_hold_view(cx, false, Config::ephemeral(), ButtonId::Back);
+    assert!(cx.debug_bounds("inspector-control-action").is_none());
+    click_picker_control(cx, "inspector-add-modifier-action");
+    cx.update(|window, cx| {
+        view.read(cx)
+            .action_search
+            .focus_handle(cx)
+            .focus(window, cx);
+    });
+    cx.simulate_input("Scroll");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "inspector-add-modifier-action-ScrollDown");
+    for selector in [
+        "inspector-choose-Shift",
+        "inspector-choose-Control",
+        "inspector-choose-Option",
+        "inspector-choose-Command",
+    ] {
+        assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+    }
+    click_picker_control(cx, "inspector-choose-Option");
+    cx.update(|_, cx| {
+        let state = AppState::try_read(cx).unwrap();
+        assert_eq!(
+            state
+                .mouse_modifier_bindings(openlogi_core::config::MouseModifier::Option)
+                .get(&ButtonId::Back),
+            Some(&Action::ScrollDown)
+        );
+        assert!(state.control_bindings().is_empty());
+        assert!(state.command_bindings().is_empty());
+    });
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
 /// Press `key` with Cmd+Shift held, in the order GPUI's platforms report a
 /// shifted digit or symbol: a modifier change that holds Shift, then the
 /// shifted character without Shift (#2121).
@@ -568,6 +730,10 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
             BindingInspectorData {
                 selected: view.mode.selection(),
                 bindings: &bindings,
+                control_bindings: &BTreeMap::new(),
+                command_bindings: &BTreeMap::new(),
+                shift_mouse_bindings: &BTreeMap::new(),
+                option_bindings: &BTreeMap::new(),
                 layout: None,
                 gesture_maps: &gesture_maps,
                 dpi_gestures: false,
@@ -581,6 +747,8 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
             },
             ActionPickerContext {
                 open: true,
+                modifier_open: None,
+                modifier_draft: None,
                 search: &view.action_search,
                 shortcut_input: &view.custom_shortcut_input,
                 application_input: &view.custom_application_input,

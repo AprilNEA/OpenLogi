@@ -1,5 +1,5 @@
 # OpenLogi configuration example. Copy only the sections you need.
-schema_version = 11
+schema_version = 12
 selected_device = "receiver:aabbccdd:slot:1"
 
 [app_settings]
@@ -77,6 +77,14 @@ DpiToggle = { short = "ShowDesktop", long = "MissionControl" }
 # The thumb wheel's capacitive tap. Inert unless set here; the wheel also
 # reports taps from incidental thumb contact.
 Thumbwheel = "AppExpose"
+
+# On macOS, a keyboard modifier held when a mouse button is pressed selects
+# this action. The ordinary binding above still applies without the modifier.
+[devices."receiver:aabbccdd:slot:1".option_bindings]
+Back = "Copy"
+
+[devices."receiver:aabbccdd:slot:1".command_bindings]
+Forward = { CustomShortcut = "Cmd+=" }
 
 [devices."receiver:aabbccdd:slot:1".bindings.GestureButton]
 Click = "MissionControl"

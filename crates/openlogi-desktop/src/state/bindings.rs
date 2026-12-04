@@ -9,7 +9,7 @@ use openlogi_core::binding::{
 use openlogi_core::bindings::{
     bindings_for, button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for,
 };
-use openlogi_core::config::{Config, KeyTrigger};
+use openlogi_core::config::{Config, KeyTrigger, MouseModifier};
 use tracing::debug;
 
 use crate::features::mouse::thumbwheel::{ThumbwheelPair, ThumbwheelPreset};
@@ -38,6 +38,11 @@ pub(super) struct BindingState {
     active_button: Option<ButtonId>,
     /// Effective bindings for the selected device and open profile.
     button_bindings: BTreeMap<ButtonId, Action>,
+    /// Device-global actions used while the keyboard's Control key is held.
+    control_bindings: BTreeMap<ButtonId, Action>,
+    command_bindings: BTreeMap<ButtonId, Action>,
+    shift_mouse_bindings: BTreeMap<ButtonId, Action>,
+    option_bindings: BTreeMap<ButtonId, Action>,
     /// Device-global per-direction gesture bindings.
     gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     /// Buttons whose hold turns the main wheel into a virtual thumb wheel.
@@ -58,6 +63,10 @@ impl BindingState {
             editing_scope: None,
             active_button: None,
             button_bindings: BTreeMap::new(),
+            control_bindings: BTreeMap::new(),
+            command_bindings: BTreeMap::new(),
+            shift_mouse_bindings: BTreeMap::new(),
+            option_bindings: BTreeMap::new(),
             gesture_bindings: BTreeMap::new(),
             wheel_hold_buttons: BTreeSet::new(),
             keyboard_bindings: config.keyboard.bindings.clone(),
@@ -123,6 +132,22 @@ impl BindingState {
         }
         let gesture_bindings = gesture_maps_for(config, persistent_key);
         self.button_bindings = button_bindings;
+        self.control_bindings = persistent_key
+            .and_then(|key| config.mouse_modifier_overrides(key, MouseModifier::Control))
+            .cloned()
+            .unwrap_or_default();
+        self.command_bindings = persistent_key
+            .and_then(|key| config.mouse_modifier_overrides(key, MouseModifier::Command))
+            .cloned()
+            .unwrap_or_default();
+        self.shift_mouse_bindings = persistent_key
+            .and_then(|key| config.mouse_modifier_overrides(key, MouseModifier::Shift))
+            .cloned()
+            .unwrap_or_default();
+        self.option_bindings = persistent_key
+            .and_then(|key| config.mouse_modifier_overrides(key, MouseModifier::Option))
+            .cloned()
+            .unwrap_or_default();
         self.gesture_bindings = gesture_bindings;
         self.wheel_hold_buttons = persistent_key.map_or_else(BTreeSet::new, |key| {
             ButtonId::ALL
@@ -273,6 +298,51 @@ impl AppState {
     #[must_use]
     pub fn button_bindings(&self) -> &BTreeMap<ButtonId, Action> {
         &self.bindings.button_bindings
+    }
+
+    /// Device-global actions used while Control is held.
+    #[must_use]
+    pub fn control_bindings(&self) -> &BTreeMap<ButtonId, Action> {
+        &self.bindings.control_bindings
+    }
+
+    /// Device-global actions used while Command is held.
+    #[must_use]
+    pub fn command_bindings(&self) -> &BTreeMap<ButtonId, Action> {
+        &self.bindings.command_bindings
+    }
+
+    /// Device-global actions used with the given keyboard modifier.
+    #[must_use]
+    pub fn mouse_modifier_bindings(&self, modifier: MouseModifier) -> &BTreeMap<ButtonId, Action> {
+        match modifier {
+            MouseModifier::Shift => &self.bindings.shift_mouse_bindings,
+            MouseModifier::Control => &self.bindings.control_bindings,
+            MouseModifier::Option => &self.bindings.option_bindings,
+            MouseModifier::Command => &self.bindings.command_bindings,
+        }
+    }
+
+    /// Save or remove a modifier action for the selected device.
+    pub fn commit_mouse_modifier_binding(
+        &mut self,
+        modifier: MouseModifier,
+        button: ButtonId,
+        action: Option<Action>,
+    ) -> StateEvents {
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return StateEvents::default();
+        };
+        let events = self.for_current_device(StateEvent::BindingsChanged);
+        self.config
+            .edit(|config| config.set_mouse_modifier_binding(&key, modifier, button, action));
+        self.refresh_binding_projections();
+        self.persist_and_reload("Mouse modifier binding");
+        events
     }
 
     /// Device-global gesture direction maps for the selected device.

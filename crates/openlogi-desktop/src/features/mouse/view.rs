@@ -97,6 +97,10 @@ struct MouseWorkspaceData<'a> {
     layout: Option<&'static GamingLayout>,
     active: Option<MouseControlId>,
     bindings: &'a BTreeMap<ButtonId, Action>,
+    control_bindings: &'a BTreeMap<ButtonId, Action>,
+    command_bindings: &'a BTreeMap<ButtonId, Action>,
+    shift_mouse_bindings: &'a BTreeMap<ButtonId, Action>,
+    option_bindings: &'a BTreeMap<ButtonId, Action>,
     gesture_maps: &'a BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     glow: Option<(Arc<GlowGeometry>, Hsla)>,
     thumbwheel: bool,
@@ -122,6 +126,12 @@ impl<'a> MouseWorkspaceData<'a> {
                 .active_button()
                 .map(MouseControlId::from_active_button),
             bindings: state.button_bindings(),
+            control_bindings: state.control_bindings(),
+            command_bindings: state.command_bindings(),
+            shift_mouse_bindings: state
+                .mouse_modifier_bindings(openlogi_core::config::MouseModifier::Shift),
+            option_bindings: state
+                .mouse_modifier_bindings(openlogi_core::config::MouseModifier::Option),
             gesture_maps: state.gesture_bindings(),
             glow: state
                 .current_record()
@@ -170,6 +180,10 @@ impl<'a> MouseWorkspaceData<'a> {
             layout: None,
             active: None,
             bindings: &NO_BINDINGS,
+            control_bindings: &NO_BINDINGS,
+            command_bindings: &NO_BINDINGS,
+            shift_mouse_bindings: &NO_BINDINGS,
+            option_bindings: &NO_BINDINGS,
             gesture_maps: &NO_GESTURE_MAPS,
             glow: None,
             thumbwheel: false,
@@ -190,6 +204,8 @@ pub struct MouseModelView {
     current_device_key: Option<DeviceKey>,
     hovered: Option<MouseControlId>,
     mode: EditorMode,
+    picker_target: PickerTarget,
+    modifier_draft: Option<ModifierDraft>,
     action_search: Entity<InputState>,
     pub(super) custom_shortcut_input: Entity<InputState>,
     pub(super) custom_application_input: Entity<InputState>,
@@ -200,6 +216,24 @@ pub struct MouseModelView {
     /// inside. `None` until the first frame measures it.
     canvas_room: Option<Size<Pixels>>,
     _state_obs: Subscription,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum PickerTarget {
+    #[default]
+    Plain,
+    Control,
+    Command,
+    Shift,
+    Option,
+    AddModifier,
+}
+
+/// An action chosen before its keyboard modifier is selected.
+#[derive(Clone)]
+pub(super) struct ModifierDraft {
+    pub button: ButtonId,
+    pub action: Action,
 }
 
 impl MouseModelView {
@@ -263,6 +297,8 @@ impl MouseModelView {
             current_device_key: None,
             hovered: None,
             mode: EditorMode::Idle,
+            picker_target: PickerTarget::Plain,
+            modifier_draft: None,
             action_search,
             custom_shortcut_input,
             custom_application_input,
@@ -276,6 +312,10 @@ impl MouseModelView {
     /// Edit `control` in the inspector, closing the picker; selecting the
     /// control already edited changes nothing. Callers must `cx.notify()`.
     pub(super) fn select(&mut self, control: MouseControlId) {
+        if self.mode.control() != Some(control) {
+            self.picker_target = PickerTarget::Plain;
+            self.modifier_draft = None;
+        }
         self.mode = mem::take(&mut self.mode).select(control);
     }
 
@@ -289,6 +329,15 @@ impl MouseModelView {
     /// draft cleared, so a shortcut, application or command typed for one
     /// button doesn't reappear for another. Callers must `cx.notify()`.
     pub(super) fn open_action_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_picker_for(PickerTarget::Plain, window, cx);
+    }
+
+    fn open_picker_for(
+        &mut self,
+        target: PickerTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         for input in [
             &self.action_search,
             &self.custom_shortcut_input,
@@ -298,6 +347,7 @@ impl MouseModelView {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
         self.mode = mem::take(&mut self.mode).open_picker();
+        self.picker_target = target;
     }
 
     /// Close the action picker, ending any recording. Callers must
@@ -316,6 +366,81 @@ impl MouseModelView {
     ) {
         if opening {
             self.open_action_picker(window, cx);
+        } else {
+            self.close_action_picker();
+        }
+    }
+
+    pub(super) fn toggle_command_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        opening: bool,
+    ) {
+        if opening {
+            self.open_picker_for(PickerTarget::Command, window, cx);
+        } else {
+            self.close_action_picker();
+        }
+    }
+
+    pub(super) fn toggle_shift_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        opening: bool,
+    ) {
+        if opening {
+            self.open_picker_for(PickerTarget::Shift, window, cx);
+        } else {
+            self.close_action_picker();
+        }
+    }
+
+    pub(super) fn toggle_option_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        opening: bool,
+    ) {
+        if opening {
+            self.open_picker_for(PickerTarget::Option, window, cx);
+        } else {
+            self.close_action_picker();
+        }
+    }
+
+    pub(super) fn toggle_add_modifier_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        opening: bool,
+    ) {
+        if opening {
+            self.modifier_draft = None;
+            self.open_picker_for(PickerTarget::AddModifier, window, cx);
+        } else {
+            self.close_action_picker();
+        }
+    }
+
+    pub(super) fn stage_modifier_action(&mut self, button: ButtonId, action: Action) {
+        self.modifier_draft = Some(ModifierDraft { button, action });
+        self.close_action_picker();
+    }
+
+    pub(super) fn clear_modifier_draft(&mut self) {
+        self.modifier_draft = None;
+    }
+
+    pub(super) fn toggle_control_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        opening: bool,
+    ) {
+        if opening {
+            self.open_picker_for(PickerTarget::Control, window, cx);
         } else {
             self.close_action_picker();
         }
@@ -377,7 +502,9 @@ impl MouseModelView {
             invalid,
         } = drafts.unwrap_or_default();
         ActionPickerContext {
-            open: self.mode.tap_disclosed(),
+            open: self.mode.tap_disclosed() && self.picker_target == PickerTarget::Plain,
+            modifier_open: self.mode.tap_disclosed().then_some(self.picker_target),
+            modifier_draft: self.modifier_draft.as_ref(),
             search: &self.action_search,
             shortcut_input: &self.custom_shortcut_input,
             application_input: &self.custom_application_input,
@@ -399,6 +526,8 @@ impl MouseModelView {
         self.current_device_key = device_key;
         self.hovered = None;
         self.mode = EditorMode::Idle;
+        self.picker_target = PickerTarget::Plain;
+        self.modifier_draft = None;
     }
 
     /// Keep the canvas area measured in the last frame, and lay the model out
@@ -553,6 +682,10 @@ impl Render for MouseModelView {
             layout,
             active,
             bindings,
+            control_bindings,
+            command_bindings,
+            shift_mouse_bindings,
+            option_bindings,
             gesture_maps,
             glow,
             thumbwheel,
@@ -627,6 +760,10 @@ impl Render for MouseModelView {
             BindingInspectorData {
                 selected: self.mode.selection(),
                 bindings,
+                control_bindings,
+                command_bindings,
+                shift_mouse_bindings,
+                option_bindings,
                 layout,
                 gesture_maps,
                 dpi_gestures,

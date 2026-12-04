@@ -38,6 +38,24 @@ impl KeyModifiers {
     }
 }
 
+/// A single physical keyboard modifier used for a mouse button action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum MouseModifier {
+    /// Shift.
+    Shift,
+    /// Control.
+    Control,
+    /// Option.
+    Option,
+    /// Command.
+    Command,
+}
+
+impl MouseModifier {
+    /// Modifier choices offered by the mouse editor.
+    pub const ALL: [Self; 4] = [Self::Shift, Self::Control, Self::Option, Self::Command];
+}
+
 /// A keyboard trigger: a keycode plus an optional modifier mask. The parse
 /// format is `[mod+]+key`, e.g. `"f1"`, `"shift+cmd+f5"`. Modifier names:
 /// `shift`, `control` (alias `ctrl`), `option` (alias `alt`), `command`
