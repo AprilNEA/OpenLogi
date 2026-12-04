@@ -186,7 +186,7 @@ async fn successful_channel_open_resets_eviction_but_not_inventory_grace() {
     assert_eq!(prepared.active.len(), 1, "the replacement must open");
     let first_incomplete_probe = enumerator.ledger.settle_arrival_replay_failure(&node);
 
-    assert!(!first_incomplete_probe.evict_channel);
+    assert!(!first_incomplete_probe.channel.retires());
     assert!(first_incomplete_probe.inventory.is_none());
 }
 

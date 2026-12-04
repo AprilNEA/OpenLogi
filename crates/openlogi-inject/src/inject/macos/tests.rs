@@ -4,10 +4,52 @@ use core_graphics::event::{CGEventFlags, CGEventType, EventField};
 use openlogi_core::binding::{KeyboardUsage, Shortcut};
 
 use super::{
-    HELD_KEY_PRESSES, LOCK_SCREEN_CHORD, TYPED_TEXT_KEYS, combo, held_key_event,
-    hid_usage_to_macos, key_event, text_events, typed_text_key,
+    HELD_KEY_PRESSES, LOCK_SCREEN_CHORD, TYPED_TEXT_KEYS, clear_posted_cg_events, combo,
+    held_key_event, hid_usage_to_macos, key_event, post_key, take_posted_cg_events, text_events,
+    typed_text_key, virtual_keyboard,
 };
 use crate::inject::{HeldKey, HeldModifiers, KeyPhase, parse_shortcut};
+
+const CONTROL: CGEventFlags = CGEventFlags::CGEventFlagControl;
+const FN: CGEventFlags = CGEventFlags::CGEventFlagSecondaryFn;
+const PAD: CGEventFlags = CGEventFlags::CGEventFlagNumericPad;
+const LEFT_ARROW: u16 = 0x7b;
+const RIGHT_ARROW: u16 = 0x7c;
+
+/// Reverting `macos.rs` `post_key`'s `needs_arrow_flags` guard restores the bug:
+/// ⌃←/⌃→ go through the installed virtual HID keyboard and lose arrow flags.
+#[test]
+fn post_key_control_arrows_use_cg_events_without_virtual_hid() {
+    clear_posted_cg_events();
+    let fake_vk = virtual_keyboard::FakeVirtualKeyboard::install();
+    for &(vk, flags) in &[(LEFT_ARROW, CONTROL), (RIGHT_ARROW, CONTROL | FN)] {
+        clear_posted_cg_events();
+        post_key(vk, flags);
+        assert_eq!(
+            fake_vk.hid_report_count(),
+            0,
+            "virtual HID must not carry ⌃←/⌃→ (reverts at `macos.rs` `post_key` guard)"
+        );
+        let posted = take_posted_cg_events();
+        let arrows: Vec<_> = posted
+            .iter()
+            .filter(|edge| edge.keycode == i64::from(vk))
+            .collect();
+        assert_eq!(
+            arrows.len(),
+            2,
+            "balanced key-down and key-up CGEvents for the arrow"
+        );
+        assert!(arrows.iter().any(|edge| edge.down));
+        assert!(arrows.iter().any(|edge| !edge.down));
+        for edge in arrows {
+            assert!(
+                edge.flags.contains(CONTROL | FN | PAD),
+                "arrow flags must reach WindowServer as CGEvents"
+            );
+        }
+    }
+}
 
 #[test]
 fn hid_usages_map_to_macos_virtual_keys() {

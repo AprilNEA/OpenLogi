@@ -202,8 +202,11 @@ async fn keyboard_capture_replay_diverts_and_hands_back_a_dialpad_roller() {
         .expect("the dial's diversion reply can be held");
     let (sink, mut captured) = mpsc::unbounded_channel();
     let (shutdown, host) = replay.host(sink);
-    let capture =
-        run_keyboard_capture_session(replay.route.clone(), watch::channel(dial_wanted()).1, host);
+    let capture = std::pin::pin!(run_keyboard_capture_session(
+        replay.route.clone(),
+        watch::channel(dial_wanted()).1,
+        host
+    ));
     let turn_then_stop = async {
         // The firmware diverts the dial once it has the request, and the dial
         // can turn before its reply reaches the host: two increments
@@ -299,7 +302,11 @@ async fn roller_release_keeps_forwarding_until_written() {
     let (wanted_tx, wanted) = watch::channel(dial_wanted());
     let (sink, mut captured) = mpsc::unbounded_channel();
     let (shutdown, host) = replay.host(sink);
-    let capture = run_keyboard_capture_session(replay.route.clone(), wanted, host);
+    let capture = std::pin::pin!(run_keyboard_capture_session(
+        replay.route.clone(),
+        wanted,
+        host
+    ));
     let unbind_and_turn = async {
         replay.wireless_lookup.request_written().await;
         wanted_tx.send_replace(KeyboardWanted::default());
@@ -499,7 +506,11 @@ async fn keyboard_capture_replay_hands_back_a_g_key_row_whose_release_failed() {
     let (wanted_tx, wanted) = watch::channel(g_row(true));
     let (sink, _captured) = mpsc::unbounded_channel();
     let (_shutdown, host) = replay.host(sink);
-    let capture = run_keyboard_capture_session(replay.route.clone(), wanted, host);
+    let capture = std::pin::pin!(run_keyboard_capture_session(
+        replay.route.clone(),
+        wanted,
+        host
+    ));
     let hand_back = async {
         replay.wireless_lookup.request_written().await;
         wanted_tx.send_replace(g_row(false));
