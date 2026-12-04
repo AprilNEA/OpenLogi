@@ -1321,20 +1321,23 @@ fn hid_usage_to_windows(usage: u8) -> Option<u16> {
 mod tests {
     #[cfg(target_os = "windows")]
     #[test]
-    fn masked_workflow_delay_does_not_hold_output_guard() {
+    fn masked_workflow_release_boundary() {
         use std::sync::mpsc;
         use std::time::Duration;
 
-        use openlogi_core::binding::WorkflowStep;
+        use openlogi_core::binding::{HeldKeys, KeyCombo, WorkflowStep};
         use openlogi_core::config::KeyModifiers;
 
-        let guard = super::HELD_OUTPUT.lock().expect("held-output lock");
+        let mut guard = super::HELD_OUTPUT.lock().expect("held-output lock");
+        let shortcut: KeyCombo = "Ctrl+K".parse().expect("test shortcut");
+        let held = super::HeldChordKind::Chord(shortcut, HeldKeys::WholeChord);
+        let _ = guard.transition_around(None, Some(&held), &[]);
         let (started_tx, started_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
         let worker = std::thread::spawn(move || {
             started_tx.send(()).expect("test receiver");
             super::run_workflow(
-                &[WorkflowStep::Delay { millis: 0 }],
+                &[WorkflowStep::Delay { millis: 25 }],
                 Some(KeyModifiers {
                     control: true,
                     ..KeyModifiers::default()
@@ -1343,10 +1346,13 @@ mod tests {
             done_tx.send(()).expect("test receiver");
         });
         started_rx.recv().expect("worker started");
+        // This is the held shortcut's release. It must complete while the
+        // masked workflow is sleeping, without posting a real key in a test.
+        let _ = guard.transition_around(Some(&held), None, &[]);
         let completed = done_rx.recv_timeout(Duration::from_secs(2));
         drop(guard);
         worker.join().expect("workflow worker");
-        completed.expect("a delay waited for the held-output lock");
+        completed.expect("a masked workflow delayed the held shortcut release");
     }
 
     #[test]

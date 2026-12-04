@@ -4,7 +4,7 @@
     reason = "SendInput and the low-level keyboard hook are the Win32 APIs for synthetic input and for watching it"
 )]
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -38,8 +38,61 @@ static SCROLL_QUANTIZER: LazyLock<Mutex<ScrollQuantizer>> =
     LazyLock::new(|| Mutex::new(ScrollQuantizer::default()));
 
 thread_local! {
-    static MASK_SCOPE_ACTIVE: Cell<bool> = const { Cell::new(false) };
-    static MASK_SCOPE_KEYS: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+    static MASK_SCOPE: RefCell<MaskScopeState> = const { RefCell::new(MaskScopeState::Inactive) };
+}
+
+/// Each frame owns only the keys it released. Empty frames still count, so a
+/// nested scope cannot mark its parent inactive when no new key was down.
+#[derive(Debug, Default)]
+enum MaskScopeState {
+    #[default]
+    Inactive,
+    Active {
+        keys: Vec<Vec<u16>>,
+    },
+}
+
+impl MaskScopeState {
+    fn is_active(&self) -> bool {
+        matches!(self, Self::Active { .. })
+    }
+
+    fn enter(&mut self, candidates: Vec<Key>) -> Vec<Key> {
+        let fresh: Vec<_> = candidates
+            .into_iter()
+            .filter(|candidate| match self {
+                Self::Inactive => true,
+                Self::Active { keys } => {
+                    !keys.iter().flatten().any(|&active| active == candidate.vk)
+                }
+            })
+            .collect();
+        let frame = fresh.iter().map(|key| key.vk).collect();
+        match self {
+            Self::Inactive => *self = Self::Active { keys: vec![frame] },
+            Self::Active { keys } => keys.push(frame),
+        }
+        fresh
+    }
+
+    /// Return false for an exit with no matching top frame, leaving the state
+    /// intact so an out-of-order drop cannot erase another scope's keys.
+    fn exit(&mut self, released: &[Key]) -> bool {
+        let Self::Active { keys } = self else {
+            return false;
+        };
+        if !keys
+            .last()
+            .is_some_and(|frame| frame.iter().copied().eq(released.iter().map(|key| key.vk)))
+        {
+            return false;
+        }
+        let _ = keys.pop();
+        if keys.is_empty() {
+            *self = Self::Inactive;
+        }
+        true
+    }
 }
 
 const VK_D: u16 = 0x44;
@@ -804,11 +857,12 @@ fn modifier_vk(key: HeldKey) -> Option<u16> {
     }
 }
 
-/// Keep the trigger modifiers released through the whole action. A click's
-/// down and up edges (and all steps of a workflow) must see the same state.
+/// Keep the trigger modifiers released through one output action. A click's
+/// down and up edges share this scope; workflow input steps each get their
+/// own scope so delays and scripts cannot block held-key transitions.
 /// The outer guard prevents a held chord from changing while the mask is up.
 pub(super) fn with_masked_output_scope<R>(mask: KeyModifiers, action: impl FnOnce() -> R) -> R {
-    if MASK_SCOPE_ACTIVE.with(Cell::get) {
+    if MASK_SCOPE.with(|state| state.borrow().is_active()) {
         run_masked_output_scope(mask, action)
     } else {
         super::with_held_output(|_| run_masked_output_scope(mask, action))
@@ -817,7 +871,6 @@ pub(super) fn with_masked_output_scope<R>(mask: KeyModifiers, action: impl FnOnc
 
 struct RestoreMask {
     keys: Vec<Key>,
-    previous_active: bool,
 }
 
 impl Drop for RestoreMask {
@@ -827,27 +880,15 @@ impl Drop for RestoreMask {
             // Catch a physical release that arrived during restoration.
             send_modifier_recovery(&self.keys, false, input_size);
         }
-        MASK_SCOPE_KEYS.with(|active| {
-            active
-                .borrow_mut()
-                .retain(|vk| !self.keys.iter().any(|key| key.vk == *vk));
-        });
-        MASK_SCOPE_ACTIVE.with(|active| active.set(self.previous_active));
+        if !MASK_SCOPE.with(|state| state.borrow_mut().exit(&self.keys)) {
+            tracing::error!("unmatched Windows output mask scope exit");
+        }
     }
 }
 
 fn run_masked_output_scope<R>(mask: KeyModifiers, action: impl FnOnce() -> R) -> R {
-    let keys: Vec<_> = masked_modifier_keys(mask)
-        .into_iter()
-        .filter(|key| MASK_SCOPE_KEYS.with(|active| !active.borrow().contains(&key.vk)))
-        .collect();
-    MASK_SCOPE_KEYS.with(|active| active.borrow_mut().extend(keys.iter().map(|key| key.vk)));
-    let previous_active = MASK_SCOPE_ACTIVE.with(|active| active.replace(true));
-
-    let restore = RestoreMask {
-        keys,
-        previous_active,
-    };
+    let keys = MASK_SCOPE.with(|state| state.borrow_mut().enter(masked_modifier_keys(mask)));
+    let restore = RestoreMask { keys };
     send_inputs_batch(&mask_release_inputs(&restore.keys));
     action()
 }
@@ -871,7 +912,7 @@ fn send_inputs(inputs: &[INPUT]) {
 /// Keyboard callers need the held-output guard while reading the key state
 /// and posting a chord. A masked action already holds it for its whole scope.
 fn with_output_guard<R>(post: impl FnOnce() -> R) -> R {
-    if MASK_SCOPE_ACTIVE.with(Cell::get) {
+    if MASK_SCOPE.with(|state| state.borrow().is_active()) {
         post()
     } else {
         super::with_held_output(|_| post())
@@ -1389,6 +1430,32 @@ mod tests {
                 ));
             });
         });
+    }
+
+    #[test]
+    fn mask_scope_transition_boundary() {
+        let layout = ForegroundLayout::current();
+        let control = Key::for_vk(VK_LCONTROL, layout);
+        let shift = Key::for_vk(VK_SHIFT, layout);
+        let mut state = super::MaskScopeState::Inactive;
+
+        assert!(!state.exit(&[]), "an inactive scope cannot exit");
+        let outer = state.enter(vec![control]);
+        assert_eq!(outer, [control]);
+        let inner = state.enter(vec![control, shift]);
+        assert_eq!(inner, [shift], "nested entry releases only new keys");
+        assert!(!state.exit(&outer), "an out-of-order exit is rejected");
+        assert!(state.is_active());
+        assert!(state.exit(&inner));
+        assert!(state.is_active(), "the outer scope still owns Control");
+
+        let repeated = state.enter(vec![control]);
+        assert!(repeated.is_empty(), "an empty nested frame still exists");
+        assert!(state.exit(&repeated));
+        assert!(state.is_active());
+        assert!(state.exit(&outer));
+        assert!(!state.is_active());
+        assert!(!state.exit(&outer), "an unmatched exit changes nothing");
     }
 
     /// Every edge of a tapped chord carries the scan code of its key: the
