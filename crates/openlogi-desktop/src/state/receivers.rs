@@ -175,7 +175,9 @@ pub(super) fn build_receivers(
 
 fn route_belongs_to_receiver(receiver: &ReceiverInfo, route: &DeviceRoute) -> bool {
     match route {
-        DeviceRoute::Bolt { receiver_uid, .. } | DeviceRoute::Unifying { receiver_uid, .. } => {
+        DeviceRoute::Bolt { receiver_uid, .. }
+        | DeviceRoute::Unifying { receiver_uid, .. }
+        | DeviceRoute::Hidpp20Receiver { receiver_uid, .. } => {
             receiver.unique_id.as_deref() == Some(receiver_uid.as_str())
         }
         DeviceRoute::Direct { .. } | DeviceRoute::RawHid { .. } => false,
@@ -184,7 +186,9 @@ fn route_belongs_to_receiver(receiver: &ReceiverInfo, route: &DeviceRoute) -> bo
 
 fn route_pairing_slot(route: &DeviceRoute) -> u8 {
     match route {
-        DeviceRoute::Bolt { slot, .. } | DeviceRoute::Unifying { slot, .. } => *slot,
+        DeviceRoute::Bolt { slot, .. }
+        | DeviceRoute::Unifying { slot, .. }
+        | DeviceRoute::Hidpp20Receiver { slot, .. } => *slot,
         DeviceRoute::Direct { .. } | DeviceRoute::RawHid { .. } => 0,
     }
 }
