@@ -99,11 +99,6 @@ impl Gestures2Feature {
         Err(Hidpp20Error::UnsupportedResponse)
     }
 
-    /// Return whether this device's descriptor table contains gesture id 46.
-    pub async fn has_thumbwheel(&self) -> Result<bool, Hidpp20Error> {
-        Ok(self.thumbwheel().await?.is_some())
-    }
-
     /// Read the current diversion state for gesture id 46. `None` means the
     /// thumb wheel is absent or present but not divertable.
     pub async fn thumbwheel_diverted(&self) -> Result<Option<bool>, Hidpp20Error> {
