@@ -417,13 +417,13 @@ pub struct DeviceConfig {
     /// A plain press continues to use `bindings`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub control_bindings: BTreeMap<ButtonId, Action>,
-    /// Actions used for a mouse button pressed while keyboard Command is held.
+    /// Actions used while Command (the Windows key on Windows) is held.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub command_bindings: BTreeMap<ButtonId, Action>,
     /// Actions used while keyboard Shift is held.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub shift_mouse_bindings: BTreeMap<ButtonId, Action>,
-    /// Actions used while keyboard Option is held.
+    /// Actions used while Option (Alt on Windows) is held.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub option_bindings: BTreeMap<ButtonId, Action>,
 }

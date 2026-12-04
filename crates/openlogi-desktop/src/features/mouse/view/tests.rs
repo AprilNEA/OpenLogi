@@ -49,7 +49,7 @@ fn click_picker_control(cx: &mut VisualTestContext, selector: &'static str) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[gpui::test]
 fn configured_control_action_remains_editable(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -112,7 +112,7 @@ fn configured_control_action_remains_editable(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[gpui::test]
 fn adding_custom_shortcut_then_command_keeps_plain_and_control_actions(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -169,7 +169,7 @@ fn adding_custom_shortcut_then_command_keeps_plain_and_control_actions(cx: &mut 
     cx.run_until_parked();
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[gpui::test]
 fn normal_action_can_be_assigned_to_option_after_selection(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
