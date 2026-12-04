@@ -7,6 +7,8 @@ pub mod uinput;
 #[cfg(target_os = "windows")]
 pub use inject::observe_physical_modifier_key;
 #[cfg(target_os = "windows")]
+pub use inject::physical_mouse_modifiers;
+#[cfg(target_os = "windows")]
 pub use inject::reset_physical_modifier_keys;
 pub use inject::{
     DesktopSwitch, HeldChord, HeldMouseButton, SYNTHETIC_EVENT_USER_DATA, SmoothScrollPhase,

@@ -80,13 +80,22 @@ impl ModifierReader for LiveModifierReader {
 /// Physical keyboard modifiers when a mouse button arrives.
 #[must_use]
 pub(crate) fn mouse_modifiers_from(reader: &dyn ModifierReader) -> KeyModifiers {
-    let mut physical = reader.read();
-    let synthetic = openlogi_inject::synthetic_modifiers();
-    physical.shift &= !synthetic.shift;
-    physical.control &= !synthetic.control;
-    physical.option &= !synthetic.option;
-    physical.command &= !synthetic.command;
-    physical
+    #[cfg(target_os = "windows")]
+    {
+        openlogi_inject::physical_mouse_modifiers(reader.read())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // macOS does not expose the hardware-only modifier edges available to
+        // the Windows hook, so subtract OpenLogi's own posted holds here.
+        let mut physical = reader.read();
+        let synthetic = openlogi_inject::synthetic_modifiers();
+        physical.shift &= !synthetic.shift;
+        physical.control &= !synthetic.control;
+        physical.option &= !synthetic.option;
+        physical.command &= !synthetic.command;
+        physical
+    }
 }
 
 /// Wait for a runtime worker's next command, or until its earliest deadline.
@@ -1235,6 +1244,7 @@ mod tests {
 
     use super::*;
 
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn modifier_binding_selects_matching_button_and_command_precedence() {
         let bindings = BTreeMap::from([
