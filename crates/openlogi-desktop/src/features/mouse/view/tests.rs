@@ -179,7 +179,7 @@ fn modifier_picker_scaled_minimum_window(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn adding_custom_shortcut_then_command_keeps_plain_and_control_actions(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -257,10 +257,13 @@ fn normal_action_can_be_assigned_to_option_after_selection(cx: &mut TestAppConte
         "inspector-choose-Shift",
         "inspector-choose-Control",
         "inspector-choose-Option",
-        "inspector-choose-Command",
     ] {
         assert!(cx.debug_bounds(selector).is_some(), "{selector}");
     }
+    assert_eq!(
+        cx.debug_bounds("inspector-choose-Command").is_some(),
+        cfg!(target_os = "macos")
+    );
     click_picker_control(cx, "inspector-choose-Option");
     cx.update(|_, cx| {
         let state = AppState::try_read(cx).unwrap();
@@ -305,6 +308,38 @@ fn cancelling_modifier_choice_does_not_save_action(cx: &mut TestAppContext) {
             assert!(state.mouse_modifier_bindings(modifier).is_empty());
         }
     });
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[gpui::test]
+fn modifier_pick_while_recording_boundary(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, cx) = wheel_hold_view(cx, false, Config::ephemeral(), ButtonId::Back);
+    click_picker_control(cx, "inspector-add-modifier-action");
+    cx.update(|window, cx| {
+        view.read(cx)
+            .action_search
+            .focus_handle(cx)
+            .focus(window, cx);
+    });
+    cx.simulate_input("Scroll");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "inspector-add-modifier-action-custom-shortcut-record");
+    view.read_with(cx, |view, _| assert!(view.mode.is_recording()));
+
+    click_picker_control(cx, "inspector-add-modifier-action-ScrollDown");
+    view.read_with(cx, |view, _| {
+        assert!(!view.mode.is_recording());
+        assert_eq!(
+            view.mode.modifier_draft().map(|draft| &draft.action),
+            Some(&Action::ScrollDown)
+        );
+    });
+    assert!(cx.debug_bounds("inspector-choose-Control").is_some());
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();

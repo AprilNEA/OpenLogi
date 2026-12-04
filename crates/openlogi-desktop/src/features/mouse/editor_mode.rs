@@ -215,6 +215,12 @@ impl EditorMode {
                 selection,
                 target: PickerTarget::AddModifier,
                 ..
+            }
+            | Self::Recording {
+                scope,
+                selection,
+                target: PickerTarget::AddModifier,
+                ..
             } if selection.control() == MouseControlId::Button(button) => Self::ChoosingModifier {
                 scope,
                 selection,
