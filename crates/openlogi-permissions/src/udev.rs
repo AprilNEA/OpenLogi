@@ -98,7 +98,7 @@ impl fmt::Display for RulesManager {
 /// [`install_rules`] may write to.
 #[must_use]
 pub fn rules_manager() -> Option<RulesManager> {
-    if Path::new("/.flatpak-info").exists() {
+    if openlogi_core::sandbox::is_flatpak() {
         Some(RulesManager::Flatpak)
     } else if Path::new("/etc/NIXOS").exists() {
         Some(RulesManager::NixOs)

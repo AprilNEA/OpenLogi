@@ -12,7 +12,9 @@
 //!   `config.toml` therefore takes effect the next time the GUI runs.
 //! - **Linux** ([`linux`]): a systemd **user** unit, written/removed and
 //!   `systemctl --user` enabled/disabled. `Restart=on-failure` mirrors the
-//!   macOS service's `KeepAlive = {SuccessfulExit: false}` semantics.
+//!   macOS service's `KeepAlive = {SuccessfulExit: false}` semantics. Inside a
+//!   Flatpak, which can reach neither, the XDG Background portal's `autostart`
+//!   request instead — login launch only, as on Windows.
 //! - **Windows** ([`windows`]): an `HKCU\…\Run` registry value — login launch
 //!   only, no crash respawn.
 //!

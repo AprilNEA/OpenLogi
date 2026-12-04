@@ -285,10 +285,10 @@ fn the_enablement_marker_sits_outside_the_unit_directories() {
 
 /// Scratch directory for tests that need real files. Removed on drop so a
 /// failing assertion cannot leave state behind for the next run.
-struct TempDir(PathBuf);
+pub(super) struct TempDir(PathBuf);
 
 impl TempDir {
-    fn new(tag: &str) -> Self {
+    pub(super) fn new(tag: &str) -> Self {
         let dir = std::env::temp_dir().join(format!(
             "openlogi-launch-agent-{tag}-{}-{:?}",
             std::process::id(),
@@ -299,7 +299,7 @@ impl TempDir {
         Self(dir)
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(super) fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
 }
@@ -334,7 +334,7 @@ fn a_held_claim_survives_a_failed_re_enable() {
     let marker = dir.path("autostart.enabled");
     std::fs::write(&marker, b"").expect("pre-existing claim");
 
-    enable_unit_with(&marker, || false);
+    claim_enablement_at(&marker, || false);
 
     assert!(
         marker.exists(),
@@ -349,7 +349,7 @@ fn a_claim_made_now_is_rolled_back_when_enable_fails() {
     let dir = TempDir::new("fresh-claim");
     let marker = dir.path("autostart.enabled");
 
-    enable_unit_with(&marker, || false);
+    claim_enablement_at(&marker, || false);
 
     assert!(
         !marker.exists(),
@@ -362,12 +362,65 @@ fn a_claim_is_kept_when_enable_succeeds() {
     let dir = TempDir::new("ok-claim");
     let marker = dir.path("autostart.enabled");
 
-    enable_unit_with(&marker, || true);
+    claim_enablement_at(&marker, || true);
     assert!(marker.exists(), "a successful enable is recorded");
 
     // A second reconcile finds the claim already held and keeps it.
-    enable_unit_with(&marker, || true);
+    claim_enablement_at(&marker, || true);
     assert!(marker.exists());
+}
+
+/// Inside a Flatpak the systemd route cannot work — no `systemctl`, and a
+/// unit written to the sandbox's data dir the host never reads — so the
+/// setting must reach the portal, and only the portal.
+#[test]
+fn a_flatpak_reconciles_through_the_portal_and_not_systemd() {
+    for in_flatpak in [true, false] {
+        for enabled in [true, false] {
+            let mut portal = None;
+            let mut systemd = None;
+            reconcile_in(
+                in_flatpak,
+                enabled,
+                |enabled| portal = Some(enabled),
+                |enabled| systemd = Some(enabled),
+            );
+            let (taken, skipped) = if in_flatpak {
+                (portal, systemd)
+            } else {
+                (systemd, portal)
+            };
+            assert_eq!(taken, Some(enabled), "in_flatpak={in_flatpak}");
+            assert_eq!(skipped, None, "in_flatpak={in_flatpak}");
+        }
+    }
+}
+
+#[test]
+fn withdrawing_without_a_claim_runs_nothing() {
+    let dir = TempDir::new("withdraw-unclaimed");
+    let marker = dir.path("autostart.enabled");
+
+    withdraw_enablement_at(&marker, || panic!("not ours to disable"));
+}
+
+/// The claim goes only once autostart is known to be off. A failed disable,
+/// or one still waiting for confirmation, leaves autostart possibly on, and
+/// dropping the claim then would leave nothing able to turn it off.
+#[test]
+fn a_claim_is_dropped_only_by_a_completed_withdrawal() {
+    let dir = TempDir::new("withdraw-claimed");
+    let marker = dir.path("autostart.enabled");
+    std::fs::write(&marker, b"").expect("claim");
+
+    withdraw_enablement_at(&marker, || Withdrawal::Failed);
+    assert!(marker.exists(), "a failed disable keeps the claim");
+
+    withdraw_enablement_at(&marker, || Withdrawal::Pending);
+    assert!(marker.exists(), "an unconfirmed disable keeps the claim");
+
+    withdraw_enablement_at(&marker, || Withdrawal::Done);
+    assert!(!marker.exists(), "a completed disable drops the claim");
 }
 
 #[test]
@@ -923,6 +976,43 @@ fn linux_reconcile_manages_xdg_autostart() {
     }
 
     reconcile(true);
+}
+
+/// The Flatpak route writes no XDG autostart entry and runs no `systemctl`,
+/// even with the real systemd route wired in beside it: the sandbox's
+/// `$XDG_CONFIG_HOME` is never read by the host session, and the unit the
+/// entry starts is never installed on the host.
+/// Counter-proof: moving the `reconcile_xdg_autostart` call out of
+/// [`super::reconcile_systemd`] into [`super::reconcile_in`] fails this test.
+#[test]
+fn the_flatpak_route_writes_no_xdg_autostart_entry() {
+    const TEST: &str = "autostart::linux::tests::the_flatpak_route_writes_no_xdg_autostart_entry";
+    if std::env::var_os("OPENLOGI_LINUX_RECONCILE_XDG_CHILD").is_none() {
+        let run = run_isolated_linux_reconcile_subprocess(TEST);
+        assert!(
+            !run.entry_path().exists(),
+            "the Flatpak route must not write the XDG autostart entry"
+        );
+        assert!(
+            !run.systemctl_log.exists(),
+            "the Flatpak route must not run systemctl: {}",
+            run.systemctl_calls()
+        );
+        return;
+    }
+
+    let mut portal = None;
+    reconcile_in(
+        true,
+        true,
+        |enabled| portal = Some(enabled),
+        reconcile_systemd,
+    );
+    assert_eq!(
+        portal,
+        Some(true),
+        "the Flatpak route must reach the portal"
+    );
 }
 
 /// The production-path reconcile test must not reach the host session's
