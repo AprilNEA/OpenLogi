@@ -740,3 +740,36 @@ fn gshift_is_held_only_by_a_plain_binding() {
     cfg.set_binding("g502", ButtonId::Forward, Binding::Single(Action::GShift));
     assert!(cfg.uses_gshift("g502"));
 }
+
+#[test]
+fn swipe_holds_roundtrip_per_button() {
+    let mut cfg = Config::default();
+    cfg.devices
+        .entry("2b042".into())
+        .or_default()
+        .swipe_hold_ms
+        .insert(ButtonId::HapticPanel, 60);
+    let restored = write_and_read(&cfg);
+    let holds = restored.swipe_holds("2b042");
+    assert_eq!(
+        holds.get(&ButtonId::HapticPanel),
+        Some(&std::time::Duration::from_millis(60))
+    );
+    // Unlisted buttons and devices keep the default, so they are not listed.
+    assert!(!holds.contains_key(&ButtonId::GestureButton));
+    assert!(restored.swipe_holds("absent").is_empty());
+    assert_eq!(restored.swipe_hold_ms("2b042", ButtonId::HapticPanel), 60);
+    assert_eq!(restored.swipe_hold_ms("2b042", ButtonId::GestureButton), 0);
+}
+
+#[test]
+fn setting_the_default_swipe_hold_removes_the_entry() {
+    let mut cfg = Config::default();
+    cfg.set_swipe_hold_ms("2b042", ButtonId::HapticPanel, 80);
+    assert_eq!(cfg.swipe_hold_ms("2b042", ButtonId::HapticPanel), 80);
+    cfg.set_swipe_hold_ms("2b042", ButtonId::HapticPanel, 0);
+    assert!(cfg.swipe_holds("2b042").is_empty());
+    // Past the maximum reads back as the maximum.
+    cfg.set_swipe_hold_ms("2b042", ButtonId::HapticPanel, 5000);
+    assert_eq!(cfg.swipe_hold_ms("2b042", ButtonId::HapticPanel), 300);
+}

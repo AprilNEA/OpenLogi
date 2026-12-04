@@ -15,9 +15,11 @@ use gpui_kit::component::{
     input::{InputEvent, InputState},
     v_flex,
 };
-use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection};
+use openlogi_core::binding::{
+    Action, ButtonId, GESTURE_HOLD_FOR_SWIPE_MAX, GamingLayout, GestureDirection,
+};
 
-use super::editor_mode::{EditorMode, PickerDrafts};
+use super::editor_mode::{EditorMode, PickerDrafts, Selection};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
 use super::geometry::{
     LABEL_H, LabelDistribution, asset_dimensions_for_png, asset_has_button_labels,
@@ -35,6 +37,7 @@ use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder}
 use crate::features::profiles::{profile_canvas_status, profile_name};
 use crate::services::assets::{GlowGeometry, ResolvedAsset};
 use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord, StateEvent};
+use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::theme::{self, ACCENT_BLUE};
 
 const SIDE_GAP: f32 = 24.;
@@ -199,6 +202,9 @@ pub struct MouseModelView {
     /// The canvas area as last laid out, which the model and its cards fit
     /// inside. `None` until the first frame measures it.
     canvas_room: Option<Size<Pixels>>,
+    /// The selected button's click timeout: how long it may be held and
+    /// still click.
+    swipe_hold: CommitSlider<u16>,
     _state_obs: Subscription,
 }
 
@@ -258,6 +264,19 @@ impl MouseModelView {
                     | StateEvent::ForceSensingChanged(_)
             )
         });
+        let max_hold = u16::try_from(GESTURE_HOLD_FOR_SWIPE_MAX.as_millis()).unwrap_or(u16::MAX);
+        let swipe_hold = CommitSlider::new(
+            SliderRange::new(0, max_hold).step(5.),
+            0,
+            cx,
+            // Resolves the button on release, so a selection change mid-drag
+            // writes the button now on screen.
+            |view: &mut Self, ms, cx| {
+                if let Some((button, _)) = view.mode.selection().and_then(Selection::button) {
+                    AppState::apply(cx, |state| state.commit_swipe_hold(button, ms));
+                }
+            },
+        );
         Self {
             focus_handle: cx.focus_handle(),
             current_device_key: None,
@@ -269,6 +288,7 @@ impl MouseModelView {
             custom_command_input,
             shortcut_record_focus: cx.focus_handle(),
             canvas_room: None,
+            swipe_hold,
             _state_obs: state_obs,
         }
     }
@@ -510,6 +530,15 @@ impl MouseModelView {
         ForceSensingSlider::sync(press_force, facts.as_ref(), window, cx);
         facts
     }
+
+    /// The selected button's committed click timeout, with the slider moved
+    /// to it; `None` when no button is selected.
+    fn sync_swipe_hold(&self, window: &mut Window, cx: &mut App) -> Option<u16> {
+        let (button, _) = self.mode.selection()?.button()?;
+        let ms = AppState::try_read(cx)?.swipe_hold_ms(button);
+        self.swipe_hold.sync(ms, window, cx);
+        Some(ms)
+    }
 }
 
 impl RecordsShortcut for MouseModelView {
@@ -548,6 +577,7 @@ impl Render for MouseModelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.localize_action_picker_inputs(window, cx);
         let force_sensing = self.sync_selection(window, cx);
+        let swipe_hold_ms = self.sync_swipe_hold(window, cx);
         let MouseWorkspaceData {
             asset,
             layout,
@@ -635,6 +665,7 @@ impl Render for MouseModelView {
                 editing_app: editing_app.as_deref(),
                 overridden,
                 press_force: PressForce::of(force_sensing.as_ref(), self.press_force()),
+                swipe_hold: swipe_hold_ms.map(|ms| (&self.swipe_hold, ms)),
                 extra_actions,
                 hidden_actions,
             },

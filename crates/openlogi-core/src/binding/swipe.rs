@@ -28,11 +28,24 @@ pub const GESTURE_REPEAT_DISTANCE: i32 = 12 * GESTURE_SWIPE_THRESHOLD;
 /// How long the pointer must rest mid-hold to end a stroke: the next swipe then
 /// starts fresh and may repeat the last direction at the normal threshold.
 pub const GESTURE_REARM_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
-/// Minimum time a gesture button must be held before its travel can commit to a
-/// swipe. Distinguishes a deliberate hold-and-swipe from a quick click whose
-/// cursor happened to be moving. Shared by both gesture paths (the HID++ thumb
-/// pad and the OS-hook Back/Forward buttons).
-pub const GESTURE_HOLD_FOR_SWIPE: std::time::Duration = std::time::Duration::from_millis(160);
+/// Default minimum time a gesture button must be held before its travel can
+/// commit to a swipe: none, so a quick press-and-flick swipes. Only
+/// [`GESTURE_SWIPE_THRESHOLD`] then tells a swipe from a click whose cursor
+/// happened to move; a button that needs more sets its own hold
+/// ([`swipe_hold`]). Shared by both gesture paths (the HID++ thumb pad and the
+/// OS-hook Back/Forward buttons).
+pub const GESTURE_HOLD_FOR_SWIPE: std::time::Duration = std::time::Duration::ZERO;
+/// The longest hold a button may be configured to need before a swipe.
+pub const GESTURE_HOLD_FOR_SWIPE_MAX: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// The hold a button needs before a swipe: `configured_ms` (clamped to
+/// [`GESTURE_HOLD_FOR_SWIPE_MAX`]), or [`GESTURE_HOLD_FOR_SWIPE`] when unset.
+#[must_use]
+pub fn swipe_hold(configured_ms: Option<u16>) -> std::time::Duration {
+    configured_ms.map_or(GESTURE_HOLD_FOR_SWIPE, |ms| {
+        std::time::Duration::from_millis(u64::from(ms)).min(GESTURE_HOLD_FOR_SWIPE_MAX)
+    })
+}
 
 /// Classify the *running* raw-XY travel of a held gesture button into a
 /// directional swipe, the instant it commits — or `None` while it's still too
@@ -99,6 +112,8 @@ pub struct SwipeAccumulator {
     /// When the current hold began, or `None` when not holding. Gates a
     /// deliberate swipe against a quick click whose cursor happened to move.
     held_since: Option<Instant>,
+    /// How long this hold must last before travel can commit a swipe.
+    hold: std::time::Duration,
     /// Accumulated raw-XY travel since the hold began (saturating, so an
     /// arbitrarily long hold can never overflow).
     dx: i32,
@@ -124,9 +139,11 @@ pub struct SwipeAccumulator {
 }
 
 impl SwipeAccumulator {
-    /// Begin a fresh hold, resetting the travel accumulator and commit state.
-    pub fn begin(&mut self) {
+    /// Begin a fresh hold that needs `hold` before travel can commit a swipe,
+    /// resetting the travel accumulator and commit state.
+    pub fn begin(&mut self, hold: std::time::Duration) {
         self.held_since = Some(Instant::now());
+        self.hold = hold;
         self.dx = 0;
         self.dy = 0;
         self.fired = false;
@@ -233,9 +250,7 @@ impl SwipeAccumulator {
             Some(GestureDirection::Up) => self.dy = self.dy.max(0),
             Some(GestureDirection::Click) | None => {}
         }
-        let held_long_enough = self
-            .held_since
-            .is_some_and(|t| t.elapsed() >= GESTURE_HOLD_FOR_SWIPE);
+        let held_long_enough = self.held_since.is_some_and(|t| t.elapsed() >= self.hold);
         if held_long_enough && let Some(dir) = detect_swipe(self.dx, self.dy) {
             if !self.fired {
                 self.commit_travel = (self.dx, self.dy);
@@ -280,7 +295,7 @@ impl SwipeAccumulator {
     #[doc(hidden)]
     pub fn backdate_hold_for_test(&mut self) {
         if self.held_since.is_some() {
-            self.held_since = Instant::now().checked_sub(GESTURE_HOLD_FOR_SWIPE * 2);
+            self.held_since = Instant::now().checked_sub(self.hold * 2);
         }
     }
 
@@ -346,6 +361,24 @@ mod tests {
     // ── Gesture classification ────────────────────────────────────────────────
 
     #[test]
+    fn the_hold_before_a_swipe_is_per_hold_and_bounded() {
+        assert_eq!(swipe_hold(None), GESTURE_HOLD_FOR_SWIPE);
+        assert_eq!(swipe_hold(Some(60)), std::time::Duration::from_millis(60));
+        assert_eq!(swipe_hold(Some(u16::MAX)), GESTURE_HOLD_FOR_SWIPE_MAX);
+        // The default needs no hold: a quick flick commits at once.
+        let mut acc = SwipeAccumulator::default();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
+        assert_eq!(
+            acc.accumulate(GESTURE_SWIPE_THRESHOLD, 0),
+            Some(GestureDirection::Right)
+        );
+        // A configured hold: the same flick is still too early, a click on release.
+        acc.begin(std::time::Duration::from_millis(160));
+        assert_eq!(acc.accumulate(GESTURE_SWIPE_THRESHOLD, 0), None);
+        assert!(acc.end(), "an early release is a click");
+    }
+
+    #[test]
     fn detect_swipe_below_threshold_keeps_accumulating() {
         // Too little travel to commit — caller keeps summing raw-XY.
         assert_eq!(detect_swipe(40, 5), None);
@@ -403,7 +436,7 @@ mod tests {
     #[test]
     fn accumulator_commits_a_direction_once_after_the_hold_gate() {
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         // A clear rightward swipe commits exactly once, mid-motion.
         assert_eq!(
@@ -417,7 +450,7 @@ mod tests {
     #[test]
     fn accumulator_chains_reversals_within_one_hold() {
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         let t = GESTURE_SWIPE_THRESHOLD + 10;
         // Each reversal fires at the normal threshold (issue #1634).
@@ -430,7 +463,7 @@ mod tests {
     #[test]
     fn accumulator_continuous_swipe_keeps_stepping() {
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         assert_eq!(
             acc.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
@@ -448,7 +481,7 @@ mod tests {
     #[test]
     fn accumulator_diagonal_motion_does_not_repeat() {
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         assert_eq!(
             acc.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
@@ -464,7 +497,7 @@ mod tests {
     #[test]
     fn accumulator_large_report_carries_into_the_next_repeat() {
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         assert_eq!(
             acc.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
@@ -482,7 +515,7 @@ mod tests {
     #[test]
     fn accumulator_carried_travel_keeps_its_drift() {
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         assert_eq!(
             acc.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
@@ -504,7 +537,7 @@ mod tests {
     #[test]
     fn accumulator_backtracking_takes_back_drift() {
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         assert_eq!(
             acc.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
@@ -523,7 +556,7 @@ mod tests {
     #[test]
     fn accumulator_keeps_sideways_drift_at_zero_progress() {
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         assert_eq!(
             acc.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
@@ -545,7 +578,7 @@ mod tests {
     #[test]
     fn accumulator_overshoot_alone_does_not_repeat() {
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         assert_eq!(
             acc.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
@@ -557,7 +590,7 @@ mod tests {
     #[test]
     fn accumulator_reverses_from_the_turning_point_after_an_overshoot() {
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         assert_eq!(
             acc.accumulate(-(GESTURE_SWIPE_THRESHOLD + 10), 0),
@@ -576,7 +609,7 @@ mod tests {
     #[test]
     fn accumulator_reversal_survives_jitter_back_toward_the_last_swipe() {
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         assert_eq!(
             acc.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
@@ -591,7 +624,7 @@ mod tests {
     #[test]
     fn accumulator_reversal_survives_a_rest_halfway() {
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         assert_eq!(
             acc.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
@@ -605,7 +638,7 @@ mod tests {
     #[test]
     fn accumulator_repeats_a_direction_after_a_rest() {
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         let t = GESTURE_SWIPE_THRESHOLD + 10;
         assert_eq!(acc.accumulate(t, 0), Some(GestureDirection::Right));
@@ -617,7 +650,7 @@ mod tests {
     #[test]
     fn accumulator_repeat_after_a_rest_ignores_an_abandoned_reversal() {
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         let t = GESTURE_SWIPE_THRESHOLD + 10;
         assert_eq!(acc.accumulate(t, 0), Some(GestureDirection::Right));
@@ -632,7 +665,7 @@ mod tests {
     #[test]
     fn accumulator_backtracking_counts_against_a_reversal() {
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         let t = GESTURE_SWIPE_THRESHOLD + 10;
         assert_eq!(acc.accumulate(t, 0), Some(GestureDirection::Right));
@@ -645,7 +678,7 @@ mod tests {
     #[test]
     fn accumulator_net_zero_wobble_after_a_swipe_never_fires() {
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         let t = GESTURE_SWIPE_THRESHOLD + 10;
         assert_eq!(acc.accumulate(t, 0), Some(GestureDirection::Right));
@@ -658,7 +691,8 @@ mod tests {
     #[test]
     fn accumulator_does_not_commit_before_the_hold_gate() {
         let mut acc = SwipeAccumulator::default();
-        acc.begin(); // held_since = now, so the gate is not yet satisfied
+        // A configured hold; held_since = now, so the gate is not yet satisfied.
+        acc.begin(std::time::Duration::from_millis(160));
         // A big delta arriving immediately (a quick click whose cursor drifted)
         // must not commit.
         assert_eq!(acc.accumulate(GESTURE_SWIPE_THRESHOLD + 100, 0), None);
@@ -671,13 +705,13 @@ mod tests {
     fn accumulator_end_reports_click_only_when_no_swipe_fired() {
         // A hold with only tiny drift never commits → end() is a click.
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         assert_eq!(acc.accumulate(2, -1), None);
         assert!(acc.end(), "a hold that never swiped is a click");
 
         // A hold that committed a swipe → end() is not a click.
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         assert!(acc.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0).is_some());
         assert!(!acc.end(), "a committed swipe must not also click");
@@ -697,7 +731,7 @@ mod tests {
         // several deltas each too small to commit on their own must sum across
         // the hold until the running total crosses the threshold, then commit.
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         // Just under half the threshold: one or two steps never reach it, three do.
         let step = GESTURE_SWIPE_THRESHOLD / 2 - 1;
@@ -717,7 +751,7 @@ mod tests {
         // overflow both an i32 sum and a naive cross-band multiply — both must
         // saturate, not panic (debug builds panic on overflow).
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         assert_eq!(
             acc.accumulate(i32::MAX, i32::MAX),
@@ -730,7 +764,7 @@ mod tests {
             "the saturating sum must not panic"
         );
         // A clean axis on a fresh hold still commits with a saturated magnitude.
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         assert_eq!(acc.accumulate(i32::MAX, 0), Some(GestureDirection::Right));
     }
@@ -742,7 +776,7 @@ mod tests {
         // fresh begin() must wipe both the `fired` latch and the travel, so the
         // next press isn't poisoned by the old one.
         let mut acc = SwipeAccumulator::default();
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         // Stale hold commits LEFT (negative dx) and latches `fired`.
         assert_eq!(
@@ -750,7 +784,7 @@ mod tests {
             Some(GestureDirection::Left)
         );
         // No end() — a dropped release, then a fresh press.
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         acc.backdate_hold_for_test();
         // Had `fired` leaked this would be None; had the negative travel leaked it
         // would commit Left. Committing Right proves begin() reset both.
@@ -767,7 +801,7 @@ mod tests {
         let mut acc = SwipeAccumulator::default();
         assert!(!acc.end(), "a release with no hold is not a click");
         // A redundant second release after a real hold already ended is inert too.
-        acc.begin();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
         assert!(acc.end(), "the held release is a click");
         assert!(!acc.end(), "the redundant second release is not a click");
     }
