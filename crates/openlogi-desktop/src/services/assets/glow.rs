@@ -13,8 +13,9 @@
 //! scaled, tinted quads on the fly — no pre-rendered PNG and no per-colour
 //! texture, so a depot's whole lighting footprint is the segment list.
 
-use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use serde::Deserialize;
 use tracing::warn;
@@ -127,11 +128,173 @@ impl Clone for GlowGeometry {
 /// — so painting the shared mask puts the lights off the keys in the grid,
 /// the list, and the carousel. When the file is on disk, measure that file.
 /// The baked mask is only a fallback when the render itself cannot be read.
+/// Decode inter-key holes for `image_path` (blocking). Used by the background
+/// glow cache and unit tests — not on the UI thread during asset resolve.
 pub(crate) fn resolve_glow_geometry(dir: &Path, image_path: &Path) -> Option<GlowGeometry> {
     if image_path.is_file() {
         return compute_glow_geometry(image_path);
     }
     load_glow_geometry(dir)
+}
+
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct GlowKey {
+    depot_dir: PathBuf,
+    image_path: PathBuf,
+}
+
+#[derive(Default)]
+struct GlowCacheState {
+    ready: HashMap<GlowKey, Arc<GlowGeometry>>,
+    building: HashMap<GlowKey, u64>,
+    next_ticket: u64,
+    #[cfg(test)]
+    decode_counts: HashMap<PathBuf, usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GlowWorkTicket(u64);
+
+/// Result of a non-blocking glow geometry request.
+pub(crate) enum GlowRequestStep {
+    Ready(Arc<GlowGeometry>),
+    InFlight,
+    Spawn { ticket: GlowWorkTicket },
+}
+
+#[derive(Default)]
+pub(crate) struct GlowGeometryCache {
+    inner: Mutex<GlowCacheState>,
+}
+
+impl GlowGeometryCache {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Schedule or return cached geometry without decoding on the caller thread.
+    #[must_use]
+    pub fn begin_request(&self, depot_dir: &Path, image_path: &Path) -> GlowRequestStep {
+        let key = GlowKey {
+            depot_dir: depot_dir.to_path_buf(),
+            image_path: image_path.to_path_buf(),
+        };
+        let Ok(mut guard) = self.inner.lock() else {
+            return GlowRequestStep::InFlight;
+        };
+        if let Some(ready) = guard.ready.get(&key) {
+            return GlowRequestStep::Ready(Arc::clone(ready));
+        }
+        if guard.building.contains_key(&key) {
+            return GlowRequestStep::InFlight;
+        }
+        let ticket = GlowWorkTicket(guard.next_ticket);
+        guard.next_ticket += 1;
+        guard.building.insert(key, ticket.0);
+        GlowRequestStep::Spawn { ticket }
+    }
+
+    /// Build geometry for `ticket` on a background executor thread.
+    pub fn run_ticket(
+        &self,
+        depot_dir: &Path,
+        image_path: &Path,
+        ticket: GlowWorkTicket,
+    ) -> Option<Arc<GlowGeometry>> {
+        let key = GlowKey {
+            depot_dir: depot_dir.to_path_buf(),
+            image_path: image_path.to_path_buf(),
+        };
+        let Ok(mut guard) = self.inner.lock() else {
+            return None;
+        };
+        if guard.building.get(&key) != Some(&ticket.0) {
+            return None;
+        }
+        #[cfg(test)]
+        {
+            let count = guard
+                .decode_counts
+                .entry(image_path.to_path_buf())
+                .or_insert(0);
+            *count += 1;
+        }
+        let geom = resolve_glow_geometry(depot_dir, image_path)?;
+        let arc = Arc::new(geom);
+        guard.ready.insert(key.clone(), Arc::clone(&arc));
+        guard.building.remove(&key);
+        Some(arc)
+    }
+
+    /// Synchronous resolve for tests and cold-cache verification.
+    #[cfg(test)]
+    pub fn get_or_build(&self, depot_dir: &Path, image_path: &Path) -> Option<Arc<GlowGeometry>> {
+        match self.begin_request(depot_dir, image_path) {
+            GlowRequestStep::Ready(geom) => Some(geom),
+            GlowRequestStep::InFlight => self.inner.lock().ok().and_then(|guard| {
+                guard
+                    .ready
+                    .get(&GlowKey {
+                        depot_dir: depot_dir.to_path_buf(),
+                        image_path: image_path.to_path_buf(),
+                    })
+                    .cloned()
+            }),
+            GlowRequestStep::Spawn { ticket } => self.run_ticket(depot_dir, image_path, ticket),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn decode_count(&self, path: &Path) -> usize {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|guard| guard.decode_counts.get(path).copied())
+            .unwrap_or(0)
+    }
+}
+
+static GLOW_GEOMETRY_CACHE: OnceLock<GlowGeometryCache> = OnceLock::new();
+
+fn global_glow_cache() -> &'static GlowGeometryCache {
+    GLOW_GEOMETRY_CACHE.get_or_init(GlowGeometryCache::new)
+}
+
+/// Return keyboard glow geometry, scheduling a background decode on a cache miss.
+pub(crate) fn request_glow_geometry(
+    depot_dir: &Path,
+    image_path: &Path,
+    cx: &mut gpui::App,
+) -> Option<Arc<GlowGeometry>> {
+    let cache = global_glow_cache();
+    match cache.begin_request(depot_dir, image_path) {
+        GlowRequestStep::Ready(geom) => Some(geom),
+        GlowRequestStep::InFlight => None,
+        GlowRequestStep::Spawn { ticket } => {
+            let depot = depot_dir.to_path_buf();
+            let image = image_path.to_path_buf();
+            cx.spawn(async move |cx| {
+                let built = cx
+                    .background_executor()
+                    .spawn(async move { global_glow_cache().run_ticket(&depot, &image, ticket) })
+                    .await;
+                if built.is_some() {
+                    cx.update(gpui::App::refresh_windows);
+                }
+            })
+            .detach();
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn glow_geometry_for_test(
+    depot_dir: &Path,
+    image_path: &Path,
+) -> Option<Arc<GlowGeometry>> {
+    global_glow_cache().get_or_build(depot_dir, image_path)
 }
 
 /// Load and decode the precomputed glow mask from a depot directory's metadata.
@@ -539,6 +702,8 @@ mod tests {
     /// was measured on a different render than the file on screen, so the
     /// lights sit off the keys in every gallery layout. The holes have to
     /// come from the PNG being drawn.
+    ///
+    /// Counter-proof: [`resolve_shifted_depot_mask_counter_proof`].
     #[test]
     fn resolve_uses_the_rendered_image_not_a_shifted_depot_mask() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -617,5 +782,67 @@ mod tests {
         assert!((right_geom.segments[0].x - 4.0 / 7.0).abs() < 1e-6);
         assert!((left_geom.aspect - 7.0 / 5.0).abs() < 1e-6);
         assert!((right_geom.aspect - left_geom.aspect).abs() < 1e-6);
+    }
+
+    /// Counter-proof for [`resolve_uses_the_rendered_image_not_a_shifted_depot_mask`]:
+    /// choosing the depot mask before the rendered image lights column 1, not 2.
+    #[test]
+    fn resolve_shifted_depot_mask_counter_proof() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write_render(
+            dir.path(),
+            "front.png",
+            ImageFormat::Png,
+            &[
+                &[0, 0, 0, 0, 0],
+                &[0, 1, 1, 1, 0],
+                &[0, 1, 0, 1, 0],
+                &[0, 1, 1, 1, 0],
+                &[0, 0, 0, 0, 0],
+            ],
+        );
+        std::fs::write(
+            dir.path().join("metadata.json"),
+            r#"{"glow":{"width":5,"height":5,"runs":[11,1,13]}}"#,
+        )
+        .expect("write metadata");
+
+        let mask_first = load_glow_geometry(dir.path()).or_else(|| compute_glow_geometry(&path));
+        let seg = mask_first.expect("geometry").segments[0];
+        assert!(
+            (seg.x - 0.2).abs() < 1e-6,
+            "baked-mask-first lights the wrong column (x={})",
+            seg.x
+        );
+        let file_first = resolve_glow_geometry(dir.path(), &path).expect("geometry");
+        assert!((file_first.segments[0].x - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cold_glow_request_does_not_decode_on_ui_thread() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write_render(dir.path(), "ring.png", ImageFormat::Png, RING);
+        let cache = GlowGeometryCache::new();
+        assert_eq!(cache.decode_count(&path), 0);
+
+        let GlowRequestStep::Spawn { ticket } = cache.begin_request(dir.path(), &path) else {
+            panic!("expected Spawn on cold cache");
+        };
+        assert_eq!(
+            cache.decode_count(&path),
+            0,
+            "begin_request must not decode on the UI thread"
+        );
+
+        cache
+            .run_ticket(dir.path(), &path, ticket)
+            .expect("background worker builds geometry");
+        assert_eq!(cache.decode_count(&path), 1);
+
+        assert!(matches!(
+            cache.begin_request(dir.path(), &path),
+            GlowRequestStep::Ready(_)
+        ));
+        assert_eq!(cache.decode_count(&path), 1);
     }
 }

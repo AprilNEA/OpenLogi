@@ -25,7 +25,9 @@ mod paths;
 pub(crate) mod queries;
 pub mod sync;
 
-pub(crate) use self::glow::{CachedSplat, GlowGeometry};
+#[cfg(test)]
+pub(crate) use self::glow::glow_geometry_for_test;
+pub(crate) use self::glow::{CachedSplat, GlowGeometry, request_glow_geometry};
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -196,6 +198,10 @@ impl ResolvedAsset {
         }
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "depot hero masks; exercised in unit tests")
+    )]
     pub(crate) fn gallery_glow(&self) -> Option<&Arc<GlowGeometry>> {
         match &self.gallery_hero {
             GalleryHero::Missing => None,
@@ -293,11 +299,16 @@ impl AssetResolver {
     /// downloaded.
     #[cfg(test)]
     pub(crate) fn isolated(root: &Path) -> Self {
+        Self::isolated_with_index(root, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn isolated_with_index(root: &Path, index: Option<Index>) -> Self {
         Self {
             read_roots: vec![root.to_path_buf()],
             write_root: root.to_path_buf(),
             has_bundle: false,
-            index: None,
+            index,
             resolved: RefCell::default(),
         }
     }
@@ -421,10 +432,6 @@ impl AssetResolver {
     /// Read one colour variant of a depot from disk. Everything it reads is
     /// named by its arguments, which is what makes [`AssetKey::Variant`] a
     /// complete key.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one depot read: paths, glow, and metadata"
-    )]
     fn load_files(
         &self,
         depot: &str,
@@ -543,29 +550,17 @@ impl AssetResolver {
                 "asset hit"
             );
             let kind = DeviceKind::from_registry_type(&entry.kind);
-            // Only keyboards paint the inter-key glow. Each render is measured
-            // on its own: the detail model draws `image_path`, and the grid,
-            // list, and carousel draw the hero. A shared depot mask does not
-            // survive a colour variant whose artwork sits somewhere else.
-            let glow_for = |path: &Path| {
-                (kind == Some(DeviceKind::Keyboard))
-                    .then(|| self::glow::resolve_glow_geometry(&dir, path))
-                    .flatten()
-                    .map(Arc::new)
-            };
-            let glow = glow_for(&image_path);
-            let hero_glow = hero_image_path
-                .as_ref()
-                .filter(|hero| *hero != &image_path)
-                .and_then(|hero| glow_for(hero));
-            let gallery_hero = GalleryHero::from_hero(&image_path, hero_image_path, hero_glow);
+            // Inter-key glow is measured lazily on a background executor when
+            // the gallery paints a lit keyboard (`request_glow_geometry`), not
+            // while this synchronous depot read runs on the UI thread.
+            let gallery_hero = GalleryHero::from_hero(&image_path, hero_image_path, None);
             return Some(ResolvedAsset {
                 depot: depot.to_string(),
                 display_name: entry.display_name.clone(),
                 kind,
                 image_path,
                 gallery_hero,
-                glow,
+                glow: None,
                 metadata,
                 png_width,
                 png_height,

@@ -25,7 +25,7 @@ use crate::services::assets::GlowGeometry;
 use super::{
     AppView, Connectivity, battery_reading, connection_summary, connection_view,
     custom_model_subtitle, device_card, device_image, device_menu, device_menu_button, device_ring,
-    keyboard_glow, kind_badge,
+    kind_badge,
 };
 use crate::app::widgets::agent_live;
 use crate::state::{AppState, DeviceRecord};
@@ -157,15 +157,23 @@ fn device_grid(window: &Window, cx: &mut Context<AppView>) -> impl IntoElement {
     let max_w = rems(
         f32::from(columns) * theme::GALLERY_CARD_MAX_W.0 + f32::from(columns - 1) * GALLERY_GAP.0,
     );
-    let cards = AppState::try_read(cx).map_or_else(Vec::new, |state| {
+    let grid_plan = AppState::try_read(cx).map(|state| {
         let active_idx = state.selected_device_index().unwrap_or(0);
-        ordered_device_indices(state.devices())
+        let indices = ordered_device_indices(state.devices());
+        let records: Vec<_> = indices
+            .iter()
+            .map(|idx| state.devices()[*idx].clone())
+            .collect();
+        (active_idx, indices, records)
+    });
+    let cards: Vec<_> = grid_plan.map_or_else(Vec::new, |(active_idx, indices, records)| {
+        indices
             .into_iter()
             .enumerate()
             .map(|(position, idx)| {
-                device_card_element(state, idx, active_idx, view.clone(), pal)
+                device_card_element(idx, active_idx, view.clone(), pal, cx)
                     .debug_selector(move || format!("home-grid-card-{position}"))
-                    .context_menu(device_menu(&state.devices()[idx]))
+                    .context_menu(device_menu(&records[position]))
             })
             .collect()
     });
@@ -191,13 +199,22 @@ fn device_grid(window: &Window, cx: &mut Context<AppView>) -> impl IntoElement {
 fn device_list(cx: &mut Context<AppView>) -> impl IntoElement {
     let view = cx.entity();
     let pal = theme::palette(cx);
-    let rows = AppState::try_read(cx).map_or_else(Vec::new, |state| {
+    let list_plan = AppState::try_read(cx).map(|state| {
         let active_idx = state.selected_device_index().unwrap_or(0);
-        ordered_device_indices(state.devices())
+        let indices = ordered_device_indices(state.devices());
+        let records: Vec<_> = indices
+            .iter()
+            .map(|idx| state.devices()[*idx].clone())
+            .collect();
+        (active_idx, indices, records)
+    });
+    let rows: Vec<_> = list_plan.map_or_else(Vec::new, |(active_idx, indices, records)| {
+        indices
             .into_iter()
-            .map(|idx| {
-                device_list_row(state, idx, active_idx, view.clone(), pal)
-                    .context_menu(device_menu(&state.devices()[idx]))
+            .enumerate()
+            .map(|(position, idx)| {
+                device_list_row(idx, active_idx, view.clone(), pal, cx)
+                    .context_menu(device_menu(&records[position]))
             })
             .collect()
     });
@@ -241,16 +258,20 @@ fn device_carousel(cx: &mut Context<AppView>) -> impl IntoElement {
             .gap(GALLERY_GAP)
             .render_item(move |position, _, _, cx| {
                 let pal = theme::palette(cx);
-                let Some(state) = AppState::try_read(cx) else {
-                    return div().into_any_element();
-                };
+                let active_idx = AppState::try_read(cx)
+                    .and_then(<AppState>::selected_device_index)
+                    .unwrap_or(0);
                 let Some(&idx) = render_order.get(position) else {
                     return div().into_any_element();
                 };
-                let active_idx = state.selected_device_index().unwrap_or(0);
-                device_card_element(state, idx, active_idx, view.clone(), pal)
-                    .context_menu(device_menu(&state.devices()[idx]))
-                    .into_any_element()
+                let menu_record =
+                    AppState::try_read(cx).and_then(|state| state.devices().get(idx).cloned());
+                let card = device_card_element(idx, active_idx, view.clone(), pal, cx);
+                if let Some(record) = menu_record {
+                    card.context_menu(device_menu(&record)).into_any_element()
+                } else {
+                    card.into_any_element()
+                }
             })
             .on_select(cx.listener(move |_, position: &usize, _, cx| {
                 let Some(&idx) = select_order.get(*position) else {
@@ -263,32 +284,59 @@ fn device_carousel(cx: &mut Context<AppView>) -> impl IntoElement {
 }
 
 fn device_card_element(
-    state: &AppState,
     idx: usize,
     active_idx: usize,
     view: gpui::Entity<AppView>,
     pal: Palette,
+    cx: &mut App,
 ) -> BaseButton {
-    let record = &state.devices()[idx];
-    let active = idx == active_idx;
-    let connectivity = Connectivity::new(record.is_online(), agent_live(state));
-    let enabled = state.device_enabled(&record.config_key);
-    let light_enabled =
-        record.kind == DeviceKind::Light && state.light_enabled_for(&record.device_key());
-    let light_settings = state.light_for(&record.device_key());
-    let glow = keyboard_glow(state, record, super::GlowImage::Gallery);
+    let snapshot = AppState::try_read(cx).map(|state| {
+        let record = state.devices()[idx].clone();
+        let active = idx == active_idx;
+        let connectivity = Connectivity::new(record.is_online(), agent_live(state));
+        let enabled = state.device_enabled(&record.config_key);
+        let light_enabled =
+            record.kind == DeviceKind::Light && state.light_enabled_for(&record.device_key());
+        let light_settings = state.light_for(&record.device_key());
+        let glow_inputs = super::keyboard_glow_inputs(state, &record, super::GlowImage::Gallery);
+        let saved_transport = state.offline_connection(&record);
+        (
+            record,
+            active,
+            connectivity,
+            enabled,
+            light_enabled,
+            light_settings,
+            glow_inputs,
+            saved_transport,
+        )
+    });
+    let Some((
+        record,
+        active,
+        connectivity,
+        enabled,
+        light_enabled,
+        light_settings,
+        glow_inputs,
+        saved_transport,
+    )) = snapshot
+    else {
+        return BaseButton::new("device-card-missing");
+    };
+    let glow = glow_inputs.and_then(|inputs| super::keyboard_glow_from_inputs(inputs, cx));
 
     let card = device_card(
-        record,
+        &record,
         connectivity,
-        state.offline_connection(record),
+        saved_transport,
         enabled,
         glow,
         light_enabled,
         light_settings,
         pal,
     );
-    device_entry_interaction(card, record, connectivity, active, enabled, view, pal)
+    device_entry_interaction(card, &record, connectivity, active, enabled, view, pal)
 }
 
 /// The selection mark, states, accessibility, and click shared by a gallery
@@ -350,6 +398,7 @@ fn list_thumb(
         let (frame_w, frame_h) = super::fitted_frame(120., 68., geom.aspect);
         thumb.child(
             div()
+                .debug_selector(|| "list-thumb-frame".into())
                 .absolute()
                 .top(px((68. - frame_h) / 2.))
                 .left(px((120. - frame_w) / 2.))
@@ -357,6 +406,7 @@ fn list_thumb(
                 .h(px(frame_h))
                 .child(
                     div()
+                        .debug_selector(|| "list-thumb-image".into())
                         .absolute()
                         .top_0()
                         .left_0()
@@ -367,28 +417,64 @@ fn list_thumb(
                         .overflow_hidden()
                         .child(image),
                 )
-                .child(super::glow_canvas(geom, color)),
+                .child(
+                    div()
+                        .debug_selector(|| "list-thumb-glow".into())
+                        .size_full()
+                        .child(super::glow_canvas(geom, color)),
+                ),
         )
     } else {
         thumb.flex().items_center().justify_center().child(image)
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "list row: thumbnail, metadata, battery, and menu share one builder"
+)]
 fn device_list_row(
-    state: &AppState,
     idx: usize,
     active_idx: usize,
     view: gpui::Entity<AppView>,
     pal: Palette,
+    cx: &mut App,
 ) -> BaseButton {
-    let record = &state.devices()[idx];
-    let active = idx == active_idx;
-    let connectivity = Connectivity::new(record.is_online(), agent_live(state));
-    let enabled = state.device_enabled(&record.config_key);
-    let light_enabled =
-        record.kind == DeviceKind::Light && state.light_enabled_for(&record.device_key());
-    let light_settings = state.light_for(&record.device_key());
-    let glow = keyboard_glow(state, record, super::GlowImage::Gallery);
+    let snapshot = AppState::try_read(cx).map(|state| {
+        let record = state.devices()[idx].clone();
+        let active = idx == active_idx;
+        let connectivity = Connectivity::new(record.is_online(), agent_live(state));
+        let enabled = state.device_enabled(&record.config_key);
+        let light_enabled =
+            record.kind == DeviceKind::Light && state.light_enabled_for(&record.device_key());
+        let light_settings = state.light_for(&record.device_key());
+        let glow_inputs = super::keyboard_glow_inputs(state, &record, super::GlowImage::Gallery);
+        let saved_transport = state.offline_connection(&record);
+        (
+            record,
+            active,
+            connectivity,
+            enabled,
+            light_enabled,
+            light_settings,
+            glow_inputs,
+            saved_transport,
+        )
+    });
+    let Some((
+        record,
+        active,
+        connectivity,
+        enabled,
+        light_enabled,
+        light_settings,
+        glow_inputs,
+        saved_transport,
+    )) = snapshot
+    else {
+        return BaseButton::new("device-list-row-missing");
+    };
+    let glow = glow_inputs.and_then(|inputs| super::keyboard_glow_from_inputs(inputs, cx));
 
     let row = BaseButton::new((ElementId::from("device-list-row"), record.record_key()))
         .w_full()
@@ -403,7 +489,13 @@ fn device_list_row(
         .border_color(device_ring(enabled))
         .bg(pal.panel)
         .shadow_xs()
-        .child(list_thumb(record, light_enabled, light_settings, pal, glow))
+        .child(list_thumb(
+            &record,
+            light_enabled,
+            light_settings,
+            pal,
+            glow,
+        ))
         .child(
             v_flex()
                 .flex_1()
@@ -422,7 +514,7 @@ fn device_list_row(
                         )
                         .child(kind_badge(record.kind, pal)),
                 )
-                .when_some(custom_model_subtitle(record), |column, model| {
+                .when_some(custom_model_subtitle(&record), |column, model| {
                     column.child(
                         div()
                             .truncate()
@@ -431,12 +523,7 @@ fn device_list_row(
                             .child(model),
                     )
                 })
-                .child(connection_view(
-                    record,
-                    connectivity,
-                    pal,
-                    state.offline_connection(record),
-                )),
+                .child(connection_view(&record, connectivity, pal, saved_transport)),
         )
         .child(
             v_flex()
@@ -451,10 +538,11 @@ fn device_list_row(
                     ))
                 })
                 .when(record.persistent, |this| {
-                    this.child(device_menu_button(record, pal))
+                    this.child(device_menu_button(&record, pal))
                 }),
-        );
-    device_entry_interaction(row, record, connectivity, active, enabled, view, pal)
+        )
+        .debug_selector(|| "device-list-row".into());
+    device_entry_interaction(row, &record, connectivity, active, enabled, view, pal)
 }
 
 fn device_accessibility_description(

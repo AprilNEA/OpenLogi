@@ -39,7 +39,7 @@ use super::widgets::{
     kind_label, receiver_slot_label, settings_button, top_bar,
 };
 use crate::features::lighting::visual as light_visual;
-use crate::services::assets::{CachedSplat, GlowGeometry, ResolvedAsset};
+use crate::services::assets::{CachedSplat, GlowGeometry};
 use crate::state::{AppState, DeviceRecord, ObservedConnection};
 use crate::ui::battery::{BatteryIndicator, glance_hint};
 use crate::ui::components::{control_input, save_cancel_footer};
@@ -112,27 +112,12 @@ pub(crate) enum GlowImage {
     Detail,
 }
 
-/// The inter-key glow geometry and tinted colour for `record`, or `None` unless
-/// it's a keyboard with lighting enabled and a render that has enclosed holes.
-/// The geometry is painted live by [`glow_canvas`] — no pre-rendered PNG, so a
-/// colour change costs no new texture.
-pub(crate) fn keyboard_glow(
-    state: &AppState,
-    record: &DeviceRecord,
-    image: GlowImage,
+pub(crate) fn keyboard_glow_from_inputs(
+    (lighting, path): (openlogi_core::config::Lighting, std::path::PathBuf),
+    cx: &mut gpui::App,
 ) -> Option<(Arc<GlowGeometry>, Hsla)> {
-    if record.kind != DeviceKind::Keyboard {
-        return None;
-    }
-    let lighting = state
-        .lighting_for(&record.config_key, &record.route_key)
-        .filter(|l| l.enabled)?;
-    let asset = record.asset.as_ref()?;
-    let geom = match image {
-        GlowImage::Gallery => gallery_geometry(asset),
-        GlowImage::Detail => asset.glow.as_ref(),
-    }?
-    .clone();
+    let dir = path.parent()?;
+    let geom = crate::services::assets::request_glow_geometry(dir, &path, cx)?;
     let (r, g, b) = lighting.color.components();
     let color = gpui::Rgba {
         r: f32::from(r) / 255.,
@@ -143,9 +128,24 @@ pub(crate) fn keyboard_glow(
     Some((geom, color.into()))
 }
 
-/// Gallery geometry for the file the card actually draws.
-fn gallery_geometry(asset: &ResolvedAsset) -> Option<&Arc<GlowGeometry>> {
-    asset.gallery_glow()
+pub(crate) fn keyboard_glow_inputs(
+    state: &AppState,
+    record: &DeviceRecord,
+    image: GlowImage,
+) -> Option<(openlogi_core::config::Lighting, std::path::PathBuf)> {
+    if record.kind != DeviceKind::Keyboard {
+        return None;
+    }
+    let lighting = state
+        .lighting_for(&record.config_key, &record.route_key)
+        .filter(|l| l.enabled)?
+        .clone();
+    let asset = record.asset.as_ref()?;
+    let path = match image {
+        GlowImage::Gallery => asset.hero_image_path()?.to_path_buf(),
+        GlowImage::Detail => asset.image_path.clone(),
+    };
+    Some((lighting, path))
 }
 
 /// Paint a keyboard's baked inter-key holes in its lighting colour, scaled with
@@ -919,11 +919,19 @@ fn glow_coverage(
             reason = "image coords are < 8192 px — well within f32 mantissa"
         )]
         let (x, y) = ((packed & 0xffff) as f32, (packed >> 16) as f32);
-        let dx = left + (x + 0.5) / iw * dw;
-        let dy = top + (y + 0.5) / ih * dh;
-        let pixel_x = device_pixel(dx);
-        let pixel_y = device_pixel(dy);
-        *counts.entry((pixel_x, pixel_y)).or_default() += 1;
+        let fx0 = left + x / iw * dw;
+        let fx1 = left + (x + 1.) / iw * dw;
+        let fy0 = top + y / ih * dh;
+        let fy1 = top + (y + 1.) / ih * dh;
+        let px0 = device_pixel(fx0);
+        let px1 = device_pixel(fx1 - 1e-4).max(px0);
+        let py0 = device_pixel(fy0);
+        let py1 = device_pixel(fy1 - 1e-4).max(py0);
+        for py in py0..=py1 {
+            for px in px0..=px1 {
+                *counts.entry((px, py)).or_default() += 1;
+            }
+        }
     }
     let area = (iw / dw) * (ih / dh);
     let mut splats = Vec::with_capacity(counts.len());
@@ -1025,10 +1033,10 @@ fn device_pixel(value: f32) -> i32 {
 #[cfg(test)]
 mod glow_paint_tests {
     use super::{
-        Arc, DeviceKind, GlowGeometry, GlowPlacement, ResolvedAsset, cached_glow_coverage,
-        fitted_frame, gallery_geometry, glow_coverage,
+        Arc, DeviceKind, GlowGeometry, GlowPlacement, cached_glow_coverage, fitted_frame,
+        glow_coverage,
     };
-    use crate::services::assets::GalleryHero;
+    use crate::services::assets::{GalleryHero, ResolvedAsset};
 
     fn place(rw: f32, rh: f32, scale: f32) -> GlowPlacement {
         GlowPlacement {
@@ -1077,11 +1085,16 @@ mod glow_paint_tests {
     #[test]
     fn hidpi_legend_uses_device_pixels() {
         // Logical 10×10 at 2x is 20×20 device pixels. Source pixel (4, 6)
-        // has its centre at device (9, 13).
+        // covers a 2×2 device block, not just its centre.
         let holes = vec![4 | (6 << 16)];
         let splats = glow_coverage(&holes, 10, 10, place(10., 10., 2.));
-        assert_eq!(splats.len(), 1);
-        assert_eq!((splats[0].x, splats[0].y), (9, 13));
+        assert_eq!(splats.len(), 4);
+        for &(px, py) in &[(8, 12), (9, 12), (8, 13), (9, 13)] {
+            assert!(
+                splats.iter().any(|splat| splat.x == px && splat.y == py),
+                "device pixel ({px}, {py}) must be lit at 2×"
+            );
+        }
     }
 
     #[test]
@@ -1123,21 +1136,21 @@ mod glow_paint_tests {
             side_view: None,
         };
         assert!(std::ptr::eq(
-            gallery_geometry(&asset).unwrap().as_ref(),
+            asset.gallery_glow().unwrap().as_ref(),
             hero.as_ref()
         ));
         asset.gallery_hero = GalleryHero::Distinct {
             path: hero_path,
             glow: None,
         };
-        assert!(gallery_geometry(&asset).is_none());
+        assert!(asset.gallery_glow().is_none());
         asset.gallery_hero = GalleryHero::SameAsDetail;
         assert!(std::ptr::eq(
-            gallery_geometry(&asset).unwrap().as_ref(),
+            asset.gallery_glow().unwrap().as_ref(),
             detail.as_ref()
         ));
         asset.gallery_hero = GalleryHero::Missing;
-        assert!(gallery_geometry(&asset).is_none());
+        assert!(asset.gallery_glow().is_none());
     }
 
     #[test]

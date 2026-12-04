@@ -1,6 +1,7 @@
 use super::home::{ConnectionGlyph, connection_glyph, ordered_device_indices};
 use super::{DetailTab, DeviceKind, DeviceRecord};
-use crate::services::assets::ResolvedAsset;
+use crate::services::assets::{AssetResolver, ResolvedAsset};
+use openlogi_core::device::DeviceInventory;
 use crate::state::{Link, Presence};
 use crate::ui::battery::battery_charging_no_reading;
 use openlogi_core::device::{
@@ -2174,4 +2175,266 @@ fn a_gaming_keyboard_gets_no_keys_or_mouse_tabs() {
     assert!(!tabs.contains(&DetailTab::Keys));
     assert!(!tabs.contains(&DetailTab::Buttons) && !tabs.contains(&DetailTab::ActionsRing));
     assert!(tabs.contains(&DetailTab::Lighting));
+}
+
+const LIT_KEYBOARD_RING_RENDER: &[&[u8]] = &[
+    &[0, 0, 0, 0, 0],
+    &[0, 1, 1, 1, 0],
+    &[0, 1, 0, 1, 0],
+    &[0, 1, 1, 1, 0],
+    &[0, 0, 0, 0, 0],
+];
+
+struct LitKeyboardListThumbFixture {
+    _root: tempfile::TempDir,
+    resolver: AssetResolver,
+    inventory: DeviceInventory,
+    lighting_key: String,
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "synthetic depot, resolver, inventory, and lighting identity for one GPUI test"
+)]
+fn lit_keyboard_list_thumb_fixture() -> LitKeyboardListThumbFixture {
+    use std::collections::HashMap;
+
+    use openlogi_assets::{DeviceEntry, Index};
+    use openlogi_core::config::{Config, Lighting};
+    use openlogi_core::device::{
+        Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports, PairedDevice,
+        ReceiverInfo,
+    };
+    use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
+    use openlogi_core::hid::DeviceRoute;
+
+    use crate::services::assets::{AssetResolver, glow_geometry_for_test};
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let depot = "lit_kbd";
+    let dir = root.path().join(depot);
+    std::fs::create_dir_all(&dir).expect("depot dir");
+    let front = dir.join("front.png");
+    let mut img = image::RgbaImage::new(5, 5);
+    for (y, row) in LIT_KEYBOARD_RING_RENDER.iter().enumerate() {
+        for (x, &cell) in row.iter().enumerate() {
+            let alpha = if cell == 1 { 255 } else { 0 };
+            img.put_pixel(
+                u32::try_from(x).expect("x"),
+                u32::try_from(y).expect("y"),
+                image::Rgba([30, 30, 30, alpha]),
+            );
+        }
+    }
+    img.save(&front).expect("write keyboard render");
+    std::fs::write(
+        dir.join("metadata.json"),
+        r#"{"images":[{"key":"device_image","origin":{"width":5,"height":5}}]}"#,
+    )
+    .expect("metadata");
+
+    let index = Index {
+        schema_version: 1,
+        devices: HashMap::from([(
+            depot.to_string(),
+            DeviceEntry {
+                model_id: "b366".to_string(),
+                model_ids: vec!["b366".to_string()],
+                display_name: "Test Keyboard".to_string(),
+                kind: "KEYBOARD".to_string(),
+                asset_path: String::new(),
+                files: Vec::new(),
+            },
+        )]),
+    };
+    let resolver = AssetResolver::isolated_with_index(root.path(), Some(index));
+    let model = DeviceModelInfo {
+        entity_count: 1,
+        serial_number: Some("OLKB00000001".to_string()),
+        unit_id: [0x4f, 0x4c, 0x4b, 0x01],
+        transports: DeviceTransports::default(),
+        model_ids: [0xb366, 0, 0],
+        extended_model_id: 0,
+    };
+    let asset = resolver
+        .resolve(&model, Some("MX MCHNCL"))
+        .expect("lit keyboard depot resolves");
+    let hero = asset.hero_image_path().expect("gallery needs a hero render");
+    glow_geometry_for_test(hero.parent().unwrap(), hero).expect("glow geometry");
+
+    let inventory = DeviceInventory {
+        receiver: ReceiverInfo {
+            name: "Bolt Receiver".to_string(),
+            vendor_id: 0x046d,
+            product_id: 0xc548,
+            unique_id: Some("OL-BOLT-TEST".to_string()),
+        },
+        paired: vec![PairedDevice {
+            slot: 4,
+            codename: Some("MX MCHNCL".to_string()),
+            wpid: Some(0xb366),
+            kind: DeviceKind::Keyboard,
+            online: true,
+            battery: None,
+            model_info: Some(model),
+            capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Keyboard)),
+            settings_revision: 0,
+            hidpp10: false,
+        }],
+    };
+
+    let mut config = Config::ephemeral();
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "OL-BOLT-TEST".to_string(),
+        slot: 4,
+    };
+    let stable = DeviceStableId::from_parts(
+        Some(&route),
+        4,
+        Some("OLKB00000001"),
+        [0x4f, 0x4c, 0x4b, 0x01],
+    );
+    let identity = DeviceIdentity::from_parts(Some("OLKB00000001"), [0x4f, 0x4c, 0x4b, 0x01]);
+    let lighting_key = config
+        .resolve_device_key(&stable, Some(&identity))
+        .expect("unit identity")
+        .into_string();
+    config.set_lighting(
+        &lighting_key,
+        Lighting {
+            enabled: true,
+            color: "3366ff".parse().expect("hex color"),
+            brightness: 100,
+        },
+    );
+
+    LitKeyboardListThumbFixture {
+        _root: root,
+        resolver,
+        inventory,
+        lighting_key,
+    }
+}
+
+/// A lit keyboard's list thumbnail keeps the render and glow on the same
+/// contain-fit frame at the window minimum and 125% UI scale.
+#[gpui::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "GPUI window setup plus layout assertions for the lit list thumbnail"
+)]
+fn lit_list_thumbnail_fits_minimum_window_at_125_percent(cx: &mut gpui::TestAppContext) {
+    use gpui::{AppContext as _, px, size};
+    use gpui_kit::component::Root;
+    use openlogi_core::config::{Config, DeviceViewMode, Lighting, UiScale};
+    use openlogi_ipc::SecureInput;
+
+    use super::AppView;
+    use super::{GlowImage, keyboard_glow_from_inputs, keyboard_glow_inputs};
+    use crate::services::i18n::LOCALE_LOCK;
+    use crate::state::{AgentLink, AppState, Sources};
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+
+    let LitKeyboardListThumbFixture {
+        _root,
+        resolver,
+        inventory,
+        lighting_key,
+    } = lit_keyboard_list_thumb_fixture();
+    let mut config = Config::ephemeral();
+    config.set_lighting(
+        &lighting_key,
+        Lighting {
+            enabled: true,
+            color: "3366ff".parse().expect("hex color"),
+            brightness: 100,
+        },
+    );
+
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let inventories = [inventory];
+        let state = cx.new(|_| {
+            let mut state = AppState::new(Sources {
+                inventories: &inventories,
+                config,
+                resolver: &resolver,
+                ipc_commands: commands,
+                persistence: crate::state::ConfigPersistence::MemoryOnly,
+                standalone: &[],
+                cameras: &[],
+            });
+            let _ = state.set_agent_link(AgentLink::Ready(status_with(SecureInput::Off)));
+            let record = state.devices().first().expect("one keyboard");
+            assert!(
+                record.asset.is_some(),
+                "asset resolves for {:?}",
+                record.config_key
+            );
+            assert_eq!(record.config_key, lighting_key);
+            state
+        });
+        AppState::set_global(state, cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| AppView::new(window, cx));
+        Root::new(view, window, cx)
+    });
+    cx.simulate_resize(size(px(720.), px(680.)));
+    cx.update(|window, cx| {
+        crate::ui::theme::apply_scale(window, UiScale::ExtraLarge);
+        AppState::apply(cx, |state| {
+            state.commit_device_view_mode(DeviceViewMode::List)
+        });
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let glow_ready = cx.update(|_, cx| {
+        let inputs = AppState::try_read(cx).and_then(|state| {
+            let record = state.devices().first()?;
+            keyboard_glow_inputs(state, record, GlowImage::Gallery)
+        });
+        inputs.and_then(|inputs| keyboard_glow_from_inputs(inputs, cx))
+    });
+    assert!(
+        glow_ready.is_some(),
+        "lit list thumbnail needs resolved glow geometry"
+    );
+
+    let viewport = cx.debug_bounds("device-list-row").expect("list row");
+    let frame = cx
+        .debug_bounds("list-thumb-frame")
+        .expect("the lit keyboard exposes its contain-fit frame");
+    let image = cx
+        .debug_bounds("list-thumb-image")
+        .expect("the keyboard image renders in the frame");
+    let glow = cx
+        .debug_bounds("list-thumb-glow")
+        .expect("the glow layer shares the frame");
+
+    assert!(
+        frame.top() >= viewport.top() && frame.bottom() <= viewport.bottom(),
+        "frame {frame:?} must fit the row {viewport:?}"
+    );
+    assert!(
+        image.size.width <= frame.size.width + px(0.5)
+            && image.size.height <= frame.size.height + px(0.5),
+        "image {image:?} must sit inside frame {frame:?}"
+    );
+    assert!(
+        (f32::from(image.origin.x) - f32::from(frame.origin.x)).abs() < 1.
+            && (f32::from(image.origin.y) - f32::from(frame.origin.y)).abs() < 1.,
+        "image and frame must share the same origin"
+    );
+    assert!(
+        (f32::from(glow.origin.x) - f32::from(frame.origin.x)).abs() < 1.
+            && (f32::from(glow.origin.y) - f32::from(frame.origin.y)).abs() < 1.
+            && (f32::from(glow.size.width) - f32::from(frame.size.width)).abs() < 1.
+            && (f32::from(glow.size.height) - f32::from(frame.size.height)).abs() < 1.,
+        "glow {glow:?} must match frame {frame:?}"
+    );
 }
