@@ -12,6 +12,7 @@ use thiserror::Error;
 
 use super::control::Cid;
 use super::g_keys::{GKey, GKeyProfile, GKeySlot, ModeKey};
+use super::gaming::GamingLayout;
 
 /// One of the user-rebindable controls on a Logi device: a mouse hotspot,
 /// a keyboard key addressed by its HID++ `0x1b04` control ID, a keypad grid
@@ -120,6 +121,28 @@ pub enum ButtonId {
 }
 
 impl ButtonId {
+    /// Whether this mouse control can reach a modifier action through the
+    /// current capture policy. The GUI and capture planner use the same gate.
+    #[must_use]
+    pub fn accepts_modifier_action(
+        self,
+        layout: Option<&GamingLayout>,
+        capture_mouse_events: bool,
+    ) -> bool {
+        match self {
+            Self::MiddleClick | Self::Back | Self::Forward => capture_mouse_events,
+            Self::Thumbwheel
+            | Self::WheelTiltLeft
+            | Self::WheelTiltRight
+            | Self::GestureButton
+            | Self::HapticPanel => true,
+            Self::G6 | Self::G7 | Self::G8 | Self::G9 => {
+                layout.is_some_and(|layout| layout.needs_host_mode(self))
+            }
+            _ => false,
+        }
+    }
+
     /// Every rebindable mouse button in declaration (physical front-to-side)
     /// order — the iteration source for default-binding seeding and the
     /// popover trigger list. Keyboard controls are deliberately absent: an

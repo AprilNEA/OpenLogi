@@ -39,7 +39,8 @@ impl KeyModifiers {
 }
 
 /// A single physical keyboard modifier used for a mouse button action.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum MouseModifier {
     /// Shift.
     Shift,
@@ -54,6 +55,13 @@ pub enum MouseModifier {
 impl MouseModifier {
     /// Modifier choices offered by the mouse editor.
     pub const ALL: [Self; 4] = [Self::Shift, Self::Control, Self::Option, Self::Command];
+
+    /// The Windows key is reserved for shell shortcuts and needs a runtime
+    /// hardware check before it can be offered as a mouse-action trigger.
+    #[must_use]
+    pub const fn supported_on_host(self) -> bool {
+        cfg!(target_os = "macos") || (cfg!(target_os = "windows") && !matches!(self, Self::Command))
+    }
 }
 
 /// A keyboard trigger: a keycode plus an optional modifier mask. The parse

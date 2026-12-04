@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::button_map::{deserialize_button_map, deserialize_button_maps_by_app};
+use super::MouseModifier;
+use super::button_map::{
+    deserialize_button_map, deserialize_button_maps_by_app, deserialize_button_maps_by_modifier,
+};
 use super::settings::{
     CameraControls, CameraStreamMode, GKeyOwner, GamingKeyMode, GestureOwner, LightSettings,
     Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift,
@@ -413,19 +416,10 @@ pub struct DeviceConfig {
     /// keyboard.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub g_key_profile_names: BTreeMap<GKeyProfile, String>,
-    /// Actions used for a mouse button pressed while keyboard Control is held.
-    /// A plain press continues to use `bindings`.
+    /// Mouse-button actions selected by a held keyboard modifier. A plain
+    /// press continues to use `bindings`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub control_bindings: BTreeMap<ButtonId, Action>,
-    /// Actions used while Command (the Windows key on Windows) is held.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub command_bindings: BTreeMap<ButtonId, Action>,
-    /// Actions used while keyboard Shift is held.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub shift_mouse_bindings: BTreeMap<ButtonId, Action>,
-    /// Actions used while Option (Alt on Windows) is held.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub option_bindings: BTreeMap<ButtonId, Action>,
+    pub modifier_bindings: BTreeMap<MouseModifier, BTreeMap<ButtonId, Action>>,
 }
 
 impl DeviceConfig {
@@ -540,10 +534,7 @@ impl Default for DeviceConfig {
             g_key_owner: GKeyOwner::Keyboard,
             gaming_key_mode: GamingKeyMode::Profiles,
             g_key_profile_names: BTreeMap::new(),
-            control_bindings: BTreeMap::new(),
-            command_bindings: BTreeMap::new(),
-            shift_mouse_bindings: BTreeMap::new(),
-            option_bindings: BTreeMap::new(),
+            modifier_bindings: BTreeMap::new(),
         }
     }
 }
@@ -732,6 +723,8 @@ struct RawDeviceConfig {
     shift_mouse_bindings: BTreeMap<ButtonId, Action>,
     #[serde(default, deserialize_with = "deserialize_button_map")]
     option_bindings: BTreeMap<ButtonId, Action>,
+    #[serde(default, deserialize_with = "deserialize_button_maps_by_modifier")]
+    modifier_bindings: BTreeMap<MouseModifier, BTreeMap<ButtonId, Action>>,
 }
 
 impl From<RawDeviceConfig> for DeviceConfig {
@@ -802,10 +795,22 @@ impl From<RawDeviceConfig> for DeviceConfig {
             g_key_owner: raw.g_key_owner,
             gaming_key_mode: raw.gaming_key_mode,
             g_key_profile_names: raw.g_key_profile_names,
-            control_bindings: raw.control_bindings,
-            command_bindings: raw.command_bindings,
-            shift_mouse_bindings: raw.shift_mouse_bindings,
-            option_bindings: raw.option_bindings,
+            modifier_bindings: {
+                let mut maps = raw.modifier_bindings;
+                for (modifier, legacy) in [
+                    (MouseModifier::Control, raw.control_bindings),
+                    (MouseModifier::Command, raw.command_bindings),
+                    (MouseModifier::Shift, raw.shift_mouse_bindings),
+                    (MouseModifier::Option, raw.option_bindings),
+                ] {
+                    let map = maps.entry(modifier).or_default();
+                    for (button, action) in legacy {
+                        map.entry(button).or_insert(action);
+                    }
+                }
+                maps.retain(|_, map| !map.is_empty());
+                maps
+            },
         }
     }
 }
