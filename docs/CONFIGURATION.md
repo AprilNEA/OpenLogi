@@ -734,9 +734,24 @@ Back = "Copy"
 If multiple configured modifiers are held for the same button, precedence is
 Command, Control, Option, then Shift.
 
-![Editing a modifier action in the Buttons inspector](images/mouse-modifier-edit-action.png)
+The Buttons inspector creates a modifier action in four steps. This example
+adds Option + Back as Middle Click while keeping plain Back as Escape:
 
-![Back button with a separate Command action in the Buttons inspector](images/mouse-modifier-actions.png)
+1. Select the mouse button.
+
+   ![Back selected with its current and modifier actions](images/mouse-modifier-step-1-button.png)
+
+2. Choose **Add modifier action**, then select an action from the picker.
+
+   ![Action picker open after adding a modifier action](images/mouse-modifier-step-2-action.png)
+
+3. Choose the modifier key for that action.
+
+   ![Option offered for the selected Middle Click action](images/mouse-modifier-step-3-modifier.png)
+
+4. The new action appears alongside the plain action and other modifier actions.
+
+   ![Option plus Back assigned to Middle Click](images/mouse-modifier-step-4-complete.png)
 
 On macOS the held modifier composes through the virtual HID keyboard that
 release builds type synthesized keys on: a modifier it holds is part of the
