@@ -438,14 +438,7 @@ fn lcd_face(
         .map_or_else(|| device_highlight(1.), |color| rgb(color.packed()).into());
     // The icon or Lucide symbol has its own colour, else the text's.
     let icon_foreground: gpui::Hsla = rgb(style.map_or(DEFAULT_COLOR, icon_color).packed()).into();
-    // A chosen symbol takes the action icon's place, whatever `icon` says.
-    let glyph_face = match style.and_then(|style| style.symbol.as_ref()) {
-        Some(KeySymbol::Lucide(name)) => Some(FaceGlyph::Svg(lucide::asset_path(name).into())),
-        Some(KeySymbol::Emoji(text)) => Some(FaceGlyph::Emoji(text.clone().into())),
-        None => icon
-            .filter(|_| style.is_none_or(|style| style.icon))
-            .map(|icon| FaceGlyph::Svg(icon.into())),
-    };
+    let glyph_face = face_glyph(icon, style);
     let label = style
         .and_then(KeyFaceStyle::trimmed_label)
         .map(|label| SharedString::from(label.to_owned()));
@@ -513,9 +506,26 @@ fn lcd_face(
     })
 }
 
+/// What an LCD face draws above its label. A chosen symbol takes the action
+/// icon's place, whatever `icon` says — the symbol the keypad itself draws
+/// ([`KeyFaceStyle::drawn_symbol`]), so the preview shows what the key does.
+pub(super) fn face_glyph(
+    icon: Option<&'static str>,
+    style: Option<&KeyFaceStyle>,
+) -> Option<FaceGlyph> {
+    match style.and_then(KeyFaceStyle::drawn_symbol) {
+        Some(KeySymbol::Lucide(name)) => Some(FaceGlyph::Svg(lucide::asset_path(&name).into())),
+        Some(KeySymbol::Emoji(text)) => Some(FaceGlyph::Emoji(text.into())),
+        None => icon
+            .filter(|_| style.is_none_or(|style| style.icon))
+            .map(|icon| FaceGlyph::Svg(icon.into())),
+    }
+}
+
 /// What an LCD face draws above its label: an SVG (the action's icon or a
 /// Lucide symbol, tinted with the face's colour) or an emoji.
-enum FaceGlyph {
+#[derive(Debug, PartialEq)]
+pub(super) enum FaceGlyph {
     Svg(SharedString),
     Emoji(SharedString),
 }

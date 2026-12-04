@@ -6,7 +6,8 @@ use super::super::key_symbol::{
     EMOJI_GROUPS, MAX_RESULTS, SymbolMode, emoji_presets, emoji_symbol, search_icons,
     suggested_icons,
 };
-use openlogi_core::config::KeySymbol;
+use super::super::keypad::{FaceGlyph, face_glyph};
+use openlogi_core::config::{KeyFaceStyle, KeySymbol};
 
 fn names(list: &[&str]) -> Vec<String> {
     list.iter().map(|name| (*name).to_owned()).collect()
@@ -118,5 +119,35 @@ fn the_section_opens_on_the_kind_of_symbol_the_key_has() {
     assert_eq!(
         SymbolMode::of(Some(&KeySymbol::Emoji("🎨".into()))),
         SymbolMode::Emoji
+    );
+}
+
+/// The preview draws the symbol the keypad draws: a padded, capitalised
+/// Lucide name still finds its icon, an over-long emoji is cut the same way,
+/// and a blank symbol leaves the action's icon in place.
+#[test]
+fn key_preview_uses_normalized_symbol() {
+    let with = |symbol| KeyFaceStyle {
+        symbol: Some(symbol),
+        ..KeyFaceStyle::default()
+    };
+    let icon = Some("action-icons/keyboard.svg");
+
+    assert_eq!(
+        face_glyph(icon, Some(&with(KeySymbol::Lucide(" Camera ".into())))),
+        Some(FaceGlyph::Svg(
+            openlogi_ui::lucide::asset_path("camera").into()
+        ))
+    );
+    let long = "🎨".repeat(KeySymbol::MAX_EMOJI_CHARS + 4);
+    assert_eq!(
+        face_glyph(icon, Some(&with(KeySymbol::Emoji(format!(" {long} "))))),
+        Some(FaceGlyph::Emoji(
+            "🎨".repeat(KeySymbol::MAX_EMOJI_CHARS).into()
+        ))
+    );
+    assert_eq!(
+        face_glyph(icon, Some(&with(KeySymbol::Emoji("  ".into())))),
+        Some(FaceGlyph::Svg("action-icons/keyboard.svg".into()))
     );
 }

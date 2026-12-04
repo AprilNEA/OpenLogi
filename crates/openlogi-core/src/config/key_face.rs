@@ -243,6 +243,15 @@ impl KeyFaceStyle {
             .map(str::trim)
             .filter(|label| !label.is_empty())
     }
+
+    /// The symbol a key with this style draws: the chosen one, normalized
+    /// ([`KeySymbol::normalized`]), or `None` when none is chosen or nothing
+    /// of it is left to draw. The keypad and the app's preview of it both
+    /// draw this, so they never disagree on a symbol.
+    #[must_use]
+    pub fn drawn_symbol(&self) -> Option<KeySymbol> {
+        self.symbol.as_ref().and_then(KeySymbol::normalized)
+    }
 }
 
 const fn default_true() -> bool {
@@ -290,6 +299,16 @@ mod tests {
             Some(KeySymbol::Lucide("camera".into()))
         );
         assert_eq!(KeySymbol::Emoji("  ".into()).normalized(), None);
+        let drawn = |symbol| KeyFaceStyle {
+            symbol: Some(symbol),
+            ..KeyFaceStyle::default()
+        };
+        assert_eq!(
+            drawn(KeySymbol::Lucide(" Camera ".into())).drawn_symbol(),
+            Some(KeySymbol::Lucide("camera".into()))
+        );
+        assert_eq!(drawn(KeySymbol::Emoji("  ".into())).drawn_symbol(), None);
+        assert_eq!(KeyFaceStyle::default().drawn_symbol(), None);
         let vertical: KeyFaceStyle =
             toml::from_str(r#"gradient = { from = "000000", to = "ffffff" }"#).unwrap();
         assert_eq!(

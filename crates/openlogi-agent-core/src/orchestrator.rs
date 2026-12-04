@@ -22,8 +22,8 @@ use openlogi_core::binding::{
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for, oshook_gestures_for};
 use openlogi_core::color::Rgb;
 use openlogi_core::config::{
-    AppSettings, Config, ConfigRevision, GKeyOwner, GamingKeyMode, KeyFaceStyle, KeySymbol,
-    LightSettings, LiveKey, LiveSource, MouseProfileTarget, canonical_device_key,
+    AppSettings, Config, ConfigRevision, GKeyOwner, GamingKeyMode, KeyFaceStyle, LightSettings,
+    LiveKey, LiveSource, MouseProfileTarget, canonical_device_key,
 };
 use openlogi_core::device::{
     BatteryInfo, Capabilities, ChangedOnLight, DeviceInventory, DeviceKind, LightCapabilities,
@@ -2978,7 +2978,7 @@ fn key_face(
             .image
             .as_deref()
             .map(|path| KeyPicture::of(path, pictures)),
-        symbol: style.symbol.as_ref().and_then(KeySymbol::normalized),
+        symbol: style.drawn_symbol(),
         progress: None,
         highlight: false,
     }))
@@ -3004,9 +3004,7 @@ fn live_face(
             .unwrap_or(accent),
         gradient: style.and_then(|style| style.gradient),
         image: None,
-        symbol: style
-            .and_then(|style| style.symbol.as_ref())
-            .and_then(KeySymbol::normalized),
+        symbol: style.and_then(KeyFaceStyle::drawn_symbol),
         progress: value.and_then(|value| value.progress),
         highlight: active,
     }))
