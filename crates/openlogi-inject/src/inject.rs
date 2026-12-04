@@ -604,7 +604,14 @@ fn with_output_modifier_mask<R>(modifier_mask: KeyModifiers, action: impl FnOnce
         }
         let previous = mask.replace(Some(modifier_mask));
         let _restore = Restore(mask, previous);
-        action()
+        #[cfg(target_os = "windows")]
+        {
+            windows::with_masked_output_scope(modifier_mask, action)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            action()
+        }
     })
 }
 
