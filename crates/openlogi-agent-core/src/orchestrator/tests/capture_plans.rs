@@ -2,8 +2,11 @@
 
 use std::collections::BTreeSet;
 
+use openlogi_core::config::ThumbwheelSensitivity;
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::reprog_controls::BACK_CIDS;
+use openlogi_hid::session::gesture::ThumbwheelCapture;
+use openlogi_hid::thumbwheel::WheelDirection;
 
 use super::*;
 use crate::runtime::PointerSelection;
@@ -201,6 +204,78 @@ fn published_plans_divert_the_main_wheel_only_while_the_hook_runs() {
     orch.set_os_mouse_hook_available(false);
     orch.rebuild();
     assert_eq!(main_wheel(&orch), None);
+}
+
+#[test]
+fn published_plans_handle_native_and_software_thumbwheel_inversion() {
+    let mut config = Config::default();
+    config.set_invert_thumbwheel("a", true);
+
+    // 1. 0x2150 device with default sensitivity and bindings stays native (no capture).
+    let mut device = dev("a", 1, true);
+    device.capabilities = Some(Capabilities {
+        thumbwheel: true,
+        thumbwheel_inversion: true,
+        ..Capabilities::default()
+    });
+    let mut orch = orchestrator(config.clone());
+    orch.devices = vec![device];
+    orch.rebuild();
+    {
+        let published = orch.shared.capture_plans.borrow();
+        let plan = published.plans().first().expect("planned");
+        assert_eq!(plan.target.spec.thumbwheel, ThumbwheelCapture::Native);
+        assert!(plan.dispatch.invert_thumbwheel);
+        assert_eq!(
+            orch.thumbwheel_inversion_change(&orch.devices[0]),
+            Some(true)
+        );
+    }
+
+    // 2. 0x2150 device with non-default sensitivity diverts and carries restore direction.
+    config.set_device_thumbwheel_sensitivity("a", Some(ThumbwheelSensitivity::MAX));
+    orch.reload_config(config.clone());
+    {
+        let published = orch.shared.capture_plans.borrow();
+        let plan = published.plans().first().expect("planned");
+        assert_eq!(
+            plan.target.spec.thumbwheel,
+            ThumbwheelCapture::CaptureAndRestore(WheelDirection::Inverted)
+        );
+        assert!(plan.dispatch.invert_thumbwheel);
+        assert_eq!(orch.thumbwheel_inversion_change(&orch.devices[0]), None);
+    }
+
+    // 3. Legacy gesture-46 device (thumbwheel: true, thumbwheel_inversion: false)
+    //    diverts even with default sensitivity/bindings.
+    config.set_device_thumbwheel_sensitivity("a", None);
+    orch.devices[0].capabilities = Some(Capabilities {
+        thumbwheel: true,
+        thumbwheel_inversion: false,
+        ..Capabilities::default()
+    });
+    orch.reload_config(config.clone());
+    {
+        let published = orch.shared.capture_plans.borrow();
+        let plan = published.plans().first().expect("planned");
+        assert_eq!(
+            plan.target.spec.thumbwheel,
+            ThumbwheelCapture::CaptureOriginal
+        );
+        assert!(plan.dispatch.invert_thumbwheel);
+        assert_eq!(orch.thumbwheel_inversion_change(&orch.devices[0]), None);
+    }
+
+    // 4. Device without thumbwheel leaves capture and dispatch off.
+    orch.devices[0].capabilities = Some(Capabilities::default());
+    orch.reload_config(config);
+    {
+        let published = orch.shared.capture_plans.borrow();
+        let plan = published.plans().first().expect("planned");
+        assert_eq!(plan.target.spec.thumbwheel, ThumbwheelCapture::Native);
+        assert!(!plan.dispatch.invert_thumbwheel);
+        assert_eq!(orch.thumbwheel_inversion_change(&orch.devices[0]), None);
+    }
 }
 
 #[test]

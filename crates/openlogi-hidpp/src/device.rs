@@ -7,7 +7,7 @@ use thiserror::Error;
 use tracing::trace;
 
 use crate::{
-    channel::{ChannelError, HidppChannel},
+    channel::{ChannelError, HidppChannel, SEND_RESPONSE_TIMEOUT},
     feature::{
         self, CreatableFeature, Feature,
         feature_set::{FeatureInformation, FeatureSetFeature},
@@ -61,7 +61,18 @@ impl Device {
         chan: Arc<HidppChannel>,
         device_index: u8,
     ) -> Result<Self, DeviceError> {
-        let version = protocol::determine_version_write_through(&chan, device_index).await?;
+        Self::new_write_through_with_timeout(chan, device_index, SEND_RESPONSE_TIMEOUT).await
+    }
+
+    /// [`Self::new_write_through`] with an explicit response `timeout`.
+    pub async fn new_write_through_with_timeout(
+        chan: Arc<HidppChannel>,
+        device_index: u8,
+        timeout: Duration,
+    ) -> Result<Self, DeviceError> {
+        let version =
+            protocol::determine_version_write_through_with_timeout(&chan, device_index, timeout)
+                .await?;
         Self::from_version(chan, device_index, version)
     }
 

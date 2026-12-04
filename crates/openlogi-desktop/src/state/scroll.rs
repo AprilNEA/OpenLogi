@@ -72,6 +72,57 @@ impl AppState {
         self.persist_and_reload("invert scroll");
         events
     }
+
+    /// Whether the active device's horizontal thumb wheel is inverted.
+    #[must_use]
+    pub fn current_invert_thumbwheel(&self) -> bool {
+        self.current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .is_some_and(|key| self.config.invert_thumbwheel(key))
+    }
+
+    /// Whether the active device reports horizontal thumb-wheel support.
+    #[must_use]
+    pub fn current_thumbwheel_supported(&self) -> bool {
+        self.current_record()
+            .and_then(|record| record.capabilities)
+            .is_some_and(|capabilities| capabilities.thumbwheel)
+    }
+
+    /// Whether the active device supports native HID++ `0x2150` thumb-wheel
+    /// inversion (as opposed to software inversion in capture).
+    #[must_use]
+    pub fn current_thumbwheel_native_inversion(&self) -> bool {
+        self.current_record()
+            .and_then(|record| record.capabilities)
+            .is_some_and(|capabilities| capabilities.thumbwheel_inversion)
+    }
+
+    /// Set the active device's horizontal thumb-wheel inversion, persist it,
+    /// and reload the agent so it applies it. No-op when no persistent device
+    /// is selected, the device lacks a thumb wheel, or the setting is unchanged.
+    pub fn commit_invert_thumbwheel(&mut self, invert: bool) -> StateEvents {
+        let events = self.for_current_device(StateEvent::DeviceConfigChanged);
+        if !self.current_thumbwheel_supported() {
+            debug!("active device does not support a thumb wheel");
+            return events;
+        }
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            debug!("no persistent device key — invert-thumbwheel change ignored");
+            return events;
+        };
+        if self.config.invert_thumbwheel(&key) == invert {
+            return events;
+        }
+        self.config
+            .edit(|config| config.set_invert_thumbwheel(&key, invert));
+        self.persist_and_reload("invert thumbwheel");
+        events
+    }
     /// The active device's persisted wheel resolution, or `None` when OpenLogi
     /// leaves the device default untouched.
     #[must_use]
@@ -367,5 +418,48 @@ mod tests {
     fn a_device_that_never_had_it_is_not_excused() {
         let state = state_with_links(&[("direct:046d:b012", false)]);
         assert!(!state.hires_wheel_supported_on_another_link());
+    }
+
+    #[test]
+    fn commit_invert_thumbwheel_requires_capability_and_persists_once() {
+        let mut config = Config::default();
+        let mut unsupported_device = DeviceConfig::default();
+        unsupported_device.links.insert(
+            "direct:046d:b012".to_string(),
+            LinkConfig {
+                capabilities: Some(Capabilities {
+                    thumbwheel: false,
+                    ..Capabilities::default()
+                }),
+                overrides: LinkOverrides::default(),
+            },
+        );
+        config
+            .devices
+            .insert("unit:unsupported".to_string(), unsupported_device);
+        let mut state = test_state(config);
+        state.set_current_record_for_test("unit:unsupported", "direct:046d:b012");
+        let _ = state.commit_invert_thumbwheel(true);
+        assert!(!state.current_invert_thumbwheel());
+
+        // With thumbwheel capability on the active record, commit persists.
+        let mut config = Config::default();
+        config
+            .devices
+            .insert("unit:mx".to_string(), DeviceConfig::default());
+        let mut state = test_state(config);
+        state.set_current_record_for_test("unit:mx", "direct:046d:b034");
+        let mut record = state.current_record().expect("record").clone();
+        record.capabilities = Some(Capabilities {
+            thumbwheel: true,
+            thumbwheel_inversion: true,
+            ..Capabilities::default()
+        });
+        state.devices.replace(vec![record], 0);
+        assert!(!state.current_invert_thumbwheel());
+        let _ = state.commit_invert_thumbwheel(true);
+        assert!(state.current_invert_thumbwheel());
+        let _ = state.commit_invert_thumbwheel(false);
+        assert!(!state.current_invert_thumbwheel());
     }
 }

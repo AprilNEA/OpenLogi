@@ -73,7 +73,7 @@ fn route() -> DeviceRoute {
 
 fn thumbwheel_spec() -> CaptureSpec {
     CaptureSpec {
-        capture_thumbwheel: true,
+        thumbwheel: ThumbwheelCapture::CaptureOriginal,
         ..CaptureSpec::default()
     }
 }

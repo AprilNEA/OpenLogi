@@ -33,9 +33,12 @@ impl WheelConfiguration {
     /// Resolve both directional bindings and their shared sensitivity.
     pub(super) fn for_plan(plan: &DispatchPlan) -> Self {
         let action = |button| {
-            plan.bindings
-                .get(&button)
-                .map_or_else(|| default_binding(button), Binding::click_action)
+            invert_horizontal_scroll(
+                plan.bindings
+                    .get(&button)
+                    .map_or_else(|| default_binding(button), Binding::click_action),
+                plan.invert_thumbwheel,
+            )
         };
         Self {
             up: action(ButtonId::ThumbwheelScrollUp),
@@ -50,6 +53,19 @@ impl WheelConfiguration {
             ButtonId::ThumbwheelScrollDown => &self.down,
             _ => unreachable!("wheel rotations only map to thumb-wheel directions"),
         }
+    }
+}
+
+/// Swap horizontal-scroll actions when thumb-wheel inversion is enabled;
+/// non-scroll bindings stay in their configured directions.
+fn invert_horizontal_scroll(action: Action, invert: bool) -> Action {
+    if !invert {
+        return action;
+    }
+    match action {
+        Action::HorizontalScrollLeft => Action::HorizontalScrollRight,
+        Action::HorizontalScrollRight => Action::HorizontalScrollLeft,
+        other => other,
     }
 }
 

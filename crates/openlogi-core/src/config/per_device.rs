@@ -613,6 +613,23 @@ impl Config {
             .invert_scroll = invert;
     }
 
+    /// Whether `device_key`'s horizontal thumb wheel is inverted. `false` (the
+    /// native direction) for an unconfigured or absent device.
+    #[must_use]
+    pub fn invert_thumbwheel(&self, device_key: &str) -> bool {
+        self.devices
+            .get(device_key)
+            .is_some_and(|d| d.invert_thumbwheel)
+    }
+
+    /// Set whether `device_key`'s horizontal thumb wheel is inverted.
+    pub fn set_invert_thumbwheel(&mut self, device_key: &str, invert: bool) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .invert_thumbwheel = invert;
+    }
+
     /// The configured wheel resolution for `device_key`, or `None` when
     /// OpenLogi should leave the device's current resolution unchanged.
     #[must_use]
@@ -714,6 +731,23 @@ impl Config {
             .entry(device_key.to_string())
             .or_default()
             .thumbwheel_sensitivity = sensitivity;
+    }
+
+    /// Whether `device_key` has its own thumb-wheel sensitivity override.
+    #[must_use]
+    pub fn has_device_thumbwheel_sensitivity(&self, device_key: &str) -> bool {
+        self.devices
+            .get(device_key)
+            .is_some_and(|d| d.thumbwheel_sensitivity.is_some())
+    }
+
+    /// Number of saved devices with their own thumb-wheel sensitivity override.
+    #[must_use]
+    pub fn thumbwheel_sensitivity_override_count(&self) -> usize {
+        self.devices
+            .values()
+            .filter(|d| d.thumbwheel_sensitivity.is_some())
+            .count()
     }
 
     /// The effective momentum-scrolling settings for `device_key`: the

@@ -169,7 +169,17 @@ again.
 Common device fields are:
 
 - `custom_name`, `enabled`, `dpi`, `dpi_presets`, thumb-wheel sensitivity,
-  scroll inversion, and scroll resolution
+  vertical `invert_scroll`, horizontal `invert_thumbwheel`, and scroll resolution
+- `invert_thumbwheel` (default `false`; omitted from TOML when `false`):
+  reverses horizontal thumb-wheel scrolling per device independently of vertical
+  `invert_scroll`. On mice with HID++ `0x2150` (`Thumbwheel`), the wheel stays
+  in native HID reporting with firmware inversion as long as its rotation, tap,
+  and sensitivity stay at their defaults. Once OpenLogi diverts the wheel (for a
+  custom `thumbwheel_sensitivity`, rebound rotation or tap, or on older
+  Gestures2 gesture-46 mice without `0x2150`), inversion applies in software
+  and reverses only horizontal scroll actions (`HorizontalScrollLeft` and
+  `HorizontalScrollRight`), while non-scroll bindings such as volume or tab
+  switching keep their physical direction
 - `smooth_wheel` for mice with a HID++ `0x2121` wheel: `true` smooths that
   mouse's main wheel in software, as Logi Options+ "Smooth scrolling" does,
   whatever `smooth_scroll` says. The agent switches the wheel to diverted

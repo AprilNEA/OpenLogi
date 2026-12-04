@@ -187,3 +187,49 @@ fn shift_layer_stays_on_until_every_shift_button_is_released() {
     assert!(held.release(&session, ButtonId::Forward));
     assert!(!held.active(&session));
 }
+
+#[test]
+fn invert_thumbwheel_swaps_only_horizontal_scroll_actions() {
+    let mut plan = crate::capture_plan::plan_for_device(
+        &openlogi_core::config::Config::default(),
+        crate::capture_plan::PlanDevice {
+            physical_key: openlogi_core::device_order::PhysicalDeviceKey::parse(
+                "receiver:cafe:slot:1",
+            )
+            .expect("physical key"),
+            config_key: "mx",
+            route: openlogi_hid::DeviceRoute::Bolt {
+                receiver_uid: "cafe".into(),
+                slot: 1,
+            },
+            layout: None,
+        },
+        None,
+        0,
+        true,
+    )
+    .dispatch;
+
+    plan.invert_thumbwheel = false;
+    let uninverted = WheelConfiguration::for_plan(&plan);
+    assert_eq!(uninverted.up, Action::HorizontalScrollLeft);
+    assert_eq!(uninverted.down, Action::HorizontalScrollRight);
+
+    plan.invert_thumbwheel = true;
+    let inverted = WheelConfiguration::for_plan(&plan);
+    assert_eq!(inverted.up, Action::HorizontalScrollRight);
+    assert_eq!(inverted.down, Action::HorizontalScrollLeft);
+
+    // Non-horizontal-scroll actions (e.g. Volume, Tabs) are never inverted.
+    plan.bindings.insert(
+        ButtonId::ThumbwheelScrollUp,
+        Binding::Single(Action::VolumeUp),
+    );
+    plan.bindings.insert(
+        ButtonId::ThumbwheelScrollDown,
+        Binding::Single(Action::VolumeDown),
+    );
+    let volume = WheelConfiguration::for_plan(&plan);
+    assert_eq!(volume.up, Action::VolumeUp);
+    assert_eq!(volume.down, Action::VolumeDown);
+}

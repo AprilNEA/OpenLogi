@@ -22,7 +22,7 @@ use super::restore::{PendingRestore, RestoreOutcome, RestorePlan, SessionFailure
 use crate::backend::BackendError;
 use crate::channel::registry::PublicationState;
 use crate::reprog_controls::{self, ReprogControlsV4};
-use crate::thumbwheel::{self, Thumbwheel, ThumbwheelStatus};
+use crate::thumbwheel::{self, ReportingMode, Thumbwheel, ThumbwheelStatus, WheelDirection};
 use crate::{ChannelRegistry, DeviceRoute, IoSuspended, SharedChannel};
 
 /// Why a capture manager is stopping an active session.
@@ -271,11 +271,22 @@ pub(crate) enum ThumbwheelRestore {
 impl ThumbwheelRestore {
     /// Teardown writes the reporting mode and rotation sign
     /// [`thumbwheel::status_to_restore`] derives from the status read before
-    /// arming.
-    pub(crate) fn new(feature_index: u8, original: Option<ThumbwheelStatus>) -> Self {
+    /// arming, overriding the native direction with `native_direction` when
+    /// specified and restoring to [`ReportingMode::Native`].
+    pub(crate) fn new(
+        feature_index: u8,
+        original: Option<ThumbwheelStatus>,
+        native_direction: Option<WheelDirection>,
+    ) -> Self {
+        let mut status = thumbwheel::status_to_restore(original);
+        if let Some(dir) = native_direction
+            && status.mode == ReportingMode::Native
+        {
+            status.direction = dir;
+        }
         Self::Thumbwheel {
             feature_index,
-            status: thumbwheel::status_to_restore(original),
+            status,
         }
     }
 }

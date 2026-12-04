@@ -28,6 +28,8 @@ use openlogi_core::device::{
     LightState, StandaloneDevice, prettify_codename,
 };
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
+use openlogi_hid::session::gesture::ThumbwheelCapture;
+use openlogi_hid::thumbwheel::WheelDirection;
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
@@ -43,13 +45,13 @@ use tracing::{debug, info, warn};
 
 use crate::action_ring::ActionRingSessionSpec;
 use crate::capture_plan::{
-    CapturePublication, PlanDevice, SharedCapturePlans, buttons_unlike_focus,
-    hidpp_side_gesture_maps_for, plan_for_device, shift_bindings_for,
+    CapturePublication, NativeThumbwheelTarget, PlanDevice, SharedCapturePlans,
+    buttons_unlike_focus, hidpp_side_gesture_maps_for, plan_for_device, shift_bindings_for,
 };
 use crate::flow::{FlowController, InventoryDevice};
 use crate::hardware::{
-    DeviceAccess, DeviceOp, HardwareContext, KeptOsLayouts, VolatileMouseSettings, WriteOrder,
-    show_precision_led, write_pointer_speed_in_background,
+    DeviceAccess, DeviceOp, HardwareContext, KeptOsLayouts, ThumbwheelCoordinator,
+    VolatileMouseSettings, WriteOrder, show_precision_led, write_pointer_speed_in_background,
 };
 use crate::notices::LowBatteryWatch;
 use crate::observable::ObservableState;
@@ -80,10 +82,11 @@ use devices::{
     VOLATILE_REAPPLY_CONFIRM_RETRIES, assignments_changed, build_devices, bump_settings_epoch,
     carry_lifecycle_budgets, changed_follower_cookies, changed_force_sensing,
     config_keeps_os_layout, configured_dpi, configured_force_sensing, configured_report_rate,
-    configured_wheel_mode, host_switch_links, is_hidpp_device, keeps_os_layout, main_wheel_divert,
-    newly_kept_os_layouts, os_layout_appeared, pick_current, plan_disabled_keys_recovery,
-    plan_reapply, published_inventories, reconnect_follower_cookies, same_device_lifecycle,
-    saved_speed, settings_moved, stable_id, wheel_inverted,
+    configured_thumbwheel_inversion, configured_wheel_mode, host_switch_links, is_hidpp_device,
+    keeps_os_layout, main_wheel_divert, newly_kept_os_layouts, os_layout_appeared, pick_current,
+    plan_disabled_keys_recovery, plan_reapply, published_inventories, reconnect_follower_cookies,
+    same_device_lifecycle, saved_speed, settings_moved, stable_id, thumbwheel_inverted,
+    wheel_inverted,
 };
 
 /// The minimal per-device facts the agent needs: the config key (binding /
@@ -211,6 +214,9 @@ pub struct SharedHandles {
     follower_cookie_order: WriteOrder,
     /// Saved policy and manual writes share intent identity, not retry order.
     disabled_keys_order: WriteOrder<Option<DisableKeysMask>>,
+    /// Coordinates native `0x2150` thumb-wheel polarity writes with capture
+    /// diversion barriers and teardown reconciliation.
+    thumbwheel: ThumbwheelCoordinator,
     /// The running inventory watcher's refresh handle, published at arming;
     /// `None` while no watcher runs.
     inventory_refresh: Arc<RwLock<Option<InventoryRefresh>>>,
@@ -225,6 +231,13 @@ impl SharedHandles {
     #[must_use]
     pub fn hardware(&self) -> HardwareContext {
         self.hardware.clone()
+    }
+
+    /// Coordinator serializing native `0x2150` thumb-wheel writes with capture
+    /// session diversion and teardown.
+    #[must_use]
+    pub fn thumbwheel_coordinator(&self) -> ThumbwheelCoordinator {
+        self.thumbwheel.clone()
     }
 
     /// Device access through the mouse/pointer capture channel — the
@@ -929,6 +942,7 @@ impl Orchestrator {
             host_switch_order: WriteOrder::default(),
             follower_cookie_order: WriteOrder::default(),
             disabled_keys_order: WriteOrder::default(),
+            thumbwheel: ThumbwheelCoordinator::default(),
             inventory_refresh: Arc::new(RwLock::new(None)),
             reaching: None,
         };
@@ -1541,6 +1555,7 @@ impl Orchestrator {
         let keyboards = self.keyboard_specs_for();
         let mut plans = Vec::new();
         let mut routes = BTreeMap::new();
+        let mut native_thumbwheel = BTreeMap::new();
         for dev in &self.devices {
             let Some((physical_key, route)) = Self::capture_identity(dev) else {
                 continue;
@@ -1565,7 +1580,7 @@ impl Orchestrator {
             let mut plan = plan_for_device(
                 &self.config,
                 PlanDevice {
-                    physical_key,
+                    physical_key: physical_key.clone(),
                     config_key: &dev.config_key,
                     route,
                     layout,
@@ -1577,6 +1592,32 @@ impl Orchestrator {
             plan.dispatch.pointer =
                 self.pointer_selection(Some(&dev.config_key), app, pointer_target);
             plan.dispatch.invert_wheel = wheel_inverted(&self.config, dev);
+            let thumb_inverted = thumbwheel_inverted(&self.config, dev);
+            plan.dispatch.invert_thumbwheel = thumb_inverted;
+            let native_thumb_inversion = dev
+                .capabilities
+                .is_some_and(|caps| caps.thumbwheel_inversion);
+            let captured = plan.target.spec.thumbwheel.is_captured()
+                || (thumb_inverted && !native_thumb_inversion);
+            plan.target.spec.thumbwheel = match (captured, native_thumb_inversion) {
+                (false, _) => ThumbwheelCapture::Native,
+                (true, false) => ThumbwheelCapture::CaptureOriginal,
+                (true, true) => ThumbwheelCapture::CaptureAndRestore(
+                    WheelDirection::from_inverted(thumb_inverted),
+                ),
+            };
+            if !captured
+                && let Some(inverted) = configured_thumbwheel_inversion(&self.config, dev, false)
+            {
+                native_thumbwheel.insert(
+                    physical_key,
+                    NativeThumbwheelTarget {
+                        route: plan.target.route.clone(),
+                        unit_id: crate::hardware::known_unit(dev.unit_id),
+                        inverted,
+                    },
+                );
+            }
             plan.target.spec.divert_main_wheel =
                 main_wheel_divert(&self.config, dev, self.os_mouse_hook_available);
             let mut plan = plan.with_onboard(&self.config, layout);
@@ -1588,7 +1629,7 @@ impl Orchestrator {
             }
             plans.push(plan);
         }
-        CapturePublication::new(plans, routes)
+        CapturePublication::new(plans, routes).with_native_thumbwheel(native_thumbwheel)
     }
 
     /// Physical key and route of one online device inventory can still address.
@@ -1969,6 +2010,7 @@ impl Orchestrator {
         let dpi_overridden = matches!(saved, Some(SavedSpeed::Dpi(_))) && speed_write.is_some();
         let settings = VolatileMouseSettings {
             wheel: self.wheel_mode_change(dev),
+            thumbwheel_inverted: self.thumbwheel_inversion_change(dev),
             dpi: device
                 .and_then(|d| d.effective_dpi(&route_key))
                 .filter(|_| !dpi_overridden),
@@ -1989,9 +2031,10 @@ impl Orchestrator {
         }
         if !settings.is_empty() {
             crate::hardware::reapply_mouse_volatile_in_background(
-                &self.shared.device(&route),
+                &self.shared.reaching(dev.unit_id).device(&route),
                 settings,
                 &self.shared.report_rate_order,
+                &self.shared.thumbwheel,
                 &self.shared.capture_plans,
             );
         }
@@ -2151,15 +2194,25 @@ impl Orchestrator {
             let Some(route) = dev.route.clone() else {
                 continue;
             };
-            let Some(change) = self.wheel_mode_change(dev) else {
+            if let Some(change) = self.wheel_mode_change(dev) {
+                crate::hardware::write_scroll_wheel_mode_in_background(
+                    self.shared.device(&route),
+                    change,
+                    self.shared.capture_plans.clone(),
+                );
+            } else {
                 debug!("no configured wheel mode fields — write skipped");
-                continue;
-            };
-            crate::hardware::write_scroll_wheel_mode_in_background(
-                self.shared.device(&route),
-                change,
-                self.shared.capture_plans.clone(),
-            );
+            }
+            if let Some(inverted) = self.thumbwheel_inversion_change(dev) {
+                let ticket = self.shared.thumbwheel.request(&route);
+                crate::hardware::write_thumbwheel_inversion_in_background(
+                    self.shared.reaching(dev.unit_id).device(&route),
+                    ticket,
+                    inverted,
+                    self.shared.capture_plans.clone(),
+                    self.shared.thumbwheel.clone(),
+                );
+            }
         }
     }
 
@@ -2175,6 +2228,14 @@ impl Orchestrator {
             self.os_mouse_hook_available,
             self.current_key(),
         )
+    }
+
+    fn thumbwheel_inversion_change(&self, dev: &AgentDevice) -> Option<bool> {
+        let diverts = dev
+            .route
+            .as_ref()
+            .is_some_and(|route| self.shared.capture_plans.borrow().diverts_thumbwheel(route));
+        configured_thumbwheel_inversion(&self.config, dev, diverts)
     }
 
     /// The latest inventory snapshot (for the IPC `inventory()` poll). Empty

@@ -1,9 +1,9 @@
 //! Implements the protocol-specific parts of HID++.
 
-use std::fmt::Debug;
+use std::{fmt::Debug, time::Duration};
 
 use crate::{
-    channel::{ChannelError, HidppChannel},
+    channel::{ChannelError, HidppChannel, SEND_RESPONSE_TIMEOUT},
     nibble::{self, U4},
 };
 
@@ -58,13 +58,22 @@ pub async fn determine_version_write_through(
     chan: &HidppChannel,
     device_index: u8,
 ) -> Result<Option<ProtocolVersion>, ChannelError> {
-    determine_version_with(chan, device_index, WriteCompletion::Drain).await
+    determine_version_write_through_with_timeout(chan, device_index, SEND_RESPONSE_TIMEOUT).await
+}
+
+/// [`determine_version_write_through`] with an explicit response `timeout`.
+pub async fn determine_version_write_through_with_timeout(
+    chan: &HidppChannel,
+    device_index: u8,
+    timeout: Duration,
+) -> Result<Option<ProtocolVersion>, ChannelError> {
+    determine_version_with(chan, device_index, WriteCompletion::Drain(timeout)).await
 }
 
 /// Per-call lifetime policy; never changes a shared channel's timeout mode.
 pub(crate) enum WriteCompletion {
     Bounded,
-    Drain,
+    Drain(Duration),
 }
 
 async fn determine_version_with(
@@ -114,9 +123,8 @@ async fn determine_version_with(
     };
     let response = match completion {
         WriteCompletion::Bounded => chan.send(msg.into(), matches).await,
-        WriteCompletion::Drain => {
-            chan.send_write_through(msg.into(), matches, crate::channel::SEND_RESPONSE_TIMEOUT)
-                .await
+        WriteCompletion::Drain(timeout) => {
+            chan.send_write_through(msg.into(), matches, timeout).await
         }
     }?;
 

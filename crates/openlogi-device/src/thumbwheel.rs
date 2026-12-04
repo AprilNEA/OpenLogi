@@ -16,9 +16,10 @@
 //! unsolicited `thumbwheelEvent`. Wire format from `x2150_thumbwheel_v0.pdf`.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use hidpp::{
-    channel::HidppChannel,
+    channel::{HidppChannel, SEND_RESPONSE_TIMEOUT},
     nibble::U4,
     protocol::v20::{self, Hidpp20Error},
 };
@@ -354,19 +355,42 @@ impl Thumbwheel {
         self.feature_index
     }
 
+    fn long_message(&self, function_id: u8, params: [u8; 16]) -> v20::Message {
+        v20::Message::Long(
+            v20::MessageHeader {
+                device_index: self.device_index,
+                feature_index: self.feature_index,
+                function_id: U4::from_lo(function_id),
+                software_id: self.chan.get_sw_id(),
+            },
+            params,
+        )
+    }
+
     /// Send a feature function call carrying a full long-message payload.
     async fn call(&self, function_id: u8, params: [u8; 16]) -> Result<[u8; 16], Hidpp20Error> {
         let response = self
             .chan
-            .send_v20(v20::Message::Long(
-                v20::MessageHeader {
-                    device_index: self.device_index,
-                    feature_index: self.feature_index,
-                    function_id: U4::from_lo(function_id),
-                    software_id: self.chan.get_sw_id(),
-                },
-                params,
-            ))
+            .send_v20(self.long_message(function_id, params))
+            .await?;
+        Ok(response.extend_payload())
+    }
+
+    /// Send a feature function call without timing out its native write,
+    /// waiting up to `timeout` for the response.
+    async fn call_write_through_with_timeout(
+        &self,
+        function_id: u8,
+        params: [u8; 16],
+        timeout: Duration,
+    ) -> Result<[u8; 16], Hidpp20Error> {
+        let response = self
+            .chan
+            .send_v20_write_through_with_timeout(
+                self.long_message(function_id, params),
+                |_| true,
+                timeout,
+            )
             .await?;
         Ok(response.extend_payload())
     }
@@ -389,6 +413,19 @@ impl Thumbwheel {
         ThumbwheelStatus::from_payload(&self.call(FN_GET_STATUS, [0; 16]).await?)
     }
 
+    /// Read the wheel's current reporting mode and rotation sign with a
+    /// write-through request bounded by `timeout`.
+    pub async fn get_status_within(
+        &self,
+        timeout: Duration,
+    ) -> Result<ThumbwheelStatus, Hidpp20Error> {
+        ThumbwheelStatus::from_payload(
+            &self
+                .call_write_through_with_timeout(FN_GET_STATUS, [0; 16], timeout)
+                .await?,
+        )
+    }
+
     /// Enter diverted reporting; wheel events then arrive on this feature
     /// index instead of moving the native scroll.
     pub async fn divert(&self, direction: WheelDirection) -> Result<(), Hidpp20Error> {
@@ -403,15 +440,29 @@ impl Thumbwheel {
         self.set_reporting(status.mode, status.direction).await
     }
 
-    async fn set_reporting(
+    /// Write reporting `mode` and rotation `direction` to the `0x2150`
+    /// feature, draining the native write before its response deadline.
+    pub async fn set_reporting(
         &self,
         mode: ReportingMode,
         direction: WheelDirection,
     ) -> Result<(), Hidpp20Error> {
+        self.set_reporting_within(mode, direction, SEND_RESPONSE_TIMEOUT)
+            .await
+    }
+
+    /// [`Self::set_reporting`] with an explicit response `timeout`.
+    pub async fn set_reporting_within(
+        &self,
+        mode: ReportingMode,
+        direction: WheelDirection,
+        timeout: Duration,
+    ) -> Result<(), Hidpp20Error> {
         let mut params = [0u8; 16];
         params[0] = mode.to_byte();
         params[1] = u8::from(direction == WheelDirection::Inverted);
-        self.call(FN_SET_REPORTING, params).await?;
+        self.call_write_through_with_timeout(FN_SET_REPORTING, params, timeout)
+            .await?;
         Ok(())
     }
 }
@@ -427,7 +478,9 @@ pub enum WheelDirection {
 }
 
 impl WheelDirection {
-    fn from_inverted(inverted: bool) -> Self {
+    /// Build a [`WheelDirection`] from whether inversion is active.
+    #[must_use]
+    pub const fn from_inverted(inverted: bool) -> Self {
         if inverted {
             Self::Inverted
         } else {

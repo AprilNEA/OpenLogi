@@ -45,9 +45,12 @@ use super::capture_session::{
 use super::retry::RETRY_DELAY;
 use super::shutdown::{ManagerCompletion, WatcherHandle};
 use crate::capture_plan::{
-    CapturePublication, CaptureTarget, DeviceCapturePlan, DispatchPlan, SharedCapturePlans,
+    CapturePublication, CaptureTarget, DeviceCapturePlan, DispatchPlan, NativeThumbwheelTarget,
+    SharedCapturePlans,
 };
-use crate::hardware::DeviceAccess;
+use crate::hardware::{
+    DeviceAccess, ThumbwheelCoordinator, write_thumbwheel_inversion_in_background,
+};
 use crate::receiver_access::{ReceiverAccess, ReceiverRequestState, SessionReceiverLease};
 use crate::runtime::hook::SharedHookMaps;
 use crate::runtime::scroll::ScrollInputHandle;
@@ -112,6 +115,7 @@ impl GestureOutputs {
 pub fn spawn(
     capture_plans: &SharedCapturePlans,
     access: DeviceAccess,
+    thumbwheel: ThumbwheelCoordinator,
     outputs: GestureOutputs,
 ) -> WatcherHandle {
     let plans = capture_plans.clone();
@@ -120,6 +124,7 @@ pub fn spawn(
         manage(GestureManagerContext {
             capture_plans: plans,
             access,
+            thumbwheel,
             receiver_requests,
             outputs,
             shutdown,
@@ -149,6 +154,7 @@ enum SessionEvent {
 
 struct GestureManagerState {
     slots: HashMap<PhysicalDeviceKey, GestureSlot>,
+    thumbwheel_captures: HashMap<PhysicalDeviceKey, DeviceRoute>,
     input_dispatcher: InputDispatcher,
     lease: std::sync::Weak<SessionReceiverLease>,
 }
@@ -157,12 +163,15 @@ struct GestureManagerState {
 struct SessionChannels {
     events: mpsc::UnboundedSender<SessionEvent>,
     access: DeviceAccess,
+    thumbwheel: ThumbwheelCoordinator,
+    capture_plans: SharedCapturePlans,
     hook_maps: SharedHookMaps,
 }
 
 struct GestureManagerContext {
     capture_plans: SharedCapturePlans,
     access: DeviceAccess,
+    thumbwheel: ThumbwheelCoordinator,
     receiver_requests: watch::Receiver<ReceiverRequestState>,
     outputs: GestureOutputs,
     shutdown: oneshot::Receiver<()>,
@@ -302,6 +311,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         gesture_bindings,
         side_gesture_bindings,
         thumbwheel_sensitivity,
+        invert_thumbwheel,
         invert_wheel,
         momentum,
         pointer: _,
@@ -312,6 +322,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         && *gesture_bindings == b.gesture_bindings
         && *side_gesture_bindings == b.side_gesture_bindings
         && *thumbwheel_sensitivity == b.thumbwheel_sensitivity
+        && *invert_thumbwheel == b.invert_thumbwheel
         && *invert_wheel == b.invert_wheel
         && *momentum == b.momentum
         && *shift_bindings == b.shift_bindings
@@ -385,12 +396,14 @@ fn acquire_session_lease(
 }
 
 /// Retry owed restores. `routes` is the latest physical-device publication; `None` keeps each token on its current route.
+/// Returns the physical keys whose pending firmware restoration completed.
 async fn retry_pending_restores(
     slots: &mut HashMap<PhysicalDeviceKey, GestureSlot>,
     registry: &openlogi_hid::ChannelRegistry,
     routes: Option<&CapturePublication>,
     now: Instant,
-) {
+) -> Vec<PhysicalDeviceKey> {
+    let mut completed = Vec::new();
     let keys: Vec<_> = slots
         .iter()
         .filter(|(_, slot)| {
@@ -424,11 +437,14 @@ async fn retry_pending_restores(
                 token,
                 retry_at: Instant::now() + RETRY_DELAY,
             });
+        } else {
+            completed.push(key.clone());
         }
         if !recovery.is_empty() {
             slots.insert(key, GestureSlot::Recovering(recovery));
         }
     }
+    completed
 }
 
 fn next_deadline(
@@ -450,9 +466,44 @@ impl GestureManagerState {
     fn new(outputs: GestureOutputs) -> Self {
         Self {
             slots: HashMap::new(),
+            thumbwheel_captures: HashMap::new(),
             input_dispatcher: InputDispatcher::new(outputs),
             lease: std::sync::Weak::new(),
         }
+    }
+
+    fn finish_thumbwheel_capture(
+        &mut self,
+        key: &PhysicalDeviceKey,
+        published: Option<&CapturePublication>,
+        channels: &SessionChannels,
+    ) {
+        let Some(captured_route) = self.thumbwheel_captures.remove(key) else {
+            return;
+        };
+        channels.thumbwheel.end_capture(&captured_route);
+        let Some(published) = published else {
+            return;
+        };
+        let Some(&NativeThumbwheelTarget {
+            ref route,
+            unit_id,
+            inverted,
+        }) = published.native_thumbwheel(key)
+        else {
+            return;
+        };
+        if published.diverts_thumbwheel(route) {
+            return;
+        }
+        let ticket = channels.thumbwheel.request(route);
+        write_thumbwheel_inversion_in_background(
+            channels.access.op(route).confirming(unit_id),
+            ticket,
+            inverted,
+            channels.capture_plans.clone(),
+            channels.thumbwheel.clone(),
+        );
     }
 
     fn deadline(&self, requests: ReceiverRequestState, device_io_allowed: bool) -> Option<Instant> {
@@ -537,7 +588,12 @@ impl GestureManagerState {
         };
         if restore_lease.is_some() {
             let routes = (!requests.any()).then_some(published.as_ref());
-            retry_pending_restores(&mut self.slots, &channels.access.registry, routes, now).await;
+            for key in
+                retry_pending_restores(&mut self.slots, &channels.access.registry, routes, now)
+                    .await
+            {
+                self.finish_thumbwheel_capture(&key, routes, channels);
+            }
         }
 
         for plan in wanted {
@@ -557,6 +613,10 @@ impl GestureManagerState {
                 continue;
             };
             let id = HidppSessionId::new(&plan.dispatch.config_key);
+            if plan.target.spec.thumbwheel.is_captured() {
+                self.thumbwheel_captures
+                    .insert(key.clone(), plan.target.route.clone());
+            }
             let session = spawn_session(id, plan.clone(), session_lease, channels);
             self.slots
                 .insert(key.clone(), GestureSlot::running(session));
@@ -569,6 +629,8 @@ impl GestureManagerState {
         device_io_allowed: bool,
         receiver_requests: &watch::Receiver<ReceiverRequestState>,
         capture_plans: &SharedCapturePlans,
+        channels: &SessionChannels,
+        reconcile_native: bool,
     ) -> bool {
         match event {
             SessionEvent::Input(event) => {
@@ -605,6 +667,7 @@ impl GestureManagerState {
                 // accepted during restoration, so cancellation cannot
                 // overtake the last diverted edge.
                 let now = Instant::now();
+                let no_pending_restore = done.pending_restore.is_none();
                 let pending_restore = done.pending_restore.map(|token| PendingRestore {
                     token,
                     retry_at: now + RETRY_DELAY,
@@ -620,6 +683,11 @@ impl GestureManagerState {
                 };
                 let recovery_finished = slot.recovery().is_some_and(CaptureRecovery::is_empty);
                 self.input_dispatcher.cancel_session(&dispatch_session);
+                if no_pending_restore {
+                    let published = capture_plans.borrow();
+                    let target = reconcile_native.then_some(published.as_ref());
+                    self.finish_thumbwheel_capture(key, target, channels);
+                }
                 if unexpected && device_io_allowed {
                     warn!(
                         key = key.as_str(),
@@ -661,6 +729,8 @@ async fn drain_for_shutdown(
             channels.access.device_io.allows_io(),
             receiver_requests,
             capture_plans,
+            channels,
+            false,
         );
     }
 
@@ -683,13 +753,16 @@ async fn drain_for_shutdown(
             // handoff onto the route inventory still names, including a device
             // whose capture plan was withdrawn.
             let publication = Arc::clone(&capture_plans.borrow());
-            retry_pending_restores(
+            for key in retry_pending_restores(
                 &mut state.slots,
                 &channels.access.registry,
                 Some(&publication),
                 Instant::now(),
             )
-            .await;
+            .await
+            {
+                state.finish_thumbwheel_capture(&key, None, channels);
+            }
         }
         if state.has_pending_restores() {
             tokio::time::sleep(RETRY_DELAY).await;
@@ -722,8 +795,14 @@ impl CaptureManager for GestureManager {
         receiver_requests: &watch::Receiver<ReceiverRequestState>,
         published: &watch::Receiver<Self::Published>,
     ) -> bool {
-        self.state
-            .handle_session_event(event, device_io_allowed, receiver_requests, published)
+        self.state.handle_session_event(
+            event,
+            device_io_allowed,
+            receiver_requests,
+            published,
+            &self.channels,
+            true,
+        )
     }
 
     fn deadline(&self, requests: ReceiverRequestState, device_io_allowed: bool) -> Option<Instant> {
@@ -762,6 +841,7 @@ async fn manage(context: GestureManagerContext) -> ManagerCompletion {
     let GestureManagerContext {
         capture_plans,
         access,
+        thumbwheel,
         receiver_requests,
         outputs,
         shutdown,
@@ -779,6 +859,8 @@ async fn manage(context: GestureManagerContext) -> ManagerCompletion {
     let channels = SessionChannels {
         events,
         access,
+        thumbwheel,
+        capture_plans: capture_plans.clone(),
         hook_maps: outputs.hook_maps.clone(),
     };
     capture_manager::run(
@@ -810,7 +892,7 @@ fn spawn_session(
         target, dispatch, ..
     } = plan;
     let physical_key = target.physical_key.clone();
-    let (stop_tx, stop_rx) = oneshot::channel();
+    let (stop_tx, mut stop_rx) = oneshot::channel();
     let diverted = DivertedButtonRecord {
         hook_maps: channels.hook_maps.clone(),
         session: id.clone(),
@@ -831,6 +913,10 @@ fn spawn_session(
     let done_key = physical_key;
     let session_route = target.route.clone();
     let session_spec = target.spec.clone();
+    let thumbwheel_barrier = session_spec
+        .thumbwheel
+        .is_captured()
+        .then(|| channels.thumbwheel.begin_capture(&session_route));
     let slot = Arc::clone(&channels.access.channel);
     let registry = channels.access.registry.clone();
     let device_io = channels.access.device_io.clone();
@@ -838,6 +924,14 @@ fn spawn_session(
     // still reaches the completion report below (`settle_capture_task`).
     let session_task = tokio::spawn(async move {
         let _lease = lease;
+        if let Some(barrier) = thumbwheel_barrier {
+            tokio::select! {
+                biased;
+                _ = &mut stop_rx => return None,
+                () = barrier.wait() => {}
+            }
+            drop(barrier);
+        }
         match run_capture_session(
             session_route,
             session_spec,

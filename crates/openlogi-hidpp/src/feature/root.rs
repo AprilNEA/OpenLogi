@@ -1,10 +1,13 @@
 //! Implements the `Root` feature (ID `0x0000`) that every device supports by
 //! default.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use super::{CreatableFeature, Feature, FeatureEndpoint, FeatureType};
-use crate::{channel::HidppChannel, protocol::v20::Hidpp20Error};
+use crate::{
+    channel::{HidppChannel, SEND_RESPONSE_TIMEOUT},
+    protocol::{WriteCompletion, v20::Hidpp20Error},
+};
 
 /// Implements the `Root` / `0x0000` feature that every HID++2.0 device
 /// supports by default.
@@ -40,8 +43,7 @@ impl RootFeature {
     /// If the device only supports the root feature version 1, the
     /// [`FeatureInformation::version`] field will be `0` for all features.
     pub async fn get_feature(&self, id: u16) -> Result<Option<FeatureInformation>, Hidpp20Error> {
-        self.get_feature_with(id, crate::protocol::WriteCompletion::Bounded)
-            .await
+        self.get_feature_with(id, WriteCompletion::Bounded).await
     }
 
     /// Feature lookup that drains the native request before its response
@@ -50,21 +52,33 @@ impl RootFeature {
         &self,
         id: u16,
     ) -> Result<Option<FeatureInformation>, Hidpp20Error> {
-        self.get_feature_with(id, crate::protocol::WriteCompletion::Drain)
+        self.get_feature_write_through_with_timeout(id, SEND_RESPONSE_TIMEOUT)
+            .await
+    }
+
+    /// [`Self::get_feature_write_through`] with an explicit response `timeout`.
+    pub async fn get_feature_write_through_with_timeout(
+        &self,
+        id: u16,
+        timeout: Duration,
+    ) -> Result<Option<FeatureInformation>, Hidpp20Error> {
+        self.get_feature_with(id, WriteCompletion::Drain(timeout))
             .await
     }
 
     async fn get_feature_with(
         &self,
         id: u16,
-        completion: crate::protocol::WriteCompletion,
+        completion: WriteCompletion,
     ) -> Result<Option<FeatureInformation>, Hidpp20Error> {
         let [id_hi, id_lo] = id.to_be_bytes();
         let args = [id_hi, id_lo, 0];
         let response = match completion {
-            crate::protocol::WriteCompletion::Bounded => self.endpoint.call(0, args).await,
-            crate::protocol::WriteCompletion::Drain => {
-                self.endpoint.call_write_through(0, args).await
+            WriteCompletion::Bounded => self.endpoint.call(0, args).await,
+            WriteCompletion::Drain(timeout) => {
+                self.endpoint
+                    .call_write_through_with_timeout(0, args, timeout)
+                    .await
             }
         }?;
         let payload = response.extend_payload();

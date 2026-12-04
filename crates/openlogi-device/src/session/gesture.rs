@@ -176,12 +176,69 @@ pub const GESTURE_SOURCE_BUTTONS: [(u16, ButtonId); 3] = [
     (reprog_controls::HAPTIC_PANEL_CID, ButtonId::HapticPanel),
 ];
 
+/// Error returned by [`ThumbwheelCapture::try_new`] when a native restore
+/// direction is given without capturing the thumb wheel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("cannot configure a thumb-wheel restore direction without capturing the thumb wheel")]
+pub struct InvalidThumbwheelCapture;
+
+/// How a gesture capture session manages the device's horizontal thumb wheel.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ThumbwheelCapture {
+    /// Leave the thumb wheel in native HID reporting.
+    #[default]
+    Native,
+    /// Divert the thumb wheel and restore whatever reporting state was found
+    /// before arming.
+    CaptureOriginal,
+    /// Divert the thumb wheel and restore `0x2150` native reporting with the
+    /// given direction when handing it back natively.
+    CaptureAndRestore(crate::thumbwheel::WheelDirection),
+}
+
+impl ThumbwheelCapture {
+    /// Build a [`ThumbwheelCapture`] from `(capture, native_direction)`,
+    /// rejecting a restore direction when `capture` is `false`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidThumbwheelCapture`] when `capture` is `false` and
+    /// `native_direction` is `Some(_)`.
+    pub const fn try_new(
+        capture: bool,
+        native_direction: Option<crate::thumbwheel::WheelDirection>,
+    ) -> Result<Self, InvalidThumbwheelCapture> {
+        match (capture, native_direction) {
+            (false, None) => Ok(Self::Native),
+            (false, Some(_)) => Err(InvalidThumbwheelCapture),
+            (true, None) => Ok(Self::CaptureOriginal),
+            (true, Some(direction)) => Ok(Self::CaptureAndRestore(direction)),
+        }
+    }
+
+    /// Whether this policy diverts the thumb wheel for capture.
+    #[must_use]
+    pub const fn is_captured(self) -> bool {
+        matches!(self, Self::CaptureOriginal | Self::CaptureAndRestore(_))
+    }
+
+    /// Configured native `0x2150` rotation sign to restore on teardown when
+    /// handing back to native reporting.
+    #[must_use]
+    pub const fn restore_direction(self) -> Option<crate::thumbwheel::WheelDirection> {
+        match self {
+            Self::Native | Self::CaptureOriginal => None,
+            Self::CaptureAndRestore(direction) => Some(direction),
+        }
+    }
+}
+
 /// Which of one device's controls a capture session should divert.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CaptureSpec {
-    /// Divert the thumb wheel over `0x2150`, or Gestures2 gesture 46 on a
-    /// device without it (rotation rebind / sensitivity / click bound).
-    pub capture_thumbwheel: bool,
+    /// How the session handles the thumb wheel (`0x2150` or Gestures2 gesture
+    /// 46): native or captured with optional teardown direction override.
+    pub thumbwheel: ThumbwheelCapture,
     /// Gesture-source CIDs ([`GESTURE_SOURCE_BUTTONS`] members) to divert
     /// with raw-XY — one per source in gesture mode; empty when no HID++
     /// control gestures. A control without raw XY is diverted plainly and

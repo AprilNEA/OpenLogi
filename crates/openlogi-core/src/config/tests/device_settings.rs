@@ -68,6 +68,28 @@ fn default_invert_scroll_is_omitted_from_toml() {
 }
 
 #[test]
+fn invert_thumbwheel_roundtrips_per_device() {
+    let mut cfg = Config::default();
+    assert!(!cfg.invert_thumbwheel("2b042"));
+    cfg.set_invert_thumbwheel("2b042", true);
+    let restored = write_and_read(&cfg);
+    assert!(restored.invert_thumbwheel("2b042"));
+    assert!(!restored.invert_thumbwheel("absent"));
+}
+
+#[test]
+fn default_invert_thumbwheel_is_omitted_from_toml() {
+    let mut cfg = Config::default();
+    cfg.set_binding("2b042", ButtonId::Back, Binding::Single(Action::Copy));
+    cfg.set_invert_thumbwheel("2b042", false);
+    let body = toml::to_string_pretty(&cfg).expect("serialize");
+    assert!(
+        !body.contains("invert_thumbwheel"),
+        "default invert_thumbwheel should be omitted: {body}"
+    );
+}
+
+#[test]
 fn keep_os_layout_defaults_on_and_roundtrips_per_device() {
     let mut cfg = Config::default();
     // On for any device until the user turns it off, as in Logi Options+.

@@ -365,11 +365,16 @@ pub(super) async fn arm_controls_into(
         arm_wheel_hold_controls(device, chan, slot, &rc, &controls, spec, armed).await?;
     }
 
-    if spec.capture_thumbwheel
+    if spec.thumbwheel.is_captured()
         && let Some(info) = device.root().get_feature(thumbwheel::FEATURE_ID).await?
     {
-        arm_thumbwheel(Thumbwheel::new(Arc::clone(chan), slot, info.index), armed).await?;
-    } else if spec.capture_thumbwheel {
+        arm_thumbwheel(
+            Thumbwheel::new(Arc::clone(chan), slot, info.index),
+            spec.thumbwheel.restore_direction(),
+            armed,
+        )
+        .await?;
+    } else if spec.thumbwheel.is_captured() {
         arm_gesture_thumbwheel(device, chan, slot, armed).await?;
     }
 
@@ -429,7 +434,11 @@ async fn arm_gesture_thumbwheel(
 /// unowned, and the rest of the session arms anyway, as for a main wheel that
 /// refuses. A transport failure still fails arming, so the session retries
 /// instead of diverting the wheel blind.
-async fn arm_thumbwheel(tw: Thumbwheel, armed: &mut ArmedControls) -> Result<(), CaptureError> {
+async fn arm_thumbwheel(
+    tw: Thumbwheel,
+    native_direction: Option<WheelDirection>,
+    armed: &mut ArmedControls,
+) -> Result<(), CaptureError> {
     let info = match tw.get_info().await {
         Ok(info) => info,
         Err(error @ Hidpp20Error::Channel(_)) => return Err(error.into()),
@@ -460,7 +469,7 @@ async fn arm_thumbwheel(tw: Thumbwheel, armed: &mut ArmedControls) -> Result<(),
     // Store ownership before the write: a transport error cannot prove
     // whether firmware applied diversion, so rollback must cover it too.
     let thumb = armed.thumb.insert(ArmedThumb::Thumbwheel(ArmedThumbwheel {
-        restore: ThumbwheelRestore::new(tw.feature_index(), original),
+        restore: ThumbwheelRestore::new(tw.feature_index(), original, native_direction),
         wheel: tw,
         info,
     }));

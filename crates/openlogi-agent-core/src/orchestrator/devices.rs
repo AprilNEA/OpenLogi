@@ -126,6 +126,28 @@ pub(super) fn wheel_inverted(config: &Config, dev: &AgentDevice) -> bool {
     }
 }
 
+/// Whether `dev`'s horizontal thumb wheel is configured to invert.
+pub(super) fn thumbwheel_inverted(config: &Config, dev: &AgentDevice) -> bool {
+    dev.capabilities.is_some_and(|caps| caps.thumbwheel)
+        && config.invert_thumbwheel(&dev.config_key)
+}
+
+/// Native `0x2150` thumb-wheel inversion state to push to `dev`, or `None` when
+/// the wheel is disabled, diverted by capture, or lacks native `0x2150`
+/// inversion support.
+pub(super) fn configured_thumbwheel_inversion(
+    config: &Config,
+    dev: &AgentDevice,
+    diverts_thumbwheel: bool,
+) -> Option<bool> {
+    if diverts_thumbwheel || !config.device_enabled(&dev.config_key) {
+        return None;
+    }
+    dev.capabilities
+        .is_some_and(|caps| caps.thumbwheel_inversion)
+        .then(|| config.invert_thumbwheel(&dev.config_key))
+}
+
 /// The saved report rate to push to `dev`: only to a device with a
 /// report-rate feature, so a rate saved for a mouse is never written to
 /// whatever later answers under the same key without one.
