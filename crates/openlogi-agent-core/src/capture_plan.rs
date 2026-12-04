@@ -506,7 +506,7 @@ mod tests {
         assert!(!plain.target.spec.capture_thumbwheel);
         config.set_mouse_modifier_binding(
             "mouse",
-            MouseModifier::Command,
+            MouseModifier::Control,
             ButtonId::Thumbwheel,
             Some(Action::Copy),
         );
