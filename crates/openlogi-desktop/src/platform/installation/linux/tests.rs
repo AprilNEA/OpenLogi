@@ -144,6 +144,34 @@ async fn rpm_and_arch_require_the_openlogi_package_not_a_similar_name() {
 }
 
 #[tokio::test]
+async fn arch_accepts_both_aur_packages_and_no_similar_name() {
+    let executable = Path::new("/usr/bin/openlogi-desktop");
+    // The AUR ships the source-built `openlogi` and the binary repack
+    // `openlogi-bin`; both own the installed executables.
+    for owner in ARCH_OWNER_PACKAGES {
+        assert_eq!(
+            scripted(
+                executable,
+                &[("dpkg-query", None), ("rpm", None), ("pacman", Some(owner))]
+            )
+            .await,
+            InstallationSource::LinuxPackage(LinuxPackage::Arch)
+        );
+    }
+    // A name that merely starts with `openlogi` owns something else.
+    for owner in ["openlogi-extra", "openlogi-bin-extras", "other"] {
+        assert_eq!(
+            scripted(
+                executable,
+                &[("dpkg-query", None), ("rpm", None), ("pacman", Some(owner))]
+            )
+            .await,
+            InstallationSource::Unknown
+        );
+    }
+}
+
+#[tokio::test]
 async fn missing_query_tool_is_inconclusive() {
     let temp = tempfile::tempdir().unwrap();
     assert_eq!(query(Command::new(temp.path().join("missing"))).await, None);
