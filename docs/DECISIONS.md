@@ -4,6 +4,29 @@ Durable "why we did it this way" records that are not obvious from the code.
 Add a dated entry when a non-obvious architectural or dependency decision is
 made or revisited.
 
+## 2026-11: Stale-agent takeover on Windows uses `TerminateProcess`
+
+On Windows, as on Unix, a newly started agent that loses `agent.lock` probes the
+holder's IPC `protocol_version` and, when the holder is provably older, ends it
+and retries the lock until it can start. Before this path shipped on Windows, the
+takeover was a no-op there; a leftover agent from a previous install blocked every
+newer agent until the user killed it manually and the GUI stayed on "waiting for
+the agent".
+
+- **No POSIX signals.** `sysinfo::Process::kill_with(Signal::Term)` is unsupported
+  on Windows, so the holder is ended with `TerminateProcess` via `kill()`.
+- **No respawn.** Unlike macOS launchd, the Run key does not restart the agent on
+  exit, so only one termination pass is needed and the OS releases the file lock and
+  named pipe with the process.
+- **Process matching uses the image name with `.exe`.** That is how sysinfo names
+  Windows processes; Unix image names stay unchanged (`EXE_SUFFIX` is empty).
+- **Forced exit skips graceful HID++ teardown.** A holder killed this way may leave
+  diverted controls on the wire; the thumb-wheel restore policy still preserves an
+  already-diverted wheel as diverted because HID++ cannot distinguish that from
+  another client's active diversion. Native horizontal scrolling may stay wrong
+  until the device reconnects — the same trade-off as force-killing the agent by
+  hand, without the stranded-GUI failure mode.
+
 ## 2026-11: The virtual HID keyboard reports Apple's vendor ID
 
 The virtual keyboard first set no vendor or product ID, so both read as 0.
