@@ -217,7 +217,7 @@ impl InputDispatcher {
                 self.dispatch_gesture(session, plan, button, direction);
             }
             CapturedInput::ButtonDown(button) => {
-                let (binding, pointer, is_gesture) =
+                let (binding, pointer, is_gesture, modifier) =
                     press_selection(plan, button, self.shift_held.active(session), modifiers);
                 if self.start_gshift(session, button, binding.as_ref()) {
                     return;
@@ -234,6 +234,7 @@ impl InputDispatcher {
                     button,
                     binding.as_ref(),
                     pointer,
+                    modifier,
                 );
                 if tracks_hold {
                     if let Some(press) = press {
@@ -290,16 +291,11 @@ impl InputDispatcher {
         modifiers: KeyModifiers,
     ) {
         let key = session.device_key();
-        let modifier_binding = crate::runtime::modifier_binding_for(
-            &plan.control_bindings,
-            &plan.command_bindings,
-            &plan.shift_mouse_bindings,
-            &plan.option_bindings,
-            button,
-            modifiers,
-        );
+        let modifier_binding =
+            crate::runtime::modifier_binding_for(&plan.modifier_bindings, button, modifiers);
         let binding = modifier_binding
             .as_ref()
+            .map(|(_, binding)| binding)
             .or_else(|| plan.bindings.get(&button));
         if let Some(binding) = binding {
             debug!(key, ?button, action = %binding.click_action().label(), "HID++ button pulse → binding");
@@ -317,6 +313,7 @@ impl InputDispatcher {
                     pointer.press(button)
                 }
             }),
+            modifier_binding.as_ref().map(|(modifier, _)| *modifier),
         );
     }
 
@@ -400,15 +397,14 @@ fn press_selection(
     button: ButtonId,
     shifted: bool,
     modifiers: KeyModifiers,
-) -> (Option<Binding>, Option<PointerPress>, bool) {
-    let modifier_binding = crate::runtime::modifier_binding_for(
-        &plan.control_bindings,
-        &plan.command_bindings,
-        &plan.shift_mouse_bindings,
-        &plan.option_bindings,
-        button,
-        modifiers,
-    );
+) -> (
+    Option<Binding>,
+    Option<PointerPress>,
+    bool,
+    Option<openlogi_core::config::MouseModifier>,
+) {
+    let modifier_binding =
+        crate::runtime::modifier_binding_for(&plan.modifier_bindings, button, modifiers);
     let modified = modifier_binding.is_some();
     let is_gesture = (plan.gesture_bindings.contains_key(&button)
         || plan.side_gesture_bindings.contains_key(&button))
@@ -421,13 +417,14 @@ fn press_selection(
             pointer.press(button)
         }
     });
-    let binding = modifier_binding.or_else(|| {
+    let selected_modifier = modifier_binding.as_ref().map(|(modifier, _)| *modifier);
+    let binding = modifier_binding.map(|(_, binding)| binding).or_else(|| {
         (!is_gesture)
             .then(|| press_binding(plan, button, shifted))
             .flatten()
             .cloned()
     });
-    (binding, pointer, is_gesture)
+    (binding, pointer, is_gesture, selected_modifier)
 }
 
 /// The horizontal scroll one held-wheel report stands for: away from the

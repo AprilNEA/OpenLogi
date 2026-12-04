@@ -41,10 +41,7 @@ pub(super) const INSPECTOR_W: f32 = 328.;
 pub(super) struct BindingInspectorData<'a> {
     pub selected: Option<&'a Selection>,
     pub bindings: &'a BTreeMap<ButtonId, Action>,
-    pub control_bindings: &'a BTreeMap<ButtonId, Action>,
-    pub command_bindings: &'a BTreeMap<ButtonId, Action>,
-    pub shift_mouse_bindings: &'a BTreeMap<ButtonId, Action>,
-    pub option_bindings: &'a BTreeMap<ButtonId, Action>,
+    pub modifier_bindings: &'a BTreeMap<MouseModifier, BTreeMap<ButtonId, Action>>,
     /// The device's G-series layout, which names the stock functions of its
     /// G buttons. `None` for a device without one.
     pub layout: Option<&'a GamingLayout>,
@@ -364,10 +361,11 @@ fn button_status(
 ) -> gpui::SharedString {
     let default = *action == default_binding_on(data.layout, button)
         && !data.wheel_hold.contains(&button)
-        && !data.control_bindings.contains_key(&button)
-        && !data.command_bindings.contains_key(&button)
-        && !data.shift_mouse_bindings.contains_key(&button)
-        && !data.option_bindings.contains_key(&button);
+        && (!button.accepts_modifier_action(data.layout, data.capture_mouse_events)
+            || !MouseModifier::ALL
+                .into_iter()
+                .filter(|modifier| modifier.supported_on_host())
+                .any(|modifier| modifier_bindings(data, modifier).contains_key(&button)));
     match (data.editing_app, overridden, default) {
         (Some(app), true, _) => tr!("actions.overridden_in_app", app => app.to_string()),
         (Some(_), false, _) => tr!("profiles.inherited_from_default"),
@@ -381,12 +379,8 @@ fn modifier_bindings<'a>(
     data: &'a BindingInspectorData<'_>,
     modifier: MouseModifier,
 ) -> &'a BTreeMap<ButtonId, Action> {
-    match modifier {
-        MouseModifier::Shift => data.shift_mouse_bindings,
-        MouseModifier::Control => data.control_bindings,
-        MouseModifier::Option => data.option_bindings,
-        MouseModifier::Command => data.command_bindings,
-    }
+    static EMPTY: BTreeMap<ButtonId, Action> = BTreeMap::new();
+    data.modifier_bindings.get(&modifier).unwrap_or(&EMPTY)
 }
 
 fn modifier_label(modifier: MouseModifier) -> gpui::SharedString {
@@ -1555,14 +1549,12 @@ mod tests {
         gesture_maps: &'a BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
         wheel_hold: &'a BTreeSet<ButtonId>,
     ) -> BindingInspectorData<'a> {
-        static NO_CONTROL_BINDINGS: BTreeMap<ButtonId, Action> = BTreeMap::new();
+        static NO_MODIFIER_BINDINGS: BTreeMap<MouseModifier, BTreeMap<ButtonId, Action>> =
+            BTreeMap::new();
         BindingInspectorData {
             selected: None,
             bindings,
-            control_bindings: &NO_CONTROL_BINDINGS,
-            command_bindings: &NO_CONTROL_BINDINGS,
-            shift_mouse_bindings: &NO_CONTROL_BINDINGS,
-            option_bindings: &NO_CONTROL_BINDINGS,
+            modifier_bindings: &NO_MODIFIER_BINDINGS,
             layout: None,
             gesture_maps,
             dpi_gestures: false,
@@ -1609,6 +1601,38 @@ mod tests {
         let data = global_profile(&bindings, &gesture_maps, &held);
         assert_eq!(
             button_status(ButtonId::Back, &action, &data, false),
+            tr!("profiles.customized")
+        );
+    }
+
+    #[test]
+    fn hidden_modifier_action_does_not_claim_button_is_customized() {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        let (bindings, gestures, held) = (BTreeMap::new(), BTreeMap::new(), BTreeSet::new());
+        let mut data = global_profile(&bindings, &gestures, &held);
+        let modifiers = BTreeMap::from([(
+            MouseModifier::Control,
+            BTreeMap::from([(ButtonId::Back, Action::Copy)]),
+        )]);
+        data.modifier_bindings = &modifiers;
+        data.capture_mouse_events = false;
+        assert_eq!(
+            button_status(
+                ButtonId::Back,
+                &default_binding(ButtonId::Back),
+                &data,
+                false
+            ),
+            tr!("pointer.device_default")
+        );
+        data.capture_mouse_events = true;
+        assert_eq!(
+            button_status(
+                ButtonId::Back,
+                &default_binding(ButtonId::Back),
+                &data,
+                false
+            ),
             tr!("profiles.customized")
         );
     }

@@ -38,11 +38,8 @@ pub(super) struct BindingState {
     active_button: Option<ButtonId>,
     /// Effective bindings for the selected device and open profile.
     button_bindings: BTreeMap<ButtonId, Action>,
-    /// Device-global actions used while the keyboard's Control key is held.
-    control_bindings: BTreeMap<ButtonId, Action>,
-    command_bindings: BTreeMap<ButtonId, Action>,
-    shift_mouse_bindings: BTreeMap<ButtonId, Action>,
-    option_bindings: BTreeMap<ButtonId, Action>,
+    /// Device-global mouse actions by held keyboard modifier.
+    modifier_bindings: BTreeMap<MouseModifier, BTreeMap<ButtonId, Action>>,
     /// Device-global per-direction gesture bindings.
     gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     /// Buttons whose hold turns the main wheel into a virtual thumb wheel.
@@ -63,10 +60,7 @@ impl BindingState {
             editing_scope: None,
             active_button: None,
             button_bindings: BTreeMap::new(),
-            control_bindings: BTreeMap::new(),
-            command_bindings: BTreeMap::new(),
-            shift_mouse_bindings: BTreeMap::new(),
-            option_bindings: BTreeMap::new(),
+            modifier_bindings: BTreeMap::new(),
             gesture_bindings: BTreeMap::new(),
             wheel_hold_buttons: BTreeSet::new(),
             keyboard_bindings: config.keyboard.bindings.clone(),
@@ -132,20 +126,8 @@ impl BindingState {
         }
         let gesture_bindings = gesture_maps_for(config, persistent_key);
         self.button_bindings = button_bindings;
-        self.control_bindings = persistent_key
-            .and_then(|key| config.mouse_modifier_overrides(key, MouseModifier::Control))
-            .cloned()
-            .unwrap_or_default();
-        self.command_bindings = persistent_key
-            .and_then(|key| config.mouse_modifier_overrides(key, MouseModifier::Command))
-            .cloned()
-            .unwrap_or_default();
-        self.shift_mouse_bindings = persistent_key
-            .and_then(|key| config.mouse_modifier_overrides(key, MouseModifier::Shift))
-            .cloned()
-            .unwrap_or_default();
-        self.option_bindings = persistent_key
-            .and_then(|key| config.mouse_modifier_overrides(key, MouseModifier::Option))
+        self.modifier_bindings = persistent_key
+            .and_then(|key| config.mouse_modifier_bindings(key))
             .cloned()
             .unwrap_or_default();
         self.gesture_bindings = gesture_bindings;
@@ -301,26 +283,36 @@ impl AppState {
     }
 
     /// Device-global actions used while Control is held.
+    #[cfg(test)]
     #[must_use]
     pub fn control_bindings(&self) -> &BTreeMap<ButtonId, Action> {
-        &self.bindings.control_bindings
+        self.mouse_modifier_bindings(MouseModifier::Control)
     }
 
     /// Device-global actions used while Command is held.
+    #[cfg(test)]
     #[must_use]
     pub fn command_bindings(&self) -> &BTreeMap<ButtonId, Action> {
-        &self.bindings.command_bindings
+        self.mouse_modifier_bindings(MouseModifier::Command)
+    }
+
+    /// Device-global mouse actions by held keyboard modifier.
+    #[must_use]
+    pub fn all_mouse_modifier_bindings(
+        &self,
+    ) -> &BTreeMap<MouseModifier, BTreeMap<ButtonId, Action>> {
+        &self.bindings.modifier_bindings
     }
 
     /// Device-global actions used with the given keyboard modifier.
+    #[cfg(test)]
     #[must_use]
     pub fn mouse_modifier_bindings(&self, modifier: MouseModifier) -> &BTreeMap<ButtonId, Action> {
-        match modifier {
-            MouseModifier::Shift => &self.bindings.shift_mouse_bindings,
-            MouseModifier::Control => &self.bindings.control_bindings,
-            MouseModifier::Option => &self.bindings.option_bindings,
-            MouseModifier::Command => &self.bindings.command_bindings,
-        }
+        static EMPTY: BTreeMap<ButtonId, Action> = BTreeMap::new();
+        self.bindings
+            .modifier_bindings
+            .get(&modifier)
+            .unwrap_or(&EMPTY)
     }
 
     /// Save or remove a modifier action for the selected device.
