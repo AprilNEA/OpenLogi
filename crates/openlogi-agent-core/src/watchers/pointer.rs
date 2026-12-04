@@ -449,7 +449,7 @@ mod tests {
     };
     use super::{LookupSchedule, PointerContext, PointerTarget, STILL_CURSOR_REFRESH, run};
     #[cfg(target_os = "linux")]
-    use openlogi_hook::PointerPollBudget;
+    use openlogi_hook::{IsolatedX11Display, PointerPollBudget, PointerPollBudgetCells};
 
     const HERE: CursorPosition = CursorPosition { x: 10.0, y: 20.0 };
     const THERE: CursorPosition = CursorPosition { x: 11.0, y: 20.0 };
@@ -461,34 +461,26 @@ mod tests {
     };
 
     #[cfg(target_os = "linux")]
-    const EMPTY_BUDGET: PointerPollBudget = PointerPollBudget {
-        connection_opens: 0,
-        cursor_samples: 0,
-        context_lookups: 0,
-    };
-
-    #[cfg(target_os = "linux")]
     #[derive(Debug)]
     struct TestSharedSession {
-        budget: Rc<Cell<PointerPollBudget>>,
+        budget: Rc<PointerPollBudgetCells>,
         position: CursorPosition,
         alive: Cell<bool>,
         samples: Cell<u32>,
         samples_until_disconnect: Option<u32>,
         receiver_until: Option<(u32, watch::Receiver<PointerContext>)>,
+        /// Models the pre-fix bug: reopening an X11 connection on every sample.
+        reconnect_each_sample: bool,
     }
 
     #[cfg(target_os = "linux")]
     impl TestSharedSession {
         fn shared_connection() -> Self {
-            Self::opened_into(Rc::new(Cell::new(EMPTY_BUDGET)))
+            Self::opened_into(Rc::new(PointerPollBudgetCells::default()))
         }
 
-        fn opened_into(budget: Rc<Cell<PointerPollBudget>>) -> Self {
-            budget.set(PointerPollBudget {
-                connection_opens: budget.get().connection_opens.saturating_add(1),
-                ..budget.get()
-            });
+        fn opened_into(budget: Rc<PointerPollBudgetCells>) -> Self {
+            budget.record_connection_open();
             Self {
                 budget,
                 position: HERE,
@@ -496,6 +488,7 @@ mod tests {
                 samples: Cell::new(0),
                 samples_until_disconnect: None,
                 receiver_until: None,
+                reconnect_each_sample: false,
             }
         }
 
@@ -520,13 +513,15 @@ mod tests {
             if !self.alive.get() {
                 return None;
             }
-            let mut budget = self.budget.get();
-            budget.cursor_samples = budget.cursor_samples.saturating_add(1);
-            self.budget.set(budget);
+            self.budget.record_cursor_sample();
+            if self.reconnect_each_sample {
+                self.budget.record_connection_open();
+            }
+            let samples = self.budget.snapshot().cursor_samples;
             if self
                 .receiver_until
                 .as_ref()
-                .is_some_and(|(limit, _)| budget.cursor_samples >= *limit)
+                .is_some_and(|(limit, _)| samples >= *limit)
             {
                 self.receiver_until = None;
             }
@@ -534,9 +529,7 @@ mod tests {
         }
 
         fn pointer_context(&mut self) -> PointerContext {
-            let mut budget = self.budget.get();
-            budget.context_lookups = budget.context_lookups.saturating_add(1);
-            self.budget.set(budget);
+            self.budget.record_context_lookup();
             DESKTOP
         }
 
@@ -545,8 +538,62 @@ mod tests {
         }
 
         fn budget(&self) -> PointerPollBudget {
+            self.budget.snapshot()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    struct LivePointerSessionBackend {
+        session: openlogi_hook::PointerPollSession,
+        budget: Rc<Cell<PointerPollBudget>>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl LivePointerSessionBackend {
+        fn open() -> Option<Self> {
+            let session = openlogi_hook::pointer_poll_session()?;
+            Some(Self {
+                budget: Rc::new(Cell::new(session.budget())),
+                session,
+            })
+        }
+
+        fn snapshot_budget(&self) -> PointerPollBudget {
             self.budget.get()
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl PointerPollBackend for LivePointerSessionBackend {
+        fn cursor_position(&mut self) -> Option<CursorPosition> {
+            let position = self.session.cursor_position();
+            self.budget.set(self.session.budget());
+            position
+        }
+
+        fn pointer_context(&mut self) -> PointerContext {
+            let context = self.session.pointer_context().unwrap_or(PointerContext {
+                app: None,
+                target: PointerTarget::Unavailable,
+            });
+            self.budget.set(self.session.budget());
+            context
+        }
+
+        fn session_alive(&self) -> bool {
+            self.session.session_alive()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn xvfb_available() -> bool {
+        std::process::Command::new("sh")
+            .args(["-c", "command -v Xvfb"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
     }
 
     #[cfg(target_os = "linux")]
@@ -619,12 +666,96 @@ mod tests {
             app: None,
             target: PointerTarget::Unavailable,
         });
-        let budget = Rc::new(Cell::new(EMPTY_BUDGET));
+        let budget = Rc::new(PointerPollBudgetCells::default());
         let mut receiver = Some(rx);
         run_linux_pointer_watcher(&tx, &AtomicBool::new(true), || {
             let mut session = TestSharedSession::opened_into(Rc::clone(&budget));
             session.receiver_until = receiver.take().map(|rx| (SAMPLES, rx));
             Some(Box::new(HookSessionBackend(session)) as Box<dyn PointerPollBackend>)
+        });
+        assert_idle_desktop_budget(budget.snapshot(), SAMPLES);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[should_panic = "idle desktop should reuse one X11 connection for sampling"]
+    fn idle_desktop_per_sample_reconnect_fails_budget_proof() {
+        const SAMPLES: u32 = 4;
+        let budget = Rc::new(PointerPollBudgetCells::default());
+        let (tx, rx) = watch::channel(PointerContext {
+            app: None,
+            target: PointerTarget::Unavailable,
+        });
+        let mut receiver = Some(rx);
+        run_linux_pointer_watcher(&tx, &AtomicBool::new(true), || {
+            let mut session = TestSharedSession::opened_into(Rc::clone(&budget));
+            session.reconnect_each_sample = true;
+            session.receiver_until = receiver.take().map(|rx| (SAMPLES, rx));
+            Some(Box::new(HookSessionBackend(session)) as Box<dyn PointerPollBackend>)
+        });
+        assert_idle_desktop_budget(budget.snapshot(), SAMPLES);
+    }
+
+    #[cfg(target_os = "linux")]
+    struct WatchedLiveSessionBackend {
+        inner: LivePointerSessionBackend,
+        budget: Rc<Cell<PointerPollBudget>>,
+        receiver_until: Option<(u32, watch::Receiver<PointerContext>)>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl PointerPollBackend for WatchedLiveSessionBackend {
+        fn cursor_position(&mut self) -> Option<CursorPosition> {
+            let position = self.inner.cursor_position();
+            self.budget.set(self.inner.snapshot_budget());
+            let samples = self.budget.get().cursor_samples;
+            if self
+                .receiver_until
+                .as_ref()
+                .is_some_and(|(limit, _)| samples >= *limit)
+            {
+                self.receiver_until = None;
+            }
+            position
+        }
+
+        fn pointer_context(&mut self) -> PointerContext {
+            let context = self.inner.pointer_context();
+            self.budget.set(self.inner.snapshot_budget());
+            context
+        }
+
+        fn session_alive(&self) -> bool {
+            self.inner.session_alive()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn idle_desktop_lookup_budget_production_session() {
+        const SAMPLES: u32 = 4;
+        if !xvfb_available() {
+            return;
+        }
+        let _display = IsolatedX11Display::start();
+        let (tx, rx) = watch::channel(PointerContext {
+            app: None,
+            target: PointerTarget::Unavailable,
+        });
+        let mut receiver = Some(rx);
+        let budget = Rc::new(Cell::new(PointerPollBudget {
+            connection_opens: 0,
+            cursor_samples: 0,
+            context_lookups: 0,
+        }));
+        run_linux_pointer_watcher(&tx, &AtomicBool::new(true), || {
+            let inner = LivePointerSessionBackend::open()?;
+            budget.set(inner.snapshot_budget());
+            Some(Box::new(WatchedLiveSessionBackend {
+                inner,
+                budget: Rc::clone(&budget),
+                receiver_until: receiver.take().map(|rx| (SAMPLES, rx)),
+            }) as Box<dyn PointerPollBackend>)
         });
         assert_idle_desktop_budget(budget.get(), SAMPLES);
     }
@@ -689,10 +820,13 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "requires Xvfb; starts its own isolated X server, never uses DISPLAY"]
     fn idle_desktop_lookup_budget_hooks_session() {
-        let Some(session) = openlogi_hook::pointer_poll_session() else {
+        if !xvfb_available() {
             return;
+        }
+        let _display = IsolatedX11Display::start();
+        let Some(session) = openlogi_hook::pointer_poll_session() else {
+            panic!("isolated X11 display should open a pointer poll session");
         };
         let (tx, _) = tokio::sync::watch::channel(PointerContext {
             app: None,

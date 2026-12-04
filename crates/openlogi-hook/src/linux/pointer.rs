@@ -20,6 +20,41 @@ pub struct PointerPollBudget {
     pub context_lookups: u32,
 }
 
+/// Shared budget ledger for [`PointerPollSession`] and regression tests that
+/// model the same sampling contract without a live X server.
+#[derive(Debug, Default)]
+pub struct PointerPollBudgetCells {
+    connection_opens: Cell<u32>,
+    cursor_samples: Cell<u32>,
+    context_lookups: Cell<u32>,
+}
+
+impl PointerPollBudgetCells {
+    pub fn record_connection_open(&self) {
+        self.connection_opens
+            .set(self.connection_opens.get().saturating_add(1));
+    }
+
+    pub fn record_cursor_sample(&self) {
+        self.cursor_samples
+            .set(self.cursor_samples.get().saturating_add(1));
+    }
+
+    pub fn record_context_lookup(&self) {
+        self.context_lookups
+            .set(self.context_lookups.get().saturating_add(1));
+    }
+
+    #[must_use]
+    pub fn snapshot(&self) -> PointerPollBudget {
+        PointerPollBudget {
+            connection_opens: self.connection_opens.get(),
+            cursor_samples: self.cursor_samples.get(),
+            context_lookups: self.context_lookups.get(),
+        }
+    }
+}
+
 pub(crate) fn pointer_context_supported() -> bool {
     detect_session_kind() == SessionKind::X11
 }
@@ -66,9 +101,7 @@ pub(crate) fn pointer_context() -> Option<PointerContext> {
 pub struct PointerPollSession {
     conn: RustConnection,
     root: Window,
-    connection_opens: Cell<u32>,
-    cursor_samples: Cell<u32>,
-    context_lookups: Cell<u32>,
+    budget: PointerPollBudgetCells,
     broken: Cell<bool>,
 }
 
@@ -80,12 +113,12 @@ impl PointerPollSession {
         }
         let (conn, screen) = RustConnection::connect(None).ok()?;
         let root = conn.setup().roots[screen].root;
+        let budget = PointerPollBudgetCells::default();
+        budget.record_connection_open();
         Some(Self {
             conn,
             root,
-            connection_opens: Cell::new(1),
-            cursor_samples: Cell::new(0),
-            context_lookups: Cell::new(0),
+            budget,
             broken: Cell::new(false),
         })
     }
@@ -98,17 +131,12 @@ impl PointerPollSession {
 
     #[must_use]
     pub fn budget(&self) -> PointerPollBudget {
-        PointerPollBudget {
-            connection_opens: self.connection_opens.get(),
-            cursor_samples: self.cursor_samples.get(),
-            context_lookups: self.context_lookups.get(),
-        }
+        self.budget.snapshot()
     }
 
     #[must_use]
     pub fn cursor_position(&self) -> Option<CursorPosition> {
-        self.cursor_samples
-            .set(self.cursor_samples.get().saturating_add(1));
+        self.budget.record_cursor_sample();
         let Ok(cookie) = self.conn.query_pointer(self.root) else {
             self.broken.set(true);
             return None;
@@ -125,8 +153,7 @@ impl PointerPollSession {
 
     #[must_use]
     pub fn pointer_context(&self) -> Option<PointerContext> {
-        self.context_lookups
-            .set(self.context_lookups.get().saturating_add(1));
+        self.budget.record_context_lookup();
         context_on_connection(&self.conn, self.root)
     }
 }
@@ -362,5 +389,20 @@ mod tests {
         .unwrap();
         conn.map_window(other).unwrap().check().unwrap();
         assert_eq!(context_on_connection(conn, root), None);
+    }
+
+    #[test]
+    fn per_sample_reconnect_inflates_connection_budget() {
+        let budget = PointerPollBudgetCells::default();
+        budget.record_connection_open();
+        for _ in 0..4 {
+            budget.record_cursor_sample();
+            budget.record_connection_open();
+        }
+        assert_eq!(
+            budget.snapshot().connection_opens,
+            5,
+            "reopening each sample must be visible in the ledger"
+        );
     }
 }
