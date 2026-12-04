@@ -715,7 +715,13 @@ async fn release_one_unowned_diversion(
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    Ok(())
+    match rc.get_cid_reporting(cid).await {
+        Ok(reporting) if reporting.diverted && !reporting.persistently_diverted => {
+            Err(Hidpp20Error::Feature(ErrorType::Busy).into())
+        }
+        Ok(_) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Read the device's full reprogrammable-control table in one pass, so we can

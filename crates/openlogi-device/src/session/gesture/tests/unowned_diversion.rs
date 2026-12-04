@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hidpp::device::Device;
@@ -260,6 +261,153 @@ async fn definitive_release_errors_are_not_retried() {
             .count(),
         1,
         "a definitive HID++ refusal must not be retried"
+    );
+}
+
+#[tokio::test]
+async fn transient_diversion_read_retries_then_clears_stale_diversion() {
+    let state = Arc::new(Mutex::new(BTreeMap::from([
+        (MIDDLE_CID, (0x11, [0x00, 0x56])),
+        (GESTURE_CID, (0x00, [0, 0])),
+    ])));
+    let middle_reads = Arc::new(AtomicUsize::new(0));
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder({
+        let state = Arc::clone(&state);
+        let middle_reads = Arc::clone(&middle_reads);
+        move |request| {
+            let mut response = vec![0; 20];
+            response[..4].copy_from_slice(&request[..4]);
+            response[0] = 0x11;
+            let id = u16::from_be_bytes([request[4], request[5]]);
+            let mut state = state.lock().unwrap();
+            match (request[2], request[3] >> 4) {
+                (0, 1) => response[4] = 4,
+                (0, 0) if id == reprog_controls::FEATURE_ID => response[4] = REPROG_INDEX,
+                (0 | REPROG_INDEX, 0) => response[4] = 2,
+                (REPROG_INDEX, 1) => {
+                    let (cid, raw_xy) = if request[4] == 0 {
+                        (MIDDLE_CID, 0x01)
+                    } else {
+                        (GESTURE_CID, 0x00)
+                    };
+                    response[4..6].copy_from_slice(&cid.to_be_bytes());
+                    response[8] = 0x20;
+                    response[12] = raw_xy;
+                }
+                (REPROG_INDEX, 2) if id == MIDDLE_CID => {
+                    let count = middle_reads.fetch_add(1, Ordering::SeqCst);
+                    if count < 2 {
+                        return Some(feature_error(request, 0x08));
+                    }
+                    let (flags, remap) = state.get(&id).copied().unwrap_or((0x11, [0, 0]));
+                    response[4..6].copy_from_slice(&id.to_be_bytes());
+                    response[6] = flags;
+                    response[7..9].copy_from_slice(&remap);
+                }
+                (REPROG_INDEX, 2) => {
+                    let (flags, remap) = state.get(&id).copied().unwrap_or((0x00, [0, 0]));
+                    response[4..6].copy_from_slice(&id.to_be_bytes());
+                    response[6] = flags;
+                    response[7..9].copy_from_slice(&remap);
+                }
+                (REPROG_INDEX, 3) => {
+                    let (flags, remap) = state.get_mut(&id).unwrap();
+                    let written = request[6];
+                    for setting in [0x01, 0x10] {
+                        if written & (setting << 1) != 0 {
+                            *flags = (*flags & !setting) | (written & setting);
+                        }
+                    }
+                    if request[7..9] != [0, 0] {
+                        remap.copy_from_slice(&request[7..9]);
+                    }
+                    return Some(request.to_vec());
+                }
+                _ => panic!("unexpected capture request: {request:02x?}"),
+            }
+            Some(response)
+        }
+    });
+    let channel = scripted_channel(raw).await;
+    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let spec = CaptureSpec {
+        divert_gesture_sources: vec![GESTURE_CID],
+        ..CaptureSpec::default()
+    };
+    let mut armed = ArmedControls::default();
+    arm_controls_into(&device, &channel, 0xff, &test_route(), &spec, &mut armed)
+        .await
+        .expect("a transient read must be retried until reconciliation succeeds");
+
+    assert!(
+        middle_reads.load(Ordering::SeqCst) >= 3,
+        "reconciliation must retry transient diversion reads"
+    );
+    assert_eq!(
+        release_writes(&handle.written_reports()).len(),
+        1,
+        "arming must clear the stale middle diversion after the read succeeds"
+    );
+}
+
+#[tokio::test]
+async fn transient_diversion_read_exhaustion_fails_arming() {
+    let middle_reads = Arc::new(AtomicUsize::new(0));
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder({
+        let middle_reads = Arc::clone(&middle_reads);
+        move |request| {
+            let mut response = vec![0; 20];
+            response[..4].copy_from_slice(&request[..4]);
+            response[0] = 0x11;
+            let id = u16::from_be_bytes([request[4], request[5]]);
+            match (request[2], request[3] >> 4) {
+                (0, 1) => response[4] = 4,
+                (0, 0) if id == reprog_controls::FEATURE_ID => response[4] = REPROG_INDEX,
+                (0 | REPROG_INDEX, 0) => response[4] = 2,
+                (REPROG_INDEX, 1) => {
+                    let (cid, raw_xy) = if request[4] == 0 {
+                        (MIDDLE_CID, 0x01)
+                    } else {
+                        (GESTURE_CID, 0x00)
+                    };
+                    response[4..6].copy_from_slice(&cid.to_be_bytes());
+                    response[8] = 0x20;
+                    response[12] = raw_xy;
+                }
+                (REPROG_INDEX, 2) if id == MIDDLE_CID => {
+                    middle_reads.fetch_add(1, Ordering::SeqCst);
+                    return Some(feature_error(request, 0x08));
+                }
+                (REPROG_INDEX, 2) => {
+                    response[4..6].copy_from_slice(&id.to_be_bytes());
+                }
+                (REPROG_INDEX, 3) => return Some(request.to_vec()),
+                _ => panic!("unexpected capture request: {request:02x?}"),
+            }
+            Some(response)
+        }
+    });
+    let channel = scripted_channel(raw).await;
+    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let spec = CaptureSpec {
+        divert_gesture_sources: vec![GESTURE_CID],
+        ..CaptureSpec::default()
+    };
+    let mut armed = ArmedControls::default();
+    let result = arm_controls_into(&device, &channel, 0xff, &test_route(), &spec, &mut armed).await;
+
+    assert!(
+        matches!(result, Err(CaptureError::Hidpp(_))),
+        "failed reconciliation must fail arming so the capture session retries"
+    );
+    assert_eq!(
+        middle_reads.load(Ordering::SeqCst),
+        3,
+        "reconciliation must exhaust transient read retries before giving up"
+    );
+    assert!(
+        release_writes(&handle.written_reports()).is_empty(),
+        "a failed read must not attempt to clear the diversion"
     );
 }
 
