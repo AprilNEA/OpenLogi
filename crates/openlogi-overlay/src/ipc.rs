@@ -384,7 +384,7 @@ async fn send_commands(rx: &mut mpsc::UnboundedReceiver<OverlayCommand>) {
     .await;
 }
 
-async fn send_commands_with<C>(
+pub(super) async fn send_commands_with<C>(
     rx: &mut mpsc::UnboundedReceiver<OverlayCommand>,
     mut connect_client: impl FnMut() -> CommandFuture<'static, Option<C>>,
     mut send: impl for<'a> FnMut(&'a C, OverlayCommand) -> CommandFuture<'a, bool>,

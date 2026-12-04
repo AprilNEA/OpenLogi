@@ -352,7 +352,11 @@ fn slot_button(
     );
     let icon_path = entry.map(|entry| {
         entry.custom_icon().map_or_else(
-            || action_icon_path(entry.action()),
+            || {
+                entry
+                    .action()
+                    .map_or(ActionRingIcon::Layers.asset_path(), action_icon_path)
+            },
             ActionRingIcon::asset_path,
         )
     });
@@ -412,8 +416,12 @@ fn slot_button(
 /// verbatim, or its action's localized name. The agent makes the same choice
 /// for the ring itself, so the preview and the ring name a slot alike.
 fn entry_caption(entry: &ActionRingEntry) -> SharedString {
-    entry.custom_label().map_or_else(
-        || localized_action_label(entry.action()),
+    entry.custom_label().or_else(|| entry.child()).map_or_else(
+        || {
+            entry
+                .action()
+                .map_or_else(|| tr!("action_ring.empty_slot"), localized_action_label)
+        },
         |label| SharedString::from(label.to_owned()),
     )
 }

@@ -20,7 +20,7 @@ use openlogi_agent_core::observable::ObservableState;
 use openlogi_agent_core::orchestrator::{self, Orchestrator, SharedHandles};
 use openlogi_agent_core::runtime::ActionDispatcher;
 use openlogi_core::binding::ActionRingSlot;
-use openlogi_core::config::{ConfigFile, ConfigRevision, Lighting};
+use openlogi_core::config::{Config, ConfigRevision, Lighting};
 use openlogi_core::device::DeviceInventory;
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
@@ -112,9 +112,8 @@ impl AgentServer {
         &self,
         saved: Option<&SavedConfig>,
     ) -> Result<ConfigRevision, ConfigReloadError> {
-        match ConfigFile::load_or_default() {
-            Ok((config, file)) => {
-                let revision = file.revision();
+        match Config::load_for_agent() {
+            Ok((config, revision)) => {
                 let launch_at_login = config.app_settings.launch_at_login;
                 #[cfg(target_os = "macos")]
                 let app_icon = config.app_settings.app_icon;
@@ -609,6 +608,17 @@ pub(crate) fn run_ring_activation(
     session_id: u64,
     activation: ActionRingActivation,
 ) {
+    let activation = match activation {
+        ActionRingActivation::Run(leaf) => leaf,
+        ActionRingActivation::Opened {
+            session_id: child,
+            haptic_route,
+        } => {
+            haptics.end_session(session_id);
+            haptics.begin_session(child, haptic_route);
+            return;
+        }
+    };
     dispatcher.dispatch(&activation.action, Some(&activation.device_key));
     haptics.play(
         activation.haptic_route,
