@@ -7,7 +7,6 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use openlogi_hid::ButtonSpyError;
-use openlogi_ipc::client::ConnectError;
 
 use crate::cmd::diag::select_device;
 
@@ -26,12 +25,7 @@ pub struct MouseButtonsArgs {
 pub async fn run(args: MouseButtonsArgs) -> Result<()> {
     // The agent arms host mode on a G-series mouse whenever it connects or
     // wakes, and the watch holds host mode itself: they cannot share it.
-    if !matches!(
-        crate::agent::connect().await,
-        Err(ConnectError::Endpoint(_))
-    ) {
-        bail!("the OpenLogi agent is running; quit it, then run this again");
-    }
+    let _agent = crate::agent::exclude().await?;
     // 0x8110 = MouseButtonSpy, the G-series button report.
     let (route, name) = select_device(args.device.as_deref(), &[0x8110]).await?;
     println!("device: {name} ({route})");

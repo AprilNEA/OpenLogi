@@ -8,7 +8,8 @@
 use std::future::Future;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
+use openlogi_core::single_instance::{self, InstanceGuard, Role};
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{AgentClient, AgentSnapshot, ClientKind};
 use tarpc::client::RpcError;
@@ -46,6 +47,23 @@ pub(crate) async fn call<T>(
 /// serves the query without arming its whole input stack.
 pub(crate) async fn connect() -> Result<AgentClient, ConnectError> {
     client::connect_as(ClientKind::Cli).await
+}
+
+/// Keep the agent off the hardware for a direct diagnostic, for as long as
+/// the guard lives. The agent takes this lock before any HID I/O, so holding
+/// it stops one from starting meanwhile; the endpoint check catches an agent
+/// that is already up.
+///
+/// # Errors
+/// The lock is held elsewhere, or an agent answers on the endpoint.
+pub(crate) async fn exclude() -> Result<InstanceGuard> {
+    let guard = single_instance::acquire(Role::Agent).context(
+        "could not take the agent's instance lock; quit the OpenLogi agent, then run this again",
+    )?;
+    if !matches!(connect().await, Err(ConnectError::Endpoint(_))) {
+        bail!("the OpenLogi agent is running; quit it, then run this again");
+    }
+    Ok(guard)
 }
 
 /// The agent's device picture, or why it did not arrive.

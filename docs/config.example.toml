@@ -180,6 +180,22 @@ hires_wheel = false
 [devices."unit:6be9d300".links."direct:046d:c08d".overrides]
 dpi = 800
 
+# A G700 keeps its five profiles on the mouse; this file keeps each profile's
+# button bindings, by the flash page the profile is stored on. `flash_page`
+# names the page the entry's own `bindings` belong to; every other profile's
+# are under `flash_profiles`. See CONFIGURATION.md, "G700 onboard profiles".
+[devices."receiver:c531a1b2:slot:1"]
+flash_page = 4
+
+[devices."receiver:c531a1b2:slot:1".bindings]
+G6 = "Copy"
+
+[[devices."receiver:c531a1b2:slot:1".flash_profiles]]
+page = 2
+
+[devices."receiver:c531a1b2:slot:1".flash_profiles.bindings]
+G6 = "Paste"
+
 # Global function-key remapping, independent of a device.
 [keyboard.bindings]
 f1 = "MissionControl"

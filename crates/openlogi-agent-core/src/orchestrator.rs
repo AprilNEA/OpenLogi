@@ -66,6 +66,8 @@ use crate::watchers::light::{WatchedLight, WatchedLights};
 use crate::{DpiCycleState, DpiCycles, PointerSpeeds};
 
 mod devices;
+mod flash;
+pub use flash::{FLASH_PROFILE_POLL, watch_played_flash_profiles};
 mod lights;
 mod settings;
 
@@ -193,6 +195,9 @@ pub struct SharedHandles {
     /// Orders the GUI's report-rate writes and the reconnect reapply's per
     /// mouse.
     report_rate_order: WriteOrder,
+    /// Orders every write to a flash mouse's onboard profiles — the
+    /// flash-write task's jobs and profile selections — per mouse.
+    flash_order: WriteOrder,
     /// Precision mode of the mice whose speed `0x2205` scales, and the order
     /// of every path's pointer-speed writes.
     pointer_speeds: Arc<PointerSpeeds>,
@@ -218,6 +223,9 @@ pub struct SharedHandles {
     /// operations reach (see [`Self::reaching`]); `None` for the agent's own
     /// handles, which reach whichever device is on a route.
     reaching: Option<[u8; 4]>,
+    /// The onboard-flash writes, run to their end one at a time. The agent
+    /// starts its task once the runtime runs and waits for it on leaving.
+    pub flash_writes: crate::flash_writes::FlashWrites,
 }
 
 impl SharedHandles {
@@ -758,6 +766,13 @@ pub struct Orchestrator {
     observable: Arc<ObservableState>,
     /// Which devices' low batteries have been announced.
     low_battery: LowBatteryWatch,
+    /// The mice whose flash holds their bindings, from the latest inventory.
+    /// Kept apart from [`Self::devices`]: a HID++ 1.0 mouse reports no model
+    /// info, and nothing else the agent does to a device applies to it.
+    flash_devices: Vec<flash::FlashDevice>,
+    /// What each online flash mouse was last asked to hold, so a rebuild
+    /// asks again only for a change or a mouse that came back.
+    flash_requested: HashMap<DeviceRoute, crate::flash_writes::FlashBindingsRequest>,
 }
 
 /// See [`Orchestrator::inventory`] (the field) — the agent-side superset of
@@ -919,6 +934,7 @@ impl Orchestrator {
             watched_lights,
             fn_lock_order: WriteOrder::default(),
             report_rate_order: WriteOrder::default(),
+            flash_order: WriteOrder::default(),
             pointer_speeds: Arc::default(),
             force_sensing_order: WriteOrder::default(),
             sidetone_order: WriteOrder::default(),
@@ -929,6 +945,7 @@ impl Orchestrator {
             disabled_keys_order: WriteOrder::default(),
             inventory_refresh: Arc::new(RwLock::new(None)),
             reaching: None,
+            flash_writes: crate::flash_writes::FlashWrites::default(),
         };
         let orch = Self {
             config,
@@ -965,6 +982,8 @@ impl Orchestrator {
             shared,
             observable,
             low_battery: LowBatteryWatch::default(),
+            flash_devices: Vec::new(),
+            flash_requested: HashMap::new(),
         };
         orch.rebuild();
         orch.observable
@@ -1041,10 +1060,19 @@ impl Orchestrator {
         // A disabled selected device gets empty maps: the OS hook then passes
         // its events through untouched instead of applying remaps to a device
         // the user asked OpenLogi to leave alone.
-        if key.is_some_and(|k| !self.config.device_enabled(k)) {
-            return HookMaps::default();
-        }
+        let flash_slot_bindings = self.flash_hook_bindings();
+        let flash_unlike_focus = self.flash_unlike_focus();
         let (app, pointer_target) = self.mouse_context();
+        if key.is_some_and(|k| !self.config.device_enabled(k)) {
+            return HookMaps {
+                flash_slot_bindings,
+                flash_unlike_focus,
+                // A flash press still carries the pointer context its
+                // bindings were chosen for.
+                pointer: self.pointer_selection(None, app, pointer_target),
+                ..HookMaps::default()
+            };
+        }
         let pointer = self.pointer_selection(key, app, pointer_target);
         // The OS hook only sees standard HID buttons, whose defaults no
         // G-series layout changes, so this map needs no layout.
@@ -1078,6 +1106,8 @@ impl Orchestrator {
             // names a link its capture session is not on.
             selected_route: selected.and_then(|device| device.route.clone()),
             shift_bindings,
+            flash_slot_bindings,
+            flash_unlike_focus,
             ..HookMaps::default()
         }
     }
@@ -1103,6 +1133,7 @@ impl Orchestrator {
             Ok(mut current) => {
                 maps.shift_held = std::mem::take(&mut current.shift_held);
                 maps.diverted_buttons = std::mem::take(&mut current.diverted_buttons);
+                maps.flash_routes = std::mem::take(&mut current.flash_routes);
                 *current = maps;
             }
             Err(error) => {
@@ -1661,6 +1692,7 @@ impl Orchestrator {
             hid_open_failures,
         };
         self.publish_inventory();
+        self.refresh_flash_devices();
         let devices = build_devices(&self.config, inventories, standalone);
         // Retire departing routes before forgetting them. Offline routes that
         // remain in inventory still observe config changes without doing I/O.
@@ -2426,6 +2458,7 @@ impl Orchestrator {
         self.manual_light_overrides
             .retain(|key, _| retained_overrides.contains(key));
         self.current = pick_current(&self.devices, self.config.selected_device());
+        self.refresh_flash_devices();
         self.rebuild();
         self.apply_native_wheel_modes();
         self.apply_changed_fn_locks(&previous);

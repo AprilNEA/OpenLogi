@@ -9,6 +9,7 @@ use std::collections::HashMap;
 fn resolver_over(roots: &[&Path], index: Option<Index>) -> AssetResolver {
     AssetResolver {
         read_roots: roots.iter().map(|root| root.to_path_buf()).collect(),
+        local_root: None,
         write_root: roots[roots.len() - 1].to_path_buf(),
         has_bundle: roots.len() > 1,
         index,
@@ -501,6 +502,7 @@ fn resolves_depot_with_named_manifest_and_non_standard_render() {
 
     let resolver = AssetResolver {
         read_roots: vec![root.path().to_path_buf()],
+        local_root: None,
         write_root: root.path().to_path_buf(),
         has_bundle: false,
         index: None,
@@ -983,6 +985,7 @@ fn resolves_camera_depot_without_hotspot_metadata() {
 
     let resolver = AssetResolver {
         read_roots: vec![root.path().to_path_buf()],
+        local_root: None,
         write_root: root.path().to_path_buf(),
         has_bundle: false,
         index: None,
@@ -1030,6 +1033,7 @@ fn metadata_publishing_depot_without_cached_metadata_still_misses() {
 
     let resolver = AssetResolver {
         read_roots: vec![root.path().to_path_buf()],
+        local_root: None,
         write_root: root.path().to_path_buf(),
         has_bundle: false,
         index: None,
@@ -1067,6 +1071,7 @@ fn depot_without_any_render_still_misses() {
 
     let resolver = AssetResolver {
         read_roots: vec![root.path().to_path_buf()],
+        local_root: None,
         write_root: root.path().to_path_buf(),
         has_bundle: false,
         index: None,
@@ -1750,4 +1755,107 @@ fn ready_image_requests_do_not_read_source() {
         "repeated Ready requests must not re-read or hash the source file"
     );
     assert_eq!(cache.decode_count(&png_path), 1);
+}
+
+/// A G700 has no model info and no depot in Logi's index. An installed
+/// build — no source tree beside it, nothing in its cache — still draws it:
+/// the depot is compiled in and written out to the cache, front render beside
+/// the side render, with the hotspots of its G-series layout.
+#[test]
+fn packaged_g700_asset_boundary() {
+    let cache = tempfile::tempdir().expect("create temp dir");
+    let mut resolver = resolver_over(&[cache.path()], None);
+    resolver.local_root = Some(local::local_root(cache.path()));
+
+    assert!(resolver.resolve_local_model("wpid4082").is_none());
+    let asset = resolver
+        .resolve_local_model("wpid1023")
+        .expect("the shipped G700 depot resolves");
+    assert_eq!(asset.display_name, "G700");
+    assert_eq!(asset.kind, Some(DeviceKind::Mouse));
+    assert!(asset.image_path.starts_with(cache.path()));
+    assert_eq!(
+        asset.image_path.file_name().expect("image has a file name"),
+        "front_core.png"
+    );
+    assert_eq!((asset.png_width, asset.png_height), (973, 1600));
+    let side = asset
+        .side_view
+        .as_ref()
+        .expect("the side render is drawn beside");
+    assert_eq!((side.png_width, side.png_height), (669, 1600));
+    let numbers: Vec<u8> = asset
+        .metadata
+        .images
+        .iter()
+        .flat_map(|image| &image.assignments)
+        .filter_map(openlogi_assets::Assignment::g_number)
+        .collect();
+    assert_eq!(numbers, [1, 2, 3, 8, 9, 10, 11, 12, 13, 4, 5, 6, 7]);
+}
+
+/// A file a crash cut short is written again; the depot then reads whole.
+#[test]
+fn a_shipped_depot_file_of_the_wrong_size_is_written_again() {
+    let cache = tempfile::tempdir().expect("create temp dir");
+    let root = local::local_root(cache.path());
+    let side = root.join("g700").join("side.png");
+    std::fs::create_dir_all(side.parent().expect("depot dir")).expect("create depot dir");
+    std::fs::write(&side, b"\x89PNG").expect("write a cut-short render");
+    let mut resolver = resolver_over(&[cache.path()], None);
+    resolver.local_root = Some(root);
+
+    let asset = resolver
+        .resolve_local_model("wpid1023")
+        .expect("the shipped G700 depot resolves");
+
+    let side_view = asset.side_view.expect("the side render reads");
+    assert_eq!((side_view.png_width, side_view.png_height), (669, 1600));
+}
+
+/// A cache that cannot be written leaves the device on its synthetic
+/// silhouette.
+#[test]
+fn a_shipped_depot_that_cannot_be_written_resolves_to_nothing() {
+    let cache = tempfile::tempdir().expect("create temp dir");
+    let blocked = cache.path().join("not-a-directory");
+    std::fs::write(&blocked, b"").expect("write a file where the root goes");
+    let mut resolver = resolver_over(&[cache.path()], None);
+    resolver.local_root = Some(blocked);
+    assert!(resolver.resolve_local_model("wpid1023").is_none());
+}
+
+/// A render that cannot be published leaves the file it would replace as it
+/// was and no staging file behind, and the device keeps its silhouette.
+#[cfg(unix)]
+#[test]
+fn local_asset_publish_failure_boundary() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let cache = tempfile::tempdir().expect("create temp dir");
+    let root = local::local_root(cache.path());
+    let dir = root.join("g700");
+    std::fs::create_dir_all(&dir).expect("create depot dir");
+    let side = dir.join("side.png");
+    std::fs::write(&side, b"\x89PNG").expect("write a cut-short render");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555))
+        .expect("make the depot read-only");
+    let mut resolver = resolver_over(&[cache.path()], None);
+    resolver.local_root = Some(root);
+
+    let asset = resolver.resolve_local_model("wpid1023");
+
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .expect("list the depot")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
+        .expect("make the depot writable again");
+    assert!(asset.is_none(), "nothing half-written is drawn");
+    assert_eq!(left, ["side.png"], "no staging file is left behind");
+    assert_eq!(
+        std::fs::read(&side).expect("read the old render"),
+        b"\x89PNG",
+        "the file it would replace is as it was"
+    );
 }

@@ -1,0 +1,22 @@
+# Owner: openlogi_cli::agent::exclude — how a direct-hardware diagnostic keeps
+# the agent off the hardware: the agent's instance lock, then a check that no
+# agent answers. The fixture recorder waits for the agent differently and is
+# its own owner.
+id: cli-agent-exclusion-owner
+language: rust
+severity: error
+message: A direct-hardware diagnostic keeps the agent away with crate::agent::exclude(); do not take the agent's instance lock or probe its endpoint here.
+note: |
+  Three diagnostics carried their own copy of this check, and only one of
+  them also took the lock. See "Single source of truth" in AGENTS.md.
+files:
+  - crates/openlogi-cli/**/*.rs
+ignores:
+  - crates/openlogi-cli/src/agent.rs
+  - crates/openlogi-cli/src/cmd/fixture/record_case.rs
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  any:
+    - pattern: single_instance::acquire(Role::Agent)
+    - pattern: "matches!($X, Err(ConnectError::Endpoint(_)))"
