@@ -20,9 +20,10 @@ use openlogi_core::binding::{
 use openlogi_core::config::MouseModifier;
 
 use super::editor_mode::Selection;
+use super::editor_mode::{ModifierDraft, PickerTarget};
 use super::force_sensing::{PressForce, force_sensing_row};
 use super::thumbwheel::{ThumbwheelDirection, ThumbwheelPreset, custom_pair_label};
-use super::view::{ModifierDraft, MouseModelView, PickerTarget};
+use super::view::MouseModelView;
 use crate::features::binding_editor::{
     ActionOffer, GESTURE_BUTTON_ICON, PickFn, action_icon_path, action_rows_with,
     application_editor, command_editor, editor_section, gesture_direction_icon,
@@ -52,6 +53,7 @@ pub(super) struct BindingInspectorData<'a> {
     /// The device reports raw wheel on Back/Forward, so holding one can
     /// scroll sideways (`Capabilities::virtual_thumbwheel`).
     pub virtual_thumbwheel: bool,
+    pub capture_mouse_events: bool,
     /// Buttons that hold the wheel to scroll sideways, from the global profile.
     pub wheel_hold: &'a BTreeSet<ButtonId>,
     pub editing_app: Option<&'a str>,
@@ -512,12 +514,13 @@ fn modifier_binding_section(
 ) -> Option<gpui::AnyElement> {
     if !cfg!(any(target_os = "macos", target_os = "windows"))
         || data.editing_app.is_some()
-        || matches!(button, ButtonId::LeftClick | ButtonId::RightClick)
+        || !button.accepts_modifier_action(data.layout, data.capture_mouse_events)
     {
         return None;
     }
     let available: Vec<_> = MouseModifier::ALL
         .into_iter()
+        .filter(|modifier| modifier.supported_on_host())
         .filter(|&modifier| !modifier_bindings(data, modifier).contains_key(&button))
         .collect();
     let draft = picker.modifier_draft.filter(|draft| draft.button == button);
@@ -531,7 +534,10 @@ fn modifier_binding_section(
     });
     let add_view = picker.view.clone();
     let mut panel = v_flex().gap_2();
-    for modifier in MouseModifier::ALL {
+    for modifier in MouseModifier::ALL
+        .into_iter()
+        .filter(|modifier| modifier.supported_on_host())
+    {
         if let Some(action) = modifier_bindings(data, modifier).get(&button) {
             panel = panel.child(configured_modifier_card(
                 button, modifier, action, data, picker, pal, cx,
@@ -1563,6 +1569,7 @@ mod tests {
             extra_actions: &[],
             hidden_actions: &[],
             virtual_thumbwheel: true,
+            capture_mouse_events: true,
             wheel_hold,
             editing_app: None,
             overridden: None,
