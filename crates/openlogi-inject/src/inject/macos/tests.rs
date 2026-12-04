@@ -4,7 +4,7 @@ use core_graphics::event::CGEvent;
 use core_graphics::event::{CGEventFlags, CGEventType, EventField};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use openlogi_core::binding::{KeyboardUsage, Shortcut};
-use openlogi_core::config::MouseModifier;
+use openlogi_core::config::KeyModifiers;
 
 use super::{
     HELD_KEY_PRESSES, LOCK_SCREEN_CHORD, TYPED_TEXT_KEYS, clear_posted_cg_events, combo,
@@ -14,23 +14,40 @@ use super::{
 use crate::inject::{HeldKey, HeldModifiers, KeyPhase, parse_shortcut, with_output_modifier_mask};
 
 #[test]
-fn mouse_modifier_output_removes_only_its_trigger_flag() {
+fn mouse_modifier_output_removes_every_held_physical_flag() {
     let source = CGEventSource::new(CGEventSourceStateID::Private).expect("event source");
     let event = CGEvent::new(source).expect("event");
-    event.set_flags(CGEventFlags::CGEventFlagControl | CGEventFlags::CGEventFlagShift);
-    with_output_modifier_mask(MouseModifier::Control, || {
-        super::mask_mouse_modifier_flags(&event);
-    });
-    assert_eq!(event.get_flags(), CGEventFlags::CGEventFlagShift);
+    event.set_flags(
+        CGEventFlags::CGEventFlagCommand
+            | CGEventFlags::CGEventFlagShift
+            | CGEventFlags::CGEventFlagControl,
+    );
+    with_output_modifier_mask(
+        KeyModifiers {
+            command: true,
+            shift: true,
+            ..KeyModifiers::default()
+        },
+        || {
+            super::mask_mouse_modifier_flags(&event);
+        },
+    );
+    assert_eq!(event.get_flags(), CGEventFlags::CGEventFlagControl);
 }
 
 #[test]
 fn modified_keyboard_action_uses_explicit_cg_event_flags() {
     clear_posted_cg_events();
     let fake_vk = virtual_keyboard::FakeVirtualKeyboard::install();
-    with_output_modifier_mask(MouseModifier::Control, || {
-        post_key(0x08, CGEventFlags::CGEventFlagCommand);
-    });
+    with_output_modifier_mask(
+        KeyModifiers {
+            control: true,
+            ..KeyModifiers::default()
+        },
+        || {
+            post_key(0x08, CGEventFlags::CGEventFlagCommand);
+        },
+    );
     assert_eq!(fake_vk.hid_report_count(), 0);
     let posted = take_posted_cg_events();
     assert!(

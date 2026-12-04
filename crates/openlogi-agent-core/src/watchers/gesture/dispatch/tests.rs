@@ -54,11 +54,19 @@ fn modifier_action_pointer_scope() {
         false,
         KeyModifiers {
             control: true,
+            shift: true,
             ..KeyModifiers::default()
         },
     );
     assert_eq!(modified_binding, Some(Action::Copy.into()));
-    assert_eq!(selected_modifier, Some(MouseModifier::Control));
+    assert_eq!(
+        selected_modifier,
+        Some(KeyModifiers {
+            control: true,
+            shift: true,
+            ..KeyModifiers::default()
+        })
+    );
     assert_eq!(
         pointer.map(|pointer| pointer.focus),
         Some(FocusBinding::Shared)

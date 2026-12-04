@@ -177,23 +177,23 @@ pub(crate) enum ActionDispatchTarget {
         fallback_safari_pid: Option<i32>,
     },
     /// A modifier layer selected this action at press time.
-    ModifiedKeyboard(MouseModifier),
+    ModifiedKeyboard(KeyModifiers),
     /// A modifier layer selected Safari navigation at press time.
-    ModifiedSafariProcess(i32, MouseModifier),
+    ModifiedSafariProcess(i32, KeyModifiers),
     /// A pointer-selected modifier layer; focus admission still applies.
     ModifiedPointer {
         target: openlogi_hook::PointerTarget,
         focus: FocusBinding,
         fallback_safari_pid: Option<i32>,
-        modifier: MouseModifier,
+        modifier_mask: KeyModifiers,
     },
 }
 
 impl ActionDispatchTarget {
-    fn with_modifier(self, modifier: MouseModifier) -> Self {
+    fn with_modifier_mask(self, modifier_mask: KeyModifiers) -> Self {
         match self {
-            Self::Keyboard => Self::ModifiedKeyboard(modifier),
-            Self::SafariProcess(pid) => Self::ModifiedSafariProcess(pid, modifier),
+            Self::Keyboard => Self::ModifiedKeyboard(modifier_mask),
+            Self::SafariProcess(pid) => Self::ModifiedSafariProcess(pid, modifier_mask),
             Self::Pointer {
                 target,
                 focus,
@@ -202,7 +202,7 @@ impl ActionDispatchTarget {
                 target,
                 focus,
                 fallback_safari_pid,
-                modifier,
+                modifier_mask,
             },
             Self::ModifiedKeyboard(..)
             | Self::ModifiedSafariProcess(..)
@@ -210,11 +210,11 @@ impl ActionDispatchTarget {
         }
     }
 
-    fn modifier(self) -> Option<MouseModifier> {
+    fn modifier_mask(self) -> Option<KeyModifiers> {
         match self {
-            Self::ModifiedKeyboard(modifier)
-            | Self::ModifiedSafariProcess(_, modifier)
-            | Self::ModifiedPointer { modifier, .. } => Some(modifier),
+            Self::ModifiedKeyboard(modifier_mask)
+            | Self::ModifiedSafariProcess(_, modifier_mask)
+            | Self::ModifiedPointer { modifier_mask, .. } => Some(modifier_mask),
             _ => None,
         }
     }
@@ -647,7 +647,12 @@ impl ActionExecutor {
                         action,
                         target,
                         openlogi_inject::ax_navigate_browser,
-                        || openlogi_inject::execute_with_modifier_mask(action, target.modifier()),
+                        || {
+                            openlogi_inject::execute_with_modifier_mask(
+                                action,
+                                target.modifier_mask(),
+                            );
+                        },
                     ) {
                         browser_nav_debounce_commit(reservation);
                     } else {
@@ -659,7 +664,7 @@ impl ActionExecutor {
                 None
             }
             other => {
-                openlogi_inject::execute_with_modifier_mask(other, target.modifier());
+                openlogi_inject::execute_with_modifier_mask(other, target.modifier_mask());
                 None
             }
         };
@@ -909,7 +914,7 @@ impl ButtonEventHandler {
         // A modifier-layer click is a tap, so its output can be isolated from
         // the triggering key. Explicit hold actions keep their hold lifetime.
         let modifier_click =
-            target.modifier().is_some() && matches!(action.effect(), Effect::Click(_));
+            target.modifier_mask().is_some() && matches!(action.effect(), Effect::Click(_));
         if modifier_click || !self.held.start(press, action) {
             self.executor.dispatch_to(action, device_key, target);
         }
@@ -1066,7 +1071,7 @@ impl ActionDispatcher {
         button: ButtonId,
         binding: Option<&Binding>,
         pointer: Option<PointerPress>,
-        modifier: Option<MouseModifier>,
+        modifier_mask: Option<KeyModifiers>,
     ) -> Option<PressToken> {
         let target =
             ActionDispatchTarget::for_pointer(pointer, openlogi_hook::frontmost_safari_pid);
@@ -1074,7 +1079,7 @@ impl ActionDispatcher {
             session,
             button,
             binding,
-            modifier.map_or(target, |modifier| target.with_modifier(modifier)),
+            modifier_mask.map_or(target, |mask| target.with_modifier_mask(mask)),
         )
     }
 
@@ -1091,7 +1096,7 @@ impl ActionDispatcher {
         button: ButtonId,
         binding: Option<&Binding>,
         pointer: Option<PointerPress>,
-        modifier: Option<MouseModifier>,
+        modifier_mask: Option<KeyModifiers>,
     ) {
         let target =
             ActionDispatchTarget::for_pointer(pointer, openlogi_hook::frontmost_safari_pid);
@@ -1099,7 +1104,7 @@ impl ActionDispatcher {
             session,
             button,
             binding,
-            modifier.map_or(target, |modifier| target.with_modifier(modifier)),
+            modifier_mask.map_or(target, |mask| target.with_modifier_mask(mask)),
         );
     }
 

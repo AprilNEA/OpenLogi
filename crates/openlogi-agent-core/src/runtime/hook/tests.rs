@@ -658,6 +658,7 @@ fn modifier_input_producer_boundary() {
 
     let reader = FakeReader(std::sync::Mutex::new(KeyModifiers {
         control: true,
+        shift: true,
         ..KeyModifiers::default()
     }));
     let (dispatcher, mut owner, events) = test_dispatcher();
@@ -704,7 +705,11 @@ fn modifier_input_producer_boundary() {
         press.target(),
         ActionDispatchTarget::ModifiedPointer {
             focus: FocusBinding::Shared,
-            modifier: openlogi_core::config::MouseModifier::Control,
+            modifier_mask: KeyModifiers {
+                control: true,
+                shift: true,
+                ..
+            },
             ..
         }
     ));

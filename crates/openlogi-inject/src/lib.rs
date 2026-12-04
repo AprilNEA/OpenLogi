@@ -4,6 +4,10 @@ mod inject;
 #[cfg(target_os = "linux")]
 pub mod uinput;
 
+#[cfg(target_os = "windows")]
+pub use inject::observe_physical_modifier_key;
+#[cfg(target_os = "windows")]
+pub use inject::reset_physical_modifier_keys;
 pub use inject::{
     DesktopSwitch, HeldChord, HeldMouseButton, SYNTHETIC_EVENT_USER_DATA, SmoothScrollPhase,
     ax_navigate_browser, execute, execute_with_modifier_mask, flush_media, natural_scrolling,
