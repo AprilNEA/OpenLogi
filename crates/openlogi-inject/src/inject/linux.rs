@@ -2139,17 +2139,6 @@ mod tests {
         }
     }
 
-    /// Quote a path for use as a shell redirection target in `/bin/sh`.
-    fn sh_redirect_target(path: &Path) -> String {
-        format!(
-            "\"{}\"",
-            path.display()
-                .to_string()
-                .replace('\\', "\\\\")
-                .replace('"', "\\\"")
-        )
-    }
-
     impl Drop for TempDir {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).ok();
@@ -2256,90 +2245,63 @@ mod tests {
     /// fall back to the opener.
     #[test]
     fn a_desktop_entry_goes_to_the_first_installed_launcher() {
-        use std::io::Write as _;
-
-        let space_parent =
-            std::env::temp_dir().join(format!("openlogi test launchers-{}", std::process::id()));
-        std::fs::create_dir_all(&space_parent).expect("create spaced parent");
-        let cases: Vec<(TempDir, bool)> = vec![
-            (TempDir::new("launchers"), false),
-            (TempDir::new_in(&space_parent, "launchers"), true),
-        ];
-        for (bin, spaced) in cases {
-            // Stand-ins are not named `gio`/`kioclient`. A host that already
-            // has those binaries (or that refuses to exec a file with that
-            // basename from a temp dir) must not make `Command::new` fail
-            // for the first launcher and silently fall through to the next.
-            let stub = |name: &str| bin.0.join(format!("openlogi-stub-{name}"));
-            let write_stubs = |log: &std::path::Path| {
-                for name in ["gio", "kioclient"] {
-                    let path = stub(name);
-                    let mut file = std::fs::File::create(&path).expect("write launcher");
-                    file.write_all(
-                        format!(
-                            "#!/bin/sh\nprintf '%s %s %s' '{}' \"$1\" \"$2\" > {}\n",
-                            name,
-                            sh_redirect_target(log)
-                        )
-                        .as_bytes(),
-                    )
+        const LAUNCHER: &str = r#"#!/bin/sh
+printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
+"#;
+        for tag in ["launchers", "launchers with spaces"] {
+            let bin = TempDir::new(tag);
+            let log = bin.0.join("ran");
+            for name in ["gio", "kioclient"] {
+                let path = bin.0.join(name);
+                // Open the script for writing in a child so other tests cannot inherit its fd.
+                let status = Command::new("/bin/sh")
+                    .args([
+                        "-c",
+                        r#"printf '%s' "$1" > "$2""#,
+                        "write-launcher",
+                        LAUNCHER,
+                    ])
+                    .arg(&path)
+                    .status()
                     .expect("write launcher");
-                    file.sync_all().expect("sync launcher");
-                    drop(file);
-                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-                        .expect("make launcher executable");
-                }
-            };
+                assert!(status.success(), "writing the launcher failed: {status}");
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("make launcher executable");
+            }
             let entry = Path::new("/usr/share/applications/org.kde.dolphin.desktop");
-            let ran = |log: &std::path::Path| {
+            let ran = || {
                 for _ in 0..100 {
-                    if let Ok(text) = std::fs::read_to_string(log)
+                    if let Ok(text) = std::fs::read_to_string(&log)
                         && !text.is_empty()
                     {
-                        std::fs::remove_file(log).ok();
+                        std::fs::remove_file(&log).ok();
                         return text;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
-                panic!("no launcher ran (spaced parent: {spaced})");
-            };
-            let installed = |names: &'static [&'static str]| {
-                let dir = bin.0.clone();
-                move |name: &str| {
-                    names
-                        .contains(&name)
-                        .then(|| dir.join(format!("openlogi-stub-{name}")))
-                }
+                panic!("no launcher ran ({tag})");
             };
 
-            let log_both = bin.0.join("ran-both");
-            write_stubs(&log_both);
+            let installed = |names: &'static [&'static str]| {
+                let bin = bin.0.clone();
+                move |name: &str| names.contains(&name).then(|| bin.join(name))
+            };
             assert!(
                 launch_entry_with(entry, installed(&["gio", "kioclient"])),
-                "spaced parent: {spaced}"
+                "{tag}"
             );
+            assert_eq!(ran(), format!("gio launch {}", entry.display()), "{tag}");
+            assert!(launch_entry_with(entry, installed(&["kioclient"])), "{tag}");
             assert_eq!(
-                ran(&log_both),
-                format!("gio launch {}", entry.display()),
-                "spaced parent: {spaced}"
-            );
-            let log_kio = bin.0.join("ran-kio");
-            write_stubs(&log_kio);
-            assert!(
-                launch_entry_with(entry, installed(&["kioclient"])),
-                "spaced parent: {spaced}"
-            );
-            assert_eq!(
-                ran(&log_kio),
+                ran(),
                 format!("kioclient exec {}", entry.display()),
-                "spaced parent: {spaced}"
+                "{tag}"
             );
             assert!(
                 !launch_entry_with(entry, installed(&[])),
-                "no launcher sends the entry to the opener (spaced parent: {spaced})"
+                "no launcher sends the entry to the opener ({tag})"
             );
         }
-        std::fs::remove_dir_all(&space_parent).ok();
     }
 
     #[test]
