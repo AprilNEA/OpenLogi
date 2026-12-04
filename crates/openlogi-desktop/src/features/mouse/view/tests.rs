@@ -93,7 +93,7 @@ fn configured_control_action_remains_editable(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("inspector-add-modifier-action").is_some());
     click_picker_control(cx, "inspector-add-modifier-action");
     view.read_with(cx, |view, _| {
-        assert_eq!(view.picker_target, PickerTarget::AddModifier);
+        assert_eq!(view.mode.picker_target(), Some(PickerTarget::AddModifier));
         assert!(view.mode.tap_disclosed());
     });
     assert!(
@@ -102,11 +102,78 @@ fn configured_control_action_remains_editable(cx: &mut TestAppContext) {
     );
     click_picker_control(cx, "inspector-current-action");
     view.read_with(cx, |view, _| {
-        assert_eq!(view.picker_target, PickerTarget::Plain);
+        assert_eq!(view.mode.picker_target(), Some(PickerTarget::Plain));
         assert!(view.mode.tap_disclosed());
     });
     assert!(cx.debug_bounds("inspector-action-ScrollDown").is_some());
 
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn modifier_picker_scaled_minimum_window(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let mut config = Config::ephemeral();
+    for modifier in openlogi_core::config::MouseModifier::ALL {
+        config.set_mouse_modifier_binding(
+            crate::state::tests::KNOWN_MOUSE_KEY,
+            modifier,
+            ButtonId::Back,
+            Some(Action::Copy),
+        );
+    }
+    let (view, cx) = wheel_hold_view(cx, false, config, ButtonId::Back);
+    cx.simulate_resize(size(px(720.), px(680.)));
+    cx.update(|window, cx| {
+        crate::ui::theme::apply_scale(window, openlogi_core::config::UiScale::ExtraLarge);
+        window.draw(cx).clear(cx);
+    });
+    for modifier in ["shift", "control", "option", "command"] {
+        let selector: &'static str =
+            Box::leak(format!("inspector-{modifier}-action").into_boxed_str());
+        assert!(cx.debug_bounds(selector).is_some(), "{selector} renders");
+    }
+
+    let inspector = cx.debug_bounds("binding-inspector").unwrap();
+    let scroll_to = |cx: &mut VisualTestContext, selector: &'static str| {
+        for _ in 0..200 {
+            let row = cx.debug_bounds(selector).expect(selector);
+            if row.top() >= px(0.) && row.bottom() <= px(680.) {
+                return;
+            }
+            cx.simulate_event(gpui::ScrollEvent {
+                position: inspector.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-120.))),
+                ..Default::default()
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        panic!("{selector} did not scroll into the window");
+    };
+    scroll_to(cx, "inspector-command-action");
+    click_picker_control(cx, "inspector-command-action");
+    let last = crate::features::binding_editor::grouped_catalog()
+        .into_iter()
+        .rev()
+        .find_map(|(_, actions)| actions.into_iter().rev().find(|action| !action.is_held()))
+        .expect("the catalog has actions");
+    let selector: &'static str =
+        Box::leak(format!("inspector-command-action-{last:?}").into_boxed_str());
+    scroll_to(cx, selector);
+    click_picker_control(cx, selector);
+    cx.update(|_, cx| {
+        assert_eq!(
+            AppState::try_read(cx)
+                .unwrap()
+                .command_bindings()
+                .get(&ButtonId::Back),
+            Some(&last)
+        );
+    });
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
@@ -609,7 +676,7 @@ fn a_device_switch_ends_a_recording(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
     view.read_with(cx, |view, _| {
-        assert!(matches!(view.mode, EditorMode::Idle));
+        assert!(matches!(view.mode, EditorMode::Idle { .. }));
     });
     assert!(cx.debug_bounds("inspector-current-action").is_none());
     cx.simulate_keystrokes("cmd-w");
@@ -638,7 +705,7 @@ fn closing_the_picker_ends_its_recording(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
     view.read_with(cx, |view, _| {
-        assert!(matches!(view.mode, EditorMode::Selected(_)));
+        assert!(matches!(view.mode, EditorMode::Selected { .. }));
     });
     assert!(
         cx.debug_bounds("inspector-action-custom-shortcut-record")
@@ -738,6 +805,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 gesture_maps: &gesture_maps,
                 dpi_gestures: false,
                 virtual_thumbwheel: false,
+                capture_mouse_events: true,
                 wheel_hold: &BTreeSet::new(),
                 editing_app: None,
                 overridden: None,
@@ -779,7 +847,7 @@ fn selecting_another_control_closes_the_action_picker(cx: &mut TestAppContext) {
 
     view.update(cx, |view, _| {
         view.select(MouseControlId::Button(ButtonId::Back));
-        view.mode = mem::take(&mut view.mode).open_picker();
+        view.mode = mem::take(&mut view.mode).open_picker(PickerTarget::Plain);
         assert!(picker_open(view));
 
         view.select(MouseControlId::Button(ButtonId::Forward));
@@ -1300,7 +1368,7 @@ fn an_inherited_gesture_button_offers_the_held_actions(cx: &mut TestAppContext) 
         });
     });
     view.update(cx, |view, _| {
-        view.mode = mem::take(&mut view.mode).open_picker();
+        view.mode = mem::take(&mut view.mode).open_picker(PickerTarget::Plain);
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
