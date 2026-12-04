@@ -18,11 +18,12 @@ use openlogi_core::config::MouseProfileTarget;
 use crate::features::pointer::momentum::MomentumPanel;
 use crate::platform::registration::ServiceStatus;
 
-/// The page's two sensitivity sliders, named so a call site cannot swap two
+/// The page's sensitivity sliders, named so a call site cannot swap two
 /// same-typed `Entity<SliderState>`s without the compiler noticing.
 pub(super) struct SensitivitySliders {
     pub(super) vertical_scroll: Entity<SliderState>,
     pub(super) thumbwheel: Entity<SliderState>,
+    pub(super) zoom: Entity<SliderState>,
 }
 
 pub(super) fn general_page(
@@ -33,6 +34,7 @@ pub(super) fn general_page(
     let SensitivitySliders {
         vertical_scroll,
         thumbwheel,
+        zoom,
     } = sliders;
     let group = SettingGroup::new()
         .item(mouse_profile_target_item())
@@ -48,6 +50,13 @@ pub(super) fn general_page(
             tr!("pointer.thumb_wheel_sensitivity"),
             tr!("pointer.thumbwheel_sensitivity_description"),
             thumbwheel,
+            ThumbwheelSensitivity::MAX,
+            ThumbwheelSensitivity::DEFAULT,
+        ))
+        .item(sensitivity_item(
+            tr!("pointer.zoom_sensitivity"),
+            tr!("pointer.zoom_sensitivity_description"),
+            zoom,
             ThumbwheelSensitivity::MAX,
             ThumbwheelSensitivity::DEFAULT,
         ));
