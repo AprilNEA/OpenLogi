@@ -763,29 +763,29 @@ mod tests {
         assert_eq!(parse_dpi_input("999999"), Some(Dpi::new(u16::MAX)));
     }
 
-    /// Pre-fix parsing: any `u16::parse` error, including overflow, is dropped.
-    fn parse_dpi_input_if_overflow_is_ignored(text: &str) -> Option<Dpi> {
-        let text = text.trim();
-        if text.is_empty() {
-            return None;
-        }
-        text.parse::<u16>().ok().map(Dpi::new)
+    /// Reverted line: fold `PosOverflow` into the `Err(_) => None` arm in
+    /// [`parse_dpi_input`]. Digit strings wider than `u16` then parse as `None`,
+    /// which is why [`saturates_a_value_that_overflows_any_integer_width`] fails
+    /// when that branch is removed.
+    #[test]
+    fn dpi_overflow_counter_proof_wide_digit_string_is_dropped_without_saturation() {
+        const HUGE: &str = "99999999999999999999";
+        let without_saturation = HUGE.trim().parse::<u16>().ok().map(Dpi::new);
+        assert_eq!(
+            without_saturation, None,
+            "pre-fix parsing drops overflow instead of saturating"
+        );
     }
 
     /// A digit string far beyond any machine integer must still saturate
     /// rather than silently fail to commit.
     ///
-    /// Counter-proof: revert `PosOverflow => Some(Dpi::new(u16::MAX))` to `None`
-    /// in [`parse_dpi_input`] and this test fails on the equality assertion below.
+    /// Counter-proof:
+    /// [`dpi_overflow_counter_proof_wide_digit_string_is_dropped_without_saturation`].
     #[test]
     fn saturates_a_value_that_overflows_any_integer_width() {
         const HUGE: &str = "99999999999999999999";
         assert_eq!(parse_dpi_input(HUGE), Some(Dpi::new(u16::MAX)));
-        assert_eq!(
-            parse_dpi_input_if_overflow_is_ignored(HUGE),
-            None,
-            "without the u16 overflow branch this digit string is dropped"
-        );
     }
 
     #[test]
