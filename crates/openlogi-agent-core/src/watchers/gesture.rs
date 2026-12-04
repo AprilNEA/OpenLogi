@@ -22,7 +22,7 @@
 
 mod dispatch;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use openlogi_core::binding::ButtonId;
@@ -105,20 +105,57 @@ impl GestureOutputs {
     }
 }
 
+/// Wheels whose capture session can still restore firmware settings.
+#[derive(Clone, Default)]
+pub(crate) struct CapturedWheels(watch::Sender<HashSet<PhysicalDeviceKey>>);
+
+impl CapturedWheels {
+    fn claim(&self, key: &PhysicalDeviceKey) {
+        self.0.send_if_modified(|keys| keys.insert(key.clone()));
+    }
+
+    fn reconcile(&self, slots: &HashMap<PhysicalDeviceKey, GestureSlot>) {
+        self.0.send_if_modified(|keys| {
+            let before = keys.len();
+            keys.retain(|key| {
+                slots.get(key).is_some_and(|slot| match slot {
+                    GestureSlot::Running(session) => {
+                        session.target().spec.divert_main_wheel.is_some()
+                    }
+                    GestureSlot::Recovering(recovery) => recovery.pending_restore.is_some(),
+                })
+            });
+            keys.len() != before
+        });
+    }
+
+    pub(crate) async fn released(&self, key: &PhysicalDeviceKey) -> bool {
+        let mut owners = self.0.subscribe();
+        tokio::time::timeout(
+            crate::hardware::WRITE_TIMEOUT,
+            owners.wait_for(|keys| !keys.contains(key)),
+        )
+        .await
+        .is_ok_and(|result| result.is_ok())
+    }
+}
+
 /// Spawn the capture-manager thread. It owns a current-thread tokio runtime that
 /// keeps one capture session pointed at the active device and dispatches each
 /// captured input.
 #[must_use]
 pub fn spawn(
-    capture_plans: &SharedCapturePlans,
-    access: DeviceAccess,
+    shared: &crate::orchestrator::SharedHandles,
     outputs: GestureOutputs,
 ) -> WatcherHandle {
-    let plans = capture_plans.clone();
+    let plans = shared.capture_plans.clone();
+    let captured_wheels = shared.captured_wheels.clone();
+    let access = shared.device_access();
     let receiver_requests = access.receiver_access.subscribe_requests();
     WatcherHandle::spawn("openlogi-gesture-watcher", move |shutdown| {
         manage(GestureManagerContext {
             capture_plans: plans,
+            captured_wheels,
             access,
             receiver_requests,
             outputs,
@@ -155,12 +192,15 @@ struct GestureManagerState {
 
 #[derive(Clone)]
 struct SessionChannels {
+    plans: SharedCapturePlans,
+    captured_wheels: CapturedWheels,
     events: mpsc::UnboundedSender<SessionEvent>,
     access: DeviceAccess,
     hook_maps: SharedHookMaps,
 }
 
 struct GestureManagerContext {
+    captured_wheels: CapturedWheels,
     capture_plans: SharedCapturePlans,
     access: DeviceAccess,
     receiver_requests: watch::Receiver<ReceiverRequestState>,
@@ -556,11 +596,21 @@ impl GestureManagerState {
                 );
                 continue;
             };
+            if plan.target.spec.divert_main_wheel.is_some() {
+                // Register before a reload can withdraw the publication. A stale
+                // reconcile must never arm an old wheel after reset saw it free.
+                let current = channels.plans.borrow();
+                if !Arc::ptr_eq(&current, published) {
+                    continue;
+                }
+                channels.captured_wheels.claim(key);
+            }
             let id = HidppSessionId::new(&plan.dispatch.config_key);
             let session = spawn_session(id, plan.clone(), session_lease, channels);
             self.slots
                 .insert(key.clone(), GestureSlot::running(session));
         }
+        channels.captured_wheels.reconcile(&self.slots);
     }
 
     fn handle_session_event(
@@ -752,6 +802,7 @@ impl CaptureManager for GestureManager {
             &self.channels,
         )
         .await;
+        self.channels.captured_wheels.reconcile(&self.state.slots);
     }
 }
 
@@ -760,6 +811,7 @@ impl CaptureManager for GestureManager {
 /// the device they arrived on. Runs for the lifetime of the process.
 async fn manage(context: GestureManagerContext) -> ManagerCompletion {
     let GestureManagerContext {
+        captured_wheels,
         capture_plans,
         access,
         receiver_requests,
@@ -777,6 +829,8 @@ async fn manage(context: GestureManagerContext) -> ManagerCompletion {
     // replacement once its teardown has drained, and stale completions are
     // ignored by the shared capture-session lifecycle.
     let channels = SessionChannels {
+        captured_wheels,
+        plans: capture_plans.clone(),
         events,
         access,
         hook_maps: outputs.hook_maps.clone(),

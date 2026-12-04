@@ -488,3 +488,60 @@ async fn an_unknown_route_changes_nothing() {
     assert!(matches!(error, SettingError::UnknownDevice(_)), "{error:?}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
+
+#[tokio::test]
+async fn foreground_changes_while_an_online_device_reset_is_waiting() {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        use openlogi_core::config::{ConfigFile, DeviceResetField};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+        let agent = Agent::new(&path, true);
+        let shared = agent.shared().await;
+        publish_fn_lock_keyboard(&shared.channel_registry, agent.route.clone()).await;
+        let revision = ConfigFile::load_from_path(&path).unwrap().1.revision();
+        agent
+            .orchestrator
+            .lock()
+            .await
+            .observable
+            .set_config_revision(revision);
+        let held = shared
+            .receiver_access
+            .acquire_exclusive(ExclusiveAccessReason::Pairing)
+            .await;
+        let mut reset = std::pin::pin!(agent.settings.apply_device_defaults(
+            KEY,
+            revision,
+            vec![DeviceResetField::Dpi, DeviceResetField::FnLock]
+        ));
+        assert!(futures_lite::future::poll_once(&mut reset).await.is_none());
+        {
+            let mut orchestrator = agent
+                .orchestrator
+                .try_lock()
+                .expect("HID wait releases the orchestrator");
+            orchestrator.set_current_app(Some(ForegroundApp::unnamed("com.example.editor".into())));
+            assert_eq!(
+                orchestrator.current_app.as_deref(),
+                Some("com.example.editor")
+            );
+        }
+        drop(held);
+        // Keep reset suspended at DPI while a later menu change writes and saves.
+        agent
+            .settings
+            .set_fn_lock(&agent.device, true)
+            .await
+            .unwrap();
+        let unapplied = reset.await.unwrap();
+        assert!(shared.read_fn_lock(&agent.route).await.unwrap().fn_lock);
+        assert_eq!(
+            Config::load_from_path(&path).unwrap().fn_lock(KEY),
+            Some(true)
+        );
+        assert_eq!(unapplied, [DeviceResetField::Dpi, DeviceResetField::FnLock]);
+    })
+    .await
+    .expect("reset and the later saved Fn-lock choice finish");
+}

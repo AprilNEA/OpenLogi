@@ -57,6 +57,23 @@ header before parsing its fields. A v9 file without the policy still loads.
 v11 adds the `[flow]` section. Older readers reject a v11 header before
 parsing its fields. A v10 file without the section loads with Flow disabled.
 
+### Resetting one device
+
+Open the mouse, trackball, or keyboard in the desktop app and choose **Device**
+→ **Configuration** → **Reset to defaults**. The confirmation names the device.
+OpenLogi clears that device's bindings, gestures, Actions Ring, application
+profiles, and preferences, including overrides on its individual connections.
+The device's name, identity, known connections and pairings, Easy-Switch links,
+other devices, and app-wide settings are kept. The previous configuration is
+available in the usual rotating backups.
+
+The agent reloads the saved configuration and applies the hardware defaults it
+can verify on the active connection. This includes device-reported DPI, Fn-lock,
+and press-force defaults when available, standard pointer speed and native scrolling,
+and OpenLogi's SmartShift baseline (ratchet mode and standard sensitivity and
+torque). The result lists hardware settings it could not restore, for example
+when the device is offline or does not provide a usable default.
+
 ## Shape
 
 `schema_version` is required and currently `11`. `selected_device` is an

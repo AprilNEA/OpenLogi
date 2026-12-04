@@ -599,3 +599,110 @@ fn adopting_another_writers_save_keeps_a_dpi_the_mouse_has_not_answered() {
     assert_eq!(saved.dpi(KNOWN_MOUSE_KEY), Some(requested));
     assert!(saved.invert_scroll(KNOWN_MOUSE_KEY));
 }
+
+#[test]
+fn reset_saves_only_the_confirmed_device_and_fences_old_dpi_answers() {
+    use crate::services::ipc::Command;
+    use openlogi_core::config::DeviceResetField;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    let mut initial = ConfigEdit::load(&path).unwrap();
+    let other = "unit:feedbeef";
+    initial
+        .config_mut()
+        .set_action_ring_enabled(KNOWN_MOUSE_KEY, false);
+    initial
+        .config_mut()
+        .set_dpi(KNOWN_MOUSE_KEY, Dpi::new(1700));
+    initial.config_mut().set_dpi(other, Dpi::new(2000));
+    initial.commit().unwrap();
+    let (config, file) = ConfigFile::load_from_path(&path).unwrap();
+    let resolver = AssetResolver::new();
+    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        persistence: ConfigPersistence::UserFile(file),
+        ..Sources::in_memory(config, &resolver, commands)
+    });
+    let _ = receiver.try_recv().unwrap();
+    let (key, name) = state.device_reset_target().unwrap();
+    assert_eq!(name, "MX Master 3S");
+    let dpi = Dpi::new(1800);
+    let _ = state.commit_dpi(dpi);
+    let Command::SetDpi(pending) = receiver.try_recv().unwrap() else {
+        panic!("expected the earlier DPI write");
+    };
+
+    let (events, result) = state.reset_device_settings(&key);
+    assert!(events.contains(&StateEvent::BindingsChanged(key.clone())));
+    assert!(result.is_some());
+    let Command::ReloadConfig(reload) = receiver.try_recv().unwrap() else {
+        panic!("expected the tracked reload");
+    };
+    let Command::ApplyDeviceDefaults(request) = receiver.try_recv().unwrap() else {
+        panic!("expected the device-side reset");
+    };
+    let (saved, file) = ConfigFile::load_from_path(&path).unwrap();
+    assert_eq!(reload.revision, file.revision());
+    assert_eq!(request.revision, file.revision());
+    assert_eq!(request.key, KNOWN_MOUSE_KEY);
+    assert_eq!(request.fields, [DeviceResetField::Dpi]);
+    assert!(saved.devices[KNOWN_MOUSE_KEY].identity.is_some());
+    assert!(saved.action_ring(KNOWN_MOUSE_KEY).is_default());
+    assert_eq!(saved.dpi(KNOWN_MOUSE_KEY), None);
+    assert_eq!(saved.dpi(other), Some(Dpi::new(2000)));
+
+    assert!(
+        state
+            .apply_dpi_written(&key, pending.write, dpi, Ok(()))
+            .is_empty()
+    );
+    assert!(
+        receiver.try_recv().is_err(),
+        "the old answer cannot write the config a second time"
+    );
+    assert_eq!(
+        Config::load_from_path(&path).unwrap().dpi(KNOWN_MOUSE_KEY),
+        None
+    );
+}
+
+#[test]
+fn reset_refuses_a_save_conflict_without_queuing_hardware_changes() {
+    use crate::services::ipc::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    let mut initial = ConfigEdit::load(&path).unwrap();
+    initial
+        .config_mut()
+        .set_dpi(KNOWN_MOUSE_KEY, Dpi::new(1700));
+    initial.commit().unwrap();
+    let (config, file) = ConfigFile::load_from_path(&path).unwrap();
+    let resolver = AssetResolver::new();
+    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        persistence: ConfigPersistence::UserFile(file),
+        ..Sources::in_memory(config, &resolver, commands)
+    });
+    assert!(matches!(receiver.try_recv(), Ok(Command::LoadConfig(_))));
+    let mut later = ConfigEdit::load(&path).unwrap();
+    later.config_mut().set_dpi(KNOWN_MOUSE_KEY, Dpi::new(2000));
+    let later_revision = later.commit().unwrap();
+    let (key, _) = state.device_reset_target().unwrap();
+
+    let (events, result) = state.reset_device_settings(&key);
+    assert_eq!(events, [StateEvent::SettingsChanged]);
+    assert!(result.is_none());
+    assert!(state.config_issue().is_some());
+    assert_eq!(state.config.dpi(KNOWN_MOUSE_KEY), Some(Dpi::new(1700)));
+    assert!(
+        receiver.try_recv().is_err(),
+        "a refused save sends no command"
+    );
+    let (saved, file) = ConfigFile::load_from_path(&path).unwrap();
+    assert_eq!(file.revision(), later_revision);
+    assert_eq!(saved.dpi(KNOWN_MOUSE_KEY), Some(Dpi::new(2000)));
+}
