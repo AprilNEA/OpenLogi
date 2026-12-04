@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     CameraControls, CameraStreamMode, Config, DeviceIdentity, DisableKey, GKeyOwner, GamingKeyMode,
-    LightSettings, Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift,
-    ThumbwheelSensitivity,
+    LightSettings, Lighting, MomentumScrolling, MouseModifier, OnboardMemory, ScrollResolution,
+    SmartShift, ThumbwheelSensitivity,
 };
 use crate::binding::{
     Action, ActionRingConfig, ActionRingIcon, ActionRingSize, ActionRingSlot, Binding, ButtonId,
@@ -523,6 +523,69 @@ impl Config {
             .filter(|bindings| !bindings.is_empty())
     }
 
+    /// All stored mouse actions by held keyboard modifier.
+    #[must_use]
+    pub fn mouse_modifier_bindings(
+        &self,
+        device_key: &str,
+    ) -> Option<&BTreeMap<MouseModifier, BTreeMap<ButtonId, Action>>> {
+        self.devices
+            .get(device_key)
+            .map(|device| &device.modifier_bindings)
+    }
+
+    /// Mouse actions for one held keyboard modifier, if configured.
+    #[must_use]
+    pub fn mouse_modifier_overrides(
+        &self,
+        device_key: &str,
+        modifier: MouseModifier,
+    ) -> Option<&BTreeMap<ButtonId, Action>> {
+        let device = self.devices.get(device_key)?;
+        let bindings = device.modifier_bindings.get(&modifier)?;
+        (!bindings.is_empty()).then_some(bindings)
+    }
+
+    /// Whether any keyboard modifier changes this mouse button's action.
+    #[must_use]
+    pub fn has_mouse_modifier_binding(&self, device_key: &str, button: ButtonId) -> bool {
+        MouseModifier::ALL
+            .into_iter()
+            .filter(|modifier| modifier.supported_on_host())
+            .any(|modifier| {
+                self.mouse_modifier_overrides(device_key, modifier)
+                    .is_some_and(|bindings| bindings.contains_key(&button))
+            })
+    }
+
+    /// Set or clear a click action for one held keyboard modifier.
+    pub fn set_mouse_modifier_binding(
+        &mut self,
+        device_key: &str,
+        modifier: MouseModifier,
+        button: ButtonId,
+        action: Option<Action>,
+    ) {
+        let device = self.devices.entry(device_key.to_owned()).or_default();
+        match action {
+            Some(action) => {
+                device
+                    .modifier_bindings
+                    .entry(modifier)
+                    .or_default()
+                    .insert(button, action);
+            }
+            None => {
+                if let Some(bindings) = device.modifier_bindings.get_mut(&modifier) {
+                    bindings.remove(&button);
+                    if bindings.is_empty() {
+                        device.modifier_bindings.remove(&modifier);
+                    }
+                }
+            }
+        }
+    }
+
     /// Set or clear a G-Shift binding.
     pub fn set_gshift_binding(
         &mut self,
@@ -574,6 +637,13 @@ impl Config {
         };
         let needs_host = device.report_rate.is_some()
             || self.uses_gshift(device_key)
+            || (cfg!(any(target_os = "macos", target_os = "windows"))
+                && MouseModifier::ALL
+                    .into_iter()
+                    .filter(|modifier| modifier.supported_on_host())
+                    .filter_map(|modifier| self.mouse_modifier_overrides(device_key, modifier))
+                    .flat_map(|bindings| bindings.keys())
+                    .any(|button| layout.needs_host_mode(*button)))
             || device
                 .bindings
                 .iter()

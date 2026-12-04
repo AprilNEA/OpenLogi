@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::button_map::{deserialize_button_map, deserialize_button_maps_by_app};
+use super::MouseModifier;
+use super::button_map::{
+    deserialize_button_map, deserialize_button_maps_by_app, deserialize_button_maps_by_modifier,
+};
 use super::settings::{
     CameraControls, CameraStreamMode, GKeyOwner, GamingKeyMode, GestureOwner, LightSettings,
     Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift,
@@ -413,6 +416,10 @@ pub struct DeviceConfig {
     /// keyboard.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub g_key_profile_names: BTreeMap<GKeyProfile, String>,
+    /// Mouse-button actions selected by a held keyboard modifier. A plain
+    /// press continues to use `bindings`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub modifier_bindings: BTreeMap<MouseModifier, BTreeMap<ButtonId, Action>>,
 }
 
 impl DeviceConfig {
@@ -527,6 +534,7 @@ impl Default for DeviceConfig {
             g_key_owner: GKeyOwner::Keyboard,
             gaming_key_mode: GamingKeyMode::Profiles,
             g_key_profile_names: BTreeMap::new(),
+            modifier_bindings: BTreeMap::new(),
         }
     }
 }
@@ -707,6 +715,8 @@ struct RawDeviceConfig {
     enabled: bool,
     #[serde(default)]
     custom_name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_button_maps_by_modifier")]
+    modifier_bindings: BTreeMap<MouseModifier, BTreeMap<ButtonId, Action>>,
 }
 
 impl From<RawDeviceConfig> for DeviceConfig {
@@ -777,6 +787,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
             g_key_owner: raw.g_key_owner,
             gaming_key_mode: raw.gaming_key_mode,
             g_key_profile_names: raw.g_key_profile_names,
+            modifier_bindings: raw.modifier_bindings,
         }
     }
 }
@@ -838,5 +849,19 @@ mod tests {
         assert_eq!(device.keypad_pages, KeypadPage::FIRST);
         assert!(!toml::to_string(&device)?.contains("keypad_pages"));
         Ok(())
+    }
+
+    #[test]
+    fn unreleased_flat_modifier_tables_are_rejected() {
+        for field in [
+            "control_bindings",
+            "command_bindings",
+            "shift_mouse_bindings",
+            "option_bindings",
+        ] {
+            let source = format!("[{field}]\n");
+            let error = toml::from_str::<DeviceConfig>(&source).unwrap_err();
+            assert!(error.to_string().contains(field));
+        }
     }
 }

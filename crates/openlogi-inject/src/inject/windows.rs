@@ -4,9 +4,10 @@
     reason = "SendInput and the low-level keyboard hook are the Win32 APIs for synthetic input and for watching it"
 )]
 
+use std::cell::RefCell;
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -21,6 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{XBUTTON1, XBUTTON2};
 use openlogi_core::binding::{
     Action, Effect, KeyCombo, KeyboardUsage, MediaKey, MouseButton, NativeAction, Shortcut,
 };
+use openlogi_core::config::KeyModifiers;
 use openlogi_core::scroll::ScrollDelta;
 
 use super::{HeldKey, HeldOutput, KeyPhase, ScrollQuantizer};
@@ -35,6 +37,64 @@ const WHEEL_DELTA_F64: f64 = 120.0;
 static SCROLL_QUANTIZER: LazyLock<Mutex<ScrollQuantizer>> =
     LazyLock::new(|| Mutex::new(ScrollQuantizer::default()));
 
+thread_local! {
+    static MASK_SCOPE: RefCell<MaskScopeState> = const { RefCell::new(MaskScopeState::Inactive) };
+}
+
+/// Each frame owns only the keys it released. Empty frames still count, so a
+/// nested scope cannot mark its parent inactive when no new key was down.
+#[derive(Debug, Default)]
+enum MaskScopeState {
+    #[default]
+    Inactive,
+    Active {
+        keys: Vec<Vec<u16>>,
+    },
+}
+
+impl MaskScopeState {
+    fn is_active(&self) -> bool {
+        matches!(self, Self::Active { .. })
+    }
+
+    fn enter(&mut self, candidates: Vec<Key>) -> Vec<Key> {
+        let fresh: Vec<_> = candidates
+            .into_iter()
+            .filter(|candidate| match self {
+                Self::Inactive => true,
+                Self::Active { keys } => {
+                    !keys.iter().flatten().any(|&active| active == candidate.vk)
+                }
+            })
+            .collect();
+        let frame = fresh.iter().map(|key| key.vk).collect();
+        match self {
+            Self::Inactive => *self = Self::Active { keys: vec![frame] },
+            Self::Active { keys } => keys.push(frame),
+        }
+        fresh
+    }
+
+    /// Return false for an exit with no matching top frame, leaving the state
+    /// intact so an out-of-order drop cannot erase another scope's keys.
+    fn exit(&mut self, released: &[Key]) -> bool {
+        let Self::Active { keys } = self else {
+            return false;
+        };
+        if !keys
+            .last()
+            .is_some_and(|frame| frame.iter().copied().eq(released.iter().map(|key| key.vk)))
+        {
+            return false;
+        }
+        let _ = keys.pop();
+        if keys.is_empty() {
+            *self = Self::Inactive;
+        }
+        true
+    }
+}
+
 const VK_D: u16 = 0x44;
 const VK_L: u16 = 0x4C;
 const VK_S: u16 = 0x53;
@@ -46,8 +106,19 @@ const VK_DOWN: u16 = 0x28;
 const VK_SHIFT: u16 = 0x10;
 const VK_CONTROL: u16 = 0x11;
 const VK_MENU: u16 = 0x12;
+const VK_LSHIFT: u16 = 0xA0;
+const VK_RSHIFT: u16 = 0xA1;
+const VK_LCONTROL: u16 = 0xA2;
+const VK_RCONTROL: u16 = 0xA3;
+const VK_LMENU: u16 = 0xA4;
+const VK_RMENU: u16 = 0xA5;
 const VK_LWIN: u16 = 0x5B;
 const VK_RWIN: u16 = 0x5C;
+/// The Win32-unassigned 0xE8 key prevents a restored Alt/Win press from
+/// looking like a bare menu/Start key tap when the user releases it.
+/// VK_NONAME is 0xFC, not this key.
+const VK_MENU_MASK: u16 = 0xE8;
+
 const VK_SNAPSHOT: u16 = 0x2C;
 const VK_BROWSER_BACK: u16 = 0xA6;
 const VK_BROWSER_FORWARD: u16 = 0xA7;
@@ -69,6 +140,141 @@ const VK_INSERT: u16 = 0x2D;
 const VK_DELETE: u16 = 0x2E;
 const VK_DIVIDE: u16 = 0x6F;
 
+const PHYSICAL_MODIFIER_VKS: [u16; 8] = [
+    VK_LCONTROL,
+    VK_RCONTROL,
+    VK_LSHIFT,
+    VK_RSHIFT,
+    VK_LMENU,
+    VK_RMENU,
+    VK_LWIN,
+    VK_RWIN,
+];
+/// An already-held key is unknown until its first hardware edge arrives.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PhysicalModifierState {
+    #[default]
+    Unknown,
+    Released,
+    Held,
+}
+
+impl PhysicalModifierState {
+    fn from_edge(pressed: bool) -> Self {
+        if pressed { Self::Held } else { Self::Released }
+    }
+
+    fn down(self) -> Option<bool> {
+        match self {
+            Self::Unknown => None,
+            Self::Released => Some(false),
+            Self::Held => Some(true),
+        }
+    }
+}
+
+/// The hook records hardware edges before injected SendInput edges reach the
+/// async key state. Unknown sides fall back to that state until observed.
+static PHYSICAL_MODIFIER_STATE: LazyLock<Mutex<[PhysicalModifierState; 8]>> =
+    LazyLock::new(|| Mutex::new([PhysicalModifierState::Unknown; 8]));
+
+pub(super) fn reset_physical_modifier_keys() {
+    PHYSICAL_MODIFIER_STATE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .fill(PhysicalModifierState::Unknown);
+}
+
+pub(super) fn observe_physical_modifier_key(vk: u32, scan: u32, extended: bool, pressed: bool) {
+    let Some(side) = physical_modifier_side(vk, scan, extended) else {
+        return;
+    };
+    let Some(index) = PHYSICAL_MODIFIER_VKS.iter().position(|&key| key == side) else {
+        return;
+    };
+    let mut states = PHYSICAL_MODIFIER_STATE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    states[index] = PhysicalModifierState::from_edge(pressed);
+}
+
+fn physical_modifier_side(vk: u32, scan: u32, extended: bool) -> Option<u16> {
+    let vk = u16::try_from(vk).ok()?;
+    let side = match vk {
+        VK_CONTROL => {
+            if extended {
+                VK_RCONTROL
+            } else {
+                VK_LCONTROL
+            }
+        }
+        VK_SHIFT => {
+            if scan == 0x36 {
+                VK_RSHIFT
+            } else {
+                VK_LSHIFT
+            }
+        }
+        VK_MENU => {
+            if extended {
+                VK_RMENU
+            } else {
+                VK_LMENU
+            }
+        }
+        other => other,
+    };
+    PHYSICAL_MODIFIER_VKS.contains(&side).then_some(side)
+}
+
+fn physical_modifier_down(vk: u16) -> bool {
+    observed_physical_modifier_down(vk).unwrap_or_else(|| async_key_down(vk))
+}
+
+fn observed_physical_modifier_down(vk: u16) -> Option<bool> {
+    let index = PHYSICAL_MODIFIER_VKS.iter().position(|&key| key == vk)?;
+    PHYSICAL_MODIFIER_STATE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)[index]
+        .down()
+}
+
+fn observed_pair(states: [PhysicalModifierState; 8], left: usize, right: usize) -> Option<bool> {
+    match (states[left], states[right]) {
+        (PhysicalModifierState::Held, _) | (_, PhysicalModifierState::Held) => Some(true),
+        (PhysicalModifierState::Released, PhysicalModifierState::Released) => Some(false),
+        _ => None,
+    }
+}
+
+/// Prefer hardware-only edges over the aggregate hook snapshot when a mouse
+/// action itself holds the same modifier. Unknown sides retain the original
+/// snapshot-minus-synthetic fallback used before the first physical edge.
+pub(super) fn physical_mouse_modifiers(
+    snapshot: KeyModifiers,
+    synthetic: KeyModifiers,
+) -> KeyModifiers {
+    let states = PHYSICAL_MODIFIER_STATE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    physical_mouse_modifiers_from(*states, snapshot, synthetic)
+}
+
+fn physical_mouse_modifiers_from(
+    states: [PhysicalModifierState; 8],
+    snapshot: KeyModifiers,
+    synthetic: KeyModifiers,
+) -> KeyModifiers {
+    let resolve = |left: usize, right: usize, present: bool, posted: bool| {
+        observed_pair(states, left, right).unwrap_or(present && !posted)
+    };
+    KeyModifiers {
+        control: resolve(0, 1, snapshot.control, synthetic.control),
+        shift: resolve(2, 3, snapshot.shift, synthetic.shift),
+        option: resolve(4, 5, snapshot.option, synthetic.option),
+        command: resolve(6, 7, snapshot.command, synthetic.command),
+    }
+}
 /// One key as [`key_input`] posts it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Key {
@@ -170,6 +376,9 @@ fn is_extended_key(vk: u16) -> bool {
             | VK_INSERT
             | VK_DELETE
             | VK_LWIN
+            | VK_RWIN
+            | VK_RCONTROL
+            | VK_RMENU
             | VK_DIVIDE
     )
 }
@@ -371,9 +580,9 @@ pub(super) fn post_mouse_edge(button: MouseButton, phase: KeyPhase) {
 fn post_vk(vk: u16, modifiers: &[u16]) {
     let layout = ForegroundLayout::current();
     let key = Key::for_vk(vk, layout);
-    super::with_held_output(|held| {
-        let down = ModifiersDown::current(held);
-        send_inputs(&chord_inputs(key, modifiers, layout, &down));
+    with_output_guard(|| {
+        let down = ModifiersDown::current();
+        send_inputs_batch(&chord_inputs(key, modifiers, layout, &down));
     });
 }
 
@@ -424,15 +633,14 @@ impl ModifiersDown {
     /// follows the calling thread's input queue, and the thread that taps a
     /// chord owns no window.
     ///
-    /// It takes the held-chord owners, so only a caller under the lock that
-    /// orders held-chord edges can read it. Send the chord under that same
-    /// lock: a held chord that ended between the read and the send would
-    /// leave its modifier out of the chord and up on the system.
-    fn current(_held: &HeldOutput) -> Self {
+    /// Call only while holding the held-output guard, either for this batch
+    /// or for the surrounding masked action.
+    fn current() -> Self {
+        let masked = super::output_modifier_mask();
         Self(
             [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN]
                 .into_iter()
-                .filter(|&vk| modifier_down(vk))
+                .filter(|&vk| modifier_down(vk) && !modifier_is_masked(vk, masked))
                 .collect(),
         )
     }
@@ -457,8 +665,8 @@ impl ModifiersDown {
 
 /// The held-chord modifiers down right now, as [`ModifiersDown::current`]
 /// reads them. A hold that takes one of them posts neither of its edges.
-pub(super) fn held_modifiers_down(held: &HeldOutput) -> Vec<HeldKey> {
-    ModifiersDown::current(held).held_keys()
+pub(super) fn held_modifiers_down(_held: &HeldOutput) -> Vec<HeldKey> {
+    ModifiersDown::current().held_keys()
 }
 
 /// Whether the chord modifier `vk` is down. `VK_CONTROL`, `VK_SHIFT` and
@@ -470,6 +678,44 @@ fn modifier_down(vk: u16) -> bool {
         return async_key_down(VK_LWIN) || async_key_down(VK_RWIN);
     }
     async_key_down(vk)
+}
+
+fn modifier_is_masked(vk: u16, mask: Option<KeyModifiers>) -> bool {
+    let Some(mask) = mask else { return false };
+    match vk {
+        VK_CONTROL => mask.control,
+        VK_SHIFT => mask.shift,
+        VK_MENU => mask.option,
+        VK_LWIN => mask.command,
+        _ => false,
+    }
+}
+
+fn masked_modifier_keys(mask: KeyModifiers) -> Vec<Key> {
+    let layout = ForegroundLayout::current();
+    masked_modifier_keys_from(mask, layout, physical_modifier_down)
+}
+
+fn masked_modifier_keys_from(
+    mask: KeyModifiers,
+    layout: ForegroundLayout,
+    is_down: impl Fn(u16) -> bool,
+) -> Vec<Key> {
+    [
+        (mask.control, VK_LCONTROL),
+        (mask.control, VK_RCONTROL),
+        (mask.shift, VK_LSHIFT),
+        (mask.shift, VK_RSHIFT),
+        (mask.option, VK_LMENU),
+        (mask.option, VK_RMENU),
+        (mask.command, VK_LWIN),
+        (mask.command, VK_RWIN),
+    ]
+    .into_iter()
+    .filter(|(masked, vk)| *masked && is_down(*vk))
+    .map(|(_, vk)| vk)
+    .map(|vk| Key::for_vk(vk, layout))
+    .collect()
 }
 
 fn async_key_down(vk: u16) -> bool {
@@ -520,9 +766,9 @@ pub(super) fn post_scroll(delta: ScrollDelta) {
 
 pub(super) fn press_combo(combo: &KeyCombo) {
     let layout = ForegroundLayout::current();
-    let sent = super::with_held_output(|held| {
-        let inputs = combo_inputs(combo, layout, &ModifiersDown::current(held))?;
-        send_inputs(&inputs);
+    let sent = with_output_guard(|| {
+        let inputs = combo_inputs(combo, layout, &ModifiersDown::current())?;
+        send_inputs_batch(&inputs);
         Some(())
     });
     if sent.is_none() {
@@ -577,7 +823,7 @@ pub(super) fn hold_keys(keys: &[HeldKey], phase: KeyPhase) {
     if key_up {
         inputs.reverse();
     }
-    send_inputs(&inputs);
+    send_inputs_batch(&inputs);
 }
 
 /// The key a held chord posts for `key` under `layout`.
@@ -611,7 +857,74 @@ fn modifier_vk(key: HeldKey) -> Option<u16> {
     }
 }
 
+/// Keep the trigger modifiers released through one output action. A click's
+/// down and up edges share this scope; workflow input steps each get their
+/// own scope so delays and scripts cannot block held-key transitions.
+/// The outer guard prevents a held chord from changing while the mask is up.
+pub(super) fn with_masked_output_scope<R>(mask: KeyModifiers, action: impl FnOnce() -> R) -> R {
+    if MASK_SCOPE.with(|state| state.borrow().is_active()) {
+        run_masked_output_scope(mask, action)
+    } else {
+        super::with_held_output(|_| run_masked_output_scope(mask, action))
+    }
+}
+
+struct RestoreMask {
+    keys: Vec<Key>,
+}
+
+impl Drop for RestoreMask {
+    fn drop(&mut self) {
+        if let Ok(input_size) = i32::try_from(size_of::<INPUT>()) {
+            send_modifier_recovery(&self.keys, true, input_size);
+            // Catch a physical release that arrived during restoration.
+            send_modifier_recovery(&self.keys, false, input_size);
+        }
+        if !MASK_SCOPE.with(|state| state.borrow_mut().exit(&self.keys)) {
+            tracing::error!("unmatched Windows output mask scope exit");
+        }
+    }
+}
+
+fn run_masked_output_scope<R>(mask: KeyModifiers, action: impl FnOnce() -> R) -> R {
+    let keys = MASK_SCOPE.with(|state| state.borrow_mut().enter(masked_modifier_keys(mask)));
+    let restore = RestoreMask { keys };
+    send_inputs_batch(&mask_release_inputs(&restore.keys));
+    action()
+}
+
+fn mask_release_inputs(keys: &[Key]) -> Vec<INPUT> {
+    let mut inputs = Vec::with_capacity(keys.len() + 2);
+    if keys
+        .iter()
+        .any(|key| matches!(key.vk, VK_LMENU | VK_RMENU | VK_LWIN | VK_RWIN))
+    {
+        inputs.extend(menu_mask_inputs());
+    }
+    inputs.extend(keys.iter().rev().map(|&key| key_input(key, true)));
+    inputs
+}
+
 fn send_inputs(inputs: &[INPUT]) {
+    send_inputs_batch(inputs);
+}
+
+/// Keyboard callers need the held-output guard while reading the key state
+/// and posting a chord. A masked action already holds it for its whole scope.
+fn with_output_guard<R>(post: impl FnOnce() -> R) -> R {
+    if MASK_SCOPE.with(|state| state.borrow().is_active()) {
+        post()
+    } else {
+        super::with_held_output(|_| post())
+    }
+}
+
+fn send_inputs_batch(inputs: &[INPUT]) {
+    if inputs.is_empty() {
+        return;
+    }
+    // SendInput inserts each batch serially into the input stream. Masked
+    // actions release their trigger keys before reaching this sender.
     let Ok(input_count) = u32::try_from(inputs.len()) else {
         tracing::warn!(
             requested = inputs.len(),
@@ -631,6 +944,61 @@ fn send_inputs(inputs: &[INPUT]) {
             sent,
             "SendInput accepted fewer events than requested"
         );
+    }
+}
+
+fn menu_mask_inputs() -> [INPUT; 2] {
+    let key = Key::plain(VK_MENU_MASK);
+    [key_input(key, false), key_input(key, true)]
+}
+
+fn modifier_recovery_inputs(
+    keys: &[Key],
+    restore_held: bool,
+    still_down: impl Fn(u16) -> bool,
+) -> Vec<INPUT> {
+    let mut held = Vec::new();
+    let mut released = Vec::new();
+    for &key in keys {
+        if still_down(key.vk) {
+            if restore_held {
+                held.push(key_input(key, false));
+            }
+        } else {
+            released.push(key_input(key, true));
+        }
+    }
+    if held.is_empty() && released.is_empty() {
+        return Vec::new();
+    }
+    let mask_menu = keys
+        .iter()
+        .any(|key| matches!(key.vk, VK_LMENU | VK_RMENU | VK_LWIN | VK_RWIN));
+    let mut recovery = held;
+    if mask_menu {
+        recovery.extend(menu_mask_inputs());
+    }
+    recovery.extend(released);
+    recovery
+}
+
+fn send_modifier_recovery(keys: &[Key], restore_held: bool, input_size: i32) {
+    // After our own up/down batch, GetAsyncKeyState reflects injected edges.
+    // A side the hook has not observed yet keeps its pre-batch held state.
+    let recovery = modifier_recovery_inputs(keys, restore_held, |vk| {
+        observed_physical_modifier_down(vk).unwrap_or(true)
+    });
+    if recovery.is_empty() {
+        return;
+    }
+    let Ok(count) = u32::try_from(recovery.len()) else {
+        tracing::warn!("masked modifier recovery batch is too large");
+        return;
+    };
+    // SAFETY: `recovery` is initialized INPUT data, just like the main batch.
+    let sent = unsafe { SendInput(count, recovery.as_ptr(), input_size) };
+    if sent != count {
+        tracing::warn!(sent, count, "could not reconcile masked modifier state");
     }
 }
 
@@ -680,6 +1048,7 @@ mod tests {
     use std::sync::Mutex;
 
     use openlogi_core::binding::{KeyCombo, KeyboardUsage, Shortcut};
+    use openlogi_core::config::KeyModifiers;
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -691,11 +1060,12 @@ mod tests {
     use super::{
         ForegroundLayout, HeldKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
         KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, ModifiersDown, VK_BROWSER_BACK,
-        VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_INSERT, VK_LEFT,
-        VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT,
-        VK_PRIOR, VK_RIGHT, VK_SHIFT, VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE,
-        VK_VOLUME_UP, chord_inputs, combo, combo_inputs, held_key, is_extended_key, key_input,
-        send_inputs, shell_command,
+        VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_INSERT,
+        VK_LCONTROL, VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
+        VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_PRIOR, VK_RCONTROL, VK_RIGHT, VK_RMENU, VK_SHIFT,
+        VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP, chord_inputs, combo,
+        combo_inputs, held_key, is_extended_key, key_input, mask_release_inputs, send_inputs,
+        shell_command,
     };
 
     fn usage(label: &str) -> KeyboardUsage {
@@ -872,6 +1242,220 @@ mod tests {
             let ki = unsafe { key_input(expected, false).Anonymous.ki };
             assert_eq!(ki.dwFlags & KEYEVENTF_EXTENDEDKEY, 0);
         }
+    }
+
+    #[test]
+    fn right_hand_modifier_edges_keep_their_side_and_extended_prefix() {
+        let layout = ForegroundLayout::current();
+        for vk in [VK_RCONTROL, VK_RMENU] {
+            let key = Key::for_vk(vk, layout);
+            assert!(key.extended, "{vk:#x} needs its E0 prefix");
+            assert_ne!(key.scan, 0, "{vk:#x} needs a scan code");
+            // SAFETY: `key_input` fully initializes the keyboard union arm.
+            let down = unsafe { key_input(key, false).Anonymous.ki };
+            assert_eq!(down.wVk, vk);
+            assert_ne!(down.dwFlags & KEYEVENTF_EXTENDEDKEY, 0);
+        }
+    }
+
+    #[test]
+    fn masked_action_releases_both_control_keys_and_restores_them_afterward() {
+        let layout = ForegroundLayout::current();
+        let keys = [
+            Key::for_vk(VK_LCONTROL, layout),
+            Key::for_vk(VK_RCONTROL, layout),
+        ];
+        let release = mask_release_inputs(&keys);
+        let restore = super::modifier_recovery_inputs(&keys, true, |_| true);
+        assert_eq!(edges(&release), [(VK_RCONTROL, true), (VK_LCONTROL, true)]);
+        assert_eq!(
+            edges(&restore),
+            [(VK_LCONTROL, false), (VK_RCONTROL, false)]
+        );
+    }
+
+    #[test]
+    fn multi_modifier_mask_releases_both_held_sides() {
+        let mask = KeyModifiers {
+            shift: true,
+            command: true,
+            ..KeyModifiers::default()
+        };
+        let keys = super::masked_modifier_keys_from(mask, ForegroundLayout::current(), |vk| {
+            matches!(vk, VK_RSHIFT | VK_LWIN)
+        });
+        assert_eq!(
+            keys.iter().map(|key| key.vk).collect::<Vec<_>>(),
+            [VK_RSHIFT, VK_LWIN]
+        );
+        assert!(super::modifier_is_masked(VK_SHIFT, Some(mask)));
+        assert!(super::modifier_is_masked(VK_LWIN, Some(mask)));
+        assert!(!super::modifier_is_masked(VK_CONTROL, Some(mask)));
+    }
+
+    #[test]
+    fn restored_alt_has_a_menu_mask_before_the_physical_release() {
+        let keys = [Key::for_vk(super::VK_LMENU, ForegroundLayout::current())];
+        let release = mask_release_inputs(&keys);
+        let restore = super::modifier_recovery_inputs(&keys, true, |_| true);
+        assert_eq!(release.len(), 3);
+        assert_eq!(restore.len(), 3);
+        let vks = release
+            .iter()
+            .chain(restore.iter())
+            .map(|input| {
+                // SAFETY: every input was initialized by `key_input`.
+                unsafe { input.Anonymous.ki.wVk }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            vks,
+            [
+                super::VK_MENU_MASK,
+                super::VK_MENU_MASK,
+                super::VK_LMENU,
+                super::VK_LMENU,
+                super::VK_MENU_MASK,
+                super::VK_MENU_MASK
+            ]
+        );
+        // SAFETY: these slots were initialized by `key_input`.
+        let alt_up = unsafe { release[2].Anonymous.ki };
+        // SAFETY: these slots were initialized by `key_input`.
+        let alt_down = unsafe { restore[0].Anonymous.ki };
+        // SAFETY: these slots were initialized by `key_input`.
+        let mask_up = unsafe { restore[2].Anonymous.ki };
+        assert_ne!(alt_up.dwFlags & KEYEVENTF_KEYUP, 0);
+        assert_eq!(alt_down.dwFlags & KEYEVENTF_KEYUP, 0);
+        assert_ne!(mask_up.dwFlags & KEYEVENTF_KEYUP, 0);
+    }
+
+    #[test]
+    fn released_modifier_is_not_restored_after_an_action() {
+        let layout = ForegroundLayout::current();
+        let keys = [
+            Key::for_vk(VK_LCONTROL, layout),
+            Key::for_vk(VK_RSHIFT, layout),
+        ];
+        let recovery = super::modifier_recovery_inputs(&keys, false, |vk| vk == VK_RSHIFT);
+        assert_eq!(recovery.len(), 1);
+        // SAFETY: recovery contains a keyboard input for the released Ctrl.
+        let ctrl = unsafe { recovery[0].Anonymous.ki };
+        assert_eq!(ctrl.wVk, VK_LCONTROL);
+        assert_ne!(ctrl.dwFlags & KEYEVENTF_KEYUP, 0);
+        let partial = super::modifier_recovery_inputs(&keys, true, |vk| vk == VK_RSHIFT);
+        assert_eq!(partial.len(), 2);
+        // SAFETY: the first recovery input restores the still-held Shift.
+        let shift = unsafe { partial[0].Anonymous.ki };
+        assert_eq!(shift.wVk, VK_RSHIFT);
+        assert_eq!(shift.dwFlags & KEYEVENTF_KEYUP, 0);
+    }
+
+    #[test]
+    fn physical_modifier_edges_track_sides_without_injected_state() {
+        assert_eq!(
+            super::physical_modifier_side(u32::from(VK_CONTROL), 0x1d, true),
+            Some(VK_RCONTROL)
+        );
+        assert_eq!(
+            super::physical_modifier_side(u32::from(VK_SHIFT), 0x36, false),
+            Some(VK_RSHIFT)
+        );
+        assert_eq!(
+            super::physical_modifier_side(u32::from(VK_MENU), 0x38, false),
+            Some(super::VK_LMENU)
+        );
+        assert_eq!(super::physical_modifier_side(0x41, 0x1e, false), None);
+        let unknown = super::PhysicalModifierState::Unknown;
+        assert_eq!(unknown.down(), None);
+        let down = super::PhysicalModifierState::from_edge(true);
+        assert_eq!(down.down(), Some(true));
+        let up = super::PhysicalModifierState::from_edge(false);
+        assert_eq!(up.down(), Some(false));
+        assert_eq!(
+            super::PhysicalModifierState::from_edge(true).down(),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn physical_and_synthetic_modifier_boundary() {
+        let mut states = [super::PhysicalModifierState::Unknown; 8];
+        let snapshot = KeyModifiers {
+            control: true,
+            option: true,
+            ..KeyModifiers::default()
+        };
+        let synthetic = KeyModifiers {
+            control: true,
+            ..KeyModifiers::default()
+        };
+        let resolve = |states: [super::PhysicalModifierState; 8]| {
+            super::physical_mouse_modifiers_from(states, snapshot, synthetic)
+        };
+        assert!(
+            !resolve(states).control,
+            "an unobserved synthetic hold is ignored"
+        );
+        assert!(
+            resolve(states).option,
+            "an ordinary physical Alt still wins"
+        );
+        states[1] = super::PhysicalModifierState::Held;
+        assert!(
+            resolve(states).control,
+            "a real right Ctrl survives the synthetic hold"
+        );
+        states[1] = super::PhysicalModifierState::Released;
+        states[0] = super::PhysicalModifierState::Released;
+        assert!(
+            !resolve(states).control,
+            "physical release wins over the hook snapshot"
+        );
+    }
+
+    #[test]
+    fn masked_output_hold_transition_boundary() {
+        // A held transition takes this same lock. Check it stays held for the
+        // entire masked body without relying on thread scheduling or sleeps.
+        super::with_masked_output_scope(KeyModifiers::default(), || {
+            assert!(matches!(
+                super::super::HELD_OUTPUT.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+            super::with_output_guard(|| {
+                assert!(matches!(
+                    super::super::HELD_OUTPUT.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ));
+            });
+        });
+    }
+
+    #[test]
+    fn mask_scope_transition_boundary() {
+        let layout = ForegroundLayout::current();
+        let control = Key::for_vk(VK_LCONTROL, layout);
+        let shift = Key::for_vk(VK_SHIFT, layout);
+        let mut state = super::MaskScopeState::Inactive;
+
+        assert!(!state.exit(&[]), "an inactive scope cannot exit");
+        let outer = state.enter(vec![control]);
+        assert_eq!(outer, [control]);
+        let inner = state.enter(vec![control, shift]);
+        assert_eq!(inner, [shift], "nested entry releases only new keys");
+        assert!(!state.exit(&outer), "an out-of-order exit is rejected");
+        assert!(state.is_active());
+        assert!(state.exit(&inner));
+        assert!(state.is_active(), "the outer scope still owns Control");
+
+        let repeated = state.enter(vec![control]);
+        assert!(repeated.is_empty(), "an empty nested frame still exists");
+        assert!(state.exit(&repeated));
+        assert!(state.is_active());
+        assert!(state.exit(&outer));
+        assert!(!state.is_active());
+        assert!(!state.exit(&outer), "an unmatched exit changes nothing");
     }
 
     /// Every edge of a tapped chord carries the scan code of its key: the

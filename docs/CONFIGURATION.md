@@ -56,6 +56,8 @@ v10 adds the per-device `disabled_keys` policy. Older readers reject a v10
 header before parsing its fields. A v9 file without the policy still loads.
 v11 adds the `[flow]` section. Older readers reject a v11 header before
 parsing its fields. A v10 file without the section loads with Flow disabled.
+`modifier_bindings` is an optional per-device table and needs no version bump.
+A build that predates it refuses a file containing it as an unknown field.
 
 ## Shape
 
@@ -709,9 +711,54 @@ from other devices: hold it on the mouse, type on the keyboard, and the
 keystroke arrives modified. Combine modifiers with `+`, as in `HoldModifier =
 "Ctrl+Shift"`, using the chord modifier names above.
 
-On macOS the held modifier composes through the virtual HID keyboard that
-release builds type synthesized keys on: a modifier it holds is part of the
-hardware modifier state, exactly like one held on a real keyboard. Builds
+On macOS and Windows, `modifier_bindings` gives a mouse button a different
+action while the corresponding keyboard modifier is held. Its subtable names
+are `shift`, `control`, `option`, and `command`. In the Buttons inspector, select a
+mouse button, choose **Add modifier action**, choose the action, then choose
+Shift, Control, Option, or Command. On Windows, `option` means Alt;
+the Windows-key layer is withheld until its Start-menu and reserved-shortcut
+behavior can be tested on hardware. Existing
+modifier actions appear as editable rows. A normal mouse-button press fires
+the selected action; the plain action remains independent.
+Mouse-click actions on a modifier layer send one click on press. Explicit
+Hold actions keep their usual button-held lifetime.
+For a one-shot modifier action, synthesized clicks, scrolls, and shortcuts
+omit every physical modifier held when the button was pressed. A shortcut's
+own recorded modifiers still apply.
+The action picker includes **Record** for custom keyboard shortcuts; no
+zoom-specific action is needed. For example, this assigns Option + Back to
+Copy while plain Back keeps its own action:
+
+```toml
+[devices."<physical-key>".modifier_bindings.option]
+Back = "Copy"
+```
+
+If multiple configured modifiers are held for the same button, precedence is
+Command, Control, Option, then Shift.
+
+The Buttons inspector creates a modifier action in four steps. This example
+adds Option + Back as Middle Click while keeping plain Back as Escape:
+
+1. Select the mouse button.
+
+   ![Back selected with its current and modifier actions](images/mouse-modifier-step-1-button.png)
+
+2. Choose **Add modifier action**, then select an action from the picker.
+
+   ![Action picker open after adding a modifier action](images/mouse-modifier-step-2-action.png)
+
+3. Choose the modifier key for that action.
+
+   ![Option offered for the selected Middle Click action](images/mouse-modifier-step-3-modifier.png)
+
+4. The new action appears alongside the plain action and other modifier actions.
+
+   ![Option plus Back assigned to Middle Click](images/mouse-modifier-step-4-complete.png)
+
+For `HoldModifier`, on macOS the held modifier composes through the virtual HID
+keyboard that release builds type synthesized keys on: a modifier it holds is
+part of the hardware modifier state, exactly like one held on a real keyboard. Builds
 without that keyboard, such as local and development builds, post keys as
 `CGEvent`s instead. There the modifier is still held, so menus switch to their
 alternate items, but keys typed on another keyboard do not pick it up, as with

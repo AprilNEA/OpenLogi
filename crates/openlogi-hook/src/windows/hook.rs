@@ -24,12 +24,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
-    GetWindowThreadProcessId, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG,
-    MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
-    TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
+    GetWindowThreadProcessId, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED,
+    LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
 };
 
 use openlogi_core::config::FunctionKey;
@@ -301,6 +301,7 @@ fn hook_thread(
         return;
     }
 
+    openlogi_inject::reset_physical_modifier_keys();
     // SAFETY: same contract as the mouse hook above, with `keyboard_proc` as
     // the HOOKPROC — the documented usage for WH_KEYBOARD_LL.
     let keyboard_hook = unsafe {
@@ -349,6 +350,7 @@ fn hook_thread(
         UnhookWindowsHookEx(keyboard_hook);
         UnhookWindowsHookEx(mouse_hook);
     }
+    openlogi_inject::reset_physical_modifier_keys();
     if let Some(error) = failure {
         tracing::error!(error, "Windows hook message loop failed");
     }
@@ -574,6 +576,21 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
     let Some(data) = (unsafe { key_hook_data(lparam) }) else {
         return call_next(code, wparam, lparam);
     };
+    if data.flags & LLKHF_INJECTED == 0 {
+        let pressed = match u32::try_from(wparam) {
+            Ok(WM_KEYDOWN | WM_SYSKEYDOWN) => Some(true),
+            Ok(WM_KEYUP | WM_SYSKEYUP) => Some(false),
+            _ => None,
+        };
+        if let Some(pressed) = pressed {
+            openlogi_inject::observe_physical_modifier_key(
+                data.vkCode,
+                data.scanCode,
+                data.flags & LLKHF_EXTENDED != 0,
+                pressed,
+            );
+        }
+    }
     let Some(event) = translate_key(wparam, data, current_modifiers) else {
         return call_next(code, wparam, lparam);
     };
@@ -655,7 +672,7 @@ fn mac_keycode(vk: u32) -> Option<u16> {
 
 /// Snapshot the modifier state via `GetAsyncKeyState` — `WH_KEYBOARD_LL`
 /// events carry no modifier flags of their own.
-fn current_modifiers() -> KeyModifiers {
+pub(crate) fn current_modifiers() -> KeyModifiers {
     KeyModifiers {
         shift: key_held(VK_SHIFT),
         control: key_held(VK_CONTROL),
