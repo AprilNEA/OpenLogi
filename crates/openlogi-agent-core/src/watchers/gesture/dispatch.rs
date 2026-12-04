@@ -6,11 +6,14 @@ use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU8;
 use std::time::Instant;
 
-use openlogi_core::binding::{Action, Binding, ButtonId, HeldWheel, default_binding};
+use openlogi_core::binding::{
+    Action, Binding, ButtonId, Effect, GestureDirection, HeldWheel, NativeAction, default_binding,
+};
 use openlogi_core::config::ThumbwheelSensitivity;
 use openlogi_core::scroll::ScrollDelta;
 use openlogi_hid::CapturedInput;
 use openlogi_hid::thumbwheel::WheelResolution;
+use openlogi_inject::{DockPan, PanAxis};
 use tracing::debug;
 
 use self::wheel::{ScrollScale, WheelAccumulators, WheelOutput, WheelRotation};
@@ -18,6 +21,26 @@ use super::GestureOutputs;
 use crate::capture_plan::DispatchPlan;
 use crate::runtime::hook::SharedHookMaps;
 use crate::runtime::{HidppSessionId, PointerPress, PressToken};
+
+/// The Dock pan a committed swipe drives instead of firing once: a swipe bound
+/// to a desktop or Mission Control action follows the hand along that
+/// action's own axis. A swipe across it (Up bound to Next Desktop, say) runs
+/// the action, so the pan never stands in for a different one.
+pub(super) fn pan_axis(action: &Action, direction: GestureDirection) -> Option<PanAxis> {
+    let axis = match action.effect() {
+        Effect::Native(NativeAction::PreviousDesktop | NativeAction::NextDesktop) => {
+            PanAxis::Spaces
+        }
+        Effect::Native(NativeAction::MissionControl | NativeAction::AppExpose) => PanAxis::Mission,
+        _ => return None,
+    };
+    let along = match direction {
+        GestureDirection::Left | GestureDirection::Right => PanAxis::Spaces,
+        GestureDirection::Up | GestureDirection::Down => PanAxis::Mission,
+        GestureDirection::Click => return None,
+    };
+    (axis == along).then_some(axis)
+}
 
 /// Effective thumb-wheel configuration whose continuity is tied to one
 /// dispatch plan. A binding or sensitivity update clears accumulated state
@@ -104,6 +127,8 @@ pub(super) struct InputDispatcher {
     wheels: SessionWheels,
     held_presses: HeldPresses,
     shift_held: HeldShift,
+    /// Live Dock pans, one per held gesture button.
+    pans: Vec<(HidppSessionId, ButtonId, DockPan)>,
 }
 
 impl InputDispatcher {
@@ -115,6 +140,7 @@ impl InputDispatcher {
             wheels: SessionWheels::default(),
             held_presses: HeldPresses::default(),
             shift_held: HeldShift::default(),
+            pans: Vec::new(),
         }
     }
 
@@ -125,6 +151,69 @@ impl InputDispatcher {
     }
 
     /// Cancel every input lifecycle retained for one capture session.
+    /// The capture session is gone: also end its pans, no release will arrive.
+    pub(super) fn retire_session(&mut self, session: &HidppSessionId) {
+        self.cancel_session(session);
+        self.pans.retain(|(candidate, ..)| candidate != session);
+    }
+
+    /// Whether `button` on `session` is driving a pan.
+    fn pan_index(&self, session: &HidppSessionId, button: ButtonId) -> Option<usize> {
+        self.pans
+            .iter()
+            .position(|(s, b, _)| s == session && *b == button)
+    }
+
+    /// A committed swipe of `button`: start a pan for a desktop or Mission
+    /// Control binding, or fire the bound action while the press lives.
+    fn dispatch_gesture(
+        &mut self,
+        session: &HidppSessionId,
+        plan: &DispatchPlan,
+        button: ButtonId,
+        direction: GestureDirection,
+    ) {
+        let key = plan.config_key.as_str();
+        // A pan owns the rest of its hold: later commits of the same hold are
+        // just the hand still moving.
+        if self.pan_index(session, button).is_some() {
+            return;
+        }
+        let action = plan
+            .gesture_bindings
+            .get(&button)
+            .or_else(|| plan.side_gesture_bindings.get(&button))
+            .and_then(|map| map.get(&direction));
+        // A pan holds no output, so it needs no live press: a press a context
+        // change ended must not leave the hold unable to pan.
+        if let Some(axis) = action.and_then(|action| pan_axis(action, direction))
+            && let Some(pan) = DockPan::begin(axis, plan.pan)
+        {
+            debug!(key, %button, ?direction, ?axis, "gesture → pan");
+            self.pans.push((session.clone(), button, pan));
+            return;
+        }
+        let Some(press) = self.held_presses.get(session, button) else {
+            debug!(key, %button, ?direction, "gesture from a canceled button lifecycle — ignored");
+            return;
+        };
+        let Some(action) = action else {
+            debug!(key, %button, ?direction, "gesture with no binding — ignored");
+            return;
+        };
+        debug!(key, %button, ?direction, action = %action.label(), "gesture → action");
+        if !self
+            .outputs
+            .actions
+            .try_dispatch_while_pressed(press, action)
+        {
+            debug!(key, %button, ?direction, "gesture press no longer active — ignored");
+        }
+    }
+
+    /// Cancel every input lifecycle retained for one capture session. Live
+    /// pans survive: a plan change (a per-app profile switching as the Dock
+    /// crosses into another Space) must not abort a pan in progress.
     pub(super) fn cancel_session(&mut self, session: &HidppSessionId) {
         self.outputs.cancel_session(session);
         self.wheels.cancel_session(session);
@@ -206,26 +295,11 @@ impl InputDispatcher {
         let key = session.device_key();
         match input {
             CapturedInput::Gesture(button, direction) => {
-                let Some(press) = self.held_presses.get(session, button) else {
-                    debug!(key, %button, ?direction, "gesture from a canceled button lifecycle — ignored");
-                    return;
-                };
-                if let Some(action) = plan
-                    .gesture_bindings
-                    .get(&button)
-                    .or_else(|| plan.side_gesture_bindings.get(&button))
-                    .and_then(|map| map.get(&direction))
-                {
-                    debug!(key, %button, ?direction, action = %action.label(), "gesture → action");
-                    if !self
-                        .outputs
-                        .actions
-                        .try_dispatch_while_pressed(press, action)
-                    {
-                        debug!(key, %button, ?direction, "gesture press no longer active — ignored");
-                    }
-                } else {
-                    debug!(key, %button, ?direction, "gesture with no binding — ignored");
+                self.dispatch_gesture(session, plan, button, direction);
+            }
+            CapturedInput::GestureMotion { button, dx, dy } => {
+                if let Some(at) = self.pan_index(session, button) {
+                    self.pans[at].2.push(dx, dy);
                 }
             }
             CapturedInput::ButtonDown(button) => {
@@ -257,6 +331,9 @@ impl InputDispatcher {
                 }
             }
             CapturedInput::ButtonUp(button) => {
+                if let Some(at) = self.pan_index(session, button) {
+                    self.pans.swap_remove(at).2.end();
+                }
                 if self.end_gshift(session, button) {
                     return;
                 }

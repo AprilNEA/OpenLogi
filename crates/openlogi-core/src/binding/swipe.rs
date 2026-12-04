@@ -118,6 +118,9 @@ pub struct SwipeAccumulator {
     repeat_cross: i32,
     /// When the last motion arrived, to detect the pause that ends a stroke.
     moved_at: Option<Instant>,
+    /// The travel that made the hold's first commit, for a consumer that
+    /// follows the hand from where the commit happened.
+    commit_travel: (i32, i32),
 }
 
 impl SwipeAccumulator {
@@ -131,6 +134,7 @@ impl SwipeAccumulator {
         self.repeat = 0;
         self.repeat_cross = 0;
         self.moved_at = None;
+        self.commit_travel = (0, 0);
     }
 
     /// Whether a hold is in progress (between [`Self::begin`] and [`Self::end`]),
@@ -233,6 +237,9 @@ impl SwipeAccumulator {
             .held_since
             .is_some_and(|t| t.elapsed() >= GESTURE_HOLD_FOR_SWIPE);
         if held_long_enough && let Some(dir) = detect_swipe(self.dx, self.dy) {
+            if !self.fired {
+                self.commit_travel = (self.dx, self.dy);
+            }
             self.fired = true;
             self.last = Some(dir);
             self.repeat = 0;
@@ -242,6 +249,18 @@ impl SwipeAccumulator {
             return Some(dir);
         }
         None
+    }
+
+    /// Whether this hold has committed a direction.
+    #[must_use]
+    pub fn is_committed(&self) -> bool {
+        self.fired
+    }
+
+    /// The travel that made this hold's first commit.
+    #[must_use]
+    pub fn commit_travel(&self) -> (i32, i32) {
+        self.commit_travel
     }
 
     /// End the current hold. Returns `true` when an in-progress hold ended

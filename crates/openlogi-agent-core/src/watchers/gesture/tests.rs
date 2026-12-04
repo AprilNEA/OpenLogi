@@ -1032,3 +1032,32 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
     scroll.shutdown();
     actions.shutdown();
 }
+
+#[test]
+fn only_desktop_and_mission_control_gestures_pan_along_the_hand_axis() {
+    use openlogi_core::binding::{Action, GestureDirection};
+    use openlogi_inject::PanAxis;
+
+    use super::dispatch::pan_axis;
+
+    assert_eq!(
+        pan_axis(&Action::NextDesktop, GestureDirection::Left),
+        Some(PanAxis::Spaces)
+    );
+    assert_eq!(
+        pan_axis(&Action::MissionControl, GestureDirection::Up),
+        Some(PanAxis::Mission)
+    );
+    assert_eq!(
+        pan_axis(&Action::MissionControl, GestureDirection::Click),
+        None
+    );
+    assert_eq!(pan_axis(&Action::Copy, GestureDirection::Left), None);
+    // A swipe across its action's axis runs the action instead of panning
+    // the other gesture.
+    assert_eq!(pan_axis(&Action::NextDesktop, GestureDirection::Up), None);
+    assert_eq!(
+        pan_axis(&Action::MissionControl, GestureDirection::Right),
+        None
+    );
+}

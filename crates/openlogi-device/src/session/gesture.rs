@@ -65,6 +65,16 @@ pub enum CapturedInput {
     /// tagged with the source control so dispatch resolves it against that
     /// button's own direction map.
     Gesture(ButtonId, GestureDirection),
+    /// Raw-XY travel of a gesture hold that has committed a swipe: the travel
+    /// that made the first commit, then each later report.
+    GestureMotion {
+        /// The gesture source the hold dispatches as.
+        button: ButtonId,
+        /// Raw-XY delta (`+x` right).
+        dx: i32,
+        /// Raw-XY delta (`+y` down).
+        dy: i32,
+    },
     /// A diverted button's physical down edge.
     ButtonDown(ButtonId),
     /// Thumb-wheel rotation to re-synthesise on the configured scroll axis.

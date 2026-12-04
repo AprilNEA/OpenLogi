@@ -15,7 +15,9 @@ use openlogi_core::binding::{
     Action, Binding, ButtonId, GamingLayout, GestureDirection, default_binding,
 };
 use openlogi_core::bindings::{button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for};
-use openlogi_core::config::{Config, MomentumScrolling, OnboardMemory, ThumbwheelSensitivity};
+use openlogi_core::config::{
+    Config, MomentumScrolling, OnboardMemory, PanTuning, ThumbwheelSensitivity,
+};
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::DeviceRoute;
 use openlogi_hid::reprog_controls::DPI_MODE_SHIFT_CIDS;
@@ -87,6 +89,8 @@ pub struct DispatchPlan {
     pub(crate) pointer: Option<PointerSelection>,
     /// Bindings used while G-Shift is held.
     pub shift_bindings: BTreeMap<ButtonId, Binding>,
+    /// App-wide speeds and thresholds of the Dock pan a gesture drives.
+    pub pan: PanTuning,
 }
 
 /// One device's independently versioned hardware target and dispatch plan.
@@ -446,6 +450,7 @@ pub fn plan_for_device(
             momentum: config.momentum_scrolling(config_key),
             pointer: None,
             shift_bindings: shift_bindings_for(config, config_key),
+            pan: config.app_settings.pan,
         },
     }
 }

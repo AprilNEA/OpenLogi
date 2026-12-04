@@ -641,6 +641,14 @@ fn a_side_gesture_button_uses_its_hidpp_raw_xy() {
     );
     assert_eq!(
         rx.try_recv(),
+        Ok(CapturedInput::GestureMotion {
+            button: ButtonId::Forward,
+            dx: -120,
+            dy: 5
+        })
+    );
+    assert_eq!(
+        rx.try_recv(),
         Ok(CapturedInput::ButtonUp(ButtonId::Forward))
     );
     assert!(
@@ -709,6 +717,14 @@ fn a_dpi_gesture_button_uses_the_shared_raw_xy_path() {
             ButtonId::DpiToggle,
             GestureDirection::Up
         ))
+    );
+    assert_eq!(
+        rx.try_recv(),
+        Ok(CapturedInput::GestureMotion {
+            button: ButtonId::DpiToggle,
+            dx: 5,
+            dy: -120
+        })
     );
     assert_eq!(
         rx.try_recv(),
@@ -902,4 +918,31 @@ fn raw_wheel_that_cannot_be_attributed_or_scaled_is_dropped() {
         &tx,
     );
     assert_eq!(held_wheel(&mut rx), []);
+}
+
+#[test]
+fn a_committed_swipe_streams_its_travel_then_each_later_report() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut acc = CaptureAccum::default();
+    handle_reprog(&mut acc, press(), GESTURE, &[], &[], &tx);
+    acc.backdate_hold_for_test();
+    // The first sample of a fresh hold predates it and is dropped.
+    for (dx, dy) in [(99, 99), (40, 0), (20, 3), (7, -1)] {
+        handle_reprog(
+            &mut acc,
+            RawControlEvent::RawXy { dx, dy },
+            GESTURE,
+            &[],
+            &[],
+            &tx,
+        );
+    }
+    let motions: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|input| match input {
+            CapturedInput::GestureMotion { dx, dy, .. } => Some((dx, dy)),
+            _ => None,
+        })
+        .collect();
+    // Nothing before the commit; the whole travel on it; then raw deltas.
+    assert_eq!(motions, [(60, 3), (7, -1)]);
 }
