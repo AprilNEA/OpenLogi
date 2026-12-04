@@ -1,9 +1,9 @@
 use super::home::{ConnectionGlyph, connection_glyph, ordered_device_indices};
 use super::{DetailTab, DeviceKind, DeviceRecord};
 use crate::services::assets::{AssetResolver, ResolvedAsset};
-use openlogi_core::device::DeviceInventory;
 use crate::state::{Link, Presence};
 use crate::ui::battery::battery_charging_no_reading;
+use openlogi_core::device::DeviceInventory;
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceModelInfo, DeviceTransports,
     LightCapabilities, LightValueRange, LightValueUnit,
@@ -2259,7 +2259,9 @@ fn lit_keyboard_list_thumb_fixture() -> LitKeyboardListThumbFixture {
     let asset = resolver
         .resolve(&model, Some("MX MCHNCL"))
         .expect("lit keyboard depot resolves");
-    let hero = asset.hero_image_path().expect("gallery needs a hero render");
+    let hero = asset
+        .hero_image_path()
+        .expect("gallery needs a hero render");
     glow_geometry_for_test(hero.parent().unwrap(), hero).expect("glow geometry");
 
     let inventory = DeviceInventory {
