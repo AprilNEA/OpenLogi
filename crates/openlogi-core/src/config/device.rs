@@ -715,9 +715,9 @@ struct RawDeviceConfig {
     keypad_pages: KeypadPage,
     #[serde(default)]
     key_display_brightness: Option<KeyDisplayBrightness>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_button_map")]
     key_faces: BTreeMap<ButtonId, KeyFaceStyle>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_button_map")]
     live_keys: BTreeMap<ButtonId, super::LiveKey>,
     #[serde(default)]
     g_key_owner: GKeyOwner,

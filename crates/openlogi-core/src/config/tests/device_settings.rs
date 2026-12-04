@@ -450,6 +450,33 @@ fn a_control_named_under_two_spellings_is_rejected() {
     assert_eq!(config.stored_bindings("unit:1").len(), 2);
 }
 
+/// `page02:gridMiddle` and `page2:gridMiddle` are one keypad slot, so the
+/// key faces and live keys refuse both spellings as the bindings do, instead
+/// of loading one of the two and saving the loss.
+#[test]
+fn duplicate_key_face_and_live_slots_are_rejected() {
+    for (table, entry) in [
+        ("key_faces", "label = \"Build\""),
+        ("live_keys", "source = \"Clock\""),
+    ] {
+        let config = format!(
+            "schema_version = {SCHEMA_VERSION}
+             [devices.\"unit:1\".{table}.\"page02:gridMiddle\"]
+             {entry}
+             [devices.\"unit:1\".{table}.\"page2:gridMiddle\"]
+             {entry}
+"
+        );
+        let err = toml::from_str::<Config>(&config)
+            .expect_err("one slot configured under two names must not load");
+        assert!(
+            err.to_string()
+                .contains("`page02:gridMiddle` and `page2:gridMiddle`"),
+            "{table}: {err}"
+        );
+    }
+}
+
 #[test]
 fn a_keep_os_layout_opt_out_survives_route_adoption() {
     // The CLI can save to a route-keyed entry; the app later adopts that
