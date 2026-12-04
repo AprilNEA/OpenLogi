@@ -123,7 +123,7 @@ impl ActionDispatchTarget {
             target,
             focus,
             fallback_safari_pid,
-            modifier,
+            modifier_mask,
         } = self
         {
             return Self::Pointer {
@@ -132,7 +132,7 @@ impl ActionDispatchTarget {
                 fallback_safari_pid,
             }
             .resolve_with(action, current, is_focused, frontmost_safari_pid)
-            .map(|resolved| resolved.with_modifier(modifier));
+            .map(|resolved| resolved.with_modifier_mask(modifier_mask));
         }
         let Self::Pointer {
             target,
@@ -218,7 +218,7 @@ fn needs_focus(action: &Action) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openlogi_core::config::MouseModifier;
+    use openlogi_core::config::KeyModifiers;
 
     const BROWSER: PointerTarget = PointerTarget::Window {
         process_id: 41,
@@ -267,7 +267,10 @@ mod tests {
             Some(press(PointerTarget::Desktop, FocusBinding::Shared)),
             || None,
         )
-        .with_modifier(MouseModifier::Control);
+        .with_modifier_mask(KeyModifiers {
+            control: true,
+            ..KeyModifiers::default()
+        });
         assert_eq!(
             target.resolve_with(
                 &Action::ScrollDown,
@@ -275,9 +278,10 @@ mod tests {
                 |_| true,
                 || None,
             ),
-            Some(ActionDispatchTarget::ModifiedKeyboard(
-                MouseModifier::Control
-            ))
+            Some(ActionDispatchTarget::ModifiedKeyboard(KeyModifiers {
+                control: true,
+                ..KeyModifiers::default()
+            }))
         );
     }
 

@@ -6,6 +6,7 @@
 
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
@@ -21,6 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{XBUTTON1, XBUTTON2};
 use openlogi_core::binding::{
     Action, Effect, KeyCombo, KeyboardUsage, MediaKey, MouseButton, NativeAction, Shortcut,
 };
+use openlogi_core::config::KeyModifiers;
 use openlogi_core::scroll::ScrollDelta;
 
 use super::{HeldKey, HeldOutput, KeyPhase, ScrollQuantizer};
@@ -54,6 +56,11 @@ const VK_LMENU: u16 = 0xA4;
 const VK_RMENU: u16 = 0xA5;
 const VK_LWIN: u16 = 0x5B;
 const VK_RWIN: u16 = 0x5C;
+/// The Win32-unassigned 0xE8 key prevents a restored Alt/Win press from
+/// looking like a bare menu/Start key tap when the user releases it.
+/// VK_NONAME is 0xFC, not this key.
+const VK_MENU_MASK: u16 = 0xE8;
+
 const VK_SNAPSHOT: u16 = 0x2C;
 const VK_BROWSER_BACK: u16 = 0xA6;
 const VK_BROWSER_FORWARD: u16 = 0xA7;
@@ -75,6 +82,90 @@ const VK_INSERT: u16 = 0x2D;
 const VK_DELETE: u16 = 0x2E;
 const VK_DIVIDE: u16 = 0x6F;
 
+const PHYSICAL_MODIFIER_VKS: [u16; 8] = [
+    VK_LCONTROL,
+    VK_RCONTROL,
+    VK_LSHIFT,
+    VK_RSHIFT,
+    VK_LMENU,
+    VK_RMENU,
+    VK_LWIN,
+    VK_RWIN,
+];
+/// The low-level hook records hardware edges before our injected SendInput
+/// edges reach the async key state. The upper byte says which sides have been
+/// observed since the hook started, so an already-held key can fall back to
+/// GetAsyncKeyState until its first physical edge arrives.
+static PHYSICAL_MODIFIER_STATE: AtomicU32 = AtomicU32::new(0);
+
+pub(super) fn reset_physical_modifier_keys() {
+    PHYSICAL_MODIFIER_STATE.store(0, Ordering::Release);
+}
+
+pub(super) fn observe_physical_modifier_key(vk: u32, scan: u32, extended: bool, pressed: bool) {
+    let Some(side) = physical_modifier_side(vk, scan, extended) else {
+        return;
+    };
+    let Some(index) = PHYSICAL_MODIFIER_VKS.iter().position(|&key| key == side) else {
+        return;
+    };
+    let _ = PHYSICAL_MODIFIER_STATE.try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+        Some(physical_state_after_event(state, index, pressed))
+    });
+}
+
+fn physical_modifier_side(vk: u32, scan: u32, extended: bool) -> Option<u16> {
+    let vk = u16::try_from(vk).ok()?;
+    let side = match vk {
+        VK_CONTROL => {
+            if extended {
+                VK_RCONTROL
+            } else {
+                VK_LCONTROL
+            }
+        }
+        VK_SHIFT => {
+            if scan == 0x36 {
+                VK_RSHIFT
+            } else {
+                VK_LSHIFT
+            }
+        }
+        VK_MENU => {
+            if extended {
+                VK_RMENU
+            } else {
+                VK_LMENU
+            }
+        }
+        other => other,
+    };
+    PHYSICAL_MODIFIER_VKS.contains(&side).then_some(side)
+}
+
+fn physical_state_after_event(state: u32, index: usize, pressed: bool) -> u32 {
+    let down = 1_u32 << index;
+    let seen = 1_u32 << (index + 8);
+    if pressed {
+        state | seen | down
+    } else {
+        (state | seen) & !down
+    }
+}
+
+fn physical_modifier_down(vk: u16) -> bool {
+    observed_physical_modifier_down(vk).unwrap_or_else(|| async_key_down(vk))
+}
+
+fn observed_physical_modifier_down(vk: u16) -> Option<bool> {
+    let index = PHYSICAL_MODIFIER_VKS.iter().position(|&key| key == vk)?;
+    let state = PHYSICAL_MODIFIER_STATE.load(Ordering::Acquire);
+    if state & (1_u32 << (index + 8)) != 0 {
+        Some(state & (1_u32 << index) != 0)
+    } else {
+        None
+    }
+}
 /// One key as [`key_input`] posts it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Key {
@@ -438,11 +529,11 @@ impl ModifiersDown {
     /// lock: a held chord that ended between the read and the send would
     /// leave its modifier out of the chord and up on the system.
     fn current(_held: &HeldOutput) -> Self {
-        let masked = super::output_modifier_mask().map(masked_modifier_vk);
+        let masked = super::output_modifier_mask();
         Self(
             [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN]
                 .into_iter()
-                .filter(|&vk| modifier_down(vk) && Some(vk) != masked)
+                .filter(|&vk| modifier_down(vk) && !modifier_is_masked(vk, masked))
                 .collect(),
         )
     }
@@ -482,29 +573,42 @@ fn modifier_down(vk: u16) -> bool {
     async_key_down(vk)
 }
 
-fn masked_modifier_vk(modifier: openlogi_core::config::MouseModifier) -> u16 {
-    use openlogi_core::config::MouseModifier;
-    match modifier {
-        MouseModifier::Control => VK_CONTROL,
-        MouseModifier::Shift => VK_SHIFT,
-        MouseModifier::Option => VK_MENU,
-        MouseModifier::Command => VK_LWIN,
+fn modifier_is_masked(vk: u16, mask: Option<KeyModifiers>) -> bool {
+    let Some(mask) = mask else { return false };
+    match vk {
+        VK_CONTROL => mask.control,
+        VK_SHIFT => mask.shift,
+        VK_MENU => mask.option,
+        VK_LWIN => mask.command,
+        _ => false,
     }
 }
 
-fn masked_modifier_keys(modifier: openlogi_core::config::MouseModifier) -> Vec<Key> {
-    use openlogi_core::config::MouseModifier;
-    let pair = match modifier {
-        MouseModifier::Control => [VK_LCONTROL, VK_RCONTROL],
-        MouseModifier::Shift => [VK_LSHIFT, VK_RSHIFT],
-        MouseModifier::Option => [VK_LMENU, VK_RMENU],
-        MouseModifier::Command => [VK_LWIN, VK_RWIN],
-    };
+fn masked_modifier_keys(mask: KeyModifiers) -> Vec<Key> {
     let layout = ForegroundLayout::current();
-    pair.into_iter()
-        .filter(|&vk| async_key_down(vk))
-        .map(|vk| Key::for_vk(vk, layout))
-        .collect()
+    masked_modifier_keys_from(mask, layout, physical_modifier_down)
+}
+
+fn masked_modifier_keys_from(
+    mask: KeyModifiers,
+    layout: ForegroundLayout,
+    is_down: impl Fn(u16) -> bool,
+) -> Vec<Key> {
+    [
+        (mask.control, VK_LCONTROL),
+        (mask.control, VK_RCONTROL),
+        (mask.shift, VK_LSHIFT),
+        (mask.shift, VK_RSHIFT),
+        (mask.option, VK_LMENU),
+        (mask.option, VK_RMENU),
+        (mask.command, VK_LWIN),
+        (mask.command, VK_RWIN),
+    ]
+    .into_iter()
+    .filter(|(masked, vk)| *masked && is_down(*vk))
+    .map(|(_, vk)| vk)
+    .map(|vk| Key::for_vk(vk, layout))
+    .collect()
 }
 
 fn async_key_down(vk: u16) -> bool {
@@ -651,8 +755,8 @@ fn send_inputs(inputs: &[INPUT]) {
         return;
     }
     // SendInput inserts the batch serially into the input stream. Surrounding
-    // each modified action batch with the trigger's up/down edges prevents a
-    // held Ctrl/Shift/Alt from changing a scroll, click, or keyboard chord.
+    // each modified action batch with the held physical modifiers' up/down
+    // edges prevents Ctrl/Shift/Alt from changing a scroll, click, or chord.
     let masked = super::output_modifier_mask()
         .map(masked_modifier_keys)
         .filter(|keys| !keys.is_empty());
@@ -680,35 +784,90 @@ fn send_inputs(inputs: &[INPUT]) {
             "SendInput accepted fewer events than requested"
         );
         if sent > 0
-            && let Some(keys) = masked
+            && let Some(keys) = masked.as_deref()
         {
-            // A partial batch may have sent the synthetic key-up but missed
-            // its matching restoration. Reassert the keys that were down.
-            let recovery: Vec<_> = keys.into_iter().map(|key| key_input(key, false)).collect();
-            let Ok(recovery_count) = u32::try_from(recovery.len()) else {
-                tracing::warn!("masked modifier recovery batch is too large");
-                return;
-            };
-            // SAFETY: `recovery` is initialized INPUT data, just like the
-            // original batch. Its length is bounded by two modifier keys.
-            let restored = unsafe { SendInput(recovery_count, recovery.as_ptr(), input_size) };
-            if restored != recovery_count {
-                tracing::warn!(
-                    restored,
-                    recovery_count,
-                    "could not restore masked modifier after partial SendInput"
-                );
-            }
+            // A partial batch may have sent an up without its restoration, or
+            // restored a key whose physical up arrived in the meantime.
+            send_modifier_recovery(keys, true, input_size);
         }
+    } else if let Some(keys) = masked.as_deref() {
+        // A physical release can arrive after the first state read but before
+        // SendInput. The hook's hardware-only state lets us undo a synthetic
+        // restoration which would otherwise leave that key logically stuck.
+        send_modifier_recovery(keys, false, input_size);
     }
 }
 
 fn mask_inputs_with_keys(inputs: &[INPUT], keys: &[Key]) -> Vec<INPUT> {
-    let mut batch = Vec::with_capacity(inputs.len() + keys.len() * 2);
+    let mut batch = Vec::with_capacity(inputs.len() + keys.len() * 2 + 4);
+    let mask_menu = keys
+        .iter()
+        .any(|key| matches!(key.vk, VK_LMENU | VK_RMENU | VK_LWIN | VK_RWIN));
+    if mask_menu {
+        batch.extend(menu_mask_inputs());
+    }
     batch.extend(keys.iter().rev().map(|&key| key_input(key, true)));
     batch.extend_from_slice(inputs);
     batch.extend(keys.iter().map(|&key| key_input(key, false)));
+    if mask_menu {
+        batch.extend(menu_mask_inputs());
+    }
     batch
+}
+
+fn menu_mask_inputs() -> [INPUT; 2] {
+    let key = Key::plain(VK_MENU_MASK);
+    [key_input(key, false), key_input(key, true)]
+}
+
+fn modifier_recovery_inputs(
+    keys: &[Key],
+    restore_held: bool,
+    still_down: impl Fn(u16) -> bool,
+) -> Vec<INPUT> {
+    let mut held = Vec::new();
+    let mut released = Vec::new();
+    for &key in keys {
+        if still_down(key.vk) {
+            if restore_held {
+                held.push(key_input(key, false));
+            }
+        } else {
+            released.push(key_input(key, true));
+        }
+    }
+    if held.is_empty() && released.is_empty() {
+        return Vec::new();
+    }
+    let mask_menu = keys
+        .iter()
+        .any(|key| matches!(key.vk, VK_LMENU | VK_RMENU | VK_LWIN | VK_RWIN));
+    let mut recovery = held;
+    if mask_menu {
+        recovery.extend(menu_mask_inputs());
+    }
+    recovery.extend(released);
+    recovery
+}
+
+fn send_modifier_recovery(keys: &[Key], restore_held: bool, input_size: i32) {
+    // After our own up/down batch, GetAsyncKeyState reflects injected edges.
+    // A side the hook has not observed yet keeps its pre-batch held state.
+    let recovery = modifier_recovery_inputs(keys, restore_held, |vk| {
+        observed_physical_modifier_down(vk).unwrap_or(true)
+    });
+    if recovery.is_empty() {
+        return;
+    }
+    let Ok(count) = u32::try_from(recovery.len()) else {
+        tracing::warn!("masked modifier recovery batch is too large");
+        return;
+    };
+    // SAFETY: `recovery` is initialized INPUT data, just like the main batch.
+    let sent = unsafe { SendInput(count, recovery.as_ptr(), input_size) };
+    if sent != count {
+        tracing::warn!(sent, count, "could not reconcile masked modifier state");
+    }
 }
 
 fn key_input(key: Key, key_up: bool) -> INPUT {
@@ -757,6 +916,7 @@ mod tests {
     use std::sync::Mutex;
 
     use openlogi_core::binding::{KeyCombo, KeyboardUsage, Shortcut};
+    use openlogi_core::config::KeyModifiers;
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -988,6 +1148,100 @@ mod tests {
         }
         // SAFETY: the middle slot was created by `mouse_input`.
         assert_eq!(unsafe { batch[2].Anonymous.mi }.dwFlags, MOUSEEVENTF_WHEEL);
+    }
+
+    #[test]
+    fn multi_modifier_mask_releases_both_held_sides() {
+        let mask = KeyModifiers {
+            shift: true,
+            command: true,
+            ..KeyModifiers::default()
+        };
+        let keys = super::masked_modifier_keys_from(mask, ForegroundLayout::current(), |vk| {
+            matches!(vk, VK_RSHIFT | VK_LWIN)
+        });
+        assert_eq!(
+            keys.iter().map(|key| key.vk).collect::<Vec<_>>(),
+            [VK_RSHIFT, VK_LWIN]
+        );
+        assert!(super::modifier_is_masked(VK_SHIFT, Some(mask)));
+        assert!(super::modifier_is_masked(VK_LWIN, Some(mask)));
+        assert!(!super::modifier_is_masked(VK_CONTROL, Some(mask)));
+    }
+
+    #[test]
+    fn restored_alt_has_a_menu_mask_before_the_physical_release() {
+        let keys = [Key::for_vk(super::VK_LMENU, ForegroundLayout::current())];
+        let batch = mask_inputs_with_keys(&[mouse_input(MOUSEEVENTF_WHEEL, WHEEL_DELTA)], &keys);
+        assert_eq!(batch.len(), 7);
+        let vks = [0, 1, 2, 4, 5, 6].map(|index| {
+            // SAFETY: these slots were created by `key_input`.
+            unsafe { batch[index].Anonymous.ki.wVk }
+        });
+        assert_eq!(
+            vks,
+            [
+                super::VK_MENU_MASK,
+                super::VK_MENU_MASK,
+                super::VK_LMENU,
+                super::VK_LMENU,
+                super::VK_MENU_MASK,
+                super::VK_MENU_MASK
+            ]
+        );
+        // SAFETY: these slots were initialized by `key_input`.
+        let alt_up = unsafe { batch[2].Anonymous.ki };
+        // SAFETY: these slots were initialized by `key_input`.
+        let alt_down = unsafe { batch[4].Anonymous.ki };
+        // SAFETY: these slots were initialized by `key_input`.
+        let mask_up = unsafe { batch[6].Anonymous.ki };
+        assert_ne!(alt_up.dwFlags & KEYEVENTF_KEYUP, 0);
+        assert_eq!(alt_down.dwFlags & KEYEVENTF_KEYUP, 0);
+        assert_ne!(mask_up.dwFlags & KEYEVENTF_KEYUP, 0);
+    }
+
+    #[test]
+    fn released_modifier_is_not_restored_after_a_batch() {
+        let layout = ForegroundLayout::current();
+        let keys = [
+            Key::for_vk(VK_LCONTROL, layout),
+            Key::for_vk(VK_RSHIFT, layout),
+        ];
+        let recovery = super::modifier_recovery_inputs(&keys, false, |vk| vk == VK_RSHIFT);
+        assert_eq!(recovery.len(), 1);
+        // SAFETY: recovery contains a keyboard input for the released Ctrl.
+        let ctrl = unsafe { recovery[0].Anonymous.ki };
+        assert_eq!(ctrl.wVk, VK_LCONTROL);
+        assert_ne!(ctrl.dwFlags & KEYEVENTF_KEYUP, 0);
+        let partial = super::modifier_recovery_inputs(&keys, true, |vk| vk == VK_RSHIFT);
+        assert_eq!(partial.len(), 2);
+        // SAFETY: the first recovery input restores the still-held Shift.
+        let shift = unsafe { partial[0].Anonymous.ki };
+        assert_eq!(shift.wVk, VK_RSHIFT);
+        assert_eq!(shift.dwFlags & KEYEVENTF_KEYUP, 0);
+    }
+
+    #[test]
+    fn physical_modifier_edges_track_sides_without_injected_state() {
+        assert_eq!(
+            super::physical_modifier_side(u32::from(VK_CONTROL), 0x1d, true),
+            Some(VK_RCONTROL)
+        );
+        assert_eq!(
+            super::physical_modifier_side(u32::from(VK_SHIFT), 0x36, false),
+            Some(VK_RSHIFT)
+        );
+        assert_eq!(
+            super::physical_modifier_side(u32::from(VK_MENU), 0x38, false),
+            Some(super::VK_LMENU)
+        );
+        assert_eq!(super::physical_modifier_side(0x41, 0x1e, false), None);
+        let down = super::physical_state_after_event(0, 1, true);
+        assert_ne!(down & (1 << 1), 0);
+        assert_ne!(down & (1 << 9), 0);
+        let up = super::physical_state_after_event(down, 1, false);
+        assert_eq!(up & (1 << 1), 0);
+        assert_ne!(up & (1 << 9), 0);
     }
 
     /// Every edge of a tapped chord carries the scan code of its key: the

@@ -542,16 +542,14 @@ fn handle_button_with_reader<F: FnOnce() -> Option<i32>>(
     }
     // `try_read` only: a blocking read on the tap thread freezes every pointer
     // event while a config rebuild holds the write lock. Fail open if unavailable.
-    let (binding, is_gesture, pointer, diverted, modifier) =
+    let (binding, is_gesture, pointer, diverted, modifier_mask) =
         hooks
             .try_read()
             .map_or((None, false, None, None, None), |maps| {
                 let (binding, is_gesture) = maps.press_binding(id);
-                let modifier_binding = super::modifier_binding_for(
-                    &maps.modifier_bindings,
-                    id,
-                    super::mouse_modifiers_from(lookups.modifiers),
-                );
+                let modifiers = super::mouse_modifiers_from(lookups.modifiers);
+                let modifier_binding =
+                    super::modifier_binding_for(&maps.modifier_bindings, id, modifiers);
                 let modified = modifier_binding.is_some();
                 let (binding, is_gesture) = modifier_binding
                     .as_ref()
@@ -567,11 +565,11 @@ fn handle_button_with_reader<F: FnOnce() -> Option<i32>>(
                         maps.pointer_press(id)
                     },
                     maps.diverted_press(id, device),
-                    modifier_binding.map(|(modifier, _)| modifier),
+                    modifier_binding.map(|_| modifiers),
                 )
             });
     let target = ActionDispatchTarget::for_pointer(pointer, lookups.safari_pid);
-    let target = modifier.map_or(target, |modifier| target.with_modifier(modifier));
+    let target = modifier_mask.map_or(target, |mask| target.with_modifier_mask(mask));
     let phase = match diverted {
         Some(diverted) => PressPhase::Diverted(diverted),
         None => start_press(id, device, binding, is_gesture, target, dispatcher),
@@ -622,7 +620,7 @@ fn start_press(
         }
     }
     let accepted = binding.and_then(|binding| {
-        (target.modifier().is_some() || !binding_is_native_click(id, &binding))
+        (target.modifier_mask().is_some() || !binding_is_native_click(id, &binding))
             .then(|| dispatcher.try_hook_button_down(device, id, Some(&binding), target))
             .flatten()
     });

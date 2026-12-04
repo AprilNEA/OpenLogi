@@ -722,6 +722,9 @@ modifier actions appear as editable rows. A normal mouse-button press fires
 the selected action; the plain action remains independent.
 Mouse-click actions on a modifier layer send one click on press. Explicit
 Hold actions keep their usual button-held lifetime.
+For a one-shot modifier action, synthesized clicks, scrolls, and shortcuts
+omit every physical modifier held when the button was pressed. A shortcut's
+own recorded modifiers still apply.
 The action picker includes **Record** for custom keyboard shortcuts; no
 zoom-specific action is needed. For example, this assigns Option + Back to
 Copy while plain Back keeps its own action:
@@ -753,9 +756,9 @@ adds Option + Back as Middle Click while keeping plain Back as Escape:
 
    ![Option plus Back assigned to Middle Click](images/mouse-modifier-step-4-complete.png)
 
-On macOS the held modifier composes through the virtual HID keyboard that
-release builds type synthesized keys on: a modifier it holds is part of the
-hardware modifier state, exactly like one held on a real keyboard. Builds
+For `HoldModifier`, on macOS the held modifier composes through the virtual HID
+keyboard that release builds type synthesized keys on: a modifier it holds is
+part of the hardware modifier state, exactly like one held on a real keyboard. Builds
 without that keyboard, such as local and development builds, post keys as
 `CGEvent`s instead. There the modifier is still held, so menus switch to their
 alternate items, but keys typed on another keyboard do not pick it up, as with

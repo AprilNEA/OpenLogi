@@ -12,7 +12,6 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use openlogi_core::binding::{
     Action, Effect, KeyCombo, KeyboardUsage, MediaKey, MouseButton, NativeAction, Shortcut,
 };
-use openlogi_core::config::MouseModifier;
 
 use super::{HeldKey, HeldModifiers, KeyPhase};
 
@@ -481,16 +480,23 @@ fn post_key(vk: u16, flags: CGEventFlags) {
 }
 
 pub(super) fn mask_mouse_modifier_flags(event: &CGEvent) {
-    let Some(modifier) = super::output_modifier_mask() else {
+    let Some(mask) = super::output_modifier_mask() else {
         return;
     };
-    let flag = match modifier {
-        MouseModifier::Shift => CGEventFlags::CGEventFlagShift,
-        MouseModifier::Control => CGEventFlags::CGEventFlagControl,
-        MouseModifier::Option => CGEventFlags::CGEventFlagAlternate,
-        MouseModifier::Command => CGEventFlags::CGEventFlagCommand,
-    };
-    event.set_flags(event.get_flags() & !flag);
+    let mut flags = event.get_flags();
+    if mask.shift {
+        flags.remove(CGEventFlags::CGEventFlagShift);
+    }
+    if mask.control {
+        flags.remove(CGEventFlags::CGEventFlagControl);
+    }
+    if mask.option {
+        flags.remove(CGEventFlags::CGEventFlagAlternate);
+    }
+    if mask.command {
+        flags.remove(CGEventFlags::CGEventFlagCommand);
+    }
+    event.set_flags(flags);
 }
 
 /// The keys a typed character can go down on: A, S, D. The unicode payload

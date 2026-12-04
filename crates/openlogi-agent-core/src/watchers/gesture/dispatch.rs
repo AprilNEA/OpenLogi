@@ -313,7 +313,7 @@ impl InputDispatcher {
                     pointer.press(button)
                 }
             }),
-            modifier_binding.as_ref().map(|(modifier, _)| *modifier),
+            modifier_binding.as_ref().map(|_| modifiers),
         );
     }
 
@@ -401,7 +401,7 @@ fn press_selection(
     Option<Binding>,
     Option<PointerPress>,
     bool,
-    Option<openlogi_core::config::MouseModifier>,
+    Option<KeyModifiers>,
 ) {
     let modifier_binding =
         crate::runtime::modifier_binding_for(&plan.modifier_bindings, button, modifiers);
@@ -417,14 +417,14 @@ fn press_selection(
             pointer.press(button)
         }
     });
-    let selected_modifier = modifier_binding.as_ref().map(|(modifier, _)| *modifier);
+    let modifier_mask = modifier_binding.as_ref().map(|_| modifiers);
     let binding = modifier_binding.map(|(_, binding)| binding).or_else(|| {
         (!is_gesture)
             .then(|| press_binding(plan, button, shifted))
             .flatten()
             .cloned()
     });
-    (binding, pointer, is_gesture, selected_modifier)
+    (binding, pointer, is_gesture, modifier_mask)
 }
 
 /// The horizontal scroll one held-wheel report stands for: away from the

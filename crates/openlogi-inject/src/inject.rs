@@ -19,7 +19,7 @@ use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, MouseBut
 use openlogi_core::binding::{KeyboardUsage, Modifiers};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use openlogi_core::binding::{Script, WorkflowStep};
-use openlogi_core::config::{KeyModifiers, MouseModifier};
+use openlogi_core::config::KeyModifiers;
 use openlogi_core::scroll::ScrollDelta;
 
 #[cfg(target_os = "macos")]
@@ -42,6 +42,20 @@ use linux as platform;
 use macos as platform;
 #[cfg(target_os = "windows")]
 use windows as platform;
+
+/// Record a physical Windows modifier edge before SendInput can affect the
+/// logical key state. Injected hook events must not be passed here.
+#[cfg(target_os = "windows")]
+pub fn observe_physical_modifier_key(vk: u32, scan: u32, extended: bool, pressed: bool) {
+    windows::observe_physical_modifier_key(vk, scan, extended, pressed);
+}
+
+/// Discard hardware observations when the Windows keyboard hook starts or
+/// stops, since it cannot see a release while it is uninstalled.
+#[cfg(target_os = "windows")]
+pub fn reset_physical_modifier_keys() {
+    windows::reset_physical_modifier_keys();
+}
 
 /// Which isolated edge of a held keyboard chord to synthesize.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -554,33 +568,33 @@ pub fn execute(action: &Action) {
 }
 
 thread_local! {
-    static OUTPUT_MODIFIER_MASK: Cell<Option<MouseModifier>> = const { Cell::new(None) };
+    static OUTPUT_MODIFIER_MASK: Cell<Option<KeyModifiers>> = const { Cell::new(None) };
 }
 
-pub(super) fn output_modifier_mask() -> Option<MouseModifier> {
+pub(super) fn output_modifier_mask() -> Option<KeyModifiers> {
     OUTPUT_MODIFIER_MASK.with(Cell::get)
 }
 
 /// Dispatch one mouse modifier-layer action without carrying its trigger key
 /// into the synthetic input. The mask is scoped to this worker thread, so
 /// unrelated actions retain their ordinary modifier behavior.
-pub fn execute_with_modifier_mask(action: &Action, modifier: Option<MouseModifier>) {
-    let Some(modifier) = modifier else {
+pub fn execute_with_modifier_mask(action: &Action, modifier_mask: Option<KeyModifiers>) {
+    let Some(modifier_mask) = modifier_mask else {
         execute(action);
         return;
     };
-    with_output_modifier_mask(modifier, || execute(action));
+    with_output_modifier_mask(modifier_mask, || execute(action));
 }
 
-fn with_output_modifier_mask<R>(modifier: MouseModifier, action: impl FnOnce() -> R) -> R {
+fn with_output_modifier_mask<R>(modifier_mask: KeyModifiers, action: impl FnOnce() -> R) -> R {
     OUTPUT_MODIFIER_MASK.with(|mask| {
-        struct Restore<'a>(&'a Cell<Option<MouseModifier>>, Option<MouseModifier>);
+        struct Restore<'a>(&'a Cell<Option<KeyModifiers>>, Option<KeyModifiers>);
         impl Drop for Restore<'_> {
             fn drop(&mut self) {
                 self.0.set(self.1);
             }
         }
-        let previous = mask.replace(Some(modifier));
+        let previous = mask.replace(Some(modifier_mask));
         let _restore = Restore(mask, previous);
         action()
     })
@@ -1286,15 +1300,24 @@ fn hid_usage_to_windows(usage: u8) -> Option<u16> {
 mod tests {
     #[test]
     fn output_modifier_mask_restores_outer_scope() {
-        use openlogi_core::config::MouseModifier;
+        use openlogi_core::config::KeyModifiers;
+
+        let control = KeyModifiers {
+            control: true,
+            ..KeyModifiers::default()
+        };
+        let shift = KeyModifiers {
+            shift: true,
+            ..KeyModifiers::default()
+        };
 
         assert_eq!(super::output_modifier_mask(), None);
-        super::with_output_modifier_mask(MouseModifier::Control, || {
-            assert_eq!(super::output_modifier_mask(), Some(MouseModifier::Control));
-            super::with_output_modifier_mask(MouseModifier::Shift, || {
-                assert_eq!(super::output_modifier_mask(), Some(MouseModifier::Shift));
+        super::with_output_modifier_mask(control, || {
+            assert_eq!(super::output_modifier_mask(), Some(control));
+            super::with_output_modifier_mask(shift, || {
+                assert_eq!(super::output_modifier_mask(), Some(shift));
             });
-            assert_eq!(super::output_modifier_mask(), Some(MouseModifier::Control));
+            assert_eq!(super::output_modifier_mask(), Some(control));
         });
         assert_eq!(super::output_modifier_mask(), None);
     }
