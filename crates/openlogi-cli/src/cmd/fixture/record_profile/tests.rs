@@ -115,6 +115,10 @@ impl TestAgent {
     reason = "the in-process IPC service intentionally returns immediate scripted values"
 )]
 impl Agent for TestAgent {
+    async fn record_custom_shortcut(self, _: TarpcContext) -> openlogi_ipc::RecordedShortcut {
+        unreachable!("profile capture never records keyboard input")
+    }
+
     async fn protocol_version(self, _: TarpcContext) -> u32 {
         PROTOCOL_VERSION
     }

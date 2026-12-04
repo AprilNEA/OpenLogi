@@ -35,6 +35,20 @@ bitflags::bitflags! {
 }
 
 impl Modifiers {
+    /// Replace the portable Cmd modifier with its physical modifier on this host.
+    #[must_use]
+    pub const fn resolve_primary(self) -> Self {
+        if !self.contains(Self::COMMAND) {
+            return self;
+        }
+        let primary = if cfg!(target_os = "macos") {
+            Self::SUPER
+        } else {
+            Self::CONTROL
+        };
+        self.difference(Self::COMMAND).union(primary)
+    }
+
     /// The modifier a binding token names, ignoring case, or `None` for any
     /// other token.
     pub(super) fn from_token(token: &str) -> Option<Self> {

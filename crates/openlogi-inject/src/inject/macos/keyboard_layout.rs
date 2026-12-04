@@ -22,7 +22,8 @@ use std::ptr::NonNull;
 
 use objc2_core_foundation::{CFData, CFRetained, CFString, CFType};
 
-use super::main_thread::on_main;
+use super::{keycode::hid_usage_to_macos, main_thread::on_main};
+use openlogi_core::binding::{KeyboardUsage, Modifiers};
 
 // HIToolbox and CarbonCore have no objc2 bindings: `objc2-carbon` skips
 // HIToolbox and `objc2-core-services` skips CarbonCore.
@@ -68,6 +69,18 @@ pub(super) fn layout_key(target: char, command: bool) -> Option<u16> {
     current_layout()?.key_for(target, command)
 }
 
+/// The shortcut trigger that playback will send at the recorded position.
+#[must_use]
+pub fn macos_recorded_usage(
+    physical: KeyboardUsage,
+    modifiers: Modifiers,
+) -> Option<KeyboardUsage> {
+    if physical.ascii_char().is_none() {
+        return Some(physical);
+    }
+    current_layout()?.recorded_usage(physical, modifiers.contains(Modifiers::SUPER))
+}
+
 /// A keyboard layout's `uchr` data and the hardware keyboard type it is
 /// translated for.
 struct Layout {
@@ -76,6 +89,18 @@ struct Layout {
 }
 
 impl Layout {
+    fn recorded_usage(&self, physical: KeyboardUsage, command: bool) -> Option<KeyboardUsage> {
+        let vk = hid_usage_to_macos(physical.code())?;
+        let character = self.types(vk, if command { MOD_COMMAND } else { 0 });
+        // Some layout keys type a character outside the shortcut vocabulary. Their
+        // ANSI position is usable only if playback actually returns to that key.
+        let trigger = KeyboardUsage::typing_keys()
+            .find(|key| key.ascii_char() == character)
+            .unwrap_or(physical);
+        let replay = super::resolve_key(trigger, command, |ch, cmd| self.key_for(ch, cmd));
+        (replay == Some(vk)).then_some(trigger)
+    }
+
     fn key_for(&self, target: char, command: bool) -> Option<u16> {
         let modifiers = if command { MOD_COMMAND } else { 0 };
         typing_keys().find(|&vk| self.types(vk, modifiers) == Some(target))
@@ -206,6 +231,32 @@ mod tests {
         let french = installed("com.apple.keylayout.French");
         assert_eq!(french.key_for('q', true), Some(0x00));
         assert_eq!(french.key_for('a', true), Some(0x0c));
+    }
+
+    #[test]
+    fn recording_command_a_on_azerty_replays_the_recorded_position() {
+        use openlogi_core::binding::shortcut_recording::{KeyEdge, PhysicalKey, ShortcutRecording};
+        let layout = installed("com.apple.keylayout.French");
+        let recorded_vk = 0x0c;
+        let position = super::super::macos_to_hid_usage(recorded_vk).unwrap();
+        let mut recording = ShortcutRecording::default();
+        let mut feed = |code, edge| {
+            recording.handle_with_layout(
+                PhysicalKey::Usage(KeyboardUsage::try_new(code).unwrap()),
+                edge,
+                |key, mods| layout.recorded_usage(key, mods.contains(Modifiers::SUPER)),
+            )
+        };
+        assert_eq!(feed(0xe3, KeyEdge::Down), None);
+        assert_eq!(feed(position, KeyEdge::Down), None);
+        assert_eq!(feed(0xe3, KeyEdge::Up), None);
+        let combo = feed(position, KeyEdge::Up).unwrap().unwrap();
+        assert_eq!(combo, "Super+A".parse().unwrap());
+        assert_eq!(
+            super::super::resolve_key(combo.key(), combo.has_super(), |ch, cmd| layout
+                .key_for(ch, cmd)),
+            Some(recorded_vk)
+        );
     }
 
     #[test]

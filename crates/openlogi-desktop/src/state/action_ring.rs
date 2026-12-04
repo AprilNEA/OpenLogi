@@ -46,14 +46,18 @@ impl AppState {
         events
     }
 
-    /// Complete layout shown by the Actions Ring editor: the layout saved under
-    /// the profile key it edits. A key with no saved layout shows the default,
-    /// which its first edit copies — never another key's layout that an alias
-    /// or `exe:` key would apply to the same application.
+    /// The device's ring settings and the layout for the exact profile being edited.
+    /// A profile with no saved layout inherits the default until its first edit.
     #[must_use]
-    pub fn current_action_ring_layout(&self) -> ActionRingLayout {
-        self.current_action_ring()
-            .profile_layout(self.editing_action_ring_app())
+    pub(crate) fn action_ring_editor_state(&self) -> (ActionRingConfig, ActionRingLayout) {
+        let ring = self.current_action_ring();
+        let layout = ring.profile_layout(self.editing_action_ring_app());
+        (ring, layout)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_action_ring_layout(&self) -> ActionRingLayout {
+        self.action_ring_editor_state().1
     }
 
     /// Replace or clear one slot in the open Actions Ring layout.
@@ -95,10 +99,10 @@ impl AppState {
         self.config.edit(|config| {
             let ring = &mut config.devices.entry(key).or_default().action_ring;
             let layout = match app {
-                Some(app) => {
-                    let inherited = ring.default.clone();
-                    ring.per_app.entry(app).or_insert(inherited)
-                }
+                Some(app) => ring
+                    .per_app
+                    .entry(app)
+                    .or_insert_with(|| ring.default.clone()),
                 None => &mut ring.default,
             };
             edit(layout);

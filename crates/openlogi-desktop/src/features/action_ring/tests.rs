@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use gpui::{TestAppContext, VisualTestContext, size};
+use gpui::{AppContext as _, TestAppContext, VisualTestContext, size};
 use openlogi_core::binding::{Action, KeyCombo, RingAction};
-use openlogi_core::config::Config;
+use openlogi_core::config::{Config, UiScale};
 
 use super::*;
 use crate::services::assets::AssetResolver;
@@ -36,26 +36,17 @@ fn preview_names_an_unlabelled_slot_by_its_action() {
 
     assert_eq!(
         entry_caption(&layout.slots[&ActionRingSlot::Top]).as_ref(),
-        "Super+K"
+        if cfg!(target_os = "macos") {
+            "Command+K"
+        } else {
+            "Super+K"
+        }
     );
-}
-
-/// The panel in a column narrower than the ring and the slot editor side
-/// by side, as the Actions Ring tab is at the main window's minimum width.
-struct NarrowHost {
-    panel: Entity<ActionRingPanel>,
-}
-
-impl Render for NarrowHost {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().w(px(NARROW_W)).child(self.panel.clone())
-    }
 }
 
 const NARROW_W: f32 = 500.;
 
-/// Draw the panel in the narrow column with an ephemeral config.
-fn draw_narrow_panel(cx: &mut TestAppContext) -> &mut VisualTestContext {
+fn draw_panel(cx: &mut TestAppContext, width: f32) -> &mut VisualTestContext {
     cx.update(gpui_kit::init);
     cx.update(|cx| {
         let (commands, _) = tokio::sync::mpsc::unbounded_channel();
@@ -64,17 +55,16 @@ fn draw_narrow_panel(cx: &mut TestAppContext) -> &mut VisualTestContext {
             cx.new(|_| AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands)));
         AppState::set_global(state, cx);
     });
-    let (_, cx) = cx.add_window_view(|_, cx| NarrowHost {
-        panel: cx.new(ActionRingPanel::new),
-    });
-    cx.simulate_resize(size(px(800.), px(1200.)));
+    let (_, cx) = cx.add_window_view(|_, cx| ActionRingPanel::new(cx));
+    cx.simulate_resize(size(px(width), px(1200.)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx
 }
 
 #[gpui::test]
 fn the_slot_editor_wraps_below_the_ring_in_a_narrow_column(cx: &mut TestAppContext) {
-    let cx = draw_narrow_panel(cx);
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let cx = draw_panel(cx, NARROW_W);
 
     let editor = cx
         .debug_bounds("ring-slot-editor")
@@ -89,12 +79,29 @@ fn the_slot_editor_wraps_below_the_ring_in_a_narrow_column(cx: &mut TestAppConte
     );
 }
 
+#[gpui::test]
+fn the_side_by_side_slot_editor_ends_at_the_ring_size_control(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let cx = draw_panel(cx, 800.);
+    for scale in UiScale::ALL {
+        cx.update(|window, cx| {
+            theme::apply_scale(window, scale);
+            window.draw(cx).clear(cx);
+        });
+        let editor = cx.debug_bounds("ring-slot-editor").unwrap();
+        let sizes = cx.debug_bounds("ring-size-row-control").unwrap();
+        assert!(editor.left() >= sizes.right(), "{scale:?}");
+        assert_eq!(editor.bottom(), sizes.bottom(), "{scale:?}");
+    }
+}
+
 /// The Small / Medium / Large segment sits under the Ring size caption, at
 /// the row's leading edge, instead of beside the text where it would leave
 /// the caption a few words per line.
 #[gpui::test]
 fn the_ring_size_segment_sits_under_its_caption(cx: &mut TestAppContext) {
-    let cx = draw_narrow_panel(cx);
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let cx = draw_panel(cx, NARROW_W);
 
     let row = cx
         .debug_bounds("ring-size-row")

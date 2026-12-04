@@ -180,8 +180,8 @@ fn keystroke(virtual_key: u16, flags: CGEventFlags, held: HeldModifiers) -> Opti
         .collect();
     let released: Vec<HeldKey> = MODIFIER_KEYS
         .iter()
-        .filter(|&&(flag, key)| !flags.contains(flag) && held.contains(key))
-        .map(|&(_, key)| key)
+        .filter(|&&(flag, _)| !flags.contains(flag))
+        .flat_map(|&(_, family)| held.held_sides(family))
         .collect();
     let mut key_flags = MODIFIER_KEYS
         .iter()
@@ -201,7 +201,10 @@ fn keystroke(virtual_key: u16, flags: CGEventFlags, held: HeldModifiers) -> Opti
         edges.push(KeyEdge::new(vk, edge_flags, KeyPhase::Down)?);
     }
     let chord = super::held_modifier_flags(modifiers) | key_flags;
-    edges.push(KeyEdge::new(virtual_key, chord, KeyPhase::Down)?);
+    let trigger_flags = super::keycode::macos_to_hid_usage(virtual_key)
+        .and_then(super::keycode::modifier_flags)
+        .map_or(chord, |(side, family)| chord | side | family);
+    edges.push(KeyEdge::new(virtual_key, trigger_flags, KeyPhase::Down)?);
     edges.push(KeyEdge::new(virtual_key, chord, KeyPhase::Up)?);
     for &key in pressed.iter().rev() {
         let (vk, edge_flags) = super::held_key_event(key, KeyPhase::Up, &mut modifiers)?;
@@ -447,13 +450,13 @@ mod tests {
                     CGEventType::KeyDown => true,
                     CGEventType::KeyUp => false,
                     // A modifier's own flag tells its press from its release.
-                    CGEventType::FlagsChanged => event.get_flags().contains(match keycode {
-                        0x37 => COMMAND,
-                        0x38 => SHIFT,
-                        0x3a => OPTION,
-                        0x3b => CONTROL,
-                        other => panic!("unexpected modifier key {other:#x}"),
-                    }),
+                    CGEventType::FlagsChanged => {
+                        let usage = super::super::macos_to_hid_usage(edge.virtual_key).unwrap();
+                        let (side, family) = super::super::keycode::modifier_flags(usage).unwrap();
+                        event
+                            .get_flags()
+                            .contains(if usage >= 0xe4 { side } else { family })
+                    }
                     other => panic!("unexpected event type {other:?}"),
                 };
                 assert_eq!(edge.phase == KeyPhase::Down, down, "{keycode:#x}");
@@ -564,6 +567,24 @@ mod tests {
             [
                 (0x7c, Down, CONTROL | FN | PAD),
                 (0x7c, Up, CONTROL | FN | PAD),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_chord_restores_the_same_side_of_a_held_modifier() {
+        let mut held = HeldModifiers::default();
+        let right_shift = openlogi_core::binding::KeyboardUsage::try_new(0xe5).unwrap();
+        held.set(HeldKey::key(right_shift), true);
+        let events = keystroke(0x30, NONE, held).unwrap();
+        let right_shift_flags = SHIFT | CGEventFlags::from_bits_retain(0x04);
+        assert_eq!(
+            edges(&events),
+            [
+                (0x3c, Flags, NONE),
+                (0x30, Down, NONE),
+                (0x30, Up, NONE),
+                (0x3c, Flags, right_shift_flags)
             ]
         );
     }

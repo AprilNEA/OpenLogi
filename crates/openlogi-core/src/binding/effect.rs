@@ -225,7 +225,12 @@ impl Action {
     #[must_use]
     pub fn effect(&self) -> Effect<'_> {
         match self {
-            Action::None => Effect::None,
+            Action::None
+            | Action::UnboundCustomShortcut
+            | Action::UnboundOpenApplication
+            | Action::UnboundTypeText
+            | Action::UnboundRunAppleScript
+            | Action::UnboundRunShellCommand => Effect::None,
 
             Action::LeftClick => Effect::Click(MouseButton::Left),
             Action::RightClick => Effect::Click(MouseButton::Right),

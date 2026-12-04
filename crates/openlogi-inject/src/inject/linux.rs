@@ -565,6 +565,7 @@ const KEY_CAPABILITIES: &[KeyCode] = &[
     KeyCode::KEY_KPENTER, KeyCode::KEY_KPDOT,      KeyCode::KEY_KPEQUAL,
     // Modifiers (KEY_LEFTMETA used by LockScreen Super+L and Hyprland Super+Ctrl+L)
     KeyCode::KEY_LEFTCTRL, KeyCode::KEY_LEFTSHIFT, KeyCode::KEY_LEFTALT, KeyCode::KEY_LEFTMETA,
+    KeyCode::KEY_RIGHTCTRL, KeyCode::KEY_RIGHTSHIFT, KeyCode::KEY_RIGHTALT, KeyCode::KEY_RIGHTMETA,
     // Function keys
     KeyCode::KEY_F1,  KeyCode::KEY_F2,  KeyCode::KEY_F3,  KeyCode::KEY_F4,
     KeyCode::KEY_F5,  KeyCode::KEY_F6,  KeyCode::KEY_F7,  KeyCode::KEY_F8,
@@ -785,7 +786,7 @@ pub(super) fn device_node() -> Option<std::path::PathBuf> {
 /// Order is canonical: Ctrl → Shift → Alt.
 fn modifiers_to_keycodes(combo: &openlogi_core::binding::KeyCombo) -> Vec<KeyCode> {
     let mut modifiers = Vec::new();
-    if combo.has_command() || combo.has_control() {
+    if combo.physical_keys().has_control() {
         modifiers.push(KeyCode::KEY_LEFTCTRL);
     }
     if combo.has_shift() {
@@ -818,6 +819,18 @@ fn held_keycode(key: HeldKey) -> Option<KeyCode> {
         }
     }
 }
+
+// USB keyboard usages E0–E7, in usage order.
+const SIDED_MODIFIERS: [KeyCode; 8] = [
+    KeyCode::KEY_LEFTCTRL,
+    KeyCode::KEY_LEFTSHIFT,
+    KeyCode::KEY_LEFTALT,
+    KeyCode::KEY_LEFTMETA,
+    KeyCode::KEY_RIGHTCTRL,
+    KeyCode::KEY_RIGHTSHIFT,
+    KeyCode::KEY_RIGHTALT,
+    KeyCode::KEY_RIGHTMETA,
+];
 
 /// Map a platform-neutral USB HID keyboard usage to evdev.
 fn hid_usage_to_linux(usage: u8) -> Option<KeyCode> {
@@ -915,6 +928,7 @@ fn hid_usage_to_linux(usage: u8) -> Option<KeyCode> {
         0x50 => Some(KeyCode::KEY_LEFT),
         0x51 => Some(KeyCode::KEY_DOWN),
         0x52 => Some(KeyCode::KEY_UP),
+        0xe0..=0xe7 => Some(SIDED_MODIFIERS[usize::from(usage - 0xe0)]),
         _ => hid_keypad_usage_to_linux(usage),
     }
 }

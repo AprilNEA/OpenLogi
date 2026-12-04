@@ -555,6 +555,13 @@ impl RingView {
                 presentation.label.clone()
             } else if let Some(key) = Action::translation_key_for_label(&presentation.label) {
                 rust_i18n::t!(key).into_owned()
+            } else if let Ok(combo) = presentation
+                .label
+                .parse::<openlogi_core::binding::KeyCombo>()
+            {
+                combo.custom_shortcut_label(|side, key| {
+                    rust_i18n::t!(side.translation_key(), key => key).into_owned()
+                })
             } else {
                 presentation.label.clone()
             };

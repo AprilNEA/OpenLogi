@@ -124,6 +124,21 @@ fn held_edges_carry_the_aggregate_modifier_state() {
     assert!(flags.contains(CGEventFlags::CGEventFlagControl));
 }
 
+#[test]
+fn releasing_left_control_preserves_right_controls_flags() {
+    let right = HeldKey::key(KeyboardUsage::try_new(0xe4).unwrap());
+    let mut modifiers = HeldModifiers::default();
+    for key in [HeldKey::Control, right] {
+        held_key_event(key, KeyPhase::Down, &mut modifiers).unwrap();
+    }
+    let (_, flags) = held_key_event(HeldKey::Control, KeyPhase::Up, &mut modifiers).unwrap();
+    assert!(flags.contains(CONTROL));
+    assert_eq!(super::macos_modifier_down(0xe4, flags), Some(true));
+    assert_eq!(super::macos_modifier_down(0xe0, flags), Some(false));
+    let (_, flags) = held_key_event(right, KeyPhase::Up, &mut modifiers).unwrap();
+    assert!(!flags.contains(CONTROL));
+}
+
 /// A key-down with no key-up leaves its key logically down, and an event
 /// that inherits a held modifier types a shortcut instead of text.
 #[test]
