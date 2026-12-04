@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
+use openlogi_core::config::Lighting;
 use openlogi_hid::write::RgbControlLease;
 use openlogi_hid::{DeviceRoute, WeakSharedChannel};
 use tokio::sync::watch;
@@ -11,21 +12,25 @@ use tokio::time::Instant;
 use tracing::warn;
 
 /// Every route the agent's lighting writes claimed since startup, bound to the
-/// connection each claim went through.
-pub(crate) static SESSION: LazyLock<Leases<WeakSharedChannel, RgbControlLease>> =
+/// connection each claim went through, with the configured lighting to paint
+/// again after a wake: `None` when the config has none.
+pub(crate) static SESSION: LazyLock<Leases<WeakSharedChannel, RgbControlLease, Option<Lighting>>> =
     LazyLock::new(Leases::default);
 
 /// Leases keyed by route, each bound to the connection `B` it was taken
-/// through, and the gate that lets the exit wait for writes still running.
-pub(crate) struct Leases<B, L> {
-    held: Mutex<HashMap<String, Held<B, L>>>,
+/// through and carrying the paint `P` last written under it, and the gate
+/// that lets the exit wait for writes still running.
+pub(crate) struct Leases<B, L, P> {
+    held: Mutex<HashMap<String, Held<B, L, P>>>,
     gate: watch::Sender<Gate>,
 }
 
-struct Held<B, L> {
+struct Held<B, L, P> {
     route: DeviceRoute,
     binding: B,
     lease: L,
+    /// Dropped with the lease, which closes the wake listener's receiver.
+    painted: watch::Sender<P>,
 }
 
 #[derive(Default)]
@@ -34,7 +39,7 @@ struct Gate {
     in_flight: usize,
 }
 
-impl<B, L> Default for Leases<B, L> {
+impl<B, L, P> Default for Leases<B, L, P> {
     fn default() -> Self {
         Self {
             held: Mutex::new(HashMap::new()),
@@ -43,14 +48,14 @@ impl<B, L> Default for Leases<B, L> {
     }
 }
 
-impl<B, L> Leases<B, L> {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Held<B, L>>> {
+impl<B, L, P> Leases<B, L, P> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Held<B, L, P>>> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Admit one lighting write, or `None` once the agent is leaving. Hold the
     /// ticket until the write records its lease or gives up.
-    pub(crate) fn admit(&self) -> Option<WriteTicket<'_, B, L>> {
+    pub(crate) fn admit(&self) -> Option<WriteTicket<'_, B, L, P>> {
         let mut admitted = false;
         self.gate.send_if_modified(|gate| {
             admitted = !gate.closed;
@@ -64,7 +69,8 @@ impl<B, L> Leases<B, L> {
 
     /// Refuse new writes, wait until `deadline` for admitted ones to record
     /// their leases, then remove and return every lease. A write still running
-    /// at the deadline keeps the control it takes.
+    /// at the deadline keeps the control it takes. Each removed lease closes
+    /// the receiver [`WriteTicket::record`] gave for it.
     pub(crate) async fn close(&self, deadline: Instant) -> Vec<(DeviceRoute, B, L)> {
         self.gate.send_modify(|gate| gate.closed = true);
         let mut gate = self.gate.subscribe();
@@ -83,12 +89,35 @@ impl<B, L> Leases<B, L> {
             .map(|(_, held)| (held.route, held.binding, held.lease))
             .collect()
     }
+
+    /// Give the lease of `route`, if any, `painted` as its paint, for a
+    /// config change that wrote nothing.
+    pub(crate) fn repaint_with(&self, route: &DeviceRoute, painted: P) {
+        if let Some(held) = self.lock().get(&route.to_string()) {
+            held.painted.send_replace(painted);
+        }
+    }
+
+    /// Wait for the admitted writes to record their leases, as
+    /// [`Self::close`] does, and remove the lease of `route`.
+    #[cfg(test)]
+    pub(crate) async fn forget(&self, route: &DeviceRoute) {
+        self.settled().await;
+        self.lock().remove(&route.to_string());
+    }
+
+    /// Wait until no admitted write is running.
+    #[cfg(test)]
+    pub(crate) async fn settled(&self) {
+        let mut gate = self.gate.subscribe();
+        let _ = gate.wait_for(|gate| gate.in_flight == 0).await;
+    }
 }
 
 /// One admitted lighting write. [`Leases::close`] waits until it is recorded
 /// or dropped.
-pub(crate) struct WriteTicket<'a, B, L> {
-    leases: &'a Leases<B, L>,
+pub(crate) struct WriteTicket<'a, B, L, P> {
+    leases: &'a Leases<B, L, P>,
 }
 
 /// A lease that knows whether it continues an earlier claim on the same
@@ -105,8 +134,9 @@ impl Claim for RgbControlLease {
     }
 }
 
-impl<B: PartialEq, L: Claim> WriteTicket<'_, B, L> {
-    /// Record `lease`, taken on `route` through `binding`. The first lease per
+impl<B: PartialEq, L: Claim, P> WriteTicket<'_, B, L, P> {
+    /// Record `lease`, taken on `route` through `binding` with `painted`
+    /// written under it. The first lease per
     /// claim is kept: later writes find control already held, so only the
     /// first knows the flags from before the claim. A lease through another
     /// connection replaces it, because another device now answers on the
@@ -119,26 +149,43 @@ impl<B: PartialEq, L: Claim> WriteTicket<'_, B, L> {
     /// write goes through, so dropping a route's lease when a snapshot shows
     /// its device gone could erase a claim already taken on its replacement.
     /// The release checks the device instead.
-    pub(crate) fn record(self, route: &DeviceRoute, binding: B, lease: L) {
+    ///
+    /// Returns a receiver for the wake listener of the claim: it holds the
+    /// paint last written under the recorded lease, and closes when that
+    /// lease is replaced or released. `None` when `lease` continues the
+    /// recorded claim and that claim's receiver is still held.
+    pub(crate) fn record(
+        self,
+        route: &DeviceRoute,
+        binding: B,
+        lease: L,
+        painted: P,
+    ) -> Option<watch::Receiver<P>> {
         let mut held = self.leases.lock();
         let key = route.to_string();
-        if held
-            .get(&key)
-            .is_none_or(|held| held.binding != binding || !lease.continues(&held.lease))
+        if let Some(held) = held.get_mut(&key)
+            && held.binding == binding
+            && lease.continues(&held.lease)
         {
-            held.insert(
-                key,
-                Held {
-                    route: route.clone(),
-                    binding,
-                    lease,
-                },
-            );
+            held.painted.send_replace(painted);
+            // A listener that stopped with its connection gets a successor.
+            return held.painted.is_closed().then(|| held.painted.subscribe());
         }
+        let (painted, listener) = watch::channel(painted);
+        held.insert(
+            key,
+            Held {
+                route: route.clone(),
+                binding,
+                lease,
+                painted,
+            },
+        );
+        Some(listener)
     }
 }
 
-impl<B, L> Drop for WriteTicket<'_, B, L> {
+impl<B, L, P> Drop for WriteTicket<'_, B, L, P> {
     fn drop(&mut self) {
         self.leases.gate.send_modify(|gate| gate.in_flight -= 1);
     }
@@ -173,22 +220,36 @@ mod tests {
         leases
     }
 
-    fn record(leases: &Leases<u8, Lease>, slot: u8, connection: u8, lease: Lease) {
+    /// The leases of these tests carry the paint `u8`.
+    type TestLeases = Leases<u8, Lease, u8>;
+
+    fn record(
+        leases: &TestLeases,
+        slot: u8,
+        connection: u8,
+        lease: Lease,
+    ) -> Option<watch::Receiver<u8>> {
         leases
             .admit()
             .unwrap()
-            .record(&route(slot), connection, lease);
+            .record(&route(slot), connection, lease, lease.0)
     }
 
     #[tokio::test(start_paused = true)]
     async fn keeps_the_first_lease_per_connection_and_replaces_another_connection() {
         let leases = Leases::default();
-        record(&leases, 1, 1, Lease(0x82, Some(7)));
-        record(&leases, 1, 1, Lease(0x83, Some(7)));
-        record(&leases, 1, 1, Lease(0x84, Some(7)));
-        record(&leases, 2, 1, Lease(0x84, None));
-        record(&leases, 2, 2, Lease(0x85, None));
+        // Only a stored lease starts a wake listener.
+        let first = record(&leases, 1, 1, Lease(0x82, Some(7)));
+        assert!(first.is_some());
+        assert!(record(&leases, 1, 1, Lease(0x83, Some(7))).is_none());
+        assert!(record(&leases, 1, 1, Lease(0x84, Some(7))).is_none());
+        let mut other_slot = record(&leases, 2, 1, Lease(0x84, None)).unwrap();
+        let mut replacement = record(&leases, 2, 2, Lease(0x85, None)).unwrap();
+        // A replaced lease stops the listener of its claim.
+        assert!(other_slot.changed().await.is_err());
 
+        let mut first = first.unwrap();
+        assert_eq!(*first.borrow_and_update(), 0x84, "the last paint");
         let closed = sorted(leases.close(Instant::now()).await);
         assert_eq!(
             closed,
@@ -197,7 +258,31 @@ mod tests {
                 (route(2), 2, Lease(0x85, None))
             ]
         );
+        // The release stops every listener.
+        assert!(first.changed().await.is_err());
+        assert!(replacement.changed().await.is_err());
         assert!(leases.close(Instant::now()).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_config_change_replaces_the_paint_of_the_lease() {
+        let leases = Leases::default();
+        let mut listener = record(&leases, 1, 1, Lease(0x82, Some(7))).unwrap();
+        leases.repaint_with(&route(1), 0x10);
+        leases.repaint_with(&route(2), 0x20);
+        assert_eq!(*listener.borrow_and_update(), 0x10);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_continued_claim_whose_listener_stopped_gets_a_new_one() {
+        let leases = Leases::default();
+        drop(record(&leases, 1, 1, Lease(0x82, Some(7))));
+        let mut listener = record(&leases, 1, 1, Lease(0x83, Some(7))).unwrap();
+        assert_eq!(*listener.borrow_and_update(), 0x83);
+        assert!(record(&leases, 1, 1, Lease(0x84, Some(7))).is_none());
+
+        let closed = leases.close(Instant::now()).await;
+        assert_eq!(closed, [(route(1), 1, Lease(0x82, Some(7)))]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -223,7 +308,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(300)).await;
             drop(abandoned);
             tokio::time::sleep(Duration::from_millis(300)).await;
-            recorded.record(&route(1), 1, Lease(0x82, None));
+            recorded.record(&route(1), 1, Lease(0x82, None), 0);
         };
         let deadline = Instant::now() + Duration::from_secs(2);
         let ((), closed) = tokio::join!(write, leases.close(deadline));
@@ -238,7 +323,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn close_gives_up_on_a_write_still_running_at_the_deadline() {
-        let leases = Leases::<u8, Lease>::default();
+        let leases = TestLeases::default();
         let running = leases.admit().unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
 

@@ -44,6 +44,7 @@ mod context;
 mod disable_keys;
 mod light;
 mod rgb_control;
+mod rgb_wake;
 mod write_order;
 
 pub use context::HardwareContext;
@@ -184,6 +185,13 @@ fn authoritative_channel(
         || registry.lookup(route),
     )
     .ok_or(WriteError::DeviceNotFound)
+}
+
+/// Paint `lighting`, the configured lighting of the device on `route`, after
+/// each wake of the lighting this session claimed there; `None` paints
+/// nothing. A config reload that writes no lighting calls this.
+pub(crate) fn set_rgb_repaint(route: &DeviceRoute, lighting: Option<Lighting>) {
+    rgb_control::SESSION.repaint_with(route, lighting);
 }
 
 /// Hand every `0x8071` lease this session's lighting writes took back to the
@@ -478,7 +486,8 @@ impl DeviceOp {
     /// bound to the connection it went through, which
     /// [`crate::orchestrator::SharedHandles::release_rgb_control`] hands back
     /// when the agent leaves. Once that release has started, a new write is
-    /// refused as [`WriteError::DeviceNotFound`].
+    /// refused as [`WriteError::DeviceNotFound`]. The wake listener of the
+    /// claim writes `lighting`, or a later write's, again after each wake.
     pub fn lighting(
         self,
         lighting: &Lighting,
@@ -486,6 +495,8 @@ impl DeviceOp {
         let ticket = rgb_control::SESSION
             .admit()
             .ok_or(WriteError::DeviceNotFound)?;
+        let wake_access = self.access.clone();
+        let painted = Some(lighting.clone());
         let DeviceAccess {
             channel: capture,
             registry,
@@ -516,8 +527,12 @@ impl DeviceOp {
                     || device_io.allows_io() && registry.is_current(&channel),
                 )
                 .await?;
-            if let Some(lease) = lease {
-                ticket.record(&route, channel.downgrade(), lease);
+            // A new lease means a new claim on this connection, so it gets its own
+            // wake listener; a lease that continues the claim keeps the first one.
+            if let Some(lease) = lease
+                && let Some(painted) = ticket.record(&route, channel.downgrade(), lease, painted)
+            {
+                rgb_wake::spawn(&route, channel, wake_access, painted);
             }
             Ok(())
         })

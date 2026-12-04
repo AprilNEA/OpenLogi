@@ -30,7 +30,8 @@ mod tests;
 /// control and event flags the device reported before that claim.
 ///
 /// A volatile effect shows only while software control is held, so a
-/// successful write keeps it. A long-lived host that leaves owes it back
+/// successful write keeps cluster and power-mode control. A long-lived host
+/// that leaves owes both back
 /// through [`release_rgb_control`](super::release_rgb_control): G HUB and
 /// Solaar both return LED control to the firmware on exit. Disconnects and
 /// crashes cannot send it; the firmware drops volatile state on power loss.
@@ -210,16 +211,20 @@ impl RgbEngine {
             .await?;
         scope.check()?;
         let fresh = !previous.control.contains(SwControlFlags::ALL_CLUSTERS);
+        // Power-mode control and both activity events let the firmware dim the
+        // lighting when idle while the host wakes it on the next key press (see
+        // `wake`). The claim sends them even when it finds the clusters held.
+        let claim = previous.control | SwControlFlags::ALL_CLUSTERS | SwControlFlags::POWER_MODES;
+        let events = previous.events
+            | EventsNotificationFlags::USER_ACTIVITY
+            | EventsNotificationFlags::NO_USER_ACTIVITY_TIMEOUT;
 
         // Recovery is owed from BEFORE sending the claim: losing its reply does
         // not mean firmware ignored it. The owner retains this future until all
         // submitted native writes and any compensation finish; no async Drop task.
         let result = async {
             feature
-                .set_sw_control(
-                    previous.control | SwControlFlags::ALL_CLUSTERS,
-                    previous.events,
-                )
+                .set_sw_control(claim, events)
                 .await
                 .map_err(classify)?;
             body(fresh).await?;
@@ -258,11 +263,12 @@ impl RgbEngine {
     }
 }
 
-/// Return the cluster control in `lease` to the firmware. Clears only
-/// [`SwControlFlags::ALL_CLUSTERS`] and keeps the other flags the device had
-/// before the claim. A lease taken while an earlier process still held
-/// control, such as an agent that never handed it back, therefore still
-/// releases it.
+/// Return the lighting in `lease` to the firmware. Clears
+/// [`SwControlFlags::ALL_CLUSTERS`] and [`SwControlFlags::POWER_MODES`], and
+/// keeps the other flags and the event flags the device had before the claim.
+/// A lease taken while an earlier process still held control, such as an
+/// agent that never handed it back, therefore still releases it. With power
+/// modes back, the firmware dims and wakes the lighting by itself again.
 ///
 /// The lease is released only to the device that still reports the unit ID
 /// it recorded. Another device on the route, such as one paired to the same
@@ -294,16 +300,18 @@ pub(super) async fn release(
     scope.check()?;
     feature
         .set_sw_control(
-            lease.control.difference(SwControlFlags::ALL_CLUSTERS),
+            lease
+                .control
+                .difference(SwControlFlags::ALL_CLUSTERS | SwControlFlags::POWER_MODES),
             lease.events,
         )
         .await
         .map_err(classify)?;
-    debug!(index, "returned 0x8071 cluster control to the firmware");
+    debug!(index, "returned 0x8071 lighting control to the firmware");
     Ok(())
 }
 
-async fn device(channel: &Arc<HidppChannel>, index: u8) -> Result<Device, WriteError> {
+pub(super) async fn device(channel: &Arc<HidppChannel>, index: u8) -> Result<Device, WriteError> {
     Device::new(Arc::clone(channel), index)
         .await
         .map_err(|_| WriteError::DeviceUnreachable { index })
@@ -347,7 +355,7 @@ async fn discover(
     Ok((statics, complete))
 }
 
-fn classify(error: Hidpp20Error) -> WriteError {
+pub(super) fn classify(error: Hidpp20Error) -> WriteError {
     match error {
         Hidpp20Error::Channel(ChannelError::Timeout) => WriteError::RequestTimedOut {
             operation: HidppOperation::Lighting,

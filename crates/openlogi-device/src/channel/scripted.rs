@@ -98,6 +98,26 @@ pub async fn publish_scripted_channel(
     (shared, handle)
 }
 
+/// [`publish_scripted_channel`], with a sender of the reports the device
+/// sends unasked, such as feature events.
+#[cfg(feature = "test-support")]
+pub async fn publish_scripted_channel_with_reports(
+    registry: &ChannelRegistry,
+    node_id: &str,
+    route: DeviceRoute,
+    responder: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static,
+) -> (
+    SharedChannel,
+    ReplayChannelHandle,
+    tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+) {
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(responder);
+    let reports = raw.incoming_sender();
+    let shared = SharedChannel::new(scripted_channel(raw).await, route);
+    republish_scripted_channel(registry, node_id, &shared);
+    (shared, handle, reports)
+}
+
 /// Unpublish every route of `node_id` while its channel stays open, as
 /// inventory does for a node whose pass produced no inventory.
 #[cfg(feature = "test-support")]
