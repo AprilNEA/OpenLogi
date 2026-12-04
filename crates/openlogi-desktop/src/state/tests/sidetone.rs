@@ -202,8 +202,16 @@ fn an_older_answer_does_not_replace_a_newer_release(cx: &mut gpui::TestAppContex
             state.apply_sidetone_written(&key, older, Ok(level(20)))
         })
     });
-    assert_eq!(events, StateEvents::none());
-    assert_eq!(current_load(cx), Load::Ready(Arc::new(level(80))));
+    assert_eq!(
+        events,
+        StateEvents::none(),
+        "reverting apply_sidetone_written's stale-write guard emits SidetoneChanged for the older write"
+    );
+    assert_eq!(
+        current_load(cx),
+        Load::Ready(Arc::new(level(80))),
+        "reverting the guard would show level 20 after Ok(level(20)) lands second"
+    );
 
     cx.run_until_parked();
     drain(&mut receiver);
@@ -226,6 +234,43 @@ fn an_older_answer_does_not_replace_a_newer_release(cx: &mut gpui::TestAppContex
     });
     assert_eq!(events, [StateEvent::SidetoneChanged(key)]);
     assert_eq!(current_load(cx), Load::Ready(Arc::new(level(80))));
+}
+
+/// The newest write's answer lands before an older one. Without the
+/// `pending_sidetone_writes` guard in [`AppState::apply_sidetone_written`],
+/// the late `Ok(level(20))` would replace level 80 on screen.
+#[gpui::test]
+fn older_answer_after_newest_completion_is_ignored(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = headset_state(true);
+    let key = state.current_record().expect("headset").device_key();
+    install(state, cx);
+    let _ = answer_read(&mut receiver, level(40));
+    cx.run_until_parked();
+
+    let older = commit_in(cx, &mut receiver, 20);
+    let newer = commit_in(cx, &mut receiver, 80);
+    assert_ne!(older, newer);
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(level(80))));
+
+    let events = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.apply_sidetone_written(&key, newer, Ok(level(80)))
+        })
+    });
+    assert_eq!(events, [StateEvent::SidetoneChanged(key.clone())]);
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(level(80))));
+
+    let events = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.apply_sidetone_written(&key, older, Ok(level(20)))
+        })
+    });
+    assert_eq!(events, StateEvents::none());
+    assert_eq!(
+        current_load(cx),
+        Load::Ready(Arc::new(level(80))),
+        "reverting apply_sidetone_written's stale-write guard would show level 20 here"
+    );
 }
 
 /// The agent changed the sidetone itself — from the menu-bar menu — and

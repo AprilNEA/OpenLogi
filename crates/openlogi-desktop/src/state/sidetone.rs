@@ -94,7 +94,11 @@ impl AppState {
         result: Result<SidetoneLevel, WriteError>,
     ) -> StateEvents {
         if self.pointer.pending_sidetone_writes.get(key) != Some(&write) {
-            debug!(key = %key, write, "a newer sidetone write is pending — ignoring this answer");
+            if self.pointer.pending_sidetone_writes.contains_key(key) {
+                debug!(key = %key, write, "a newer sidetone write is pending — ignoring this answer");
+            } else {
+                debug!(key = %key, write, "this sidetone answer is no longer current — ignoring it");
+            }
             return StateEvents::none();
         }
         self.pointer.pending_sidetone_writes.remove(key);
