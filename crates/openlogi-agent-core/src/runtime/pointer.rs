@@ -127,6 +127,10 @@ impl ActionDispatchTarget {
         else {
             return Some(self);
         };
+        // A press without a supported target cannot use the current window.
+        if target == PointerTarget::Unsupported {
+            return None;
+        }
         let current = current();
         let press = PointerPress { target, focus };
         let Some(route) = pointer_route(action, press, current, || is_focused(target)) else {
@@ -164,7 +168,7 @@ fn pointer_route(
     is_focused: impl FnOnce() -> bool,
 ) -> Option<PointerRoute> {
     let captured = press.target;
-    if captured != current || captured == PointerTarget::Unsupported {
+    if captured != current {
         return None;
     }
     // Still unidentified: the binding came from the focused profile, so it
@@ -307,6 +311,25 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_press_skips_the_window_lookup() {
+        for focus in BOTH {
+            let target = ActionDispatchTarget::for_pointer(
+                Some(press(PointerTarget::Unsupported, focus)),
+                || None,
+            );
+            assert_eq!(
+                target.resolve_with(
+                    &Action::VolumeDown,
+                    || panic!("an unsupported press needs no window lookup"),
+                    |_| panic!("an unsupported press needs no focus check"),
+                    || panic!("an unsupported press needs no Safari lookup"),
+                ),
+                None
+            );
+        }
+    }
+
+    #[test]
     fn stale_context_drops_even_target_independent_actions() {
         for focus in BOTH {
             for (captured, current) in [
@@ -319,8 +342,6 @@ mod tests {
                 (BROWSER, PointerTarget::Unavailable),
                 (PointerTarget::Unavailable, PointerTarget::Desktop),
                 (PointerTarget::Unavailable, BROWSER),
-                // Never captured: unsupported sessions dispatch through focus.
-                (PointerTarget::Unsupported, PointerTarget::Unsupported),
             ] {
                 for action in [Action::NextDesktop, Action::Copy] {
                     assert_eq!(
