@@ -1,8 +1,10 @@
 //! Linux systemd user-unit ownership and autostart reconciliation.
 //!
-//! Inside a Flatpak none of this applies: the sandbox has no `systemctl`, and
-//! the host's systemd never reads the sandbox's `$XDG_DATA_HOME`. [`portal`]
-//! takes over there, sharing only the enablement claim described below.
+//! Inside a Flatpak none of this applies: the sandbox has no `systemctl`, the
+//! host's systemd never reads the sandbox's `$XDG_DATA_HOME`, and the host's
+//! session never reads the sandbox's `$XDG_CONFIG_HOME/autostart` entry that
+//! starts the unit. [`portal`] takes over there, sharing only the enablement
+//! claim described below.
 //!
 //! When a packaged unit already launches this exact binary — installed by a
 //! distribution package, `install.sh`, or an administrator — it is simply
@@ -55,6 +57,13 @@ pub(super) fn reconcile(enabled: bool) {
             if let Err(e) = apply(enabled) {
                 warn!(error = %e, enabled, "agent systemd unit reconcile failed");
             }
+            if let Err(e) = reconcile_xdg_autostart(enabled) {
+                warn!(
+                    error = %e,
+                    enabled,
+                    "agent XDG autostart entry reconcile failed",
+                );
+            }
         },
     );
 }
@@ -71,13 +80,6 @@ fn reconcile_in(
         portal(enabled);
     } else {
         systemd(enabled);
-    }
-    if let Err(e) = reconcile_xdg_autostart(enabled) {
-        warn!(
-            error = %e,
-            enabled,
-            "agent XDG autostart entry reconcile failed",
-        );
     }
 }
 
