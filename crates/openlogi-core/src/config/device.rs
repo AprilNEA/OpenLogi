@@ -413,6 +413,19 @@ pub struct DeviceConfig {
     /// keyboard.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub g_key_profile_names: BTreeMap<GKeyProfile, String>,
+    /// Actions used for a mouse button pressed while keyboard Control is held.
+    /// A plain press continues to use `bindings`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub control_bindings: BTreeMap<ButtonId, Action>,
+    /// Actions used for a mouse button pressed while keyboard Command is held.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub command_bindings: BTreeMap<ButtonId, Action>,
+    /// Actions used while keyboard Shift is held.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shift_mouse_bindings: BTreeMap<ButtonId, Action>,
+    /// Actions used while keyboard Option is held.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub option_bindings: BTreeMap<ButtonId, Action>,
 }
 
 impl DeviceConfig {
@@ -527,6 +540,10 @@ impl Default for DeviceConfig {
             g_key_owner: GKeyOwner::Keyboard,
             gaming_key_mode: GamingKeyMode::Profiles,
             g_key_profile_names: BTreeMap::new(),
+            control_bindings: BTreeMap::new(),
+            command_bindings: BTreeMap::new(),
+            shift_mouse_bindings: BTreeMap::new(),
+            option_bindings: BTreeMap::new(),
         }
     }
 }
@@ -707,6 +724,14 @@ struct RawDeviceConfig {
     enabled: bool,
     #[serde(default)]
     custom_name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_button_map")]
+    control_bindings: BTreeMap<ButtonId, Action>,
+    #[serde(default, deserialize_with = "deserialize_button_map")]
+    command_bindings: BTreeMap<ButtonId, Action>,
+    #[serde(default, deserialize_with = "deserialize_button_map")]
+    shift_mouse_bindings: BTreeMap<ButtonId, Action>,
+    #[serde(default, deserialize_with = "deserialize_button_map")]
+    option_bindings: BTreeMap<ButtonId, Action>,
 }
 
 impl From<RawDeviceConfig> for DeviceConfig {
@@ -777,6 +802,10 @@ impl From<RawDeviceConfig> for DeviceConfig {
             g_key_owner: raw.g_key_owner,
             gaming_key_mode: raw.gaming_key_mode,
             g_key_profile_names: raw.g_key_profile_names,
+            control_bindings: raw.control_bindings,
+            command_bindings: raw.command_bindings,
+            shift_mouse_bindings: raw.shift_mouse_bindings,
+            option_bindings: raw.option_bindings,
         }
     }
 }

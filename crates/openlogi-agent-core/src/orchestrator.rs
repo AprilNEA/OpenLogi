@@ -1075,6 +1075,40 @@ impl Orchestrator {
         });
         HookMaps {
             bindings,
+            control_bindings: key
+                .and_then(|key| {
+                    self.config
+                        .mouse_modifier_overrides(
+                            key,
+                            openlogi_core::config::MouseModifier::Control,
+                        )
+                        .cloned()
+                })
+                .unwrap_or_default(),
+            command_bindings: key
+                .and_then(|key| {
+                    self.config
+                        .mouse_modifier_overrides(
+                            key,
+                            openlogi_core::config::MouseModifier::Command,
+                        )
+                        .cloned()
+                })
+                .unwrap_or_default(),
+            shift_mouse_bindings: key
+                .and_then(|key| {
+                    self.config
+                        .mouse_modifier_overrides(key, openlogi_core::config::MouseModifier::Shift)
+                        .cloned()
+                })
+                .unwrap_or_default(),
+            option_bindings: key
+                .and_then(|key| {
+                    self.config
+                        .mouse_modifier_overrides(key, openlogi_core::config::MouseModifier::Option)
+                        .cloned()
+                })
+                .unwrap_or_default(),
             gestures,
             pointer,
             selected_device: key.map(str::to_owned),

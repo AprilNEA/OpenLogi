@@ -232,12 +232,22 @@ impl InputDispatcher {
                 if self.start_gshift(session, plan, button) {
                     return;
                 }
+                let modifier_binding = crate::runtime::modifier_binding_for(
+                    &plan.control_bindings,
+                    &plan.command_bindings,
+                    &plan.shift_mouse_bindings,
+                    &plan.option_bindings,
+                    button,
+                    crate::runtime::mouse_modifiers(),
+                );
                 // A raw-XY gesture source owns its click/swipe map; its physical
                 // lifecycle is still tracked, but it must not also fire the
                 // single-action projection on down.
                 let is_gesture = plan.gesture_bindings.contains_key(&button)
                     || plan.side_gesture_bindings.contains_key(&button);
+                let is_gesture = is_gesture && modifier_binding.is_none();
                 let (binding, pointer) = self.binding_for(session, plan, button, is_gesture);
+                let binding = modifier_binding.as_ref().or(binding);
                 let tracks_hold = is_gesture || binding.is_some_and(Binding::is_wheel_hold);
                 if let Some(binding) = binding {
                     debug!(key, ?button, action = %binding.click_action().label(), "HID++ button → binding");
@@ -300,7 +310,17 @@ impl InputDispatcher {
         button: ButtonId,
     ) {
         let key = session.device_key();
-        let binding = plan.bindings.get(&button);
+        let modifier_binding = crate::runtime::modifier_binding_for(
+            &plan.control_bindings,
+            &plan.command_bindings,
+            &plan.shift_mouse_bindings,
+            &plan.option_bindings,
+            button,
+            crate::runtime::mouse_modifiers(),
+        );
+        let binding = modifier_binding
+            .as_ref()
+            .or_else(|| plan.bindings.get(&button));
         if let Some(binding) = binding {
             debug!(key, ?button, action = %binding.click_action().label(), "HID++ button pulse → binding");
         } else {

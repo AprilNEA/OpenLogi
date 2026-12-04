@@ -56,10 +56,12 @@ v10 adds the per-device `disabled_keys` policy. Older readers reject a v10
 header before parsing its fields. A v9 file without the policy still loads.
 v11 adds the `[flow]` section. Older readers reject a v11 header before
 parsing its fields. A v10 file without the section loads with Flow disabled.
+v12 adds per-device mouse modifier bindings. Older readers reject a v12 header
+before parsing those tables; v11 files load with no modifier actions.
 
 ## Shape
 
-`schema_version` is required and currently `11`. `selected_device` is an
+`schema_version` is required and currently `12`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
@@ -708,6 +710,27 @@ Ctrl, Shift, Alt, Cmd, or Super alone. The held modifier composes with input
 from other devices: hold it on the mouse, type on the keyboard, and the
 keystroke arrives modified. Combine modifiers with `+`, as in `HoldModifier =
 "Ctrl+Shift"`, using the chord modifier names above.
+
+On macOS, `shift_mouse_bindings`, `control_bindings`, `option_bindings`, and
+`command_bindings` give a mouse button a different action while the
+corresponding keyboard modifier is held. In the Buttons inspector, select a
+mouse button, choose **Add modifier action**, choose the action, then choose
+Shift, Control, Option, or Command. Existing modifier actions appear as
+editable rows. A normal mouse-button press fires the selected action; the
+plain action remains independent.
+The action picker includes **Record** for custom keyboard shortcuts; no
+zoom-specific action is needed. For example, this assigns Option + Back to
+Copy while plain Back keeps its own action:
+
+```toml
+[devices."<physical-key>".option_bindings]
+Back = "Copy"
+```
+
+If multiple configured modifiers are held for the same button, precedence is
+Command, Control, Option, then Shift.
+
+![Back button with a separate Command action in the Buttons inspector](images/mouse-modifier-actions.png)
 
 On macOS the held modifier composes through the virtual HID keyboard that
 release builds type synthesized keys on: a modifier it holds is part of the

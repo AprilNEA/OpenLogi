@@ -10,12 +10,13 @@ pub mod hook;
 mod pointer;
 pub mod scroll;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
 use openlogi_core::binding::{Action, Binding, ButtonId, Effect};
+use openlogi_core::config::KeyModifiers;
 use tracing::{debug, info, warn};
 
 use self::button::{
@@ -31,6 +32,40 @@ use crate::hardware::{
 use crate::pointer_speed::{PrecisionPress, Restore, ShiftRestore, SpeedPlace, SpeedWrite};
 use crate::{DpiCycleState, DpiCycles, PointerSpeeds};
 use openlogi_hid::{DeviceRoute, Dpi};
+
+/// Resolve a mouse button's modifier layer at press time. Both OS-hook and
+/// HID++ capture call this so they agree on the chosen action.
+pub(crate) fn modifier_binding_for(
+    control: &BTreeMap<ButtonId, Action>,
+    command: &BTreeMap<ButtonId, Action>,
+    shift: &BTreeMap<ButtonId, Action>,
+    option: &BTreeMap<ButtonId, Action>,
+    button: ButtonId,
+    modifiers: KeyModifiers,
+) -> Option<Binding> {
+    modifiers
+        .command
+        .then(|| command.get(&button))
+        .flatten()
+        .or_else(|| modifiers.control.then(|| control.get(&button)).flatten())
+        .or_else(|| modifiers.option.then(|| option.get(&button)).flatten())
+        .or_else(|| modifiers.shift.then(|| shift.get(&button)).flatten())
+        .cloned()
+        .map(Binding::Single)
+}
+
+/// Physical keyboard modifiers when a mouse button arrives.
+#[must_use]
+pub(crate) fn mouse_modifiers() -> KeyModifiers {
+    #[cfg(target_os = "macos")]
+    {
+        openlogi_hook::current_modifiers()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        KeyModifiers::default()
+    }
+}
 
 /// Wait for a runtime worker's next command, or until its earliest deadline.
 ///
@@ -1121,6 +1156,82 @@ mod tests {
     use openlogi_core::binding::MouseButton;
 
     use super::*;
+
+    #[test]
+    fn modifier_binding_selects_matching_button_and_command_precedence() {
+        let control = BTreeMap::from([(ButtonId::Back, Action::ScrollDown)]);
+        let command = BTreeMap::from([(ButtonId::Back, Action::ScrollUp)]);
+        let shift = BTreeMap::from([(ButtonId::Back, Action::Copy)]);
+        let option = BTreeMap::from([(ButtonId::Back, Action::Paste)]);
+        assert_eq!(
+            modifier_binding_for(
+                &control,
+                &command,
+                &shift,
+                &option,
+                ButtonId::Back,
+                KeyModifiers {
+                    control: true,
+                    ..KeyModifiers::default()
+                }
+            ),
+            Some(Binding::Single(Action::ScrollDown))
+        );
+        assert_eq!(
+            modifier_binding_for(
+                &control,
+                &command,
+                &shift,
+                &option,
+                ButtonId::Back,
+                KeyModifiers::default()
+            ),
+            None
+        );
+        assert_eq!(
+            modifier_binding_for(
+                &control,
+                &command,
+                &shift,
+                &option,
+                ButtonId::Forward,
+                KeyModifiers {
+                    command: true,
+                    ..KeyModifiers::default()
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            modifier_binding_for(
+                &control,
+                &command,
+                &shift,
+                &option,
+                ButtonId::Back,
+                KeyModifiers {
+                    control: true,
+                    command: true,
+                    ..KeyModifiers::default()
+                }
+            ),
+            Some(Binding::Single(Action::ScrollUp))
+        );
+        assert_eq!(
+            modifier_binding_for(
+                &control,
+                &command,
+                &shift,
+                &option,
+                ButtonId::Back,
+                KeyModifiers {
+                    option: true,
+                    ..KeyModifiers::default()
+                }
+            ),
+            Some(Binding::Single(Action::Paste))
+        );
+    }
 
     static BROWSER_NAV_TEST_LOCK: Mutex<()> = Mutex::new(());
 

@@ -40,6 +40,14 @@ pub(crate) use diverted::DivertedButtons;
 pub struct HookMaps {
     /// Per-button immediate or threshold binding — the non-gesture dispatch path.
     pub bindings: BTreeMap<ButtonId, Binding>,
+    /// The selected device's actions when Control is held on the keyboard.
+    pub control_bindings: BTreeMap<ButtonId, Action>,
+    /// The selected device's actions when Command is held on the keyboard.
+    pub command_bindings: BTreeMap<ButtonId, Action>,
+    /// The selected device's actions while Shift is held.
+    pub shift_mouse_bindings: BTreeMap<ButtonId, Action>,
+    /// The selected device's actions while Option is held.
+    pub option_bindings: BTreeMap<ButtonId, Action>,
     /// Per-direction maps for the OS-hook gesture buttons (Middle/Back/Forward in
     /// gesture mode), so a hold+swipe resolves to a bound action. HID++
     /// gesture sources use the gesture watcher's separate map instead.
@@ -515,6 +523,18 @@ fn handle_button(
     let (binding, is_gesture, pointer, diverted) =
         hooks.try_read().map_or((None, false, None, None), |maps| {
             let (binding, is_gesture) = maps.press_binding(id);
+            let modifier_binding = super::modifier_binding_for(
+                &maps.control_bindings,
+                &maps.command_bindings,
+                &maps.shift_mouse_bindings,
+                &maps.option_bindings,
+                id,
+                super::mouse_modifiers(),
+            );
+            let (binding, is_gesture) = modifier_binding
+                .map_or((binding, is_gesture), |override_binding| {
+                    (Some(override_binding), false)
+                });
             (
                 binding,
                 is_gesture,
