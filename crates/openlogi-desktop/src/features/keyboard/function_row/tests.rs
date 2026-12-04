@@ -635,7 +635,7 @@ fn legacy_asset(
         display_name: "G513".to_string(),
         kind: Some(DeviceKind::Keyboard),
         image_path: PathBuf::from("/tmp/g513.png"),
-        hero_image_path: None,
+        gallery_hero: crate::services::assets::GalleryHero::Missing,
         glow: None,
         metadata: Metadata {
             images: vec![ImageEntry {
@@ -669,7 +669,7 @@ fn asset_with_controls(controls: &[(u16, f32, f32)]) -> ResolvedAsset {
         display_name: "MX Keys Mini".to_string(),
         kind: Some(DeviceKind::Keyboard),
         image_path: PathBuf::from("/tmp/mx-keys-mini.png"),
-        hero_image_path: None,
+        gallery_hero: crate::services::assets::GalleryHero::Missing,
         glow: None,
         metadata: Metadata {
             images: vec![ImageEntry {
@@ -719,7 +719,7 @@ fn keypad_marker_asset() -> ResolvedAsset {
         display_name: "MX Creative Keypad".to_string(),
         kind: Some(DeviceKind::Numpad),
         image_path: PathBuf::from("/tmp/mx-creative-keypad.png"),
-        hero_image_path: None,
+        gallery_hero: crate::services::assets::GalleryHero::Missing,
         glow: None,
         metadata: Metadata {
             images: vec![ImageEntry {

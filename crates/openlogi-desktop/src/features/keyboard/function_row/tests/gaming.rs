@@ -10,7 +10,7 @@ fn g913_asset(depot: &str, display_name: &str) -> ResolvedAsset {
         display_name: display_name.to_string(),
         kind: Some(DeviceKind::Keyboard),
         image_path: PathBuf::from("/tmp/g913.png"),
-        hero_image_path: None,
+        gallery_hero: crate::services::assets::GalleryHero::Missing,
         glow: None,
         metadata: Metadata { images: Vec::new() },
         png_width: 3600,

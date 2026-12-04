@@ -381,7 +381,10 @@ fn resolves_left_handed_lift_for_business_b033_ext6() {
         .expect("left-handed Lift for Business should resolve without generic metadata");
     assert_eq!(asset.depot, depot);
     assert_eq!(asset.image_path, dir.join("front_ext_6.png"));
-    assert_eq!(asset.hero_image_path, Some(dir.join("front_ext_6.png")));
+    assert_eq!(
+        asset.hero_image_path(),
+        Some(dir.join("front_ext_6.png").as_path())
+    );
     assert_eq!((asset.png_width, asset.png_height), (860, 1256));
     let mut assignments = asset.metadata.assignments();
     let back = assignments.next().expect("left-hand back button hotspot");
@@ -736,7 +739,10 @@ fn g512_in_the_shared_g513_depot_shows_its_own_name() {
         assert_eq!(asset.display_name, expected, "codename={codename:?}");
         assert_eq!(asset.depot, "g513");
         assert_eq!(asset.image_path, depot.join("front_ext6.png"));
-        assert_eq!(asset.hero_image_path, Some(depot.join("front_ext6.png")));
+        assert_eq!(
+            asset.hero_image_path(),
+            Some(depot.join("front_ext6.png").as_path())
+        );
         assert_eq!((asset.png_width, asset.png_height), (300, 100));
         assert_eq!(asset.metadata.origin().expect("G512 metadata").width, 300);
     }
@@ -1006,10 +1012,7 @@ fn resolves_camera_depot_without_hotspot_metadata() {
         asset.image_path.file_name().expect("image has a file name"),
         "front.png"
     );
-    assert_eq!(
-        asset.hero_image_path.as_deref(),
-        Some(asset.image_path.as_path())
-    );
+    assert_eq!(asset.hero_image_path(), Some(asset.image_path.as_path()));
     assert_eq!((asset.png_width, asset.png_height), (300, 150));
     assert_eq!(asset.kind, Some(DeviceKind::Camera));
     assert_eq!(asset.metadata.assignments().count(), 0);
@@ -1284,7 +1287,10 @@ fn an_encrypted_colour_variant_is_drawn_as_the_base_model() {
         .resolve(&g502_lightspeed(2), None)
         .expect("the purple G502 LIGHTSPEED resolves");
     assert_eq!(asset.image_path, dir.join("front.png"));
-    assert_eq!(asset.hero_image_path, Some(dir.join("front.png")));
+    assert_eq!(
+        asset.hero_image_path(),
+        Some(dir.join("front.png").as_path())
+    );
     assert_eq!((asset.png_width, asset.png_height), (1391, 2700));
     let side = asset.side_view.as_ref().expect("the side view");
     assert_eq!(side.image_path, dir.join("side.png"));
@@ -1750,4 +1756,25 @@ fn ready_image_requests_do_not_read_source() {
         "repeated Ready requests must not re-read or hash the source file"
     );
     assert_eq!(cache.decode_count(&png_path), 1);
+}
+
+#[test]
+fn gallery_hero_encodes_distinct_shared_and_missing_renders() {
+    let detail = std::path::PathBuf::from("/tmp/side.png");
+    let hero = std::path::PathBuf::from("/tmp/front.png");
+    assert_eq!(
+        GalleryHero::from_hero(&detail, None, None),
+        GalleryHero::Missing
+    );
+    assert_eq!(
+        GalleryHero::from_hero(&detail, Some(detail.clone()), None),
+        GalleryHero::SameAsDetail
+    );
+    assert_eq!(
+        GalleryHero::from_hero(&detail, Some(hero.clone()), None),
+        GalleryHero::Distinct {
+            path: hero,
+            glow: None,
+        }
+    );
 }
