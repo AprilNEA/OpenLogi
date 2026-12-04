@@ -278,6 +278,38 @@ fn normal_action_can_be_assigned_to_option_after_selection(cx: &mut TestAppConte
     cx.run_until_parked();
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[gpui::test]
+fn cancelling_modifier_choice_does_not_save_action(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, cx) = wheel_hold_view(cx, false, Config::ephemeral(), ButtonId::Back);
+    click_picker_control(cx, "inspector-add-modifier-action");
+    cx.update(|window, cx| {
+        view.read(cx)
+            .action_search
+            .focus_handle(cx)
+            .focus(window, cx);
+    });
+    cx.simulate_input("Scroll");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "inspector-add-modifier-action-ScrollDown");
+    assert!(cx.debug_bounds("inspector-choose-Option").is_some());
+
+    click_picker_control(cx, "inspector-cancel-modifier-draft");
+    assert!(cx.debug_bounds("inspector-choose-Option").is_none());
+    assert!(cx.debug_bounds("inspector-add-modifier-action").is_some());
+    cx.update(|_, cx| {
+        let state = AppState::try_read(cx).unwrap();
+        for modifier in openlogi_core::config::MouseModifier::ALL {
+            assert!(state.mouse_modifier_bindings(modifier).is_empty());
+        }
+    });
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
 /// Press `key` with Cmd+Shift held, in the order GPUI's platforms report a
 /// shifted digit or symbol: a modifier change that holds Shift, then the
 /// shifted character without Shift (#2121).

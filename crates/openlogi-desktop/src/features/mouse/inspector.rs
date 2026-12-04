@@ -475,26 +475,43 @@ fn modifier_choice_row(
     picker: ActionPickerContext<'_>,
     pal: Palette,
 ) -> gpui::AnyElement {
+    let cancel_view = picker.view.clone();
     v_flex()
         .gap_2()
         .child(editor_section(
             tr!("actions.choose_modifier_for_action", action => localized_action_label(&draft.action).to_string()),
             pal,
         ))
-        .child(h_flex().gap_2().flex_wrap().children(available.into_iter().map(|modifier| {
-            let chosen_action = draft.action.clone();
-            let chosen_view = picker.view.clone();
-            control_button(format!("inspector-choose-{modifier:?}"))
-                .debug_selector(move || format!("inspector-choose-{modifier:?}"))
-                .label(modifier_label(modifier))
-                .on_click(move |_, _, cx| {
-                    AppState::apply(cx, |state| state.commit_mouse_modifier_binding(modifier, button, Some(chosen_action.clone())));
-                    chosen_view.update(cx, |model, cx| {
-                        model.clear_modifier_draft();
-                        cx.notify();
-                    });
-                })
-        })))
+        .child(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .children(available.into_iter().map(|modifier| {
+                    let chosen_action = draft.action.clone();
+                    let chosen_view = picker.view.clone();
+                    control_button(format!("inspector-choose-{modifier:?}"))
+                        .debug_selector(move || format!("inspector-choose-{modifier:?}"))
+                        .label(modifier_label(modifier))
+                        .on_click(move |_, _, cx| {
+                            AppState::apply(cx, |state| state.commit_mouse_modifier_binding(modifier, button, Some(chosen_action.clone())));
+                            chosen_view.update(cx, |model, cx| {
+                                model.clear_modifier_draft();
+                                cx.notify();
+                            });
+                        })
+                }))
+                .child(
+                    control_button("inspector-cancel-modifier-draft")
+                        .debug_selector(|| "inspector-cancel-modifier-draft".into())
+                        .label(tr!("common.cancel"))
+                        .on_click(move |_, _, cx| {
+                            cancel_view.update(cx, |model, cx| {
+                                model.clear_modifier_draft();
+                                cx.notify();
+                            });
+                        }),
+                ),
+        )
         .into_any_element()
 }
 
