@@ -428,13 +428,7 @@ fn dispatch_script(script: Script<'_>) {
         Script::Workflow(steps) => {
             let steps = steps.to_vec();
             let modifier = output_modifier_mask();
-            std::thread::spawn(move || {
-                if let Some(modifier) = modifier {
-                    with_output_modifier_mask(modifier, || run_workflow(&steps));
-                } else {
-                    run_workflow(&steps);
-                }
-            });
+            std::thread::spawn(move || run_workflow(&steps, modifier));
         }
     }
 }
@@ -462,13 +456,19 @@ fn finish(command: &mut std::process::Command) -> std::io::Result<std::process::
 
 /// Run workflow steps in order on the current (worker) thread, so a `Delay`
 /// never stalls the event tap. Each step is one call into the platform
-/// backend; a backend that cannot perform a step logs and moves on.
+/// backend; a backend that cannot perform a step logs and moves on. Mask only
+/// synthetic input steps so a delay or blocking script never holds the
+/// Windows held-output guard.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn run_workflow(steps: &[WorkflowStep]) {
+fn run_workflow(steps: &[WorkflowStep], modifier: Option<KeyModifiers>) {
     for step in steps {
         match step {
-            WorkflowStep::TypeText(text) => platform::type_text(text),
-            WorkflowStep::PressKey(combo) => platform::press_combo(combo),
+            WorkflowStep::TypeText(text) => {
+                with_optional_output_modifier_mask(modifier, || platform::type_text(text));
+            }
+            WorkflowStep::PressKey(combo) => {
+                with_optional_output_modifier_mask(modifier, || platform::press_combo(combo));
+            }
             WorkflowStep::Delay { millis } => {
                 std::thread::sleep(std::time::Duration::from_millis(*millis));
             }
@@ -587,11 +587,17 @@ pub(super) fn output_modifier_mask() -> Option<KeyModifiers> {
 /// into the synthetic input. The mask is scoped to this worker thread, so
 /// unrelated actions retain their ordinary modifier behavior.
 pub fn execute_with_modifier_mask(action: &Action, modifier_mask: Option<KeyModifiers>) {
-    let Some(modifier_mask) = modifier_mask else {
-        execute(action);
-        return;
-    };
-    with_output_modifier_mask(modifier_mask, || execute(action));
+    with_optional_output_modifier_mask(modifier_mask, || execute(action));
+}
+
+fn with_optional_output_modifier_mask<R>(
+    modifier_mask: Option<KeyModifiers>,
+    action: impl FnOnce() -> R,
+) -> R {
+    match modifier_mask {
+        Some(mask) => with_output_modifier_mask(mask, action),
+        None => action(),
+    }
 }
 
 fn with_output_modifier_mask<R>(modifier_mask: KeyModifiers, action: impl FnOnce() -> R) -> R {
@@ -1313,6 +1319,36 @@ fn hid_usage_to_windows(usage: u8) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn masked_workflow_delay_does_not_hold_output_guard() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use openlogi_core::binding::WorkflowStep;
+        use openlogi_core::config::KeyModifiers;
+
+        let guard = super::HELD_OUTPUT.lock().expect("held-output lock");
+        let (started_tx, started_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            started_tx.send(()).expect("test receiver");
+            super::run_workflow(
+                &[WorkflowStep::Delay { millis: 0 }],
+                Some(KeyModifiers {
+                    control: true,
+                    ..KeyModifiers::default()
+                }),
+            );
+            done_tx.send(()).expect("test receiver");
+        });
+        started_rx.recv().expect("worker started");
+        let completed = done_rx.recv_timeout(Duration::from_secs(2));
+        drop(guard);
+        worker.join().expect("workflow worker");
+        completed.expect("a delay waited for the held-output lock");
+    }
+
     #[test]
     fn output_modifier_mask_restores_outer_scope() {
         use openlogi_core::config::KeyModifiers;
