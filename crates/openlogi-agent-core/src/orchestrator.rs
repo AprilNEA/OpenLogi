@@ -2197,6 +2197,17 @@ impl Orchestrator {
         }
     }
 
+    /// Whether this invocation needs a window-system modifier snapshot.
+    #[must_use]
+    pub fn ring_uses_modifiers(&self, triggering_device: Option<&str>) -> bool {
+        triggering_device
+            .or_else(|| self.current_key())
+            .and_then(|key| self.config.devices.get(key))
+            .is_some_and(|device| {
+                device.action_ring.enabled && !device.action_ring.modifiers.is_empty()
+            })
+    }
+
     /// Snapshot the active device and effective ring layout for a new
     /// invocation. `None` means the ring is disabled, empty, or has no active
     /// persistent device. The returned layout is owned so later config and
@@ -2205,6 +2216,7 @@ impl Orchestrator {
     pub fn action_ring_session(
         &self,
         triggering_device: Option<&str>,
+        held: openlogi_hook::KeyModifiers,
     ) -> Option<ActionRingSessionSpec> {
         let key = triggering_device.or_else(|| self.current_key())?;
         let device = self
@@ -2215,7 +2227,7 @@ impl Orchestrator {
         if !ring.enabled {
             return None;
         }
-        let layout = ring.effective_layout(&self.config.apps, self.current_app.as_deref());
+        let layout = ring.invocation_layout(&self.config.apps, self.current_app.as_deref(), held);
         if layout.slots.is_empty() {
             return None;
         }
