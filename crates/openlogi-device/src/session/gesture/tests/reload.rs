@@ -9,6 +9,7 @@ use tokio::sync::watch;
 use super::*;
 
 const CID: u16 = reprog_controls::GESTURE_BUTTON_CID;
+const BACK_CID: u16 = 0x0053;
 const REPROG: u8 = 2;
 
 /// A mouse whose only `0x1b04` control is the gesture button, divertable with
@@ -27,7 +28,8 @@ fn gesture_button_device() -> (ScriptedRawHidChannel, crate::replay::ReplayChann
             }
             (REPROG, 0) => response[4] = 1,
             (REPROG, 1) => {
-                response[4..6].copy_from_slice(&CID.to_be_bytes());
+                let cid = if request[4] == 0 { CID } else { BACK_CID };
+                response[4..6].copy_from_slice(&cid.to_be_bytes());
                 response[8] = 0x20;
                 response[12] = 0x01;
             }
@@ -42,6 +44,13 @@ fn gesture_button_device() -> (ScriptedRawHidChannel, crate::replay::ReplayChann
 fn plain() -> CaptureSpec {
     CaptureSpec {
         divert_buttons: vec![(CID, ButtonId::GestureButton)],
+        ..CaptureSpec::default()
+    }
+}
+
+fn plain_with_back() -> CaptureSpec {
+    CaptureSpec {
+        divert_buttons: vec![(CID, ButtonId::GestureButton), (BACK_CID, ButtonId::Back)],
         ..CaptureSpec::default()
     }
 }
@@ -183,6 +192,108 @@ async fn a_new_spec_reroutes_the_live_report_handler() {
             .await
             .is_err(),
         "an applied spec must not wake the session again"
+    );
+}
+
+/// Counter-proof for [`CaptureAccum::reconcile_after_reload`]: without treating
+/// `gesture_button_set` as unchanged, reconciliation would synthesize
+/// `ButtonUp` and lose the physical release.
+#[test]
+fn reload_preserves_a_held_gesture_button_control() {
+    use super::accum::CaptureAccum;
+    use crate::reprog_controls::RawControlEvent;
+
+    const BACK: u16 = BACK_CID;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut acc = CaptureAccum::default();
+    let gesture_buttons = [(BACK, ButtonId::Back)];
+    acc.on_event(
+        RawControlEvent::DivertedButtons([BACK, 0, 0, 0]),
+        &[],
+        &[],
+        &gesture_buttons,
+        &[],
+        &tx,
+    );
+    assert_eq!(rx.try_recv(), Ok(CapturedInput::ButtonDown(ButtonId::Back)));
+    // Same `gesture_button_set` before and after reload.
+    let unchanged = |cid: u16| cid == BACK;
+    acc.reconcile_after_reload(unchanged, |_| Some(ButtonId::Back), false, &tx);
+    assert!(
+        rx.try_recv().is_err(),
+        "an unchanged gesture-button diversion must not cancel an active hold"
+    );
+    acc.on_event(
+        RawControlEvent::DivertedButtons([0, 0, 0, 0]),
+        &[],
+        &[],
+        &gesture_buttons,
+        &[],
+        &tx,
+    );
+    assert_eq!(
+        rx.try_recv(),
+        Ok(CapturedInput::Gesture(
+            ButtonId::Back,
+            GestureDirection::Click
+        )),
+        "a hold preserved across reload must still complete on release"
+    );
+}
+
+#[test]
+fn reload_without_gesture_button_unchanged_cancels_the_hold() {
+    use super::accum::CaptureAccum;
+    use crate::reprog_controls::RawControlEvent;
+
+    const BACK: u16 = BACK_CID;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut acc = CaptureAccum::default();
+    let gesture_buttons = [(BACK, ButtonId::Back)];
+    acc.on_event(
+        RawControlEvent::DivertedButtons([BACK, 0, 0, 0]),
+        &[],
+        &[],
+        &gesture_buttons,
+        &[],
+        &tx,
+    );
+    let _ = rx.try_recv().unwrap();
+    acc.reconcile_after_reload(|_| false, |_| Some(ButtonId::Back), false, &tx);
+    assert_eq!(rx.try_recv(), Ok(CapturedInput::ButtonUp(ButtonId::Back)));
+}
+
+#[tokio::test]
+async fn a_plain_press_held_through_reload_still_emits_button_up() {
+    let (armed, shared, _handle) = armed_gesture_button(&plain_with_back()).await;
+    let (spec_tx, spec_rx) = watch::channel(plain_with_back());
+    let mut capture = GestureCapture::new(
+        armed,
+        plain_with_back(),
+        spec_rx,
+        mpsc::unbounded_channel().0,
+        shared.clone(),
+    );
+    let (sink, mut inputs) = mpsc::unbounded_channel();
+    let handler = capture.report_handler(0xff, sink);
+
+    handler(&diverted_buttons(&[CID]));
+    assert_eq!(
+        inputs.try_recv().unwrap(),
+        CapturedInput::ButtonDown(ButtonId::GestureButton)
+    );
+
+    spec_tx.send(plain()).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), capture.retarget_requested())
+        .await
+        .expect("a changed spec must wake the live session");
+    capture.retarget().await.unwrap();
+
+    handler(&diverted_buttons(&[]));
+    assert_eq!(
+        inputs.try_recv().unwrap(),
+        CapturedInput::ButtonUp(ButtonId::GestureButton),
+        "reload must reconcile input instead of forgetting a live press"
     );
 }
 

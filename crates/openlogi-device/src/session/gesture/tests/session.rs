@@ -1910,3 +1910,65 @@ async fn a_reload_without_an_onboard_target_leaves_host_mode() {
     assert_eq!(mouse.mapping, FOUND);
     assert!(armed.onboard.is_none());
 }
+
+fn spy_mask_report(spy_index: u8, mask: u16) -> v20::Message {
+    use hidpp::nibble::U4;
+    let mut payload = [0; 16];
+    payload[..2].copy_from_slice(&mask.to_be_bytes());
+    v20::Message::Long(
+        v20::MessageHeader {
+            device_index: 0xff,
+            feature_index: spy_index,
+            function_id: U4::from_lo(0),
+            software_id: U4::from_lo(0),
+        },
+        payload,
+    )
+}
+
+/// Host-mode slot changes must reach the listener's spy decoder on reload,
+/// not only firmware and `ArmedControls`.
+#[tokio::test]
+async fn a_host_reload_reroutes_spy_reports_on_the_live_handler() {
+    const G9_SLOT: u16 = 1 << 2;
+    let (channel, _) = scripted_mouse(MODE_ONBOARD, &FOUND, Fault::None).await;
+    let armed = arm(&channel, &three_slot_host_spec()).await;
+    let (spy_index, _) = armed.onboard.as_ref().unwrap().spy().unwrap();
+    let shared = SharedChannel::new(channel.clone(), reload_route());
+    let initial = three_slot_host_spec();
+    let (spec_tx, spec_rx) = watch::channel(initial.clone());
+    let mut capture =
+        GestureCapture::new(armed, initial, spec_rx, mpsc::unbounded_channel().0, shared);
+    let (sink, mut inputs) = mpsc::unbounded_channel();
+    let handler = capture.report_handler(0xff, sink);
+
+    handler(&spy_mask_report(spy_index, G9_SLOT));
+    assert_eq!(
+        inputs.try_recv().unwrap(),
+        CapturedInput::ButtonDown(ButtonId::G9)
+    );
+
+    let mut reload = three_slot_host_spec();
+    if let Some(OnboardTarget::Host(host)) = reload.onboard.as_mut() {
+        host.slots[2].1 = SlotRoute::Native;
+    }
+    spec_tx.send(reload).unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        capture.retarget_requested(),
+    )
+    .await
+    .expect("a changed host slot set must wake the live session");
+    capture.retarget().await.unwrap();
+
+    handler(&spy_mask_report(spy_index, G9_SLOT));
+    assert!(
+        inputs.try_recv().is_err(),
+        "a slot handed back to firmware must leave the spy decoder"
+    );
+    handler(&spy_mask_report(spy_index, 1 << 1));
+    assert_eq!(
+        inputs.try_recv().unwrap(),
+        CapturedInput::ButtonDown(ButtonId::Back)
+    );
+}
