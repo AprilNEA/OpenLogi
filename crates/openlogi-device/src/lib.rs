@@ -109,8 +109,8 @@ pub use write::{
 #[doc(hidden)]
 pub mod test_support {
     pub use crate::channel::scripted::{
-        publish_scripted_channel, republish_scripted_channel, scripted_shared_channel,
-        withdraw_scripted_channel,
+        publish_scripted_channel, publish_scripted_channel_with_reports,
+        republish_scripted_channel, scripted_shared_channel, withdraw_scripted_channel,
     };
     pub use crate::replay::ReplayChannelHandle as ScriptedRawHidHandle;
 }

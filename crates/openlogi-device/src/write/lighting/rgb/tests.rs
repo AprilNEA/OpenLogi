@@ -41,8 +41,8 @@ async fn device(
 // The claim adds cluster and power-mode control and both activity events.
 const PREVIOUS: [u8; 3] = [1, 0x82, 0x45];
 const CLAIM: [u8; 3] = [1, 0x83, 0x47];
-/// The release clears only cluster control from the recorded flags.
-const RELEASE: [u8; 3] = PREVIOUS;
+/// The release clears cluster and power-mode control from the recorded flags.
+const RELEASE: [u8; 3] = [1, 0x80, 0x45];
 /// The control flags [`held`] reports: the snapshot with the clusters held.
 const HELD: u8 = PREVIOUS[1] | 1;
 
@@ -414,7 +414,22 @@ async fn rgb_failure_after_the_claim_restores_a_stale_power_mode_claim() {
 }
 
 #[tokio::test]
-async fn rgb_release_clears_only_cluster_control_and_keeps_the_events() {
+async fn rgb_release_hands_a_stale_power_mode_claim_to_the_firmware() {
+    let (shared, handle) = device(reporting(response, 0x02, 0x06)).await;
+    let lease = write()
+        .apply_on(&shared, || false, || true)
+        .await
+        .unwrap()
+        .unwrap();
+    release_rgb_control(&shared, lease, || true).await.unwrap();
+    assert_eq!(
+        control_writes(&handle.written_reports()),
+        [[1, 0x03, 0x06].as_slice(), [1, 0x00, 0x06].as_slice()]
+    );
+}
+
+#[tokio::test]
+async fn rgb_release_clears_cluster_and_power_control_and_keeps_the_events() {
     for already_held in [false, true] {
         let (shared, handle) = if already_held {
             device(held(response)).await

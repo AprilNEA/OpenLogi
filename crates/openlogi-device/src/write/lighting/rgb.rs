@@ -30,7 +30,8 @@ mod tests;
 /// control and event flags the device reported before that claim.
 ///
 /// A volatile effect shows only while software control is held, so a
-/// successful write keeps it. A long-lived host that leaves owes it back
+/// successful write keeps cluster and power-mode control. A long-lived host
+/// that leaves owes both back
 /// through [`release_rgb_control`](super::release_rgb_control): G HUB and
 /// Solaar both return LED control to the firmware on exit. Disconnects and
 /// crashes cannot send it; the firmware drops volatile state on power loss.
@@ -262,11 +263,12 @@ impl RgbEngine {
     }
 }
 
-/// Return the cluster control in `lease` to the firmware. Clears only
-/// [`SwControlFlags::ALL_CLUSTERS`] and keeps the other flags the device had
-/// before the claim. A lease taken while an earlier process still held
-/// control, such as an agent that never handed it back, therefore still
-/// releases it.
+/// Return the lighting in `lease` to the firmware. Clears
+/// [`SwControlFlags::ALL_CLUSTERS`] and [`SwControlFlags::POWER_MODES`], and
+/// keeps the other flags and the event flags the device had before the claim.
+/// A lease taken while an earlier process still held control, such as an
+/// agent that never handed it back, therefore still releases it. With power
+/// modes back, the firmware dims and wakes the lighting by itself again.
 ///
 /// The lease is released only to the device that still reports the unit ID
 /// it recorded. Another device on the route, such as one paired to the same
@@ -298,12 +300,14 @@ pub(super) async fn release(
     scope.check()?;
     feature
         .set_sw_control(
-            lease.control.difference(SwControlFlags::ALL_CLUSTERS),
+            lease
+                .control
+                .difference(SwControlFlags::ALL_CLUSTERS | SwControlFlags::POWER_MODES),
             lease.events,
         )
         .await
         .map_err(classify)?;
-    debug!(index, "returned 0x8071 cluster control to the firmware");
+    debug!(index, "returned 0x8071 lighting control to the firmware");
     Ok(())
 }
 
