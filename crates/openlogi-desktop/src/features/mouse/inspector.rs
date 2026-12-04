@@ -391,7 +391,9 @@ fn modifier_label(modifier: MouseModifier) -> gpui::SharedString {
     match modifier {
         MouseModifier::Shift => tr!("actions.modifier_shift"),
         MouseModifier::Control => tr!("actions.modifier_control"),
+        MouseModifier::Option if cfg!(target_os = "windows") => tr!("actions.modifier_alt"),
         MouseModifier::Option => tr!("actions.modifier_option"),
+        MouseModifier::Command if cfg!(target_os = "windows") => tr!("actions.modifier_windows"),
         MouseModifier::Command => tr!("actions.modifier_command"),
     }
 }
@@ -508,7 +510,7 @@ fn modifier_binding_section(
     pal: Palette,
     cx: &Context<MouseModelView>,
 ) -> Option<gpui::AnyElement> {
-    if !cfg!(target_os = "macos")
+    if !cfg!(any(target_os = "macos", target_os = "windows"))
         || data.editing_app.is_some()
         || matches!(button, ButtonId::LeftClick | ButtonId::RightClick)
     {

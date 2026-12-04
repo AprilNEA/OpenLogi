@@ -711,13 +711,14 @@ from other devices: hold it on the mouse, type on the keyboard, and the
 keystroke arrives modified. Combine modifiers with `+`, as in `HoldModifier =
 "Ctrl+Shift"`, using the chord modifier names above.
 
-On macOS, `shift_mouse_bindings`, `control_bindings`, `option_bindings`, and
+On macOS and Windows, `shift_mouse_bindings`, `control_bindings`, `option_bindings`, and
 `command_bindings` give a mouse button a different action while the
 corresponding keyboard modifier is held. In the Buttons inspector, select a
 mouse button, choose **Add modifier action**, choose the action, then choose
-Shift, Control, Option, or Command. Existing modifier actions appear as
-editable rows. A normal mouse-button press fires the selected action; the
-plain action remains independent.
+Shift, Control, Option, or Command. On Windows, `option_bindings` means Alt and
+`command_bindings` means the Windows key; the UI uses those names. Existing
+modifier actions appear as editable rows. A normal mouse-button press fires
+the selected action; the plain action remains independent.
 The action picker includes **Record** for custom keyboard shortcuts; no
 zoom-specific action is needed. For example, this assigns Option + Back to
 Copy while plain Back keeps its own action:

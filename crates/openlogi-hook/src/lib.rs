@@ -842,13 +842,20 @@ pub fn cursor_position() -> Option<CursorPosition> {
 #[cfg(target_os = "macos")]
 mod macos;
 
-/// Current physical keyboard modifiers, sampled from the macOS HID state.
-/// This is independent of the foreground application and safe to read from a
-/// HID++ button dispatch thread.
-#[cfg(target_os = "macos")]
+/// Current physical keyboard modifiers on macOS and Windows. This is
+/// independent of the foreground application and safe to read from a HID++
+/// button dispatch thread.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[must_use]
 pub fn current_modifiers() -> KeyModifiers {
-    macos::probe::current_modifiers()
+    #[cfg(target_os = "macos")]
+    {
+        macos::probe::current_modifiers()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::current_modifiers()
+    }
 }
 
 #[cfg(target_os = "linux")]

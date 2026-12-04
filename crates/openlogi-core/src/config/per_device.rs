@@ -621,7 +621,7 @@ impl Config {
         };
         let needs_host = device.report_rate.is_some()
             || self.uses_gshift(device_key)
-            || (cfg!(target_os = "macos")
+            || (cfg!(any(target_os = "macos", target_os = "windows"))
                 && device
                     .control_bindings
                     .keys()

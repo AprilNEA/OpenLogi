@@ -45,9 +45,9 @@ pub enum MouseModifier {
     Shift,
     /// Control.
     Control,
-    /// Option.
+    /// Option on macOS, Alt on Windows.
     Option,
-    /// Command.
+    /// Command on macOS, the Windows key on Windows.
     Command,
 }
 

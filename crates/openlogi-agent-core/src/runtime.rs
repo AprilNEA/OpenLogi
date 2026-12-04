@@ -57,11 +57,11 @@ pub(crate) fn modifier_binding_for(
 /// Physical keyboard modifiers when a mouse button arrives.
 #[must_use]
 pub(crate) fn mouse_modifiers() -> KeyModifiers {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         openlogi_hook::current_modifiers()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         KeyModifiers::default()
     }

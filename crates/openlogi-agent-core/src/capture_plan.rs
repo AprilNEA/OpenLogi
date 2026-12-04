@@ -462,7 +462,9 @@ fn needs_plain_diversion(
     bindings: &BTreeMap<ButtonId, Binding>,
     button: ButtonId,
 ) -> bool {
-    if cfg!(target_os = "macos") && config.has_mouse_modifier_binding(config_key, button) {
+    if cfg!(any(target_os = "macos", target_os = "windows"))
+        && config.has_mouse_modifier_binding(config_key, button)
+    {
         return true;
     }
     bindings.get(&button).is_some_and(|binding| {
@@ -829,7 +831,10 @@ mod tests {
             .insert(ButtonId::Back, Action::ScrollDown);
 
         let plan = plan_for_device(&config, "mouse", route(), None, 0, true);
-        assert_eq!(diverts(&plan, ButtonId::Back), cfg!(target_os = "macos"));
+        assert_eq!(
+            diverts(&plan, ButtonId::Back),
+            cfg!(any(target_os = "macos", target_os = "windows"))
+        );
         assert!(!diverts(&plan, ButtonId::Forward));
         assert_eq!(
             plan.dispatch.control_bindings.get(&ButtonId::Back),
@@ -852,7 +857,10 @@ mod tests {
         );
 
         let plan = plan_for_device(&config, "mouse", route(), None, 0, true);
-        assert_eq!(diverts(&plan, ButtonId::Forward), cfg!(target_os = "macos"));
+        assert_eq!(
+            diverts(&plan, ButtonId::Forward),
+            cfg!(any(target_os = "macos", target_os = "windows"))
+        );
         assert!(!diverts(&plan, ButtonId::Back));
         assert_eq!(
             plan.dispatch.command_bindings.get(&ButtonId::Forward),
@@ -874,7 +882,10 @@ mod tests {
             Some(Action::ScrollDown),
         );
         let plan = plan_for_device(&config, "mouse", route(), None, 0, true);
-        assert_eq!(diverts(&plan, ButtonId::Back), cfg!(target_os = "macos"));
+        assert_eq!(
+            diverts(&plan, ButtonId::Back),
+            cfg!(any(target_os = "macos", target_os = "windows"))
+        );
         assert_eq!(
             plan.dispatch.option_bindings.get(&ButtonId::Back),
             Some(&Action::ScrollDown)

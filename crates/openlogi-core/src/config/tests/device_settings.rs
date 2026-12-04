@@ -699,6 +699,32 @@ fn host_mode_is_implied_only_by_host_only_buttons_or_report_rate() {
 }
 
 #[test]
+fn modifier_action_on_host_only_button_implies_host_mode() {
+    let mut cfg = Config::default();
+    cfg.set_mouse_modifier_binding(
+        "g502",
+        crate::config::MouseModifier::Control,
+        ButtonId::G7,
+        Some(Action::Copy),
+    );
+    assert_eq!(
+        cfg.effective_onboard_memory("g502", Some(&G502_LIGHTSPEED)),
+        cfg!(any(target_os = "macos", target_os = "windows")).then_some(OnboardMemory::Off)
+    );
+
+    cfg.set_mouse_modifier_binding(
+        "g502",
+        crate::config::MouseModifier::Control,
+        ButtonId::G7,
+        None,
+    );
+    assert_eq!(
+        cfg.effective_onboard_memory("g502", Some(&G502_LIGHTSPEED)),
+        None
+    );
+}
+
+#[test]
 fn gshift_layer_roundtrips_and_needs_host_mode() {
     let layout = Some(&G502_LIGHTSPEED);
     let mut cfg = Config::default();
