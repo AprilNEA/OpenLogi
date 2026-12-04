@@ -203,6 +203,11 @@ fn is_free(queue: &Queue) -> bool {
     queue.admit(OTHER_DISPLAY, Direction::Next).is_ok()
 }
 
+/// Reverted lines in `space_switch.rs` `Queue::transition` for
+/// `Transition::Admit`: remove `under_way.steps += direction.step()` or return
+/// `Busy::Skipped` for the same-display branch. The first same-display press
+/// then returns `Skipped` instead of `Queued`, failing the assertion below on
+/// `Busy::Queued`.
 #[test]
 fn presses_during_a_switch_queue_on_its_display_and_skip_another() {
     let queue = Queue::new();
@@ -230,6 +235,11 @@ fn opposite_presses_cancel_out() {
     assert_eq!(run.next(), None);
 }
 
+/// Reverted line in `space_switch.rs` `Run::retire`: remove
+/// `std::mem::forget(std::mem::replace(self, Self::Ended))` so an ended
+/// `Active` run's `Drop` calls `release_active`. Dropping the stale run after
+/// `successor` admits then clears the successor's queued step, failing the last
+/// `successor.next()` assertion.
 #[test]
 fn an_ended_run_takes_no_more_steps_and_drop_is_inert() {
     let queue = Queue::new();
@@ -255,6 +265,10 @@ fn an_ended_run_leaves_the_next_run_alone() {
     assert_eq!(later.next(), Some(Direction::Next));
 }
 
+/// Reverted line in `space_switch.rs` `Run::next`: remove the `retire()` call
+/// when `end` is true so the run stays `Active` until drop. `ended.retire()`
+/// then still runs, but dropping `ended` afterward calls `release_active` and
+/// wipes the successor's queue, failing `successor.next()`.
 #[test]
 fn ending_a_run_after_a_successor_was_admitted_keeps_the_successor() {
     let queue = Queue::new();
