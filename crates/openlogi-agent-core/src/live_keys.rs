@@ -7,7 +7,7 @@
 //! off the async threads) and hands each value back as it arrives; the
 //! orchestrator draws them into the key faces.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,7 @@ use openlogi_core::binding::{Action, ButtonId};
 use openlogi_core::config::{LiveKey, LiveSource};
 use openlogi_core::device::BatteryInfo;
 use tokio::sync::{Semaphore, mpsc};
+use tokio::task::AbortHandle;
 use tracing::debug;
 
 /// How long a source command may run before its value is given up.
@@ -273,6 +274,20 @@ impl LiveKeys {
         due
     }
 
+    /// The reads whose values still count: each key's read in flight. Any
+    /// other read was issued for a key since removed, or for a source the key
+    /// no longer shows, and must not run ([`LiveReader::keep_only`]).
+    #[must_use]
+    pub fn reads_in_flight(&self) -> HashSet<LiveReadTicket> {
+        self.keys
+            .values()
+            .filter_map(|tracked| match tracked.read {
+                ReadState::Reading { ticket, .. } => Some(ticket),
+                ReadState::Due { .. } | ReadState::Ready { .. } => None,
+            })
+            .collect()
+    }
+
     /// Take in a finished read. A value whose ticket is not its key's read
     /// in flight — the key was removed, or its source changed since — is
     /// dropped. Answers whether anything shown changed.
@@ -359,6 +374,9 @@ const MAX_COMMAND_READS: usize = 4;
 pub struct LiveReader<R> {
     read: Arc<R>,
     commands: Arc<Semaphore>,
+    /// Every read started and not yet answered, to drop one whose value no
+    /// longer counts ([`Self::keep_only`]).
+    started: HashMap<LiveReadTicket, AbortHandle>,
     done_tx: mpsc::UnboundedSender<LiveReadDone>,
     done_rx: mpsc::UnboundedReceiver<LiveReadDone>,
 }
@@ -373,6 +391,7 @@ where
         Self {
             read: Arc::new(read),
             commands: Arc::new(Semaphore::new(MAX_COMMAND_READS)),
+            started: HashMap::new(),
             done_tx,
             done_rx,
         }
@@ -381,33 +400,57 @@ where
     /// Start every read in `reads`. Each one's value arrives through
     /// [`Self::next`]; a read that panics answers as unavailable, so its key
     /// is never left waiting.
-    pub fn start(&self, reads: Vec<LiveRead>) {
+    pub fn start(&mut self, reads: Vec<LiveRead>) {
         for read in reads {
             let commands = (!read.is_instant()).then(|| Arc::clone(&self.commands));
             let reader = Arc::clone(&self.read);
             let done = self.done_tx.clone();
-            tokio::spawn(async move {
-                let _permit = match commands {
+            let ticket = read.ticket;
+            let task = tokio::spawn(async move {
+                let permit = match commands {
                     Some(commands) => commands.acquire_owned().await.ok(),
                     None => None,
                 };
                 let id = read.id.clone();
-                let ticket = read.ticket;
-                let value = tokio::task::spawn_blocking(move || reader(&read))
-                    .await
-                    .unwrap_or_else(|_| LiveValue::unavailable());
+                // The command holds its slot until it exits, even when its
+                // read is dropped meanwhile: a dropped read frees no slot
+                // early, so no more than the limit ever run.
+                let value = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    reader(&read)
+                })
+                .await
+                .unwrap_or_else(|_| LiveValue::unavailable());
                 // The receiver lives in the reader: a failed send means the
                 // reader was dropped, and the watcher with it.
                 if done.send(LiveReadDone { id, ticket, value }).is_err() {
                     debug!("live-key reader gone — read value dropped");
                 }
             });
+            self.started.insert(ticket, task.abort_handle());
         }
+    }
+
+    /// Drop every started read not in `current` ([`LiveKeys::reads_in_flight`]):
+    /// one still waiting for a command slot never runs its command, and one
+    /// already running is not answered.
+    pub fn keep_only(&mut self, current: &HashSet<LiveReadTicket>) {
+        self.started.retain(|ticket, task| {
+            let keep = current.contains(ticket);
+            if !keep {
+                task.abort();
+            }
+            keep
+        });
     }
 
     /// The next finished read. Never ends: the reader holds a sender itself.
     pub async fn next(&mut self) -> Option<LiveReadDone> {
-        self.done_rx.recv().await
+        let done = self.done_rx.recv().await;
+        if let Some(done) = &done {
+            self.started.remove(&done.ticket);
+        }
+        done
     }
 }
 
@@ -717,6 +760,83 @@ mod tests {
             .expect("the reader never ends");
         assert_eq!(first.ticket, LiveReadTicket(99));
         assert_eq!(first.value, LiveValue::text("09:00"));
+    }
+
+    /// A key disabled while its read waits for a command slot never runs
+    /// its command: the first four commands hold every slot until the fifth
+    /// key is gone, and once they free them nothing else starts. Every wait
+    /// is bounded, so a reader that never answers fails instead of hanging.
+    #[tokio::test]
+    async fn disabled_live_key_never_starts_queued_command() {
+        use std::sync::{Condvar, Mutex};
+
+        const WAIT: Duration = Duration::from_secs(5);
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let mut reader = {
+            let (started, gate) = (Arc::clone(&started), Arc::clone(&gate));
+            LiveReader::new(move |read: &LiveRead| {
+                started.lock().unwrap().push(read.id.clone());
+                let (open, opened) = &*gate;
+                let open = open.lock().unwrap();
+                let _open = opened
+                    .wait_timeout_while(open, WAIT, |open| !*open)
+                    .unwrap();
+                LiveValue::text("done")
+            })
+        };
+        let configured: Vec<(LiveKeyId, LiveKey)> = GridKey::ALL
+            .into_iter()
+            .take(MAX_COMMAND_READS + 1)
+            .map(|key| (id(key), LiveKey::new(LiveSource::Command("wait".into()))))
+            .collect();
+        let mut keys = LiveKeys::default();
+        let now = Instant::now();
+        let reads = keys
+            .due(configured.iter().map(|(id, key)| (id.clone(), key)), now)
+            .into_iter()
+            .map(|(id, source, ticket)| LiveRead {
+                id,
+                ticket,
+                source,
+                battery: None,
+            })
+            .collect();
+        reader.start(reads);
+        tokio::time::timeout(WAIT, async {
+            while started.lock().unwrap().len() < MAX_COMMAND_READS {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the first commands never started");
+
+        let (waiting, _) = configured
+            .iter()
+            .find(|(id, _)| !started.lock().unwrap().contains(id))
+            .expect("one key waits for a slot");
+        let enabled = configured.iter().filter(|(id, _)| id != waiting);
+        assert!(
+            keys.due(enabled.map(|(id, key)| (id.clone(), key)), now)
+                .is_empty()
+        );
+        reader.keep_only(&keys.reads_in_flight());
+
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        for _ in 0..MAX_COMMAND_READS {
+            let done = tokio::time::timeout(WAIT, reader.next())
+                .await
+                .expect("a running command never answered")
+                .expect("the reader never ends");
+            assert_ne!(&done.id, waiting);
+        }
+        // Freed slots would start a queued command at once; give it the time.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            !started.lock().unwrap().contains(waiting),
+            "the disabled key's command started after it was disabled"
+        );
     }
 
     #[test]

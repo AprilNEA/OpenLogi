@@ -1337,6 +1337,15 @@ impl Orchestrator {
             .collect()
     }
 
+    /// The live-key reads whose values still count, for the watcher to drop
+    /// the rest before their commands run.
+    #[must_use]
+    pub fn live_reads_in_flight(
+        &self,
+    ) -> std::collections::HashSet<crate::live_keys::LiveReadTicket> {
+        self.live.reads_in_flight()
+    }
+
     /// Take in one finished live-key read and repaint when what it shows
     /// changed. A read the key's configuration has moved past is dropped.
     pub fn set_live_value(&mut self, done: crate::live_keys::LiveReadDone) {

@@ -33,13 +33,17 @@ pub(crate) async fn watch(orchestrator: Arc<Mutex<Orchestrator>>) {
     loop {
         tokio::select! {
             _ = tick.tick() => {
-                let (reads, pictures) = {
+                let (reads, in_flight, pictures) = {
                     let mut orchestrator = orchestrator.lock().await;
                     let now = Instant::now();
                     orchestrator.expire_live_keys(now);
                     let pictures = (!reading_pictures).then(|| orchestrator.key_picture_paths());
-                    (orchestrator.live_key_reads(now), pictures)
+                    let reads = orchestrator.live_key_reads(now);
+                    (reads, orchestrator.live_reads_in_flight(), pictures)
                 };
+                // A key removed or given another source since its read was
+                // started: that read's command must not still run.
+                reader.keep_only(&in_flight);
                 reader.start(reads);
                 if let Some(paths) = pictures {
                     reading_pictures = true;
