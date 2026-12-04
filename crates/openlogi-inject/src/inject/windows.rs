@@ -6,8 +6,7 @@
 
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -92,14 +91,39 @@ const PHYSICAL_MODIFIER_VKS: [u16; 8] = [
     VK_LWIN,
     VK_RWIN,
 ];
-/// The low-level hook records hardware edges before our injected SendInput
-/// edges reach the async key state. The upper byte says which sides have been
-/// observed since the hook started, so an already-held key can fall back to
-/// GetAsyncKeyState until its first physical edge arrives.
-static PHYSICAL_MODIFIER_STATE: AtomicU32 = AtomicU32::new(0);
+/// An already-held key is unknown until its first hardware edge arrives.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PhysicalModifierState {
+    #[default]
+    Unknown,
+    Released,
+    Held,
+}
+
+impl PhysicalModifierState {
+    fn from_edge(pressed: bool) -> Self {
+        if pressed { Self::Held } else { Self::Released }
+    }
+
+    fn down(self) -> Option<bool> {
+        match self {
+            Self::Unknown => None,
+            Self::Released => Some(false),
+            Self::Held => Some(true),
+        }
+    }
+}
+
+/// The hook records hardware edges before injected SendInput edges reach the
+/// async key state. Unknown sides fall back to that state until observed.
+static PHYSICAL_MODIFIER_STATE: LazyLock<Mutex<[PhysicalModifierState; 8]>> =
+    LazyLock::new(|| Mutex::new([PhysicalModifierState::Unknown; 8]));
 
 pub(super) fn reset_physical_modifier_keys() {
-    PHYSICAL_MODIFIER_STATE.store(0, Ordering::Release);
+    PHYSICAL_MODIFIER_STATE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .fill(PhysicalModifierState::Unknown);
 }
 
 pub(super) fn observe_physical_modifier_key(vk: u32, scan: u32, extended: bool, pressed: bool) {
@@ -109,9 +133,10 @@ pub(super) fn observe_physical_modifier_key(vk: u32, scan: u32, extended: bool, 
     let Some(index) = PHYSICAL_MODIFIER_VKS.iter().position(|&key| key == side) else {
         return;
     };
-    let _ = PHYSICAL_MODIFIER_STATE.try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-        Some(physical_state_after_event(state, index, pressed))
-    });
+    let mut states = PHYSICAL_MODIFIER_STATE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    states[index] = PhysicalModifierState::from_edge(pressed);
 }
 
 fn physical_modifier_side(vk: u32, scan: u32, extended: bool) -> Option<u16> {
@@ -143,27 +168,52 @@ fn physical_modifier_side(vk: u32, scan: u32, extended: bool) -> Option<u16> {
     PHYSICAL_MODIFIER_VKS.contains(&side).then_some(side)
 }
 
-fn physical_state_after_event(state: u32, index: usize, pressed: bool) -> u32 {
-    let down = 1_u32 << index;
-    let seen = 1_u32 << (index + 8);
-    if pressed {
-        state | seen | down
-    } else {
-        (state | seen) & !down
-    }
-}
-
 fn physical_modifier_down(vk: u16) -> bool {
     observed_physical_modifier_down(vk).unwrap_or_else(|| async_key_down(vk))
 }
 
 fn observed_physical_modifier_down(vk: u16) -> Option<bool> {
     let index = PHYSICAL_MODIFIER_VKS.iter().position(|&key| key == vk)?;
-    let state = PHYSICAL_MODIFIER_STATE.load(Ordering::Acquire);
-    if state & (1_u32 << (index + 8)) != 0 {
-        Some(state & (1_u32 << index) != 0)
-    } else {
-        None
+    PHYSICAL_MODIFIER_STATE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)[index]
+        .down()
+}
+
+fn observed_pair(states: [PhysicalModifierState; 8], left: usize, right: usize) -> Option<bool> {
+    match (states[left], states[right]) {
+        (PhysicalModifierState::Held, _) | (_, PhysicalModifierState::Held) => Some(true),
+        (PhysicalModifierState::Released, PhysicalModifierState::Released) => Some(false),
+        _ => None,
+    }
+}
+
+/// Prefer hardware-only edges over the aggregate hook snapshot when a mouse
+/// action itself holds the same modifier. Unknown sides retain the original
+/// snapshot-minus-synthetic fallback used before the first physical edge.
+pub(super) fn physical_mouse_modifiers(
+    snapshot: KeyModifiers,
+    synthetic: KeyModifiers,
+) -> KeyModifiers {
+    let states = PHYSICAL_MODIFIER_STATE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    physical_mouse_modifiers_from(*states, snapshot, synthetic)
+}
+
+fn physical_mouse_modifiers_from(
+    states: [PhysicalModifierState; 8],
+    snapshot: KeyModifiers,
+    synthetic: KeyModifiers,
+) -> KeyModifiers {
+    let resolve = |left: usize, right: usize, present: bool, posted: bool| {
+        observed_pair(states, left, right).unwrap_or(present && !posted)
+    };
+    KeyModifiers {
+        control: resolve(0, 1, snapshot.control, synthetic.control),
+        shift: resolve(2, 3, snapshot.shift, synthetic.shift),
+        option: resolve(4, 5, snapshot.option, synthetic.option),
+        command: resolve(6, 7, snapshot.command, synthetic.command),
     }
 }
 /// One key as [`key_input`] posts it.
@@ -473,7 +523,7 @@ fn post_vk(vk: u16, modifiers: &[u16]) {
     let key = Key::for_vk(vk, layout);
     super::with_held_output(|held| {
         let down = ModifiersDown::current(held);
-        send_inputs(&chord_inputs(key, modifiers, layout, &down));
+        send_inputs_batch(&chord_inputs(key, modifiers, layout, &down));
     });
 }
 
@@ -661,7 +711,7 @@ pub(super) fn press_combo(combo: &KeyCombo) {
     let layout = ForegroundLayout::current();
     let sent = super::with_held_output(|held| {
         let inputs = combo_inputs(combo, layout, &ModifiersDown::current(held))?;
-        send_inputs(&inputs);
+        send_inputs_batch(&inputs);
         Some(())
     });
     if sent.is_none() {
@@ -716,7 +766,7 @@ pub(super) fn hold_keys(keys: &[HeldKey], phase: KeyPhase) {
     if key_up {
         inputs.reverse();
     }
-    send_inputs(&inputs);
+    send_inputs_batch(&inputs);
 }
 
 /// The key a held chord posts for `key` under `layout`.
@@ -751,6 +801,23 @@ fn modifier_vk(key: HeldKey) -> Option<u16> {
 }
 
 fn send_inputs(inputs: &[INPUT]) {
+    with_masked_output_boundary(super::output_modifier_mask().is_some(), || {
+        send_inputs_batch(inputs);
+    });
+}
+
+/// Masking temporarily posts keyboard edges even for scroll and mouse actions.
+/// Hold the same guard that serializes held chords across the whole batch and
+/// recovery. Keyboard callers already hold it and use the inner sender.
+fn with_masked_output_boundary<R>(masked: bool, post: impl FnOnce() -> R) -> R {
+    if masked {
+        super::with_held_output(|_| post())
+    } else {
+        post()
+    }
+}
+
+fn send_inputs_batch(inputs: &[INPUT]) {
     if inputs.is_empty() {
         return;
     }
@@ -1236,12 +1303,64 @@ mod tests {
             Some(super::VK_LMENU)
         );
         assert_eq!(super::physical_modifier_side(0x41, 0x1e, false), None);
-        let down = super::physical_state_after_event(0, 1, true);
-        assert_ne!(down & (1 << 1), 0);
-        assert_ne!(down & (1 << 9), 0);
-        let up = super::physical_state_after_event(down, 1, false);
-        assert_eq!(up & (1 << 1), 0);
-        assert_ne!(up & (1 << 9), 0);
+        let unknown = super::PhysicalModifierState::Unknown;
+        assert_eq!(unknown.down(), None);
+        let down = super::PhysicalModifierState::from_edge(true);
+        assert_eq!(down.down(), Some(true));
+        let up = super::PhysicalModifierState::from_edge(false);
+        assert_eq!(up.down(), Some(false));
+        assert_eq!(
+            super::PhysicalModifierState::from_edge(true).down(),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn physical_and_synthetic_modifier_boundary() {
+        let mut states = [super::PhysicalModifierState::Unknown; 8];
+        let snapshot = KeyModifiers {
+            control: true,
+            option: true,
+            ..KeyModifiers::default()
+        };
+        let synthetic = KeyModifiers {
+            control: true,
+            ..KeyModifiers::default()
+        };
+        let resolve = |states: [super::PhysicalModifierState; 8]| {
+            super::physical_mouse_modifiers_from(states, snapshot, synthetic)
+        };
+        assert!(
+            !resolve(states).control,
+            "an unobserved synthetic hold is ignored"
+        );
+        assert!(
+            resolve(states).option,
+            "an ordinary physical Alt still wins"
+        );
+        states[1] = super::PhysicalModifierState::Held;
+        assert!(
+            resolve(states).control,
+            "a real right Ctrl survives the synthetic hold"
+        );
+        states[1] = super::PhysicalModifierState::Released;
+        states[0] = super::PhysicalModifierState::Released;
+        assert!(
+            !resolve(states).control,
+            "physical release wins over the hook snapshot"
+        );
+    }
+
+    #[test]
+    fn masked_output_hold_transition_boundary() {
+        // A held transition takes this same lock. Check it stays held for the
+        // entire masked body without relying on thread scheduling or sleeps.
+        super::with_masked_output_boundary(true, || {
+            assert!(matches!(
+                super::super::HELD_OUTPUT.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+        });
     }
 
     /// Every edge of a tapped chord carries the scan code of its key: the

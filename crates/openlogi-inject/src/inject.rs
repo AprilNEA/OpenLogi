@@ -57,6 +57,14 @@ pub fn reset_physical_modifier_keys() {
     windows::reset_physical_modifier_keys();
 }
 
+/// Resolve mouse-trigger modifiers from hardware-only Windows key edges when
+/// available, falling back to the hook snapshot for sides not yet observed.
+#[cfg(target_os = "windows")]
+#[must_use]
+pub fn physical_mouse_modifiers(snapshot: KeyModifiers) -> KeyModifiers {
+    windows::physical_mouse_modifiers(snapshot, synthetic_modifiers())
+}
+
 /// Which isolated edge of a held keyboard chord to synthesize.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KeyPhase {
