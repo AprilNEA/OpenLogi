@@ -792,7 +792,16 @@ impl Enumerator {
                 }
                 CacheOutcome::Update(key, cached) => {
                     seen_keys.insert(key.clone());
-                    self.cache.insert(key, cached);
+                    self.cache.insert(key.clone(), cached);
+                    if let Some(entry) = self.cache.get_mut(&key) {
+                        entry.reuse.arrive();
+                    }
+                }
+                CacheOutcome::Served(key) => {
+                    seen_keys.insert(key.clone());
+                    if let Some(entry) = self.cache.get_mut(&key) {
+                        entry.reuse.arrive();
+                    }
                 }
                 CacheOutcome::Seen(key) => {
                     seen_keys.insert(key);
@@ -877,6 +886,19 @@ impl Enumerator {
             .cloned()
             .collect();
         for key in missing {
+            // Such a key memoizes data that stays true while the device is
+            // away, and dropping it is what makes a device that steps out and
+            // back re-answer questions it has already answered. What it costs
+            // to keep is a few hundred bytes per device ever seen. Reconnect
+            // grace lets the return be served from cache without resetting
+            // `probed_at`, so a host-switching device still self-heals on the
+            // regular refresh schedule.
+            if key.outlives_absence() {
+                if let Some(entry) = self.cache.get_mut(&key) {
+                    entry.reuse.leave();
+                }
+                continue;
+            }
             let misses = self.misses.entry(key.clone()).or_insert(0);
             *misses += 1;
             if *misses > CACHE_MISS_GRACE {

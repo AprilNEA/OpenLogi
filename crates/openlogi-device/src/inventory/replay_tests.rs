@@ -6,13 +6,13 @@ use openlogi_fixture::RequestMatch;
 use tokio::sync::mpsc;
 
 use super::Enumerator;
-use super::cache::{CACHE_MISS_GRACE, CacheKey, REFRESH_INTERVAL};
+use super::cache::{CACHE_MISS_GRACE, CacheKey, ProbeReuse, REFRESH_INTERVAL};
 use super::events::{HidppEventSource, event_channel, observed_event_channel};
 use super::replay_test_support::{
     BOLT_CHANNEL, BOLT_UID, BoltSlot, DIRECT_CHANNEL, HEADSET_CHANNEL, HEADSET_PRODUCT_ID,
     adc_error, adc_reading, battery_only_fixture, bolt_fixture, connection_notification,
-    direct_fixture, headset_fixture, lock_key_fixture, malformed_dpi_fixture, setting_fixture,
-    short, voltage_reading,
+    direct_fixture, direct_serial_reconnect_fixture, headset_fixture, lock_key_fixture,
+    malformed_dpi_fixture, setting_fixture, short, voltage_reading,
 };
 use crate::replay::{ChannelConnection, NodePresence, OpenOutcome, ReplayBackend, ReplayTopology};
 use crate::{ChannelRegistry, get_dpi};
@@ -476,6 +476,109 @@ async fn reopening_a_channel_the_agent_saw_go_offline_reports_no_replacement() {
         .expect("known channel")
         .require_complete()
         .expect("both successful probe cassettes consumed");
+}
+
+/// A Bluetooth keyboard that hops hosts keeps its serial-keyed probe. The first
+/// pass after it returns under a fresh node id must serve the aged cache instead
+/// of blocking on a refresh walk; the next connected pass still schedules that
+/// refresh. Reverting `needs_blocking_refresh` at `cache.rs:284` back to
+/// `is_stale` makes this test fail on the return pass.
+#[tokio::test]
+async fn stale_serial_reconnect_serves_cache_then_refreshes() {
+    let fixture = direct_serial_reconnect_fixture(2);
+    let expected = fixture.inventory.clone();
+    let backend = Arc::new(
+        ReplayBackend::new(
+            ReplayTopology {
+                nodes: vec![fixture.initial_node, fixture.return_node],
+                channels: vec![fixture.channel],
+            },
+            vec![fixture.cassette],
+        )
+        .expect("valid serial-keyed direct replay"),
+    );
+    let mut enumerator = Enumerator::with_backend(backend.clone());
+    enumerator.timeouts.arrival_drain = Duration::ZERO;
+    let initial = enumerator
+        .enumerate()
+        .await
+        .expect("initial probe succeeds");
+    assert_eq!(initial, std::slice::from_ref(&expected));
+    assert!(enumerator.cache.contains_key(&fixture.serial_key));
+
+    let stale_at = Instant::now()
+        .checked_sub(REFRESH_INTERVAL + Duration::from_secs(1))
+        .expect("monotonic clock reaches past the refresh window");
+    enumerator
+        .cache
+        .get_mut(&fixture.serial_key)
+        .expect("serial-keyed cache populated")
+        .reuse = ProbeReuse::probed(stale_at);
+
+    backend
+        .set_node_presence(&fixture.old_node_id, NodePresence::Absent)
+        .expect("known node");
+    backend
+        .set_channel_connection(DIRECT_CHANNEL, ChannelConnection::Disconnected)
+        .expect("known channel");
+    enumerator
+        .enumerate()
+        .await
+        .expect("absence tick still settles");
+    let away_entry = enumerator
+        .cache
+        .get(&fixture.serial_key)
+        .expect("serial-keyed entry survives absence");
+    assert!(
+        away_entry.reuse.is_away(),
+        "absence arms reconnect grace on the serial-keyed entry"
+    );
+
+    backend
+        .set_node_presence(&fixture.new_node_id, NodePresence::Present)
+        .expect("known node");
+    backend
+        .set_channel_connection(DIRECT_CHANNEL, ChannelConnection::Connected)
+        .expect("known channel");
+    let returned = enumerator
+        .enumerate()
+        .await
+        .expect("returning device is served from cache");
+    assert_eq!(returned, std::slice::from_ref(&expected));
+    let after_return = backend
+        .channel_completion(DIRECT_CHANNEL)
+        .expect("known channel");
+    assert_eq!(
+        after_return.written_reports.len(),
+        fixture.direct_writes_per_probe,
+        "the return pass must not block on a feature-table walk"
+    );
+    assert!(
+        !enumerator
+            .cache
+            .get(&fixture.serial_key)
+            .expect("entry kept")
+            .reuse
+            .is_away(),
+        "being seen clears reconnect grace"
+    );
+
+    let refreshed = enumerator
+        .enumerate()
+        .await
+        .expect("the next connected pass refreshes");
+    assert_eq!(refreshed, std::slice::from_ref(&expected));
+    let after_refresh = backend
+        .channel_completion(DIRECT_CHANNEL)
+        .expect("known channel");
+    assert_eq!(
+        after_refresh.written_reports.len(),
+        fixture.direct_writes_per_probe * 2,
+        "the pass after grace must run the scheduled refresh walk"
+    );
+    backend
+        .require_complete()
+        .expect("both scripted probe passes consumed");
 }
 
 /// The direct-device counterpart of the receiver case above. Windows can drop
@@ -1065,9 +1168,11 @@ async fn headset_stale_reprobe_preserves_unavailable_link_state() {
             .cache
             .get_mut(&key)
             .expect("the initial probe is cached")
-            .probed_at = Instant::now()
-            .checked_sub(REFRESH_INTERVAL + Duration::from_nanos(1))
-            .expect("the refresh interval fits the monotonic clock");
+            .reuse = ProbeReuse::probed(
+            Instant::now()
+                .checked_sub(REFRESH_INTERVAL + Duration::from_nanos(1))
+                .expect("the refresh interval fits the monotonic clock"),
+        );
         assert_eq!(
             headset_state(&mut enumerator).await,
             after,
