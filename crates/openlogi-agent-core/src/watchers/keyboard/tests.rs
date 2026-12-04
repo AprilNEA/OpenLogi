@@ -1,7 +1,8 @@
 use super::*;
 use crate::receiver_access::ReceiverAccess;
+use crate::test_support::bounded;
 use openlogi_core::binding::Action;
-use openlogi_hid::{CaptureChannelSlot, ChannelRegistry};
+use openlogi_hid::{CaptureChannelSlot, ChannelRegistry, ModeMove};
 
 /// The Search key (`0x1b04` control `0x00d4`).
 const SEARCH_KEY: ButtonId = ButtonId::control(0x00d4);
@@ -419,6 +420,179 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
         assert_eq!(tokio::time::Instant::now(), before_event);
         actions.shutdown();
     }
+}
+
+/// A session reports its mode moves as input, also while it drains: the last
+/// one is the teardown's.
+#[tokio::test]
+async fn a_mode_move_is_handed_to_the_agent() {
+    use crate::runtime::ActionRequest;
+    use openlogi_core::hid::OnboardMode;
+
+    let access = ReceiverAccess::default();
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (requests, mut received) = mpsc::unbounded_channel();
+    let mut actions = crate::runtime::ActionRuntime::new(
+        Arc::default(),
+        Arc::default(),
+        DeviceAccess {
+            channel: CaptureChannelSlot::default(),
+            registry: ChannelRegistry::default(),
+            receiver_access: access.clone(),
+            device_io,
+            transport_turns: crate::hardware::TransportTurns::default(),
+        },
+        requests,
+    )
+    .unwrap();
+    let (_specs_tx, specs) = watch::channel(Arc::new(Vec::new()));
+    let (keyboard, _handle) =
+        openlogi_device::test_support::scripted_shared_channel(target().route, |_| None).await;
+    for (session, mode) in [
+        (live_session(7), OnboardMode::Host),
+        (draining_session(7), OnboardMode::Onboard),
+    ] {
+        let mut state = KeyboardManagerState::new(actions.dispatcher());
+        state
+            .slots
+            .insert(target().route, KeyboardSlot::running(session));
+        state.handle_session_event(
+            KeyboardSessionEvent::Input(KeyboardInput {
+                route: target().route,
+                session: session_id(7),
+                input: CapturedInput::OnboardModeSet(ModeMove::through(&keyboard, mode)),
+            }),
+            true,
+            &access.subscribe_requests(),
+            &specs,
+        );
+        assert_eq!(
+            received.try_recv(),
+            Ok(ActionRequest::OnboardModeSet {
+                route: target().route,
+                moved: ModeMove::through(&keyboard, mode),
+            })
+        );
+    }
+    actions.shutdown();
+}
+
+/// A registry publishing a G-key keyboard at [`target`] that refuses to take
+/// its row back.
+async fn keyboard_refusing_its_row() -> ChannelRegistry {
+    const G_ROW: u8 = 3;
+    const ONBOARD: u8 = 6;
+    let registry = ChannelRegistry::default();
+    let keyboard = openlogi_device::test_support::publish_scripted_channel(
+        &registry,
+        "g-keyboard",
+        target().route,
+        |request| {
+            let mut response = vec![0; 20];
+            response[..4].copy_from_slice(request.get(..4)?);
+            response[0] = 0x11;
+            match (request[2], request[3] >> 4) {
+                (0, 0) => {
+                    response[4] = match request[4..6] {
+                        [0x80, 0x10] => G_ROW,
+                        [0x81, 0x00] => ONBOARD,
+                        _ => 0,
+                    }
+                }
+                (0, 1) => response[4] = 4,
+                (G_ROW, 0) => response[4] = 5,
+                (G_ROW, 2) if request[4] == 0 => {
+                    response[2..6].copy_from_slice(&[0xff, G_ROW, request[3], 2]);
+                }
+                (G_ROW, 2) | (ONBOARD, 1) => {}
+                _ => return None,
+            }
+            Some(response)
+        },
+    );
+    bounded("publishing the keyboard", keyboard).await;
+    registry
+}
+
+/// A late restore returns the mode while the row keeps refusing its release.
+/// No session is left to report it, so the retry does.
+#[tokio::test]
+async fn a_late_restore_hands_its_mode_move_to_the_agent() {
+    use crate::runtime::ActionRequest;
+    use openlogi_core::hid::OnboardMode;
+
+    let registry = keyboard_refusing_its_row().await;
+    let access = ReceiverAccess::default();
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (requests, mut received) = mpsc::unbounded_channel();
+    let mut actions = crate::runtime::ActionRuntime::new(
+        Arc::default(),
+        Arc::default(),
+        DeviceAccess {
+            channel: CaptureChannelSlot::default(),
+            registry: registry.clone(),
+            receiver_access: access,
+            device_io: device_io.clone(),
+            transport_turns: crate::hardware::TransportTurns::default(),
+        },
+        requests,
+    )
+    .unwrap();
+    let wanted = watch::channel(KeyboardWanted {
+        gaming: GamingWanted {
+            take_g_row: true,
+            ..GamingWanted::default()
+        },
+        ..KeyboardWanted::default()
+    });
+    let (sink, _inputs) = mpsc::unbounded_channel();
+    let (stop, shutdown) = oneshot::channel();
+    stop.send(CaptureSessionStop::Shutdown).unwrap();
+    let session = run_keyboard_capture_session(
+        target().route,
+        wanted.1,
+        CaptureHost {
+            sink,
+            shutdown,
+            channel_slot: CaptureChannelSlot::default(),
+            registry: &registry,
+            device_io,
+        },
+    );
+    let outcome = bounded("running the capture session", session).await;
+    let Ok(CaptureSessionOutcome::RestorePending(token)) = outcome else {
+        panic!("the refused release leaves the restore owed");
+    };
+
+    let now = tokio::time::Instant::now();
+    let pending = PendingRestore {
+        token,
+        retry_at: now,
+    };
+    let mut slots = slots([(
+        target().route,
+        KeyboardSlot::recovering(Some(pending), None),
+    )]);
+    let dispatcher = actions.dispatcher();
+    let retry = retry_pending_restores(&mut slots, &registry, &dispatcher, now);
+    bounded("retrying the restore", retry).await;
+    assert_eq!(
+        received.try_recv(),
+        Ok(ActionRequest::OnboardModeSet {
+            route: target().route,
+            moved: ModeMove::through(
+                &registry.lookup(&target().route).expect("the keyboard"),
+                OnboardMode::Onboard
+            ),
+        })
+    );
+    assert!(
+        slots[&target().route]
+            .recovery()
+            .is_some_and(|recovery| recovery.pending_restore.is_some()),
+        "the row is still owed"
+    );
+    actions.shutdown();
 }
 
 /// Two published keyboards get two concurrent sessions, one per route, and

@@ -285,6 +285,8 @@ impl InputDispatcher {
             ),
             CapturedInput::Interrupted => self.cancel_session(session),
             CapturedInput::HostModeEntered => self.outputs.actions.host_mode_entered(key),
+            // Only a keyboard session moves a keyboard between modes.
+            CapturedInput::OnboardModeSet(_) => {}
             CapturedInput::ButtonDiverted(_) => {
                 unreachable!("the session's forwarder records diverted buttons instead")
             }

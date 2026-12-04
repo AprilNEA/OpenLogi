@@ -99,6 +99,11 @@ impl<P> PendingRestore<P> {
         &self.route
     }
 
+    /// What the next retry writes.
+    pub(crate) fn plan(&self) -> &P {
+        &self.plan
+    }
+
     /// Aim later retries at `route` and allow the channel that originally armed
     /// capture when that route is still the current publication.
     pub(crate) fn retarget(mut self, route: DeviceRoute) -> Self {

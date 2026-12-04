@@ -28,9 +28,9 @@ use openlogi_core::config::Lighting;
 use openlogi_hid::DisableKeysMask;
 use openlogi_hid::{
     CaptureChannelSlot, ChannelRegistry, DeviceIoGate, DeviceRoute, Dpi, FollowerLink,
-    FollowerRelease, HidppOperation, HostOs, HostSwitchError, LeadCookie, OsLayoutOutcome,
-    PointerSpeed, ReportRate, ScrollResolution, SharedChannel, SmartShiftStatus, WeakSharedChannel,
-    WriteError,
+    FollowerRelease, HidppOperation, HostOs, HostSwitchError, LeadCookie, ModeMove,
+    OsLayoutOutcome, PointerSpeed, ReportRate, ScrollResolution, SharedChannel, SmartShiftStatus,
+    WeakSharedChannel, WriteError,
 };
 use tokio::time::error::Elapsed;
 use tracing::{debug, info, warn};
@@ -220,6 +220,55 @@ pub(crate) async fn release_session_rgb_control(access: &DeviceAccess) {
     }
 }
 
+/// Receiver access for one lighting transaction.
+async fn lighting_lease(
+    receiver_access: &ReceiverAccess,
+) -> Result<crate::receiver_access::SessionReceiverLease, WriteError> {
+    tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
+        .await
+        .map_err(|_| WriteError::RequestTimedOut {
+            operation: HidppOperation::Lighting,
+        })
+}
+
+/// `order`'s turn among the route's lighting writes, and the receiver access
+/// to use it, unless a newer write superseded it while it waited for either.
+async fn lighting_turn<'a>(
+    order: &'a WriteTicket,
+    receiver_access: &ReceiverAccess,
+) -> Result<
+    (
+        tokio::sync::MutexGuard<'a, ()>,
+        crate::receiver_access::SessionReceiverLease,
+    ),
+    WriteError,
+> {
+    let (turn, lease) = order.acquire(lighting_lease(receiver_access)).await;
+    let lease = lease?;
+    if !order.is_current() {
+        return Err(WriteError::WriteSuperseded {
+            operation: HidppOperation::Lighting,
+        });
+    }
+    Ok((turn, lease))
+}
+
+/// Return `lease` through `connection` while inventory still publishes it.
+async fn release_lease(
+    access: &DeviceAccess,
+    connection: &WeakSharedChannel,
+    lease: openlogi_hid::write::RgbControlLease,
+) -> Result<(), WriteError> {
+    let available = |channel: &SharedChannel| {
+        access.device_io.allows_io() && access.registry.is_current(channel)
+    };
+    let channel = connection
+        .upgrade()
+        .filter(available)
+        .ok_or(WriteError::DeviceNotFound)?;
+    openlogi_hid::write::release_rgb_control(&channel, lease, || available(&channel)).await
+}
+
 fn choose_authoritative<T>(
     capture: Option<T>,
     capture_is_current: impl FnOnce(&T) -> bool,
@@ -382,8 +431,9 @@ impl DeviceOp {
     /// DPI write queued behind another slot on the same receiver still has the
     /// whole budget to send its request and check the device's reply. Used by
     /// the IPC server's ordinary reads and writes and the Actions Ring haptic
-    /// path. Lighting uses [`Self::lighting`] so rollback outlives the
-    /// requester's deadline.
+    /// path. Lighting uses
+    /// [`SharedHandles::set_lighting`](crate::orchestrator::SharedHandles::set_lighting)
+    /// so rollback outlives the requester's deadline.
     pub async fn run<F, Fut, T>(self, op: HidppOperation, f: F) -> Result<T, WriteError>
     where
         F: FnOnce(SharedChannel) -> Fut,
@@ -479,9 +529,18 @@ impl DeviceOp {
     /// [`crate::orchestrator::SharedHandles::release_rgb_control`] hands back
     /// when the agent leaves. Once that release has started, a new write is
     /// refused as [`WriteError::DeviceNotFound`].
-    pub fn lighting(
+    ///
+    /// `order` is the write's place among the route's lighting writes. Taken
+    /// when the write is asked for, because workers reach the route lock in
+    /// any order: one a newer write has superseded paints nothing.
+    ///
+    /// `moved` names the mode move the write answers: a connection that did
+    /// not make that move is another keyboard, and is not painted.
+    pub(crate) fn lighting(
         self,
         lighting: &Lighting,
+        order: WriteTicket,
+        moved: Option<ModeMove>,
     ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
         let ticket = rgb_control::SESSION
             .admit()
@@ -500,15 +559,14 @@ impl DeviceOp {
             color: openlogi_core::color::Rgb::new(r, g, b),
         };
         openlogi_hid::lighting::LightingJob::spawn(&self.route, move |cancel| async move {
-            let _lease = tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
-                .await
-                .map_err(|_| WriteError::RequestTimedOut {
-                    operation: HidppOperation::Lighting,
-                })?;
+            let (_turn, _lease) = lighting_turn(&order, &receiver_access).await?;
             if !device_io.allows_io() {
                 return Err(WriteError::DeviceNotFound);
             }
             let channel = authoritative_channel(Some(&capture), &registry, &route)?;
+            if moved.is_some_and(|moved| !moved.is_through(&channel)) {
+                return Err(WriteError::DeviceNotFound);
+            }
             let lease = write
                 .apply_on(
                     &channel,
@@ -519,6 +577,37 @@ impl DeviceOp {
             if let Some(lease) = lease {
                 ticket.record(&route, channel.downgrade(), lease);
             }
+            Ok(())
+        })
+    }
+
+    /// Hand the lighting of this device back to the firmware once every write
+    /// before `order` is done, so one of them cannot outlive the hand-back. A
+    /// device this session never claimed has nothing to hand back, nor does
+    /// one that did not make the mode move `moved`.
+    pub(crate) fn hand_back_lighting(
+        self,
+        order: WriteTicket,
+        moved: ModeMove,
+    ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
+        let ticket = rgb_control::SESSION
+            .admit()
+            .ok_or(WriteError::DeviceNotFound)?;
+        let access = self.access;
+        let route = self.route.clone();
+        openlogi_hid::lighting::LightingJob::spawn(&self.route, move |_| async move {
+            let (_turn, _lease) = lighting_turn(&order, &access.receiver_access).await?;
+            let Some((connection, lease)) = ticket.held(&route) else {
+                return Ok(());
+            };
+            if !connection
+                .upgrade()
+                .is_some_and(|channel| moved.is_through(&channel))
+            {
+                return Err(WriteError::DeviceNotFound);
+            }
+            release_lease(&access, &connection, lease).await?;
+            ticket.forget(&route, &connection);
             Ok(())
         })
     }
@@ -535,29 +624,10 @@ impl DeviceOp {
         connection: WeakSharedChannel,
         lease: openlogi_hid::write::RgbControlLease,
     ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
-        let DeviceAccess {
-            registry,
-            receiver_access,
-            device_io,
-            ..
-        } = self.access;
+        let access = self.access;
         openlogi_hid::lighting::LightingJob::spawn(&self.route, move |_| async move {
-            let _lease = tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
-                .await
-                .map_err(|_| WriteError::RequestTimedOut {
-                    operation: HidppOperation::Lighting,
-                })?;
-            if !device_io.allows_io() {
-                return Err(WriteError::DeviceNotFound);
-            }
-            let channel = connection
-                .upgrade()
-                .filter(|channel| registry.is_current(channel))
-                .ok_or(WriteError::DeviceNotFound)?;
-            openlogi_hid::write::release_rgb_control(&channel, lease, || {
-                device_io.allows_io() && registry.is_current(&channel)
-            })
-            .await
+            let _lease = lighting_lease(&access.receiver_access).await?;
+            release_lease(&access, &connection, lease).await
         })
     }
 
@@ -1702,10 +1772,24 @@ async fn write_native_wheel_mode(
 /// lighting is off) and writes every key over HID++ via
 /// [`openlogi_hid::set_keyboard_color_on`]. A registry miss and write
 /// failures are logged, not surfaced.
-pub fn set_lighting_in_background(op: DeviceOp, lighting: &Lighting) {
-    match op.lighting(lighting) {
+pub(crate) fn set_lighting_in_background(
+    op: DeviceOp,
+    lighting: &Lighting,
+    order: WriteTicket,
+    moved: Option<ModeMove>,
+) {
+    match op.lighting(lighting, order, moved) {
         Ok(job) => job.detach(),
         Err(error) => warn!(?error, "could not start background lighting"),
+    }
+}
+
+/// [`DeviceOp::hand_back_lighting`] on a background thread; the outcome is
+/// logged.
+pub(crate) fn hand_back_lighting_in_background(op: DeviceOp, order: WriteTicket, moved: ModeMove) {
+    match op.hand_back_lighting(order, moved) {
+        Ok(job) => job.detach(),
+        Err(error) => warn!(?error, "could not start the lighting hand-back"),
     }
 }
 
@@ -1741,6 +1825,7 @@ mod tests {
 
     use super::*;
     use crate::capture_plan::CapturePublication;
+    use crate::test_support::bounded;
     use openlogi_hid::device_io_channel;
 
     fn device_op(
@@ -1763,6 +1848,172 @@ mod tests {
     /// The cookie of the keyboard with unit ID `unit`.
     fn lead(unit: u32) -> LeadCookie {
         LeadCookie::for_unit_id(unit.to_be_bytes()).expect("a nonzero unit ID")
+    }
+
+    const HOST_WHITE: Lighting = Lighting {
+        enabled: true,
+        color: openlogi_core::color::Rgb::WHITE,
+        brightness: 100,
+    };
+
+    /// A lighting test's device: what it was sent, and its operation.
+    async fn rgb_keyboard(
+        receiver_uid: &str,
+        before_paint: impl Fn() + Send + Sync + 'static,
+    ) -> (
+        Arc<Mutex<Vec<crate::test_support::RgbWrite>>>,
+        DeviceOp,
+        ReceiverAccess,
+        openlogi_hid::DeviceIoSignal,
+    ) {
+        // The lighting locks and leases are process-wide, so each test has a
+        // route of its own.
+        let route = DeviceRoute::Bolt {
+            receiver_uid: receiver_uid.to_owned(),
+            slot: 1,
+        };
+        let registry = ChannelRegistry::default();
+        let keyboard =
+            crate::test_support::publish_rgb_keyboard(&registry, route.clone(), before_paint);
+        let writes = bounded("publishing the keyboard", keyboard).await;
+        let receivers = ReceiverAccess::default();
+        let (signal, device_io) = device_io_channel();
+        let op = device_op(
+            &CaptureChannelSlot::default(),
+            &registry,
+            &receivers,
+            &device_io,
+            &route,
+        );
+        (writes, op, receivers, signal)
+    }
+
+    /// A move of the keyboard published at `op`'s route to `mode`.
+    fn moved(op: &DeviceOp, mode: openlogi_core::hid::OnboardMode) -> ModeMove {
+        let keyboard = op.access.registry.lookup(&op.route);
+        ModeMove::through(&keyboard.expect("the keyboard is published"), mode)
+    }
+
+    /// The keyboard that moved can be replaced while its repaint or hand-back
+    /// waits. The replacement did not move, so nothing is written to it, and
+    /// its own lighting stays claimed.
+    #[tokio::test]
+    async fn a_mode_move_writes_nothing_to_a_replacement() {
+        use crate::test_support::RgbWrite;
+        use openlogi_core::hid::OnboardMode;
+        let (gone, op, _receivers, _signal) = rgb_keyboard("move-replaced", || {}).await;
+        let to_host = moved(&op, OnboardMode::Host);
+        let to_onboard = moved(&op, OnboardMode::Onboard);
+        let replacement =
+            crate::test_support::publish_rgb_keyboard(&op.access.registry, op.route.clone(), || {});
+        let replacement = bounded("publishing the replacement", replacement).await;
+        let order = WriteOrder::default();
+        let lighting = |moved| {
+            let order = order.request(&op.route);
+            let keyboard = op.access.op(&op.route);
+            keyboard.lighting(&HOST_WHITE, order, moved).unwrap()
+        };
+        let not_found = Err(WriteError::DeviceNotFound);
+        let repaint = lighting(Some(to_host)).finish();
+        assert_eq!(bounded("the stale repaint", repaint).await, not_found);
+        assert_eq!(*replacement.lock().unwrap(), []);
+
+        bounded("the replacement's own paint", lighting(None).finish())
+            .await
+            .unwrap();
+        let painted = [RgbWrite::Claim, RgbWrite::Paint([255, 255, 255])];
+        assert_eq!(*replacement.lock().unwrap(), painted);
+        let hand_back = op
+            .access
+            .op(&op.route)
+            .hand_back_lighting(order.request(&op.route), to_onboard)
+            .unwrap();
+        assert_eq!(
+            bounded("the stale hand-back", hand_back.finish()).await,
+            not_found
+        );
+        assert_eq!(*replacement.lock().unwrap(), painted);
+        assert_eq!(*gone.lock().unwrap(), []);
+    }
+
+    /// The repaint of a keyboard entering host mode still waits when the
+    /// keyboard is back in onboard mode: it must not paint over the effect.
+    #[tokio::test]
+    async fn host_repaint_cannot_outlive_release() {
+        let (writes, op, receivers, _signal) = rgb_keyboard("repaint-waits", || {}).await;
+        let order = WriteOrder::default();
+        let exclusive =
+            receivers.acquire_exclusive(crate::receiver_access::ExclusiveAccessReason::Pairing);
+        let held = bounded("holding the receiver", exclusive).await;
+        let repaint = op
+            .access
+            .op(&op.route)
+            .lighting(&HOST_WHITE, order.request(&op.route), None)
+            .unwrap();
+        let hand_back = op
+            .access
+            .op(&op.route)
+            .hand_back_lighting(
+                order.request(&op.route),
+                moved(&op, openlogi_core::hid::OnboardMode::Onboard),
+            )
+            .unwrap();
+        drop(held);
+        assert_eq!(
+            bounded("the superseded repaint", repaint.finish()).await,
+            Err(WriteError::WriteSuperseded {
+                operation: HidppOperation::Lighting
+            })
+        );
+        bounded("the hand-back", hand_back.finish()).await.unwrap();
+        assert_eq!(*writes.lock().unwrap(), []);
+    }
+
+    /// A repaint already writing when the keyboard left host mode finishes
+    /// first, and the hand-back then takes its colour off the effect.
+    #[tokio::test]
+    async fn a_host_repaint_that_was_faster_is_handed_back() {
+        use crate::test_support::RgbWrite;
+        let (painting, started) = std::sync::mpsc::channel();
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let (writes, op, _receivers, _signal) = rgb_keyboard("repaint-writes", move || {
+            painting.send(()).unwrap();
+            gate.lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the test lets the paint go");
+        })
+        .await;
+        let order = WriteOrder::default();
+        let repaint = op
+            .access
+            .op(&op.route)
+            .lighting(&HOST_WHITE, order.request(&op.route), None)
+            .unwrap();
+        tokio::task::spawn_blocking(move || started.recv_timeout(Duration::from_secs(10)))
+            .await
+            .unwrap()
+            .expect("the repaint starts writing");
+        let hand_back = op
+            .access
+            .op(&op.route)
+            .hand_back_lighting(
+                order.request(&op.route),
+                moved(&op, openlogi_core::hid::OnboardMode::Onboard),
+            )
+            .unwrap();
+        go.send(()).unwrap();
+        bounded("the repaint", repaint.finish()).await.unwrap();
+        bounded("the hand-back", hand_back.finish()).await.unwrap();
+        assert_eq!(
+            *writes.lock().unwrap(),
+            [
+                RgbWrite::Claim,
+                RgbWrite::Paint([255, 255, 255]),
+                RgbWrite::Release
+            ]
+        );
     }
 
     #[test]

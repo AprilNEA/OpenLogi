@@ -217,7 +217,8 @@ fn dispatch_input(
         | CapturedInput::ButtonDiverted(_)
         | CapturedInput::HeldWheel { .. }
         | CapturedInput::MainWheel { .. }
-        | CapturedInput::HostModeEntered => {}
+        | CapturedInput::HostModeEntered
+        | CapturedInput::OnboardModeSet(_) => {}
     }
 }
 
@@ -390,10 +391,13 @@ fn acquire_session_lease(
     Some(fresh)
 }
 
-/// Retry every restore owed and due by `now`, each on its own route.
+/// Retry every restore owed and due by `now`, each on its own route. No
+/// session is left to report the mode a retry moves the keyboard to, which it
+/// may do while another of its writes keeps failing.
 async fn retry_pending_restores(
     slots: &mut HashMap<DeviceRoute, KeyboardSlot>,
     registry: &openlogi_hid::ChannelRegistry,
+    dispatcher: &ActionDispatcher,
     now: tokio::time::Instant,
 ) {
     let due: Vec<_> = slots
@@ -413,11 +417,15 @@ async fn retry_pending_restores(
             slots.insert(route, KeyboardSlot::Recovering(recovery));
             continue;
         };
+        let moves = pending.token.mode_moves();
         if let CaptureSessionOutcome::RestorePending(token) = pending.token.retry(registry).await {
             recovery.pending_restore = Some(PendingRestore {
                 token,
                 retry_at: tokio::time::Instant::now() + RETRY_DELAY,
             });
+        }
+        if let Some(moved) = moves.and_then(|moves| moves.take()) {
+            dispatcher.onboard_mode_set(&route, moved);
         }
         if !recovery.is_empty() {
             slots.insert(route, KeyboardSlot::Recovering(recovery));
@@ -546,7 +554,13 @@ impl KeyboardManagerState {
         };
         if restore_lease.is_some() {
             // A keyboard's restore stays on its own route.
-            retry_pending_restores(&mut self.slots, &channels.access.registry, now).await;
+            retry_pending_restores(
+                &mut self.slots,
+                &channels.access.registry,
+                &self.dispatcher,
+                now,
+            )
+            .await;
         }
 
         for (target, dispatch) in wanted {
@@ -614,6 +628,10 @@ impl KeyboardManagerState {
                     );
                     return false;
                 };
+                if let CapturedInput::OnboardModeSet(moved) = input.input {
+                    self.dispatcher.onboard_mode_set(route, moved);
+                    return false;
+                }
                 let dispatch = running.dispatch();
                 match self.profiles.resolve(
                     route,

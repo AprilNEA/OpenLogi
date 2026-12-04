@@ -82,6 +82,9 @@ impl LightingJob {
                 };
                 match &result {
                     Ok(()) => debug!(%route, "lighting transaction completed"),
+                    Err(WriteError::WriteSuperseded { .. }) => {
+                        debug!(%route, "lighting transaction superseded by a newer one");
+                    }
                     Err(error) => warn!(%route, ?error, "lighting transaction failed"),
                 }
                 // A cancelled/detached requester may have dropped its receiver.
