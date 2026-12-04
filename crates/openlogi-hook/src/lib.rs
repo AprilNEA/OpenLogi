@@ -40,9 +40,13 @@ pub use openlogi_core::config::KeyModifiers;
 pub use openlogi_core::scroll::ScrollDelta;
 
 mod pointer;
+#[cfg(target_os = "linux")]
+pub use pointer::{
+    IsolatedX11Display, PointerPollBudget, PointerPollBudgetCells, PointerPollSession, XServer,
+};
 pub use pointer::{
     PointerContext, PointerTarget, pointer_context, pointer_context_supported,
-    pointer_target_is_focused,
+    pointer_poll_session, pointer_target_is_focused,
 };
 
 mod probe;

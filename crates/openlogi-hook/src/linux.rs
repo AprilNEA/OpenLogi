@@ -33,8 +33,7 @@ pub(crate) mod pointer;
 pub(crate) mod probe;
 mod supervisor;
 mod wheel;
-#[cfg(test)]
-mod xvfb;
+pub(crate) mod xvfb;
 
 use std::io;
 use std::ops::ControlFlow;

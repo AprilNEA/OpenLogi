@@ -72,6 +72,27 @@ pub fn pointer_context_supported() -> bool {
     false
 }
 
+#[cfg(target_os = "linux")]
+pub use crate::linux::xvfb::{IsolatedX11Display, XServer};
+/// Open one X11 connection for cursor sampling and pointer lookups.
+///
+/// Returns `None` on non-Linux hosts and on Linux when pointer context is
+/// unsupported (native Wayland).
+#[cfg(target_os = "linux")]
+pub use platform::{PointerPollBudget, PointerPollBudgetCells, PointerPollSession};
+
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn pointer_poll_session() -> Option<PointerPollSession> {
+    PointerPollSession::open()
+}
+
+#[cfg(not(target_os = "linux"))]
+#[must_use]
+pub fn pointer_poll_session() -> Option<std::convert::Infallible> {
+    None
+}
+
 /// Verify that this exact window, not merely another window of its application,
 /// is focused now. Returns false on any lookup failure or non-window target.
 ///
