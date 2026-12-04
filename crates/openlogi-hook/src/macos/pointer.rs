@@ -26,6 +26,16 @@ pub(crate) fn pointer_context_supported() -> bool {
     true
 }
 
+impl PointerContext {
+    /// **Windows and macOS only.** Whether this session can read the cursor
+    /// at all. A macOS login session always can: while it is switched out,
+    /// its processes are suspended rather than shown another desktop.
+    #[must_use]
+    pub fn cursor_is_readable() -> bool {
+        true
+    }
+}
+
 fn dictionary(value: CFRetained<CFType>) -> Option<CFRetained<Dictionary>> {
     let value = value.downcast::<CFDictionary>().ok()?;
     // SAFETY: CGWindowList dictionaries have CFString keys and CF-object

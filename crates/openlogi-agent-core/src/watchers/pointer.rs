@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread::{self, Thread};
 use std::time::Duration;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::time::Instant;
 
 #[cfg(target_os = "windows")]
@@ -16,13 +16,13 @@ use openlogi_hook::{PointerContext, PointerTarget};
 use tokio::sync::watch;
 use tracing::warn;
 
-/// The fastest re-query cadence: every poll off Windows, and the cap on Windows
-/// while mouse input keeps arriving.
+/// The fastest re-query cadence: every poll where no hook reports mouse
+/// input (Linux), and the cap on Windows and macOS while it keeps arriving.
 const MOTION_INTERVAL: Duration = Duration::from_millis(50);
 
 /// The longest a focused watcher waits to notice its receivers closed. On
-/// Windows this also bounds resting-pointer rechecks: a window opening or
-/// closing under it need not report mouse input or move focus.
+/// Windows and macOS this also bounds resting-pointer rechecks: a window
+/// opening or closing under it need not report mouse input or move focus.
 const IDLE_RECHECK: Duration = Duration::from_secs(1);
 
 /// Whether mouse profiles follow the pointer. While they follow focus the
@@ -37,10 +37,10 @@ static WATCHER: Mutex<Option<Thread>> = Mutex::new(None);
 /// Native queries never run on the input callback, and a slow consumer retains
 /// only the latest snapshot rather than an unbounded history of hover changes.
 ///
-/// On Windows the worker sleeps until the input hook reports mouse input or the
-/// foreground window changes, re-checking a resting pointer once a second and
-/// a surface that can vanish unannounced as often as it used to poll;
-/// elsewhere it polls. It parks entirely while [`set_profile_target`] says
+/// On Windows and macOS the worker sleeps until the input hook reports mouse
+/// input or the foreground app changes, re-checking a resting pointer once a
+/// second and a surface that can vanish unannounced as often as it used to
+/// poll; elsewhere it polls. It parks entirely while [`set_profile_target`] says
 /// mouse profiles follow focus.
 #[must_use]
 pub fn spawn() -> watch::Receiver<PointerContext> {
@@ -89,7 +89,7 @@ fn run(tx: &watch::Sender<PointerContext>, following: &AtomicBool) {
     // Registered under the lock `set_profile_target` takes before unparking,
     // so a resume that lands first is still seen by the check below.
     *WATCHER.lock().unwrap_or_else(PoisonError::into_inner) = Some(thread::current());
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     let mut idle_wait = IDLE_RECHECK;
     while !tx.is_closed() {
         if !following.load(Ordering::Acquire) {
@@ -99,7 +99,7 @@ fn run(tx: &watch::Sender<PointerContext>, following: &AtomicBool) {
             continue;
         }
         let current = openlogi_hook::pointer_context();
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         let surface = Surface::of(&current);
         tx.send_if_modified(|previous| {
             if *previous == current {
@@ -108,18 +108,18 @@ fn run(tx: &watch::Sender<PointerContext>, following: &AtomicBool) {
             *previous = current;
             true
         });
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             idle_wait = wait_for_activity(idle_wait, surface);
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         thread::sleep(MOTION_INTERVAL);
     }
 }
 
-/// Windows: what a query found under the pointer, as far as how soon to look
-/// again goes.
-#[cfg(target_os = "windows")]
+/// Windows and macOS: what a query found under the pointer, as far as how
+/// soon to look again goes.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Surface {
     /// A window that stays put until mouse input or a focus change says
@@ -134,7 +134,7 @@ enum Surface {
     Away,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 impl Surface {
     fn of(context: &PointerContext) -> Self {
         if context.target == PointerTarget::Unavailable {
@@ -143,12 +143,25 @@ impl Surface {
             } else {
                 Self::Away
             }
-        } else if context.app.as_ref().is_some_and(is_overlay) {
+        } else if shows_overlay(context) {
             Self::Fleeting
         } else {
             Self::Settled
         }
     }
+}
+
+/// Windows: whether the pointer is over the Actions Ring helper's window.
+#[cfg(target_os = "windows")]
+fn shows_overlay(context: &PointerContext) -> bool {
+    context.app.as_ref().is_some_and(is_overlay)
+}
+
+/// macOS: the Actions Ring is a pop-up-level panel, which the lookup already
+/// reports as [`PointerTarget::Unavailable`].
+#[cfg(target_os = "macos")]
+fn shows_overlay(_context: &PointerContext) -> bool {
+    false
 }
 
 /// Whether `app` is the Actions Ring helper. Its ring window takes clicks, so
@@ -160,10 +173,10 @@ fn is_overlay(app: &ForegroundApp) -> bool {
         .eq_ignore_ascii_case(brand::Helper::Overlay.executable())
 }
 
-/// Windows: after a query that found `surface`, park until mouse input, a
-/// foreground change, or `idle_wait`, then hold re-queries at least
+/// Windows and macOS: after a query that found `surface`, park until mouse
+/// input, a foreground change, or `idle_wait`, then hold re-queries at least
 /// [`MOTION_INTERVAL`] apart. Returns how long the next wait may idle.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn wait_for_activity(idle_wait: Duration, surface: Surface) -> Duration {
     let started = Instant::now();
     let timeout = match surface {
@@ -180,7 +193,7 @@ fn wait_for_activity(idle_wait: Duration, surface: Surface) -> Duration {
     if let Some(rest) = MOTION_INTERVAL.checked_sub(started.elapsed()) {
         thread::sleep(rest);
     }
-    // The hook reports input before Windows applies it, so the query a burst's
+    // The hook reports input before the OS applies it, so the query a burst's
     // last event triggers can still see the old window: look once more after
     // activity stops.
     if woke { MOTION_INTERVAL } else { IDLE_RECHECK }

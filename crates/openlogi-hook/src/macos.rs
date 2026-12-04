@@ -32,6 +32,7 @@ use objc2_app_kit::NSWorkspace;
 use objc2_application_services::{AXIsProcessTrusted, AXIsProcessTrustedWithOptions};
 use tracing::{debug, error, warn};
 
+use crate::pointer::activity::{MotionTracking, note_activity};
 use crate::{
     CursorPosition, Delivery, EventDisposition, EventTapInfo, ForegroundApp, HookBackend,
     HookError, HookEvent, MouseEvent, TapLocation,
@@ -690,6 +691,16 @@ fn thread_main(
                     // re-arm the tap.
                     callback_signals.note_os_disabled();
                 }
+                if matches!(
+                    etype,
+                    CGEventType::MouseMoved
+                        | CGEventType::LeftMouseDragged
+                        | CGEventType::RightMouseDragged
+                        | CGEventType::OtherMouseDragged
+                ) {
+                    // The window under the pointer may have changed.
+                    note_activity();
+                }
                 callback_activity.enter(callback_signals.now_millis());
                 let disposition = run_tap_callback(
                     cb.as_ref(),
@@ -734,6 +745,8 @@ fn thread_main(
     signals.mark_tap_progress();
     tap.enable();
     signals.publish(Transition::Arm);
+    // Mouse moves reach the pointer watcher for as long as the tap runs.
+    let _motion = MotionTracking::start();
 
     if rl_tx.send(run_loop.clone()).is_err() {
         debug!("hook parent dropped before run loop was ready; stopping");

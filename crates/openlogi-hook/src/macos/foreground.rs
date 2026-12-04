@@ -20,6 +20,7 @@ use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol};
 use tracing::error;
 
 use crate::ForegroundApp;
+use crate::pointer::activity::note_activity;
 
 /// Owner of an `NSWorkspace` activation observer.
 ///
@@ -92,6 +93,8 @@ pub(crate) fn watch_frontmost_application_activations(
                         });
                         observe_frontmost_application(app.as_deref(), pool)
                     });
+                    // Another app's window may now be under the pointer.
+                    note_activity();
                     on_activation(activation);
                 }));
                 if result.is_err() {
