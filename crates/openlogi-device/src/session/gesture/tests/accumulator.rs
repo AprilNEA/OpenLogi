@@ -994,3 +994,36 @@ fn a_quick_flick_swipes_unless_the_button_needs_a_hold() {
         ))
     );
 }
+
+#[test]
+fn a_swipe_let_go_after_a_rest_reports_the_rest_before_its_release() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut acc = CaptureAccum::default();
+    handle_reprog(&mut acc, press(), GESTURE, &[], &[], &tx);
+    stale_report(&mut acc, &tx);
+    handle_reprog(
+        &mut acc,
+        RawControlEvent::RawXy { dx: 120, dy: 0 },
+        GESTURE,
+        &[],
+        &[],
+        &tx,
+    );
+    std::thread::sleep(openlogi_core::binding::GESTURE_FLICK_WINDOW + Duration::from_millis(20));
+    handle_reprog(&mut acc, release(), GESTURE, &[], &[], &tx);
+    let tail: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter(|input| {
+            matches!(
+                input,
+                CapturedInput::GestureRest(_) | CapturedInput::ButtonUp(_)
+            )
+        })
+        .collect();
+    assert_eq!(
+        tail,
+        [
+            CapturedInput::GestureRest(ButtonId::GestureButton),
+            CapturedInput::ButtonUp(ButtonId::GestureButton),
+        ]
+    );
+}

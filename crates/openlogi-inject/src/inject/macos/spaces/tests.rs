@@ -524,16 +524,3 @@ fn the_room_is_counted_from_the_current_space() {
         })
     );
 }
-
-#[test]
-fn a_pan_that_rested_before_release_is_no_flick() {
-    let t = PanTuning::default();
-    let quick = release_velocity(0.05, Duration::from_millis(10));
-    let rested = release_velocity(0.05, Duration::from_millis(500));
-    assert_eq!(release(0.3, quick, 1.5, ROOM, &t).phase, HID_PHASE_ENDED);
-    assert_eq!(
-        release(0.3, rested, 1.5, ROOM, &t).phase,
-        HID_PHASE_CANCELLED,
-        "short of the commit distance and no longer moving: back"
-    );
-}

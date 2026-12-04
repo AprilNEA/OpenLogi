@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU8;
 use std::time::Duration;
 
-use openlogi_core::binding::{ButtonId, GestureDirection, SwipeAccumulator, swipe_hold};
+use openlogi_core::binding::{
+    ButtonId, GESTURE_FLICK_WINDOW, GestureDirection, SwipeAccumulator, swipe_hold,
+};
 use tokio::sync::mpsc;
 use tracing::{debug, trace};
 
@@ -176,14 +178,21 @@ impl CaptureAccum {
                     previous => {
                         // No holder, or the holder released: a released hold that
                         // never committed a direction is a plain click...
+                        // ...and one that swiped, then rested before letting
+                        // go, ends at rest.
                         if let HoldState::Holding {
                             button, mut swipe, ..
                         } = previous
-                            && swipe.end()
                         {
-                            debug!(%button, "gesture click");
-                            let _ =
-                                sink.send(CapturedInput::Gesture(button, GestureDirection::Click));
+                            let rested = swipe.is_committed()
+                                && swipe.rested_at(std::time::Instant::now(), GESTURE_FLICK_WINDOW);
+                            if swipe.end() {
+                                debug!(%button, "gesture click");
+                                let _ = sink
+                                    .send(CapturedInput::Gesture(button, GestureDirection::Click));
+                            } else if rested {
+                                let _ = sink.send(CapturedInput::GestureRest(button));
+                            }
                         }
                         // ...and the first still-held source begins (or takes
                         // over) the hold. A source not down in the previous event

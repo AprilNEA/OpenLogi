@@ -327,6 +327,11 @@ impl InputDispatcher {
                     self.pans[at].2.push(dx, dy);
                 }
             }
+            CapturedInput::GestureRest(button) => {
+                if let Some(at) = self.pan_index(session, button) {
+                    self.pans[at].2.rest();
+                }
+            }
             CapturedInput::ButtonDown(button) => {
                 // A new press ends a hold whose release never came (a reconnect
                 // resets the device's input state without one), so its pan

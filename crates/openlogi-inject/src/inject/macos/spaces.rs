@@ -697,20 +697,6 @@ struct Release {
     speed: u16,
 }
 
-/// A release this long after the hand last moved the pan is no flick: the
-/// hand stopped first, which is how a trackpad reads it too.
-const FLICK_WINDOW: Duration = Duration::from_millis(100);
-
-/// The pan's motion per frame as it is let go: its last step, or none once the
-/// hand has rested longer than [`FLICK_WINDOW`].
-fn release_velocity(last_delta: f64, rested: Duration) -> f64 {
-    if rested > FLICK_WINDOW {
-        0.0
-    } else {
-        last_delta
-    }
-}
-
 /// Land on the whole Space the pan is nearest to: the partial Space past the
 /// last whole one counts once it reaches the commit distance, or when the pan
 /// ends on a flick onward. A pan that lands where it began returns there.
@@ -876,8 +862,6 @@ pub(in crate::inject) struct Pan {
     tuning: PanTuning,
     offset: f64,
     last_delta: f64,
-    /// When the hand last moved the pan, so a release after a rest is no flick.
-    last_motion: Instant,
     pending: f64,
     began: bool,
     done: bool,
@@ -952,7 +936,6 @@ impl Pan {
             tuning,
             offset: carried.unwrap_or(0.0),
             last_delta: 0.0,
-            last_motion: Instant::now(),
             pending: 0.0,
             began: carried.is_some(),
             uuid,
@@ -994,6 +977,12 @@ impl Pan {
         self.flush();
     }
 
+    /// The hand stopped (as the device timed it): letting go from here is no
+    /// flick, whatever the last step was.
+    pub(in crate::inject) fn rest(&mut self) {
+        self.last_delta = 0.0;
+    }
+
     /// Let go: settle at the tuned speed.
     pub(in crate::inject) fn end(mut self) {
         self.finish(true);
@@ -1013,7 +1002,6 @@ impl Pan {
             PanAxis::Mission => wanted,
         };
         self.last_delta = shown - self.offset;
-        self.last_motion = Instant::now();
         self.offset = shown;
         if self.began && self.last_delta == 0.0 {
             return;
@@ -1071,7 +1059,7 @@ impl Pan {
         }
         let release = release(
             self.offset,
-            release_velocity(self.last_delta, self.last_motion.elapsed()),
+            self.last_delta,
             self.span,
             self.room,
             &self.tuning,

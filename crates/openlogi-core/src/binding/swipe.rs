@@ -35,6 +35,10 @@ pub const GESTURE_REARM_PAUSE: std::time::Duration = std::time::Duration::from_m
 /// ([`swipe_hold`]). Shared by both gesture paths (the HID++ thumb pad and the
 /// OS-hook Back/Forward buttons).
 pub const GESTURE_HOLD_FOR_SWIPE: std::time::Duration = std::time::Duration::ZERO;
+/// A hold whose swipe is let go this long after its last travel ended at rest:
+/// its release is no flick. Judged where the reports arrive, so a queue between
+/// the device and the pan cannot make a stopped hand look moving.
+pub const GESTURE_FLICK_WINDOW: std::time::Duration = std::time::Duration::from_millis(100);
 /// The longest hold a button may be configured to need before a swipe.
 pub const GESTURE_HOLD_FOR_SWIPE_MAX: std::time::Duration = std::time::Duration::from_millis(300);
 
@@ -272,6 +276,14 @@ impl SwipeAccumulator {
         self.fired
     }
 
+    /// Whether the hand had rested at least `window` by `now`: no travel
+    /// since then (or none this hold).
+    #[must_use]
+    pub fn rested_at(&self, now: Instant, window: std::time::Duration) -> bool {
+        self.moved_at
+            .is_none_or(|moved| now.saturating_duration_since(moved) >= window)
+    }
+
     /// The travel that made this hold's first commit.
     #[must_use]
     pub fn commit_travel(&self) -> (i32, i32) {
@@ -359,6 +371,19 @@ mod tests {
     use super::*;
 
     // ── Gesture classification ────────────────────────────────────────────────
+
+    #[test]
+    fn a_rest_counts_from_the_last_travel() {
+        let mut acc = SwipeAccumulator::default();
+        acc.begin(GESTURE_HOLD_FOR_SWIPE);
+        let window = GESTURE_FLICK_WINDOW;
+        assert!(acc.rested_at(Instant::now(), window), "no travel yet");
+        acc.accumulate(3, 0);
+        let moved = Instant::now();
+        assert!(!acc.rested_at(moved, window));
+        assert!(!acc.rested_at(moved + window / 2, window));
+        assert!(acc.rested_at(moved + window * 2, window));
+    }
 
     #[test]
     fn the_hold_before_a_swipe_is_per_hold_and_bounded() {

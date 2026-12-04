@@ -54,6 +54,14 @@ impl DockPan {
         }
     }
 
+    /// The hand stopped: letting go from here is no flick.
+    pub fn rest(&mut self) {
+        cfg_select! {
+            target_os = "macos" => { self.inner.rest(); }
+            _ => {}
+        }
+    }
+
     /// Let go: settle on the neighbouring Space or return.
     pub fn end(self) {
         cfg_select! {

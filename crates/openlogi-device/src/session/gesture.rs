@@ -77,6 +77,10 @@ pub enum CapturedInput {
         /// Raw-XY delta (`+y` down).
         dy: i32,
     },
+    /// The hand rested before letting go of a hold that swiped, so the release
+    /// that follows is no flick. Timed here, where the reports arrive: a queue
+    /// between this session and the pan cannot make a stopped hand look moving.
+    GestureRest(ButtonId),
     /// A diverted button's physical down edge.
     ButtonDown(ButtonId),
     /// Thumb-wheel rotation to re-synthesise on the configured scroll axis.
