@@ -2198,17 +2198,6 @@ mod tests {
         }
     }
 
-    /// Quote a path for use as a shell redirection target in `/bin/sh`.
-    fn sh_redirect_target(path: &Path) -> String {
-        format!(
-            "\"{}\"",
-            path.display()
-                .to_string()
-                .replace('\\', "\\\\")
-                .replace('"', "\\\"")
-        )
-    }
-
     impl Drop for TempDir {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).ok();
@@ -2315,25 +2304,26 @@ mod tests {
     /// fall back to the opener.
     #[test]
     fn a_desktop_entry_goes_to_the_first_installed_launcher() {
-        let space_parent =
-            std::env::temp_dir().join(format!("openlogi test launchers-{}", std::process::id()));
-        std::fs::create_dir_all(&space_parent).expect("create spaced parent");
-        let cases: Vec<(TempDir, bool)> = vec![
-            (TempDir::new("launchers"), false),
-            (TempDir::new_in(&space_parent, "launchers"), true),
-        ];
-        for (bin, spaced) in cases {
+        const LAUNCHER: &str = r#"#!/bin/sh
+printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
+"#;
+        for tag in ["launchers", "launchers with spaces"] {
+            let bin = TempDir::new(tag);
             let log = bin.0.join("ran");
             for name in ["gio", "kioclient"] {
                 let path = bin.0.join(name);
-                std::fs::write(
-                    &path,
-                    format!(
-                        "#!/bin/sh\nprintf '%s %s %s' \"$(basename \"$0\")\" \"$1\" \"$2\" > {}\n",
-                        sh_redirect_target(&log)
-                    ),
-                )
-                .expect("write launcher");
+                // Open the script for writing in a child so other tests cannot inherit its fd.
+                let status = Command::new("/bin/sh")
+                    .args([
+                        "-c",
+                        r#"printf '%s' "$1" > "$2""#,
+                        "write-launcher",
+                        LAUNCHER,
+                    ])
+                    .arg(&path)
+                    .status()
+                    .expect("write launcher");
+                assert!(status.success(), "writing the launcher failed: {status}");
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
                     .expect("make launcher executable");
             }
@@ -2348,7 +2338,7 @@ mod tests {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
-                panic!("no launcher ran (spaced parent: {spaced})");
+                panic!("no launcher ran ({tag})");
             };
 
             let installed = |names: &'static [&'static str]| {
@@ -2357,28 +2347,20 @@ mod tests {
             };
             assert!(
                 launch_entry_with(entry, installed(&["gio", "kioclient"])),
-                "spaced parent: {spaced}"
+                "{tag}"
             );
-            assert_eq!(
-                ran(),
-                format!("gio launch {}", entry.display()),
-                "spaced parent: {spaced}"
-            );
-            assert!(
-                launch_entry_with(entry, installed(&["kioclient"])),
-                "spaced parent: {spaced}"
-            );
+            assert_eq!(ran(), format!("gio launch {}", entry.display()), "{tag}");
+            assert!(launch_entry_with(entry, installed(&["kioclient"])), "{tag}");
             assert_eq!(
                 ran(),
                 format!("kioclient exec {}", entry.display()),
-                "spaced parent: {spaced}"
+                "{tag}"
             );
             assert!(
                 !launch_entry_with(entry, installed(&[])),
-                "no launcher sends the entry to the opener (spaced parent: {spaced})"
+                "no launcher sends the entry to the opener ({tag})"
             );
         }
-        std::fs::remove_dir_all(&space_parent).ok();
     }
 
     #[test]
