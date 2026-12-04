@@ -327,19 +327,11 @@ fn spawn_ordered_within(
     match wait.wait(Instant::now()) {
         Err(Failure::TimedOut) => {
             stall_unfinished_preparation();
-            // The joiner is the stall's only clearer, so a worker that exits
-            // before or after the mark is set frees gestures exactly once.
-            let joiner = std::thread::Builder::new()
-                .name("openlogi-spaces-stall".into())
-                .spawn(move || {
-                    let _ = worker.join();
-                    clear_stalled_preparation();
-                });
-            if let Err(error) = joiner {
-                // Cancellation already won, so the worker can no longer post.
-                tracing::warn!(%error, "Space switch stall joiner unavailable");
-                clear_stalled_preparation();
-            }
+            // Join before returning so a worker that already exited cannot
+            // drop its thread handle ahead of the stall mark and strand the
+            // process in `StalledPreparation` when no joiner thread starts.
+            let _ = worker.join();
+            clear_stalled_preparation();
             Err(Failure::TimedOut)
         }
         other => other,
@@ -409,6 +401,15 @@ pub(super) enum DesktopSwitchPhase {
 
 static DESKTOP_SWITCH_PHASE: AtomicU8 = AtomicU8::new(DesktopSwitchPhase::Idle as u8);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DesktopSwitchTransition {
+    Claim,
+    PostAck,
+    PreparationTimeout,
+    StalledWorkerExit,
+    EndPostingSession,
+}
+
 fn load_desktop_switch_phase() -> DesktopSwitchPhase {
     match DESKTOP_SWITCH_PHASE.load(Ordering::Acquire) {
         0 => DesktopSwitchPhase::Idle,
@@ -416,6 +417,48 @@ fn load_desktop_switch_phase() -> DesktopSwitchPhase {
         2 => DesktopSwitchPhase::Posting,
         _ => DesktopSwitchPhase::StalledPreparation,
     }
+}
+
+fn compare_transition(from: DesktopSwitchPhase, to: DesktopSwitchPhase) -> bool {
+    DESKTOP_SWITCH_PHASE
+        .compare_exchange(from as u8, to as u8, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
+/// Sole writer of [`DESKTOP_SWITCH_PHASE`].
+fn apply_desktop_switch_transition(transition: DesktopSwitchTransition) -> bool {
+    match transition {
+        DesktopSwitchTransition::Claim => compare_transition(
+            DesktopSwitchPhase::Idle,
+            DesktopSwitchPhase::PostingPreparing,
+        ),
+        DesktopSwitchTransition::PostAck => compare_transition(
+            DesktopSwitchPhase::PostingPreparing,
+            DesktopSwitchPhase::Posting,
+        ),
+        DesktopSwitchTransition::PreparationTimeout => compare_transition(
+            DesktopSwitchPhase::PostingPreparing,
+            DesktopSwitchPhase::StalledPreparation,
+        ),
+        DesktopSwitchTransition::StalledWorkerExit => compare_transition(
+            DesktopSwitchPhase::StalledPreparation,
+            DesktopSwitchPhase::Idle,
+        ),
+        DesktopSwitchTransition::EndPostingSession => match load_desktop_switch_phase() {
+            DesktopSwitchPhase::Posting | DesktopSwitchPhase::PostingPreparing => {
+                DESKTOP_SWITCH_PHASE.store(DesktopSwitchPhase::Idle as u8, Ordering::Release);
+                true
+            }
+            _ => false,
+        },
+    }
+}
+
+#[cfg(test)]
+pub(super) fn apply_desktop_switch_transition_for_test(
+    transition: DesktopSwitchTransition,
+) -> bool {
+    apply_desktop_switch_transition(transition)
 }
 
 pub(super) trait DesktopSwitchClock {
@@ -443,15 +486,7 @@ pub(super) fn claim_desktop_switch(
             }
             DesktopSwitchPhase::StalledPreparation => return None,
             DesktopSwitchPhase::Idle => {
-                if DESKTOP_SWITCH_PHASE
-                    .compare_exchange(
-                        DesktopSwitchPhase::Idle as u8,
-                        DesktopSwitchPhase::PostingPreparing as u8,
-                        Ordering::Acquire,
-                        Ordering::Relaxed,
-                    )
-                    .is_ok()
-                {
+                if apply_desktop_switch_transition(DesktopSwitchTransition::Claim) {
                     return Some(SwitchSession);
                 }
             }
@@ -461,44 +496,24 @@ pub(super) fn claim_desktop_switch(
 
 /// Posting acknowledgement path: preparation must clear before the caller wakes.
 pub(super) fn release_preparation_before_post_ack() {
-    let _ = DESKTOP_SWITCH_PHASE.compare_exchange(
-        DesktopSwitchPhase::PostingPreparing as u8,
-        DesktopSwitchPhase::Posting as u8,
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    );
+    let _ = apply_desktop_switch_transition(DesktopSwitchTransition::PostAck);
 }
 
 /// A timed-out preparation that never posted still counts as unfinished work.
 pub(super) fn stall_unfinished_preparation() {
-    let _ = DESKTOP_SWITCH_PHASE.compare_exchange(
-        DesktopSwitchPhase::PostingPreparing as u8,
-        DesktopSwitchPhase::StalledPreparation as u8,
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    );
+    let _ = apply_desktop_switch_transition(DesktopSwitchTransition::PreparationTimeout);
 }
 
 /// End of a stalled worker; frees another gesture to try again.
 pub(super) fn clear_stalled_preparation() {
-    let _ = DESKTOP_SWITCH_PHASE.compare_exchange(
-        DesktopSwitchPhase::StalledPreparation as u8,
-        DesktopSwitchPhase::Idle as u8,
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    );
+    let _ = apply_desktop_switch_transition(DesktopSwitchTransition::StalledWorkerExit);
 }
 
 pub(super) struct SwitchSession;
 
 impl Drop for SwitchSession {
     fn drop(&mut self) {
-        if matches!(
-            load_desktop_switch_phase(),
-            DesktopSwitchPhase::Posting | DesktopSwitchPhase::PostingPreparing
-        ) {
-            DESKTOP_SWITCH_PHASE.store(DesktopSwitchPhase::Idle as u8, Ordering::Release);
-        }
+        let _ = apply_desktop_switch_transition(DesktopSwitchTransition::EndPostingSession);
     }
 }
 

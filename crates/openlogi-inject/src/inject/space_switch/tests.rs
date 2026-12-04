@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -267,7 +267,9 @@ fn preparation_timeout_cancels_late_output_and_frees_the_posting_slot() {
         let (resume, blocked) = mpsc::channel();
         std::thread::scope(|scope| {
             let worker = scope.spawn(move || {
-                blocked.recv().unwrap();
+                blocked
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("preparation timeout test worker start");
                 let mut backend = Fake::new([state(7), state(7)]);
                 let result = run(&mut backend, Direction::Next, gate);
                 (backend.posts, result)
@@ -341,6 +343,23 @@ fn preparation_timeout_restores_idle_after_worker_exit() {
 }
 
 #[test]
+fn spawn_ordered_timeout_frees_gestures_after_worker_already_exited() {
+    with_desktop_switch_tests(|| {
+        let session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        assert_eq!(
+            spawn_ordered_within(Duration::from_millis(5), |gate| {
+                drop(gate);
+            }),
+            Ok(())
+        );
+        drop(session);
+        assert_eq!(desktop_switch_phase_for_test(), DesktopSwitchPhase::Idle);
+        assert!(claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).is_some());
+    });
+}
+
+#[test]
 fn worker_exit_before_timeout_mark_does_not_disable_gestures() {
     with_desktop_switch_tests(|| {
         let session =
@@ -360,37 +379,31 @@ fn worker_exit_before_timeout_mark_does_not_disable_gestures() {
     });
 }
 
-fn wait_for_idle() -> bool {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        if desktop_switch_phase_for_test() == DesktopSwitchPhase::Idle {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    false
-}
-
 #[test]
 fn timed_out_worker_exit_restores_idle_without_worker_cleanup() {
     with_desktop_switch_tests(|| {
         let session =
             claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
         let (release, hold) = mpsc::channel::<()>();
-        let result = spawn_ordered_within(Duration::from_millis(10), move |gate| {
-            let _ = hold.recv_timeout(Duration::from_secs(5));
-            drop(gate);
+        let prep = std::thread::spawn(move || {
+            spawn_ordered_within(Duration::from_millis(10), move |gate| {
+                let _ = hold.recv_timeout(Duration::from_secs(5));
+                drop(gate);
+            })
         });
-        assert_eq!(result, Err(Failure::TimedOut));
-        drop(session);
+        std::thread::sleep(Duration::from_millis(30));
         assert_eq!(
             desktop_switch_phase_for_test(),
-            DesktopSwitchPhase::StalledPreparation
+            DesktopSwitchPhase::StalledPreparation,
+            "preparation timeout must mark the stall before the worker exits"
         );
         assert!(claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).is_none());
-        drop(release);
+        release.send(()).unwrap();
+        assert_eq!(prep.join().unwrap(), Err(Failure::TimedOut));
+        drop(session);
+        assert_eq!(desktop_switch_phase_for_test(), DesktopSwitchPhase::Idle);
         assert!(
-            wait_for_idle(),
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).is_some(),
             "a timed-out worker must not disable gestures"
         );
     });
@@ -435,7 +448,9 @@ fn post_ack_releases_preparation_before_next_switch() {
             })
             .unwrap();
             posted.send(()).unwrap();
-            release.recv().unwrap();
+            release
+                .recv_timeout(Duration::from_secs(5))
+                .expect("post ack test releases the first worker");
             done.send(()).unwrap();
         });
         posted_rx
@@ -479,7 +494,9 @@ fn next_switch_posts_before_prior_confirmation() {
             })
             .unwrap();
             first_ack.send(()).unwrap();
-            release_first.recv().unwrap();
+            release_first
+                .recv_timeout(Duration::from_secs(5))
+                .expect("next switch test holds the first worker");
         });
         first_ack_rx
             .recv_timeout(Duration::from_secs(5))
@@ -517,6 +534,90 @@ impl DesktopSwitchClock for TestClock {
     }
 
     fn sleep(&self, _duration: Duration) {}
+}
+
+struct StepClock {
+    now: Cell<Instant>,
+}
+
+impl StepClock {
+    fn starting_at(instant: Instant) -> Self {
+        Self {
+            now: Cell::new(instant),
+        }
+    }
+}
+
+impl DesktopSwitchClock for StepClock {
+    fn now(&self) -> Instant {
+        self.now.get()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        self.now.set(self.now.get() + duration);
+    }
+}
+
+#[test]
+fn post_slot_wait_expires_when_the_previous_post_never_finishes() {
+    with_desktop_switch_tests(|| {
+        let session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        release_preparation_before_post_ack();
+        let start = Instant::now();
+        let clock = StepClock::starting_at(start);
+        let post_wait = Duration::from_millis(250);
+        assert!(
+            claim_desktop_switch(&clock, post_wait, Duration::from_millis(2)).is_none(),
+            "a held post slot must expire on a fake clock"
+        );
+        assert!(clock.now.get() >= start + post_wait);
+        drop(session);
+    });
+}
+
+#[test]
+fn desktop_switch_refuses_invalid_transitions() {
+    with_desktop_switch_tests(|| {
+        use super::DesktopSwitchTransition;
+        assert!(apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::Claim
+        ));
+        assert!(!apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::Claim
+        ));
+        assert!(!apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::StalledWorkerExit
+        ));
+        assert!(apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::PostAck
+        ));
+        assert!(!apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::PreparationTimeout
+        ));
+        assert!(!apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::PostAck
+        ));
+        assert!(apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::EndPostingSession
+        ));
+        assert!(!apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::EndPostingSession
+        ));
+        assert!(apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::Claim
+        ));
+        assert!(apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::PreparationTimeout
+        ));
+        assert!(!apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::EndPostingSession
+        ));
+        assert!(apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::StalledWorkerExit
+        ));
+        assert_eq!(desktop_switch_phase_for_test(), DesktopSwitchPhase::Idle);
+    });
 }
 
 #[test]
