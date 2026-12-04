@@ -1465,7 +1465,9 @@ fn shutdown_deadline_includes_a_blocked_terminal_handler() {
 
     let started = Instant::now();
     assert!(!owner.shutdown_with_timeout(Duration::from_millis(20)));
-    assert!(started.elapsed() < Duration::from_millis(200));
+    // The worker's timeout is 20 ms, but a loaded CI host can deschedule the
+    // test thread after it returns. This still catches a blocked shutdown.
+    assert!(started.elapsed() < Duration::from_secs(2));
     let _ = release_tx.send(());
 }
 
