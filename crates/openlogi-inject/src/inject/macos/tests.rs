@@ -1,14 +1,53 @@
 use std::sync::PoisonError;
 
+use core_graphics::event::CGEvent;
 use core_graphics::event::{CGEventFlags, CGEventType, EventField};
+use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use openlogi_core::binding::{KeyboardUsage, Shortcut};
+use openlogi_core::config::MouseModifier;
 
 use super::{
     HELD_KEY_PRESSES, LOCK_SCREEN_CHORD, TYPED_TEXT_KEYS, clear_posted_cg_events, combo,
     held_key_event, hid_usage_to_macos, key_event, post_key, take_posted_cg_events, text_events,
     typed_text_key, virtual_keyboard,
 };
-use crate::inject::{HeldKey, HeldModifiers, KeyPhase, parse_shortcut};
+use crate::inject::{HeldKey, HeldModifiers, KeyPhase, parse_shortcut, with_output_modifier_mask};
+
+#[test]
+fn mouse_modifier_output_removes_only_its_trigger_flag() {
+    let source = CGEventSource::new(CGEventSourceStateID::Private).expect("event source");
+    let event = CGEvent::new(source).expect("event");
+    event.set_flags(CGEventFlags::CGEventFlagControl | CGEventFlags::CGEventFlagShift);
+    with_output_modifier_mask(MouseModifier::Control, || {
+        super::mask_mouse_modifier_flags(&event);
+    });
+    assert_eq!(event.get_flags(), CGEventFlags::CGEventFlagShift);
+}
+
+#[test]
+fn modified_keyboard_action_uses_explicit_cg_event_flags() {
+    clear_posted_cg_events();
+    let fake_vk = virtual_keyboard::FakeVirtualKeyboard::install();
+    with_output_modifier_mask(MouseModifier::Control, || {
+        post_key(0x08, CGEventFlags::CGEventFlagCommand);
+    });
+    assert_eq!(fake_vk.hid_report_count(), 0);
+    let posted = take_posted_cg_events();
+    assert!(
+        posted
+            .iter()
+            .any(|event| event.keycode == 0x08 && event.down)
+    );
+    assert!(
+        posted
+            .iter()
+            .any(|event| event.keycode == 0x08 && !event.down)
+    );
+    for event in posted.iter().filter(|event| event.keycode == 0x08) {
+        assert!(event.flags.contains(CGEventFlags::CGEventFlagCommand));
+        assert!(!event.flags.contains(CGEventFlags::CGEventFlagControl));
+    }
+}
 
 const CONTROL: CGEventFlags = CGEventFlags::CGEventFlagControl;
 const FN: CGEventFlags = CGEventFlags::CGEventFlagSecondaryFn;

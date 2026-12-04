@@ -523,6 +523,17 @@ impl Config {
             .filter(|bindings| !bindings.is_empty())
     }
 
+    /// All stored mouse actions by held keyboard modifier.
+    #[must_use]
+    pub fn mouse_modifier_bindings(
+        &self,
+        device_key: &str,
+    ) -> Option<&BTreeMap<MouseModifier, BTreeMap<ButtonId, Action>>> {
+        self.devices
+            .get(device_key)
+            .map(|device| &device.modifier_bindings)
+    }
+
     /// Mouse actions for one held keyboard modifier, if configured.
     #[must_use]
     pub fn mouse_modifier_overrides(

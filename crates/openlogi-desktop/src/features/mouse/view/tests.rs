@@ -797,10 +797,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
             BindingInspectorData {
                 selected: view.mode.selection(),
                 bindings: &bindings,
-                control_bindings: &BTreeMap::new(),
-                command_bindings: &BTreeMap::new(),
-                shift_mouse_bindings: &BTreeMap::new(),
-                option_bindings: &BTreeMap::new(),
+                modifier_bindings: &BTreeMap::new(),
                 layout: None,
                 gesture_maps: &gesture_maps,
                 dpi_gestures: false,

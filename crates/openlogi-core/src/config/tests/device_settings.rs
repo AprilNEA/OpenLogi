@@ -821,19 +821,10 @@ fn modifier_bindings_roundtrip_without_replacing_plain_clicks() {
 }
 
 #[test]
-fn legacy_modifier_tables_migrate_to_one_modifier_map() {
-    let loaded: Config =
-        toml::from_str("schema_version = 11\n[devices.mouse.control_bindings]\nBack = \"Copy\"\n")
-            .expect("dev-build modifier table loads");
-    assert_eq!(
-        loaded
-            .mouse_modifier_overrides("mouse", crate::config::MouseModifier::Control)
-            .and_then(|map| map.get(&ButtonId::Back)),
-        Some(&Action::Copy)
-    );
-    let saved = toml::to_string(&loaded).expect("serialize migrated config");
-    assert!(saved.contains("[devices.mouse.modifier_bindings.control]"));
-    assert!(!saved.contains("[devices.mouse.control_bindings]"));
+fn unreleased_modifier_tables_are_not_part_of_the_schema() {
+    let result: Result<Config, _> =
+        toml::from_str("schema_version = 11\n[devices.mouse.control_bindings]\n");
+    result.expect_err("unreleased table must be rejected");
 }
 
 #[test]

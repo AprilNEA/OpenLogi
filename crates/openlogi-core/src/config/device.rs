@@ -715,14 +715,6 @@ struct RawDeviceConfig {
     enabled: bool,
     #[serde(default)]
     custom_name: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_button_map")]
-    control_bindings: BTreeMap<ButtonId, Action>,
-    #[serde(default, deserialize_with = "deserialize_button_map")]
-    command_bindings: BTreeMap<ButtonId, Action>,
-    #[serde(default, deserialize_with = "deserialize_button_map")]
-    shift_mouse_bindings: BTreeMap<ButtonId, Action>,
-    #[serde(default, deserialize_with = "deserialize_button_map")]
-    option_bindings: BTreeMap<ButtonId, Action>,
     #[serde(default, deserialize_with = "deserialize_button_maps_by_modifier")]
     modifier_bindings: BTreeMap<MouseModifier, BTreeMap<ButtonId, Action>>,
 }
@@ -795,22 +787,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
             g_key_owner: raw.g_key_owner,
             gaming_key_mode: raw.gaming_key_mode,
             g_key_profile_names: raw.g_key_profile_names,
-            modifier_bindings: {
-                let mut maps = raw.modifier_bindings;
-                for (modifier, legacy) in [
-                    (MouseModifier::Control, raw.control_bindings),
-                    (MouseModifier::Command, raw.command_bindings),
-                    (MouseModifier::Shift, raw.shift_mouse_bindings),
-                    (MouseModifier::Option, raw.option_bindings),
-                ] {
-                    let map = maps.entry(modifier).or_default();
-                    for (button, action) in legacy {
-                        map.entry(button).or_insert(action);
-                    }
-                }
-                maps.retain(|_, map| !map.is_empty());
-                maps
-            },
+            modifier_bindings: raw.modifier_bindings,
         }
     }
 }
@@ -872,5 +849,19 @@ mod tests {
         assert_eq!(device.keypad_pages, KeypadPage::FIRST);
         assert!(!toml::to_string(&device)?.contains("keypad_pages"));
         Ok(())
+    }
+
+    #[test]
+    fn unreleased_flat_modifier_tables_are_rejected() {
+        for field in [
+            "control_bindings",
+            "command_bindings",
+            "shift_mouse_bindings",
+            "option_bindings",
+        ] {
+            let source = format!("[{field}]\n");
+            let error = toml::from_str::<DeviceConfig>(&source).unwrap_err();
+            assert!(error.to_string().contains(field));
+        }
     }
 }

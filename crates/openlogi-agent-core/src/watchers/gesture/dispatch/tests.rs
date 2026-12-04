@@ -1,3 +1,4 @@
+use openlogi_core::config::MouseModifier;
 use openlogi_hid::thumbwheel::WheelResolution;
 
 use super::wheel::{ScrollScale, WheelOutput, WheelRotation};
@@ -30,13 +31,16 @@ fn modifier_action_pointer_scope() {
     )
     .dispatch;
     plan.bindings.insert(ButtonId::Back, Action::Paste.into());
-    plan.control_bindings.insert(ButtonId::Back, Action::Copy);
+    plan.modifier_bindings
+        .entry(MouseModifier::Control)
+        .or_default()
+        .insert(ButtonId::Back, Action::Copy);
     plan.pointer = Some(PointerSelection::new(
         PointerTarget::Desktop,
         BTreeSet::from([ButtonId::Back]),
     ));
 
-    let (plain_binding, pointer, _) =
+    let (plain_binding, pointer, _, _) =
         press_selection(&plan, ButtonId::Back, false, KeyModifiers::default());
     assert_eq!(plain_binding, Some(Action::Paste.into()));
     assert_eq!(
@@ -44,7 +48,7 @@ fn modifier_action_pointer_scope() {
         Some(FocusBinding::Distinct)
     );
 
-    let (modified, pointer, _) = press_selection(
+    let (modified_binding, pointer, _, selected_modifier) = press_selection(
         &plan,
         ButtonId::Back,
         false,
@@ -53,7 +57,8 @@ fn modifier_action_pointer_scope() {
             ..KeyModifiers::default()
         },
     );
-    assert_eq!(modified, Some(Action::Copy.into()));
+    assert_eq!(modified_binding, Some(Action::Copy.into()));
+    assert_eq!(selected_modifier, Some(MouseModifier::Control));
     assert_eq!(
         pointer.map(|pointer| pointer.focus),
         Some(FocusBinding::Shared)
@@ -277,7 +282,7 @@ fn modifier_gshift_press_boundary() {
     ));
     let session = HidppSessionId::with_epoch("mouse", 1);
     let modified = openlogi_core::config::KeyModifiers {
-        command: true,
+        control: true,
         ..Default::default()
     };
     let mut plan = crate::capture_plan::plan_for_device(
@@ -300,7 +305,10 @@ fn modifier_gshift_press_boundary() {
     )
     .dispatch;
     plan.bindings.insert(ButtonId::G8, Action::GShift.into());
-    plan.command_bindings.insert(ButtonId::G8, Action::None);
+    plan.modifier_bindings
+        .entry(MouseModifier::Control)
+        .or_default()
+        .insert(ButtonId::G8, Action::None);
     dispatcher.dispatch_sampled(
         &session,
         &plan,
@@ -316,7 +324,10 @@ fn modifier_gshift_press_boundary() {
     );
 
     plan.bindings.insert(ButtonId::G8, Action::None.into());
-    plan.command_bindings.insert(ButtonId::G8, Action::GShift);
+    plan.modifier_bindings
+        .entry(MouseModifier::Control)
+        .or_default()
+        .insert(ButtonId::G8, Action::GShift);
     dispatcher.dispatch_sampled(
         &session,
         &plan,

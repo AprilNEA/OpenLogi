@@ -117,10 +117,8 @@ struct MouseWorkspaceData<'a> {
     layout: Option<&'static GamingLayout>,
     active: Option<MouseControlId>,
     bindings: &'a BTreeMap<ButtonId, Action>,
-    control_bindings: &'a BTreeMap<ButtonId, Action>,
-    command_bindings: &'a BTreeMap<ButtonId, Action>,
-    shift_mouse_bindings: &'a BTreeMap<ButtonId, Action>,
-    option_bindings: &'a BTreeMap<ButtonId, Action>,
+    modifier_bindings:
+        &'a BTreeMap<openlogi_core::config::MouseModifier, BTreeMap<ButtonId, Action>>,
     gesture_maps: &'a BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     glow: Option<(Arc<GlowGeometry>, Hsla)>,
     thumbwheel: bool,
@@ -147,12 +145,7 @@ impl<'a> MouseWorkspaceData<'a> {
                 .active_button()
                 .map(MouseControlId::from_active_button),
             bindings: state.button_bindings(),
-            control_bindings: state.control_bindings(),
-            command_bindings: state.command_bindings(),
-            shift_mouse_bindings: state
-                .mouse_modifier_bindings(openlogi_core::config::MouseModifier::Shift),
-            option_bindings: state
-                .mouse_modifier_bindings(openlogi_core::config::MouseModifier::Option),
+            modifier_bindings: state.all_mouse_modifier_bindings(),
             gesture_maps: state.gesture_bindings(),
             glow: state
                 .current_record()
@@ -196,6 +189,10 @@ impl<'a> MouseWorkspaceData<'a> {
 
     fn empty() -> Self {
         static NO_BINDINGS: BTreeMap<ButtonId, Action> = BTreeMap::new();
+        static NO_MODIFIER_BINDINGS: BTreeMap<
+            openlogi_core::config::MouseModifier,
+            BTreeMap<ButtonId, Action>,
+        > = BTreeMap::new();
         static NO_GESTURE_MAPS: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> =
             BTreeMap::new();
         static NO_WHEEL_HOLD: BTreeSet<ButtonId> = BTreeSet::new();
@@ -204,10 +201,7 @@ impl<'a> MouseWorkspaceData<'a> {
             layout: None,
             active: None,
             bindings: &NO_BINDINGS,
-            control_bindings: &NO_BINDINGS,
-            command_bindings: &NO_BINDINGS,
-            shift_mouse_bindings: &NO_BINDINGS,
-            option_bindings: &NO_BINDINGS,
+            modifier_bindings: &NO_MODIFIER_BINDINGS,
             gesture_maps: &NO_GESTURE_MAPS,
             glow: None,
             thumbwheel: false,
@@ -685,10 +679,7 @@ impl Render for MouseModelView {
             layout,
             active,
             bindings,
-            control_bindings,
-            command_bindings,
-            shift_mouse_bindings,
-            option_bindings,
+            modifier_bindings,
             gesture_maps,
             glow,
             thumbwheel,
@@ -758,10 +749,7 @@ impl Render for MouseModelView {
             BindingInspectorData {
                 selected: self.mode.selection(),
                 bindings,
-                control_bindings,
-                command_bindings,
-                shift_mouse_bindings,
-                option_bindings,
+                modifier_bindings,
                 layout,
                 gesture_maps,
                 dpi_gestures,

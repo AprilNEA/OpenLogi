@@ -6,7 +6,7 @@
 //! of which translates an [`Action`] into the native event(s) — CGEvent/NSEvent
 //! on macOS, uinput/D-Bus on Linux, SendInput on Windows.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -19,7 +19,7 @@ use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, MouseBut
 use openlogi_core::binding::{KeyboardUsage, Modifiers};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use openlogi_core::binding::{Script, WorkflowStep};
-use openlogi_core::config::KeyModifiers;
+use openlogi_core::config::{KeyModifiers, MouseModifier};
 use openlogi_core::scroll::ScrollDelta;
 
 #[cfg(target_os = "macos")]
@@ -405,7 +405,14 @@ fn dispatch_script(script: Script<'_>) {
         }
         Script::Workflow(steps) => {
             let steps = steps.to_vec();
-            std::thread::spawn(move || run_workflow(&steps));
+            let modifier = output_modifier_mask();
+            std::thread::spawn(move || {
+                if let Some(modifier) = modifier {
+                    with_output_modifier_mask(modifier, || run_workflow(&steps));
+                } else {
+                    run_workflow(&steps);
+                }
+            });
         }
     }
 }
@@ -544,6 +551,39 @@ pub fn execute(action: &Action) {
             );
         }
     }
+}
+
+thread_local! {
+    static OUTPUT_MODIFIER_MASK: Cell<Option<MouseModifier>> = const { Cell::new(None) };
+}
+
+pub(super) fn output_modifier_mask() -> Option<MouseModifier> {
+    OUTPUT_MODIFIER_MASK.with(Cell::get)
+}
+
+/// Dispatch one mouse modifier-layer action without carrying its trigger key
+/// into the synthetic input. The mask is scoped to this worker thread, so
+/// unrelated actions retain their ordinary modifier behavior.
+pub fn execute_with_modifier_mask(action: &Action, modifier: Option<MouseModifier>) {
+    let Some(modifier) = modifier else {
+        execute(action);
+        return;
+    };
+    with_output_modifier_mask(modifier, || execute(action));
+}
+
+fn with_output_modifier_mask<R>(modifier: MouseModifier, action: impl FnOnce() -> R) -> R {
+    OUTPUT_MODIFIER_MASK.with(|mask| {
+        struct Restore<'a>(&'a Cell<Option<MouseModifier>>, Option<MouseModifier>);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1);
+            }
+        }
+        let previous = mask.replace(Some(modifier));
+        let _restore = Restore(mask, previous);
+        action()
+    })
 }
 
 /// How [`Action::PreviousDesktop`] and [`Action::NextDesktop`] reach the
@@ -1244,6 +1284,20 @@ fn hid_usage_to_windows(usage: u8) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn output_modifier_mask_restores_outer_scope() {
+        use openlogi_core::config::MouseModifier;
+
+        assert_eq!(super::output_modifier_mask(), None);
+        super::with_output_modifier_mask(MouseModifier::Control, || {
+            assert_eq!(super::output_modifier_mask(), Some(MouseModifier::Control));
+            super::with_output_modifier_mask(MouseModifier::Shift, || {
+                assert_eq!(super::output_modifier_mask(), Some(MouseModifier::Shift));
+            });
+            assert_eq!(super::output_modifier_mask(), Some(MouseModifier::Control));
+        });
+        assert_eq!(super::output_modifier_mask(), None);
+    }
     use openlogi_core::scroll::ScrollDelta;
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

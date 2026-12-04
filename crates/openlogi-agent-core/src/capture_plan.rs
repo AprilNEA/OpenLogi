@@ -60,14 +60,8 @@ pub struct DispatchPlan {
     pub config_key: String,
     /// Per-button immediate or threshold bindings for this device (per-app effective).
     pub bindings: BTreeMap<ButtonId, Binding>,
-    /// Actions for button presses made while keyboard Control is held.
-    pub control_bindings: BTreeMap<ButtonId, Action>,
-    /// Actions for button presses made while keyboard Command is held.
-    pub command_bindings: BTreeMap<ButtonId, Action>,
-    /// Actions while keyboard Shift is held.
-    pub shift_mouse_bindings: BTreeMap<ButtonId, Action>,
-    /// Actions while keyboard Option is held.
-    pub option_bindings: BTreeMap<ButtonId, Action>,
+    /// Mouse actions by held keyboard modifier and button.
+    pub modifier_bindings: BTreeMap<MouseModifier, BTreeMap<ButtonId, Action>>,
     /// Per-direction map for each HID++ gesture source (the dedicated gesture
     /// button, the MX Master 4 haptic panel) in gesture mode on this device,
     /// keyed by the button its captured swipes dispatch as; empty when none
@@ -435,10 +429,10 @@ pub fn plan_for_device(
         dispatch: DispatchPlan {
             config_key: config_key.to_owned(),
             bindings,
-            control_bindings: modifier_map(config, config_key, MouseModifier::Control),
-            command_bindings: modifier_map(config, config_key, MouseModifier::Command),
-            shift_mouse_bindings: modifier_map(config, config_key, MouseModifier::Shift),
-            option_bindings: modifier_map(config, config_key, MouseModifier::Option),
+            modifier_bindings: config
+                .mouse_modifier_bindings(config_key)
+                .cloned()
+                .unwrap_or_default(),
             gesture_bindings,
             side_gesture_bindings,
             thumbwheel_sensitivity,
@@ -448,13 +442,6 @@ pub fn plan_for_device(
             shift_bindings: shift_bindings_for(config, config_key),
         },
     }
-}
-
-fn modifier_map(config: &Config, key: &str, modifier: MouseModifier) -> BTreeMap<ButtonId, Action> {
-    config
-        .mouse_modifier_overrides(key, modifier)
-        .cloned()
-        .unwrap_or_default()
 }
 
 /// Whether a button needs HID++ ownership for its plain or modifier action.
@@ -857,7 +844,7 @@ mod tests {
         );
         assert!(!diverts(&plan, ButtonId::Forward));
         assert_eq!(
-            plan.dispatch.control_bindings.get(&ButtonId::Back),
+            plan.dispatch.modifier_bindings[&MouseModifier::Control].get(&ButtonId::Back),
             Some(&Action::ScrollDown)
         );
         assert_eq!(
@@ -877,13 +864,10 @@ mod tests {
         );
 
         let plan = plan_for_device(&config, "mouse", route(), None, 0, true);
-        assert_eq!(
-            diverts(&plan, ButtonId::Forward),
-            cfg!(any(target_os = "macos", target_os = "windows"))
-        );
+        assert_eq!(diverts(&plan, ButtonId::Forward), cfg!(target_os = "macos"));
         assert!(!diverts(&plan, ButtonId::Back));
         assert_eq!(
-            plan.dispatch.command_bindings.get(&ButtonId::Forward),
+            plan.dispatch.modifier_bindings[&MouseModifier::Command].get(&ButtonId::Forward),
             Some(&Action::ScrollUp)
         );
         assert_eq!(
@@ -907,7 +891,7 @@ mod tests {
             cfg!(any(target_os = "macos", target_os = "windows"))
         );
         assert_eq!(
-            plan.dispatch.option_bindings.get(&ButtonId::Back),
+            plan.dispatch.modifier_bindings[&MouseModifier::Option].get(&ButtonId::Back),
             Some(&Action::ScrollDown)
         );
     }

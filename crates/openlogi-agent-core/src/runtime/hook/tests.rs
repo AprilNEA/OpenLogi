@@ -663,7 +663,10 @@ fn modifier_input_producer_boundary() {
     let (dispatcher, mut owner, events) = test_dispatcher();
     let hooks = Arc::new(RwLock::new(HookMaps {
         bindings: BTreeMap::from([(ButtonId::Back, Action::PreviousDesktop.into())]),
-        control_bindings: BTreeMap::from([(ButtonId::Back, Action::Copy)]),
+        modifier_bindings: BTreeMap::from([(
+            openlogi_core::config::MouseModifier::Control,
+            BTreeMap::from([(ButtonId::Back, Action::Copy)]),
+        )]),
         pointer: Some(PointerSelection::new(
             PointerTarget::Desktop,
             BTreeSet::from([ButtonId::Back]),
@@ -699,8 +702,9 @@ fn modifier_input_producer_boundary() {
     assert_eq!(press.start_action(), Some(&Action::Copy));
     assert!(matches!(
         press.target(),
-        ActionDispatchTarget::Pointer {
+        ActionDispatchTarget::ModifiedPointer {
             focus: FocusBinding::Shared,
+            modifier: openlogi_core::config::MouseModifier::Control,
             ..
         }
     ));

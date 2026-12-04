@@ -46,6 +46,12 @@ const VK_DOWN: u16 = 0x28;
 const VK_SHIFT: u16 = 0x10;
 const VK_CONTROL: u16 = 0x11;
 const VK_MENU: u16 = 0x12;
+const VK_LSHIFT: u16 = 0xA0;
+const VK_RSHIFT: u16 = 0xA1;
+const VK_LCONTROL: u16 = 0xA2;
+const VK_RCONTROL: u16 = 0xA3;
+const VK_LMENU: u16 = 0xA4;
+const VK_RMENU: u16 = 0xA5;
 const VK_LWIN: u16 = 0x5B;
 const VK_RWIN: u16 = 0x5C;
 const VK_SNAPSHOT: u16 = 0x2C;
@@ -170,6 +176,9 @@ fn is_extended_key(vk: u16) -> bool {
             | VK_INSERT
             | VK_DELETE
             | VK_LWIN
+            | VK_RWIN
+            | VK_RCONTROL
+            | VK_RMENU
             | VK_DIVIDE
     )
 }
@@ -429,10 +438,11 @@ impl ModifiersDown {
     /// lock: a held chord that ended between the read and the send would
     /// leave its modifier out of the chord and up on the system.
     fn current(_held: &HeldOutput) -> Self {
+        let masked = super::output_modifier_mask().map(masked_modifier_vk);
         Self(
             [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN]
                 .into_iter()
-                .filter(|&vk| modifier_down(vk))
+                .filter(|&vk| modifier_down(vk) && Some(vk) != masked)
                 .collect(),
         )
     }
@@ -470,6 +480,31 @@ fn modifier_down(vk: u16) -> bool {
         return async_key_down(VK_LWIN) || async_key_down(VK_RWIN);
     }
     async_key_down(vk)
+}
+
+fn masked_modifier_vk(modifier: openlogi_core::config::MouseModifier) -> u16 {
+    use openlogi_core::config::MouseModifier;
+    match modifier {
+        MouseModifier::Control => VK_CONTROL,
+        MouseModifier::Shift => VK_SHIFT,
+        MouseModifier::Option => VK_MENU,
+        MouseModifier::Command => VK_LWIN,
+    }
+}
+
+fn masked_modifier_keys(modifier: openlogi_core::config::MouseModifier) -> Vec<Key> {
+    use openlogi_core::config::MouseModifier;
+    let pair = match modifier {
+        MouseModifier::Control => [VK_LCONTROL, VK_RCONTROL],
+        MouseModifier::Shift => [VK_LSHIFT, VK_RSHIFT],
+        MouseModifier::Option => [VK_LMENU, VK_RMENU],
+        MouseModifier::Command => [VK_LWIN, VK_RWIN],
+    };
+    let layout = ForegroundLayout::current();
+    pair.into_iter()
+        .filter(|&vk| async_key_down(vk))
+        .map(|vk| Key::for_vk(vk, layout))
+        .collect()
 }
 
 fn async_key_down(vk: u16) -> bool {
@@ -612,6 +647,19 @@ fn modifier_vk(key: HeldKey) -> Option<u16> {
 }
 
 fn send_inputs(inputs: &[INPUT]) {
+    if inputs.is_empty() {
+        return;
+    }
+    // SendInput inserts the batch serially into the input stream. Surrounding
+    // each modified action batch with the trigger's up/down edges prevents a
+    // held Ctrl/Shift/Alt from changing a scroll, click, or keyboard chord.
+    let masked = super::output_modifier_mask()
+        .map(masked_modifier_keys)
+        .filter(|keys| !keys.is_empty());
+    let wrapped = masked
+        .as_ref()
+        .map(|keys| mask_inputs_with_keys(inputs, keys));
+    let inputs = wrapped.as_deref().unwrap_or(inputs);
     let Ok(input_count) = u32::try_from(inputs.len()) else {
         tracing::warn!(
             requested = inputs.len(),
@@ -631,7 +679,36 @@ fn send_inputs(inputs: &[INPUT]) {
             sent,
             "SendInput accepted fewer events than requested"
         );
+        if sent > 0
+            && let Some(keys) = masked
+        {
+            // A partial batch may have sent the synthetic key-up but missed
+            // its matching restoration. Reassert the keys that were down.
+            let recovery: Vec<_> = keys.into_iter().map(|key| key_input(key, false)).collect();
+            let Ok(recovery_count) = u32::try_from(recovery.len()) else {
+                tracing::warn!("masked modifier recovery batch is too large");
+                return;
+            };
+            // SAFETY: `recovery` is initialized INPUT data, just like the
+            // original batch. Its length is bounded by two modifier keys.
+            let restored = unsafe { SendInput(recovery_count, recovery.as_ptr(), input_size) };
+            if restored != recovery_count {
+                tracing::warn!(
+                    restored,
+                    recovery_count,
+                    "could not restore masked modifier after partial SendInput"
+                );
+            }
+        }
     }
+}
+
+fn mask_inputs_with_keys(inputs: &[INPUT], keys: &[Key]) -> Vec<INPUT> {
+    let mut batch = Vec::with_capacity(inputs.len() + keys.len() * 2);
+    batch.extend(keys.iter().rev().map(|&key| key_input(key, true)));
+    batch.extend_from_slice(inputs);
+    batch.extend(keys.iter().map(|&key| key_input(key, false)));
+    batch
 }
 
 fn key_input(key: Key, key_up: bool) -> INPUT {
@@ -690,12 +767,13 @@ mod tests {
 
     use super::{
         ForegroundLayout, HeldKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, ModifiersDown, VK_BROWSER_BACK,
-        VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_INSERT, VK_LEFT,
-        VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT,
-        VK_PRIOR, VK_RIGHT, VK_SHIFT, VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE,
-        VK_VOLUME_UP, chord_inputs, combo, combo_inputs, held_key, is_extended_key, key_input,
-        send_inputs, shell_command,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, MOUSEEVENTF_WHEEL, ModifiersDown,
+        VK_BROWSER_BACK, VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME,
+        VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
+        VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_PRIOR, VK_RCONTROL, VK_RIGHT, VK_RMENU, VK_SHIFT,
+        VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP, WHEEL_DELTA,
+        chord_inputs, combo, combo_inputs, held_key, is_extended_key, key_input,
+        mask_inputs_with_keys, mouse_input, send_inputs, shell_command,
     };
 
     fn usage(label: &str) -> KeyboardUsage {
@@ -872,6 +950,44 @@ mod tests {
             let ki = unsafe { key_input(expected, false).Anonymous.ki };
             assert_eq!(ki.dwFlags & KEYEVENTF_EXTENDEDKEY, 0);
         }
+    }
+
+    #[test]
+    fn right_hand_modifier_edges_keep_their_side_and_extended_prefix() {
+        let layout = ForegroundLayout::current();
+        for vk in [VK_RCONTROL, VK_RMENU] {
+            let key = Key::for_vk(vk, layout);
+            assert!(key.extended, "{vk:#x} needs its E0 prefix");
+            assert_ne!(key.scan, 0, "{vk:#x} needs a scan code");
+            // SAFETY: `key_input` fully initializes the keyboard union arm.
+            let down = unsafe { key_input(key, false).Anonymous.ki };
+            assert_eq!(down.wVk, vk);
+            assert_ne!(down.dwFlags & KEYEVENTF_EXTENDEDKEY, 0);
+        }
+    }
+
+    #[test]
+    fn masked_scroll_releases_both_control_keys_and_restores_them_afterward() {
+        let layout = ForegroundLayout::current();
+        let keys = [
+            Key::for_vk(VK_LCONTROL, layout),
+            Key::for_vk(VK_RCONTROL, layout),
+        ];
+        let batch = mask_inputs_with_keys(&[mouse_input(MOUSEEVENTF_WHEEL, WHEEL_DELTA)], &keys);
+        assert_eq!(batch.len(), 5);
+        for (index, expected_vk) in [
+            (0, VK_RCONTROL),
+            (1, VK_LCONTROL),
+            (3, VK_LCONTROL),
+            (4, VK_RCONTROL),
+        ] {
+            // SAFETY: these slots were created by `key_input`.
+            let key = unsafe { batch[index].Anonymous.ki };
+            assert_eq!(key.wVk, expected_vk);
+            assert_eq!(key.dwFlags & KEYEVENTF_KEYUP != 0, index < 2);
+        }
+        // SAFETY: the middle slot was created by `mouse_input`.
+        assert_eq!(unsafe { batch[2].Anonymous.mi }.dwFlags, MOUSEEVENTF_WHEEL);
     }
 
     /// Every edge of a tapped chord carries the scan code of its key: the

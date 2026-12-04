@@ -56,8 +56,8 @@ v10 adds the per-device `disabled_keys` policy. Older readers reject a v10
 header before parsing its fields. A v9 file without the policy still loads.
 v11 adds the `[flow]` section. Older readers reject a v11 header before
 parsing its fields. A v10 file without the section loads with Flow disabled.
-Mouse modifier bindings are optional tables in the v11 schema. Older readers reject files containing these tables
-before parsing those tables; v11 files load with no modifier actions.
+`modifier_bindings` is an optional per-device table and needs no version bump.
+A build that predates it refuses a file containing it as an unknown field.
 
 ## Shape
 
@@ -720,6 +720,8 @@ the Windows-key layer is withheld until its Start-menu and reserved-shortcut
 behavior can be tested on hardware. Existing
 modifier actions appear as editable rows. A normal mouse-button press fires
 the selected action; the plain action remains independent.
+Mouse-click actions on a modifier layer send one click on press. Explicit
+Hold actions keep their usual button-held lifetime.
 The action picker includes **Record** for custom keyboard shortcuts; no
 zoom-specific action is needed. For example, this assigns Option + Back to
 Copy while plain Back keeps its own action:
