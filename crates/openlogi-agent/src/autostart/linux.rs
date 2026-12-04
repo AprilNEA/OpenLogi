@@ -53,19 +53,23 @@ pub(super) fn reconcile(enabled: bool) {
         openlogi_core::sandbox::is_flatpak(),
         enabled,
         portal::reconcile,
-        |enabled| {
-            if let Err(e) = apply(enabled) {
-                warn!(error = %e, enabled, "agent systemd unit reconcile failed");
-            }
-            if let Err(e) = reconcile_xdg_autostart(enabled) {
-                warn!(
-                    error = %e,
-                    enabled,
-                    "agent XDG autostart entry reconcile failed",
-                );
-            }
-        },
+        reconcile_systemd,
     );
+}
+
+/// The route outside a Flatpak: the systemd user unit, plus the XDG autostart
+/// entry that starts it on desktops without `graphical-session.target`.
+fn reconcile_systemd(enabled: bool) {
+    if let Err(e) = apply(enabled) {
+        warn!(error = %e, enabled, "agent systemd unit reconcile failed");
+    }
+    if let Err(e) = reconcile_xdg_autostart(enabled) {
+        warn!(
+            error = %e,
+            enabled,
+            "agent XDG autostart entry reconcile failed",
+        );
+    }
 }
 
 /// [`reconcile`] over an injectable sandbox answer and the two routes, so the

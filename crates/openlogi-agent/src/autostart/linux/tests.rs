@@ -978,6 +978,43 @@ fn linux_reconcile_manages_xdg_autostart() {
     reconcile(true);
 }
 
+/// The Flatpak route writes no XDG autostart entry and runs no `systemctl`,
+/// even with the real systemd route wired in beside it: the sandbox's
+/// `$XDG_CONFIG_HOME` is never read by the host session, and the unit the
+/// entry starts is never installed on the host.
+/// Counter-proof: moving the `reconcile_xdg_autostart` call out of
+/// [`super::reconcile_systemd`] into [`super::reconcile_in`] fails this test.
+#[test]
+fn the_flatpak_route_writes_no_xdg_autostart_entry() {
+    const TEST: &str = "autostart::linux::tests::the_flatpak_route_writes_no_xdg_autostart_entry";
+    if std::env::var_os("OPENLOGI_LINUX_RECONCILE_XDG_CHILD").is_none() {
+        let run = run_isolated_linux_reconcile_subprocess(TEST);
+        assert!(
+            !run.entry_path().exists(),
+            "the Flatpak route must not write the XDG autostart entry"
+        );
+        assert!(
+            !run.systemctl_log.exists(),
+            "the Flatpak route must not run systemctl: {}",
+            run.systemctl_calls()
+        );
+        return;
+    }
+
+    let mut portal = None;
+    reconcile_in(
+        true,
+        true,
+        |enabled| portal = Some(enabled),
+        reconcile_systemd,
+    );
+    assert_eq!(
+        portal,
+        Some(true),
+        "the Flatpak route must reach the portal"
+    );
+}
+
 /// The production-path reconcile test must not reach the host session's
 /// `systemctl --user` — only the stub records calls.
 #[test]
