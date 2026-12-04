@@ -4,6 +4,7 @@
     reason = "the event tap uses Core Graphics / Core Foundation C APIs, and workspace observation uses typed Objective-C notification APIs"
 )]
 
+pub(crate) mod fade;
 mod foreground;
 mod grant;
 pub(crate) mod pointer;
@@ -698,6 +699,7 @@ fn thread_main(
                     &mut senderless_button_resolver.borrow_mut(),
                 );
                 callback_activity.exit();
+                fade::apply(etype, event);
                 disposition
             },
         )

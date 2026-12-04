@@ -244,8 +244,17 @@ fn a_same_report_swap_to_the_panel_still_discards_its_contact_jump() {
 
 #[test]
 fn quick_tap_is_a_click_even_while_the_cursor_moves() {
+    // With a hold configured; by default a quick flick swipes (see
+    // `a_quick_flick_swipes_unless_the_button_needs_a_hold`).
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let mut acc = CaptureAccum::default();
+    let mut acc = CaptureAccum::new(
+        [(
+            ButtonId::GestureButton,
+            std::time::Duration::from_millis(160),
+        )]
+        .into_iter()
+        .collect(),
+    );
 
     handle_reprog(&mut acc, press(), GESTURE, &[], &[], &tx);
     // Past the stale report, so the travel below reaches the accumulator and
@@ -641,6 +650,14 @@ fn a_side_gesture_button_uses_its_hidpp_raw_xy() {
     );
     assert_eq!(
         rx.try_recv(),
+        Ok(CapturedInput::GestureMotion {
+            button: ButtonId::Forward,
+            dx: -120,
+            dy: 5
+        })
+    );
+    assert_eq!(
+        rx.try_recv(),
         Ok(CapturedInput::ButtonUp(ButtonId::Forward))
     );
     assert!(
@@ -709,6 +726,14 @@ fn a_dpi_gesture_button_uses_the_shared_raw_xy_path() {
             ButtonId::DpiToggle,
             GestureDirection::Up
         ))
+    );
+    assert_eq!(
+        rx.try_recv(),
+        Ok(CapturedInput::GestureMotion {
+            button: ButtonId::DpiToggle,
+            dx: 5,
+            dy: -120
+        })
     );
     assert_eq!(
         rx.try_recv(),
@@ -902,4 +927,103 @@ fn raw_wheel_that_cannot_be_attributed_or_scaled_is_dropped() {
         &tx,
     );
     assert_eq!(held_wheel(&mut rx), []);
+}
+
+#[test]
+fn a_committed_swipe_streams_its_travel_then_each_later_report() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut acc = CaptureAccum::default();
+    handle_reprog(&mut acc, press(), GESTURE, &[], &[], &tx);
+    acc.backdate_hold_for_test();
+    // The first sample of a fresh hold predates it and is dropped.
+    for (dx, dy) in [(99, 99), (40, 0), (20, 3), (7, -1)] {
+        handle_reprog(
+            &mut acc,
+            RawControlEvent::RawXy { dx, dy },
+            GESTURE,
+            &[],
+            &[],
+            &tx,
+        );
+    }
+    let motions: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|input| match input {
+            CapturedInput::GestureMotion { dx, dy, .. } => Some((dx, dy)),
+            _ => None,
+        })
+        .collect();
+    // Nothing before the commit; the whole travel on it; then raw deltas.
+    assert_eq!(motions, [(60, 3), (7, -1)]);
+}
+
+#[test]
+fn a_quick_flick_swipes_unless_the_button_needs_a_hold() {
+    // The gesture button keeps the default (no hold); the panel needs 160 ms.
+    // A flick right after the press swipes on the first, and is still too
+    // early (a click on release) on the second.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut acc = CaptureAccum::new(
+        [(ButtonId::HapticPanel, std::time::Duration::from_millis(160))]
+            .into_iter()
+            .collect(),
+    );
+    let flick = RawControlEvent::RawXy { dx: 120, dy: 5 };
+
+    handle_reprog(&mut acc, press(), GESTURE, &[], &[], &tx);
+    stale_report(&mut acc, &tx);
+    handle_reprog(&mut acc, flick, GESTURE, &[], &[], &tx);
+    assert_eq!(
+        next_gesture(&mut rx),
+        Ok(CapturedInput::Gesture(
+            ButtonId::GestureButton,
+            GestureDirection::Right
+        ))
+    );
+    handle_reprog(&mut acc, release(), GESTURE, &[], &[], &tx);
+
+    handle_reprog(&mut acc, panel_press(), PANEL, &[], &[], &tx);
+    // The panel drops its first sample after contact; the second one counts.
+    handle_reprog(&mut acc, flick, PANEL, &[], &[], &tx);
+    handle_reprog(&mut acc, flick, PANEL, &[], &[], &tx);
+    handle_reprog(&mut acc, release(), PANEL, &[], &[], &tx);
+    assert_eq!(
+        next_gesture(&mut rx),
+        Ok(CapturedInput::Gesture(
+            ButtonId::HapticPanel,
+            GestureDirection::Click
+        ))
+    );
+}
+
+#[test]
+fn a_swipe_let_go_after_a_rest_reports_the_rest_before_its_release() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut acc = CaptureAccum::default();
+    handle_reprog(&mut acc, press(), GESTURE, &[], &[], &tx);
+    stale_report(&mut acc, &tx);
+    handle_reprog(
+        &mut acc,
+        RawControlEvent::RawXy { dx: 120, dy: 0 },
+        GESTURE,
+        &[],
+        &[],
+        &tx,
+    );
+    std::thread::sleep(openlogi_core::binding::GESTURE_FLICK_WINDOW + Duration::from_millis(20));
+    handle_reprog(&mut acc, release(), GESTURE, &[], &[], &tx);
+    let tail: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter(|input| {
+            matches!(
+                input,
+                CapturedInput::GestureRest(_) | CapturedInput::ButtonUp(_)
+            )
+        })
+        .collect();
+    assert_eq!(
+        tail,
+        [
+            CapturedInput::GestureRest(ButtonId::GestureButton),
+            CapturedInput::ButtonUp(ButtonId::GestureButton),
+        ]
+    );
 }

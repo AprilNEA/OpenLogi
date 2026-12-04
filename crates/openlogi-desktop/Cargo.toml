@@ -21,6 +21,8 @@ openlogi-core = { path = "../openlogi-core", features = ["logging", "worker"] }
 openlogi-ui = { path = "../openlogi-ui" }
 openlogi-camera = { path = "../openlogi-camera" }
 openlogi-hook = { path = "../openlogi-hook" }
+# Only for `DockPan::supported`: whether the pan settings apply on this Mac.
+openlogi-inject = { path = "../openlogi-inject" }
 openlogi-assets = { path = "../openlogi-assets" }
 openlogi-ipc = { path = "../openlogi-ipc" }
 openlogi-permissions = { path = "../openlogi-permissions" }

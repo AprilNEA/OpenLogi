@@ -12,7 +12,7 @@ use gpui::{
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
     Disableable as _, Icon, IconName, Selectable as _, Sizable as _, button::Button, h_flex,
-    input::InputState, scroll::ScrollableElement as _, v_flex,
+    input::InputState, scroll::ScrollableElement as _, slider::Slider, v_flex,
 };
 use openlogi_core::binding::{
     Action, ButtonId, GamingLayout, GestureDirection, default_binding, default_binding_on,
@@ -28,7 +28,9 @@ use crate::features::binding_editor::{
 };
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
+use crate::ui::commit_slider::CommitSlider;
 use crate::ui::components::{MenuRow, Toggle, control_button, control_input, toggle_row};
+use crate::ui::slider_row::SliderRow;
 use crate::ui::theme::{
     self, ACCENT_BLUE, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
 };
@@ -55,6 +57,8 @@ pub(super) struct BindingInspectorData<'a> {
     /// [`ForceSensingFacts::current`](super::force_sensing::ForceSensingFacts::current)
     /// says it shows.
     pub press_force: Option<PressForce<'a>>,
+    /// The selected button's click-timeout slider and committed value.
+    pub swipe_hold: Option<(&'a CommitSlider<u16>, u16)>,
     pub extra_actions: &'a [Action],
     /// Catalog actions the picker leaves out.
     pub hidden_actions: &'a [Action],
@@ -451,6 +455,17 @@ fn inherited_gesture_inspector(
         })
 }
 
+/// How long the button may be held and still click; holding longer and
+/// moving swipes. Shown with the Click direction, the one it decides.
+fn click_timeout(slider: &CommitSlider<u16>, committed: u16) -> SliderRow {
+    SliderRow::new(
+        tr!("actions.click_timeout"),
+        Slider::new(slider.slider()).horizontal(),
+    )
+    .value(format!("{} ms", slider.shown(committed)), ["300 ms"])
+    .description(tr!("actions.click_timeout_help"))
+}
+
 fn gesture_inspector(
     button: ButtonId,
     gesture_map: &BTreeMap<GestureDirection, Action>,
@@ -491,6 +506,11 @@ fn gesture_inspector(
             pal,
         ))
         .child(current_action_card(&current, picker, pal))
+        .when_some(
+            data.swipe_hold
+                .filter(|_| direction == GestureDirection::Click),
+            |panel, (slider, ms)| panel.child(click_timeout(slider, ms)),
+        )
         .when(offer_wheel_hold, |panel| {
             panel.child(wheel_hold_row(button, false, picker.view, pal))
         })
@@ -1314,6 +1334,7 @@ mod tests {
             editing_app: None,
             overridden: None,
             press_force: None,
+            swipe_hold: None,
         }
     }
 

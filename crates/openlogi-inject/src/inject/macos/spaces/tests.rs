@@ -405,3 +405,122 @@ fn interactive_space_round_trip() {
         });
     }
 }
+
+const ROOM: Room = Room {
+    previous: 5,
+    next: 5,
+};
+
+#[test]
+fn pan_settles_on_the_nearest_space_and_a_flick_always_commits() {
+    let t = PanTuning::default();
+    let commit = |target| Release {
+        phase: HID_PHASE_ENDED,
+        target,
+        speed: t.commit_speed,
+    };
+    let back = Release {
+        phase: HID_PHASE_CANCELLED,
+        target: 0.0,
+        speed: t.snap_back_speed,
+    };
+    // Past half a Space: commit onto the neighbour, however slowly it was released.
+    assert_eq!(release(0.8, 0.001, 1.5, ROOM, &t), commit(1.5));
+    assert_eq!(release(-0.8, -0.001, 1.5, ROOM, &t), commit(-1.5));
+    // Short of half: return, unless the last motion was a flick onward.
+    assert_eq!(release(0.3, 0.001, 1.5, ROOM, &t), back);
+    assert_eq!(release(0.3, 0.05, 1.5, ROOM, &t), commit(1.5));
+    // A flick back against the pan is not a commit.
+    assert_eq!(release(0.3, -0.05, 1.5, ROOM, &t), back);
+    assert_eq!(release(0.0, 0.0, 1.5, ROOM, &t), back);
+}
+
+#[test]
+fn pan_release_follows_the_tuning() {
+    let t = PanTuning {
+        commit_distance_percent: 20,
+        commit_speed: 40,
+        snap_back_speed: 7,
+        flick_threshold_permille: 100,
+        ..PanTuning::default()
+    };
+    // 0.4 of a 1.5-wide Space is past the 20% commit distance.
+    assert_eq!(release(0.4, 0.001, 1.5, ROOM, &t).speed, 40);
+    // A frame of 0.05 is below the raised flick threshold; 0.1 is a flick.
+    assert_eq!(release(0.1, 0.05, 1.5, ROOM, &t).speed, 7);
+    assert_eq!(release(0.1, 0.1, 1.5, ROOM, &t).phase, HID_PHASE_ENDED);
+}
+
+#[test]
+fn a_pan_across_several_spaces_lands_on_the_nearest_one() {
+    let t = PanTuning::default();
+    let landed = |offset, last_delta, room| {
+        let r = release(offset, last_delta, 1.5, room, &t);
+        (r.target / 1.5, r.phase)
+    };
+    // 2.3 Spaces: the partial 0.3 is short of half, so it lands two over.
+    assert_eq!(landed(3.45, 0.001, ROOM), (2.0, HID_PHASE_ENDED));
+    assert_eq!(landed(-3.45, -0.001, ROOM), (-2.0, HID_PHASE_ENDED));
+    // 2.6 Spaces, or 2.3 ending on a flick onward, lands three over.
+    assert_eq!(landed(3.9, 0.001, ROOM), (3.0, HID_PHASE_ENDED));
+    assert_eq!(landed(3.45, 0.05, ROOM), (3.0, HID_PHASE_ENDED));
+    // Never past the last Space on that side.
+    let edge = Room {
+        previous: 1,
+        next: 2,
+    };
+    assert_eq!(landed(6.0, 0.001, edge), (1.0, HID_PHASE_ENDED));
+    assert_eq!(landed(-6.0, -0.001, edge), (-2.0, HID_PHASE_ENDED));
+    // No Space on that side at all: return.
+    let first = Room {
+        previous: 0,
+        next: 3,
+    };
+    assert_eq!(landed(3.0, 0.001, first), (0.0, HID_PHASE_CANCELLED));
+}
+
+#[test]
+fn a_pan_lands_each_whole_space_it_reaches() {
+    // Hand over just before the next Space is fully in view.
+    assert_eq!(crossed(1.4, 1.5, ROOM), None);
+    assert_eq!(crossed(1.5, 1.5, ROOM), Some(1.0));
+    assert_eq!(crossed(-1.6, 1.5, ROOM), Some(-1.0));
+    // No Space beyond the edge: the Dock rubber-bands instead.
+    let first = Room {
+        previous: 0,
+        next: 1,
+    };
+    assert_eq!(crossed(2.0, 1.5, first), None);
+    assert_eq!(crossed(-2.0, 1.5, first), Some(-1.0));
+}
+
+#[test]
+fn a_fast_pan_never_shows_past_the_next_space() {
+    assert_eq!(reach(5.0, 1.5, ROOM), 1.5 * RELAY_AT);
+    assert_eq!(reach(-5.0, 1.5, ROOM), -1.5 * RELAY_AT);
+    assert_eq!(reach(0.4, 1.5, ROOM), 0.4);
+    // Toward a side with no Space: only a short stretch.
+    let first = Room {
+        previous: 0,
+        next: 1,
+    };
+    assert_eq!(reach(5.0, 1.5, first), 1.5 * EDGE_STRETCH);
+    // The clamped progress still hands over.
+    assert_eq!(crossed(reach(5.0, 1.5, ROOM), 1.5, ROOM), Some(1.0));
+}
+
+#[test]
+fn the_room_is_counted_from_the_current_space() {
+    let state = SpaceState {
+        display: "display-a".into(),
+        current: 3,
+        ordered: vec![1, 2, 3, 4],
+    };
+    assert_eq!(
+        room_of(&state),
+        Some(Room {
+            previous: 2,
+            next: 1
+        })
+    );
+}

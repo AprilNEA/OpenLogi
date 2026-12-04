@@ -26,6 +26,7 @@ use super::widgets::{
 use super::{AppView, DetailTab};
 use crate::app::menu::open_config_folder;
 use crate::features::action_ring::ActionRingPanel;
+use crate::features::animations::AnimationsPanel;
 use crate::features::audio::{AUDIO_ICON, AudioPanel};
 use crate::features::camera::controls::{CameraControlsPanel, CameraPanelPart};
 use crate::features::camera::preview::{CameraPreview, PREVIEW_W};
@@ -110,6 +111,7 @@ pub(super) struct DetailPanels<'a> {
     pub disable_keys_panel: &'a gpui::Entity<DisableKeysPanel>,
     pub dpi_panel: &'a gpui::Entity<DpiPanel>,
     pub smartshift_panel: &'a gpui::Entity<SmartShiftPanel>,
+    pub animations_panel: &'a gpui::Entity<AnimationsPanel>,
     pub momentum_panel: &'a gpui::Entity<MomentumPanel>,
     pub lighting_panel: &'a gpui::Entity<LightingPanel>,
     pub camera_preview: &'a gpui::Entity<CameraPreview>,
@@ -145,6 +147,12 @@ pub(super) fn detail_content(
         DetailTab::Keys => {
             keys_tab(panels.keyboard_model, profile_icons, app_catalog, cx).into_any_element()
         }
+        DetailTab::Animations => tab_body(
+            DetailTab::Animations,
+            ContentWidth::Medium,
+            panels.animations_panel.clone(),
+        )
+        .into_any_element(),
         DetailTab::Pointer => pointer_tab(
             panels.dpi_panel,
             panels.smartshift_panel,
@@ -274,6 +282,7 @@ fn detail_tab_icon(tab: DetailTab) -> &'static str {
         DetailTab::Buttons => "action-icons/mouse-pointer-click.svg",
         DetailTab::ActionsRing => "action-icons/layout-grid.svg",
         DetailTab::Keys => "action-icons/keyboard.svg",
+        DetailTab::Animations => "action-icons/panel-slide.svg",
         DetailTab::Pointer => "action-icons/gauge.svg",
         DetailTab::Lighting | DetailTab::Light => "action-icons/palette.svg",
         DetailTab::Camera => "action-icons/camera.svg",
@@ -1337,6 +1346,67 @@ mod tests {
                     cx,
                 ))
         }
+    }
+
+    /// The Animations tab beside the navigation rail, as the window root.
+    struct AnimationsPage {
+        panel: gpui::Entity<crate::features::animations::AnimationsPanel>,
+    }
+
+    impl Render for AnimationsPage {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            theme::apply_ui_scale(window, cx);
+            gpui_kit::component::h_flex()
+                .size_full()
+                .child(div().w(px(theme::DETAIL_RAIL_W)).flex_shrink_0())
+                .child(super::tab_body(
+                    super::DetailTab::Animations,
+                    theme::ContentWidth::Medium,
+                    self.panel.clone(),
+                ))
+        }
+    }
+
+    /// At 125% in the minimum window the tab's last control, the easing
+    /// picker, fits the width and scrolls into view.
+    #[gpui::test]
+    fn the_animations_tab_reaches_its_last_control_in_the_minimum_window(cx: &mut TestAppContext) {
+        use openlogi_core::config::UiScale;
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let resolver = AssetResolver::new();
+            let (commands, _sent) = tokio::sync::mpsc::unbounded_channel();
+            let mut config = Config::ephemeral();
+            config.app_settings.ui_scale = UiScale::ExtraLarge;
+            let state = cx.new(|_| AppState::new(Sources::in_memory(config, &resolver, commands)));
+            AppState::set_global(state, cx);
+        });
+        let (_view, cx) = cx.add_window_view(|window, cx| AnimationsPage {
+            panel: cx.new(|cx| crate::features::animations::AnimationsPanel::new(window, cx)),
+        });
+        cx.simulate_resize(MIN_WINDOW);
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+
+        let last = "animations-fade-easing";
+        let before = cx.debug_bounds(last).expect("the easing picker renders");
+        assert!(
+            before.right() <= MIN_WINDOW.width,
+            "{before:?} must fit the {:?} wide window",
+            MIN_WINDOW.width
+        );
+        scroll_camera_page(cx);
+        let after = cx
+            .debug_bounds(last)
+            .expect("the easing picker stays rendered");
+        assert!(
+            after.top() >= px(0.) && after.bottom() <= MIN_WINDOW.height + px(1.),
+            "scrolling the Animations tab did not reach its last control: {after:?} from {before:?}"
+        );
     }
 
     /// The main window's minimum size. At 125% the two camera columns wrap, so

@@ -16,6 +16,8 @@ use crate::device::ChangedOnLight;
 use crate::hid::{LightCommand, SmartShiftAutoDisengage, SmartShiftThreshold, TunableTorque};
 use crate::update_feed::UpdateChannel;
 
+use super::{CursorFade, PanTuning};
+
 /// Light/dark appearance preference. `System` follows the OS appearance (the
 /// historical behaviour); `Light` / `Dark` force a mode regardless of the OS.
 /// Platform-free so the core crate stays GUI-agnostic — the GUI maps this onto
@@ -316,6 +318,12 @@ pub struct AppSettings {
     /// Logi Options+; off switches instantly. Only macOS reads it.
     #[serde(default = "default_true")]
     pub animate_desktop_switch: bool,
+    /// Speeds and thresholds of the gesture-driven Spaces / Mission Control pan.
+    #[serde(default)]
+    pub pan: PanTuning,
+    /// How the cursor fades back in after a gesture.
+    #[serde(default)]
+    pub cursor_fade: CursorFade,
 }
 
 const SENSITIVITY_MIN: u8 = 1;
@@ -523,6 +531,8 @@ impl Default for AppSettings {
             low_battery_notifications: true,
             lock_key_notifications: true,
             animate_desktop_switch: true,
+            pan: PanTuning::default(),
+            cursor_fade: CursorFade::default(),
         }
     }
 }

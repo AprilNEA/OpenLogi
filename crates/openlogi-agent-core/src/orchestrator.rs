@@ -1082,6 +1082,7 @@ impl Orchestrator {
             // names a link its capture session is not on.
             selected_route: selected.and_then(|device| device.route.clone()),
             shift_bindings,
+            swipe_holds: key.map_or_default(|key| self.config.swipe_holds(key)),
             ..HookMaps::default()
         }
     }
