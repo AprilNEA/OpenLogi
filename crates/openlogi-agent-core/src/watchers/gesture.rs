@@ -307,6 +307,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         pointer: _,
         shift_bindings,
         pan,
+        cursor_fade,
     } = a;
     *config_key == b.config_key
         && *bindings == b.bindings
@@ -317,6 +318,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         && *momentum == b.momentum
         && *shift_bindings == b.shift_bindings
         && *pan == b.pan
+        && *cursor_fade == b.cursor_fade
 }
 
 fn reconcile_session(

@@ -16,7 +16,7 @@ use crate::device::ChangedOnLight;
 use crate::hid::{LightCommand, SmartShiftAutoDisengage, SmartShiftThreshold, TunableTorque};
 use crate::update_feed::UpdateChannel;
 
-use super::PanTuning;
+use super::{CursorFade, PanTuning};
 
 /// Light/dark appearance preference. `System` follows the OS appearance (the
 /// historical behaviour); `Light` / `Dark` force a mode regardless of the OS.
@@ -321,6 +321,9 @@ pub struct AppSettings {
     /// Speeds and thresholds of the gesture-driven Spaces / Mission Control pan.
     #[serde(default)]
     pub pan: PanTuning,
+    /// How the cursor fades back in after a gesture.
+    #[serde(default)]
+    pub cursor_fade: CursorFade,
 }
 
 const SENSITIVITY_MIN: u8 = 1;
@@ -529,6 +532,7 @@ impl Default for AppSettings {
             lock_key_notifications: true,
             animate_desktop_switch: true,
             pan: PanTuning::default(),
+            cursor_fade: CursorFade::default(),
         }
     }
 }

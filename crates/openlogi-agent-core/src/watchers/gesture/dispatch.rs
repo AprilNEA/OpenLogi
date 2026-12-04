@@ -129,6 +129,9 @@ pub(super) struct InputDispatcher {
     shift_held: HeldShift,
     /// Live Dock pans, one per held gesture button.
     pans: Vec<(HidppSessionId, ButtonId, DockPan)>,
+    /// Held gesture buttons whose hold swiped: their release fades the
+    /// cursor back in.
+    swiped: Vec<(HidppSessionId, ButtonId)>,
 }
 
 impl InputDispatcher {
@@ -141,6 +144,7 @@ impl InputDispatcher {
             held_presses: HeldPresses::default(),
             shift_held: HeldShift::default(),
             pans: Vec::new(),
+            swiped: Vec::new(),
         }
     }
 
@@ -150,11 +154,24 @@ impl InputDispatcher {
         self.held_presses.get(session, button).is_some()
     }
 
-    /// Cancel every input lifecycle retained for one capture session.
     /// The capture session is gone: also end its pans, no release will arrive.
     pub(super) fn retire_session(&mut self, session: &HidppSessionId) {
         self.cancel_session(session);
         self.pans.retain(|(candidate, ..)| candidate != session);
+        self.swiped.retain(|(candidate, _)| candidate != session);
+    }
+
+    /// End `button`'s hold on `session`: its pan settles, and whether the hold
+    /// swiped is returned and forgotten.
+    fn end_hold(&mut self, session: &HidppSessionId, button: ButtonId) -> bool {
+        if let Some(at) = self.pan_index(session, button) {
+            self.pans.swap_remove(at).2.end();
+        }
+        let swiped = self
+            .swiped
+            .iter()
+            .position(|(s, b)| s == session && *b == button);
+        swiped.map(|at| self.swiped.swap_remove(at)).is_some()
     }
 
     /// Whether `button` on `session` is driving a pan.
@@ -174,6 +191,14 @@ impl InputDispatcher {
         direction: GestureDirection,
     ) {
         let key = plan.config_key.as_str();
+        if direction != GestureDirection::Click
+            && !self
+                .swiped
+                .iter()
+                .any(|(s, b)| s == session && *b == button)
+        {
+            self.swiped.push((session.clone(), button));
+        }
         // A pan owns the rest of its hold: later commits of the same hold are
         // just the hand still moving.
         if self.pan_index(session, button).is_some() {
@@ -303,6 +328,10 @@ impl InputDispatcher {
                 }
             }
             CapturedInput::ButtonDown(button) => {
+                // A new press ends a hold whose release never came (a reconnect
+                // resets the device's input state without one), so its pan
+                // cannot linger into this one.
+                self.end_hold(session, button);
                 if self.start_gshift(session, plan, button) {
                     return;
                 }
@@ -331,8 +360,11 @@ impl InputDispatcher {
                 }
             }
             CapturedInput::ButtonUp(button) => {
-                if let Some(at) = self.pan_index(session, button) {
-                    self.pans.swap_remove(at).2.end();
+                // The cursor stood still for the whole swipe: pick the hand up
+                // gently instead of jumping.
+                if self.end_hold(session, button) {
+                    #[cfg(target_os = "macos")]
+                    openlogi_hook::fade_in_pointer(plan.cursor_fade);
                 }
                 if self.end_gshift(session, button) {
                     return;

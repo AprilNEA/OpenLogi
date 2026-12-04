@@ -16,7 +16,7 @@ use openlogi_core::binding::{
 };
 use openlogi_core::bindings::{button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for};
 use openlogi_core::config::{
-    Config, MomentumScrolling, OnboardMemory, PanTuning, ThumbwheelSensitivity,
+    Config, CursorFade, MomentumScrolling, OnboardMemory, PanTuning, ThumbwheelSensitivity,
 };
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::DeviceRoute;
@@ -91,6 +91,8 @@ pub struct DispatchPlan {
     pub shift_bindings: BTreeMap<ButtonId, Binding>,
     /// App-wide speeds and thresholds of the Dock pan a gesture drives.
     pub pan: PanTuning,
+    /// How the cursor fades back in after a gesture.
+    pub cursor_fade: CursorFade,
 }
 
 /// One device's independently versioned hardware target and dispatch plan.
@@ -316,6 +318,21 @@ pub struct PlanDevice<'a> {
     pub layout: Option<&'a GamingLayout>,
 }
 
+/// Whether any thumb-wheel control is bound away from its default.
+fn thumbwheel_rebound(bindings: &BTreeMap<ButtonId, Binding>) -> bool {
+    [
+        ButtonId::Thumbwheel,
+        ButtonId::ThumbwheelScrollUp,
+        ButtonId::ThumbwheelScrollDown,
+    ]
+    .iter()
+    .any(|button| {
+        bindings
+            .get(button)
+            .is_some_and(|binding| binding.click_action() != default_binding(*button))
+    })
+}
+
 /// Build one device's plan from the config (per-app effective for `app`).
 #[must_use]
 pub fn plan_for_device(
@@ -406,17 +423,7 @@ pub fn plan_for_device(
             })
         })
         .collect();
-    let thumbwheel_bindings_nondefault = [
-        ButtonId::Thumbwheel,
-        ButtonId::ThumbwheelScrollUp,
-        ButtonId::ThumbwheelScrollDown,
-    ]
-    .iter()
-    .any(|button| {
-        bindings
-            .get(button)
-            .is_some_and(|binding| binding.click_action() != default_binding(*button))
-    });
+    let thumbwheel_bindings_nondefault = thumbwheel_rebound(&bindings);
     let thumbwheel_sensitivity = config.thumbwheel_sensitivity(config_key);
     DeviceCapturePlan {
         target: CaptureTarget {
@@ -452,6 +459,7 @@ pub fn plan_for_device(
             pointer: None,
             shift_bindings: shift_bindings_for(config, config_key),
             pan: config.app_settings.pan,
+            cursor_fade: config.app_settings.cursor_fade,
         },
     }
 }

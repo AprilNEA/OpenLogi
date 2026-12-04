@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 mod button_map;
+mod cursor_fade;
 mod device;
 #[cfg(feature = "fs")]
 mod edit;
@@ -36,6 +37,7 @@ mod wheel_hold;
 #[cfg(feature = "fs")]
 mod tests;
 
+pub use cursor_fade::{CursorFade, FadeEasing};
 pub use device::{DeviceConfig, DeviceIdentity, DisableKey, LinkConfig, LinkOverrides};
 #[cfg(feature = "fs")]
 pub use edit::{ConfigEdit, DeviceEdit, DeviceEditError, DeviceSetting};
