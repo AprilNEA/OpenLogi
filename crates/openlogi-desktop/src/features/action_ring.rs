@@ -22,7 +22,7 @@ use openlogi_core::binding::{
     ActionRingConfig, ActionRingEntry, ActionRingIcon, ActionRingLayout, ActionRingSize,
     ActionRingSlot,
 };
-use openlogi_ui::action_icons::RING_CANCEL_ICON;
+use openlogi_ui::action_icons::{RING_CANCEL_ICON, ring_slot_image};
 
 use self::action_icons::action_icon_path;
 use self::editor::{PowerUserInputs, action_library};
@@ -350,12 +350,23 @@ fn slot_button(
         || tr!("action_ring.empty_slot").to_string(),
         |entry| entry_caption(entry).to_string(),
     );
-    let icon_path = entry.map(|entry| {
-        entry.custom_icon().map_or_else(
-            || action_icon_path(entry.action()),
-            ActionRingIcon::asset_path,
-        )
-    });
+    let color = if selected {
+        pal.text_primary
+    } else {
+        pal.text_muted
+    };
+    let image = match entry {
+        Some(entry) => ring_slot_image(
+            entry.custom_glyph(),
+            entry.custom_icon().map_or_else(
+                || action_icon_path(entry.action()),
+                ActionRingIcon::asset_path,
+            ),
+            px(20.0),
+            color,
+        ),
+        None => Icon::new(IconName::Plus).size_4().into_any_element(),
+    };
     let accessible_label = label.clone();
     let selected_view = view.clone();
 
@@ -380,24 +391,11 @@ fn slot_button(
         } else {
             pal.control
         })
-        .text_color(if selected {
-            pal.text_primary
-        } else {
-            pal.text_muted
-        })
+        .text_color(color)
         .cursor_pointer()
         .accessibility_label(accessible_label)
         .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-        .when_some(icon_path, |button, path| {
-            button.child(svg().path(path).size(px(20.0)).text_color(if selected {
-                pal.text_primary
-            } else {
-                pal.text_muted
-            }))
-        })
-        .when(icon_path.is_none(), |button| {
-            button.child(Icon::new(IconName::Plus).size_4())
-        })
+        .child(image)
         .pressable_fill(selected, pal)
         .focus_visible(move |style| style.focus_ring(pal))
         .on_click(move |_, _, cx| {
