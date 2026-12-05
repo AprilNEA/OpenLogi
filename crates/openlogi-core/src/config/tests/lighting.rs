@@ -154,10 +154,10 @@ fn a_light_command_is_saved_only_in_settings_the_light_already_has() {
         DeviceStableId::from_parts(Some(&route), DIRECT_DEVICE_INDEX, Some("glow"), [0; 4]);
     let identity = Identity::from_parts(Some("glow"), [0; 4]);
     let key = Config::default()
-        .resolve_device_key(&stable, Some(&identity))
+        .resolve_device_key(&stable, Some(&identity), false)
         .expect("a serial names the light");
     let dim = |path: &std::path::Path| {
-        let mut edit = DeviceEdit::load(path, &stable, Some(&identity)).expect("load");
+        let mut edit = DeviceEdit::load(path, &stable, Some(&identity), false).expect("load");
         edit.set(DeviceSetting::Light(LightCommand::BrightnessPercent(40)))
             .expect("a light command is never refused");
         edit.commit().expect("save");

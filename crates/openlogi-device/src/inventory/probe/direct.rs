@@ -425,7 +425,7 @@ mod tests {
         config.set_invert_scroll("unit:fc000000", true);
 
         let resolved = config
-            .resolve_device_key(&stable, Some(&identity))
+            .resolve_device_key(&stable, Some(&identity), false)
             .expect("physical unit identity resolves");
         assert_eq!(resolved.as_str(), "unit:fc000000");
         assert!(

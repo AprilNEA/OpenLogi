@@ -123,7 +123,12 @@ impl AgentDevice {
     /// key cached when this inventory record was built.
     fn resolve_config_key(&self, config: &Config) -> Option<PhysicalDeviceKey> {
         let identity = DeviceIdentity::from_parts(self.serial.as_deref(), self.unit_id);
-        config.resolve_device_key(&stable_id(self), self.online.then_some(&identity))
+        config
+            .resolve_device_key(&stable_id(self), self.online.then_some(&identity), false)
+            // An identity-free direct device is keyed by its route, which the
+            // inventory pass already resolved and cached here. Re-resolving
+            // cannot improve on it: it will never report an identity.
+            .or_else(|| PhysicalDeviceKey::parse(&self.config_key))
     }
 }
 
@@ -1428,7 +1433,7 @@ impl Orchestrator {
     /// One device as Flow sees it, keyed like [`Self::capture_identity`].
     fn flow_inventory_device(dev: &AgentDevice) -> Option<InventoryDevice> {
         let identity = DeviceIdentity::from_parts(dev.serial.as_deref(), dev.unit_id);
-        let key = canonical_device_key(&stable_id(dev), Some(&identity))
+        let key = canonical_device_key(&stable_id(dev), Some(&identity), false)
             .or_else(|| PhysicalDeviceKey::parse(&dev.config_key))?;
         Some(InventoryDevice {
             key,
@@ -1598,7 +1603,7 @@ impl Orchestrator {
         }
         let route = dev.route.clone()?;
         let identity = DeviceIdentity::from_parts(dev.serial.as_deref(), dev.unit_id);
-        let physical_key = canonical_device_key(&stable_id(dev), Some(&identity))
+        let physical_key = canonical_device_key(&stable_id(dev), Some(&identity), false)
             .or_else(|| PhysicalDeviceKey::parse(&dev.config_key))?;
         Some((physical_key, route))
     }

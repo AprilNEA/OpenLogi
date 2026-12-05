@@ -568,6 +568,27 @@ fn zero_unit_direct_inventory_is_transient() {
 }
 
 #[test]
+fn identity_free_direct_inventory_is_keyed_by_route() {
+    // A 0x0003 v0 device (the G302) reports no model id, unit id, or serial,
+    // so it is not a half-read probe: its direct route names its settings.
+    let resolver = AssetResolver::new();
+    let inventory = direct_inventory(DeviceModelInfo {
+        entity_count: 1,
+        serial_number: None,
+        unit_id: [0; 4],
+        transports: DeviceTransports::default(),
+        model_ids: [0, 0, 0],
+        extended_model_id: 0,
+    });
+    let list = build_device_list(&[inventory], &[], &resolver, &Config::default(), &[]);
+
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].config_key, "direct:046d:b023");
+    assert!(list[0].is_persistent());
+    assert_eq!(list[0].persistent_config_key(), Some("direct:046d:b023"));
+}
+
+#[test]
 fn historical_zero_unit_identity_does_not_create_offline_card() {
     let id = mouse_identity("MX Master 3S");
     let resolver = AssetResolver::new();
