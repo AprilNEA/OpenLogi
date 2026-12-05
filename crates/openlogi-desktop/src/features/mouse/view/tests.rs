@@ -17,6 +17,7 @@ use crate::features::mouse::thumbwheel::ThumbwheelDirection;
 use crate::services::assets::AssetResolver;
 use crate::services::i18n::LOCALE_LOCK;
 use crate::state::Sources;
+use crate::ui::action::localized_action_label;
 
 fn install_app_state(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -573,6 +574,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 dpi_gestures: false,
                 virtual_thumbwheel: false,
                 wheel_hold: &BTreeSet::new(),
+                long_press: &BTreeMap::new(),
                 editing_app: None,
                 overridden: None,
                 press_force: None,
@@ -581,6 +583,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
             },
             ActionPickerContext {
                 open: true,
+                arm: PressArm::Press,
                 search: &view.action_search,
                 shortcut_input: &view.custom_shortcut_input,
                 application_input: &view.custom_application_input,
@@ -811,6 +814,7 @@ fn reopening_the_picker_clears_every_custom_action_draft(cx: &mut TestAppContext
     let (view, cx) = cx.add_window_view(MouseModelView::new);
     cx.run_until_parked();
     let held = PickerDrafts {
+        arm: PressArm::Press,
         shortcut_mode: ShortcutMode::Hold,
         wheel_direction: ThumbwheelDirection::Down,
         invalid: InvalidDrafts {
@@ -1592,4 +1596,151 @@ fn thumbwheel_picker_reaches_its_last_action_in_a_scaled_minimum_window(cx: &mut
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
+}
+
+fn hold_action(cx: &mut VisualTestContext, button: ButtonId) -> Option<Action> {
+    cx.update(|_, cx| {
+        AppState::try_read(cx)
+            .expect("state is installed")
+            .long_press_actions()
+            .get(&button)
+            .cloned()
+    })
+}
+
+fn press_action(cx: &mut VisualTestContext, button: ButtonId) -> Option<Action> {
+    cx.update(|_, cx| {
+        AppState::try_read(cx)
+            .expect("state is installed")
+            .button_bindings()
+            .get(&button)
+            .cloned()
+    })
+}
+
+#[gpui::test]
+fn the_long_press_switch_adds_a_hold_card_whose_picker_binds_the_hold(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, cx) = wheel_hold_view(cx, false, Config::ephemeral(), ButtonId::MiddleClick);
+    assert!(cx.debug_bounds("inspector-long-press-row").is_some());
+    assert!(cx.debug_bounds("inspector-hold-action").is_none());
+
+    click_picker_control(cx, "inspector-long-press-row-control");
+    assert_eq!(
+        hold_action(cx, ButtonId::MiddleClick),
+        Some(Action::None),
+        "the switch starts the hold on nothing"
+    );
+
+    click_picker_control(cx, "inspector-hold-action");
+    view.read_with(cx, |view, _| assert!(picker_open(view)));
+    assert!(
+        cx.debug_bounds("inspector-action-DpiShift").is_none(),
+        "the held actions that start with a press are not offered for the hold"
+    );
+    click_picker_control(cx, "inspector-action-Paste");
+    assert_eq!(hold_action(cx, ButtonId::MiddleClick), Some(Action::Paste));
+    assert_eq!(
+        press_action(cx, ButtonId::MiddleClick),
+        Some(default_binding(ButtonId::MiddleClick)),
+        "picking the hold leaves the press alone"
+    );
+
+    click_picker_control(cx, "inspector-current-action");
+    click_picker_control(cx, "inspector-action-Copy");
+    assert_eq!(press_action(cx, ButtonId::MiddleClick), Some(Action::Copy));
+    assert_eq!(
+        hold_action(cx, ButtonId::MiddleClick),
+        Some(Action::Paste),
+        "picking the press leaves the hold alone"
+    );
+
+    click_picker_control(cx, "inspector-long-press-row-control");
+    assert_eq!(hold_action(cx, ButtonId::MiddleClick), None);
+    assert_eq!(press_action(cx, ButtonId::MiddleClick), Some(Action::Copy));
+    assert!(cx.debug_bounds("inspector-hold-action").is_none());
+
+    view.update(cx, |view, _| {
+        view.select(MouseControlId::Button(ButtonId::Thumbwheel));
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        cx.debug_bounds("inspector-long-press-row").is_none(),
+        "a control without a hold offers no switch"
+    );
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn an_app_profile_explains_that_an_action_replaces_the_hold(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let mut config = Config::ephemeral();
+    config.set_long_press(
+        crate::state::tests::KNOWN_MOUSE_KEY,
+        ButtonId::Back,
+        Some(Action::Paste),
+    );
+    let (view, cx) = wheel_hold_view(cx, false, config, ButtonId::Back);
+    assert!(cx.debug_bounds("inspector-hold-action").is_some());
+    assert!(cx.debug_bounds("inspector-long-press-app-note").is_none());
+
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            state.set_editing_app(Some("com.apple.Safari".into()))
+        });
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        cx.debug_bounds("inspector-long-press-row").is_none(),
+        "the hold is device-wide, so an app profile does not show the switch"
+    );
+    assert!(cx.debug_bounds("inspector-hold-action").is_none());
+    assert!(cx.debug_bounds("inspector-long-press-app-note").is_some());
+
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            state.commit_binding(ButtonId::Back, Action::Copy)
+        });
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        cx.debug_bounds("inspector-long-press-app-note").is_none(),
+        "once the app overrides the button, its own action already applies"
+    );
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[test]
+fn a_long_press_card_names_both_actions() {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let bindings = BTreeMap::from([(ButtonId::MiddleClick, Action::Copy)]);
+    let holds = BTreeMap::from([(ButtonId::MiddleClick, Action::Paste)]);
+    let label = |holds| {
+        binding_label_for_control(
+            MouseControlId::Button(ButtonId::MiddleClick),
+            &bindings,
+            holds,
+            &[],
+        )
+        .text
+    };
+    assert_eq!(
+        label(&holds).to_string(),
+        format!(
+            "{} · hold: {}",
+            localized_action_label(&Action::Copy),
+            localized_action_label(&Action::Paste)
+        )
+    );
+    assert_eq!(
+        label(&BTreeMap::new()),
+        localized_action_label(&Action::Copy)
+    );
 }
