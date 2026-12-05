@@ -843,6 +843,14 @@ pub fn cursor_position() -> Option<CursorPosition> {
 mod macos;
 
 #[cfg(target_os = "linux")]
+mod gnome_extension;
+#[cfg(target_os = "linux")]
+pub use gnome_extension::{
+    BrokenReason, GNOME_EXTENSION_UUID, GnomeExtensionError, GnomeExtensionState,
+    enable_gnome_extension, gnome_extension_state,
+};
+
+#[cfg(target_os = "linux")]
 mod linux;
 
 #[cfg(any(target_os = "windows", test))]

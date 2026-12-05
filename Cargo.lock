@@ -6081,6 +6081,7 @@ dependencies = [
  "openlogi-device",
  "openlogi-fixture",
  "openlogi-hid",
+ "openlogi-hook",
  "openlogi-ipc",
  "png 0.17.16",
  "serde",

@@ -462,7 +462,7 @@ fn resolve_allowlisted_under(name: &str, prefixes: &[&str]) -> Option<PathBuf> {
 /// Press `mods`+`key` under GNOME; log the existing "no Linux equivalent"
 /// skip everywhere else, since Super-based bindings vary by desktop.
 fn gnome_key_or_skip(action: &Action, mods: &[KeyCode], key: KeyCode) {
-    if is_gnome() {
+    if openlogi_core::desktop::is_gnome() {
         press_key(mods, key);
     } else {
         tracing::debug!(
@@ -470,20 +470,6 @@ fn gnome_key_or_skip(action: &Action, mods: &[KeyCode], key: KeyCode) {
             "no Linux equivalent — action skipped"
         );
     }
-}
-
-fn is_gnome() -> bool {
-    desktop_is_gnome(std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
-}
-
-/// The pure half of [`is_gnome`], taking the desktop string directly instead
-/// of reading it from the process environment — so tests can drive it
-/// without `std::env::set_var`, which cannot be scoped to just this test:
-/// the process environment is process-wide, and a private test-only mutex
-/// only serializes callers that take it, not every other reader (including
-/// `is_gnome` itself, called from unrelated code running concurrently).
-fn desktop_is_gnome(current_desktop: impl AsRef<str>) -> bool {
-    current_desktop.as_ref().to_lowercase().contains("gnome")
 }
 
 /// Synthesise one scroll tick in direction `(dx, dy)`. Unit direction
@@ -2504,23 +2490,6 @@ printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn gnome_detection_matches_on_current_desktop_case_insensitively() {
-        for (value, expected) in [
-            ("GNOME", true),
-            ("ubuntu:GNOME", true),
-            ("gnome-classic", true),
-            ("KDE", false),
-            ("", false),
-        ] {
-            assert_eq!(
-                super::desktop_is_gnome(value),
-                expected,
-                "XDG_CURRENT_DESKTOP={value:?}"
-            );
-        }
     }
 
     #[test]
