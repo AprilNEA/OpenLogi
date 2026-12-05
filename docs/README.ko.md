@@ -160,7 +160,7 @@ OpenLogi는 되고 Options+는 안 되는 것들:
 | --- | --- | --- | --- |
 | 마우스 버튼 리매핑과 제스처 | ✓ | ✓ | ✓ |
 | 키보드 F 키 리매핑 | ✓ | ✓ | — |
-| 앱별 프로필 | ✓ | ✓ | X11, wlroots(sway, Hyprland), GNOME([동반 확장](../crates/openlogi-hook/gnome-shell-extension/README.md) 필요) |
+| 앱별 프로필 | ✓ | ✓ | X11, wlroots(sway, Hyprland), GNOME([동반 확장](../crates/openlogi-hook/gnome-shell-extension/README.md) 필요), KDE Plasma([동반 스크립트](../crates/openlogi-hook/kwin-script/README.md) 필요) |
 | 포인터 아래 창을 따라가는 마우스 프로필 | ✓ | ✓ | X11 전용 |
 | 미디어 키 | 네이티브 | 네이티브 | D-Bus MPRIS |
 | 창 관리자 액션(데스크톱, Mission Control 등) | 네이티브 | 네이티브 대응 기능 | GNOME, KDE (KWin), Hyprland; 일부 macOS 전용 액션은 동작하지 않음 |
