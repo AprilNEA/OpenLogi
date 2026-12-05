@@ -50,15 +50,24 @@ impl PhysicalDeviceKey {
 /// disk right now. [`Config::resolve_device_key`] may legitimately answer with
 /// a different, pre-upgrade key while the settings still live there; this is
 /// the key those settings are folded onto by [`Config::adopt_route`].
+///
+/// `route_scoped` marks a device whose snapshot is identity-free — a
+/// `0x0003` v0 device (see [`DeviceModelInfo::is_identity_free`]) — so its
+/// wire route is the only stable handle it will ever report and names the
+/// entry. Every capable device passes `false`.
+///
+/// [`DeviceModelInfo::is_identity_free`]: crate::device::DeviceModelInfo::is_identity_free
 #[must_use]
 pub fn canonical_device_key(
     stable: &DeviceStableId,
     identity: Option<&DeviceIdentity>,
+    route_scoped: bool,
 ) -> Option<PhysicalDeviceKey> {
     identity
         .and_then(DeviceIdentity::config_key)
         .and_then(|key| PhysicalDeviceKey::parse(&key))
         .or_else(|| stable.physical_key())
+        .or_else(|| route_scoped.then(|| stable.route_named_key()).flatten())
 }
 
 impl Config {
@@ -122,11 +131,18 @@ impl Config {
     /// the route is resolved through the persisted `links` index, then finally
     /// through the route-derived key that every entry used before this
     /// indirection existed.
+    ///
+    /// `route_scoped` is the identity-free direct device case (see
+    /// [`DeviceStableId::route_named_key`]): the device will never report an
+    /// identity, so the wire route is its config key once no entry owns the
+    /// route yet. Every capable device passes `false`, which keeps a transient
+    /// all-zero unit probe a non-key.
     #[must_use]
     pub fn resolve_device_key(
         &self,
         stable: &DeviceStableId,
         identity: Option<&DeviceIdentity>,
+        route_scoped: bool,
     ) -> Option<PhysicalDeviceKey> {
         if let Some(key) = identity
             .and_then(DeviceIdentity::config_key)
@@ -158,7 +174,9 @@ impl Config {
         {
             return Some(key);
         }
-        stable.physical_key()
+        stable
+            .physical_key()
+            .or_else(|| route_scoped.then(|| stable.route_named_key()).flatten())
     }
 
     /// Record that the device keyed `canonical` was reached by `route_key`,
@@ -211,16 +229,22 @@ impl Config {
             .devices
             .entry(canonical.as_str().to_string())
             .or_default();
-        if !device.links.contains_key(route_key) {
-            changed = true;
-        }
-        let link = device.links.entry(route_key.to_string()).or_default();
-        // Only a probe that actually answered may overwrite the record, and
-        // only when it says something new — rewriting an identical value on
-        // every poll would persist the config on every tick.
-        if capabilities.is_some() && link.capabilities != capabilities {
-            link.capabilities = capabilities;
-            changed = true;
+        // A route-scoped device is keyed *by* its route, so indexing that
+        // route here would write a self-link (`links."direct:…"` inside the
+        // entry named `direct:…`). The route names the entry itself; a link
+        // table is only for routes that reach an entry keyed another way.
+        if route_key != canonical.as_str() {
+            if !device.links.contains_key(route_key) {
+                changed = true;
+            }
+            let link = device.links.entry(route_key.to_string()).or_default();
+            // Only a probe that actually answered may overwrite the record,
+            // and only when it says something new — rewriting an identical
+            // value on every poll would persist the config on every tick.
+            if capabilities.is_some() && link.capabilities != capabilities {
+                link.capabilities = capabilities;
+                changed = true;
+            }
         }
         let Some(legacy) = legacy else {
             return changed;
@@ -460,7 +484,7 @@ mod tests {
         let config = Config::default();
         let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]);
         let key = config
-            .resolve_device_key(&cabled(), Some(&unit))
+            .resolve_device_key(&cabled(), Some(&unit), false)
             .expect("a non-zero unit is a physical identity");
         assert_eq!(key.as_str(), "unit:6be9d300");
     }
@@ -471,8 +495,8 @@ mod tests {
         let config = Config::default();
         let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]);
         assert_eq!(
-            config.resolve_device_key(&cabled(), Some(&unit)),
-            config.resolve_device_key(&on_receiver(), Some(&unit)),
+            config.resolve_device_key(&cabled(), Some(&unit), false),
+            config.resolve_device_key(&on_receiver(), Some(&unit), false),
         );
     }
 
@@ -504,7 +528,7 @@ mod tests {
 
         let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]);
         let key = config
-            .resolve_device_key(&on_receiver(), Some(&unit))
+            .resolve_device_key(&on_receiver(), Some(&unit), false)
             .expect("resolves");
         assert_eq!(key.as_str(), "receiver:82839805:slot:1");
         assert_eq!(
@@ -530,7 +554,7 @@ mod tests {
 
         let serial = DeviceIdentity::Serial("beam-1".to_string());
         let key = config
-            .resolve_device_key(&litra(), Some(&serial))
+            .resolve_device_key(&litra(), Some(&serial), false)
             .expect("resolves");
         assert_eq!(key.as_str(), "raw:046d:c901:ff43:0202:serial:beam-1");
     }
@@ -557,7 +581,7 @@ mod tests {
 
         let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]);
         let key = config
-            .resolve_device_key(&on_receiver(), Some(&unit))
+            .resolve_device_key(&on_receiver(), Some(&unit), false)
             .expect("resolves");
         assert_eq!(key.as_str(), "receiver:82839805:slot:1");
     }
@@ -585,7 +609,7 @@ mod tests {
 
         let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]);
         let key = config
-            .resolve_device_key(&on_receiver(), Some(&unit))
+            .resolve_device_key(&on_receiver(), Some(&unit), false)
             .expect("resolves");
         assert_eq!(key.as_str(), "unit:6be9d300");
     }
@@ -670,7 +694,7 @@ mod tests {
         config.devices.insert("unit:6be9d300".to_string(), device);
 
         let key = config
-            .resolve_device_key(&on_receiver(), None)
+            .resolve_device_key(&on_receiver(), None, false)
             .expect("the indexed route resolves");
         assert_eq!(key.as_str(), "unit:6be9d300");
     }
@@ -679,7 +703,7 @@ mod tests {
     fn an_unindexed_route_falls_back_to_todays_key() {
         let config = Config::default();
         let key = config
-            .resolve_device_key(&on_receiver(), None)
+            .resolve_device_key(&on_receiver(), None, false)
             .expect("receiver keys are physical");
         assert_eq!(key.as_str(), "receiver:82839805:slot:1");
     }
@@ -691,7 +715,7 @@ mod tests {
         let config = Config::default();
         let zero = DeviceIdentity::Unit([0; 4]);
         let key = config
-            .resolve_device_key(&on_receiver(), Some(&zero))
+            .resolve_device_key(&on_receiver(), Some(&zero), false)
             .expect("falls back rather than failing");
         assert_eq!(key.as_str(), "receiver:82839805:slot:1");
     }
@@ -704,7 +728,29 @@ mod tests {
             product_id: 0xc08d,
             identity: DeviceIdentity::Unit([0; 4]),
         };
-        assert_eq!(config.resolve_device_key(&anonymous, None), None);
+        assert_eq!(config.resolve_device_key(&anonymous, None, false), None);
+    }
+
+    #[test]
+    fn an_identity_free_direct_device_is_named_by_its_route() {
+        // A 0x0003 v0 device (the G302) can never report an identity or a
+        // model id; its direct route is the only stable handle left.
+        let config = Config::default();
+        let anonymous = DeviceStableId::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xc07f,
+            identity: DeviceIdentity::Unit([0; 4]),
+        };
+        assert_eq!(
+            config
+                .resolve_device_key(&anonymous, None, true)
+                .map(PhysicalDeviceKey::into_string),
+            Some("direct:046d:c07f".to_string())
+        );
+        assert_eq!(
+            canonical_device_key(&anonymous, None, true).map(PhysicalDeviceKey::into_string),
+            Some("direct:046d:c07f".to_string())
+        );
     }
 
     #[test]
@@ -897,6 +943,25 @@ mod tests {
         let canonical = PhysicalDeviceKey::parse("unit:6be9d300").expect("valid");
 
         assert!(!config.adopt_route(&canonical, "direct:046d:c08d", None));
+    }
+
+    #[test]
+    fn a_route_named_key_does_not_index_itself_as_a_link() {
+        // An identity-free direct device is keyed by its own route. Folding
+        // that route in must not write `links."direct:…"` inside the entry
+        // named `direct:…` — a self-link that communicates nothing and made
+        // the GUI persist a new one on every sighting.
+        let mut config = Config::default();
+        let canonical = PhysicalDeviceKey::parse("direct:046d:c07f").expect("valid");
+        let capabilities = Capabilities {
+            hires_wheel: true,
+            ..Capabilities::default()
+        };
+
+        assert!(!config.adopt_route(&canonical, "direct:046d:c07f", Some(capabilities)));
+        let device = &config.devices["direct:046d:c07f"];
+        assert!(device.links.is_empty(), "the route names the entry itself");
+        assert!(!config.adopt_route(&canonical, "direct:046d:c07f", None));
     }
 
     #[test]

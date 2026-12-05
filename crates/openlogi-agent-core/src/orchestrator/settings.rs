@@ -243,7 +243,7 @@ impl<R: ConfigReload> DeviceSettings<R> {
         setting: DeviceSetting,
     ) -> Result<(DeviceEdit, bool), SettingError> {
         let route = &device.route;
-        let (stable, identity, online) = {
+        let (stable, identity, online, route_scoped) = {
             let orchestrator = self.orchestrator.lock().await;
             let unknown = || SettingError::UnknownDevice(route.clone());
             let known = orchestrator
@@ -257,11 +257,13 @@ impl<R: ConfigReload> DeviceSettings<R> {
             {
                 return Err(unknown());
             }
-            (
-                stable_id(known),
-                DeviceIdentity::from_parts(known.serial.as_deref(), known.unit_id),
-                known.online,
-            )
+            let stable = stable_id(known);
+            let identity = DeviceIdentity::from_parts(known.serial.as_deref(), known.unit_id);
+            // An identity-free device is keyed by its route; the inventory
+            // pass already resolved that key and stored it here.
+            let route_scoped =
+                identity.config_key().is_none() && known.config_key == stable.route_key();
+            (stable, identity, known.online, route_scoped)
         };
         let path = self.path.clone();
         let edit = on_disk(move || {
@@ -270,7 +272,8 @@ impl<R: ConfigReload> DeviceSettings<R> {
                 None => openlogi_core::paths::config_path().map_err(ConfigError::from)?,
             };
             // An offline probe reads no identity, as for the reapply.
-            let mut edit = DeviceEdit::load(&path, &stable, online.then_some(&identity))?;
+            let mut edit =
+                DeviceEdit::load(&path, &stable, online.then_some(&identity), route_scoped)?;
             edit.set(setting)?;
             Ok::<_, DeviceEditError>(edit)
         })

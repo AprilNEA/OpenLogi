@@ -54,7 +54,9 @@ pub struct DeviceRecord {
     /// transient probe, the dev-only demo keyboard.
     pub(crate) canonical_key: Option<String>,
     /// Whether `config_key` identifies one physical device and may be written
-    /// to configuration. False for a direct/routeless all-zero unit identity.
+    /// to configuration. False for a direct/routeless all-zero unit identity
+    /// that still reports a model id (a half-read probe); a `0x0003` v0
+    /// device reports no model id at all and is keyed by its route instead.
     pub(crate) persistent: bool,
     /// Key of the route this record was reached by — [`DeviceStableId::route_key`].
     /// A record with no route of its own (a camera, an offline placeholder,
@@ -327,14 +329,22 @@ fn paired_record(
         unit_id,
     );
     let identity = RouteIdentity::from_parts(serial_number.as_deref(), unit_id);
+    // A 0x0003 v0 device (the G302) reports no identity and no model id ever,
+    // so its direct route is the only stable handle its settings can live
+    // under. A half-read probe of a capable device keeps its model id and is
+    // still transient.
+    let route_scoped = model_info
+        .as_ref()
+        .is_some_and(DeviceModelInfo::is_identity_free);
     let (config_key, persistent) = config
-        .resolve_device_key(&stable_id, paired.online.then_some(&identity))
+        .resolve_device_key(&stable_id, paired.online.then_some(&identity), route_scoped)
         .map_or_else(
             || (stable_id.runtime_key(), false),
             |key| (key.into_string(), true),
         );
-    let canonical_key = canonical_device_key(&stable_id, paired.online.then_some(&identity))
-        .map(PhysicalDeviceKey::into_string);
+    let canonical_key =
+        canonical_device_key(&stable_id, paired.online.then_some(&identity), route_scoped)
+            .map(PhysicalDeviceKey::into_string);
     let route_key = stable_id.route_key();
 
     let display_name = paired_display_name(
@@ -603,13 +613,14 @@ fn append_standalone(
         );
         let identity = RouteIdentity::from_parts(device.serial_number.as_deref(), device.unit_id);
         let (config_key, persistent) = config
-            .resolve_device_key(&stable_id, device.online.then_some(&identity))
+            .resolve_device_key(&stable_id, device.online.then_some(&identity), false)
             .map_or_else(
                 || (stable_id.runtime_key(), false),
                 |key| (key.into_string(), true),
             );
-        let canonical_key = canonical_device_key(&stable_id, device.online.then_some(&identity))
-            .map(PhysicalDeviceKey::into_string);
+        let canonical_key =
+            canonical_device_key(&stable_id, device.online.then_some(&identity), false)
+                .map(PhysicalDeviceKey::into_string);
         let route_key = stable_id.route_key();
         let asset = device
             .registry_model_id
@@ -1072,7 +1083,28 @@ pub(super) fn pick_initial_device(list: &[DeviceRecord], saved: Option<&str>) ->
             list.iter()
                 .position(|record| record.is_persistent() && record.config_key == key)
         })
+        // A first launch has no saved selection. Prefer a device the agent
+        // will also pick: the agent ignores sleeping devices, so selecting one
+        // here would leave the gallery and the remapping on different units.
+        .or_else(|| {
+            list.iter()
+                .position(|record| record.is_persistent() && record.is_online())
+        })
+        .or_else(|| list.iter().position(DeviceRecord::is_persistent))
         .unwrap_or(0)
+}
+
+/// The selection to persist for a first launch, if any.
+///
+/// Only a key the agent can resolve is worth writing. The dev demo keyboard is
+/// deliberately selectable in the gallery but is not a device the agent will
+/// ever remap, so persisting it would leave a `selected_device` that matches
+/// nothing once the demo is gone.
+pub(super) fn persistable_selection(record: &DeviceRecord) -> Option<String> {
+    record
+        .persistent_config_key()
+        .filter(|key| PhysicalDeviceKey::parse(key).is_some())
+        .map(str::to_string)
 }
 
 #[cfg(test)]
