@@ -44,6 +44,9 @@ pub(super) struct BindingState {
     /// Device-global like the gesture maps: a per-app entry holds one
     /// `Action`, so wheel-hold lives only in the global profile.
     wheel_hold_buttons: BTreeSet<ButtonId>,
+    /// The action holding each long-press button runs. Device-global like
+    /// wheel-hold, for the same reason.
+    long_press_actions: BTreeMap<ButtonId, Action>,
     /// Global keyboard F-key bindings (Esc + F1-F19).
     keyboard_bindings: BTreeMap<KeyTrigger, Action>,
 }
@@ -60,6 +63,7 @@ impl BindingState {
             button_bindings: BTreeMap::new(),
             gesture_bindings: BTreeMap::new(),
             wheel_hold_buttons: BTreeSet::new(),
+            long_press_actions: BTreeMap::new(),
             keyboard_bindings: config.keyboard.bindings.clone(),
         };
         state.refresh_device(config, persistent_key, layout);
@@ -128,6 +132,12 @@ impl BindingState {
             ButtonId::ALL
                 .into_iter()
                 .filter(|button| config.is_wheel_hold(key, *button))
+                .collect()
+        });
+        self.long_press_actions = persistent_key.map_or_else(BTreeMap::new, |key| {
+            ButtonId::ALL
+                .into_iter()
+                .filter_map(|button| Some((button, config.long_press_action(key, button)?.clone())))
                 .collect()
         });
     }
@@ -287,6 +297,13 @@ impl AppState {
     #[must_use]
     pub fn wheel_hold_buttons(&self) -> &BTreeSet<ButtonId> {
         &self.bindings.wheel_hold_buttons
+    }
+
+    /// The action holding each of the selected device's long-press buttons
+    /// runs. Device-level like [`Self::wheel_hold_buttons`].
+    #[must_use]
+    pub fn long_press_actions(&self) -> &BTreeMap<ButtonId, Action> {
+        &self.bindings.long_press_actions
     }
 
     /// Global keyboard F-key bindings.
@@ -749,6 +766,42 @@ impl AppState {
         // Leaving gesture mode moves the button between the projected maps.
         self.refresh_binding_projections();
         self.persist_and_reload("wheel-hold change");
+        events
+    }
+
+    /// Give one button of the current device the action `long` for holding
+    /// it, or with `None` take that away; its press keeps its action. The
+    /// global profile only: a per-app entry holds one `Action`. Persists,
+    /// tells the agent to rebuild, and refreshes the projections the UI
+    /// reads.
+    pub fn commit_long_press(&mut self, button: ButtonId, long: Option<Action>) -> StateEvents {
+        let events = self.for_current_device(StateEvent::BindingsChanged);
+        if !button.supports_long_press() {
+            debug!(?button, "a long press is not supported for this control");
+            return events;
+        }
+        if self.editing_app().is_some() || self.binding_layer() != BindingLayer::Normal {
+            debug!(
+                ?button,
+                "a long press is editable only in the global profile"
+            );
+            return events;
+        }
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        if self.config.long_press_action(&key, button) == long.as_ref() {
+            return events;
+        }
+        self.config
+            .edit(|config| config.set_long_press(&key, button, long));
+        // Leaving gesture mode moves the button between the projected maps.
+        self.refresh_binding_projections();
+        self.persist_and_reload("long-press change");
         events
     }
 

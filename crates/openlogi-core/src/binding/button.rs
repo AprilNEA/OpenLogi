@@ -231,6 +231,15 @@ impl ButtonId {
         matches!(self, ButtonId::Back | ButtonId::Forward)
     }
 
+    /// Whether OpenLogi offers a separate action for holding this button
+    /// ([`Binding::LongPress`](super::Binding::LongPress)): the remappable
+    /// buttons a hand presses and holds. The primary clicks stay plain (a
+    /// held click is a drag), and wheel rotation and tilt have no hold.
+    #[must_use]
+    pub fn supports_long_press(self) -> bool {
+        self.is_os_hook_button() || self.is_hidpp_gesture_source()
+    }
+
     /// Whether this button is a HID++ gesture source — a control that is
     /// captured over HID++ raw-XY diversion (never the OS hook) and can
     /// therefore own the gesture role with swipe directions: DPI/ModeShift,

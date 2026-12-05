@@ -60,12 +60,23 @@ impl EditorMode {
         mode
     }
 
-    /// Open the picker on the selection with fresh drafts.
+    /// Open the picker on the selection's press action.
     pub(super) fn open_picker(self) -> Self {
+        self.open_picker_on(PressArm::Press)
+    }
+
+    /// Open the picker on the selection's `arm`. A picker already open on
+    /// that arm keeps its drafts; one open on the other arm starts afresh,
+    /// since what it held was for another action.
+    pub(super) fn open_picker_on(self, arm: PressArm) -> Self {
+        let fresh = PickerDrafts {
+            arm,
+            ..PickerDrafts::default()
+        };
         match self {
             Self::Selected(selection) => Self::PickerOpen {
                 selection,
-                drafts: PickerDrafts::default(),
+                drafts: fresh,
                 tap_disclosed: true,
             },
             Self::PickerOpen {
@@ -75,7 +86,7 @@ impl EditorMode {
                 selection, drafts, ..
             } => Self::PickerOpen {
                 selection,
-                drafts,
+                drafts: if drafts.arm == arm { drafts } else { fresh },
                 tap_disclosed: true,
             },
             mode @ Self::Idle => mode,
@@ -405,12 +416,22 @@ impl Selection {
     }
 }
 
-/// What the open picker's custom-action editors hold besides their text:
-/// the Tap / Hold choice, the thumb-wheel direction a custom action binds,
-/// and which editors rejected their last Add. A newly opened picker starts
-/// from the default.
+/// Which of a button's actions the open picker binds: the press, or the
+/// action holding a long-press button runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum PressArm {
+    #[default]
+    Press,
+    Hold,
+}
+
+/// What the open picker binds and what its custom-action editors hold
+/// besides their text: the press arm it binds, the Tap / Hold choice, the
+/// thumb-wheel direction a custom action binds, and which editors rejected
+/// their last Add. A newly opened picker starts from the default.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct PickerDrafts {
+    pub arm: PressArm,
     pub shortcut_mode: ShortcutMode,
     pub wheel_direction: ThumbwheelDirection,
     pub invalid: InvalidDrafts,
