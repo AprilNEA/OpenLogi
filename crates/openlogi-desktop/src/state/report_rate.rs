@@ -48,10 +48,11 @@ impl AppState {
         self.pointer.reads.report_rate_load(key)
     }
 
-    /// True while a fresh report-rate read is in flight after a settings revision.
+    /// True while `key`'s shown report rate may predate the mouse's latest
+    /// settings revision, until the re-read it started answers.
     #[must_use]
-    pub(crate) fn report_rate_read_validating(&self, key: &DeviceKey) -> bool {
-        self.pointer.reads.report_rate_validating(key)
+    pub(crate) fn report_rate_refreshing(&self, key: &DeviceKey) -> bool {
+        self.pointer.reads.report_rate_refreshing(key)
     }
 
     /// Persist `rate` for the active mouse and write it through the agent.

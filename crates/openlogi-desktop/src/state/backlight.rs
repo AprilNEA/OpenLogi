@@ -108,10 +108,11 @@ impl AppState {
         self.pointer.reads.backlight_load(key)
     }
 
-    /// True while a fresh backlight read is in flight after a settings revision.
+    /// True while `key`'s shown backlight may predate the keyboard's latest
+    /// settings revision, until the re-read it started answers.
     #[must_use]
-    pub(crate) fn backlight_read_validating(&self, key: &DeviceKey) -> bool {
-        self.pointer.reads.backlight_validating(key)
+    pub(crate) fn backlight_refreshing(&self, key: &DeviceKey) -> bool {
+        self.pointer.reads.backlight_refreshing(key)
     }
 
     /// `key`'s keyboard came back online: re-run any failed backlight read even

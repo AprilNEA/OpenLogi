@@ -51,14 +51,90 @@ const READ_RETRY_POLICY: RetryPolicy = RetryPolicy {
 
 type Cached<T> = Option<Arc<T>>;
 
-struct DeviceRead<T: 'static> {
+struct DeviceRead<T: 'static, V = Load<Arc<T>>> {
     route: DeviceRoute,
     /// The query flight this read belongs to: a callback from an older flight
     /// is stale and must not touch the entry that replaced it.
     flight: u64,
-    load: Load<Arc<T>>,
+    /// What the read shows: a plain [`Load`], or a [`RevisionLoad`] for a
+    /// read that must also say whether it answers the latest settings revision.
+    load: V,
     query: Query<Cached<T>, WriteError>,
     _observer: Subscription,
+}
+
+/// A read whose shown value feeds the battery power profile, so a settings
+/// revision marks it stale until the device answers.
+type RevisedRead<T> = DeviceRead<T, RevisionLoad<Arc<T>>>;
+
+/// What a power-setting read shows, and whether that answers every settings
+/// revision received so far.
+///
+/// One value owned by the read: a finished read cannot stay marked
+/// refreshing, and removing the read removes its refresh with it. Only the
+/// methods below move between the variants.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RevisionLoad<T> {
+    /// The load answers the device's latest settings revision.
+    Fresh(Load<T>),
+    /// A settings revision restarted the read. `shown` predates it and stays
+    /// on screen until the device answers.
+    Refreshing { shown: Load<T> },
+}
+
+impl<T> RevisionLoad<T> {
+    /// The load on screen, fresh or not.
+    const fn shown(&self) -> &Load<T> {
+        match self {
+            Self::Fresh(load) | Self::Refreshing { shown: load } => load,
+        }
+    }
+
+    /// True while the shown load may predate the latest settings revision.
+    const fn is_refreshing(&self) -> bool {
+        matches!(self, Self::Refreshing { .. })
+    }
+
+    /// A settings revision restarted the read: what is shown predates it.
+    fn begin_refresh(&mut self) {
+        if let Self::Fresh(load) = self {
+            *self = Self::Refreshing {
+                shown: std::mem::replace(load, Load::Unknown),
+            };
+        }
+    }
+
+    /// Show `load` without settling a refresh: a local write's value, or a
+    /// retry's `Loading`. The query's next settled answer still ends the
+    /// refresh.
+    fn show(&mut self, load: Load<T>) {
+        match self {
+            Self::Fresh(shown) | Self::Refreshing { shown } => *shown = load,
+        }
+    }
+}
+
+impl<T: PartialEq> RevisionLoad<T> {
+    /// Take the query's projection `load`; `settled` when no request is in
+    /// flight. A settled answer — a value or an error, not `Unknown` or
+    /// `Loading` — ends a refresh even when it equals what was shown. Returns
+    /// whether anything a consumer reads changed.
+    fn settle(&mut self, load: Load<T>, settled: bool) -> bool {
+        let answers = settled && !matches!(load, Load::Unknown | Load::Loading);
+        match self {
+            Self::Refreshing { .. } if answers => {
+                *self = Self::Fresh(load);
+                true
+            }
+            Self::Fresh(shown) | Self::Refreshing { shown } => {
+                if *shown == load {
+                    return false;
+                }
+                *shown = load;
+                true
+            }
+        }
+    }
 }
 
 /// The state entity's live device-read queries.
@@ -74,11 +150,11 @@ pub(crate) struct DeviceReads {
     dpi: BTreeMap<DeviceKey, DeviceRead<DpiInfo>>,
     smartshift: BTreeMap<DeviceKey, DeviceRead<SmartShiftStatus>>,
     fn_lock: BTreeMap<DeviceKey, DeviceRead<FnLockState>>,
-    report_rate: BTreeMap<DeviceKey, DeviceRead<ReportRateInfo>>,
+    report_rate: BTreeMap<DeviceKey, RevisedRead<ReportRateInfo>>,
     pointer_speed: BTreeMap<DeviceKey, DeviceRead<PointerSpeed>>,
     sidetone: BTreeMap<DeviceKey, DeviceRead<SidetoneLevel>>,
     force_sensing: BTreeMap<DeviceKey, DeviceRead<ForceSensingInfo>>,
-    backlight: BTreeMap<DeviceKey, DeviceRead<BacklightState>>,
+    backlight: BTreeMap<DeviceKey, RevisedRead<BacklightState>>,
     /// The backlight changes sent per keyboard, for the read on the route
     /// they went out on; cleared with that read.
     backlight_writes: BTreeMap<DeviceKey, BacklightWrites>,
@@ -89,18 +165,13 @@ pub(crate) struct DeviceReads {
     host_renames: BTreeMap<DeviceKey, HostRenames>,
     next_host_rename: u64,
     onboard: BTreeMap<DeviceKey, DeviceRead<OnboardState>>,
-    /// Backlight reads restarted after a settings revision; stale `Ready` may remain visible.
-    revalidating_backlight: BTreeSet<DeviceKey>,
-    /// Report-rate reads restarted after a settings revision.
-    revalidating_report_rate: BTreeSet<DeviceKey>,
+    /// Backlight loads standing in for a subscribed read in tests that have
+    /// no query runtime. They follow the same [`RevisionLoad`] transitions.
     #[cfg(test)]
-    test_backlight: BTreeMap<DeviceKey, BacklightLoad>,
+    test_backlight: BTreeMap<DeviceKey, RevisionLoad<Arc<BacklightState>>>,
+    /// Report-rate loads standing in for a subscribed read, as above.
     #[cfg(test)]
-    test_report_rate: BTreeMap<DeviceKey, ReportRateLoad>,
-    #[cfg(test)]
-    test_backlight_revalidating: BTreeSet<DeviceKey>,
-    #[cfg(test)]
-    test_report_rate_revalidating: BTreeSet<DeviceKey>,
+    test_report_rate: BTreeMap<DeviceKey, RevisionLoad<Arc<ReportRateInfo>>>,
 }
 
 /// The Easy-Switch host renames sent to one device that have not been
@@ -545,10 +616,10 @@ impl DeviceReads {
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
             let query_state = query_state.read(cx);
             let load = project_load(query_state, report_rate_error_is_permanent);
-            let answered = !query_state.is_validating;
+            let settled = !query_state.is_validating;
             if state
                 .device_reads_mut()
-                .update_report_rate(&observed_key, flight, load, answered)
+                .update_report_rate(&observed_key, flight, load, settled)
             {
                 state.observe_battery_telemetry();
                 cx.emit(StateEvent::ReportRateChanged(observed_key.clone()));
@@ -559,7 +630,7 @@ impl DeviceReads {
             DeviceRead {
                 route,
                 flight,
-                load,
+                load: RevisionLoad::Fresh(load),
                 query,
                 _observer: observer,
             },
@@ -585,7 +656,7 @@ impl DeviceReads {
             return false;
         };
         let value = Arc::new(info);
-        read.load = Load::Ready(value.clone());
+        read.load.show(Load::Ready(value.clone()));
         if let Some(client) = &self.client {
             client.set::<_, Cached<ReportRateInfo>, WriteError>(
                 query_key(REPORT_RATE, key),
@@ -611,7 +682,7 @@ impl DeviceReads {
         &mut self,
         key: &DeviceKey,
         route: &DeviceRoute,
-    ) -> Option<&mut DeviceRead<ReportRateInfo>> {
+    ) -> Option<&mut RevisedRead<ReportRateInfo>> {
         self.report_rate
             .get_mut(key)
             .filter(|read| read.route == *route)
@@ -622,8 +693,8 @@ impl DeviceReads {
         let Some(read) = self.report_rate.get_mut(key) else {
             return;
         };
-        if !matches!(read.load, Load::Ready(_)) {
-            read.load = Load::Loading;
+        if !matches!(read.load.shown(), Load::Ready(_)) {
+            read.load.show(Load::Loading);
         }
         read.query.revalidate();
     }
@@ -634,7 +705,7 @@ impl DeviceReads {
         if self
             .report_rate
             .get(key)
-            .is_some_and(|read| matches!(read.load, Load::Failed(_)))
+            .is_some_and(|read| matches!(read.load.shown(), Load::Failed(_)))
         {
             self.retry_report_rate(key);
         }
@@ -645,14 +716,31 @@ impl DeviceReads {
     pub(crate) fn report_rate_load(&self, key: &DeviceKey) -> Option<&ReportRateLoad> {
         #[cfg(test)]
         if let Some(load) = self.test_report_rate.get(key) {
-            return Some(load);
+            return Some(load.shown());
         }
-        self.report_rate.get(key).map(|read| &read.load)
+        self.report_rate.get(key).map(|read| read.load.shown())
     }
 
+    /// True while `key`'s shown report rate may predate the device's latest
+    /// settings revision: the re-read it started has not answered yet.
+    #[must_use]
+    pub(crate) fn report_rate_refreshing(&self, key: &DeviceKey) -> bool {
+        #[cfg(test)]
+        if let Some(load) = self.test_report_rate.get(key) {
+            return load.is_refreshing();
+        }
+        self.report_rate
+            .get(key)
+            .is_some_and(|read| read.load.is_refreshing())
+    }
+
+    /// Stand in for `key`'s report-rate query settling on `load`.
     #[cfg(test)]
     pub(crate) fn set_report_rate_load_for_test(&mut self, key: DeviceKey, load: ReportRateLoad) {
-        self.test_report_rate.insert(key, load);
+        self.test_report_rate
+            .entry(key)
+            .or_insert(RevisionLoad::Fresh(Load::Unknown))
+            .settle(load, true);
     }
 
     /// Start the pointer-speed query unless the same mouse route is already
@@ -1031,10 +1119,10 @@ impl DeviceReads {
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
             let query_state = query_state.read(cx);
             let load = project_load(query_state, unsupported_error_is_permanent);
-            let answered = !query_state.is_validating;
+            let settled = !query_state.is_validating;
             if state
                 .device_reads_mut()
-                .update_backlight(&observed_key, flight, load, answered)
+                .update_backlight(&observed_key, flight, load, settled)
             {
                 state.observe_battery_telemetry();
                 cx.emit(StateEvent::BacklightChanged(observed_key.clone()));
@@ -1045,7 +1133,7 @@ impl DeviceReads {
             DeviceRead {
                 route,
                 flight,
-                load,
+                load: RevisionLoad::Fresh(load),
                 query,
                 _observer: observer,
             },
@@ -1074,7 +1162,7 @@ impl DeviceReads {
             .get_mut(key)
             .filter(|read| read.route == *route)?;
         let value = Arc::new(shown);
-        read.load = Load::Ready(value.clone());
+        read.load.show(Load::Ready(value.clone()));
         self.next_backlight_write += 1;
         let write = self.next_backlight_write;
         self.backlight_writes
@@ -1131,7 +1219,7 @@ impl DeviceReads {
         match read_back {
             Some(state) => {
                 let value = Arc::new(state);
-                read.load = Load::Ready(writes.shown(value.clone()));
+                read.load.show(Load::Ready(writes.shown(value.clone())));
                 if let Some(client) = &self.client {
                     client.set::<_, Cached<BacklightState>, WriteError>(
                         query_key(BACKLIGHT, key),
@@ -1149,8 +1237,8 @@ impl DeviceReads {
         let Some(read) = self.backlight.get_mut(key) else {
             return;
         };
-        if !matches!(read.load, Load::Ready(_)) {
-            read.load = Load::Loading;
+        if !matches!(read.load.shown(), Load::Ready(_)) {
+            read.load.show(Load::Loading);
         }
         read.query.revalidate();
     }
@@ -1161,7 +1249,7 @@ impl DeviceReads {
         if self
             .backlight
             .get(key)
-            .is_some_and(|read| matches!(read.load, Load::Failed(_)))
+            .is_some_and(|read| matches!(read.load.shown(), Load::Failed(_)))
         {
             self.retry_backlight(key);
         }
@@ -1172,65 +1260,31 @@ impl DeviceReads {
     pub(crate) fn backlight_load(&self, key: &DeviceKey) -> Option<&BacklightLoad> {
         #[cfg(test)]
         if let Some(load) = self.test_backlight.get(key) {
-            return Some(load);
+            return Some(load.shown());
         }
-        self.backlight.get(key).map(|read| &read.load)
+        self.backlight.get(key).map(|read| read.load.shown())
     }
 
+    /// True while `key`'s shown backlight may predate the device's latest
+    /// settings revision: the re-read it started has not answered yet.
+    #[must_use]
+    pub(crate) fn backlight_refreshing(&self, key: &DeviceKey) -> bool {
+        #[cfg(test)]
+        if let Some(load) = self.test_backlight.get(key) {
+            return load.is_refreshing();
+        }
+        self.backlight
+            .get(key)
+            .is_some_and(|read| read.load.is_refreshing())
+    }
+
+    /// Stand in for `key`'s backlight query settling on `load`.
     #[cfg(test)]
     pub(crate) fn set_backlight_load_for_test(&mut self, key: DeviceKey, load: BacklightLoad) {
-        self.test_backlight.insert(key, load);
-    }
-
-    /// True while a backlight answer is in flight after a settings revision.
-    /// The on-screen `Ready` load may still describe the previous profile.
-    #[must_use]
-    pub(crate) fn backlight_validating(&self, key: &DeviceKey) -> bool {
-        #[cfg(test)]
-        if self.test_backlight_revalidating.contains(key) {
-            return true;
-        }
-        self.revalidating_backlight.contains(key)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_backlight_revalidating_for_test(
-        &mut self,
-        key: DeviceKey,
-        revalidating: bool,
-    ) {
-        if revalidating {
-            self.test_backlight_revalidating.insert(key);
-        } else {
-            self.test_backlight_revalidating.remove(&key);
-        }
-    }
-
-    /// True while a report-rate answer is in flight after a settings revision.
-    #[must_use]
-    pub(crate) fn report_rate_validating(&self, key: &DeviceKey) -> bool {
-        #[cfg(test)]
-        if self.test_report_rate_revalidating.contains(key) {
-            return true;
-        }
-        self.revalidating_report_rate.contains(key)
-    }
-
-    #[cfg(test)]
-    #[expect(
-        dead_code,
-        reason = "test hook for future report-rate freshness coverage"
-    )]
-    pub(crate) fn set_report_rate_revalidating_for_test(
-        &mut self,
-        key: DeviceKey,
-        revalidating: bool,
-    ) {
-        if revalidating {
-            self.test_report_rate_revalidating.insert(key);
-        } else {
-            self.test_report_rate_revalidating.remove(&key);
-        }
+        self.test_backlight
+            .entry(key)
+            .or_insert(RevisionLoad::Fresh(Load::Unknown))
+            .settle(load, true);
     }
 
     /// Start the Easy-Switch host query unless the same device route is
@@ -1442,10 +1496,11 @@ impl DeviceReads {
         self.refresh_fn_lock(key);
         self.refresh_sidetone(key);
         if let Some(read) = self.report_rate.get_mut(key) {
+            read.load.begin_refresh();
             read.query.revalidate();
-            self.revalidating_report_rate.insert(key.clone());
         }
-        if self.backlight.contains_key(key) {
+        if let Some(read) = self.backlight.get_mut(key) {
+            read.load.begin_refresh();
             if let Some(writes) = self.backlight_writes.get_mut(key)
                 && !writes.pending.is_empty()
             {
@@ -1456,7 +1511,14 @@ impl DeviceReads {
                 // predates the device change, even when it arrives later.
                 client.invalidate(query_key(BACKLIGHT, key));
             }
-            self.revalidating_backlight.insert(key.clone());
+        }
+        #[cfg(test)]
+        if let Some(load) = self.test_report_rate.get_mut(key) {
+            load.begin_refresh();
+        }
+        #[cfg(test)]
+        if let Some(load) = self.test_backlight.get_mut(key) {
+            load.begin_refresh();
         }
     }
 
@@ -1587,7 +1649,6 @@ impl DeviceReads {
     }
 
     fn remove_report_rate(&mut self, key: &DeviceKey) {
-        self.revalidating_report_rate.remove(key);
         if let Some(read) = self.report_rate.remove(key) {
             drop(read);
             self.clear::<ReportRateInfo>(REPORT_RATE, key);
@@ -1616,7 +1677,6 @@ impl DeviceReads {
     }
 
     fn remove_backlight(&mut self, key: &DeviceKey) {
-        self.revalidating_backlight.remove(key);
         self.backlight_writes.remove(key);
         if let Some(read) = self.backlight.remove(key) {
             drop(read);
@@ -1708,30 +1768,19 @@ impl DeviceReads {
         true
     }
 
-    /// Store `key`'s report-rate `load`; `answered` is false while the query is
-    /// still validating, so a stale `Ready` does not finish a revalidation.
+    /// Store `key`'s report-rate `load`; `settled` is false while the query
+    /// is still in flight, so a stale `Ready` does not end a refresh.
     fn update_report_rate(
         &mut self,
         key: &DeviceKey,
         flight: u64,
         load: ReportRateLoad,
-        answered: bool,
+        settled: bool,
     ) -> bool {
-        let Some(read) = self
-            .report_rate
+        self.report_rate
             .get_mut(key)
             .filter(|read| read.flight == flight)
-        else {
-            return false;
-        };
-        let finished_revalidation = answered
-            && !matches!(&load, ReportRateLoad::Unknown | ReportRateLoad::Loading)
-            && self.revalidating_report_rate.remove(key);
-        if read.load == load {
-            return finished_revalidation;
-        }
-        read.load = load;
-        true
+            .is_some_and(|read| read.load.settle(load, settled))
     }
 
     fn update_pointer_speed(
@@ -1789,14 +1838,14 @@ impl DeviceReads {
         true
     }
 
-    /// Store `key`'s backlight `load`; `answered` is false while the query is
-    /// still validating, so a stale `Ready` does not finish a revalidation.
+    /// Store `key`'s backlight `load`; `settled` is false while the query is
+    /// still in flight, so a stale `Ready` does not end a refresh.
     fn update_backlight(
         &mut self,
         key: &DeviceKey,
         flight: u64,
         load: BacklightLoad,
-        answered: bool,
+        settled: bool,
     ) -> bool {
         let Some(read) = self
             .backlight
@@ -1809,14 +1858,7 @@ impl DeviceReads {
             (Load::Ready(state), Some(writes)) => Load::Ready(writes.shown(state)),
             (load, _) => load,
         };
-        let finished_revalidation = answered
-            && !matches!(&load, BacklightLoad::Unknown | BacklightLoad::Loading)
-            && self.revalidating_backlight.remove(key);
-        if read.load == load {
-            return finished_revalidation;
-        }
-        read.load = load;
-        true
+        read.load.settle(load, settled)
     }
 
     fn update_easy_switch(&mut self, key: &DeviceKey, flight: u64, load: EasySwitchLoad) -> bool {
@@ -2079,6 +2121,98 @@ mod tests {
             ),
             Load::Unsupported(_)
         ));
+    }
+
+    /// Every way a query projection meets a power read: only a settled
+    /// answer ends a refresh, and it does even when it repeats what is shown.
+    #[test]
+    fn revision_load_settles_only_on_a_settled_answer() {
+        use RevisionLoad::{Fresh, Refreshing};
+        let shown = || Refreshing {
+            shown: Load::Ready(1_u8),
+        };
+        let failed = || Load::Failed("unreachable".to_owned());
+        // (start, projection, settled, end, reported change)
+        let cases = [
+            (
+                Fresh(Load::Ready(1)),
+                Load::Ready(1),
+                true,
+                Fresh(Load::Ready(1)),
+                false,
+            ),
+            (
+                Fresh(Load::Ready(1)),
+                Load::Ready(2),
+                true,
+                Fresh(Load::Ready(2)),
+                true,
+            ),
+            (
+                Fresh(Load::Ready(1)),
+                Load::Ready(2),
+                false,
+                Fresh(Load::Ready(2)),
+                true,
+            ),
+            // In flight: the stale value stays shown and the refresh goes on.
+            (shown(), Load::Ready(1), false, shown(), false),
+            (
+                shown(),
+                Load::Loading,
+                false,
+                Refreshing {
+                    shown: Load::Loading,
+                },
+                true,
+            ),
+            (
+                shown(),
+                Load::Unknown,
+                true,
+                Refreshing {
+                    shown: Load::Unknown,
+                },
+                true,
+            ),
+            // Settled: the answer ends the refresh, unchanged or not.
+            (shown(), Load::Ready(1), true, Fresh(Load::Ready(1)), true),
+            (shown(), Load::Ready(2), true, Fresh(Load::Ready(2)), true),
+            (shown(), failed(), true, Fresh(failed()), true),
+        ];
+        for (start, load, settled, end, changed) in cases {
+            let mut read = start.clone();
+            assert_eq!(
+                read.settle(load.clone(), settled),
+                changed,
+                "{start:?} taking {load:?} (settled: {settled})"
+            );
+            assert_eq!(read, end, "{start:?} taking {load:?} (settled: {settled})");
+        }
+    }
+
+    #[test]
+    fn a_settings_revision_keeps_the_shown_load_until_it_settles() {
+        let mut read = RevisionLoad::Fresh(Load::Ready(1_u8));
+        read.begin_refresh();
+        assert!(read.is_refreshing());
+        assert_eq!(read.shown(), &Load::Ready(1));
+
+        read.begin_refresh();
+        assert_eq!(
+            read,
+            RevisionLoad::Refreshing {
+                shown: Load::Ready(1)
+            },
+            "a second revision joins the refresh already running"
+        );
+
+        read.show(Load::Ready(2));
+        assert!(
+            read.is_refreshing(),
+            "a local write's value is shown, but only the query's answer settles"
+        );
+        assert_eq!(read.shown(), &Load::Ready(2));
     }
 
     #[test]

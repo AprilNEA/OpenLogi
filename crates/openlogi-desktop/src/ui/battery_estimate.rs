@@ -1066,7 +1066,7 @@ pub(crate) fn observe_state_telemetry_at(state: &mut AppState, now_secs: u64) {
 
 /// Returns `true` when `record` is online, advertises a power-affecting
 /// capability (`backlight` or `report_rate`), and that read is still pending
-/// (`Unknown` or `Loading`) or revalidating after a settings revision (stale
+/// (`Unknown` or `Loading`) or refreshing after a settings revision (a stale
 /// `Ready` may still be on screen). Devices without the capability, or whose
 /// read already settled, are not blocked from learning.
 fn device_has_pending_power_read(state: &AppState, record: &DeviceRecord) -> bool {
@@ -1081,12 +1081,12 @@ fn device_has_pending_power_read(state: &AppState, record: &DeviceRecord) -> boo
         && (matches!(
             state.backlight_load_for(&key),
             None | Some(BacklightLoad::Unknown | BacklightLoad::Loading)
-        ) || state.backlight_read_validating(&key));
+        ) || state.backlight_refreshing(&key));
     let report_rate_pending = caps.report_rate
         && (matches!(
             state.report_rate_load_for(&key),
             None | Some(ReportRateLoad::Unknown | ReportRateLoad::Loading)
-        ) || state.report_rate_read_validating(&key));
+        ) || state.report_rate_refreshing(&key));
     backlight_pending || report_rate_pending
 }
 
@@ -2191,10 +2191,10 @@ mod tests {
             paired: vec![revised],
         };
         let resolver = AssetResolver::new();
+        // The revision restarts the backlight read; the inventory refresh then
+        // observes while the previous backlight is still on screen.
         let _ = state.refresh_inventories(&[inv], &[], &resolver, &[]);
-        state
-            .device_reads_mut()
-            .set_backlight_revalidating_for_test(dev_key.clone(), true);
+        assert!(state.backlight_refreshing(&dev_key));
         observe_state_telemetry_at(&mut state, t0 + 600);
         assert_eq!(
             state.battery_telemetry().phase_for(&cfg_key),
@@ -2207,9 +2207,6 @@ mod tests {
         );
         assert_eq!(state.battery_telemetry().query(&cfg_key, &old_sig).2, 0);
 
-        state
-            .device_reads_mut()
-            .set_backlight_revalidating_for_test(dev_key.clone(), false);
         let mut backlight_off = manual_backlight(0, 15);
         backlight_off.enabled = false;
         state.device_reads_mut().set_backlight_load_for_test(

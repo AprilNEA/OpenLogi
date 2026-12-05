@@ -473,11 +473,11 @@ fn announce_settings_change(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
 }
 
-fn validating(cx: &gpui::TestAppContext, key: &DeviceKey) -> bool {
+fn refreshing(cx: &gpui::TestAppContext, key: &DeviceKey) -> bool {
     cx.read(|cx| {
         AppState::try_read(cx)
             .expect("state installed")
-            .report_rate_read_validating(key)
+            .report_rate_refreshing(key)
     })
 }
 
@@ -491,12 +491,12 @@ fn unchanged_power_reply_finishes_revalidation(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
 
     announce_settings_change(cx);
-    assert!(validating(cx, &key), "a settings revision revalidates");
+    assert!(refreshing(cx, &key), "a settings revision revalidates");
     let _ = answer_rate_read(&mut receiver, &reading);
     cx.run_until_parked();
 
     assert!(
-        !validating(cx, &key),
+        !refreshing(cx, &key),
         "an answer equal to the shown rate still finishes the refresh"
     );
     assert_eq!(current_load(cx), Load::Ready(Arc::new(reading)));
@@ -511,7 +511,7 @@ fn removal_during_refresh_clears_revalidation(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
 
     announce_settings_change(cx);
-    assert!(validating(cx, &key));
+    assert!(refreshing(cx, &key));
     cx.update(|cx| {
         AppState::update(cx, |state, _| {
             state.device_reads_mut().retain_present(|_| false);
@@ -519,7 +519,7 @@ fn removal_during_refresh_clears_revalidation(cx: &mut gpui::TestAppContext) {
     });
 
     assert!(
-        !validating(cx, &key),
+        !refreshing(cx, &key),
         "a removed read leaves no refresh behind"
     );
 }

@@ -554,18 +554,8 @@ fn the_answer_to_a_change_shows_what_the_keyboard_holds(cx: &mut gpui::TestAppCo
     assert_eq!(current_load(cx), Load::Ready(Arc::new(dimmed)));
 }
 
-#[gpui::test]
-fn unchanged_power_reply_finishes_revalidation(cx: &mut gpui::TestAppContext) {
-    let (state, mut receiver) = keyboard_state(true);
-    let (key, _route) = installed_and_read(cx, &mut receiver, state, lit());
-    let validating = |cx: &gpui::TestAppContext| {
-        cx.read(|cx| {
-            AppState::try_read(cx)
-                .expect("state installed")
-                .backlight_read_validating(&key)
-        })
-    };
-
+/// Bump the keyboard's `settings_revision` so its backlight read re-reads.
+fn announce_settings_change(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         AppState::update(cx, |state, _| {
             let resolver = AssetResolver::new();
@@ -575,13 +565,58 @@ fn unchanged_power_reply_finishes_revalidation(cx: &mut gpui::TestAppContext) {
         });
     });
     cx.run_until_parked();
-    assert!(validating(cx), "a settings revision revalidates");
+}
+
+fn refreshing(cx: &gpui::TestAppContext, key: &DeviceKey) -> bool {
+    cx.read(|cx| {
+        AppState::try_read(cx)
+            .expect("state installed")
+            .backlight_refreshing(key)
+    })
+}
+
+#[gpui::test]
+fn unchanged_power_reply_finishes_revalidation(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = keyboard_state(true);
+    let (key, _route) = installed_and_read(cx, &mut receiver, state, lit());
+
+    announce_settings_change(cx);
+    assert!(refreshing(cx, &key), "a settings revision revalidates");
+    assert_eq!(
+        current_load(cx),
+        Load::Ready(Arc::new(lit())),
+        "the previous backlight stays shown while it re-reads"
+    );
 
     let _ = answer_backlight_read(&mut receiver, lit());
     cx.run_until_parked();
     assert!(
-        !validating(cx),
+        !refreshing(cx, &key),
         "an answer equal to the shown backlight still finishes the refresh"
     );
     assert_eq!(current_load(cx), Load::Ready(Arc::new(lit())));
+}
+
+#[gpui::test]
+fn removal_during_refresh_clears_revalidation(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = keyboard_state(true);
+    let (key, _route) = installed_and_read(cx, &mut receiver, state, lit());
+
+    announce_settings_change(cx);
+    assert!(refreshing(cx, &key));
+    cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.device_reads_mut().retain_present(|_| false);
+        });
+    });
+    assert!(
+        !refreshing(cx, &key),
+        "a removed read leaves no refresh behind"
+    );
+
+    // Subscribing again starts a new read, not the removed one's refresh.
+    cx.update(AppState::load_current_device_reads);
+    cx.run_until_parked();
+    assert_eq!(current_load(cx), Load::Loading);
+    assert!(!refreshing(cx, &key));
 }
