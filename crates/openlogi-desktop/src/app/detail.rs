@@ -78,6 +78,10 @@ pub(super) fn detail_header(
     let battery = record
         .and_then(|r| r.battery.as_ref())
         .map(BatteryIndicator::inline);
+    let battery_estimate = record.and_then(|r| {
+        AppState::try_read(cx)
+            .and_then(|state| crate::ui::battery_estimate::estimate_for_device(state, r))
+    });
     // The name takes the room the status leaves and truncates only when
     // that runs out, at any interface scale.
     top_bar(pal)
@@ -91,6 +95,14 @@ pub(super) fn detail_header(
                 .child(name),
         )
         .children(battery)
+        .when_some(battery_estimate, |this, est| {
+            this.child(
+                div()
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(est.inline_label()),
+            )
+        })
         // Only the exception earns a badge: a device on this page is usually
         // connected, and saying so on every page is noise. A lost agent still
         // reports the device online, so that case has to be named too.
@@ -1077,6 +1089,10 @@ fn keyboard_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
 }
 
 fn device_details_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
+    let battery_estimate = AppState::try_read(cx).and_then(|state| {
+        let record = state.current_record()?;
+        crate::ui::battery_estimate::estimate_for_device(state, record)
+    });
     let content = AppState::try_read(cx)
         .and_then(AppState::current_record)
         .cloned()
@@ -1099,7 +1115,29 @@ fn device_details_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElem
                         pal,
                     ))
                     .when_some(record.battery.as_ref(), |this, battery| {
-                        this.child(BatteryIndicator::summary(battery))
+                        this.child(
+                            v_flex()
+                                .gap_1()
+                                .child(BatteryIndicator::summary(battery))
+                                .when_some(battery_estimate, |col, est| {
+                                    col.child(
+                                        v_flex()
+                                            .gap_0p5()
+                                            .child(
+                                                div()
+                                                    .text_body()
+                                                    .text_color(pal.text_primary)
+                                                    .child(est.detail_headline()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_caption()
+                                                    .text_color(pal.text_muted)
+                                                    .child(est.detail_subline()),
+                                            ),
+                                    )
+                                }),
+                        )
                     })
                     .child(device_description_list(record, pal))
                     .into_any_element()
