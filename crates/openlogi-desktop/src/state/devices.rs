@@ -1072,7 +1072,28 @@ pub(super) fn pick_initial_device(list: &[DeviceRecord], saved: Option<&str>) ->
             list.iter()
                 .position(|record| record.is_persistent() && record.config_key == key)
         })
+        // A first launch has no saved selection. Prefer a device the agent
+        // will also pick: the agent ignores sleeping devices, so selecting one
+        // here would leave the gallery and the remapping on different units.
+        .or_else(|| {
+            list.iter()
+                .position(|record| record.is_persistent() && record.is_online())
+        })
+        .or_else(|| list.iter().position(DeviceRecord::is_persistent))
         .unwrap_or(0)
+}
+
+/// The selection to persist for a first launch, if any.
+///
+/// Only a key the agent can resolve is worth writing. The dev demo keyboard is
+/// deliberately selectable in the gallery but is not a device the agent will
+/// ever remap, so persisting it would leave a `selected_device` that matches
+/// nothing once the demo is gone.
+pub(super) fn persistable_selection(record: &DeviceRecord) -> Option<String> {
+    record
+        .persistent_config_key()
+        .filter(|key| PhysicalDeviceKey::parse(key).is_some())
+        .map(str::to_string)
 }
 
 #[cfg(test)]
