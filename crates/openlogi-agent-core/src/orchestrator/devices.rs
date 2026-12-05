@@ -240,9 +240,14 @@ pub(super) fn build_devices(
             // to the same non-key.
             let identity =
                 DeviceIdentity::from_parts(model.serial_number.as_deref(), model.unit_id);
-            let Some(config_key) =
-                config.resolve_device_key(&stable_id, paired.online.then_some(&identity))
-            else {
+            // A 0x0003 v0 device has no identity and no model id to resolve
+            // by; its direct route names its settings. Half-read probes keep
+            // their model id and stay transient.
+            let Some(config_key) = config.resolve_device_key(
+                &stable_id,
+                paired.online.then_some(&identity),
+                model.is_identity_free(),
+            ) else {
                 continue;
             };
             devices.push(AgentDevice {
@@ -272,7 +277,7 @@ pub(super) fn build_devices(
         );
         let identity = DeviceIdentity::from_parts(device.serial_number.as_deref(), device.unit_id);
         let Some(config_key) =
-            config.resolve_device_key(&stable_id, device.online.then_some(&identity))
+            config.resolve_device_key(&stable_id, device.online.then_some(&identity), false)
         else {
             continue;
         };

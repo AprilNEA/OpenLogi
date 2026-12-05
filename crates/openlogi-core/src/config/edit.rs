@@ -140,11 +140,12 @@ impl DeviceEdit {
         path: &Path,
         stable: &DeviceStableId,
         identity: Option<&DeviceIdentity>,
+        route_scoped: bool,
     ) -> Result<Self, DeviceEditError> {
         let mut edit = ConfigEdit::load(path)?;
         let key = edit
             .config
-            .resolve_device_key(stable, identity)
+            .resolve_device_key(stable, identity, route_scoped)
             .ok_or(DeviceEditError::NoConfigKey)?;
         let link = stable.route_key();
         // An online device's settings go under its own identity, which only

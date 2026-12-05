@@ -14,7 +14,7 @@ use openlogi_core::brand::{DeeplinkCommand, DeviceLink};
 use openlogi_core::config::{Config, canonical_device_key};
 use openlogi_core::device::{
     BatteryAttention, BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceKind,
-    LightCapabilities, StandaloneDevice, prettify_codename,
+    DeviceModelInfo, LightCapabilities, StandaloneDevice, prettify_codename,
 };
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 use openlogi_core::diagnostics::ConnectionKind;
@@ -417,7 +417,12 @@ fn devices(snapshot: &AgentSnapshot, config: &Config) -> Vec<DeviceRow> {
             let unit_id = model.map_or([0; 4], |model| model.unit_id);
             let stable = DeviceStableId::from_parts(route.as_ref(), device.slot, serial, unit_id);
             let identity = DeviceIdentity::from_parts(serial, unit_id);
-            let known = Known::of(config, &stable, device.online.then_some(&identity));
+            let known = Known::of(
+                config,
+                &stable,
+                device.online.then_some(&identity),
+                model.is_some_and(DeviceModelInfo::is_identity_free),
+            );
             let capabilities = device.capabilities.unwrap_or_else(|| {
                 if device.hidpp10 {
                     Capabilities::presumed_for_hidpp10(device.kind)
@@ -478,7 +483,7 @@ fn standalone_row(
     let stable =
         DeviceStableId::from_parts(Some(&route), DIRECT_DEVICE_INDEX, serial, device.unit_id);
     let identity = DeviceIdentity::from_parts(serial, device.unit_id);
-    let known = Known::of(config, &stable, device.online.then_some(&identity));
+    let known = Known::of(config, &stable, device.online.then_some(&identity), false);
     let observed = lights
         .iter()
         .find(|light| light.route == route)
@@ -528,13 +533,18 @@ impl Known {
     /// Look the device up by the key its settings live under, as the settings
     /// app does. A device the config has never seen links by the key its
     /// settings would be saved under.
-    fn of(config: &Config, stable: &DeviceStableId, identity: Option<&DeviceIdentity>) -> Self {
-        let key = config.resolve_device_key(stable, identity);
+    fn of(
+        config: &Config,
+        stable: &DeviceStableId,
+        identity: Option<&DeviceIdentity>,
+        route_scoped: bool,
+    ) -> Self {
+        let key = config.resolve_device_key(stable, identity, route_scoped);
         let name = key
             .as_ref()
             .and_then(|key| config.device_custom_name(key.as_str()))
             .map(str::to_owned);
-        let key = key.or_else(|| canonical_device_key(stable, identity));
+        let key = key.or_else(|| canonical_device_key(stable, identity, route_scoped));
         let settings = key
             .clone()
             .and_then(DeviceLink::new)
