@@ -1425,9 +1425,10 @@ mod tests {
     };
 
     use super::{
-        BatteryPhase, BatteryTelemetry, ChargingProgress, EstimatePhase, MAX_LEARN_WINDOW_SECS,
-        MIN_HEALTH_DROP_PCT, MIN_HEALTH_SAMPLES, MIN_LEARN_WINDOW_SECS, estimate_for_device,
-        nominal_profile_for_device, observe_state_telemetry_at, staged_telemetry_path,
+        BatteryPhase, BatteryTelemetry, ChargingProgress, DeviceBatteryHistory, EstimatePhase,
+        MAX_LEARN_WINDOW_SECS, MIN_HEALTH_DROP_PCT, MIN_HEALTH_SAMPLES, MIN_LEARN_WINDOW_SECS,
+        TelemetryStore, estimate_for_device, nominal_profile_for_device,
+        observe_state_telemetry_at, staged_telemetry_path,
     };
     use crate::services::assets::AssetResolver;
     use crate::services::i18n::LOCALE_LOCK;
@@ -3144,6 +3145,62 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn persisted_load_reset_keeps_discharging_and_clears_charging_progress() {
+        let discharging = BatteryPhase::Discharging {
+            percentage: 70,
+            timestamp_secs: 1_000,
+            signature: "kbd:standard".into(),
+        };
+        let unmeasured = BatteryPhase::Charging {
+            progress: ChargingProgress::Unmeasured,
+        };
+        let cases = [
+            (BatteryPhase::Unanchored, BatteryPhase::Unanchored),
+            (discharging.clone(), discharging),
+            (
+                BatteryPhase::Charging {
+                    progress: ChargingProgress::AwaitingLiveStep {
+                        percentage: 40,
+                        timestamp_secs: 1_000,
+                    },
+                },
+                unmeasured.clone(),
+            ),
+            (
+                BatteryPhase::Charging {
+                    progress: ChargingProgress::Live {
+                        percentage: 45,
+                        timestamp_secs: 1_300,
+                        minutes_per_pct: 1.0,
+                    },
+                },
+                unmeasured.clone(),
+            ),
+            (unmeasured.clone(), unmeasured),
+        ];
+        let mut store = TelemetryStore::default();
+        for (n, (persisted, _)) in cases.iter().enumerate() {
+            store.devices.insert(
+                format!("serial:{n}"),
+                DeviceBatteryHistory {
+                    phase: persisted.clone(),
+                    ..DeviceBatteryHistory::default()
+                },
+            );
+        }
+
+        store.reset_persisted_charging_progress();
+
+        for (n, (persisted, expected)) in cases.iter().enumerate() {
+            assert_eq!(
+                &store.devices[&format!("serial:{n}")].phase,
+                expected,
+                "reset of {persisted:?}"
+            );
+        }
     }
 
     #[test]
