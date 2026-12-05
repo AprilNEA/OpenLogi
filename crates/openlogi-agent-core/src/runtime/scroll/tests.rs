@@ -888,6 +888,75 @@ fn windows_ratchet_posts_whole_ticks_from_fractional_reports() {
     );
 }
 
+/// Turn one detent of a high-resolution wheel slowly — fifteen reports of
+/// 1/15 notch, 10 ms apart — and rest. Answers which of the fifteen reports
+/// posted ticks, and the instant after the rest.
+fn hires_detent(
+    engine: &mut MomentumEngine,
+    source: &ScrollSource,
+    mut at: Instant,
+) -> (Vec<usize>, Instant) {
+    const PER_REPORT: f64 = 1.0 / 15.0;
+    let mut posted = Vec::new();
+    for report in 0..15 {
+        let mut frames = Vec::new();
+        engine.wheel_impulse(
+            source.clone(),
+            wheel(0.0, PER_REPORT),
+            PER_REPORT,
+            at,
+            &mut |f| frames.push(f),
+        );
+        if frames.iter().map(in_ticks).sum::<f64>() != 0.0 {
+            posted.push(report);
+        }
+        at += Duration::from_millis(10);
+    }
+    let mut frames = Vec::new();
+    (
+        posted,
+        run_on(engine, at, Duration::from_millis(300), &mut frames),
+    )
+}
+
+/// A free spin's output is scaled, so it leaves an arbitrary fraction of a
+/// tick behind. Carried on, it posted every later ratchet tick part-way
+/// through its detent instead of as the detent clicked. Once the wheel
+/// rests in a detent, the count starts afresh.
+#[test]
+fn windows_ticks_land_on_the_click_again_after_a_free_spin() {
+    for finger_stop in [false, true] {
+        let mut engine = momentum_engine();
+        engine.report_driven_momentum = true;
+        let source = hidpp_source("mouse", 1);
+        let mut frames = Vec::new();
+        let spun = drive_wheel(
+            &mut engine,
+            &source,
+            Instant::now(),
+            |t| {
+                if finger_stop {
+                    200.0
+                } else {
+                    (200.0 - 330.0 * t).max(4.0)
+                }
+            },
+            Duration::from_millis(if finger_stop { 400 } else { 700 }),
+            &mut frames,
+        );
+        let mut at = run_on(&mut engine, spun, Duration::from_millis(600), &mut frames);
+        for detent in 0..3 {
+            let (posted, rested) = hires_detent(&mut engine, &source, at);
+            assert_eq!(
+                posted,
+                [14],
+                "finger_stop={finger_stop} detent {detent}: ticks posted on reports {posted:?}"
+            );
+            at = rested;
+        }
+    }
+}
+
 #[test]
 fn ratchet_wheel_scrolling_eases_as_before() {
     let mut engine = momentum_engine();

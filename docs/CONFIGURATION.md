@@ -93,7 +93,7 @@ optional physical device key.
     the default
   - `glide_shape`: `sharp` (`p` ½), `linear` (1), `smooth` (2, default) or
     `floaty` (4)
-  - `max_glide_speed`, `2000` through `15000` px/s (default `8000`): the fastest
+  - `max_glide_speed`, `2000` through `40000` px/s (default `8000`): the fastest
     one spin glides
   - `glide_ms`, `150` through `1200` (default `400`): the glide's time constant
     τ
