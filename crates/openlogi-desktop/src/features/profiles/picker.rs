@@ -44,6 +44,7 @@ pub(super) fn add_app_popover(
         .appearance(false)
         .trigger(
             control_button(format!("{id_base}:add-app-profile"))
+                .debug_selector(move || format!("{id_base}:add-app"))
                 .outline()
                 .icon(IconName::Plus)
                 .label(tr!("profiles.add_app")),
@@ -283,36 +284,40 @@ fn application_row(
 ) -> gpui::Div {
     let app = choice.app.clone();
     let aria_label = format!("{}: {}", choice.name, choice.app);
-    div().h(px(APP_ROW_H)).child(
-        MenuRow::new(format!("{id_base}:catalog-app:{}", choice.app))
-            .role(Role::MenuItem)
-            .aria_label(aria_label)
-            .child(
-                h_flex()
-                    .min_w_0()
-                    .items_center()
-                    .gap_2()
-                    .child(application_mark(icon, &choice.name, ROW_ICON_EDGE, pal))
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .child(div().truncate().text_body().child(choice.name))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_caption()
-                                    .text_color(pal.text_muted)
-                                    .child(choice.app),
-                            ),
-                    ),
-            )
-            .on_click(move |_event, window, cx| {
-                actions.select(Some(app.clone()), cx);
-                if let Some(popover) = popover.upgrade() {
-                    popover.update(cx, |state, cx| state.dismiss(window, cx));
-                }
-            }),
-    )
+    let selector = format!("{id_base}:app:{}", choice.app);
+    div()
+        .h(px(APP_ROW_H))
+        .debug_selector(move || selector)
+        .child(
+            MenuRow::new(format!("{id_base}:catalog-app:{}", choice.app))
+                .role(Role::MenuItem)
+                .aria_label(aria_label)
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap_2()
+                        .child(application_mark(icon, &choice.name, ROW_ICON_EDGE, pal))
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .child(div().truncate().text_body().child(choice.name))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_caption()
+                                        .text_color(pal.text_muted)
+                                        .child(choice.app),
+                                ),
+                        ),
+                )
+                .on_click(move |_event, window, cx| {
+                    actions.select(Some(app.clone()), window, cx);
+                    if let Some(popover) = popover.upgrade() {
+                        popover.update(cx, |state, cx| state.dismiss(window, cx));
+                    }
+                }),
+        )
 }
 
 fn catalog_message(message: gpui::SharedString, pal: Palette) -> impl IntoElement {

@@ -196,6 +196,8 @@ pub struct SharedHandles {
     /// Precision mode of the mice whose speed `0x2205` scales, and the order
     /// of every path's pointer-speed writes.
     pointer_speeds: Arc<PointerSpeeds>,
+    /// The dictation toggle the action runtime reads per press.
+    dictation_toggle: crate::runtime::SharedDictationToggle,
     /// Orders every path's press-force writes per force-sensing device.
     force_sensing_order: WriteOrder,
     /// Orders the GUI's sidetone writes per headset.
@@ -386,6 +388,12 @@ impl SharedHandles {
                 |c| async move { openlogi_hid::get_report_rate_info_on(&c).await },
             )
             .await
+    }
+
+    /// The dictation toggle the action runtime reads.
+    #[must_use]
+    pub fn dictation_toggle(&self) -> crate::runtime::SharedDictationToggle {
+        Arc::clone(&self.dictation_toggle)
     }
 
     /// The precision-mode state the action runtime toggles.
@@ -922,6 +930,7 @@ impl Orchestrator {
             fn_lock_order: WriteOrder::default(),
             report_rate_order: WriteOrder::default(),
             pointer_speeds: Arc::default(),
+            dictation_toggle: Arc::new(RwLock::new(config.app_settings.dictation_toggle.clone())),
             force_sensing_order: WriteOrder::default(),
             sidetone_order: WriteOrder::default(),
             backlight_order: WriteOrder::default(),
@@ -2420,6 +2429,11 @@ impl Orchestrator {
             self.config.app_settings.vertical_scroll_sensitivity,
         );
         openlogi_inject::set_desktop_switch(desktop_switch(&self.config.app_settings));
+        self.shared
+            .dictation_toggle
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone_from(&self.config.app_settings.dictation_toggle);
         self.observable
             .set_launch_at_login(self.config.app_settings.launch_at_login);
         let retained_overrides: HashSet<String> = self

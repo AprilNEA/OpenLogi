@@ -39,6 +39,9 @@ pub use openlogi_core::binding::ButtonId;
 pub use openlogi_core::config::KeyModifiers;
 pub use openlogi_core::scroll::ScrollDelta;
 
+mod microphone;
+pub use microphone::{focus_window, foreground_window_of, recording_applications, top_window_of};
+
 mod pointer;
 pub use pointer::{
     PointerContext, PointerTarget, pointer_context, pointer_context_supported,

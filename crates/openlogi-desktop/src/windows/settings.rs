@@ -56,6 +56,7 @@ mod assets;
 // that surfaces it is macOS-only.
 #[cfg(target_os = "macos")]
 mod diagnostics;
+mod dictation;
 mod general;
 mod language;
 // Windows needs no privacy grants — the WH_MOUSE_LL hook and raw HID access
@@ -132,6 +133,8 @@ pub struct SettingsView {
     vertical_scroll_sensitivity: CommitSlider<VerticalScrollSensitivity>,
     /// The General page's momentum-scrolling card: the app-wide default.
     momentum_panel: Entity<MomentumPanel>,
+    /// The General page's dictation-toggle card.
+    dictation_panel: Entity<dictation::DictationPanel>,
     /// Shared app-wide updater, surfaced on the Updates page. A launch-time
     /// check result is already visible when the window opens.
     updater: Entity<Updater>,
@@ -208,7 +211,6 @@ impl SettingsView {
 
         let thumbwheel_sensitivity = Self::thumbwheel_sensitivity_slider(cx);
         let vertical_scroll_sensitivity = Self::vertical_scroll_sensitivity_slider(cx);
-        let momentum_panel = cx.new(|cx| MomentumPanel::new(MomentumScope::General, cx));
 
         // Poll the agent's live event monitor while this window is open. The task
         // is held in the view, so closing Settings drops it, polling stops, and
@@ -252,7 +254,8 @@ impl SettingsView {
             asset_source_select,
             thumbwheel_sensitivity,
             vertical_scroll_sensitivity,
-            momentum_panel,
+            momentum_panel: cx.new(|cx| MomentumPanel::new(MomentumScope::General, cx)),
+            dictation_panel: cx.new(|cx| dictation::DictationPanel::new(window, cx)),
             updater,
             updater_obs,
             copied: false,
@@ -490,6 +493,7 @@ impl Render for SettingsView {
                     thumbwheel: self.thumbwheel_sensitivity.slider().clone(),
                 },
                 self.momentum_panel.clone(),
+                self.dictation_panel.clone(),
                 self.registration_status,
             ))
             .page(updates::updates_page(self.updater.clone()));

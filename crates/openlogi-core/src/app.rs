@@ -133,6 +133,50 @@ fn entry_for<V>(
     })
 }
 
+/// The prefix of a Windows `exe:<filename>` profile key.
+const EXECUTABLE_KEY_PREFIX: &str = "exe:";
+
+/// The lower-case file name of the executable `app` names: a Windows
+/// executable path, or an `exe:<filename>` profile key. `None` for any other
+/// identifier.
+#[must_use]
+pub fn executable_name(app: &str) -> Option<String> {
+    if let Some(name) = app.strip_prefix(EXECUTABLE_KEY_PREFIX) {
+        return Some(name.to_ascii_lowercase());
+    }
+    executable_selector(app).map(|selector| selector[EXECUTABLE_KEY_PREFIX.len()..].to_owned())
+}
+
+/// The key a new profile for the executable file `exe` is saved under, the
+/// one that follows it whatever directory it runs from.
+#[must_use]
+pub fn executable_profile_key(exe: &str) -> String {
+    format!("exe:{}", exe.to_ascii_lowercase())
+}
+
+/// The keys among `keys` whose profile applies to the executable file `exe`
+/// (lower case) whatever directory it runs from: a path key of that file, its
+/// `exe:` key, and the `app:<alias>` key of an alias listing either. A path
+/// key is matched ahead of the others for the installation it names, so an
+/// editor that writes for the application writes every one of them.
+#[must_use]
+pub fn executable_profile_keys<'a>(
+    keys: impl IntoIterator<Item = &'a str>,
+    aliases: &AppAliases,
+    exe: &str,
+) -> Vec<&'a str> {
+    let alias_keys: Vec<String> = aliases
+        .claiming_executable(AppPlatform::CURRENT, exe)
+        .map(AppAliasName::profile_key)
+        .collect();
+    keys.into_iter()
+        .filter(|key| {
+            executable_name(key).as_deref() == Some(exe)
+                || alias_keys.iter().any(|alias| alias == key)
+        })
+        .collect()
+}
+
 /// The `exe:<filename>` selector of a Windows executable path, or `None` for
 /// an identifier that names no executable.
 fn executable_selector(app: &str) -> Option<String> {
@@ -140,12 +184,45 @@ fn executable_selector(app: &str) -> Option<String> {
     Path::new(executable_name)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-        .then(|| format!("exe:{}", executable_name.to_ascii_lowercase()))
+        .then(|| executable_profile_key(executable_name))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_executable_is_known_by_its_file_name_in_any_profile_key() {
+        assert_eq!(
+            executable_name(r"C:\Apps\Claude.exe").as_deref(),
+            Some("claude.exe")
+        );
+        assert_eq!(
+            executable_name("exe:Handy.exe").as_deref(),
+            Some("handy.exe")
+        );
+        assert_eq!(executable_name("com.apple.Safari"), None);
+        assert_eq!(executable_profile_key("Claude.exe"), "exe:claude.exe");
+        let table = aliases(
+            "[apps.claude]\nwindows = [\"exe:claude.exe\"]\n[apps.other]\nwindows = [\"exe:other.exe\"]\n",
+        );
+        let keys = [
+            r"c:\apps\claude.exe",
+            "exe:claude.exe",
+            "app:claude",
+            "app:other",
+            r"c:\apps\claude-dev.exe",
+        ];
+        // The alias lists a Windows identifier, so only Windows reads it.
+        let mut expected = vec![r"c:\apps\claude.exe", "exe:claude.exe"];
+        if AppPlatform::CURRENT == AppPlatform::Windows {
+            expected.push("app:claude");
+        }
+        assert_eq!(
+            executable_profile_keys(keys, &table, "claude.exe"),
+            expected
+        );
+    }
 
     fn overlays(keys: &[&str]) -> BTreeMap<String, &'static str> {
         keys.iter()
