@@ -2229,6 +2229,96 @@ mod tests {
     }
 
     #[test]
+    fn charging_with_unrelated_settings_revision_invalidates_discharge_anchor() {
+        let _lock = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        let battery = |percentage, status| BatteryInfo {
+            percentage: Some(percentage),
+            level: BatteryLevel::Good,
+            status,
+        };
+        let keyboard_caps = measured_keyboard_caps();
+        let mouse_caps = measured_mouse_lighting_caps();
+        let mut state = test_state_with_devices(vec![
+            mx_keys_mini_device(
+                Some(keyboard_caps),
+                Some(battery(80, BatteryStatus::Discharging)),
+            ),
+            gaming_mouse_device(
+                Some(mouse_caps),
+                Some(battery(60, BatteryStatus::Discharging)),
+            ),
+        ]);
+        let record_of = |state: &AppState, kind: DeviceKind| {
+            state
+                .devices()
+                .iter()
+                .find(|record| record.kind == kind)
+                .cloned()
+                .expect("device listed")
+        };
+        let keyboard = record_of(&state, DeviceKind::Keyboard);
+        let mouse = record_of(&state, DeviceKind::Mouse);
+        state.device_reads_mut().set_backlight_load_for_test(
+            keyboard.device_key(),
+            crate::state::BacklightLoad::Ready(Arc::new(manual_backlight(4, 15))),
+        );
+        // Anchors old enough that a reading taken now would re-anchor them.
+        let t0 = 1_000_000_000;
+        observe_state_telemetry_at(&mut state, t0);
+        let (_, keyboard_sig, _) = nominal_profile_for_device(&state, &keyboard)
+            .expect("measured capabilities select a profile");
+        let keyboard_anchor = BatteryPhase::Discharging {
+            percentage: 80,
+            timestamp_secs: t0,
+            signature: keyboard_sig,
+        };
+        assert_eq!(
+            state.battery_telemetry().phase_for(&keyboard.config_key),
+            Some(&keyboard_anchor)
+        );
+        assert!(matches!(
+            state.battery_telemetry().phase_for(&mouse.config_key),
+            Some(BatteryPhase::Discharging { percentage: 60, .. })
+        ));
+
+        // One snapshot: the mouse, which has no backlight or report-rate read,
+        // starts charging beside a DPI revision, and the keyboard's revision
+        // restarts its backlight read.
+        let mut revised_keyboard = mx_keys_mini_device(
+            Some(keyboard_caps),
+            Some(battery(75, BatteryStatus::Discharging)),
+        );
+        revised_keyboard.settings_revision = 1;
+        let mut revised_mouse =
+            gaming_mouse_device(Some(mouse_caps), Some(battery(60, BatteryStatus::Charging)));
+        revised_mouse.settings_revision = 1;
+        let inventory = DeviceInventory {
+            receiver: ReceiverInfo {
+                name: "Logi Bolt Receiver".into(),
+                vendor_id: 0x046d,
+                product_id: 0xc548,
+                unique_id: Some("bolt-1".into()),
+            },
+            paired: vec![revised_keyboard, revised_mouse],
+        };
+        let _ = state.refresh_inventories(&[inventory], &[], &AssetResolver::new(), &[]);
+
+        assert!(
+            matches!(
+                state.battery_telemetry().phase_for(&mouse.config_key),
+                Some(BatteryPhase::Charging { .. })
+            ),
+            "a charge reported with a settings revision must end the discharge interval"
+        );
+        assert_eq!(
+            state.battery_telemetry().phase_for(&keyboard.config_key),
+            Some(&keyboard_anchor),
+            "only the keyboard, whose backlight read restarted, waits for its answer"
+        );
+    }
+
+    #[test]
     fn automatic_brightness_sensor_changes_preserve_learning_window() {
         let _lock = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");

@@ -247,9 +247,11 @@ impl AppState {
         // tracks the now-current device rather than the old one.
         self.pointer.dpi = self.dpi_for_current();
         self.refresh_binding_projections();
-        settings_moved
-            .is_empty()
-            .then(|| self.observe_battery_telemetry());
+        // Every accepted snapshot is observed: a charge must reach the learner
+        // even when it arrives with a settings revision. A device whose power
+        // read the revision restarted is withheld on its own, by
+        // `device_has_pending_power_read`, until that read answers.
+        self.observe_battery_telemetry();
         // Display state only — the agent runs its own inventory watcher and
         // rebuilds the live binding/DPI maps itself.
         StateEvent::InventoryChanged.into()
