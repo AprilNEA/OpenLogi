@@ -135,6 +135,20 @@ static INVERT_SCROLL: AtomicBool = AtomicBool::new(false);
 /// sees, so a replayed impulse follows it too (#2291).
 pub const SOFTWARE_SCROLL_INVERSION: bool = !cfg!(target_os = "windows");
 
+/// Whether this platform's wheel input may be left reading a Logitech wheel
+/// in native `0x2121` high resolution.
+///
+/// In high resolution the wheel sends its multiplier's worth of reports per
+/// ratchet step. Windows has no part in that switch and reads every report as
+/// whole notches: one step of an MX Master 4S reached Raw Input as six
+/// reports summing 1560 units, thirteen notches. This hook only sees
+/// `WM_MOUSEWHEEL`, so scaling there cannot reach a game reading Raw Input, and
+/// a game counting messages scrolls once per report whatever their size.
+/// There the native wheel stays in standard resolution, and finer movement
+/// comes from diverting the wheel, whose reports the agent divides by the
+/// multiplier itself. Linux and macOS keep the native mode they are given.
+pub const NATIVE_HIGH_RESOLUTION_WHEEL: bool = !cfg!(target_os = "windows");
+
 /// Turn software scroll inversion on or off for the captured pointers.
 ///
 /// Takes effect on the next scroll event; no restart of the hook is needed.
