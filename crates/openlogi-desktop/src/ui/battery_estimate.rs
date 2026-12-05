@@ -341,13 +341,19 @@ impl BatteryTelemetry {
     /// `sync_all`, and `rename`. Retains `dirty = true` on failure so the next
     /// observation retries.
     pub fn flush(&mut self) {
+        self.flush_staged_at(staged_telemetry_path);
+    }
+
+    /// [`Self::flush`] through the staging file `staging_for` names for the
+    /// telemetry path, so a test can hand it one that cannot be written.
+    fn flush_staged_at(&mut self, staging_for: impl FnOnce(&Path) -> PathBuf) {
         if !self.dirty {
             return;
         }
         let Some(path) = self.path.as_deref() else {
             return;
         };
-        match write_telemetry_atomic(path, &self.store) {
+        match write_telemetry_atomic(path, &staging_for(path), &self.store) {
             Ok(()) => {
                 self.dirty = false;
             }
@@ -691,38 +697,32 @@ static TELEMETRY_STAGED_SEQ: AtomicU32 = AtomicU32::new(0);
 
 fn staged_telemetry_path(path: &Path) -> PathBuf {
     let seq = TELEMETRY_STAGED_SEQ.fetch_add(1, Ordering::Relaxed);
-    next_staged_telemetry_path_for_seq(path, seq)
-}
-
-fn next_staged_telemetry_path_for_seq(path: &Path, seq: u32) -> PathBuf {
     let mut staged = path.as_os_str().to_owned();
     staged.push(format!(".{}-{seq}.tmp", std::process::id()));
     PathBuf::from(staged)
 }
 
-#[cfg(test)]
-fn peek_staged_telemetry_path(path: &Path) -> PathBuf {
-    let seq = TELEMETRY_STAGED_SEQ.load(Ordering::Relaxed);
-    next_staged_telemetry_path_for_seq(path, seq)
-}
-
-fn write_telemetry_atomic(path: &Path, store: &TelemetryStore) -> std::io::Result<()> {
+/// Write `store` to `staging`, sync it, then rename it over `path`.
+fn write_telemetry_atomic(
+    path: &Path,
+    staging: &Path,
+    store: &TelemetryStore,
+) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_vec_pretty(store).map_err(std::io::Error::other)?;
-    let staging = staged_telemetry_path(path);
     let written = (|| -> std::io::Result<()> {
-        let mut file = File::create(&staging)?;
+        let mut file = File::create(staging)?;
         file.write_all(&json)?;
         file.sync_all()
     })();
     if let Err(err) = written {
-        let _ = fs::remove_file(&staging);
+        let _ = fs::remove_file(staging);
         return Err(err);
     }
-    if let Err(err) = fs::rename(&staging, path) {
-        let _ = fs::remove_file(&staging);
+    if let Err(err) = fs::rename(staging, path) {
+        let _ = fs::remove_file(staging);
         return Err(err);
     }
     Ok(())
@@ -1412,10 +1412,7 @@ fn telemetry_path() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
-
-    /// Serializes telemetry persistence tests that share `TELEMETRY_STAGED_SEQ`.
-    static TELEMETRY_PERSISTENCE_TEST_LOCK: Mutex<()> = Mutex::new(());
+    use std::sync::{Arc, Barrier};
 
     use openlogi_core::config::Config;
     use openlogi_core::device::{
@@ -1430,8 +1427,7 @@ mod tests {
     use super::{
         BatteryPhase, BatteryTelemetry, ChargingProgress, EstimatePhase, MAX_LEARN_WINDOW_SECS,
         MIN_HEALTH_DROP_PCT, MIN_HEALTH_SAMPLES, MIN_LEARN_WINDOW_SECS, estimate_for_device,
-        nominal_profile_for_device, observe_state_telemetry_at, peek_staged_telemetry_path,
-        staged_telemetry_path,
+        nominal_profile_for_device, observe_state_telemetry_at, staged_telemetry_path,
     };
     use crate::services::assets::AssetResolver;
     use crate::services::i18n::LOCALE_LOCK;
@@ -1959,7 +1955,6 @@ mod tests {
 
     #[test]
     fn atomic_persistence_retains_dirty_on_failure_and_recovers() {
-        let _seq_lock = TELEMETRY_PERSISTENCE_TEST_LOCK.lock().unwrap();
         let temp_dir =
             std::env::temp_dir().join(format!("openlogi-battery-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp_dir);
@@ -2004,10 +1999,10 @@ mod tests {
         assert!(!telemetry.is_dirty());
         assert!(file_path.exists());
 
-        // 2. Simulate an interrupted previous staging write left behind plus a failed save
-        // on the next per-call staging path (block the path the imminent flush will use).
+        // 2. Simulate an interrupted previous staging write left behind, then a save
+        // whose staging path cannot be written (a directory stands in its place).
         std::fs::write(&stage_a, b"{\"devices\": {\"serial:test\": ").unwrap();
-        let blocked_staging = peek_staged_telemetry_path(&file_path);
+        let blocked_staging = temp_dir.join("blocked-staging");
         std::fs::create_dir_all(&blocked_staging).unwrap();
 
         let battery_65 = BatteryInfo {
@@ -2027,7 +2022,7 @@ mod tests {
 
         // Flush fails on the blocked staging path -> dirty remains true AND the previous
         // readable history on disk (75% @ t=4600, 1 sample) is preserved intact!
-        telemetry.flush();
+        telemetry.flush_staged_at(|_| blocked_staging.clone());
         assert!(
             telemetry.is_dirty(),
             "dirty flag must remain true when atomic write fails"
@@ -2044,8 +2039,8 @@ mod tests {
         );
         assert_eq!(preserved.query("serial:test", "kbd:standard").2, 1);
 
-        // 3. Subsequent flush uses the next per-call staging file (`next_seq + 1`), so it
-        // succeeds automatically even without removing `blocked_staging`, and clears dirty!
+        // 3. The next flush stages through its own per-call file, so it succeeds
+        // without removing `blocked_staging`, and clears dirty.
         telemetry.flush();
         assert!(!telemetry.is_dirty());
 
@@ -2060,6 +2055,67 @@ mod tests {
         );
         assert_eq!(reloaded.query("serial:test", "kbd:standard").2, 2);
 
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn failed_save_is_isolated_from_parallel_saves() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("openlogi-battery-parallel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let blocked_staging = temp_dir.join("blocked-staging");
+        std::fs::create_dir_all(&blocked_staging).unwrap();
+        let battery = BatteryInfo {
+            percentage: Some(60),
+            level: BatteryLevel::Good,
+            status: BatteryStatus::Discharging,
+        };
+        let dirty_telemetry = |name: &str| {
+            let mut telemetry = BatteryTelemetry::with_path(temp_dir.join(name));
+            telemetry.observe_device(
+                "serial:test",
+                true,
+                Some(&battery),
+                Some("kbd:standard"),
+                2880,
+                1_000,
+            );
+            assert!(telemetry.is_dirty());
+            telemetry
+        };
+        let start = Barrier::new(2);
+
+        // Saves on another thread draw staging numbers while the blocked save runs.
+        let (failed_dirty, saved_clean) = std::thread::scope(|scope| {
+            let failing = scope.spawn(|| {
+                let mut telemetry = dirty_telemetry("failing.json");
+                start.wait();
+                telemetry.flush_staged_at(|_| blocked_staging.clone());
+                telemetry.is_dirty()
+            });
+            let saving = scope.spawn(|| {
+                let mut saves: Vec<_> = (0..8)
+                    .map(|n| dirty_telemetry(&format!("saving-{n}.json")))
+                    .collect();
+                start.wait();
+                for telemetry in &mut saves {
+                    telemetry.flush();
+                }
+                saves.iter().all(|telemetry| !telemetry.is_dirty())
+            });
+            (failing.join().unwrap(), saving.join().unwrap())
+        });
+
+        assert!(
+            failed_dirty,
+            "the save given a blocked staging path stays dirty"
+        );
+        assert!(
+            !temp_dir.join("failing.json").exists(),
+            "a failed save writes nothing"
+        );
+        assert!(saved_clean, "saves running beside it all land");
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
@@ -3002,7 +3058,6 @@ mod tests {
 
     #[test]
     fn restart_requires_fresh_live_charge_step() {
-        let _seq_lock = TELEMETRY_PERSISTENCE_TEST_LOCK.lock().unwrap();
         let _lock = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
 
