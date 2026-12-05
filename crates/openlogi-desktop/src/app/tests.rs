@@ -534,20 +534,14 @@ fn connection_icon_matches_route() {
         ),
         ConnectionGlyph::Cable
     );
-    // An all-false table is "unknown", not "wired".
+    // An all-false table is a 0x0003 v0 snapshot: no transport bits at all.
+    // On a live direct route that is an old wired product (the G302), so it
+    // reads as a cable rather than Bluetooth. See
+    // `connection_icon_reads_an_all_false_transport_table_as_a_live_cable`.
     let direct_unknown_pid = DeviceRoute::Direct {
         vendor_id: 0x046d,
-        product_id: 0xffff,
+        product_id: 0xc07f,
     };
-    assert_eq!(
-        connection_glyph(
-            Some(&direct_unknown_pid),
-            None,
-            Some(&model_with_pids(DeviceTransports::default(), &[])),
-            None
-        ),
-        ConnectionGlyph::Bluetooth
-    );
     // Product id doesn't match a live slot (stale/unknown info): falls back
     // to guessing from the static flags, same as before this fix.
     assert_eq!(
@@ -576,6 +570,28 @@ fn connection_icon_matches_route() {
     // No route and no model information means the default icon.
     assert_eq!(
         connection_glyph(None, None, None, None),
+        ConnectionGlyph::Unknown
+    );
+}
+
+#[test]
+fn connection_icon_reads_an_all_false_transport_table_as_a_live_cable() {
+    let direct = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0xc07f,
+    };
+    let v0_model = model_with_pids(DeviceTransports::default(), &[]);
+    // A 0x0003 v0 snapshot reports no transport bits at all. On a live direct
+    // route that is an old wired product (the G302), so it reads as a cable
+    // rather than Bluetooth.
+    assert_eq!(
+        connection_glyph(Some(&direct), None, Some(&v0_model), None),
+        ConnectionGlyph::Cable
+    );
+    // The same table without a live route stays neutral: radio capabilities
+    // of an offline model do not identify a connection.
+    assert_eq!(
+        connection_glyph(None, None, Some(&v0_model), None),
         ConnectionGlyph::Unknown
     );
 }
