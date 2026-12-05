@@ -607,13 +607,24 @@ mod tests {
     /// minute; each leaked its `HICON` (one USER object, three GDI bitmaps)
     /// until the agent hit the 10,000-object GDI cap and could no longer draw
     /// its icon or menu.
+    ///
+    /// Every round must hand the shell the icon decoded from the embedded
+    /// PNG: the shared stock fallback is never destroyed, so rounds that fell
+    /// back to it would pass with the cleanup removed.
     #[test]
     fn re_adding_the_icon_leaks_no_gui_objects() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IDI_APPLICATION, LoadIconW};
         const ROUNDS: u32 = 2_000;
         // Objects other test threads may create meanwhile. The leak was
         // ROUNDS USER and 3 × ROUNDS GDI objects, far outside this.
         const SLACK: u32 = 16;
-        let add = || add_icon_with(std::ptr::null_mut(), |nid| !nid.hIcon.is_null());
+        // SAFETY: loading a stock system icon, as the fallback does.
+        let stock = unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) };
+        let add = || {
+            add_icon_with(std::ptr::null_mut(), |nid| {
+                !nid.hIcon.is_null() && nid.hIcon != stock
+            })
+        };
         // The first icons pull in one-time state: this thread becoming a GUI
         // thread, the decoder, the theme lookup.
         for _ in 0..8 {
