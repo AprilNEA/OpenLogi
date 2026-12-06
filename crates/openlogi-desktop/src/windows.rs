@@ -94,6 +94,21 @@ impl WindowFit {
     }
 }
 
+impl WindowFit {
+    /// The size floor computed for the target display.
+    pub const fn min_size(&self) -> Size<Pixels> {
+        self.min_size
+    }
+
+    /// Build a window's options with its remembered frame. The caller has
+    /// already clamped `saved` into a visible display work area.
+    pub fn with_saved_frame(self, saved: Bounds<Pixels>) -> WindowOptions {
+        let mut options = WindowOptions::from(self);
+        options.window_bounds = Some(WindowBounds::Windowed(saved));
+        options
+    }
+}
+
 impl From<WindowFit> for WindowOptions {
     fn from(fit: WindowFit) -> Self {
         Self {
@@ -112,6 +127,7 @@ pub struct WindowRegistry {
     /// it back after the user closes it while the app keeps running in the
     /// background (mouse hook + watchers).
     pub main: Option<WindowHandle<Root>>,
+    pub(crate) last_saved_main_frame: Option<main_window::WindowState>,
     pub settings: Option<WindowHandle<Root>>,
     pub add_device: Option<WindowHandle<Root>>,
     pub flow: Option<WindowHandle<Root>>,
