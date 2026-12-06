@@ -6,6 +6,12 @@ OpenLogi stores settings as plain TOML. The GUI and agent read the same file:
   `~/.config/openlogi/config.toml`)
 - Windows: `%USERPROFILE%\.config\openlogi\config.toml`
 
+Alongside `config.toml`, the settings window saves its last normal position and
+size to `window-state.json` (macOS, Windows, and Linux X11; clamped to the
+matching or primary display's work area, while maximized/fullscreen windows
+keep the last normal frame). On GNOME Wayland, the companion extension stores
+that placement in `gnome-window-state.json`.
+
 The complete, tested example is [config.example.toml](config.example.toml).
 Copy only the sections you need and replace its example physical device keys
 with keys already written by OpenLogi for your devices.

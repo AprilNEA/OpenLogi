@@ -6,9 +6,15 @@
 //! duplicate — and a window closed while the app kept running in the menu bar
 //! can be brought back.
 
-use gpui::{App, AppContext as _, Context, Pixels, Size, Styled as _, WindowOptions, px};
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    App, AppContext as _, Bounds, Context, Pixels, Point, Size, Styled as _, Window, WindowBounds,
+    WindowOptions, px,
+};
 use gpui_kit::component::{ActiveTheme as _, Root};
 use openlogi_core::brand::APP_ID;
+use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::app::AppView;
@@ -31,9 +37,205 @@ pub(super) const MIN_SIZE: Size<Pixels> = Size {
     height: px(680.),
 };
 
-fn window_options(cx: &mut App) -> WindowOptions {
+/// The main window's last frame, beside the config file.
+const STATE_FILE: &str = "window-state.json";
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct WindowState {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+impl WindowState {
+    fn is_valid(self) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.width.is_finite()
+            && self.height.is_finite()
+            && self.width > 0.
+            && self.height > 0.
+    }
+
+    fn from_bounds(bounds: Bounds<Pixels>) -> Option<Self> {
+        let state = Self {
+            x: f32::from(bounds.origin.x),
+            y: f32::from(bounds.origin.y),
+            width: f32::from(bounds.size.width),
+            height: f32::from(bounds.size.height),
+        };
+        state.is_valid().then_some(state)
+    }
+
+    fn parse(encoded: &str) -> Option<Self> {
+        let state: Self = serde_json::from_str(encoded).ok()?;
+        state.is_valid().then_some(state)
+    }
+}
+
+/// Wayland lets the compositor place a toplevel; the GNOME extension owns that
+/// session's placement. Everywhere else the app can restore its own frame.
+/// Tests skip disk I/O so they never read or overwrite a developer's saved
+/// window state.
+fn persistence_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        !cfg!(test) && gpui::guess_compositor() != "Wayland"
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        !cfg!(test)
+    }
+}
+
+fn state_path() -> Option<PathBuf> {
+    openlogi_core::paths::config_dir()
+        .ok()
+        .map(|directory| directory.join(STATE_FILE))
+}
+
+fn load_state() -> Option<WindowState> {
+    let path = state_path()?;
+    let body = std::fs::read_to_string(path).ok()?;
+    WindowState::parse(&body)
+}
+
+fn save_state_to(path: &Path, state: WindowState) -> bool {
+    if let Some(parent) = path.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        warn!(path = %parent.display(), %error, "could not create window state directory");
+        return false;
+    }
+    let body = match serde_json::to_string(&state) {
+        Ok(body) => body,
+        Err(error) => {
+            warn!(%error, "could not serialize the window state");
+            return false;
+        }
+    };
+    if let Err(error) = std::fs::write(path, body) {
+        warn!(path = %path.display(), %error, "could not save the window state");
+        return false;
+    }
+    true
+}
+
+fn target_display_area(
+    state: WindowState,
+    displays: &[Bounds<Pixels>],
+    primary: Option<Bounds<Pixels>>,
+) -> Option<Bounds<Pixels>> {
+    let center = Point::new(
+        px(state.x + state.width / 2.0),
+        px(state.y + state.height / 2.0),
+    );
+    displays
+        .iter()
+        .copied()
+        .find(|area| area.contains(&center))
+        .or(primary)
+}
+
+fn clamp_to_area(
+    state: WindowState,
+    area: Bounds<Pixels>,
+    min_size: Size<Pixels>,
+) -> Bounds<Pixels> {
+    let min_w = f32::from(min_size.width).min(f32::from(area.size.width));
+    let min_h = f32::from(min_size.height).min(f32::from(area.size.height));
+    let size = Size::new(
+        px(state.width.clamp(min_w, f32::from(area.size.width))),
+        px(state.height.clamp(min_h, f32::from(area.size.height))),
+    );
+    let max_x = (f32::from(area.origin.x) + f32::from(area.size.width) - f32::from(size.width))
+        .max(f32::from(area.origin.x));
+    let max_y = (f32::from(area.origin.y) + f32::from(area.size.height) - f32::from(size.height))
+        .max(f32::from(area.origin.y));
+    let origin = Point::new(
+        px(state.x.clamp(f32::from(area.origin.x), max_x)),
+        px(state.y.clamp(f32::from(area.origin.y), max_y)),
+    );
+    Bounds::new(origin, size)
+}
+
+/// The saved frame, clamped into the display that held its center (or the
+/// primary display if that monitor went away) so a monitor change cannot
+/// restore the window off-screen.
+fn saved_bounds(cx: &App, min_size: Size<Pixels>) -> Option<(WindowState, Bounds<Pixels>)> {
+    let state = load_state()?;
+    let displays: Vec<_> = cx
+        .displays()
+        .into_iter()
+        .map(|display| display.visible_bounds())
+        .collect();
+    let primary = cx.primary_display().map(|display| display.visible_bounds());
+    let area = target_display_area(state, &displays, primary)?;
+    Some((state, clamp_to_area(state, area, min_size)))
+}
+
+fn save_if_changed(bounds: Bounds<Pixels>, cx: &mut App) {
+    let Some(state) = WindowState::from_bounds(bounds) else {
+        return;
+    };
+    if cx.default_global::<WindowRegistry>().last_saved_main_frame == Some(state) {
+        return;
+    }
+    let Some(path) = state_path() else {
+        return;
+    };
+    if save_state_to(&path, state) {
+        cx.default_global::<WindowRegistry>().last_saved_main_frame = Some(state);
+    }
+}
+
+fn persist_window_bounds(window: &Window, cx: &mut App) {
+    if !persistence_supported() {
+        return;
+    }
+    // `window_bounds()` carries the platform's own client placement (`Windowed`
+    // only; `Maximized` and `Fullscreen` keep the last normal frame).
+    if let WindowBounds::Windowed(bounds) = window.window_bounds() {
+        save_if_changed(bounds, cx);
+    }
+}
+
+/// Save the live main window's frame if it changed since the last write. Called
+/// once a second by the GUI runtime; closing the window also flushes via
+/// `on_window_should_close`.
+pub fn persist_bounds(cx: &mut App) {
+    if !persistence_supported() {
+        return;
+    }
+    let Some(handle) = cx.default_global::<WindowRegistry>().main else {
+        return;
+    };
+    let Ok(WindowBounds::Windowed(bounds)) =
+        handle.update(cx, |_, window, _| window.window_bounds())
+    else {
+        return;
+    };
+    save_if_changed(bounds, cx);
+}
+
+fn window_options(cx: &App) -> (WindowOptions, Option<WindowState>) {
+    // A fresh window opens at the authored size fitted to this display; a
+    // remembered frame takes precedence, clamped back into a live display.
     let fit = WindowFit::on_primary_display(PREFERRED_SIZE, MIN_SIZE, cx);
-    WindowOptions {
+    let saved = if persistence_supported() {
+        saved_bounds(cx, fit.min_size())
+    } else {
+        None
+    };
+    let (options, seeded) = match saved {
+        Some((loaded, clamped)) => {
+            let seeded = (WindowState::from_bounds(clamped) == Some(loaded)).then_some(loaded);
+            (fit.with_saved_frame(clamped), seeded)
+        }
+        None => (WindowOptions::from(fit), None),
+    };
+    let options = WindowOptions {
         // Advertise a Wayland xdg-toplevel app_id (and X11 WM_CLASS). Without it
         // the window ships no app_id, so GNOME's `get_wm_class()` returns empty
         // and our own `gnome_shell` frontmost backend reports OpenLogi as `None`
@@ -46,8 +248,9 @@ fn window_options(cx: &mut App) -> WindowOptions {
         // fallback is unpainted). Windows: transparent so the top bar carries
         // the window controls. macOS keeps its native titlebar.
         titlebar: Some(main_titlebar_options("OpenLogi")),
-        ..WindowOptions::from(fit)
-    }
+        ..options
+    };
+    (options, seeded)
 }
 
 /// Open the main window — or focus the one already open.
@@ -62,7 +265,10 @@ pub fn open(cx: &mut App) {
         return;
     }
 
-    let options = window_options(cx);
+    let (options, seeded) = window_options(cx);
+    if let Some(state) = seeded {
+        cx.default_global::<WindowRegistry>().last_saved_main_frame = Some(state);
+    }
     let opened = cx.open_window(options, |window, cx| {
         theme::apply_from_settings(Some(window), cx);
 
@@ -72,6 +278,11 @@ pub fn open(cx: &mut App) {
             theme::apply_from_settings(Some(window), cx);
         });
         view.update(cx, |v, _| v.set_appearance_obs(appearance_obs));
+
+        window.on_window_should_close(cx, |window, cx| {
+            persist_window_bounds(window, cx);
+            true
+        });
 
         cx.new(|cx| Root::new(view, window, cx).bg(cx.theme().background))
     });
@@ -110,5 +321,124 @@ pub(crate) fn navigate(cx: &mut App, to: impl FnOnce(&mut AppView, &mut Context<
     });
     if let Err(error) = navigated {
         warn!(%error, "could not navigate the main window");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, size};
+
+    #[test]
+    fn a_saved_frame_is_clamped_to_the_display() {
+        let area = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
+        let state = WindowState {
+            x: 5000.0,
+            y: 5000.0,
+            width: 1240.0,
+            height: 780.0,
+        };
+
+        assert_eq!(
+            clamp_to_area(state, area, MIN_SIZE),
+            Bounds::new(point(px(680.0), px(300.0)), size(px(1240.0), px(780.0)))
+        );
+    }
+
+    #[test]
+    fn a_negative_frame_is_clamped_and_the_minimum_size_is_kept() {
+        let area = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
+        let state = WindowState {
+            x: -50.0,
+            y: -50.0,
+            width: 100.0,
+            height: 100.0,
+        };
+
+        assert_eq!(
+            clamp_to_area(state, area, MIN_SIZE),
+            Bounds::new(point(px(0.0), px(0.0)), size(px(720.0), px(680.0)))
+        );
+    }
+
+    #[test]
+    fn a_saved_frame_larger_than_a_small_display_shrinks_to_fit() {
+        let small_area = Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(680.0)));
+        let state = WindowState {
+            x: 100.0,
+            y: 100.0,
+            width: 1600.0,
+            height: 900.0,
+        };
+
+        assert_eq!(
+            clamp_to_area(state, small_area, MIN_SIZE),
+            Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(680.0)))
+        );
+    }
+
+    #[test]
+    fn target_display_area_picks_matching_monitor_or_falls_back_to_primary() {
+        let primary = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1040.0)));
+        let secondary = Bounds::new(point(px(1920.0), px(0.0)), size(px(2560.0), px(1440.0)));
+        let displays = [primary, secondary];
+
+        let on_secondary = WindowState {
+            x: 2100.0,
+            y: 120.0,
+            width: 1200.0,
+            height: 800.0,
+        };
+        assert_eq!(
+            target_display_area(on_secondary, &displays, Some(primary)),
+            Some(secondary)
+        );
+
+        let disconnected = WindowState {
+            x: -1500.0,
+            y: 100.0,
+            width: 1200.0,
+            height: 800.0,
+        };
+        assert_eq!(
+            target_display_area(disconnected, &displays, Some(primary)),
+            Some(primary)
+        );
+    }
+
+    #[test]
+    fn the_saved_state_roundtrips_and_rejects_invalid_entries() {
+        let state = WindowState {
+            x: 42.5,
+            y: -7.25,
+            width: 1240.0,
+            height: 780.0,
+        };
+        let encoded = serde_json::to_string(&state).unwrap();
+        assert_eq!(WindowState::parse(&encoded), Some(state));
+        assert_eq!(
+            WindowState::parse(r#"{"x":0,"y":0,"width":0,"height":400}"#),
+            None
+        );
+        assert_eq!(
+            WindowState::parse(r#"{"x":0,"y":0,"width":400,"height":-1}"#),
+            None
+        );
+        assert_eq!(WindowState::parse("not json"), None);
+    }
+
+    #[test]
+    fn save_state_to_creates_missing_parent_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("nested").join("openlogi").join(STATE_FILE);
+        let state = WindowState {
+            x: 10.0,
+            y: 20.0,
+            width: 1280.0,
+            height: 820.0,
+        };
+        assert!(save_state_to(&nested, state));
+        let body = std::fs::read_to_string(&nested).unwrap();
+        assert_eq!(WindowState::parse(&body), Some(state));
     }
 }
