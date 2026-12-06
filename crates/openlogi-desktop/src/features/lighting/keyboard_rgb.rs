@@ -370,9 +370,10 @@ impl Render for LightingPanel {
                     Slider::new(self.brightness.slider()).horizontal(),
                 )
                 .value(format!("{brightness}%"), ["100%"])
-                .value_color(theme::percentage_color(BatteryStage::for_percentage(
-                    brightness,
-                ))),
+                .value_color(theme::percentage_color(
+                    BatteryStage::for_percentage(brightness),
+                    pal,
+                )),
             )
     }
 }
