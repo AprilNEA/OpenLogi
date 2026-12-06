@@ -6,11 +6,13 @@
 //! duplicate — and a window closed while the app kept running in the menu bar
 //! can be brought back.
 
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{
     App, AppContext as _, Bounds, Context, Pixels, Point, Size, Styled as _, Window, WindowBounds,
-    WindowOptions, px,
+    WindowOptions, px, size,
 };
 use gpui_kit::component::{ActiveTheme as _, Root};
 use openlogi_core::brand::APP_ID;
@@ -40,6 +42,8 @@ pub(super) const MIN_SIZE: Size<Pixels> = Size {
 /// The main window's last frame, beside the config file.
 const STATE_FILE: &str = "window-state.json";
 
+static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct WindowState {
     x: f32,
@@ -66,6 +70,13 @@ impl WindowState {
             height: f32::from(bounds.size.height),
         };
         state.is_valid().then_some(state)
+    }
+
+    fn to_bounds(self) -> Bounds<Pixels> {
+        Bounds::new(
+            Point::new(px(self.x), px(self.y)),
+            size(px(self.width), px(self.height)),
+        )
     }
 
     fn parse(encoded: &str) -> Option<Self> {
@@ -101,13 +112,42 @@ fn load_state() -> Option<WindowState> {
     WindowState::parse(&body)
 }
 
-fn save_state_to(path: &Path, state: WindowState) -> bool {
-    if let Some(parent) = path.parent()
-        && let Err(error) = std::fs::create_dir_all(parent)
-    {
-        warn!(path = %parent.display(), %error, "could not create window state directory");
-        return false;
+fn staging_path(path: &Path) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(STATE_FILE);
+    let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    path.with_file_name(format!(".{file_name}.{pid}.{seq}.tmp"))
+}
+
+fn write_staged_to(staging: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(staging)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+fn write_staged_with(
+    path: &Path,
+    bytes: &[u8],
+    write_fn: impl FnOnce(&Path, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
     }
+    let staging = staging_path(path);
+    let result = write_fn(&staging, bytes).and_then(|()| std::fs::rename(&staging, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&staging);
+    }
+    result
+}
+
+fn save_state_to(path: &Path, state: WindowState) -> bool {
     let body = match serde_json::to_string(&state) {
         Ok(body) => body,
         Err(error) => {
@@ -115,22 +155,19 @@ fn save_state_to(path: &Path, state: WindowState) -> bool {
             return false;
         }
     };
-    if let Err(error) = std::fs::write(path, body) {
+    if let Err(error) = write_staged_with(path, body.as_bytes(), write_staged_to) {
         warn!(path = %path.display(), %error, "could not save the window state");
         return false;
     }
     true
 }
 
-fn target_display_area(
-    state: WindowState,
+pub(super) fn target_display_area(
+    saved: Bounds<Pixels>,
     displays: &[Bounds<Pixels>],
     primary: Option<Bounds<Pixels>>,
 ) -> Option<Bounds<Pixels>> {
-    let center = Point::new(
-        px(state.x + state.width / 2.0),
-        px(state.y + state.height / 2.0),
-    );
+    let center = saved.center();
     displays
         .iter()
         .copied()
@@ -138,32 +175,10 @@ fn target_display_area(
         .or(primary)
 }
 
-fn clamp_to_area(
-    state: WindowState,
-    area: Bounds<Pixels>,
-    min_size: Size<Pixels>,
-) -> Bounds<Pixels> {
-    let min_w = f32::from(min_size.width).min(f32::from(area.size.width));
-    let min_h = f32::from(min_size.height).min(f32::from(area.size.height));
-    let size = Size::new(
-        px(state.width.clamp(min_w, f32::from(area.size.width))),
-        px(state.height.clamp(min_h, f32::from(area.size.height))),
-    );
-    let max_x = (f32::from(area.origin.x) + f32::from(area.size.width) - f32::from(size.width))
-        .max(f32::from(area.origin.x));
-    let max_y = (f32::from(area.origin.y) + f32::from(area.size.height) - f32::from(size.height))
-        .max(f32::from(area.origin.y));
-    let origin = Point::new(
-        px(state.x.clamp(f32::from(area.origin.x), max_x)),
-        px(state.y.clamp(f32::from(area.origin.y), max_y)),
-    );
-    Bounds::new(origin, size)
-}
-
-/// The saved frame, clamped into the display that held its center (or the
-/// primary display if that monitor went away) so a monitor change cannot
-/// restore the window off-screen.
-fn saved_bounds(cx: &App, min_size: Size<Pixels>) -> Option<(WindowState, Bounds<Pixels>)> {
+/// The saved frame fitted into the display that held its center (or the
+/// primary display if that monitor went away), preserving native frame margins
+/// and deriving the display's `window_min_size`.
+fn saved_fit(cx: &App) -> Option<(WindowState, WindowFit)> {
     let state = load_state()?;
     let displays: Vec<_> = cx
         .displays()
@@ -171,8 +186,9 @@ fn saved_bounds(cx: &App, min_size: Size<Pixels>) -> Option<(WindowState, Bounds
         .map(|display| display.visible_bounds())
         .collect();
     let primary = cx.primary_display().map(|display| display.visible_bounds());
-    let area = target_display_area(state, &displays, primary)?;
-    Some((state, clamp_to_area(state, area, min_size)))
+    let saved = state.to_bounds();
+    let area = target_display_area(saved, &displays, primary)?;
+    Some((state, WindowFit::saved_within(area, saved, MIN_SIZE)))
 }
 
 fn save_if_changed(bounds: Bounds<Pixels>, cx: &mut App) {
@@ -221,19 +237,17 @@ pub fn persist_bounds(cx: &mut App) {
 
 fn window_options(cx: &App) -> (WindowOptions, Option<WindowState>) {
     // A fresh window opens at the authored size fitted to this display; a
-    // remembered frame takes precedence, clamped back into a live display.
-    let fit = WindowFit::on_primary_display(PREFERRED_SIZE, MIN_SIZE, cx);
-    let saved = if persistence_supported() {
-        saved_bounds(cx, fit.min_size())
-    } else {
-        None
-    };
-    let (options, seeded) = match saved {
-        Some((loaded, clamped)) => {
-            let seeded = (WindowState::from_bounds(clamped) == Some(loaded)).then_some(loaded);
-            (fit.with_saved_frame(clamped), seeded)
+    // remembered frame takes precedence, fitted into the selected display's
+    // work area with native frame margins and its matching minimum size.
+    let (fit, seeded) = match persistence_supported().then(|| saved_fit(cx)).flatten() {
+        Some((loaded, fit)) => {
+            let seeded = (WindowState::from_bounds(fit.bounds()) == Some(loaded)).then_some(loaded);
+            (fit, seeded)
         }
-        None => (WindowOptions::from(fit), None),
+        None => (
+            WindowFit::on_primary_display(PREFERRED_SIZE, MIN_SIZE, cx),
+            None,
+        ),
     };
     let options = WindowOptions {
         // Advertise a Wayland xdg-toplevel app_id (and X11 WM_CLASS). Without it
@@ -248,7 +262,7 @@ fn window_options(cx: &App) -> (WindowOptions, Option<WindowState>) {
         // fallback is unpainted). Windows: transparent so the top bar carries
         // the window controls. macOS keeps its native titlebar.
         titlebar: Some(main_titlebar_options("OpenLogi")),
-        ..options
+        ..WindowOptions::from(fit)
     };
     (options, seeded)
 }
@@ -330,7 +344,7 @@ mod tests {
     use gpui::{point, size};
 
     #[test]
-    fn a_saved_frame_is_clamped_to_the_display() {
+    fn a_saved_frame_is_clamped_within_display_margins() {
         let area = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
         let state = WindowState {
             x: 5000.0,
@@ -339,9 +353,10 @@ mod tests {
             height: 780.0,
         };
 
+        let fit = WindowFit::saved_within(area, state.to_bounds(), MIN_SIZE);
         assert_eq!(
-            clamp_to_area(state, area, MIN_SIZE),
-            Bounds::new(point(px(680.0), px(300.0)), size(px(1240.0), px(780.0)))
+            fit.bounds(),
+            Bounds::new(point(px(668.0), px(272.0)), size(px(1240.0), px(780.0)))
         );
     }
 
@@ -355,25 +370,10 @@ mod tests {
             height: 100.0,
         };
 
+        let fit = WindowFit::saved_within(area, state.to_bounds(), MIN_SIZE);
         assert_eq!(
-            clamp_to_area(state, area, MIN_SIZE),
-            Bounds::new(point(px(0.0), px(0.0)), size(px(720.0), px(680.0)))
-        );
-    }
-
-    #[test]
-    fn a_saved_frame_larger_than_a_small_display_shrinks_to_fit() {
-        let small_area = Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(680.0)));
-        let state = WindowState {
-            x: 100.0,
-            y: 100.0,
-            width: 1600.0,
-            height: 900.0,
-        };
-
-        assert_eq!(
-            clamp_to_area(state, small_area, MIN_SIZE),
-            Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(680.0)))
+            fit.bounds(),
+            Bounds::new(point(px(12.0), px(28.0)), size(px(720.0), px(680.0)))
         );
     }
 
@@ -390,7 +390,7 @@ mod tests {
             height: 800.0,
         };
         assert_eq!(
-            target_display_area(on_secondary, &displays, Some(primary)),
+            target_display_area(on_secondary.to_bounds(), &displays, Some(primary)),
             Some(secondary)
         );
 
@@ -401,7 +401,7 @@ mod tests {
             height: 800.0,
         };
         assert_eq!(
-            target_display_area(disconnected, &displays, Some(primary)),
+            target_display_area(disconnected.to_bounds(), &displays, Some(primary)),
             Some(primary)
         );
     }
@@ -440,5 +440,40 @@ mod tests {
         assert!(save_state_to(&nested, state));
         let body = std::fs::read_to_string(&nested).unwrap();
         assert_eq!(WindowState::parse(&body), Some(state));
+    }
+
+    #[test]
+    fn failed_save_preserves_existing_state_and_cleans_staging() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STATE_FILE);
+        let original = WindowState {
+            x: 100.0,
+            y: 200.0,
+            width: 1000.0,
+            height: 700.0,
+        };
+        assert!(save_state_to(&path, original));
+
+        let err = write_staged_with(&path, b"corrupted", |staging, _| {
+            std::fs::write(staging, b"{\"partial\":").unwrap();
+            Err(io::Error::other("simulated disk full"))
+        })
+        .expect_err("failed staging write must surface an error");
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+
+        let body = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(WindowState::parse(&body), Some(original));
+
+        let leftover_tmp = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+            })
+            .count();
+        assert_eq!(leftover_tmp, 0, "staging file must be removed on failure");
     }
 }
