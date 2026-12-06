@@ -160,6 +160,47 @@ fn a_work_area_smaller_than_the_frame_yields_an_empty_size_not_a_negative_one() 
 }
 
 #[test]
+fn a_saved_frame_fits_a_150_percent_full_hd_laptop() {
+    let area = full_hd_at_150();
+    let saved = Bounds::new(point(px(100.), px(100.)), size(px(1600.), px(900.)));
+    let fit = WindowFit::saved_within(area, saved, MIN_SIZE);
+
+    assert!(
+        frame_on_screen(&fit, area),
+        "{fit:?} leaves the saved frame off-screen in {area:?}"
+    );
+    assert_eq!(
+        fit.bounds.size,
+        size(
+            area.size.width - FRAME_ALLOWANCE.width,
+            area.size.height - FRAME_ALLOWANCE.height,
+        )
+    );
+    assert_eq!(fit.min_size.width, MIN_SIZE.width);
+    assert_eq!(fit.min_size.height, fit.bounds.size.height);
+}
+
+#[test]
+fn a_saved_frame_on_a_smaller_secondary_display_uses_its_floor_and_margins() {
+    let primary = work_area(0., 0., 2560., 1400.);
+    let secondary = work_area(2560., 48., 1280., 680.);
+    let saved = Bounds::new(point(px(2700.), px(120.)), size(px(1600.), px(900.)));
+
+    let selected =
+        super::main_window::target_display_area(saved, &[primary, secondary], Some(primary))
+            .expect("secondary display matches saved center");
+    assert_eq!(selected, secondary);
+
+    let fit = WindowFit::saved_within(selected, saved, MIN_SIZE);
+    assert!(
+        frame_on_screen(&fit, secondary),
+        "{fit:?} leaves the saved frame off-screen in {secondary:?}"
+    );
+    assert!(fit.min_size.height < MIN_SIZE.height);
+    assert_eq!(fit.min_size.height, fit.bounds.size.height);
+}
+
+#[test]
 fn every_window_opens_already_named() {
     // gpui sends the Wayland title before the initial commit only when the
     // options carry it. niri resolves a window's `default-*` size rules at

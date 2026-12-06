@@ -95,17 +95,47 @@ impl WindowFit {
 }
 
 impl WindowFit {
-    /// The size floor computed for the target display.
-    pub const fn min_size(&self) -> Size<Pixels> {
-        self.min_size
+    /// The clamped window bounds for this fit.
+    pub(crate) const fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
     }
 
-    /// Build a window's options with its remembered frame. The caller has
-    /// already clamped `saved` into a visible display work area.
-    pub fn with_saved_frame(self, saved: Bounds<Pixels>) -> WindowOptions {
-        let mut options = WindowOptions::from(self);
-        options.window_bounds = Some(WindowBounds::Windowed(saved));
-        options
+    /// Fit a remembered `saved` frame into `work_area` while preserving
+    /// [`FRAME_ALLOWANCE`] margins for the native window chrome and lowering
+    /// `min_size` to what this display can hold.
+    pub(crate) fn saved_within(
+        work_area: Bounds<Pixels>,
+        saved: Bounds<Pixels>,
+        min_size: Size<Pixels>,
+    ) -> Self {
+        let room = Size {
+            width: (work_area.size.width - FRAME_ALLOWANCE.width).max(Pixels::ZERO),
+            height: (work_area.size.height - FRAME_ALLOWANCE.height).max(Pixels::ZERO),
+        };
+        let floor = min_size.min(&room);
+        let size =
+            Size {
+                width: px(f32::from(saved.size.width)
+                    .clamp(f32::from(floor.width), f32::from(room.width))),
+                height: px(f32::from(saved.size.height)
+                    .clamp(f32::from(floor.height), f32::from(room.height))),
+            };
+        let half_w = (FRAME_ALLOWANCE.width / 2.).min(work_area.size.width / 2.);
+        let half_h = (FRAME_ALLOWANCE.height / 2.).min(work_area.size.height / 2.);
+        let min_x = f32::from(work_area.origin.x + half_w);
+        let min_y = f32::from(work_area.origin.y + half_h);
+        let max_x =
+            f32::from(work_area.origin.x + work_area.size.width - half_w - size.width).max(min_x);
+        let max_y =
+            f32::from(work_area.origin.y + work_area.size.height - half_h - size.height).max(min_y);
+        let origin = Point::new(
+            px(f32::from(saved.origin.x).clamp(min_x, max_x)),
+            px(f32::from(saved.origin.y).clamp(min_y, max_y)),
+        );
+        Self {
+            bounds: Bounds::new(origin, size),
+            min_size: floor,
+        }
     }
 }
 

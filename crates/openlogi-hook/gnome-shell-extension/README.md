@@ -28,7 +28,8 @@ client place its own toplevel, so without this the window reopens wherever the
 compositor chooses. Transient OSD surfaces stay out of the window-attention
 notifications and the task list.
 
-No titles, window contents, or input are read, and the extension adds no UI.
+No non-OpenLogi window titles, window contents, or input are read, and the
+extension adds no UI.
 
 ## D-Bus surface
 
