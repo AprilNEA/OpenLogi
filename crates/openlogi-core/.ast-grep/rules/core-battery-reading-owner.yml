@@ -22,11 +22,11 @@ ignores:
 rule:
   any:
     - kind: enum_item
-      regex: '\benum\s+(?:BatteryReading|BatteryTone)\b'
+      regex: '\benum\s+(?:BatteryReading|BatteryTone|ChargeReading)\b'
     - kind: function_item
       has:
         field: name
-        regex: '^is_charging$'
+        regex: '^(?:is_charging|charge_reading)$'
     - kind: match_arm
       all:
         - regex: '^Some\(0\)\s+if\b'

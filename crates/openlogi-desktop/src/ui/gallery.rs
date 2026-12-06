@@ -536,7 +536,10 @@ impl ComponentGallery {
                 .child(
                     SliderRow::new("Brightness", disabled_track(pal))
                         .value("15%", ["100%"])
-                        .value_color(theme::percentage_color(BatteryStage::for_percentage(15)))
+                        .value_color(theme::percentage_color(
+                            BatteryStage::for_percentage(15),
+                            pal,
+                        ))
                         .description(
                             "A charge-like percentage paints the value on the shared \
                              three-stage band.",

@@ -40,14 +40,17 @@ pub const STATUS_OFFLINE: u32 = 0x006b_7280;
 /// Ring color for a device the user disabled ("Manage this device" off).
 pub const STATUS_DISABLED: u32 = 0x00ef_4444;
 
-/// The paint for a measured percentage's three-stage band, so a battery
-/// percentage and a brightness percentage read the same way.
-pub(crate) fn percentage_color(stage: BatteryStage) -> Hsla {
-    match stage {
+/// The paint for a measured percentage's three-stage band, adjusted for
+/// normal text contrast on the active palette's page, card, and muted
+/// control-well surfaces so battery and brightness percentages read the
+/// same way in both light and dark themes.
+pub(crate) fn percentage_color(stage: BatteryStage, pal: Palette) -> Hsla {
+    let base: Hsla = match stage {
         BatteryStage::Healthy => rgb(STATUS_CONNECTED).into(),
         BatteryStage::Mid => rgb(STATUS_CONNECTING).into(),
         BatteryStage::Low => rgb(STATUS_DISABLED).into(),
-    }
+    };
+    legible_tint_on(base, pal.page, &[pal.panel, pal.muted])
 }
 
 /// The paint for a battery reading's shared colour role
@@ -55,9 +58,9 @@ pub(crate) fn percentage_color(stage: BatteryStage) -> Hsla {
 /// text colour a level-only or missing reading keeps.
 pub(crate) fn reading_color(color: BatteryColor, pal: Palette) -> Hsla {
     match color {
-        BatteryColor::Green => percentage_color(BatteryStage::Healthy),
-        BatteryColor::Amber => percentage_color(BatteryStage::Mid),
-        BatteryColor::Red => percentage_color(BatteryStage::Low),
+        BatteryColor::Green => percentage_color(BatteryStage::Healthy, pal),
+        BatteryColor::Amber => percentage_color(BatteryStage::Mid, pal),
+        BatteryColor::Red => percentage_color(BatteryStage::Low, pal),
         BatteryColor::Neutral => pal.text_primary,
     }
 }
@@ -245,16 +248,27 @@ fn accessible_muted_text(muted: Hsla, foreground: Hsla, background: Hsla, surfac
 }
 
 /// `color` with its hue and saturation kept and its lightness moved away from
-/// `background` until it meets [`MIN_TEXT_CONTRAST`] on both surfaces.
-fn legible_tint(color: Hsla, background: Hsla, surface: Hsla) -> Hsla {
+/// `background` until it meets [`MIN_TEXT_CONTRAST`] on `background` and every
+/// surface in `surfaces`.
+fn legible_tint_on(color: Hsla, background: Hsla, surfaces: &[Hsla]) -> Hsla {
+    let meets_contrast = |tint: Hsla| {
+        contrast_ratio(tint, background) >= MIN_TEXT_CONTRAST
+            && surfaces
+                .iter()
+                .all(|&surface| contrast_ratio(tint, surface) >= MIN_TEXT_CONTRAST)
+    };
     let step = if background.l > 0.5 { -0.02 } else { 0.02 };
     let mut tint = color;
-    while minimum_text_contrast(tint, background, surface) < MIN_TEXT_CONTRAST
-        && (0.0..=1.0).contains(&(tint.l + step))
-    {
+    while !meets_contrast(tint) && (0.0..=1.0).contains(&(tint.l + step)) {
         tint.l += step;
     }
     tint
+}
+
+/// `color` with its hue and saturation kept and its lightness moved away from
+/// `background` until it meets [`MIN_TEXT_CONTRAST`] on both surfaces.
+fn legible_tint(color: Hsla, background: Hsla, surface: Hsla) -> Hsla {
+    legible_tint_on(color, background, &[surface])
 }
 
 /// Repair the contrast the active theme leaves too low. Run after every
@@ -897,6 +911,87 @@ mod tests {
                 "{name}: danger text keeps the danger hue"
             );
         }
+    }
+
+    /// Coloured battery readouts and brightness percentages appear as small text
+    /// on the page, on cards, and in muted control wells in both OpenLogi themes,
+    /// so every role must clear normal text contrast while keeping its band hue.
+    #[gpui::test]
+    fn reading_text_meets_contrast_in_both_themes(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_builtin_themes(cx);
+
+            let registry = ThemeRegistry::global(cx);
+            let light = registry
+                .themes()
+                .get(OPENLOGI_LIGHT)
+                .cloned()
+                .expect("OpenLogi Light should be bundled");
+            let dark = registry
+                .themes()
+                .get(OPENLOGI_DARK)
+                .cloned()
+                .expect("OpenLogi Dark should be bundled");
+            {
+                let theme = Theme::global_mut(cx);
+                theme.light_theme = light;
+                theme.dark_theme = dark;
+            }
+
+            for (theme_name, mode) in [
+                (OPENLOGI_LIGHT, ThemeMode::Light),
+                (OPENLOGI_DARK, ThemeMode::Dark),
+            ] {
+                Theme::change(mode, None, cx);
+                normalize_theme_contrast(Theme::global_mut(cx));
+                let pal = palette(cx);
+
+                for role in [
+                    BatteryColor::Green,
+                    BatteryColor::Amber,
+                    BatteryColor::Red,
+                    BatteryColor::Neutral,
+                ] {
+                    let color = reading_color(role, pal);
+                    for (surface_name, surface) in [
+                        ("page", pal.page),
+                        ("panel", pal.panel),
+                        ("muted", pal.muted),
+                    ] {
+                        let ratio = contrast_ratio(color, surface);
+                        assert!(
+                            ratio >= MIN_TEXT_CONTRAST,
+                            "{theme_name}: {role:?} text is {ratio:.2}:1 on {surface_name}"
+                        );
+                    }
+                }
+
+                for (stage, raw) in [
+                    (BatteryStage::Healthy, STATUS_CONNECTED),
+                    (BatteryStage::Mid, STATUS_CONNECTING),
+                    (BatteryStage::Low, STATUS_DISABLED),
+                ] {
+                    let color = percentage_color(stage, pal);
+                    let base: Hsla = rgb(raw).into();
+                    assert!(
+                        (color.h - base.h).abs() < 1e-3 && (color.s - base.s).abs() < 1e-3,
+                        "{theme_name}: {stage:?} drifted from base hue/saturation"
+                    );
+                    for (surface_name, surface) in [
+                        ("page", pal.page),
+                        ("panel", pal.panel),
+                        ("muted", pal.muted),
+                    ] {
+                        let ratio = contrast_ratio(color, surface);
+                        assert!(
+                            ratio >= MIN_TEXT_CONTRAST,
+                            "{theme_name}: {stage:?} text is {ratio:.2}:1 on {surface_name}"
+                        );
+                    }
+                }
+            }
+        });
     }
 
     #[test]

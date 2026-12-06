@@ -188,7 +188,7 @@ impl Render for LightPanel {
                     tr!("camera.brightness"),
                     format_light_value(shown, range.unit()),
                     format_range_endpoints(*range),
-                    brightness_color(shown, *range),
+                    brightness_color(shown, *range, pal),
                     Slider::new(slider.slider()).horizontal(),
                     pal,
                 ))
@@ -382,10 +382,10 @@ fn control_well(
 /// The brightness readout's paint: a percentage takes the shared three-stage
 /// band, while a lumen range keeps the brand accent — its native value is not
 /// a charge-like percentage.
-fn brightness_color(native: u16, range: LightValueRange) -> Hsla {
+fn brightness_color(native: u16, range: LightValueRange, pal: Palette) -> Hsla {
     match (range.unit(), range.percent_for_native(native)) {
         (LightValueUnit::Percent, Some(percent)) => {
-            theme::percentage_color(BatteryStage::for_percentage(percent))
+            theme::percentage_color(BatteryStage::for_percentage(percent), pal)
         }
         _ => rgb(ACCENT_BLUE).into(),
     }

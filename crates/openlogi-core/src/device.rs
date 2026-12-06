@@ -1024,10 +1024,10 @@ pub struct DeviceInventory {
 #[cfg(test)]
 mod tests {
     use super::{
-        BatteryAttention, BatteryInfo, BatteryLevel, BatteryReading, BatteryStatus, BatteryTone,
-        BatteryValue, Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports,
-        LightValueRange, LightValueUnit, LockKey, ModelTransport, PairedDevice, ReceiverInfo,
-        prettify_codename,
+        BatteryAttention, BatteryColor, BatteryInfo, BatteryLevel, BatteryReading, BatteryStage,
+        BatteryStatus, BatteryTone, BatteryValue, Capabilities, DeviceInventory, DeviceKind,
+        DeviceModelInfo, DeviceTransports, LightValueRange, LightValueUnit, LockKey,
+        ModelTransport, PairedDevice, ReceiverInfo, prettify_codename,
     };
 
     #[test]
@@ -1740,6 +1740,80 @@ mod tests {
         assert_eq!(
             bar(Some(0), BatteryLevel::Good, BatteryStatus::Charging),
             None
+        );
+    }
+
+    #[test]
+    fn battery_color_respects_stage_edges_and_status() {
+        assert_eq!(BatteryStage::for_percentage(0), BatteryStage::Low);
+        assert_eq!(BatteryStage::for_percentage(39), BatteryStage::Low);
+        assert_eq!(BatteryStage::for_percentage(40), BatteryStage::Mid);
+        assert_eq!(BatteryStage::for_percentage(69), BatteryStage::Mid);
+        assert_eq!(BatteryStage::for_percentage(70), BatteryStage::Healthy);
+        assert_eq!(BatteryStage::for_percentage(100), BatteryStage::Healthy);
+
+        let info = |percentage, level, status| BatteryInfo {
+            percentage,
+            level,
+            status,
+        };
+
+        for (percentage, expected_stage, expected_color) in [
+            (39, BatteryStage::Low, BatteryColor::Red),
+            (40, BatteryStage::Mid, BatteryColor::Amber),
+            (69, BatteryStage::Mid, BatteryColor::Amber),
+            (70, BatteryStage::Healthy, BatteryColor::Green),
+        ] {
+            let battery = info(
+                Some(percentage),
+                BatteryLevel::Good,
+                BatteryStatus::Discharging,
+            );
+            assert_eq!(battery.stage(), Some(expected_stage), "{battery:?}");
+            assert_eq!(battery.color(), expected_color, "{battery:?}");
+        }
+        assert_eq!(
+            info(Some(50), BatteryLevel::Good, BatteryStatus::Unknown).color(),
+            BatteryColor::Amber
+        );
+
+        // Status priority wins over the percentage band, and charging 0% is a cold start.
+        for powered in [
+            BatteryStatus::Charging,
+            BatteryStatus::ChargingSlow,
+            BatteryStatus::Full,
+        ] {
+            let battery = info(Some(15), BatteryLevel::Critical, powered);
+            assert_eq!(battery.stage(), Some(BatteryStage::Low), "{battery:?}");
+            assert_eq!(battery.color(), BatteryColor::Green, "{battery:?}");
+        }
+        let cold_start = info(Some(0), BatteryLevel::Good, BatteryStatus::Charging);
+        assert_eq!(cold_start.stage(), None);
+        assert_eq!(cold_start.color(), BatteryColor::Green);
+
+        let fault = info(Some(90), BatteryLevel::Full, BatteryStatus::Error);
+        assert_eq!(fault.stage(), Some(BatteryStage::Healthy));
+        assert_eq!(fault.color(), BatteryColor::Red);
+
+        // Level-only and missing readings fall back from stage() == None.
+        for (level, expected_color) in [
+            (BatteryLevel::Critical, BatteryColor::Red),
+            (BatteryLevel::Low, BatteryColor::Amber),
+            (BatteryLevel::Full, BatteryColor::Green),
+            (BatteryLevel::Good, BatteryColor::Neutral),
+            (BatteryLevel::Unknown, BatteryColor::Neutral),
+        ] {
+            let battery = info(None, level, BatteryStatus::Discharging);
+            assert_eq!(battery.stage(), None, "{battery:?}");
+            assert_eq!(battery.color(), expected_color, "{battery:?}");
+        }
+        assert_eq!(
+            info(None, BatteryLevel::Unknown, BatteryStatus::Charging).color(),
+            BatteryColor::Green
+        );
+        assert_eq!(
+            info(None, BatteryLevel::Full, BatteryStatus::Error).color(),
+            BatteryColor::Red
         );
     }
 }
