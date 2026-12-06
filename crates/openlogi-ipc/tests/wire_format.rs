@@ -1298,6 +1298,9 @@ fn standalone_light_dtos_commands_and_errors() {
     });
     legacy.chat_mix = Some(6);
     legacy.headset_volume = Some(17);
+    assert_wire(&openlogi_core::device::HeadsetBluetooth::Unknown, "00");
+    assert_wire(&openlogi_core::device::HeadsetBluetooth::Disconnected, "01");
+    assert_wire(&openlogi_core::device::HeadsetBluetooth::Connected, "02");
     legacy.headset_bluetooth = Some(openlogi_core::device::HeadsetBluetooth::Connected);
     assert_wire(
         &legacy,
