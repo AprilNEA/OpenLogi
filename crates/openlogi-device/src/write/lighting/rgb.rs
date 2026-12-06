@@ -305,6 +305,37 @@ pub(super) async fn release(
     lease: RgbControlLease,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
 ) -> Result<(), WriteError> {
+    give_back(channel, index, lease, Handback::Everything, scope).await
+}
+
+/// Return only power-mode control and the activity events to the firmware,
+/// and keep cluster control and the painted lighting. The control flags are
+/// those of the device before the claim, plus [`SwControlFlags::ALL_CLUSTERS`].
+/// The firmware then dims and wakes the lights by itself. The unit-ID check
+/// of [`release`] applies.
+pub(super) async fn release_power_control(
+    channel: &Arc<HidppChannel>,
+    index: u8,
+    lease: RgbControlLease,
+    scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
+) -> Result<(), WriteError> {
+    give_back(channel, index, lease, Handback::PowerOnly, scope).await
+}
+
+/// What a hand-back returns to the firmware.
+#[derive(Clone, Copy)]
+enum Handback {
+    Everything,
+    PowerOnly,
+}
+
+async fn give_back(
+    channel: &Arc<HidppChannel>,
+    index: u8,
+    lease: RgbControlLease,
+    handback: Handback,
+    scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
+) -> Result<(), WriteError> {
     let mut device = scope.read(device(channel, index)).await?;
     if scope
         .read(unit_id(&mut device, HidppOperation::Lighting))
@@ -322,13 +353,14 @@ pub(super) async fn release(
         .read(open_feature::<RgbEffectsFeature>(&mut device))
         .await?;
     scope.check()?;
+    let control = match handback {
+        Handback::Everything => lease
+            .control
+            .difference(SwControlFlags::ALL_CLUSTERS | SwControlFlags::POWER_MODES),
+        Handback::PowerOnly => lease.control | SwControlFlags::ALL_CLUSTERS,
+    };
     feature
-        .set_sw_control(
-            lease
-                .control
-                .difference(SwControlFlags::ALL_CLUSTERS | SwControlFlags::POWER_MODES),
-            lease.events,
-        )
+        .set_sw_control(control, lease.events)
         .await
         .map_err(classify)?;
     debug!(index, "returned 0x8071 lighting control to the firmware");

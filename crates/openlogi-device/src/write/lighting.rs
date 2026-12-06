@@ -338,6 +338,24 @@ pub async fn release_rgb_control(
     rgb::release(shared.channel(), shared.device_index(), lease, &scope).await
 }
 
+/// Hand only the power-mode control and the activity events of `lease` back to
+/// the firmware on `shared`, and keep the painted lighting: the flags that the
+/// device had before the claim, plus cluster control. A host whose wake
+/// listener cannot run calls this, so the firmware wakes the lights by itself.
+/// `available` and the route-lock rules are those of [`release_rgb_control`].
+pub async fn release_power_control(
+    shared: &SharedChannel,
+    lease: RgbControlLease,
+    available: impl Fn() -> bool,
+) -> Result<(), WriteError> {
+    let scope = WriteScope {
+        deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+        cancelled: || false,
+        available,
+    };
+    rgb::release_power_control(shared.channel(), shared.device_index(), lease, &scope).await
+}
+
 /// What a zone walk does after the caller has looked at the lit zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZoneWalkStep {

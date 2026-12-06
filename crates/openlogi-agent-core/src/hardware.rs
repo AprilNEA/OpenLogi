@@ -189,9 +189,21 @@ fn authoritative_channel(
 
 /// Paint `lighting`, the configured lighting of the device on `route`, after
 /// each wake of the lighting this session claimed there; `None` paints
-/// nothing. A config reload that writes no lighting calls this.
-pub(crate) fn set_rgb_repaint(route: &DeviceRoute, lighting: Option<Lighting>) {
-    rgb_control::SESSION.repaint_with(route, lighting);
+/// nothing. With `enabled` false, the config disables the device, and the wake
+/// listener of the route parks: it sends nothing. A config reload that writes
+/// no lighting calls this. The paint is newer than each lighting write that
+/// started before the call.
+pub(crate) fn set_rgb_repaint(route: &DeviceRoute, lighting: Option<Lighting>, enabled: bool) {
+    rgb_control::SESSION.desire(route, |paint| {
+        paint.lighting = lighting;
+        paint.enabled = enabled;
+    });
+}
+
+/// The paint that a wake of the device on `route` writes now.
+#[cfg(test)]
+pub(crate) fn desired_rgb_paint(route: &DeviceRoute) -> Option<rgb_control::WakePaint> {
+    rgb_control::SESSION.desired(route)
 }
 
 /// Hand every `0x8071` lease this session's lighting writes took back to the
@@ -492,6 +504,12 @@ impl DeviceOp {
         self,
         lighting: &Lighting,
     ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
+        // The write asks for this paint from now on: an older write that records later does not replace it.
+        // A write is a device the agent manages: a stale "disabled" of an earlier device in the slot ends here.
+        rgb_control::SESSION.desire(&self.route, |paint| {
+            paint.lighting = Some(lighting.clone());
+            paint.enabled = true;
+        });
         self.lighting_as(lighting, openlogi_hid::write::LightingClaim::Agent)
     }
 
@@ -518,7 +536,6 @@ impl DeviceOp {
             .admit()
             .ok_or(WriteError::DeviceNotFound)?;
         let wake_access = self.access.clone();
-        let painted = Some(lighting.clone());
         let DeviceAccess {
             channel: capture,
             registry,
@@ -553,9 +570,10 @@ impl DeviceOp {
             // A new lease means a new claim on this connection, so it gets its own
             // wake listener; a lease that continues the claim keeps the first one.
             if let Some(lease) = lease
-                && let Some(painted) = ticket.record(&route, channel.downgrade(), lease, painted)
+                && let Some((painted, claim)) = ticket.record(&route, channel.downgrade(), lease)
             {
-                rgb_wake::spawn(&route, channel, wake_access, lease.unit(), painted);
+                // The listener keeps the connection open only while inventory publishes it.
+                rgb_wake::spawn(&route, channel.downgrade(), wake_access, claim, painted);
             }
             Ok(())
         })

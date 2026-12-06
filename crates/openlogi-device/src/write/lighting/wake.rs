@@ -36,6 +36,15 @@ pub struct RgbWakeListener {
 }
 
 impl RgbWakeListener {
+    /// Treat the device as idle now, so the next user activity is a wake. A
+    /// caller that reopens a listener after a gap calls this: the idle event
+    /// can have come while no subscription existed.
+    #[must_use]
+    pub fn assume_idle(mut self) -> Self {
+        self.idle = true;
+        self
+    }
+
     /// Subscribe to the `0x8071` events of the device on `shared`. Events
     /// that arrive before this call are not seen. `available` must reject
     /// retired publications and suspended host I/O.
