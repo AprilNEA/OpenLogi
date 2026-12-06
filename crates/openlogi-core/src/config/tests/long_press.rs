@@ -144,6 +144,41 @@ fn a_hold_action_takes_a_button_out_of_gesture_mode_and_keeps_its_arms() {
 }
 
 #[test]
+fn an_untouched_gesture_button_keeps_its_default_click_as_the_press() {
+    let mut cfg = Config::default();
+    assert!(cfg.is_gesture_mode(KEY, ButtonId::GestureButton));
+
+    cfg.set_long_press(KEY, ButtonId::GestureButton, Some(Action::Paste));
+
+    assert!(!cfg.is_gesture_mode(KEY, ButtonId::GestureButton));
+    assert_eq!(
+        cfg.stored_bindings(KEY).get(&ButtonId::GestureButton),
+        Some(&long_press(
+            default_gesture_binding(GestureDirection::Click),
+            Action::Paste
+        ))
+    );
+}
+
+#[test]
+fn a_press_that_lasts_while_held_takes_no_hold_action() {
+    for held in [Action::DpiShift, Action::GShift] {
+        let mut cfg = Config::default();
+        cfg.set_binding(KEY, ButtonId::Forward, Binding::Single(held.clone()));
+
+        cfg.set_long_press(KEY, ButtonId::Forward, Some(Action::Paste));
+
+        assert_eq!(
+            cfg.stored_bindings(KEY).get(&ButtonId::Forward),
+            Some(&Binding::Single(held.clone())),
+            "{held:?}"
+        );
+        assert!(!LongPressBinding::takes_press(&held));
+    }
+    assert!(LongPressBinding::takes_press(&Action::Copy));
+}
+
+#[test]
 fn only_held_remappable_buttons_take_a_hold_action() {
     let eligible: Vec<ButtonId> = ButtonId::ALL
         .into_iter()

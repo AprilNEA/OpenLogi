@@ -15,8 +15,8 @@ use gpui_kit::component::{
     input::InputState, scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
-    Action, ButtonId, GamingLayout, GestureDirection, LONG_PRESS_THRESHOLD, default_binding,
-    default_binding_on,
+    Action, ButtonId, GamingLayout, GestureDirection, LONG_PRESS_THRESHOLD, LongPressBinding,
+    default_binding, default_binding_on,
 };
 
 use super::editor_mode::{PressArm, Selection};
@@ -233,11 +233,10 @@ fn button_inspector(
         .is_none()
         .then(|| data.long_press.get(&button))
         .flatten();
-    let arm = if hold.is_some() {
-        picker.arm
-    } else {
-        PressArm::Press
-    };
+    // A picker open on the hold shows only with the hold card: the view
+    // closes it when another profile comes under edit, and never reads it as
+    // the press.
+    let arm = picker.arm;
     let observer = picker.view.clone();
     let on_pick: PickFn = Rc::new(move |action, _window, cx| {
         AppState::apply(cx, |state| match arm {
@@ -291,7 +290,7 @@ fn button_inspector(
             current_action_card(&action, press_picker, pal).into_any_element()
         })
         .children(long_press_section(
-            button, hold, data, overridden, picker, pal,
+            button, &action, hold, data, overridden, picker, pal,
         ))
         .children(wheel_hold_section(
             button,
@@ -367,9 +366,11 @@ fn button_inspector(
 /// The long-press control: in the global profile, the switch and, while it
 /// is on, the card that picks the hold action; in an app profile that has not
 /// overridden a long-press button, a note that an action picked there
-/// replaces the hold too. `hold` is the hold action the global profile edits.
+/// replaces the hold too. `press` is the action the button runs when
+/// clicked; `hold` is the hold action the global profile edits.
 fn long_press_section(
     button: ButtonId,
+    press: &Action,
     hold: Option<&Action>,
     data: &BindingInspectorData<'_>,
     overridden: bool,
@@ -380,7 +381,13 @@ fn long_press_section(
         None if button.supports_long_press() => Some(
             v_flex()
                 .gap_3()
-                .child(long_press_row(button, hold.is_some(), picker.view, pal))
+                .child(long_press_row(
+                    button,
+                    press,
+                    hold.is_some(),
+                    picker.view,
+                    pal,
+                ))
                 .children(hold.map(|hold| {
                     hold_action_card(
                         hold,
@@ -415,23 +422,37 @@ fn long_press_section(
 ///
 /// The gesture inspector offers it too: turning it on there leaves gesture
 /// mode, so the selected direction goes back to Click.
+///
+/// A press that lasts only while the button is held (DPI Shift, G-Shift)
+/// cannot run on release, so the switch stays off and says why.
 fn long_press_row(
     button: ButtonId,
+    press: &Action,
     enabled: bool,
     view: &Entity<MouseModelView>,
     pal: Palette,
 ) -> impl IntoElement {
     let observer = view.clone();
+    let refused = !enabled && !LongPressBinding::takes_press(press);
+    let description = if refused {
+        tr!(
+            "actions.held_press_takes_no_hold_action",
+            action => localized_action_label(press)
+        )
+    } else {
+        tr!(
+            "actions.another_action_when_held_description",
+            seconds => held_seconds()
+        )
+    };
     toggle_row(
         "inspector-long-press-row",
         pal,
         tr!("actions.another_action_when_held"),
-        tr!(
-            "actions.another_action_when_held_description",
-            seconds => held_seconds()
-        ),
+        description,
         Toggle::new("inspector-long-press-toggle")
             .selected(enabled)
+            .disabled(refused)
             .on_change(move |enabled, _window, cx| {
                 let hold = enabled.then_some(Action::None);
                 AppState::apply(cx, |state| state.commit_long_press(button, hold));
@@ -636,7 +657,8 @@ fn gesture_inspector(
             panel.child(wheel_hold_row(button, false, picker.view, pal))
         })
         .when(button.supports_long_press(), |panel| {
-            panel.child(long_press_row(button, false, picker.view, pal))
+            let click = gesture_action(gesture_map, button, GestureDirection::Click);
+            panel.child(long_press_row(button, &click, false, picker.view, pal))
         })
         .child(
             control_button("inspector-single-action")

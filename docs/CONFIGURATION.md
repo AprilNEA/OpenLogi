@@ -730,7 +730,9 @@ Long-press pairs apply to global device `bindings`, on Middle, Back, Forward,
 the DPI button, the gesture button and the haptic panel. In the GUI, the button
 inspector's **Another action when held** switch adds or removes `long`; its
 **On press** card picks `short` and its **When held** card picks `long`, and the
-button's card on the mouse names both. `per_app_bindings` and
+button's card on the mouse names both. A button whose press is `DpiShift` or
+`GShift` keeps the switch off: `short` runs on release, so a mode that lasts
+while the button is held cannot be it. `per_app_bindings` and
 `keyboard.bindings` remain single-action maps: an application's action for a
 button replaces the whole pair while that application is in front.
 

@@ -188,10 +188,29 @@ impl<'a> MouseWorkspaceData<'a> {
     }
 }
 
+/// The bindings the inspector edits: an app's profile or the global one, on
+/// the normal or the G-Shift layer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct EditedProfile {
+    app: Option<String>,
+    gshift: bool,
+}
+
+impl EditedProfile {
+    fn of(state: &AppState) -> Self {
+        Self {
+            app: state.editing_app().map(str::to_owned),
+            gshift: state.binding_layer() == BindingLayer::GShift,
+        }
+    }
+}
+
 /// Interactive mouse model with button hotspots.
 pub struct MouseModelView {
     focus_handle: FocusHandle,
     current_device_key: Option<DeviceKey>,
+    /// The profile and layer the inspector edits, as of the last frame.
+    edited_profile: EditedProfile,
     hovered: Option<MouseControlId>,
     mode: EditorMode,
     action_search: Entity<InputState>,
@@ -265,6 +284,7 @@ impl MouseModelView {
         Self {
             focus_handle: cx.focus_handle(),
             current_device_key: None,
+            edited_profile: EditedProfile::default(),
             hovered: None,
             mode: EditorMode::Idle,
             action_search,
@@ -427,6 +447,16 @@ impl MouseModelView {
         self.mode = EditorMode::Idle;
     }
 
+    /// Close the picker when another profile or layer comes under edit: what
+    /// it holds was typed for the one it opened on, and the hold action it
+    /// may bind exists only in the global profile.
+    fn follow_profile(&mut self, profile: EditedProfile) {
+        if self.edited_profile != profile {
+            self.edited_profile = profile;
+            self.close_action_picker();
+        }
+    }
+
     /// Keep the canvas area measured in the last frame, and lay the model out
     /// again when it changed.
     fn set_canvas_room(&mut self, room: Size<Pixels>, cx: &mut Context<Self>) {
@@ -530,6 +560,9 @@ impl MouseModelView {
             AppState::try_read(cx)
                 .and_then(AppState::current_record)
                 .map(DeviceRecord::device_key),
+        );
+        self.follow_profile(
+            AppState::try_read(cx).map_or_else(EditedProfile::default, EditedProfile::of),
         );
         let press_force = self.mode.press_force_mut()?;
         let facts = ForceSensingFacts::current(cx);

@@ -1716,6 +1716,70 @@ fn an_app_profile_explains_that_an_action_replaces_the_hold(cx: &mut TestAppCont
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn a_press_that_lasts_while_held_refuses_the_long_press_switch(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let mut config = Config::ephemeral();
+    config.set_binding(
+        crate::state::tests::KNOWN_MOUSE_KEY,
+        ButtonId::Forward,
+        openlogi_core::binding::Binding::Single(Action::DpiShift),
+    );
+    let (view, cx) = wheel_hold_view(cx, false, config, ButtonId::Forward);
+    assert!(cx.debug_bounds("inspector-long-press-row").is_some());
+
+    click_picker_control(cx, "inspector-long-press-row-control");
+
+    assert_eq!(hold_action(cx, ButtonId::Forward), None);
+    assert_eq!(press_action(cx, ButtonId::Forward), Some(Action::DpiShift));
+    assert!(cx.debug_bounds("inspector-hold-action").is_none());
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn another_profile_closes_the_hold_picker(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let mut config = Config::ephemeral();
+    config.set_long_press(
+        crate::state::tests::KNOWN_MOUSE_KEY,
+        ButtonId::Back,
+        Some(Action::Paste),
+    );
+    let (view, cx) = wheel_hold_view(cx, false, config, ButtonId::Back);
+    click_picker_control(cx, "inspector-hold-action");
+    view.read_with(cx, |view, _| assert!(picker_open(view)));
+
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            state.set_editing_app(Some("com.apple.Safari".into()))
+        });
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    view.read_with(cx, |view, _| {
+        assert!(
+            !picker_open(view),
+            "the hold picker does not follow into an app"
+        );
+    });
+    assert!(
+        cx.debug_bounds("inspector-action-Copy").is_none(),
+        "no picker shows in the app profile"
+    );
+
+    cx.update(|_, cx| AppState::apply(cx, |state| state.set_editing_app(None)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    view.read_with(cx, |view, _| assert!(!picker_open(view)));
+    assert_eq!(hold_action(cx, ButtonId::Back), Some(Action::Paste));
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
 #[test]
 fn a_long_press_card_names_both_actions() {
     let _locale = LOCALE_LOCK.lock().unwrap();
