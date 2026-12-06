@@ -17,7 +17,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::config::{OnboardMemory, ScrollResolution};
-use openlogi_core::device::DeviceKind;
+use openlogi_core::device::{DeviceKind, HeadsetBluetooth};
 
 use super::widgets::{
     Connectivity, agent_live, back_button, bar_action, connection_summary, kind_label,
@@ -1244,6 +1244,25 @@ fn device_description_list(record: DeviceRecord, pal: Palette) -> impl IntoEleme
         (tr!("device.connection"), connection),
         (tr!("device.device_key"), elided_key(&record.config_key)),
     ];
+    if let Some(step) = record.chat_mix.filter(|_| record.is_online()) {
+        let game_end = openlogi_core::device::CHAT_MIX_GAME_END;
+        rows.push((
+            "ChatMix".into(),
+            format!("Voice  ·  {step}/{game_end}  ·  Game"),
+        ));
+    }
+    if let Some(step) = record.headset_volume.filter(|_| record.is_online()) {
+        let maximum = openlogi_core::device::A50_VOLUME_MAX;
+        rows.push((tr!("device.headset_volume"), format!("{step}/{maximum}")));
+    }
+    if let Some(status) = record.headset_bluetooth.filter(|_| record.is_online()) {
+        let label = match status {
+            HeadsetBluetooth::Unknown => tr!("device.connection_unknown"),
+            HeadsetBluetooth::Disconnected => tr!("device.disconnected"),
+            HeadsetBluetooth::Connected => tr!("device.connected"),
+        };
+        rows.push((tr!("device.bluetooth"), label.to_string()));
+    }
     if let Some(serial) = record.serial_number {
         rows.push((tr!("device.serial"), serial));
     }
