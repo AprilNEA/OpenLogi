@@ -241,10 +241,15 @@ impl Config {
             let kept = old
                 .as_ref()
                 .is_some_and(|old| old.app(&app.exe).is_some_and(|was| old.keeps(was, &next)));
-            if kept {
-                continue;
-            }
             for device in &devices {
+                // A kept application is already bound where it replaced
+                // something; a device it has not reached yet still needs it.
+                let bound = next.previous.iter().any(|previous| {
+                    previous.exe.eq_ignore_ascii_case(&app.exe) && previous.device == *device
+                });
+                if kept && bound {
+                    continue;
+                }
                 for profile in self.dictation_profiles(device, app) {
                     writes.push((device.clone(), profile, app.clone()));
                 }
@@ -565,6 +570,41 @@ mod tests {
             .collect();
         assert!(found.contains(&(OTHER, None)), "{found:?}");
         assert!(found.contains(&(MOUSE, None)), "{found:?}");
+    }
+
+    #[test]
+    fn another_mouse_gets_the_applications_already_listed() {
+        const OTHER: &str = "serial:other";
+        let mut config = occupied();
+        set(&mut config, toggle(vec![app("claude.exe", "Ctrl+D", true)]));
+        config.set_binding(OTHER, HAPTIC, Binding::Single(Action::Paste));
+
+        config
+            .set_dictation_toggle(OTHER, both())
+            .expect("a valid toggle");
+
+        let on_other = |profile| {
+            config
+                .profile_binding(OTHER, profile, HAPTIC)
+                .map(|binding| binding.click_action())
+        };
+        assert_eq!(on_other(CLAUDE), Some(key("Ctrl+D")));
+        assert_eq!(on_other(None), Some(key("Ctrl+Space")));
+        assert_eq!(at(&config, CLAUDE, HAPTIC), Some(key("Ctrl+D")));
+
+        set(&mut config, toggle(Vec::new()));
+        assert_eq!(
+            config
+                .profile_binding(OTHER, None, HAPTIC)
+                .map(|binding| binding.click_action()),
+            Some(Action::Paste)
+        );
+        assert_eq!(
+            config
+                .profile_binding(OTHER, CLAUDE, HAPTIC)
+                .map(|binding| binding.click_action()),
+            None
+        );
     }
 
     #[test]
