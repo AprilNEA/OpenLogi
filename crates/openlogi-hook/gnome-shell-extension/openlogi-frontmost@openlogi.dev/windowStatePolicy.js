@@ -98,6 +98,12 @@ function rectangle(value) {
     return {x: value.x, y: value.y, width: value.width, height: value.height};
 }
 
+function sameRect(a, b) {
+    return Boolean(a && b &&
+        a.x === b.x && a.y === b.y &&
+        a.width === b.width && a.height === b.height);
+}
+
 /// The saved state, with any half-invalid entry dropped. Null when nothing is
 /// usable, so a corrupt file behaves as no state rather than as zeroes.
 export function parseState(encoded) {
@@ -245,6 +251,134 @@ export function transitionWindowPhase(state, event, hooks = {}) {
     }
 }
 
+export const SavePhase = Object.freeze({
+    UNLOADED: 'Unloaded',
+    CLEAN: 'Clean',
+    SAVE_SCHEDULED: 'SaveScheduled',
+    RETRY_PENDING: 'RetryPending',
+});
+
+export function createUnloadedSaveState() {
+    return {phase: SavePhase.UNLOADED};
+}
+
+export function savedMainFrame(saveState) {
+    return saveState && saveState.phase !== SavePhase.UNLOADED
+        ? (saveState.state?.main ?? null)
+        : null;
+}
+
+/// Single transition authority for saved-geometry persistence. Each `SavePhase`
+/// variant carries only the data needed in that phase, and illegal transitions
+/// (including any save or schedule while `Unloaded`) are refused without side
+/// effects.
+export function transitionSavePhase(saveState, event, hooks = {}) {
+    if (!saveState || !event)
+        return {accepted: false, state: saveState};
+
+    const {scheduleSave, cancelTimer, writeState} = hooks;
+    const persist = nextState => {
+        const ok = Boolean(writeState?.(serializeState(nextState)));
+        return ok
+            ? {phase: SavePhase.CLEAN, state: nextState}
+            : {phase: SavePhase.RETRY_PENDING, state: nextState};
+    };
+
+    switch (saveState.phase) {
+    case SavePhase.UNLOADED:
+        if (event.type === 'load') {
+            const main = rectangle(event.state?.main);
+            const state = main ? {main} : null;
+            return {accepted: true, state: {phase: SavePhase.CLEAN, state}};
+        }
+        return {accepted: false, state: saveState};
+
+    case SavePhase.CLEAN:
+        if (event.type === 'schedule') {
+            const rect = rectangle(event.main);
+            if (!rect || sameRect(saveState.state?.main, rect))
+                return {accepted: false, state: saveState};
+            const nextState = {main: rect};
+            const timer = scheduleSave?.() ?? null;
+            if (timer == null)
+                return {accepted: true, state: {phase: SavePhase.RETRY_PENDING, state: nextState}};
+            return {
+                accepted: true,
+                state: {phase: SavePhase.SAVE_SCHEDULED, state: nextState, timer},
+            };
+        }
+        if (event.type === 'flush') {
+            const rect = rectangle(event.main);
+            if (!rect || sameRect(saveState.state?.main, rect))
+                return {accepted: false, state: saveState};
+            return {accepted: true, state: persist({main: rect})};
+        }
+        if (event.type === 'unload')
+            return {accepted: true, state: createUnloadedSaveState()};
+        return {accepted: false, state: saveState};
+
+    case SavePhase.SAVE_SCHEDULED:
+        if (event.type === 'schedule') {
+            const rect = rectangle(event.main);
+            if (!rect || sameRect(saveState.state.main, rect))
+                return {accepted: false, state: saveState};
+            return {
+                accepted: true,
+                state: {
+                    phase: SavePhase.SAVE_SCHEDULED,
+                    state: {main: rect},
+                    timer: saveState.timer,
+                },
+            };
+        }
+        if (event.type === 'timerFired') {
+            if (event.timer != null && event.timer !== saveState.timer)
+                return {accepted: false, state: saveState};
+            return {accepted: true, state: persist(saveState.state)};
+        }
+        if (event.type === 'flush') {
+            const rect = event.main !== undefined ? rectangle(event.main) : null;
+            const nextState = rect ? {main: rect} : saveState.state;
+            cancelTimer?.(saveState.timer);
+            return {accepted: true, state: persist(nextState)};
+        }
+        if (event.type === 'unload') {
+            cancelTimer?.(saveState.timer);
+            writeState?.(serializeState(saveState.state));
+            return {accepted: true, state: createUnloadedSaveState()};
+        }
+        return {accepted: false, state: saveState};
+
+    case SavePhase.RETRY_PENDING:
+        if (event.type === 'schedule') {
+            const rect = rectangle(event.main);
+            if (!rect)
+                return {accepted: false, state: saveState};
+            const nextState = {main: rect};
+            const timer = scheduleSave?.() ?? null;
+            if (timer == null)
+                return {accepted: true, state: {phase: SavePhase.RETRY_PENDING, state: nextState}};
+            return {
+                accepted: true,
+                state: {phase: SavePhase.SAVE_SCHEDULED, state: nextState, timer},
+            };
+        }
+        if (event.type === 'flush') {
+            const rect = event.main !== undefined ? rectangle(event.main) : null;
+            const nextState = rect ? {main: rect} : saveState.state;
+            return {accepted: true, state: persist(nextState)};
+        }
+        if (event.type === 'unload') {
+            writeState?.(serializeState(saveState.state));
+            return {accepted: true, state: createUnloadedSaveState()};
+        }
+        return {accepted: false, state: saveState};
+
+    default:
+        return {accepted: false, state: saveState};
+    }
+}
+
 export class WindowStateTracker {
     constructor({readState, writeState, scheduleTimeout, cancelTimeout, log = () => {}}) {
         this._readState = readState;
@@ -252,42 +386,40 @@ export class WindowStateTracker {
         this._scheduleTimeout = scheduleTimeout;
         this._cancelTimeout = cancelTimeout;
         this._log = log;
-        this._display = null;
+        this._session = null;
         this._main = null;
         this._pendingSignals = new Map();
-        this._state = null;
-        this._dirty = false;
-        this._pollTimer = null;
-        this._saveTimer = null;
-        this._windowCreatedId = 0;
+        this._saveState = createUnloadedSaveState();
     }
 
     get phase() {
         return this._main?.lifecycle?.phase ?? null;
     }
 
+    get savePhase() {
+        return this._saveState.phase;
+    }
+
     enable(display) {
-        this._display = display;
-        this._state = parseState(this._readState() ?? '');
-        this._dirty = false;
-        this._log(`OpenLogi window state: manager enabled (hasSaved=${Boolean(this._state?.main)})`);
-        this._windowCreatedId = display.connect('window-created', (_display, window) => {
+        if (this._session)
+            return;
+        const loaded = parseState(this._readState() ?? '');
+        this._transitionSave({type: 'load', state: loaded});
+        this._log(`OpenLogi window state: manager enabled (hasSaved=${Boolean(this._target())})`);
+        const windowCreatedId = display.connect('window-created', (_display, window) => {
             this._onWindowCreated(window);
         });
-        for (const window of display.list_all_windows())
-            this._track(window);
-        this._pollTimer = this._scheduleTimeout(POLL_PERIOD_MS, () => {
+        const pollTimer = this._scheduleTimeout(POLL_PERIOD_MS, () => {
             this._poll();
             return true;
         });
+        this._session = {display, windowCreatedId, pollTimer};
+        for (const window of display.list_all_windows())
+            this._track(window);
     }
 
     disable() {
-        this._save();
-        if (this._saveTimer != null) {
-            this._cancelTimeout(this._saveTimer);
-            this._saveTimer = null;
-        }
+        this._transitionSave({type: 'unload'});
         for (const window of [...this._pendingSignals.keys()])
             this._clearPendingSignals(window);
         if (this._main) {
@@ -299,17 +431,31 @@ export class WindowStateTracker {
             this._main.lifecycle = result.state;
             this._main = null;
         }
-        if (this._pollTimer != null) {
-            this._cancelTimeout(this._pollTimer);
-            this._pollTimer = null;
+        if (this._session) {
+            const {display, pollTimer, windowCreatedId} = this._session;
+            this._session = null;
+            if (pollTimer != null)
+                this._cancelTimeout(pollTimer);
+            if (windowCreatedId && display)
+                display.disconnect(windowCreatedId);
         }
-        if (this._windowCreatedId && this._display) {
-            this._display.disconnect(this._windowCreatedId);
-            this._windowCreatedId = 0;
-        }
-        this._display = null;
-        this._state = null;
-        this._dirty = false;
+    }
+
+    _transitionSave(event) {
+        const result = transitionSavePhase(this._saveState, event, {
+            scheduleSave: () => {
+                let timerId = null;
+                timerId = this._scheduleTimeout(SAVE_DELAY_MS, () => {
+                    this._transitionSave({type: 'timerFired', timer: timerId});
+                    return false;
+                });
+                return timerId;
+            },
+            cancelTimer: id => this._cancelTimeout(id),
+            writeState: encoded => this._writeState(encoded),
+        });
+        this._saveState = result.state;
+        return result;
     }
 
     _onWindowCreated(window) {
@@ -398,7 +544,7 @@ export class WindowStateTracker {
     }
 
     _target() {
-        return this._state?.main ?? null;
+        return savedMainFrame(this._saveState);
     }
 
     _scheduleRestoreRetries(window) {
@@ -450,6 +596,13 @@ export class WindowStateTracker {
         this._main.lifecycle = result.state;
     }
 
+    _normalFrame(window, frame = window.get_frame_rect()) {
+        if ((typeof window.get_maximized === 'function' && window.get_maximized() !== 0) ||
+            window.maximized_horizontally || window.maximized_vertically)
+            return null;
+        return rectangle(frame);
+    }
+
     _onChanged(window) {
         if (!this._main || this._main.window !== window || !isVisible(this._main.lifecycle))
             return;
@@ -461,8 +614,9 @@ export class WindowStateTracker {
                 width: frame.width,
                 height: frame.height,
             };
-            if (this._remember(window))
-                this._scheduleSave();
+            const normal = this._normalFrame(window, frame);
+            if (normal)
+                this._transitionSave({type: 'schedule', main: normal});
         } catch {
             return;
         }
@@ -487,16 +641,18 @@ export class WindowStateTracker {
             width: frame.width,
             height: frame.height,
         };
-        if (this._remember(window))
-            this._save();
+        const normal = this._normalFrame(window, frame);
+        if (normal)
+            this._transitionSave({type: 'flush', main: normal});
     }
 
     _onUnmanaged(window) {
         if (!this._main || this._main.window !== window)
             return;
+        let normal = null;
         if (isVisible(this._main.lifecycle)) {
             try {
-                this._remember(window);
+                normal = this._normalFrame(window);
             } catch {
                 // Keep the last remembered geometry.
             }
@@ -507,45 +663,6 @@ export class WindowStateTracker {
         });
         this._main.lifecycle = result.state;
         this._main = null;
-        this._save();
-    }
-
-    _remember(window) {
-        if ((typeof window.get_maximized === 'function' && window.get_maximized() !== 0) ||
-            window.maximized_horizontally || window.maximized_vertically)
-            return false;
-        const frame = window.get_frame_rect();
-        if (frame.width <= 0 || frame.height <= 0)
-            return false;
-        const prev = this._state?.main;
-        if (prev && prev.x === frame.x && prev.y === frame.y &&
-            prev.width === frame.width && prev.height === frame.height)
-            return false;
-        this._state ??= {};
-        this._state.main = {
-            x: frame.x,
-            y: frame.y,
-            width: frame.width,
-            height: frame.height,
-        };
-        this._dirty = true;
-        return true;
-    }
-
-    _scheduleSave() {
-        if (this._saveTimer != null)
-            return;
-        this._saveTimer = this._scheduleTimeout(SAVE_DELAY_MS, () => {
-            this._saveTimer = null;
-            this._save();
-            return false;
-        });
-    }
-
-    _save() {
-        if (!this._dirty || !this._state)
-            return;
-        if (this._writeState(serializeState(this._state)))
-            this._dirty = false;
+        this._transitionSave(normal ? {type: 'flush', main: normal} : {type: 'flush'});
     }
 }
