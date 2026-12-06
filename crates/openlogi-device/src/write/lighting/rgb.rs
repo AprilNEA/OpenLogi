@@ -15,7 +15,8 @@ use openlogi_core::color::Rgb;
 use tracing::{debug, warn};
 
 use super::{
-    FRAME_GAP, HidppOperation, WriteError, WriteScope, classify_hidpp_error, open_feature,
+    FRAME_GAP, HidppOperation, LightingClaim, WriteError, WriteScope, classify_hidpp_error,
+    open_feature,
 };
 use crate::write::unit_id::unit_id;
 
@@ -55,6 +56,13 @@ impl RgbControlLease {
     #[must_use]
     pub fn continues(&self, earlier: &Self) -> bool {
         self.device == earlier.device
+    }
+
+    /// The unit ID the claimed device reported (`0x0003`), or `None` when it
+    /// has no `DeviceInformation` feature.
+    #[must_use]
+    pub fn unit(&self) -> Option<[u8; 4]> {
+        self.device
     }
 }
 
@@ -107,6 +115,11 @@ pub(super) async fn probe(
 }
 
 impl RgbEngine {
+    /// The unit ID this engine's device reported, as the probe read it.
+    pub(super) fn unit(&self) -> Option<[u8; 4]> {
+        self.unit
+    }
+
     /// Whether every cluster offers a Static effect, so one claim colours the
     /// whole device without a per-key frame.
     pub(super) fn is_complete(&self) -> bool {
@@ -120,10 +133,11 @@ impl RgbEngine {
         &self,
         index: u8,
         color: Rgb,
+        claim: LightingClaim,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
     ) -> Result<RgbControlLease, WriteError> {
         debug_assert!(self.complete, "a partial engine must not claim alone");
-        self.under_control(index, scope, async |_| {
+        self.under_control(index, claim, scope, async |_| {
             self.paint_statics(color, scope).await
         })
         .await
@@ -139,10 +153,11 @@ impl RgbEngine {
         &self,
         index: u8,
         color: Rgb,
+        claim: LightingClaim,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
         paint: impl AsyncFn() -> Result<(), WriteError>,
     ) -> Result<RgbControlLease, WriteError> {
-        self.under_control(index, scope, async |fresh| {
+        self.under_control(index, claim, scope, async |fresh| {
             self.paint_statics(color, scope).await?;
             paint().await?;
             if fresh {
@@ -161,10 +176,11 @@ impl RgbEngine {
         &self,
         index: u8,
         base: Rgb,
+        claim: LightingClaim,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
         body: impl AsyncFnOnce() -> Result<(), WriteError>,
     ) -> Result<RgbControlLease, WriteError> {
-        self.under_control(index, scope, async |_| {
+        self.under_control(index, claim, scope, async |_| {
             self.paint_statics(base, scope).await?;
             body().await
         })
@@ -202,6 +218,7 @@ impl RgbEngine {
     async fn under_control(
         &self,
         index: u8,
+        mode: LightingClaim,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
         body: impl AsyncFnOnce(bool) -> Result<(), WriteError>,
     ) -> Result<RgbControlLease, WriteError> {
@@ -211,13 +228,20 @@ impl RgbEngine {
             .await?;
         scope.check()?;
         let fresh = !previous.control.contains(SwControlFlags::ALL_CLUSTERS);
-        // Power-mode control and both activity events let the firmware dim the
-        // lighting when idle while the host wakes it on the next key press (see
-        // `wake`). The claim sends them even when it finds the clusters held.
-        let claim = previous.control | SwControlFlags::ALL_CLUSTERS | SwControlFlags::POWER_MODES;
-        let events = previous.events
-            | EventsNotificationFlags::USER_ACTIVITY
-            | EventsNotificationFlags::NO_USER_ACTIVITY_TIMEOUT;
+        // why: only the agent runs a wake listener, so only its claim takes power control and the activity events.
+        let (claim, events) = if mode.is_agent() {
+            (
+                previous.control | SwControlFlags::ALL_CLUSTERS | SwControlFlags::POWER_MODES,
+                previous.events
+                    | EventsNotificationFlags::USER_ACTIVITY
+                    | EventsNotificationFlags::NO_USER_ACTIVITY_TIMEOUT,
+            )
+        } else {
+            (
+                previous.control | SwControlFlags::ALL_CLUSTERS,
+                previous.events,
+            )
+        };
 
         // Recovery is owed from BEFORE sending the claim: losing its reply does
         // not mean firmware ignored it. The owner retains this future until all

@@ -1,4 +1,4 @@
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use openlogi_core::color::Rgb;
@@ -23,8 +23,18 @@ const COLOR: [u8; 3] = [0x17, 0x82, 0xc4];
 /// How long a stopped listener gets to show a write it should not make.
 const QUIET: Duration = Duration::from_millis(500);
 
-/// A keyboard with `0x8071`, one cluster with a Static effect, and nothing
-/// else, published in the agent's registry.
+/// The index of `0x0003` in the keyboard's feature table.
+const INFO: u8 = 9;
+/// The unit ID of the keyboard.
+const UNIT: [u8; 4] = [0xa1, 0xb2, 0xc3, 0xd4];
+/// The unit ID of another keyboard paired to the same receiver slot.
+const OTHER_UNIT: [u8; 4] = [1, 2, 3, 4];
+
+/// The unit ID that the keyboard on a route reports now.
+type Unit = Arc<Mutex<[u8; 4]>>;
+
+/// A keyboard with `0x8071`, one cluster with a Static effect, and `0x0003`,
+/// published in the agent's registry.
 struct Keyboard {
     node: String,
     route: DeviceRoute,
@@ -32,16 +42,26 @@ struct Keyboard {
     access: DeviceAccess,
     handle: ScriptedRawHidHandle,
     reports: mpsc::UnboundedSender<Vec<u8>>,
+    unit: Unit,
     _io: DeviceIoSignal,
 }
 
-fn respond(request: &[u8]) -> Option<Vec<u8>> {
+fn responder(unit: Unit) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
+    move |request| respond(&unit, request)
+}
+
+fn respond(unit: &Unit, request: &[u8]) -> Option<Vec<u8>> {
     let mut reply = vec![0; 20];
     reply[..4].copy_from_slice(&request[..4]);
     reply[0] = 0x11;
     match (request[2], request[3] >> 4) {
         (0, 1) => reply[4] = 4,
         (0, 0) if request[4..6] == [0x80, 0x71] => reply[4] = RGB,
+        (0, 0) if request[4..6] == [0x00, 0x03] => reply[4] = INFO,
+        (INFO, 0) => {
+            reply[4] = 1;
+            reply[5..9].copy_from_slice(&unit.lock().unwrap_or_else(PoisonError::into_inner)[..]);
+        }
         (0, 0) | (RGB, 1) => {}
         (RGB, 0) => {
             reply[4..7].copy_from_slice(&request[4..7]);
@@ -68,8 +88,14 @@ async fn keyboard(name: &str) -> Keyboard {
         slot: SLOT,
     };
     let node = format!("{name}-node");
-    let (shared, handle, reports) =
-        publish_scripted_channel_with_reports(&registry, &node, route.clone(), respond).await;
+    let unit = Unit::new(Mutex::new(UNIT));
+    let (shared, handle, reports) = publish_scripted_channel_with_reports(
+        &registry,
+        &node,
+        route.clone(),
+        responder(Arc::clone(&unit)),
+    )
+    .await;
     let (io, device_io) = openlogi_hid::device_io_channel();
     let access = DeviceAccess {
         channel: Arc::new(RwLock::new(None)),
@@ -97,6 +123,7 @@ async fn keyboard(name: &str) -> Keyboard {
         access,
         handle,
         reports,
+        unit,
         _io: io,
     };
     // The write opened `0x8071` once; the listener opens it a second time.
@@ -197,6 +224,30 @@ async fn a_wake_paints_the_configured_lighting_again_once() {
 }
 
 #[tokio::test]
+async fn a_keyboard_paired_into_the_slot_gets_no_wake_and_no_repaint() {
+    let keyboard = keyboard("rgb-wake-other-unit").await;
+    keyboard.wake().await;
+    assert!(until(|| keyboard.repaints() > 0).await, "no repaint");
+    tokio::time::timeout(Duration::from_secs(5), SESSION.settled())
+        .await
+        .expect("the repaint records its lease");
+    assert_eq!((keyboard.full_power_writes(), keyboard.repaints()), (1, 1));
+
+    // Another keyboard answers on the same connection and slot.
+    *keyboard.unit.lock().unwrap() = OTHER_UNIT;
+    keyboard.send_idle_and_activity();
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(keyboard.full_power_writes(), 1, "no full power");
+    assert_eq!(keyboard.repaints(), 1, "no repaint");
+
+    // The keyboard of the claim comes back: the listener still serves it.
+    *keyboard.unit.lock().unwrap() = UNIT;
+    keyboard.wake().await;
+    assert!(until(|| keyboard.repaints() > 1).await, "no second repaint");
+    assert_eq!(keyboard.full_power_writes(), 2);
+}
+
+#[tokio::test]
 async fn the_release_stops_the_wake_listener() {
     let keyboard = keyboard("rgb-wake-release").await;
     keyboard.wake().await;
@@ -231,7 +282,7 @@ async fn a_disconnect_stops_the_wake_listener() {
         &keyboard.access.registry,
         "rgb-wake-disconnect-replacement",
         keyboard.route.clone(),
-        respond,
+        responder(Arc::clone(&keyboard.unit)),
     )
     .await;
     let old = keyboard.shared.downgrade();

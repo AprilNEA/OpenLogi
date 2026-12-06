@@ -492,6 +492,28 @@ impl DeviceOp {
         self,
         lighting: &Lighting,
     ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
+        self.lighting_as(lighting, openlogi_hid::write::LightingClaim::Agent)
+    }
+
+    /// [`Self::lighting`] for the repaint after a wake: the write refuses with
+    /// [`WriteError::DeviceNotFound`] when the device on the route does not
+    /// report `unit`, the unit ID of the claim.
+    fn repaint_lighting(
+        self,
+        lighting: &Lighting,
+        unit: Option<[u8; 4]>,
+    ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
+        self.lighting_as(
+            lighting,
+            openlogi_hid::write::LightingClaim::AgentRepaint { unit },
+        )
+    }
+
+    fn lighting_as(
+        self,
+        lighting: &Lighting,
+        claim: openlogi_hid::write::LightingClaim,
+    ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
         let ticket = rgb_control::SESSION
             .admit()
             .ok_or(WriteError::DeviceNotFound)?;
@@ -509,6 +531,7 @@ impl DeviceOp {
         let write = openlogi_hid::write::LightingWrite {
             method: openlogi_hid::LightingMethod::Auto,
             color: openlogi_core::color::Rgb::new(r, g, b),
+            claim,
         };
         openlogi_hid::lighting::LightingJob::spawn(&self.route, move |cancel| async move {
             let _lease = tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
@@ -532,7 +555,7 @@ impl DeviceOp {
             if let Some(lease) = lease
                 && let Some(painted) = ticket.record(&route, channel.downgrade(), lease, painted)
             {
-                rgb_wake::spawn(&route, channel, wake_access, painted);
+                rgb_wake::spawn(&route, channel, wake_access, lease.unit(), painted);
             }
             Ok(())
         })

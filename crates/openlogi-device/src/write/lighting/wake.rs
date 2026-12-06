@@ -19,8 +19,9 @@ use hidpp::feature::rgb_effects::{
 use tracing::debug;
 
 use super::rgb::{classify, device};
-use super::{WriteError, WriteScope, open_feature};
+use super::{HidppOperation, WriteError, WriteScope, open_feature};
 use crate::SharedChannel;
+use crate::write::unit_id::unit_id;
 
 #[cfg(test)]
 mod tests;
@@ -74,18 +75,53 @@ impl RgbWakeListener {
     }
 }
 
-/// Send full power to the `0x8071` effect engine of the device on `shared`.
+/// The time a caller gives one whole wake, from its request to the end of the
+/// full-power write: the waits for the route and the receiver lease, the
+/// unit-ID read, the feature discovery and the write. It is the distance from
+/// the start of the request to the `deadline` of [`wake_rgb`].
+pub const WAKE_BUDGET: Duration = Duration::from_secs(3);
+
+/// Send full power to the `0x8071` effect engine of the device on `shared`,
+/// when that device still reports `unit` (`0x0003`; `None` for a device with no
+/// `0x0003`). Another device on the route, such as one paired to the same
+/// receiver slot since the claim, gets nothing and the call returns
+/// [`WriteError::DeviceNotFound`]. The unit-ID read, the feature discovery and
+/// the write share `deadline`: the write gets only the time that is left, and
+/// the call returns [`WriteError::RequestTimedOut`] when `deadline` passes.
 /// `available` must reject retired publications and suspended host I/O.
 pub async fn wake_rgb(
     shared: &SharedChannel,
+    unit: Option<[u8; 4]>,
+    deadline: tokio::time::Instant,
     available: impl Fn() -> bool,
 ) -> Result<(), WriteError> {
-    let scope = scope(available);
-    let feature = open_engine(shared, &scope).await?;
+    let scope = WriteScope {
+        deadline,
+        cancelled: || false,
+        available,
+    };
+    let (mut device, feature) = scope
+        .read(async {
+            let mut device = device(shared.channel(), shared.device_index()).await?;
+            let feature = open_feature::<RgbEffectsFeature>(&mut device).await?;
+            Ok((device, feature))
+        })
+        .await?;
+    if scope
+        .read(unit_id(&mut device, HidppOperation::Lighting))
+        .await?
+        != unit
+    {
+        debug!("another device answers on the route; not waking its lighting");
+        return Err(WriteError::DeviceNotFound);
+    }
     scope.check()?;
-    feature
-        .set_power_mode(RgbPowerMode::FullRgb)
+    // No check after the reply: a write that went out is a wake, whatever the clock says now.
+    tokio::time::timeout_at(deadline, feature.set_power_mode(RgbPowerMode::FullRgb))
         .await
+        .map_err(|_| WriteError::RequestTimedOut {
+            operation: HidppOperation::Lighting,
+        })?
         .map_err(classify)
 }
 

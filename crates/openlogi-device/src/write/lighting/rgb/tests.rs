@@ -6,16 +6,26 @@ use openlogi_core::color::Rgb;
 use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
 use crate::write::lighting::rgb::RgbControlLease;
 use crate::write::{
-    HidppFeatureErrorKind, HidppOperation, LightingMethod, LightingWrite, WriteError,
-    release_rgb_control,
+    HidppFeatureErrorKind, HidppOperation, LightingClaim, LightingMethod, LightingWrite,
+    WriteError, release_rgb_control,
 };
 use crate::{DeviceRoute, SharedChannel};
 use hidpp::feature::rgb_effects::{EventsNotificationFlags, SwControlFlags};
 
+/// The write of the agent, which claims power-mode control and the activity events.
 fn write() -> LightingWrite {
     LightingWrite {
         method: LightingMethod::Auto,
         color: Rgb::new(0x17, 0x82, 0xc4),
+        claim: LightingClaim::Agent,
+    }
+}
+
+/// The write of a process with no wake listener, such as `openlogi diag lighting`.
+fn standalone() -> LightingWrite {
+    LightingWrite {
+        claim: LightingClaim::Standalone,
+        ..write()
     }
 }
 
@@ -391,6 +401,54 @@ async fn rgb_claim_takes_power_modes_and_both_activity_events() {
             "control {control:#04x}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_standalone_claim_takes_no_power_modes_and_no_activity_events() {
+    // A process with no wake listener cannot wake the lights, so it must not
+    // take power control from the firmware, and keeps a stale bit as 0.9.0 did.
+    for (control, events, claim) in [(0x00, 0x00, [1, 0x01, 0x00]), (0x02, 0x06, [1, 0x03, 0x06])] {
+        let (shared, handle) = device(reporting(partial(false), control, events)).await;
+        standalone()
+            .apply_on(&shared, || false, || true)
+            .await
+            .unwrap();
+        assert_eq!(
+            control_writes(&handle.written_reports()),
+            [claim.as_slice()],
+            "control {control:#04x}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_repaint_refuses_a_device_with_another_unit_id() {
+    // The claimed keyboard (UNIT) was replaced in its receiver slot by one that
+    // reports another unit ID, or none: the repaint must not touch it.
+    for (claimed, answering) in [
+        (Some(UNIT), Some(OTHER_UNIT)),
+        (None, Some(UNIT)),
+        (Some(UNIT), None),
+    ] {
+        let (shared, handle) = device(unit(response, answering)).await;
+        let repaint = LightingWrite {
+            claim: LightingClaim::AgentRepaint { unit: claimed },
+            ..write()
+        };
+        let error = repaint
+            .apply_on(&shared, || false, || true)
+            .await
+            .unwrap_err();
+        assert_eq!(error, WriteError::DeviceNotFound);
+        assert!(control_writes(&handle.written_reports()).is_empty());
+    }
+    let (shared, handle) = device(response).await;
+    let repaint = LightingWrite {
+        claim: LightingClaim::AgentRepaint { unit: Some(UNIT) },
+        ..write()
+    };
+    repaint.apply_on(&shared, || false, || true).await.unwrap();
+    assert!(!control_writes(&handle.written_reports()).is_empty());
 }
 
 #[tokio::test]

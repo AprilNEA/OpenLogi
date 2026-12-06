@@ -3,12 +3,15 @@
 
 use openlogi_core::config::Lighting;
 use openlogi_hid::lighting::LightingJob;
-use openlogi_hid::write::{RgbWakeListener, wake_rgb};
+use openlogi_hid::write::{RgbWakeListener, WAKE_BUDGET, wake_rgb};
 use openlogi_hid::{ChannelRegistry, DeviceRoute, HidppOperation, SharedChannel};
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
 use super::{DeviceAccess, WRITE_TIMEOUT};
+
+// why: the wake budget covers the route lock, the receiver lease and the writes, and must end before the agent wait.
+const _: () = assert!(WAKE_BUDGET.as_nanos() < WRITE_TIMEOUT.as_nanos());
 
 #[cfg(test)]
 mod tests;
@@ -16,20 +19,23 @@ mod tests;
 /// Listen on its own thread, outside the lighting write that claimed: each
 /// wake sends full power to the device on `channel` under the route's
 /// lighting lock, then writes the lighting `painted` holds, if any, again
-/// through [`super::DeviceOp::lighting`]. The listener stops when `painted`
-/// closes, because its lease was replaced or released, or when another
-/// connection is published on the route.
+/// through [`super::DeviceOp::repaint_lighting`]. Both check that the device
+/// on the route still reports `unit`, the unit ID of the claim, and send
+/// nothing to another one. The listener stops when `painted` closes, because
+/// its lease was replaced or released, or when another connection is
+/// published on the route.
 pub(super) fn spawn(
     route: &DeviceRoute,
     channel: SharedChannel,
     access: DeviceAccess,
+    unit: Option<[u8; 4]>,
     painted: watch::Receiver<Option<Lighting>>,
 ) {
     let name = "openlogi-rgb-wake".to_owned();
     let spawned = std::thread::Builder::new().name(name).spawn({
         let route = route.clone();
         move || match openlogi_core::worker::runtime() {
-            Ok(runtime) => runtime.block_on(listen(route, channel, access, painted)),
+            Ok(runtime) => runtime.block_on(listen(route, channel, access, unit, painted)),
             Err(error) => warn!(%route, %error, "could not start the RGB wake listener"),
         }
     });
@@ -42,6 +48,7 @@ async fn listen(
     route: DeviceRoute,
     channel: SharedChannel,
     access: DeviceAccess,
+    unit: Option<[u8; 4]>,
     mut painted: watch::Receiver<Option<Lighting>>,
 ) {
     let opened = async {
@@ -77,11 +84,11 @@ async fn listen(
                     break;
                 }
                 info!(%route, "user activity after idle: waking the lighting");
-                if wake_up(&route, &channel, &access).await {
+                if wake_up(&route, &channel, &access, unit).await {
                     // The repaint replaces this paint, so no borrow may live across it.
                     let lighting = painted.borrow_and_update().clone();
                     if let Some(lighting) = lighting {
-                        repaint(&route, &access, &lighting).await;
+                        repaint(&route, &access, unit, &lighting).await;
                     }
                 }
             }
@@ -97,20 +104,28 @@ async fn listen(
     }
 }
 
-/// Send full power to the device on `channel`. Returns whether it went out.
-async fn wake_up(route: &DeviceRoute, channel: &SharedChannel, access: &DeviceAccess) -> bool {
+/// Send full power to the device on `channel`, when it reports `unit`.
+/// Returns whether it went out.
+async fn wake_up(
+    route: &DeviceRoute,
+    channel: &SharedChannel,
+    access: &DeviceAccess,
+    unit: Option<[u8; 4]>,
+) -> bool {
+    // The budget starts before the job waits for the route lock, so the whole wake ends in time.
+    let deadline = tokio::time::Instant::now() + WAKE_BUDGET;
     let job = LightingJob::spawn(route, {
         let channel = channel.clone();
         let registry = access.registry.clone();
         let receiver_access = access.receiver_access.clone();
         let device_io = access.device_io.clone();
         move |_| async move {
-            let _lease = tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
+            let _lease = tokio::time::timeout_at(deadline, receiver_access.acquire_for_io())
                 .await
                 .map_err(|_| openlogi_hid::WriteError::RequestTimedOut {
                     operation: HidppOperation::Lighting,
                 })?;
-            wake_rgb(&channel, || {
+            wake_rgb(&channel, unit, deadline, || {
                 device_io.allows_io() && registry.is_current(&channel)
             })
             .await
@@ -135,8 +150,13 @@ async fn wake_up(route: &DeviceRoute, channel: &SharedChannel, access: &DeviceAc
 /// Write `lighting` again, as any lighting write: full power alone shows the
 /// onboard effect, not the colours the agent painted. Refused once the agent
 /// is leaving.
-async fn repaint(route: &DeviceRoute, access: &DeviceAccess, lighting: &Lighting) {
-    let result = match access.op(route).lighting(lighting) {
+async fn repaint(
+    route: &DeviceRoute,
+    access: &DeviceAccess,
+    unit: Option<[u8; 4]>,
+    lighting: &Lighting,
+) {
+    let result = match access.op(route).repaint_lighting(lighting, unit) {
         Ok(job) => job.wait().await,
         Err(error) => Err(error),
     };
