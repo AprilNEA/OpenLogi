@@ -4,18 +4,22 @@ import test from 'node:test';
 import {
     MAIN_APP_ID,
     MAIN_WINDOW_TITLE,
+    SavePhase,
     WindowPhase,
     WindowStateTracker,
     attachAttentionFilter,
     createAwaitingMapState,
+    createUnloadedSaveState,
     detachAttentionFilter,
     isMainOwned,
     isMainWindow,
     isVisible,
     mayBecomeMainWindow,
     parseState,
+    savedMainFrame,
     serializeState,
     shouldSuppressAttention,
+    transitionSavePhase,
     transitionWindowPhase,
 } from '../openlogi-frontmost@openlogi.dev/windowStatePolicy.js';
 
@@ -71,7 +75,7 @@ function makeWindow({
     return win;
 }
 
-function makeHarness(initialWindows = [], savedJson = null) {
+function makeHarness(initialWindows = [], savedJson = null, {writeOk = true} = {}) {
     let nextTimer = 1;
     const timers = new Map();
     const cancelled = [];
@@ -79,6 +83,7 @@ function makeHarness(initialWindows = [], savedJson = null) {
     const logs = [];
     const displayListeners = new Map();
     let nextDisplayId = 1;
+    let shouldWriteSucceed = writeOk;
 
     const display = {
         list_all_windows: () => [...initialWindows],
@@ -101,6 +106,8 @@ function makeHarness(initialWindows = [], savedJson = null) {
     const tracker = new WindowStateTracker({
         readState: () => savedJson,
         writeState: text => {
+            if (!shouldWriteSucceed)
+                return false;
             writes.push(text);
             savedJson = text;
             return true;
@@ -127,7 +134,18 @@ function makeHarness(initialWindows = [], savedJson = null) {
         }
     }
 
-    return {tracker, display, timers, cancelled, writes, logs, runTimers};
+    return {
+        tracker,
+        display,
+        timers,
+        cancelled,
+        writes,
+        logs,
+        runTimers,
+        setWriteResult(next) {
+            shouldWriteSucceed = next;
+        },
+    };
 }
 
 test('only OpenLogi main windows match, and unrelated windows never read get_title', () => {
@@ -410,4 +428,153 @@ test('main window restores saved frame, reveals, skips maximized frames, and per
         main: {x: 150, y: 160, width: 1180, height: 740},
     });
     harness.tracker.disable();
+});
+
+test('save state machine enforces valid transitions and refuses every illegal one', () => {
+    let nextTimer = 1;
+    let scheduled = 0;
+    let writeResult = true;
+    const cancelled = [];
+    const writes = [];
+    const hooks = {
+        scheduleSave: () => {
+            scheduled++;
+            return nextTimer++;
+        },
+        cancelTimer: id => cancelled.push(id),
+        writeState: text => {
+            writes.push(text);
+            return writeResult;
+        },
+    };
+
+    const r1 = {x: 10, y: 20, width: 1100, height: 700};
+    const r2 = {x: 30, y: 40, width: 1120, height: 720};
+
+    // Unloaded refuses every transition except load.
+    const unloaded = createUnloadedSaveState();
+    assert.equal(unloaded.phase, SavePhase.UNLOADED);
+    assert.equal(savedMainFrame(unloaded), null);
+    assert.equal(transitionSavePhase(unloaded, {type: 'schedule', main: r1}, hooks).accepted, false);
+    assert.equal(transitionSavePhase(unloaded, {type: 'flush', main: r1}, hooks).accepted, false);
+    assert.equal(transitionSavePhase(unloaded, {type: 'flush'}, hooks).accepted, false);
+    assert.equal(transitionSavePhase(unloaded, {type: 'timerFired', timer: 1}, hooks).accepted, false);
+    assert.equal(transitionSavePhase(unloaded, {type: 'unload'}, hooks).accepted, false);
+    assert.equal(scheduled, 0);
+    assert.equal(writes.length, 0);
+
+    // Unloaded -> load -> Clean.
+    const cleanRes = transitionSavePhase(unloaded, {type: 'load', state: null}, hooks);
+    assert.equal(cleanRes.accepted, true);
+    assert.equal(cleanRes.state.phase, SavePhase.CLEAN);
+    assert.equal(savedMainFrame(cleanRes.state), null);
+    assert.equal(transitionSavePhase(cleanRes.state, {type: 'load', state: {main: r1}}, hooks).accepted, false);
+    assert.equal(transitionSavePhase(cleanRes.state, {type: 'timerFired', timer: 1}, hooks).accepted, false);
+    assert.equal(transitionSavePhase(cleanRes.state, {type: 'flush'}, hooks).accepted, false);
+    assert.equal(
+        transitionSavePhase(cleanRes.state, {type: 'schedule', main: {x: 0, y: 0, width: 0, height: 10}}, hooks).accepted,
+        false);
+
+    // Clean -> schedule(r1) -> SaveScheduled; duplicate schedule(r1) refused; schedule(r2) reuses timer.
+    const sched1 = transitionSavePhase(cleanRes.state, {type: 'schedule', main: r1}, hooks);
+    assert.equal(sched1.accepted, true);
+    assert.equal(sched1.state.phase, SavePhase.SAVE_SCHEDULED);
+    assert.deepEqual(sched1.state.state.main, r1);
+    assert.equal(sched1.state.timer, 1);
+    assert.equal(scheduled, 1);
+    assert.equal(transitionSavePhase(sched1.state, {type: 'schedule', main: r1}, hooks).accepted, false);
+    assert.equal(transitionSavePhase(sched1.state, {type: 'load', state: null}, hooks).accepted, false);
+
+    const sched2 = transitionSavePhase(sched1.state, {type: 'schedule', main: r2}, hooks);
+    assert.equal(sched2.accepted, true);
+    assert.equal(sched2.state.phase, SavePhase.SAVE_SCHEDULED);
+    assert.deepEqual(sched2.state.state.main, r2);
+    assert.equal(sched2.state.timer, 1);
+    assert.equal(scheduled, 1);
+
+    // SaveScheduled -> mismatched timerFired refused; failing write enters RetryPending without timer.
+    assert.equal(transitionSavePhase(sched2.state, {type: 'timerFired', timer: 999}, hooks).accepted, false);
+    writeResult = false;
+    const retry = transitionSavePhase(sched2.state, {type: 'timerFired', timer: 1}, hooks);
+    assert.equal(retry.accepted, true);
+    assert.equal(retry.state.phase, SavePhase.RETRY_PENDING);
+    assert.equal('timer' in retry.state, false);
+    assert.deepEqual(retry.state.state.main, r2);
+
+    // RetryPending refuses timerFired and load; flush with succeeding write -> Clean; dedup holds.
+    assert.equal(transitionSavePhase(retry.state, {type: 'timerFired', timer: 1}, hooks).accepted, false);
+    assert.equal(transitionSavePhase(retry.state, {type: 'load', state: null}, hooks).accepted, false);
+    writeResult = true;
+    const flushedClean = transitionSavePhase(retry.state, {type: 'flush'}, hooks);
+    assert.equal(flushedClean.accepted, true);
+    assert.equal(flushedClean.state.phase, SavePhase.CLEAN);
+    assert.equal(transitionSavePhase(flushedClean.state, {type: 'schedule', main: r2}, hooks).accepted, false);
+
+    // SaveScheduled -> flush cancels timer and cleans; SaveScheduled -> unload cancels timer, writes, unloads.
+    const r3 = {x: 60, y: 70, width: 1140, height: 760};
+    const sched3 = transitionSavePhase(flushedClean.state, {type: 'schedule', main: r3}, hooks);
+    assert.equal(sched3.state.phase, SavePhase.SAVE_SCHEDULED);
+    const flushedFromSched = transitionSavePhase(sched3.state, {type: 'flush'}, hooks);
+    assert.equal(flushedFromSched.accepted, true);
+    assert.equal(flushedFromSched.state.phase, SavePhase.CLEAN);
+    assert.deepEqual(cancelled, [2]);
+
+    const r4 = {x: 90, y: 100, width: 1160, height: 780};
+    const sched4 = transitionSavePhase(flushedFromSched.state, {type: 'schedule', main: r4}, hooks);
+    assert.equal(sched4.state.phase, SavePhase.SAVE_SCHEDULED);
+    const writesBeforeUnload = writes.length;
+    const unloadedAgain = transitionSavePhase(sched4.state, {type: 'unload'}, hooks);
+    assert.equal(unloadedAgain.accepted, true);
+    assert.equal(unloadedAgain.state.phase, SavePhase.UNLOADED);
+    assert.deepEqual(cancelled, [2, 3]);
+    assert.equal(writes.length, writesBeforeUnload + 1);
+    assert.deepEqual(parseState(writes[writes.length - 1]), {main: r4});
+
+    // After unload, every save event is refused with zero writes and zero timers.
+    const writesAfterUnload = writes.length;
+    const scheduledAfterUnload = scheduled;
+    assert.equal(transitionSavePhase(unloadedAgain.state, {type: 'schedule', main: r1}, hooks).accepted, false);
+    assert.equal(transitionSavePhase(unloadedAgain.state, {type: 'flush', main: r1}, hooks).accepted, false);
+    assert.equal(transitionSavePhase(unloadedAgain.state, {type: 'timerFired', timer: 3}, hooks).accepted, false);
+    assert.equal(writes.length, writesAfterUnload);
+    assert.equal(scheduled, scheduledAfterUnload);
+});
+
+test('tracker save phases retry failed writes and refuse saves after disable', () => {
+    const main = makeWindow({mapped: true});
+    const harness = makeHarness([main], null);
+    assert.equal(harness.tracker.savePhase, SavePhase.UNLOADED);
+
+    harness.tracker.enable(harness.display);
+    assert.equal(harness.tracker.phase, WindowPhase.VISIBLE);
+    assert.equal(harness.tracker.savePhase, SavePhase.CLEAN);
+
+    // Move schedules save -> SaveScheduled.
+    main.setFrame({x: 160, y: 180, width: 1200, height: 780});
+    main.emit('position-changed');
+    assert.equal(harness.tracker.savePhase, SavePhase.SAVE_SCHEDULED);
+
+    // Simulated write failure moves to RetryPending.
+    harness.setWriteResult(false);
+    harness.runTimers(300);
+    assert.equal(harness.tracker.savePhase, SavePhase.RETRY_PENDING);
+    assert.equal(harness.writes.length, 0);
+
+    // Re-enable writes and disable tracker -> final save flushes on unload.
+    harness.setWriteResult(true);
+    harness.tracker.disable();
+    assert.equal(harness.tracker.savePhase, SavePhase.UNLOADED);
+    assert.equal(harness.timers.size, 0);
+    assert.equal(harness.writes.length, 1);
+    assert.deepEqual(parseState(harness.writes[0]), {
+        main: {x: 160, y: 180, width: 1200, height: 780},
+    });
+
+    // Events and disable after stop perform no writes or timers and stay Unloaded.
+    main.setFrame({x: 220, y: 240, width: 1240, height: 800});
+    main.emit('position-changed');
+    harness.tracker.disable();
+    assert.equal(harness.tracker.savePhase, SavePhase.UNLOADED);
+    assert.equal(harness.timers.size, 0);
+    assert.equal(harness.writes.length, 1);
 });
