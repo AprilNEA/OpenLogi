@@ -22,6 +22,12 @@ it would reach the ring instead of the application ([#1826](https://github.com/A
 The extension hands keyboard focus straight back to the window that was focused
 before the ring. It focuses without raising, so the ring stays on top.
 
+The extension also remembers where the user leaves the OpenLogi settings
+window and restores it after the window opens. GNOME does not let a Wayland
+client place its own toplevel, so without this the window reopens wherever the
+compositor chooses. Transient OSD surfaces stay out of the window-attention
+notifications and the task list.
+
 No titles, window contents, or input are read, and the extension adds no UI.
 
 ## D-Bus surface
@@ -37,7 +43,7 @@ No titles, window contents, or input are read, and the extension adds no UI.
 UUID=openlogi-frontmost@openlogi.dev
 DEST="$HOME/.local/share/gnome-shell/extensions/$UUID"
 mkdir -p "$DEST"
-cp metadata.json extension.js ringWindow.js ringAnimation.js ringFocus.js "$DEST"/
+cp metadata.json extension.js ringWindow.js ringAnimation.js ringFocus.js windowState.js windowStatePolicy.js "$DEST"/
 ```
 
 On Wayland the shell cannot be reloaded in place, so **log out and back in** to
