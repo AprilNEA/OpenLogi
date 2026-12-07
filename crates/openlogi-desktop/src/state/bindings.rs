@@ -306,6 +306,13 @@ impl AppState {
         &self.bindings.long_press_actions
     }
 
+    /// Whether the mouse editor edits the hold actions: only in the global
+    /// profile on the normal layer, since a per-app entry holds one `Action`.
+    #[must_use]
+    pub fn edits_long_press(&self) -> bool {
+        self.editing_app().is_none() && self.binding_layer() == BindingLayer::Normal
+    }
+
     /// Global keyboard F-key bindings.
     #[must_use]
     pub fn keyboard_bindings(&self) -> &BTreeMap<KeyTrigger, Action> {
@@ -780,7 +787,7 @@ impl AppState {
             debug!(?button, "a long press is not supported for this control");
             return events;
         }
-        if self.editing_app().is_some() || self.binding_layer() != BindingLayer::Normal {
+        if !self.edits_long_press() {
             debug!(
                 ?button,
                 "a long press is editable only in the global profile"

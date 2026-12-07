@@ -10,7 +10,7 @@ use openlogi_core::config::Config;
 
 use super::ShortcutError::{ShiftedSymbol, Unrecognized};
 use super::*;
-use crate::features::mouse::editor_mode::Selection;
+use crate::features::mouse::editor_mode::{PickerTarget, Selection};
 use crate::features::mouse::inspector::{InvalidDrafts, ShortcutMode};
 use crate::features::mouse::leader_lines::Side;
 use crate::features::mouse::thumbwheel::ThumbwheelDirection;
@@ -30,7 +30,9 @@ fn install_app_state(cx: &mut TestAppContext) {
 }
 
 fn picker_open(view: &MouseModelView) -> bool {
-    view.mode.tap_disclosed()
+    view.mode
+        .target()
+        .is_some_and(PickerTarget::discloses_action)
 }
 
 fn thumbwheel_presets_open(view: &MouseModelView) -> bool {
@@ -583,7 +585,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
             },
             ActionPickerContext {
                 open: true,
-                arm: PressArm::Press,
+                target: Some(PickerTarget::Press),
                 search: &view.action_search,
                 shortcut_input: &view.custom_shortcut_input,
                 application_input: &view.custom_application_input,
@@ -814,7 +816,6 @@ fn reopening_the_picker_clears_every_custom_action_draft(cx: &mut TestAppContext
     let (view, cx) = cx.add_window_view(MouseModelView::new);
     cx.run_until_parked();
     let held = PickerDrafts {
-        arm: PressArm::Press,
         shortcut_mode: ShortcutMode::Hold,
         wheel_direction: ThumbwheelDirection::Down,
         invalid: InvalidDrafts {
@@ -1775,6 +1776,93 @@ fn another_profile_closes_the_hold_picker(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     view.read_with(cx, |view, _| assert!(!picker_open(view)));
     assert_eq!(hold_action(cx, ButtonId::Back), Some(Action::Paste));
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// Asks for the hold picker on the selected button and returns what the
+/// picker then binds.
+fn request_hold_picker(
+    view: &Entity<MouseModelView>,
+    cx: &mut VisualTestContext,
+) -> Option<PickerTarget> {
+    view.update_in(cx, |view, window, cx| {
+        view.toggle_hold_picker(window, cx, true);
+        view.mode.target()
+    })
+}
+
+#[gpui::test]
+fn an_app_profile_and_the_g_shift_layer_refuse_the_hold_picker(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let mut config = Config::ephemeral();
+    config.set_long_press(
+        crate::state::tests::KNOWN_MOUSE_KEY,
+        ButtonId::Back,
+        Some(Action::Paste),
+    );
+    let (view, cx) = wheel_hold_view(cx, false, config, ButtonId::Back);
+
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            state.set_editing_app(Some("com.apple.Safari".into()))
+        });
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        request_hold_picker(&view, cx),
+        None,
+        "an app profile has no hold"
+    );
+
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            state
+                .set_editing_app(None)
+                .and(state.set_binding_layer(BindingLayer::GShift))
+        });
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|_, cx| {
+        assert_eq!(
+            AppState::try_read(cx).unwrap().binding_layer(),
+            BindingLayer::GShift
+        );
+    });
+    assert_eq!(
+        request_hold_picker(&view, cx),
+        None,
+        "the G-Shift layer has no hold"
+    );
+
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| state.set_binding_layer(BindingLayer::Normal));
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(request_hold_picker(&view, cx), Some(PickerTarget::Hold));
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_button_without_a_hold_refuses_the_hold_picker(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, cx) = wheel_hold_view(cx, false, Config::ephemeral(), ButtonId::Back);
+    assert_eq!(request_hold_picker(&view, cx), None);
+
+    view.update(cx, |view, _| {
+        view.select(MouseControlId::ThumbwheelRotation);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        request_hold_picker(&view, cx),
+        None,
+        "the thumb wheel has no hold"
+    );
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();

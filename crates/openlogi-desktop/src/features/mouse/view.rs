@@ -17,7 +17,7 @@ use gpui_kit::component::{
 };
 use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection};
 
-use super::editor_mode::{EditorMode, PickerDrafts, PressArm};
+use super::editor_mode::{EditorMode, PickerDrafts, PickerTarget};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
 use super::geometry::{
     LABEL_H, LabelDistribution, asset_dimensions_for_png, asset_has_button_labels,
@@ -329,7 +329,8 @@ impl MouseModelView {
     }
 
     /// Open or close the picker on the selected button's hold action, with
-    /// fresh drafts as [`Self::open_action_picker`] gives the press.
+    /// fresh drafts as [`Self::open_action_picker`] gives the press. Where
+    /// the edited profile gives the button no hold, nothing opens.
     pub(super) fn toggle_hold_picker(
         &mut self,
         window: &mut Window,
@@ -337,8 +338,15 @@ impl MouseModelView {
         opening: bool,
     ) {
         if opening {
-            self.clear_picker_inputs(window, cx);
-            self.mode = mem::take(&mut self.mode).open_picker_on(PressArm::Hold);
+            let mode = mem::take(&mut self.mode).open_hold_picker(|button| {
+                AppState::try_read(cx).is_some_and(|state| {
+                    state.edits_long_press() && state.long_press_actions().contains_key(&button)
+                })
+            });
+            if mode.target() == Some(PickerTarget::Hold) {
+                self.clear_picker_inputs(window, cx);
+            }
+            self.mode = mode;
         } else {
             self.close_action_picker();
         }
@@ -416,14 +424,16 @@ impl MouseModelView {
     fn action_picker_context<'a>(&'a self, view: &'a Entity<Self>) -> ActionPickerContext<'a> {
         let drafts = self.mode.drafts().copied();
         let PickerDrafts {
-            arm,
             shortcut_mode,
             wheel_direction,
             invalid,
         } = drafts.unwrap_or_default();
         ActionPickerContext {
-            open: self.mode.tap_disclosed(),
-            arm,
+            open: self
+                .mode
+                .target()
+                .is_some_and(PickerTarget::discloses_action),
+            target: self.mode.target(),
             search: &self.action_search,
             shortcut_input: &self.custom_shortcut_input,
             application_input: &self.custom_application_input,

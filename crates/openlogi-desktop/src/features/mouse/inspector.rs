@@ -19,7 +19,7 @@ use openlogi_core::binding::{
     default_binding, default_binding_on,
 };
 
-use super::editor_mode::{PressArm, Selection};
+use super::editor_mode::{PickerTarget, Selection};
 use super::force_sensing::{PressForce, force_sensing_row};
 use super::thumbwheel::{ThumbwheelDirection, ThumbwheelPreset, custom_pair_label};
 use super::view::MouseModelView;
@@ -66,9 +66,10 @@ pub(super) struct BindingInspectorData<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) struct ActionPickerContext<'a> {
+    /// Whether this card's picker is expanded.
     pub open: bool,
-    /// Which of the button's actions the open picker binds.
-    pub arm: PressArm,
+    /// What the open picker binds, or `None` while it is closed.
+    pub target: Option<PickerTarget>,
     pub search: &'a Entity<InputState>,
     pub shortcut_input: &'a Entity<InputState>,
     pub application_input: &'a Entity<InputState>,
@@ -236,12 +237,15 @@ fn button_inspector(
     // A picker open on the hold shows only with the hold card: the view
     // closes it when another profile comes under edit, and never reads it as
     // the press.
-    let arm = picker.arm;
+    let binds_hold = picker.target == Some(PickerTarget::Hold);
     let observer = picker.view.clone();
     let on_pick: PickFn = Rc::new(move |action, _window, cx| {
-        AppState::apply(cx, |state| match arm {
-            PressArm::Press => state.commit_binding(button, action),
-            PressArm::Hold => state.commit_long_press(button, Some(action)),
+        AppState::apply(cx, |state| {
+            if binds_hold {
+                state.commit_long_press(button, Some(action))
+            } else {
+                state.commit_binding(button, action)
+            }
         });
         observer.update(cx, |view, cx| {
             view.close_action_picker();
@@ -249,7 +253,7 @@ fn button_inspector(
         });
     });
     let press_picker = ActionPickerContext {
-        open: picker.open && arm == PressArm::Press,
+        open: picker.open && !binds_hold,
         ..picker
     };
     // A long press runs its press action on release, so that one cannot be
@@ -262,9 +266,10 @@ fn button_inspector(
                 extra: &[],
                 hidden: data.hidden_actions,
             },
-            match arm {
-                PressArm::Press => Release::None,
-                PressArm::Hold => Release::Delivered,
+            if binds_hold {
+                Release::Delivered
+            } else {
+                Release::None
             },
         )
     } else {
@@ -349,8 +354,8 @@ fn button_inspector(
         .when(picker.open, |panel| {
             panel.child(action_library(
                 "inspector-action",
-                Some(match (arm, hold) {
-                    (PressArm::Hold, Some(hold)) => hold,
+                Some(match hold {
+                    Some(hold) if binds_hold => hold,
                     _ => &action,
                 }),
                 picker,
@@ -392,7 +397,7 @@ fn long_press_section(
                     hold_action_card(
                         hold,
                         ActionPickerContext {
-                            open: picker.open && picker.arm == PressArm::Hold,
+                            open: picker.target == Some(PickerTarget::Hold),
                             toggle: MouseModelView::toggle_hold_picker,
                             ..picker
                         },

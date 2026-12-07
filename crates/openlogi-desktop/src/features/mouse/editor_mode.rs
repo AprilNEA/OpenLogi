@@ -24,16 +24,14 @@ pub(super) enum EditorMode {
     /// The action picker is open on the selection.
     PickerOpen {
         selection: Selection,
+        target: PickerTarget,
         drafts: PickerDrafts,
-        /// Whether the tap (or button) action card is expanded. The thumb
-        /// wheel's rotation editor can hold drafts with this false.
-        tap_disclosed: bool,
     },
     /// The open picker's Record button waits for the next key press.
     Recording {
         selection: Selection,
+        target: PickerTarget,
         drafts: PickerDrafts,
-        tap_disclosed: bool,
         /// Held for its drop, which stops the recording.
         _recorder: ShortcutRecorder,
     },
@@ -60,34 +58,54 @@ impl EditorMode {
         mode
     }
 
-    /// Open the picker on the selection's press action.
+    /// Open the picker on the selection's own action: a button's press or
+    /// gesture direction, or the thumb wheel's tap.
     pub(super) fn open_picker(self) -> Self {
-        self.open_picker_on(PressArm::Press)
+        self.retarget(PickerTarget::Press)
     }
 
-    /// Open the picker on the selection's `arm`. A picker already open on
-    /// that arm keeps its drafts; one open on the other arm starts afresh,
-    /// since what it held was for another action.
-    pub(super) fn open_picker_on(self, arm: PressArm) -> Self {
-        let fresh = PickerDrafts {
-            arm,
-            ..PickerDrafts::default()
-        };
+    /// Open the picker on the selected button's hold action, where
+    /// `edits_hold` says the edited profile gives that button one. Anything
+    /// else keeps the mode: the thumb wheel and a button without a hold
+    /// have no hold to bind, and neither has an app profile or the G-Shift
+    /// layer.
+    pub(super) fn open_hold_picker(self, edits_hold: impl FnOnce(ButtonId) -> bool) -> Self {
+        match self.selection().and_then(Selection::button) {
+            Some((button, _)) if edits_hold(button) => self.retarget(PickerTarget::Hold),
+            _ => self,
+        }
+    }
+
+    /// Open the picker on `target`. Drafts carry over between the press and
+    /// the rotation editor; moving to or from the hold starts them afresh,
+    /// since they were typed for another action.
+    fn retarget(self, target: PickerTarget) -> Self {
+        let same_action =
+            |kept: PickerTarget| (kept == PickerTarget::Hold) == (target == PickerTarget::Hold);
         match self {
             Self::Selected(selection) => Self::PickerOpen {
                 selection,
-                drafts: fresh,
-                tap_disclosed: true,
+                target,
+                drafts: PickerDrafts::default(),
             },
             Self::PickerOpen {
-                selection, drafts, ..
+                selection,
+                target: kept,
+                drafts,
             }
             | Self::Recording {
-                selection, drafts, ..
+                selection,
+                target: kept,
+                drafts,
+                ..
             } => Self::PickerOpen {
                 selection,
-                drafts: if drafts.arm == arm { drafts } else { fresh },
-                tap_disclosed: true,
+                target,
+                drafts: if same_action(kept) {
+                    drafts
+                } else {
+                    PickerDrafts::default()
+                },
             },
             mode @ Self::Idle => mode,
         }
@@ -105,8 +123,8 @@ impl EditorMode {
                 if selection.thumbwheel_presets_open() {
                     Self::PickerOpen {
                         selection,
+                        target: PickerTarget::RotationPresets,
                         drafts,
-                        tap_disclosed: false,
                     }
                 } else {
                     Self::Selected(selection)
@@ -122,12 +140,12 @@ impl EditorMode {
         match self {
             Self::PickerOpen {
                 selection,
+                target,
                 drafts,
-                tap_disclosed,
             } => Self::Recording {
                 selection,
+                target,
                 drafts,
-                tap_disclosed,
                 _recorder: start(),
             },
             mode @ Self::Recording { .. } => mode.stop_recording(),
@@ -140,13 +158,13 @@ impl EditorMode {
         match self {
             Self::Recording {
                 selection,
+                target,
                 drafts,
-                tap_disclosed,
                 ..
             } => Self::PickerOpen {
                 selection,
+                target,
                 drafts,
-                tap_disclosed,
             },
             mode @ (Self::Idle | Self::Selected(_) | Self::PickerOpen { .. }) => mode,
         }
@@ -193,13 +211,11 @@ impl EditorMode {
         matches!(self, Self::Recording { .. })
     }
 
-    /// Whether the tap or button action card is expanded (not the rotation list).
-    pub(super) fn tap_disclosed(&self) -> bool {
+    /// What the open picker binds, or `None` while it is closed.
+    pub(super) fn target(&self) -> Option<PickerTarget> {
         match self {
-            Self::PickerOpen { tap_disclosed, .. } | Self::Recording { tap_disclosed, .. } => {
-                *tap_disclosed
-            }
-            Self::Idle | Self::Selected(_) => false,
+            Self::PickerOpen { target, .. } | Self::Recording { target, .. } => Some(*target),
+            Self::Idle | Self::Selected(_) => None,
         }
     }
 
@@ -222,8 +238,8 @@ impl EditorMode {
         match self {
             Self::Selected(selection) => Self::PickerOpen {
                 selection,
+                target: PickerTarget::RotationPresets,
                 drafts: PickerDrafts::default(),
-                tap_disclosed: false,
             },
             mode @ (Self::PickerOpen { .. } | Self::Recording { .. }) => mode,
             Self::Idle => self,
@@ -234,29 +250,28 @@ impl EditorMode {
         match self {
             Self::PickerOpen {
                 selection,
-                drafts: _,
-                tap_disclosed: false,
+                target: PickerTarget::RotationPresets,
+                ..
             }
             | Self::Recording {
                 selection,
-                drafts: _,
-                tap_disclosed: false,
+                target: PickerTarget::RotationPresets,
                 ..
             } => Self::Selected(selection),
             Self::PickerOpen {
                 selection,
+                target,
                 drafts,
-                tap_disclosed: true,
             }
             | Self::Recording {
                 selection,
+                target,
                 drafts,
-                tap_disclosed: true,
                 ..
             } => Self::PickerOpen {
                 selection,
+                target,
                 drafts,
-                tap_disclosed: true,
             },
             mode @ (Self::Idle | Self::Selected(_)) => mode,
         }
@@ -416,22 +431,34 @@ impl Selection {
     }
 }
 
-/// Which of a button's actions the open picker binds: the press, or the
-/// action holding a long-press button runs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum PressArm {
-    #[default]
+/// What the open picker binds on the selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PickerTarget {
+    /// The selection's own action: a button's press or gesture direction,
+    /// or the thumb wheel's tap.
     Press,
+    /// The action holding the selected long-press button runs. Only a
+    /// button the global profile gives a hold reaches it.
     Hold,
+    /// Only the thumb wheel's rotation-preset list, whose custom section
+    /// keeps the drafts while the tap card stays collapsed.
+    RotationPresets,
 }
 
-/// What the open picker binds and what its custom-action editors hold
-/// besides their text: the press arm it binds, the Tap / Hold choice, the
-/// thumb-wheel direction a custom action binds, and which editors rejected
-/// their last Add. A newly opened picker starts from the default.
+impl PickerTarget {
+    /// Whether an action card is expanded on the target, rather than only
+    /// the rotation-preset list.
+    pub(super) fn discloses_action(self) -> bool {
+        !matches!(self, Self::RotationPresets)
+    }
+}
+
+/// What the open picker's custom-action editors hold besides their text:
+/// the Tap / Hold choice, the thumb-wheel direction a custom action binds,
+/// and which editors rejected their last Add. A newly opened picker starts
+/// from the default.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct PickerDrafts {
-    pub arm: PressArm,
     pub shortcut_mode: ShortcutMode,
     pub wheel_direction: ThumbwheelDirection,
     pub invalid: InvalidDrafts,
@@ -442,7 +469,7 @@ mod tests {
     use openlogi_core::binding::ButtonId;
 
     use super::super::hotspots::MouseControlId;
-    use super::{EditorMode, Selection};
+    use super::{EditorMode, PickerTarget, Selection};
 
     #[test]
     fn rotation_presets_open_only_while_the_thumb_wheel_is_selected() {
@@ -473,13 +500,49 @@ mod tests {
 
         let kept = wheel.open_picker().set_thumbwheel_presets(false);
         assert!(
-            kept.drafts().is_some() && kept.tap_disclosed(),
+            kept.target() == Some(PickerTarget::Press),
             "closing the preset list keeps the tap picker"
         );
         assert!(
             !kept
                 .selection()
                 .is_some_and(Selection::thumbwheel_presets_open)
+        );
+    }
+
+    #[test]
+    fn the_thumb_wheel_refuses_a_hold_target() {
+        let wheel = EditorMode::Idle
+            .select(MouseControlId::ThumbwheelRotation)
+            .open_hold_picker(|_| true);
+        assert_eq!(wheel.target(), None, "the wheel has no hold to bind");
+
+        let tap = EditorMode::Idle
+            .select(MouseControlId::ThumbwheelRotation)
+            .open_picker()
+            .open_hold_picker(|_| true);
+        assert_eq!(
+            tap.target(),
+            Some(PickerTarget::Press),
+            "an open tap picker stays on the tap"
+        );
+    }
+
+    #[test]
+    fn a_button_without_a_hold_refuses_a_hold_target() {
+        let refused = EditorMode::Idle
+            .select(MouseControlId::Button(ButtonId::Back))
+            .open_hold_picker(|_| false);
+        assert_eq!(refused.target(), None);
+
+        let held = EditorMode::Idle
+            .select(MouseControlId::Button(ButtonId::Back))
+            .open_hold_picker(|button| button == ButtonId::Back);
+        assert_eq!(held.target(), Some(PickerTarget::Hold));
+        assert_eq!(
+            held.open_picker().target(),
+            Some(PickerTarget::Press),
+            "the press card takes the picker over from the hold"
         );
     }
 }
