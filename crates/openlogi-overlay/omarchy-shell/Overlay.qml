@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Controls.impl as ControlsImpl
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Wayland
@@ -24,7 +25,7 @@ Item {
   property bool showing: false
   property bool pointerEntered: false
   readonly property var aimedSlot: request ? request.slots.find(slot => slot.index === hovered) : undefined
-  readonly property real edge: request ? request.radius + request.slot_size / 2 : 0
+  readonly property real edge: request ? request.radius + request.selected_slot_size / 2 : 0
 
   function open() {
     let next = service && service.request
@@ -42,8 +43,11 @@ Item {
       request = next
       initialX = cursor.x - output.x
       initialY = cursor.y - output.y
-      centerX = screen.width < 2 * edge ? screen.width / 2 : Math.max(edge, Math.min(screen.width - edge, initialX))
-      centerY = screen.height < 2 * edge ? screen.height / 2 : Math.max(edge, Math.min(screen.height - edge, initialY))
+      // The native panel includes the space occupied by an action preview.
+      // Reserving it keeps a preview against an edge clear of adjacent slots.
+      const half = next.diameter / 2
+      centerX = screen.width < next.diameter ? screen.width / 2 : Math.max(half, Math.min(screen.width - half, initialX))
+      centerY = screen.height < next.diameter ? screen.height / 2 : Math.max(half, Math.min(screen.height - half, initialY))
       pointerMoved = false
       terminal = ""
       pointerEntered = false
@@ -162,34 +166,69 @@ Item {
       y: root.centerY - radius
       color: Color.background
       border.color: Color.foreground
-      Text {
+      ControlsImpl.IconImage {
         anchors.centerIn: parent
-        text: "×"
+        width: root.request ? root.request.cancel_glyph_size : 0
+        height: width
+        source: root.request ? root.request.cancel_icon : ""
         color: Color.foreground
       }
     }
 
-    Rectangle {
-      visible: root.aimedSlot !== undefined
-      width: Math.min(200, fullLabel.implicitWidth + 16)
-      height: fullLabel.implicitHeight + 8
-      radius: 6
-      x: Math.max(0, Math.min(panel.width - width, root.centerX - width / 2))
-      y: root.centerY + root.edge + height <= panel.height
-        ? root.centerY + root.edge : Math.max(0, root.centerY - root.edge - height)
+    Item {
+      id: preview
+      readonly property var slot: root.aimedSlot
+      readonly property var place: slot ? slot.preview : null
+      readonly property bool pointsUp: place && place.vertical === "after"
+      readonly property real tailHeight: 5
+
+      visible: place !== null
+      width: place ? Math.min(place.width, previewText.implicitWidth + 16) : 0
+      height: previewText.implicitHeight + 8
+      x: {
+        if (!place) return 0
+        const alignment = place.horizontal === "before" ? place.width - width
+          : place.horizontal === "centred" ? (place.width - width) / 2 : 0
+        const left = root.centerX - root.request.diameter / 2 + place.left + alignment
+        return Math.max(0, Math.min(panel.width - width, left))
+      }
+      y: {
+        if (!place) return 0
+        const alignment = pointsUp ? tailHeight : root.request.preview_height - height - tailHeight
+        const top = root.centerY - root.request.diameter / 2 + place.top + alignment
+        return Math.max(0, Math.min(panel.height - height, top))
+      }
       z: 1
-      color: Color.background
-      border.color: Color.accent
-      Text {
-        id: fullLabel
-        anchors.centerIn: parent
-        width: Math.min(184, implicitWidth)
-        text: root.aimedSlot ? root.aimedSlot.label : ""
-        textFormat: Text.PlainText
-        wrapMode: Text.Wrap
-        maximumLineCount: 3
-        elide: Text.ElideRight
-        color: Color.foreground
+
+      Rectangle {
+        // The overlapping half sits behind the bubble, leaving a short tail
+        // on the side facing the highlighted slot.
+        readonly property real slotCenter: preview.slot
+          ? root.centerX + preview.slot.x * root.request.radius : 0
+        x: Math.max(4, Math.min(preview.width - width - 4, slotCenter - preview.x - width / 2))
+        y: preview.pointsUp ? -width / 2 : preview.height - width / 2
+        width: 8
+        height: width
+        rotation: 45
+        color: Color.tooltip.background
+      }
+
+      Rectangle {
+        anchors.fill: parent
+        radius: 6
+        color: Color.tooltip.background
+
+        Text {
+          id: previewText
+          anchors.centerIn: parent
+          width: Math.max(0, preview.width - 16)
+          text: preview.slot ? preview.slot.label : ""
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          maximumLineCount: 2
+          elide: Text.ElideRight
+          color: Color.tooltip.text
+        }
       }
     }
 
@@ -199,21 +238,22 @@ Item {
         id: button
         required property var modelData
         readonly property bool highlighted: root.hovered === modelData.index
-        width: root.request ? root.request.slot_size : 0
+        width: root.request ? (highlighted ? root.request.selected_slot_size : root.request.slot_size) : 0
         height: width
         radius: width / 2
         x: root.centerX + modelData.x * (root.request ? root.request.radius : 0) - radius
         y: root.centerY + modelData.y * (root.request ? root.request.radius : 0) - radius
         color: highlighted ? Color.accent : Color.background
         border.color: highlighted ? Color.accent : Color.foreground
-        Text {
+        ControlsImpl.IconImage {
           anchors.centerIn: parent
-          width: Math.max(0, button.width - 8)
-          text: button.modelData.label
-          textFormat: Text.PlainText
+          width: root.request ? (button.highlighted ? root.request.selected_glyph_size : root.request.glyph_size) : 0
+          height: width
+          // A hover changes the logical size while reusing the SVG raster size.
+          sourceSize.width: root.request ? root.request.selected_glyph_size : 0
+          sourceSize.height: sourceSize.width
+          source: button.modelData.icon
           color: button.highlighted ? Color.background : Color.foreground
-          elide: Text.ElideRight
-          horizontalAlignment: Text.AlignHCenter
         }
       }
     }

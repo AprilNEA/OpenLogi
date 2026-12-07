@@ -15,9 +15,10 @@ use gpui::{
     prelude::FluentBuilder as _, px, svg,
 };
 use openlogi_core::binding::{Action, ActionRingSize, ActionRingSlot};
-use openlogi_ipc::ActionRingInvocation;
+use openlogi_ipc::{ActionRingInvocation, ActionRingPresentation};
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 use openlogi_ui::color::{self, neutral};
+use std::borrow::Cow;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -34,13 +35,13 @@ pub(crate) struct Geometry {
     pub(crate) radius: f32,
     pub(crate) slot: f32,
     /// A hovered slot grows by about 15% around the same centre.
-    selected_slot: f32,
+    pub(crate) selected_slot: f32,
     /// How far the hovered slot's glow fades out past its edge.
     halo: f32,
-    glyph: f32,
-    selected_glyph: f32,
+    pub(crate) glyph: f32,
+    pub(crate) selected_glyph: f32,
     cancel: f32,
-    cancel_glyph: f32,
+    pub(crate) cancel_glyph: f32,
 }
 
 impl Geometry {
@@ -115,7 +116,7 @@ const LABEL_LINES: usize = 2;
 const LABEL_TAIL_WIDTH: f32 = 12.0;
 const LABEL_TAIL_HEIGHT: f32 = 6.0;
 const LABEL_TAIL_INSET: f32 = 8.0;
-const LABEL_MAX_HEIGHT: f32 = LABEL_LINE_HEIGHT * 2.0 + LABEL_PADDING_Y * 2.0 + LABEL_TAIL_HEIGHT;
+pub(crate) const LABEL_MAX_HEIGHT: f32 = LABEL_LINE_HEIGHT * 2.0 + LABEL_PADDING_Y * 2.0 + LABEL_TAIL_HEIGHT;
 pub(crate) const RING_APP_ID: &str = "openlogi-action-ring";
 
 /// The slots float over whatever is on the desktop with nothing behind them.
@@ -262,6 +263,11 @@ fn beam_element(slot: ActionRingSlot, geometry: Geometry) -> impl IntoElement {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_os = "linux",
+    derive(serde::Serialize),
+    serde(rename_all = "snake_case")
+)]
 enum Grow {
     Before,
     Centred,
@@ -285,7 +291,8 @@ impl Grow {
 /// from a side slot there is room only for a short word, so a side slot's label
 /// sits on its upper shoulder instead.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct LabelPlace {
+#[cfg_attr(target_os = "linux", derive(serde::Serialize))]
+pub(crate) struct LabelPlace {
     left: f32,
     top: f32,
     width: f32,
@@ -294,7 +301,7 @@ struct LabelPlace {
 }
 
 impl LabelPlace {
-    fn of(slot: ActionRingSlot, geometry: Geometry) -> Self {
+    pub(crate) fn of(slot: ActionRingSlot, geometry: Geometry) -> Self {
         let centre = geometry.window / 2.0;
         let (x, y) = slot.unit_offset();
         let horizontal = Grow::away_from_centre(x);
@@ -391,6 +398,17 @@ struct ActiveRing {
     _showing: ShowingRing,
 }
 
+/// User-authored labels render verbatim, even when a label matches the
+/// English name of an action with an available translation.
+pub(crate) fn action_label<'a>(entry: &'a ActionRingPresentation, locale: &str) -> Cow<'a, str> {
+    if !entry.literal
+        && let Some(key) = Action::translation_key_for_label(&entry.label)
+    {
+        return rust_i18n::t!(key, locale = locale);
+    }
+    Cow::Borrowed(&entry.label)
+}
+
 impl ActiveRing {
     const fn geometry(&self) -> Geometry {
         Geometry::of(self.invocation.size)
@@ -461,17 +479,8 @@ impl ActiveRing {
         let footprint = geometry.footprint();
         let hovered_label = self.hovered.and_then(|slot| {
             let presentation = self.invocation.slots.get(&slot)?;
-            // User-authored labels render verbatim: passing them through the
-            // localization table would translate any label that happens to
-            // collide with a known key ("Copy" → "Copier" under fr).
-            let label = if presentation.literal {
-                presentation.label.clone()
-            } else if let Some(key) = Action::translation_key_for_label(&presentation.label) {
-                rust_i18n::t!(key).into_owned()
-            } else {
-                presentation.label.clone()
-            };
-            Some((slot, SharedString::from(label)))
+            let label = action_label(presentation, &rust_i18n::locale());
+            Some((slot, SharedString::from(label.into_owned())))
         });
         let slots = ActionRingSlot::ALL
             .into_iter()

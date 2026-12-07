@@ -6751,6 +6751,7 @@ name = "openlogi-overlay"
 version = "0.9.1"
 dependencies = [
  "anyhow",
+ "base64",
  "block2 0.6.2",
  "core-graphics 0.25.0",
  "embed-resource",
