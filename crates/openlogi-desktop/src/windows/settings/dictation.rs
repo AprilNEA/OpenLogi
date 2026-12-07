@@ -35,20 +35,20 @@ const NAME_MIN_W: f32 = 9.375;
 /// known) capabilities: the middle and side buttons every mouse the OS hook
 /// remaps has, the gesture and DPI buttons where HID++ reprogrammable
 /// controls were found, and the haptic panel where it was found. Nothing for
-/// anything but a mouse, or a mouse whose capabilities are unknown beyond the
-/// buttons the OS reports.
+/// anything but a mouse, nor for a mouse whose capabilities are not known
+/// yet: which buttons it has is not known either.
 fn offered_buttons(record: &DeviceRecord) -> Vec<ButtonId> {
-    let caps = record.capabilities;
-    let pointing = caps.is_some_and(|caps| caps.pointer)
-        || matches!(record.kind, DeviceKind::Mouse | DeviceKind::Trackball);
-    if !pointing {
+    let Some(caps) = record.capabilities else {
+        return Vec::new();
+    };
+    if !caps.pointer && !matches!(record.kind, DeviceKind::Mouse | DeviceKind::Trackball) {
         return Vec::new();
     }
     let mut buttons = Vec::new();
-    if caps.is_some_and(|caps| caps.haptic_panel) {
+    if caps.haptic_panel {
         buttons.push(ButtonId::HapticPanel);
     }
-    if caps.is_some_and(|caps| caps.buttons) {
+    if caps.buttons {
         buttons.extend([ButtonId::GestureButton, ButtonId::DpiToggle]);
     }
     buttons.extend([ButtonId::MiddleClick, ButtonId::Back, ButtonId::Forward]);
@@ -302,15 +302,13 @@ impl DictationPanel {
         self.toggle_recording(exe, window, cx);
     }
 
-    /// Offer the selected device's buttons, and show `button` as chosen.
+    /// Offer the selected device's buttons, and show `button` as chosen when
+    /// the device has it. A saved button it lacks is not offered: the card
+    /// says it is missing.
     fn sync_buttons(&mut self, button: ButtonId, window: &mut Window, cx: &mut Context<Self>) {
-        let mut offered = AppState::try_read(cx)
+        let offered = AppState::try_read(cx)
             .and_then(AppState::current_record)
             .map_or_else(Vec::new, offered_buttons);
-        // A saved button this device lacks stays shown, so it can be changed.
-        if !offered.is_empty() && !offered.contains(&button) {
-            offered.push(button);
-        }
         if offered != self.offered {
             self.offered.clone_from(&offered);
             let items = offered.iter().copied().map(ButtonOption).collect();
@@ -763,15 +761,8 @@ impl Render for DictationPanel {
         // Bindings belong to a mouse, so without one only the switch works.
         let usable = Self::device(cx).is_some() && !self.offered.is_empty();
         let locked = !usable || self.confirming();
-        let missing = (usable && !toggle.apps.is_empty())
-            .then(|| {
-                AppState::try_read(cx)
-                    .and_then(AppState::current_record)
-                    .map(offered_buttons)
-            })
-            .flatten()
-            .filter(|offered| !offered.contains(&toggle.button))
-            .map(|_| toggle.button);
+        let missing = (usable && !toggle.apps.is_empty() && !self.offered.contains(&toggle.button))
+            .then_some(toggle.button);
         let rows: Vec<_> = toggle
             .apps
             .iter()

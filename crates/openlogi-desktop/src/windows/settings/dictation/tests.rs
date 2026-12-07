@@ -48,12 +48,12 @@ fn configured() -> DictationToggle {
 }
 
 /// Install an `AppState` with `toggle` saved, `edit` applied, and a device of
-/// `kind` with `capabilities` selected.
+/// `kind` with `capabilities` (`None`: not known yet) selected.
 fn install(
     toggle: Option<DictationToggle>,
     edit: impl FnOnce(&mut Config),
     kind: DeviceKind,
-    capabilities: Capabilities,
+    capabilities: Option<Capabilities>,
     cx: &mut TestAppContext,
 ) {
     rust_i18n::set_locale("en");
@@ -65,7 +65,7 @@ fn install(
         device.links.insert(
             LINK.into(),
             LinkConfig {
-                capabilities: Some(capabilities),
+                capabilities,
                 overrides: LinkOverrides::default(),
             },
         );
@@ -75,7 +75,7 @@ fn install(
         let (commands, _) = tokio::sync::mpsc::unbounded_channel();
         let resolver = AssetResolver::new();
         let mut state = AppState::new(Sources::in_memory(config, &resolver, commands));
-        state.set_current_device_for_test(MOUSE, LINK, kind, Some(capabilities));
+        state.set_current_device_for_test(MOUSE, LINK, kind, capabilities);
         let state = cx.new(|_| state);
         AppState::set_global(state, cx);
     });
@@ -88,7 +88,7 @@ fn card(
     edit: impl FnOnce(&mut Config),
     cx: &mut TestAppContext,
 ) -> (Entity<DictationPanel>, &mut VisualTestContext) {
-    install(toggle, edit, DeviceKind::Mouse, haptic_mouse(), cx);
+    install(toggle, edit, DeviceKind::Mouse, Some(haptic_mouse()), cx);
     let (view, cx) = cx.add_window_view(DictationPanel::new);
     cx.simulate_resize(size(px(650.), px(1600.)));
     draw(cx);
@@ -180,7 +180,14 @@ fn only_the_buttons_the_mouse_has_are_offered(cx: &mut TestAppContext) {
         pointer: true,
         ..Capabilities::default()
     };
-    install(None, |_| {}, DeviceKind::Mouse, plain, cx);
+    // The saved toggle is on the haptic panel, which this mouse lacks.
+    install(
+        Some(configured()),
+        |_| {},
+        DeviceKind::Mouse,
+        Some(plain),
+        cx,
+    );
     let (view, cx) = cx.add_window_view(DictationPanel::new);
     draw(cx);
     view.read_with(cx, |view, _| {
@@ -192,16 +199,42 @@ fn only_the_buttons_the_mouse_has_are_offered(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_mouse_not_measured_yet_gets_no_buttons_and_no_editing(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    install(Some(configured()), |_| {}, DeviceKind::Mouse, None, cx);
+    let (view, cx) = cx.add_window_view(DictationPanel::new);
+    draw(cx);
+    view.read_with(cx, |view, _| assert!(view.offered.is_empty()));
+    click(cx, "dictation-remove-handy.exe");
+    assert_eq!(saved(cx), Some(configured()), "the card is locked");
+}
+
+#[gpui::test]
+fn a_camera_gets_no_buttons(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    install(
+        Some(configured()),
+        |_| {},
+        DeviceKind::Camera,
+        Some(Capabilities::default()),
+        cx,
+    );
+    let (view, cx) = cx.add_window_view(DictationPanel::new);
+    draw(cx);
+    view.read_with(cx, |view, _| assert!(view.offered.is_empty()));
+}
+
+#[gpui::test]
 fn a_keyboard_gets_no_buttons_and_no_editing(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     install(
         Some(configured()),
         |_| {},
         DeviceKind::Keyboard,
-        Capabilities {
+        Some(Capabilities {
             buttons: true,
             ..Capabilities::default()
-        },
+        }),
         cx,
     );
     let (view, cx) = cx.add_window_view(DictationPanel::new);
@@ -396,7 +429,7 @@ fn the_last_control_is_reachable_at_125_percent(cx: &mut TestAppContext) {
         Some(configured()),
         |config| config.app_settings.ui_scale = UiScale::Large,
         DeviceKind::Mouse,
-        haptic_mouse(),
+        Some(haptic_mouse()),
         cx,
     );
     let handle = cx.update(|cx| {
