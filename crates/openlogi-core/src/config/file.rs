@@ -12,6 +12,7 @@ use atomic_write_file::AtomicWriteFile;
 use serde::Deserialize;
 use thiserror::Error;
 use toml_edit::{DocumentMut, Item, Table};
+use tracing::debug;
 
 use super::{Config, ConfigRevision, SCHEMA_VERSION};
 use crate::paths::{self, PathsError};
@@ -19,6 +20,18 @@ use crate::paths::{self, PathsError};
 const CONFIG_BACKUP_GENERATIONS: usize = 5;
 static BACKED_UP_CONFIGS: LazyLock<Mutex<HashSet<PathBuf>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
+
+// Closing this handle can leave an inherited file description locked until
+// a concurrently spawned child execs.
+struct SaveLock(fs::File);
+
+impl Drop for SaveLock {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            debug!(%error, "could not release the config writer lock");
+        }
+    }
+}
 
 /// Failure loading or persisting `config.toml`.
 #[derive(Debug, Error)]
@@ -209,6 +222,7 @@ impl ConfigFile {
             path: lock_path,
             source: source.into(),
         })?;
+        let _lock = SaveLock(lock);
         let current = match fs::read_to_string(&target) {
             Ok(source) => Some(source),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -538,4 +552,38 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = options.open(path)?;
     io::Write::write_all(&mut file, bytes)?;
     file.commit()
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use std::fs::{File, TryLockError};
+
+    use super::SaveLock;
+
+    #[test]
+    fn save_lock_releases_even_while_a_duplicate_is_open() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml.lock");
+        let file = File::create(&path).expect("create writer lock");
+        file.try_lock().expect("hold writer lock");
+        let guard = SaveLock(file);
+        let duplicate = guard.0.try_clone().expect("duplicate locked handle");
+        let next_writer = File::options()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("open independent writer lock");
+        assert!(matches!(
+            next_writer.try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
+
+        drop(guard);
+        next_writer
+            .try_lock()
+            .expect("save released the writer lock");
+        drop(duplicate);
+        next_writer.unlock().expect("release next writer lock");
+    }
 }
