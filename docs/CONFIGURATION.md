@@ -555,7 +555,9 @@ See [Windows wheel direction after handoff](FLOW-PROTOCOL.md#windows-wheel-direc
 The optional [Omarchy Shell plugin](../crates/openlogi-overlay/omarchy-shell/README.md)
 presents the same Actions Ring layout and profiles. On the first overlay launch
 with the plugin running, OpenLogi recognizes Omarchy by `ID=omarchy` in
-`os-release` and verifies the plugin in the current Hyprland session. It remembers
+`os-release` and verifies the plugin in the current Hyprland session. Startup discovery has
+an 80 ms budget, including the preference read. If that read stalls, this
+launch uses the bundled renderer. OpenLogi remembers
 the resulting choice under `$XDG_STATE_HOME/openlogi/actions-ring-renderer`
 (default `~/.local/state/openlogi/actions-ring-renderer`) and skips discovery on
 later launches. Other Linux distributions remember the bundled renderer.
