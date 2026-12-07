@@ -107,18 +107,23 @@ fn shortcut(app: &DictationApp) -> Binding {
 impl Config {
     /// The profiles on `device` that start `app`'s dictation: the default
     /// profile for a global shortcut, else every profile the application runs
-    /// under, or the one a new profile for it is saved under.
+    /// under and the `exe:` one that follows it from any directory: a path
+    /// profile names one installation, and another one runs under `exe:`.
     fn dictation_profiles(&self, device: &str, app: &DictationApp) -> Vec<Option<String>> {
         if !app.focus {
             return vec![None];
         }
         let exe = app.exe.to_ascii_lowercase();
-        let keys = executable_profile_keys(self.app_profiles(device), &self.apps, &exe);
-        if keys.is_empty() {
-            vec![Some(executable_profile_key(&exe))]
-        } else {
-            keys.into_iter().map(|key| Some(key.to_owned())).collect()
+        let fallback = executable_profile_key(&exe);
+        let mut profiles: Vec<Option<String>> =
+            executable_profile_keys(self.app_profiles(device), &self.apps, &exe)
+                .into_iter()
+                .map(|key| Some(key.to_owned()))
+                .collect();
+        if !profiles.contains(&Some(fallback.clone())) {
+            profiles.push(Some(fallback));
         }
+        profiles
     }
 
     fn profile_binding(
@@ -521,11 +526,31 @@ mod tests {
         assert_eq!(at(&config, Some(path), HAPTIC), Some(key("Ctrl+D")));
         assert_eq!(
             at(&config, CLAUDE, HAPTIC),
-            None,
-            "no shadowed exe: profile"
+            Some(key("Ctrl+D")),
+            "the exe: profile follows the application from any directory"
         );
         set(&mut config, toggle(Vec::new()));
         assert_eq!(at(&config, Some(path), HAPTIC), Some(Action::Copy));
+        assert_eq!(at(&config, CLAUDE, HAPTIC), None);
+    }
+
+    #[test]
+    fn dictation_other_install_path_boundary() {
+        // A profile names an older installation; the current one runs from
+        // another directory, under the `exe:` profile.
+        let old_install = r"c:\users\me\appdata\local\anthropicclaude\app-1.0\claude.exe";
+        let mut config = Config::default();
+        config.set_per_app_binding(MOUSE, old_install, HAPTIC, Some(Action::Undo));
+        set(&mut config, toggle(vec![app("claude.exe", "Ctrl+D", true)]));
+        assert_eq!(at(&config, Some(old_install), HAPTIC), Some(key("Ctrl+D")));
+        assert_eq!(
+            at(&config, CLAUDE, HAPTIC),
+            Some(key("Ctrl+D")),
+            "the current installation starts dictation too"
+        );
+        set(&mut config, toggle(Vec::new()));
+        assert_eq!(at(&config, Some(old_install), HAPTIC), Some(Action::Undo));
+        assert_eq!(at(&config, CLAUDE, HAPTIC), None);
     }
 
     #[test]
