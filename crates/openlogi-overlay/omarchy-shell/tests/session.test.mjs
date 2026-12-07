@@ -99,7 +99,8 @@ test('omarchy_opt_in_documentation', () => {
   const section = configuration.match(/^## Omarchy Shell Actions Ring\n([\s\S]*?)(?=^## )/m);
   assert.ok(section, 'central configuration heading');
   for (const token of ['omarchy-shell/README.md', 'OPENLOGI_OMARCHY_ACTIONS_RING=1',
-    'XDG_RUNTIME_DIR', 'HYPRLAND_INSTANCE_SIGNATURE', 'bundled renderer']) {
+    'OPENLOGI_OMARCHY_ACTIONS_RING=0', 'XDG_RUNTIME_DIR', 'HYPRLAND_INSTANCE_SIGNATURE',
+    'ID=omarchy', 'actions-ring-renderer', 'bundled renderer']) {
     assert.ok(section[1].includes(token), token);
   }
 });

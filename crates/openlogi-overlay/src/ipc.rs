@@ -70,9 +70,7 @@ pub(crate) fn spawn() -> Handle {
     let (lock_key_tx, lock_keys) = mpsc::unbounded_channel();
     let (commands, mut command_rx) = mpsc::unbounded_channel();
     #[cfg(target_os = "linux")]
-    let (invocation_tx, omarchy) = crate::omarchy::route(invocation_tx, &commands);
-    #[cfg(not(target_os = "linux"))]
-    let omarchy = std::future::ready(());
+    let ring_commands = commands.clone();
     let started = openlogi_core::worker::spawn("openlogi-overlay-ipc", move |runtime| {
         runtime.block_on(async {
             let (link_tx, disconnect_rx, link) = shared_link();
@@ -84,9 +82,19 @@ pub(crate) fn spawn() -> Handle {
                 drive_connection(connect, link_tx, disconnect_rx, |because| stand_down(
                     because
                 )),
-                observe(ring_link, RING, |ring| invocation_tx
-                    .send(ring.invocation)
-                    .is_ok()),
+                async {
+                    #[cfg(target_os = "linux")]
+                    let (invocation_tx, omarchy) =
+                        crate::omarchy::route(invocation_tx, ring_commands).await;
+                    #[cfg(not(target_os = "linux"))]
+                    let omarchy = std::future::ready(());
+                    tokio::join!(
+                        observe(ring_link, RING, |ring| invocation_tx
+                            .send(ring.invocation)
+                            .is_ok()),
+                        omarchy,
+                    );
+                },
                 observe(backlight_link, BACKLIGHT, |observed| backlight_tx
                     .send(observed)
                     .is_ok()),
@@ -97,7 +105,6 @@ pub(crate) fn spawn() -> Handle {
                     .send(observed)
                     .is_ok()),
                 send_commands(link, &mut command_rx),
-                omarchy,
             );
         });
     });
