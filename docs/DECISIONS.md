@@ -630,12 +630,37 @@ able to take it until a power cycle.
   releasing would only flash the onboard effect, and the successor's own
   final exit still hands control back. A disconnect or crash cannot send
   anything; the firmware drops volatile state on power loss.
-- **Clear only the bit that was set.** The release clears `ALL_CLUSTERS` and
-  keeps the other control and event flags from before the session's first
-  claim. Restoring that snapshot verbatim would leave control held forever
-  after an agent that never released it, which every earlier build was.
-- **The standalone CLI keeps the colour.** Leaving a colour set is the point
-  of `openlogi diag lighting`, so only the agent's exit consumes the leases.
+- **Clear the two claimed bits, keep the rest.** The release clears
+  `ALL_CLUSTERS` and `POWER_MODES`, also when it found them set, and keeps the
+  other control and event flags from before the session's first claim.
+  Restoring that snapshot verbatim would leave control held forever after an
+  agent that never released it, which every earlier build was.
+- **The agent also claims power modes, and wakes the lights.** Its claim
+  writes the found control flags plus `ALL_CLUSTERS | POWER_MODES`, and the
+  found event flags plus `USER_ACTIVITY | NO_USER_ACTIVITY_TIMEOUT` (`0x03`
+  and `0x06` on a keyboard nothing else holds). The firmware still dims and
+  turns off the lights after its idle timeouts, but with power modes held a
+  G915 TKL stays dark until the host wakes it. So each lease runs a listener:
+  on the first user-activity event after the idle event, it sends full power
+  and writes the configured lighting again. Solaar differs in three ways: it
+  switches the event byte by state (`01 03 04` active, `01 03 02` idle), runs
+  its own sleep timer and dim ramp, and releases with `01 00 00`. Here the
+  firmware does the sleep part, and the release keeps the event flags.
+- **The standalone CLI keeps the colour, not power control.** Leaving a
+  colour set is the point of `openlogi diag lighting`, so only the agent's
+  exit consumes the leases. Its claim takes `ALL_CLUSTERS` and keeps the found
+  flags otherwise: with no listener after the command exits, nothing could
+  wake the lights.
+- **An agent that stops without a release leaves both bits set.** A kill
+  leaves `0x8071` function 5 reading `03 06`. A later agent from this build
+  clears both control bits on its own exit, and the events stay at `06`.
+  0.9.0 keeps the flags it finds, holds `POWER_MODES` with no listener, and
+  can leave a G915 TKL dark after idle.
+- **A disabled keyboard gets no wake.** Disabled devices get no hardware
+  writes, so the listener parks and sends nothing. A keyboard disabled while
+  the agent holds its lighting can stay dark after idle. A key press ignored
+  while it was disabled ends the idle state, so after it is enabled again the
+  lights can stay dark until the next idle timeout and key press.
 - **Lighting off is not a release.** It writes black under the same control;
   releasing there would light the onboard effect instead.
 - **The exit waits for writes already running.** It refuses new lighting
