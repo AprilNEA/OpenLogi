@@ -1,130 +1,82 @@
-//! Thread-owned WH_KEYBOARD_LL recording hook.
-#![expect(
-    unsafe_code,
-    reason = "the Win32 hook callback and message queue are native APIs"
-)]
-
-use std::{cell::RefCell, collections::HashSet};
+//! Win32 key transitions for a single shortcut recording.
 
 use openlogi_core::binding::{
     KeyCombo, KeyboardUsage,
     shortcut_recording::{KeyEdge, PhysicalKey, RecordingError, ShortcutRecording},
 };
-use windows::Win32::Foundation::{LPARAM, LRESULT, WAIT_FAILED, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED, MSG,
-    MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SetWindowsHookExW,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
-};
 
-thread_local! {
-    static EVENTS: RefCell<Vec<(KBDLLHOOKSTRUCT, bool)>> = const { RefCell::new(Vec::new()) };
-}
+#[cfg(target_os = "windows")]
+mod listener;
+#[cfg(target_os = "windows")]
+pub(super) use listener::record;
 
-/// # Safety
-/// Installed only as a low-level keyboard procedure. For HC_ACTION, lParam
-/// points to a KBDLLHOOKSTRUCT valid for the duration of this callback.
-unsafe extern "system" fn collect(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
-    if code == HC_ACTION.cast_signed() {
-        let pressed = match u32::try_from(message.0) {
-            Ok(WM_KEYDOWN | WM_SYSKEYDOWN) => Some(true),
-            Ok(WM_KEYUP | WM_SYSKEYUP) => Some(false),
-            _ => None,
-        };
-        if let Some(pressed) = pressed {
-            // SAFETY: HC_ACTION supplies this keyboard hook's live event.
-            let data = unsafe { *(data.0 as *const KBDLLHOOKSTRUCT) };
-            if !data.flags.contains(LLKHF_INJECTED) {
-                EVENTS.with_borrow_mut(|queue| queue.push((data, pressed)));
-            }
-        }
-    }
-    // SAFETY: the original parameters remain valid, and the hook handle is ignored.
-    unsafe { CallNextHookEx(None, code, message, data) }
-}
-
-pub(super) fn record(active: impl Fn() -> bool) -> Result<KeyCombo, RecordingError> {
-    EVENTS.with_borrow_mut(Vec::clear);
-    // SAFETY: collect has the low-level keyboard hook ABI and lives for the process lifetime.
-    let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(collect), None, 0) }
-        .map_err(|_| RecordingError::Unavailable)?;
-    let mut ctrl = AltGr::default();
-    let mut recording = ShortcutRecording::default();
-    let mut held = HashSet::new();
-    let mut msg = MSG::default();
-    let result = 'listen: loop {
-        if !active() {
-            break Err(RecordingError::Cancelled);
-        }
-        // SAFETY: no handles to wait on. The timeout bounds cancellation while idle.
-        if unsafe { MsgWaitForMultipleObjects(None, false, 40, QS_ALLINPUT) } == WAIT_FAILED {
-            break Err(RecordingError::Unavailable);
-        }
-        // SAFETY: msg is writable. Peeking dispatches incoming low-level hook calls
-        // on this worker. It has no windows or other message consumers.
-        while unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {}
-        for (event, down) in EVENTS.take() {
-            if !active() {
-                break 'listen Err(RecordingError::Cancelled);
-            }
-            for (key, edge) in ctrl.translate(event, down).into_iter().flatten() {
-                let edge = match edge {
-                    KeyEdge::Down if !held.insert(key) => KeyEdge::Repeat,
-                    KeyEdge::Up => {
-                        held.remove(&key);
-                        KeyEdge::Up
-                    }
-                    edge => edge,
-                };
-                if let Some(result) = recording.handle_with_layout(key, edge, |usage, _| {
-                    openlogi_inject::windows_recorded_usage(usage, event.vkCode)
-                }) {
-                    break 'listen result;
-                }
-            }
-        }
-    };
-    // SAFETY: this thread owns the still-installed hook and releases it exactly once.
-    unsafe { UnhookWindowsHookEx(hook) }.map_err(|_| RecordingError::Unavailable)?;
-    result
+#[derive(Clone, Copy)]
+struct KeyEvent {
+    scan: u32,
+    extended: bool,
+    vk: u32,
+    time: u32,
 }
 
 #[derive(Default)]
-struct AltGr {
-    pending_ctrl: Option<u32>,
-    synthetic_ctrl: bool,
+struct WindowsRecording {
+    recording: ShortcutRecording,
+    pending_ctrl: Option<KeyEvent>,
+    skip_ctrl_release: bool,
+    altgr_down: bool,
 }
 
-impl AltGr {
-    fn translate(
+impl WindowsRecording {
+    fn handle(
         &mut self,
-        data: KBDLLHOOKSTRUCT,
+        event: KeyEvent,
         down: bool,
-    ) -> [Option<(PhysicalKey, KeyEdge)>; 2] {
-        let mut edges = [None; 2];
+        resolve: impl Fn(KeyboardUsage, u32) -> Option<KeyboardUsage>,
+    ) -> Option<Result<KeyCombo, RecordingError>> {
+        self.translate(event, down)
+            .into_iter()
+            .flatten()
+            .find_map(|(key, edge)| {
+                self.recording.handle_with_layout(key, edge, |usage, _| {
+                    // A chord stores only generic Alt. Standalone right Alt keeps its usage.
+                    if self.altgr_down {
+                        None
+                    } else {
+                        resolve(usage, event.vk)
+                    }
+                })
+            })
+    }
+
+    fn translate(&mut self, data: KeyEvent, down: bool) -> [Option<(PhysicalKey, KeyEdge)>; 2] {
         // Windows can flag the synthetic left Ctrl of AltGr with bit 9. Other
         // drivers deliver Ctrl and extended right Alt at the same timestamp.
-        if data.scanCode == 0x21d {
-            return edges;
-        }
-        let extended = data.flags.contains(LLKHF_EXTENDED);
-        let left_ctrl = !extended && data.scanCode == 0x1d;
-        if let Some(time) = self.pending_ctrl.take() {
-            if down && extended && data.scanCode == 0x38 && data.time == time {
-                self.synthetic_ctrl = true;
-            } else {
-                edges[0] = Some((physical(0x1d, false, 0xa2), KeyEdge::Down));
+        const MARKED_CTRL: u32 = 0x21d;
+        let mut edges = [None; 2];
+        let right_alt = data.extended && data.scan == 0x38;
+        if let Some(ctrl) = self.pending_ctrl.take() {
+            let marked = ctrl.scan == MARKED_CTRL;
+            if down && right_alt && (marked || ctrl.time == data.time) {
+                self.altgr_down = true;
+                self.skip_ctrl_release = !marked;
+            } else if !marked {
+                edges[0] = Some((physical(ctrl.scan, ctrl.extended, ctrl.vk), KeyEdge::Down));
             }
         }
-        if left_ctrl && down {
-            self.pending_ctrl = Some(data.time);
-            return edges;
+        if data.scan == MARKED_CTRL || (!data.extended && data.scan == 0x1d) {
+            if down {
+                self.pending_ctrl = Some(data);
+                return edges;
+            }
+            if data.scan == MARKED_CTRL || std::mem::take(&mut self.skip_ctrl_release) {
+                return edges;
+            }
         }
-        if left_ctrl && !down && std::mem::take(&mut self.synthetic_ctrl) {
-            return edges;
+        if right_alt && !down {
+            self.altgr_down = false;
         }
         edges[1] = Some((
-            physical(data.scanCode, extended, data.vkCode),
+            physical(data.scan, data.extended, data.vk),
             if down { KeyEdge::Down } else { KeyEdge::Up },
         ));
         edges
@@ -186,58 +138,77 @@ fn physical(scan: u32, extended: bool, vk: u32) -> PhysicalKey {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::UI::WindowsAndMessaging::KBDLLHOOKSTRUCT_FLAGS;
+
+    const CTRL: KeyEvent = KeyEvent {
+        scan: 0x1d,
+        extended: false,
+        vk: 0xa2,
+        time: 10,
+    };
+    const MARKED_CTRL: KeyEvent = KeyEvent {
+        scan: 0x21d,
+        time: 9,
+        ..CTRL
+    };
+    const RIGHT_ALT: KeyEvent = KeyEvent {
+        scan: 0x38,
+        extended: true,
+        vk: 0xa5,
+        time: 10,
+    };
+    const LEFT_ALT: KeyEvent = KeyEvent {
+        extended: false,
+        vk: 0xa4,
+        ..RIGHT_ALT
+    };
+    const E: KeyEvent = KeyEvent {
+        scan: 0x12,
+        extended: false,
+        vk: 0x45,
+        time: 12,
+    };
+
+    fn record(events: &[(KeyEvent, bool)]) -> Vec<Result<KeyCombo, RecordingError>> {
+        let mut recording = WindowsRecording::default();
+        events
+            .iter()
+            .filter_map(|&(event, down)| recording.handle(event, down, |key, _| Some(key)))
+            .collect()
+    }
 
     #[test]
     fn releasing_left_ctrl_records_it_without_a_second_key() {
-        let mut filter = AltGr::default();
-        let mut recording = ShortcutRecording::default();
-        let ctrl = KBDLLHOOKSTRUCT {
-            scanCode: 0x1d,
-            vkCode: 0xa2,
-            ..Default::default()
-        };
-        let mut feed = |down| {
-            filter
-                .translate(ctrl, down)
-                .into_iter()
-                .flatten()
-                .find_map(|(key, edge)| recording.handle(key, edge))
-        };
+        let mut recording = WindowsRecording::default();
+        let mut feed = |down| recording.handle(CTRL, down, |key, _| Some(key));
         assert_eq!(feed(true), None);
         assert_eq!(feed(false), Some(Ok("left_ctrl".parse().unwrap())));
     }
 
     #[test]
     fn altgr_drops_only_the_synthetic_control_pair() {
+        let ctrl = PhysicalKey::Usage(KeyboardUsage::try_new(0xe0).unwrap());
+        let alt = PhysicalKey::Usage(KeyboardUsage::try_new(0xe6).unwrap());
         for (alt_time, synthetic) in [(10, true), (11, false)] {
-            let mut filter = AltGr::default();
-            let mut result = Vec::new();
-            for (scan, time, extended, down) in [
-                (0x1d, 10, false, true),
-                (0x38, alt_time, true, true),
-                (0x38, 20, true, false),
-                (0x1d, 20, false, false),
-            ] {
-                let data = KBDLLHOOKSTRUCT {
-                    scanCode: scan,
-                    time,
-                    flags: if extended {
-                        LLKHF_EXTENDED
-                    } else {
-                        KBDLLHOOKSTRUCT_FLAGS::default()
-                    },
-                    ..Default::default()
-                };
-                result.extend(filter.translate(data, down).into_iter().flatten());
-            }
-            let alt = PhysicalKey::Usage(KeyboardUsage::try_new(0xe6).unwrap());
-            let ctrl = PhysicalKey::Usage(KeyboardUsage::try_new(0xe0).unwrap());
+            let right_alt = KeyEvent {
+                time: alt_time,
+                ..RIGHT_ALT
+            };
+            let mut recording = WindowsRecording::default();
+            let edges: Vec<_> = [
+                (CTRL, true),
+                (right_alt, true),
+                (right_alt, false),
+                (CTRL, false),
+            ]
+            .into_iter()
+            .flat_map(|(event, down)| recording.translate(event, down))
+            .flatten()
+            .collect();
             if synthetic {
-                assert_eq!(result, [(alt, KeyEdge::Down), (alt, KeyEdge::Up)]);
+                assert_eq!(edges, [(alt, KeyEdge::Down), (alt, KeyEdge::Up)]);
             } else {
                 assert_eq!(
-                    result,
+                    edges,
                     [
                         (ctrl, KeyEdge::Down),
                         (alt, KeyEdge::Down),
@@ -246,6 +217,57 @@ mod tests {
                     ]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn standalone_altgr_and_separately_pressed_ctrl_alt_remain_recordable() {
+        for ctrl in [CTRL, MARKED_CTRL] {
+            assert_eq!(
+                record(&[
+                    (ctrl, true),
+                    (RIGHT_ALT, true),
+                    (RIGHT_ALT, false),
+                    (ctrl, false)
+                ]),
+                [Ok("right_option".parse().unwrap())]
+            );
+        }
+        let later_alt = KeyEvent {
+            time: 11,
+            ..RIGHT_ALT
+        };
+        assert_eq!(
+            record(&[
+                (CTRL, true),
+                (later_alt, true),
+                (E, true),
+                (E, false),
+                (later_alt, false),
+                (CTRL, false)
+            ]),
+            [Ok("Ctrl+Alt+E".parse().unwrap())]
+        );
+    }
+
+    #[test]
+    fn altgr_chords_cannot_be_saved_as_plain_alt() {
+        for ctrl in [CTRL, MARKED_CTRL] {
+            let results = record(&[
+                (ctrl, true),
+                (RIGHT_ALT, true),
+                (E, true),
+                (RIGHT_ALT, false),
+                (ctrl, false),
+                (E, false),
+            ]);
+            assert_eq!(results, [Err(RecordingError::Unsupported)]);
+        }
+        for alt in [LEFT_ALT, RIGHT_ALT] {
+            assert_eq!(
+                record(&[(alt, true), (E, true), (E, false), (alt, false)]),
+                [Ok("Alt+E".parse().unwrap())]
+            );
         }
     }
 }

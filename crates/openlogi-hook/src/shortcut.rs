@@ -5,7 +5,7 @@ use openlogi_core::binding::{KeyCombo, shortcut_recording::RecordingError};
 
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 mod windows;
 
 /// Record one chord on the calling worker thread. The owner keeps `active`
