@@ -47,9 +47,11 @@ const PERIOD: Duration = Duration::from_millis(33);
 const ROUTE_REFRESH: Duration = Duration::from_secs(1);
 
 /// How long a hover play waits for its acknowledgement before the next tick
-/// may go. Only the play is bounded by it: waiting for the device and locating
-/// the haptic feature on a channel's first play keep their own limits, so a
-/// slow link still finds and caches the feature. A reply that misses this is
+/// may go. Only the play is bounded by it: waiting for the device lies outside
+/// every deadline, and locating the haptic feature on a channel's first play
+/// keeps its own per-read limits, so a slow link still finds and caches the
+/// feature. With them the whole play fits `DeviceOp::run`'s deadline (see
+/// `openlogi_hid::hover_play_worst_case`). A reply that misses this is
 /// left to the channel, which keeps the request's header reserved until it
 /// lands, so it never answers a later play such as a ring confirmation.
 const HOVER_REPLY_TIMEOUT: Duration = Duration::from_millis(250);
@@ -357,6 +359,8 @@ fn runtime_id(element: &IUIAutomationElement) -> windows::core::Result<Option<Ve
 mod tests {
     use std::sync::atomic::AtomicUsize;
 
+    use openlogi_agent_core::hardware::DeviceOp;
+
     use super::*;
 
     fn mouse(product_id: u16) -> DeviceRoute {
@@ -364,6 +368,14 @@ mod tests {
             vendor_id: 0x046d,
             product_id,
         }
+    }
+
+    #[test]
+    fn hover_play_fits_run_deadline() {
+        assert!(
+            DeviceOp::fits_run(openlogi_hid::hover_play_worst_case(HOVER_REPLY_TIMEOUT)),
+            "a cold hover play must end inside its device operation's deadline"
+        );
     }
 
     #[test]
