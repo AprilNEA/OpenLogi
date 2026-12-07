@@ -1,26 +1,38 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
+import "Session.mjs" as Session
 
 Item {
   id: root
 
   property var shell: null
   property bool active: true
-  property var request: null
-  property var peer: null
-  property bool ready: false
+  property var session: Session.idle
+  readonly property var view: session.view ?? null
   readonly property string pluginId: "openlogi.actions-ring"
   readonly property string requestSocket: Hyprland.requestSocketPath
 
-  function clear(socket) {
-    if (peer !== socket) return
-    peer = null
-    ready = false
-    request = null
-    if (shell) shell.hide(pluginId)
+  function dispatch(type, target, x, y) {
+    const before = session
+    const result = Session.transition(before, { type, view: target, x, y })
+    if (!result) return
+    const peer = before.view?.peer
+    // Send ready before enabling input and a terminal reply after unmapping.
+    if (result.reply && peer?.connected) {
+      peer.write(result.reply)
+      if (session !== before) return
+      peer.flush()
+      // Socket errors can dispatch a disconnect before flush returns.
+      if (session !== before) return
+    }
+    session = result.state
+    if (peer?.connected && peer !== result.state.view?.peer) peer.connected = false
+    if (peer && result.state.phase === Session.Phase.Idle && session === result.state && shell)
+      shell.hide(pluginId)
   }
 
   function iconData(value) {
@@ -28,7 +40,7 @@ Item {
   }
 
   function open(socket, line) {
-    if (peer === socket || !shell) {
+    if (view?.peer === socket || !shell) {
       socket.connected = false
       return
     }
@@ -53,29 +65,15 @@ Item {
       socket.connected = false
       return
     }
-    const previous = peer
-    peer = socket
-    ready = false
-    request = next
-    if (previous) previous.connected = false
-    if (!shell.summon(pluginId, "{}")) reject()
-  }
-
-  function send(event) {
-    if (!peer || !peer.connected) return
-    if (!ready && event !== "r") return
-    if (event === "r") {
-      if (ready) return
-      ready = true
+    for (const screen of Quickshell.screens) {
+      const output = Hyprland.monitorFor(screen)
+      if (!output) continue
+      const candidate = Session.prepare(next, screen, output, socket)
+      if (!candidate) continue
+      if (shell.summon(pluginId, "{}")) dispatch('offer', candidate)
+      else socket.connected = false
+      return
     }
-    peer.write(event)
-    peer.flush()
-  }
-
-  function reject() {
-    if (!peer) return
-    let socket = peer
-    clear(socket)
     socket.connected = false
   }
 
@@ -88,7 +86,10 @@ Item {
       parser: SplitParser {
         onRead: line => root.open(connection, line)
       }
-      onConnectionStateChanged: if (!connected) root.clear(connection)
+      onConnectionStateChanged: {
+        const current = root.view
+        if (!connected && current?.peer === connection) root.dispatch('disconnect', current)
+      }
     }
   }
 }
