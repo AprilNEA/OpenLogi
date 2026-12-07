@@ -599,3 +599,24 @@ async fn a_lost_second_codename_chunk_keeps_the_probe_inside_its_budget() {
         Some("MX Anywhere 3")
     );
 }
+
+#[test]
+fn arrival_wait_shortens_once_all_expected_pairings_have_reported() {
+    use super::super::probe::arrival_wait;
+
+    let full = Duration::from_millis(1500);
+    // Still waiting for a second paired slot keeps the full idle timeout.
+    assert_eq!(arrival_wait(0, 2, full), full);
+    assert_eq!(arrival_wait(1, 2, full), full);
+    // Once all paired slots (or a zero-pairing receiver) are accounted for,
+    // wait only the short settle tail instead of 1.5 s.
+    assert_eq!(arrival_wait(2, 2, full), Duration::from_millis(50));
+    assert_eq!(arrival_wait(3, 2, full), Duration::from_millis(50));
+    assert_eq!(arrival_wait(0, 0, full), Duration::from_millis(50));
+    // Never lengthen an explicit shorter test timeout.
+    assert_eq!(arrival_wait(2, 2, Duration::ZERO), Duration::ZERO);
+    assert_eq!(
+        arrival_wait(2, 2, Duration::from_millis(10)),
+        Duration::from_millis(10)
+    );
+}

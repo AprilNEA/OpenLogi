@@ -548,3 +548,80 @@ async fn a_busy_dpi_list_read_stays_transient() {
         })
     );
 }
+
+#[tokio::test]
+async fn repeated_adjustable_dpi_writes_and_reads_reuse_cached_feature_and_capabilities()
+-> Result<(), WriteError> {
+    let harness = Harness::new(AdjustableSensor {
+        version: 1,
+        current: 800,
+        default: 1600,
+        stuck_at: None,
+    })
+    .await;
+
+    // First write opens the device, resolves 0x2201, reads supported DPI,
+    // writes, and reads back (5 reports).
+    set_dpi_on(&harness.shared, Dpi::new(1600)).await?;
+    let after_first_write = (harness.written)().len();
+    assert_eq!(after_first_write, 5);
+
+    // Second write reuses cached feature + supported list: only write + readback (2 reports).
+    set_dpi_on(&harness.shared, Dpi::new(800)).await?;
+    let after_second_write = (harness.written)().len();
+    assert_eq!(
+        after_second_write - after_first_write,
+        2,
+        "cached 0x2201 write should skip ping, getFeature, and getSensorDpiList"
+    );
+
+    // Subsequent info read reuses cached feature + supported list: only current_dpi (1 report).
+    let info = get_dpi_info_on(&harness.shared).await?;
+    assert_eq!(info.current, Dpi::new(800));
+    assert_eq!(
+        (harness.written)().len() - after_second_write,
+        1,
+        "cached 0x2201 get_dpi_info should send only getSensorDpi"
+    );
+
+    // Unsupported DPI is rejected from the cached capability list with zero wireless I/O.
+    let before_invalid = (harness.written)().len();
+    assert_eq!(
+        set_dpi_on(&harness.shared, Dpi::new(1000)).await,
+        Err(WriteError::DpiUnsupported {
+            requested: Dpi::new(1000)
+        })
+    );
+    assert_eq!(
+        (harness.written)().len(),
+        before_invalid,
+        "unsupported DPI should be rejected without sending a report"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn repeated_extended_dpi_writes_cache_feature_ranges_and_sensor_capabilities()
+-> Result<(), WriteError> {
+    let harness = Harness::new(ExtendedSensor::new(
+        SensorCapabilities::DPI_Y | SensorCapabilities::LOD,
+    ))
+    .await;
+
+    // First write pays discovery: ping + getFeature(0x2201) + getFeature(0x2202)
+    // + getSensorDpiRanges + getSensorCapabilities + getSensorDpiParameters
+    // + setSensorDpiParameters + getSensorDpiParameters readback (8 reports).
+    set_dpi_on(&harness.shared, Dpi::new(1200)).await?;
+    let after_first = (harness.written)().len();
+    assert_eq!(after_first, 8);
+
+    // Second write skips discovery and getSensorCapabilities: only read current
+    // parameters + write + readback (3 reports).
+    set_dpi_on(&harness.shared, Dpi::new(1600)).await?;
+    assert_eq!(
+        (harness.written)().len() - after_first,
+        3,
+        "cached 0x2202 write should skip ping, feature lookups, ranges, and sensor capabilities"
+    );
+    Ok(())
+}

@@ -3,7 +3,7 @@
 //! answers its pairing count but not the arrival trigger is alive, not failed.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     fmt::Debug,
     future::Future,
     sync::{Arc, Mutex},
@@ -25,6 +25,7 @@ use tracing::debug;
 use super::{
     NodeProbe, PassContext, ProbeTimeouts, ProbeVerdict, RECEIVER_OPERATION_TIMEOUT,
     RECEIVER_UID_TIMEOUT, UNIFYING_TRIGGER_ATTEMPT_TIMEOUT, UNIFYING_TRIGGER_RETRY_DELAY,
+    arrival_wait,
 };
 use crate::backend::NodeInfo;
 use crate::host_lock::ReceiverRegisterPhase;
@@ -223,9 +224,14 @@ async fn drain_device_arrival(
     )
     .await?;
     let mut out = Vec::new();
+    let mut seen_slots = HashSet::with_capacity(usize::from(pairing_count));
     loop {
-        match timeout(idle_timeout, rx.recv()).await {
-            Ok(Ok(UnifyingEvent::DeviceConnection(connection))) => out.push(connection),
+        let wait = arrival_wait(seen_slots.len(), pairing_count, idle_timeout);
+        match timeout(wait, rx.recv()).await {
+            Ok(Ok(UnifyingEvent::DeviceConnection(connection))) => {
+                seen_slots.insert(connection.index);
+                out.push(connection);
+            }
             Ok(Ok(_)) => {}
             Ok(Err(_)) | Err(_) => break,
         }
@@ -267,9 +273,14 @@ async fn drain_device_arrival(
     )
     .await?;
     out.clear();
+    seen_slots.clear();
     loop {
-        match timeout(idle_timeout, rx.recv()).await {
-            Ok(Ok(UnifyingEvent::DeviceConnection(connection))) => out.push(connection),
+        let wait = arrival_wait(seen_slots.len(), pairing_count, idle_timeout);
+        match timeout(wait, rx.recv()).await {
+            Ok(Ok(UnifyingEvent::DeviceConnection(connection))) => {
+                seen_slots.insert(connection.index);
+                out.push(connection);
+            }
             Ok(Ok(_)) => {}
             Ok(Err(_)) | Err(_) => return Some(out),
         }
