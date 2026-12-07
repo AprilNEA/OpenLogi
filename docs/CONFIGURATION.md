@@ -155,8 +155,11 @@ optional physical device key.
   topmost window; if neither can be activated the press does nothing. The
   window is remembered only while that recording lasts: the agent reads the
   microphone every 500 ms while it remembers one, and forgets a window whose
-  recording ended, or did not begin within 10 seconds. With none recording
-  the press runs as bound. `enabled = false` turns it off and keeps the rest.
+  recording ended, or did not begin within 10 seconds. With none recording,
+  a press while the foreground window belongs to one of `apps` sends that
+  application's `shortcut`, whatever profile the window under the pointer
+  bound, and remembers that window as the one dictation started in; else the
+  press runs as bound. `enabled = false` turns it off and keeps the rest.
 
   Settings > General edits all of it on a selected mouse, offering only the
   buttons that mouse has, and binds the shortcuts: one with `focus = true` in

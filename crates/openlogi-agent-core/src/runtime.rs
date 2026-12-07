@@ -801,11 +801,10 @@ impl ButtonEventHandler {
     }
 
     fn start_action(&mut self, press: &ActivePress, action: &Action) {
-        if self.dictation.stop(press.control(), action) {
+        if self.dictation.press(press.control(), action) {
             return;
         }
         self.run_action(press.token(), action, press.device_key(), press.target());
-        self.dictation.started(press.control(), action);
     }
 
     fn run_action(

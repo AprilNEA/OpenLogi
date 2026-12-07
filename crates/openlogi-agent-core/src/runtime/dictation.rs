@@ -167,6 +167,18 @@ fn keep_current(started: &Mutex<StartWindows>, desktop: &mut (impl Desktop + Clo
     }
 }
 
+/// What a press of the toggle button came to.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    /// Not a toggle press, or no listed application is recording or in
+    /// front: the press runs as bound.
+    RunAsBound,
+    /// A listed application's shortcut was sent in the bound one's place.
+    Handled,
+    /// As [`Self::Handled`], and the start window remembered needs a watcher.
+    HandledWatching,
+}
+
 /// Decides what a press of the toggle button does. The microphone says
 /// whether dictation runs, so ending it by keyboard, or the application
 /// ending it alone, leaves nothing stale here. Only the window dictation
@@ -186,6 +198,19 @@ impl DictationToggles {
 
     fn start_windows(&self) -> MutexGuard<'_, StartWindows> {
         lock(&self.started)
+    }
+
+    /// Start or end a listed application's dictation, if `action` on
+    /// `control` is a toggle press. `false` leaves the press to run as bound.
+    pub(super) fn press(&mut self, control: &PressControl, action: &Action) -> bool {
+        match self.press_on(&mut Native, control, action, Instant::now()) {
+            Verdict::RunAsBound => false,
+            Verdict::Handled => true,
+            Verdict::HandledWatching => {
+                self.watch();
+                true
+            }
+        }
     }
 
     /// Start the thread that keeps the remembered windows current; it ends
@@ -208,19 +233,6 @@ impl DictationToggles {
         }
     }
 
-    /// End the dictation that is running, if `action` on `control` is a
-    /// toggle press and one runs. `false` leaves the press to run as bound.
-    pub(super) fn stop(&mut self, control: &PressControl, action: &Action) -> bool {
-        self.stop_on(&mut Native, control, action)
-    }
-
-    /// Remember the window a toggle press started dictation in.
-    pub(super) fn started(&mut self, control: &PressControl, action: &Action) {
-        if self.started_on(&mut Native, control, action, Instant::now()) {
-            self.watch();
-        }
-    }
-
     fn toggle_for(&self, control: &PressControl, action: &Action) -> Option<DictationToggle> {
         let (PressControl::Button(button), Action::CustomShortcut(combo)) = (control, action)
         else {
@@ -238,25 +250,58 @@ impl DictationToggles {
             .cloned()
     }
 
-    fn stop_on(
+    /// The one decision for a press, as of `now`: a listed application that
+    /// is recording has its dictation ended; else the listed application in
+    /// the foreground gets its own shortcut, whatever profile the pointer
+    /// picked the bound one from, and its window is remembered; else the
+    /// press runs as bound.
+    fn press_on(
         &mut self,
         desktop: &mut impl Desktop,
         control: &PressControl,
         action: &Action,
-    ) -> bool {
+        now: Instant,
+    ) -> Verdict {
         let Some(toggle) = self.toggle_for(control, action) else {
-            return false;
+            return Verdict::RunAsBound;
         };
-        let Some(recording) = desktop.recording() else {
-            return false;
+        if let Some(recording) = desktop.recording()
+            && let Some(app) = toggle
+                .apps
+                .iter()
+                .find(|app| recording.contains(&app.exe.to_lowercase()))
+        {
+            self.stop(desktop, app);
+            return Verdict::Handled;
+        }
+        let Some((app, window)) = toggle.apps.iter().find_map(|app| {
+            desktop
+                .foreground_window_of(&app.exe.to_lowercase())
+                .map(|window| (app, window))
+        }) else {
+            return Verdict::RunAsBound;
         };
-        let Some(app) = toggle
-            .apps
-            .iter()
-            .find(|app| recording.contains(&app.exe.to_lowercase()))
-        else {
-            return false;
+        let exe = app.exe.to_lowercase();
+        info!(%exe, "a listed application is in front → starting its dictation");
+        desktop.send(app);
+        if !app.focus {
+            return Verdict::Handled;
+        }
+        let started = Started {
+            window,
+            seen: false,
+            at: now,
         };
+        if self.start_windows().remember(exe, started) {
+            Verdict::HandledWatching
+        } else {
+            Verdict::Handled
+        }
+    }
+
+    /// End `app`'s running dictation, in the window it started in when it
+    /// listens only there.
+    fn stop(&mut self, desktop: &mut impl Desktop, app: &DictationApp) {
         let exe = app.exe.to_lowercase();
         if app.focus {
             let started_in = self.start_windows().take(&exe);
@@ -266,40 +311,11 @@ impl DictationToggles {
                     .is_some_and(|window| desktop.focus(window));
             if !focused {
                 warn!(%exe, "dictation is running but its window cannot be activated — press ignored");
-                return true;
+                return;
             }
         }
         info!(%exe, "dictation is running → ending it");
         desktop.send(app);
-        true
-    }
-
-    /// Remember, as of `now`, the foreground window of each application
-    /// whose dictation the press may have started. Answers whether a watcher
-    /// must be started for them.
-    fn started_on(
-        &mut self,
-        desktop: &mut impl Desktop,
-        control: &PressControl,
-        action: &Action,
-        now: Instant,
-    ) -> bool {
-        let Some(toggle) = self.toggle_for(control, action) else {
-            return false;
-        };
-        let mut needs_watcher = false;
-        for app in toggle.apps.iter().filter(|app| app.focus) {
-            let exe = app.exe.to_lowercase();
-            if let Some(window) = desktop.foreground_window_of(&exe) {
-                let started = Started {
-                    window,
-                    seen: false,
-                    at: now,
-                };
-                needs_watcher |= self.start_windows().remember(exe, started);
-            }
-        }
-        needs_watcher
     }
 }
 
@@ -323,6 +339,7 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         recording: Option<Vec<String>>,
+        /// Claude's foreground window.
         foreground: Option<PointerTarget>,
         top: Option<PointerTarget>,
         refuses_focus: Vec<PointerTarget>,
@@ -389,6 +406,8 @@ mod tests {
         }
     }
 
+    /// Claude (`Ctrl+D`) listens in its own window; Handy (`Ctrl+Space`)
+    /// from any.
     fn toggles() -> DictationToggles {
         DictationToggles::new(Arc::new(RwLock::new(Some(DictationToggle {
             enabled: true,
@@ -408,23 +427,75 @@ mod tests {
         }
     }
 
-    #[test]
-    fn nothing_listed_recording_runs_the_press_as_bound() {
-        for recording in [None, Some(vec![]), Some(vec!["ms-teams.exe".to_owned()])] {
-            let mut desktop = Fake {
-                recording,
-                ..Fake::default()
-            };
-            assert!(!toggles().stop_on(&mut desktop, &haptic(), &shortcut("Ctrl+D")));
-            assert!(desktop.sent.is_empty());
+    fn claude_in_front() -> Fake {
+        Fake {
+            foreground: Some(FIRST),
+            recording: Some(Vec::new()),
+            ..Fake::default()
         }
+    }
+
+    fn press(toggles: &mut DictationToggles, desktop: &mut Fake, chord: &str) -> Verdict {
+        toggles.press_on(desktop, &haptic(), &shortcut(chord), Instant::now())
+    }
+
+    #[test]
+    fn nothing_listed_recording_or_in_front_runs_the_press_as_bound() {
+        for recording in [None, Some(vec![]), Some(vec!["ms-teams.exe".to_owned()])] {
+            for pressed in ["Ctrl+D", "Ctrl+Space"] {
+                let mut desktop = Fake {
+                    recording: recording.clone(),
+                    ..Fake::default()
+                };
+                let mut toggles = toggles();
+                assert_eq!(
+                    press(&mut toggles, &mut desktop, pressed),
+                    Verdict::RunAsBound
+                );
+                assert!(desktop.sent.is_empty());
+                assert!(matches!(*toggles.start_windows(), StartWindows::Idle));
+            }
+        }
+    }
+
+    #[test]
+    fn the_application_in_front_starts_with_its_own_shortcut() {
+        // The pointer rests over another window, so the press is bound to
+        // Handy's Ctrl+Space; Claude is in front and gets its Ctrl+D.
+        let mut toggles = toggles();
+        let mut desktop = claude_in_front();
+        assert_eq!(
+            press(&mut toggles, &mut desktop, "Ctrl+Space"),
+            Verdict::HandledWatching
+        );
+        assert_eq!(desktop.sent, ["Claude.exe"]);
+        assert_eq!(toggles.start_windows().take("claude.exe"), Some(FIRST));
+    }
+
+    #[test]
+    fn a_running_dictation_is_ended_before_one_is_started_in_front() {
+        let mut toggles = toggles();
+        let mut desktop = Fake {
+            foreground: Some(FIRST),
+            ..recording("handy.exe")
+        };
+        assert_eq!(
+            press(&mut toggles, &mut desktop, "Ctrl+D"),
+            Verdict::Handled
+        );
+        assert_eq!(desktop.sent, ["handy.exe"]);
+        assert!(desktop.focused.is_empty());
+        assert!(matches!(*toggles.start_windows(), StartWindows::Idle));
     }
 
     #[test]
     fn a_global_dictation_ends_from_any_window_without_changing_focus() {
         for pressed in ["Ctrl+D", "Ctrl+Space"] {
             let mut desktop = recording("handy.exe");
-            assert!(toggles().stop_on(&mut desktop, &haptic(), &shortcut(pressed)));
+            assert_eq!(
+                press(&mut toggles(), &mut desktop, pressed),
+                Verdict::Handled
+            );
             assert_eq!(desktop.sent, ["handy.exe"]);
             assert!(desktop.focused.is_empty());
         }
@@ -433,16 +504,16 @@ mod tests {
     #[test]
     fn a_window_dictation_ends_in_the_window_it_started_in() {
         let mut toggles = toggles();
-        let mut desktop = Fake {
-            foreground: Some(FIRST),
-            ..Fake::default()
-        };
-        toggles.started_on(&mut desktop, &haptic(), &shortcut("Ctrl+D"), Instant::now());
+        let mut desktop = claude_in_front();
+        press(&mut toggles, &mut desktop, "Ctrl+D");
         let mut desktop = Fake {
             top: Some(SECOND),
             ..recording("claude.exe")
         };
-        assert!(toggles.stop_on(&mut desktop, &haptic(), &shortcut("Ctrl+Space")));
+        assert_eq!(
+            press(&mut toggles, &mut desktop, "Ctrl+Space"),
+            Verdict::Handled
+        );
         assert_eq!(desktop.focused, [FIRST]);
         assert_eq!(desktop.sent, ["Claude.exe"]);
     }
@@ -464,7 +535,10 @@ mod tests {
                 refuses_focus: vec![FIRST],
                 ..recording("claude.exe")
             };
-            assert!(toggles.stop_on(&mut desktop, &haptic(), &shortcut("Ctrl+Space")));
+            assert_eq!(
+                press(&mut toggles, &mut desktop, "Ctrl+Space"),
+                Verdict::Handled
+            );
             assert_eq!(desktop.focused.last(), Some(&SECOND));
             assert_eq!(desktop.sent, ["Claude.exe"]);
         }
@@ -477,7 +551,10 @@ mod tests {
             refuses_focus: vec![SECOND],
             ..recording("claude.exe")
         };
-        assert!(toggles().stop_on(&mut desktop, &haptic(), &shortcut("Ctrl+Space")));
+        assert_eq!(
+            press(&mut toggles(), &mut desktop, "Ctrl+Space"),
+            Verdict::Handled
+        );
         assert!(desktop.sent.is_empty());
     }
 
@@ -489,16 +566,25 @@ mod tests {
             (haptic(), shortcut("Ctrl+Home")),
             (haptic(), Action::Copy),
         ] {
-            let mut desktop = recording("handy.exe");
-            assert!(!toggles().stop_on(&mut desktop, &control, &action));
+            for mut desktop in [recording("handy.exe"), claude_in_front()] {
+                assert_eq!(
+                    toggles().press_on(&mut desktop, &control, &action, Instant::now()),
+                    Verdict::RunAsBound
+                );
+                assert!(desktop.sent.is_empty());
+            }
         }
         let switched_off = toggles();
         if let Some(toggle) = switched_off.config.write().unwrap().as_mut() {
             toggle.enabled = false;
         }
         for mut off in [DictationToggles::new(Arc::default()), switched_off] {
-            let mut desktop = recording("handy.exe");
-            assert!(!off.stop_on(&mut desktop, &haptic(), &shortcut("Ctrl+Space")));
+            for mut desktop in [recording("handy.exe"), claude_in_front()] {
+                assert_eq!(
+                    press(&mut off, &mut desktop, "Ctrl+Space"),
+                    Verdict::RunAsBound
+                );
+            }
         }
     }
 
@@ -509,11 +595,11 @@ mod tests {
         // in FIRST.
         let mut toggles = toggles();
         let start = Instant::now();
-        let mut desktop = Fake {
-            foreground: Some(FIRST),
-            ..Fake::default()
-        };
-        assert!(toggles.started_on(&mut desktop, &haptic(), &shortcut("Ctrl+D"), start));
+        let mut desktop = claude_in_front();
+        assert_eq!(
+            toggles.press_on(&mut desktop, &haptic(), &shortcut("Ctrl+D"), start),
+            Verdict::HandledWatching
+        );
         let claude = ["claude.exe".to_owned()];
         assert!(toggles.start_windows().look(Some(&claude[..]), start));
         assert!(!toggles.start_windows().look(Some(&[][..]), start));
@@ -521,7 +607,10 @@ mod tests {
             top: Some(SECOND),
             ..recording("claude.exe")
         };
-        assert!(toggles.stop_on(&mut desktop, &haptic(), &shortcut("Ctrl+D")));
+        assert_eq!(
+            press(&mut toggles, &mut desktop, "Ctrl+D"),
+            Verdict::Handled
+        );
         assert_eq!(desktop.focused, [SECOND]);
     }
 
@@ -529,11 +618,8 @@ mod tests {
     fn a_start_window_waits_a_while_for_its_recording() {
         let mut toggles = toggles();
         let start = Instant::now();
-        let mut desktop = Fake {
-            foreground: Some(FIRST),
-            ..Fake::default()
-        };
-        toggles.started_on(&mut desktop, &haptic(), &shortcut("Ctrl+D"), start);
+        let mut desktop = claude_in_front();
+        toggles.press_on(&mut desktop, &haptic(), &shortcut("Ctrl+D"), start);
         assert!(
             toggles
                 .start_windows()
@@ -551,11 +637,11 @@ mod tests {
     /// watcher clock at `start` that reads `script` after each sleep.
     fn watching(start: Instant, script: Vec<Option<Vec<String>>>) -> (DictationToggles, Fake) {
         let mut toggles = toggles();
-        let mut desktop = Fake {
-            foreground: Some(FIRST),
-            ..Fake::default()
-        };
-        assert!(toggles.started_on(&mut desktop, &haptic(), &shortcut("Ctrl+D"), start));
+        let mut desktop = claude_in_front();
+        assert_eq!(
+            toggles.press_on(&mut desktop, &haptic(), &shortcut("Ctrl+D"), start),
+            Verdict::HandledWatching
+        );
         let watcher = Fake {
             clock: Some(start),
             script: script.into(),
