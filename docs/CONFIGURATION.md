@@ -160,8 +160,9 @@ optional physical device key.
 
   Settings > General edits all of it on a selected mouse, offering only the
   buttons that mouse has, and binds the shortcuts: one with `focus = true` in
-  every profile the application runs under (a path profile, its `exe:`
-  profile, an alias profile), else in a new `exe:` profile; one without it
+  every profile the application runs under (a path profile, an alias
+  profile) and always in its `exe:` profile, which an installation in
+  another directory runs under; one without it
   (at most one application) in the default profile. Two applications that
   run under one profile are refused. `previous` holds the bindings those
   replaced, on every mouse the toggle bound, and they come back when the
