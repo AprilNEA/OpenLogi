@@ -23,6 +23,10 @@ Item {
     if (shell) shell.hide(pluginId)
   }
 
+  function iconData(value) {
+    return typeof value === "string" && value.startsWith("data:image/svg+xml;base64,")
+  }
+
   function open(socket, line) {
     if (peer === socket || !shell) {
       socket.connected = false
@@ -35,15 +39,17 @@ Item {
       socket.connected = false
       return
     }
-    if (!next || next.version !== 1 || !next.cursor
+    if (!next || next.version !== 2 || !next.cursor
         || !Number.isFinite(next.cursor.x) || !Number.isFinite(next.cursor.y)
-        || !Number.isFinite(next.radius) || next.radius <= 0
-        || !Number.isFinite(next.slot_size) || next.slot_size <= 0
-        || !Number.isFinite(next.dead_zone) || next.dead_zone <= 0
-        || !Array.isArray(next.slots) || next.slots.length > 8
+        || ![next.diameter, next.preview_height, next.radius, next.slot_size,
+             next.selected_slot_size, next.glyph_size, next.selected_glyph_size,
+             next.dead_zone, next.cancel_glyph_size].every(size => Number.isFinite(size) && size > 0)
+        || !iconData(next.cancel_icon) || !Array.isArray(next.slots) || next.slots.length > 8
         || !next.slots.every(slot => slot && Number.isInteger(slot.index)
           && slot.index >= 0 && slot.index < 8 && typeof slot.label === "string"
-          && Number.isFinite(slot.x) && Number.isFinite(slot.y))) {
+          && Number.isFinite(slot.x) && Number.isFinite(slot.y) && iconData(slot.icon)
+          && slot.preview && Number.isFinite(slot.preview.left) && Number.isFinite(slot.preview.top)
+          && Number.isFinite(slot.preview.width) && slot.preview.width > 0)) {
       socket.connected = false
       return
     }

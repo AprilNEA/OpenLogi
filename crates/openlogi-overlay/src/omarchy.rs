@@ -9,10 +9,11 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use base64::Engine as _;
 use openlogi_core::action_ring::DISPLAY_LIFETIME;
 use openlogi_core::binding::ActionRingSlot;
 use openlogi_ipc::ActionRingInvocation;
-use rust_i18n::t;
+use openlogi_ui::action_icons::{RING_CANCEL_ICON, embedded_icon};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -20,7 +21,7 @@ use tokio::sync::mpsc;
 use tokio::time::{self, Instant};
 
 use crate::ipc::OverlayCommand;
-use crate::ring::Geometry;
+use crate::ring::{Geometry, LABEL_MAX_HEIGHT, LabelPlace, action_label};
 
 const OPT_IN: &str = "OPENLOGI_OMARCHY_ACTIONS_RING";
 /// Give the Shell at most a few display frames to take ownership of a ring.
@@ -28,7 +29,7 @@ const OPT_IN: &str = "OPENLOGI_OMARCHY_ACTIONS_RING";
 const PRESENT_TIMEOUT: Duration = Duration::from_millis(80);
 const MAX_CURSOR_REPLY: u64 = 256;
 const MAX_PRESENTATION_BYTES: usize = 32 * 1024;
-const PROTOCOL_VERSION: u8 = 1;
+const PROTOCOL_VERSION: u8 = 2;
 
 // Each shell reply is one ASCII byte. The connection itself identifies the
 // session so a queued byte can never control a later ring. See the plugin README.
@@ -142,7 +143,7 @@ impl Renderer {
     async fn present(&self, invocation: &ActionRingInvocation) -> io::Result<UnixStream> {
         let mut shell = UnixStream::connect(&self.shell).await?;
         let cursor = cursor_position(&self.hyprland).await?;
-        let mut payload = serde_json::to_vec(&presentation(invocation, cursor))?;
+        let mut payload = serde_json::to_vec(&presentation(invocation, cursor)?)?;
         if payload.len() >= MAX_PRESENTATION_BYTES {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -176,9 +177,16 @@ async fn cursor_position(path: &Path) -> io::Result<Point> {
 struct Presentation<'a> {
     version: u8,
     cursor: Point,
+    diameter: f32,
+    preview_height: f32,
     radius: f32,
     slot_size: f32,
+    selected_slot_size: f32,
+    glyph_size: f32,
+    selected_glyph_size: f32,
     dead_zone: f32,
+    cancel_glyph_size: f32,
+    cancel_icon: String,
     slots: Vec<Slot<'a>>,
 }
 
@@ -188,39 +196,56 @@ struct Slot<'a> {
     x: f32,
     y: f32,
     label: Cow<'a, str>,
+    icon: String,
+    preview: LabelPlace,
 }
 
-fn presentation(invocation: &ActionRingInvocation, cursor: Point) -> Presentation<'_> {
+fn presentation(invocation: &ActionRingInvocation, cursor: Point) -> io::Result<Presentation<'_>> {
     let geometry = Geometry::of(invocation.size);
     let locale = openlogi_core::locale::resolve(invocation.language.as_deref());
     let slots = ActionRingSlot::ALL
-        .iter()
+        .into_iter()
         .enumerate()
         .filter_map(|(index, slot)| {
-            let entry = invocation.slots.get(slot)?;
+            let entry = invocation.slots.get(&slot)?;
+            Some((index, slot, entry))
+        })
+        .map(|(index, slot, entry)| {
             let (x, y) = slot.unit_offset();
-            Some(Slot {
+            Ok(Slot {
                 index,
                 x,
                 y,
-                label: if entry.literal {
-                    Cow::Borrowed(&entry.label)
-                } else {
-                    // Resolve display labels on the OpenLogi side. This never
-                    // changes the GPUI process's active locale from the worker.
-                    t!(&entry.label, locale = locale)
-                },
+                label: action_label(entry, locale),
+                icon: icon_url(entry.icon.asset_path())?,
+                preview: LabelPlace::of(slot, geometry),
             })
         })
-        .collect();
-    Presentation {
+        .collect::<io::Result<_>>()?;
+    Ok(Presentation {
         version: PROTOCOL_VERSION,
         cursor,
+        diameter: geometry.window,
+        preview_height: LABEL_MAX_HEIGHT,
         radius: geometry.radius,
         slot_size: geometry.slot,
+        selected_slot_size: geometry.selected_slot,
+        glyph_size: geometry.glyph,
+        selected_glyph_size: geometry.selected_glyph,
         dead_zone: geometry.dead_zone(),
+        cancel_glyph_size: geometry.cancel_glyph,
+        cancel_icon: icon_url(RING_CANCEL_ICON)?,
         slots,
-    }
+    })
+}
+
+// Send only the icons used by the displayed ring. The QML image cache keys
+// the stable URL by the embedded asset's content, independent of the session.
+fn icon_url(path: &str) -> io::Result<String> {
+    let bytes = embedded_icon(path).ok_or(io::ErrorKind::InvalidData)?;
+    let mut url = String::from("data:image/svg+xml;base64,");
+    base64::engine::general_purpose::STANDARD.encode_string(bytes, &mut url);
+    Ok(url)
 }
 
 async fn interact(
@@ -279,6 +304,32 @@ mod tests {
             language: Some("en".into()),
             size: ActionRingSize::Medium,
         }
+    }
+
+    #[test]
+    fn shell_uses_the_native_icons_and_hover_previews() {
+        let mut sample = invocation(51);
+        sample.language = Some("fr".into());
+        sample.slots.insert(
+            ActionRingSlot::Right,
+            ActionRingPresentation {
+                label: "Copy".into(),
+                literal: false,
+                icon: ActionRingIcon::Copy,
+            },
+        );
+        let payload =
+            serde_json::to_value(presentation(&sample, Point { x: 0.0, y: 0.0 }).unwrap()).unwrap();
+        let right = &payload["slots"][1];
+        assert_eq!(right["label"], "Copier");
+        assert!(
+            right["icon"]
+                .as_str()
+                .is_some_and(|url| url.starts_with("data:image/svg+xml;base64,"))
+        );
+        assert_eq!(right["preview"]["horizontal"], "after");
+        assert_eq!(right["preview"]["vertical"], "before");
+        assert_eq!(payload["slots"][0]["label"], "Literal label");
     }
 
     #[tokio::test(start_paused = true)]
