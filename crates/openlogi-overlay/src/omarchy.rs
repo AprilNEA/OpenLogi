@@ -26,8 +26,8 @@ use crate::ring::{Geometry, LABEL_MAX_HEIGHT, LabelPlace, action_label};
 mod activation;
 
 const OPT_IN: &str = "OPENLOGI_OMARCHY_ACTIONS_RING";
-/// Give the Shell at most a few display frames to take ownership of a ring.
-/// An absent socket fails immediately; a stuck Shell cannot stall GPUI.
+/// Bound startup selection and each presentation to a few display frames.
+/// Discovery or a slow Shell must leave the bundled renderer available.
 const PRESENT_TIMEOUT: Duration = Duration::from_millis(80);
 const MAX_CURSOR_REPLY: u64 = 256;
 const MAX_PRESENTATION_BYTES: usize = 32 * 1024;
@@ -130,7 +130,7 @@ impl Renderer {
             if let Some(path) = pending.take() {
                 // Presentation has already been acknowledged. The first
                 // action can proceed while the preference is written.
-                drop(activation::remember_omarchy(path));
+                activation::remember_omarchy(path);
             }
             tokio::select! {
                 biased;

@@ -6,8 +6,8 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use tokio::task::{self, JoinHandle};
-use tokio::time;
+use tokio::task;
+use tokio::time::{self, Instant};
 use tracing::warn;
 
 use super::{PRESENT_TIMEOUT, Renderer};
@@ -87,15 +87,20 @@ pub(super) async fn select(
         return (value == "1").then(session).flatten().map(Selection::ready);
     }
 
-    let path = openlogi_core::paths::state_dir()
-        .ok()?
-        .join(PREFERENCE_FILE);
-    match select_automatically(&path, session, || {
-        is_omarchy(
-            Path::new("/etc/os-release"),
-            Path::new("/usr/lib/os-release"),
-        )
-    })
+    match select_automatically(
+        || {
+            openlogi_core::paths::state_dir()
+                .map(|dir| dir.join(PREFERENCE_FILE))
+                .map_err(io::Error::other)
+        },
+        session,
+        || {
+            is_omarchy(
+                Path::new("/etc/os-release"),
+                Path::new("/usr/lib/os-release"),
+            )
+        },
+    )
     .await
     {
         Ok(selection) => selection,
@@ -112,43 +117,47 @@ enum Discovery {
     OtherLinux,
 }
 
-fn remember(preference: Preference, path: PathBuf) -> JoinHandle<()> {
-    // State IO may be slow on a network home. Keep it off the overlay IPC worker.
-    task::spawn_blocking(move || {
+fn remember(preference: Preference, path: PathBuf) {
+    // Persistence must not delay the ring or the other overlay IPC cells.
+    drop(task::spawn_blocking(move || {
         if let Err(error) = preference.remember(&path) {
             warn!(%error, "could not remember the automatic Actions Ring renderer");
         }
-    })
+    }));
 }
 
-pub(super) fn remember_omarchy(path: PathBuf) -> JoinHandle<()> {
-    remember(Preference::Omarchy, path)
+pub(super) fn remember_omarchy(path: PathBuf) {
+    remember(Preference::Omarchy, path);
 }
 
 async fn select_automatically(
-    path: &Path,
+    preference_path: impl FnOnce() -> io::Result<PathBuf> + Send + 'static,
     session: impl FnOnce() -> Option<Renderer>,
     is_omarchy: impl FnOnce() -> io::Result<bool> + Send + 'static,
 ) -> io::Result<Option<Selection>> {
-    let state = path.to_owned();
-    let detection = task::spawn_blocking(move || -> io::Result<Discovery> {
-        match Preference::read(&state)? {
-            Some(saved) => Ok(Discovery::Remembered(saved)),
-            None if is_omarchy()? => Ok(Discovery::DetectedOmarchy),
-            None => Ok(Discovery::OtherLinux),
-        }
-    })
-    .await
-    .map_err(io::Error::other)??;
+    let deadline = Instant::now() + PRESENT_TIMEOUT;
+    let discovery = task::spawn_blocking(move || -> io::Result<(PathBuf, Discovery)> {
+        let path = preference_path()?;
+        let detection = match Preference::read(&path)? {
+            Some(saved) => Discovery::Remembered(saved),
+            None if is_omarchy()? => Discovery::DetectedOmarchy,
+            None => Discovery::OtherLinux,
+        };
+        Ok((path, detection))
+    });
+    // Subscribe to rings even if the preference or OS metadata lives on
+    // stalled storage. A late read has no effects on this selection.
+    let Ok(discovery) = time::timeout_at(deadline, discovery).await else {
+        return Ok(None);
+    };
+    let (path, detection) = discovery.map_err(io::Error::other)??;
     match detection {
         Discovery::Remembered(Preference::Bundled) => return Ok(None),
         Discovery::Remembered(Preference::Omarchy) => {
             return Ok(session().map(Selection::ready));
         }
         Discovery::OtherLinux => {
-            remember(Preference::Bundled, path.to_owned())
-                .await
-                .map_err(io::Error::other)?;
+            remember(Preference::Bundled, path);
             return Ok(None);
         }
         Discovery::DetectedOmarchy => {}
@@ -158,12 +167,10 @@ async fn select_automatically(
         return Ok(None);
     };
     if matches!(
-        time::timeout(PRESENT_TIMEOUT, renderer.probe()).await,
+        time::timeout_at(deadline, renderer.probe()).await,
         Ok(Ok(()))
     ) {
-        remember_omarchy(path.to_owned())
-            .await
-            .map_err(io::Error::other)?;
+        remember_omarchy(path);
         return Ok(Some(Selection::ready(renderer)));
     }
 
@@ -171,7 +178,7 @@ async fn select_automatically(
     // handshake on demand until one succeeds, so discovery needs no timer.
     Ok(Some(Selection {
         renderer,
-        pending: Some(path.to_owned()),
+        pending: Some(path),
     }))
 }
 
@@ -203,6 +210,27 @@ mod tests {
             hyprland: dir.join(".socket.sock"),
             shell: dir.join("shell.sock"),
         }
+    }
+
+    async fn select_from_path(
+        path: &Path,
+        session: impl FnOnce() -> Option<Renderer>,
+        is_omarchy: impl FnOnce() -> io::Result<bool> + Send + 'static,
+    ) -> io::Result<Option<Selection>> {
+        let path = path.to_owned();
+        select_automatically(move || Ok(path), session, is_omarchy).await
+    }
+
+    async fn expect_remembered(path: &Path, value: &str) {
+        time::timeout(TEST_DEADLINE, async {
+            let mut writes = time::interval(Duration::from_millis(5));
+            while !path.exists() {
+                writes.tick().await;
+            }
+        })
+        .await
+        .expect("the background preference write must publish a complete file");
+        assert_eq!(fs::read_to_string(path).unwrap().trim(), value);
     }
 
     #[test]
@@ -249,7 +277,7 @@ mod tests {
         };
         let (selection, ()) = time::timeout(TEST_DEADLINE, async {
             tokio::join!(
-                select_automatically(&state, || Some(renderer), || Ok(true)),
+                select_from_path(&state, || Some(renderer), || Ok(true)),
                 reply
             )
         })
@@ -259,11 +287,11 @@ mod tests {
             selection.unwrap().unwrap().renderer.shell,
             directory.path().join("shell.sock")
         );
-        assert_eq!(fs::read_to_string(&state).unwrap(), "omarchy\n");
+        expect_remembered(&state, "omarchy").await;
 
         let restarted = session(&directory.path().join("new-hyprland-session"));
         let expected = restarted.shell.clone();
-        let loaded = select_automatically(
+        let loaded = select_from_path(
             &state,
             || Some(restarted),
             || {
@@ -275,7 +303,7 @@ mod tests {
         .unwrap();
         assert_eq!(loaded.renderer.shell, expected);
         assert!(loaded.pending.is_none());
-        let missing = select_automatically(
+        let missing = select_from_path(
             &state,
             || None,
             || {
@@ -294,13 +322,13 @@ mod tests {
         let state = directory.path().join(PREFERENCE_FILE);
 
         assert!(
-            select_automatically(&state, || None, || Ok(true))
+            select_from_path(&state, || None, || Ok(true))
                 .await
                 .unwrap()
                 .is_none()
         );
         assert!(
-            select_automatically(&state, || Some(session(directory.path())), || Ok(true))
+            select_from_path(&state, || Some(session(directory.path())), || Ok(true))
                 .await
                 .unwrap()
                 .unwrap()
@@ -312,7 +340,7 @@ mod tests {
         let shell = UnixListener::bind(&renderer.shell).unwrap();
         let (selection, ()) = time::timeout(TEST_DEADLINE, async {
             tokio::join!(
-                select_automatically(&state, || Some(renderer), || Ok(true)),
+                select_from_path(&state, || Some(renderer), || Ok(true)),
                 async {
                     let (mut stream, _) = shell.accept().await.unwrap();
                     // A silent listener must be released by the timeout.
@@ -334,20 +362,47 @@ mod tests {
         let state = directory.path().join(PREFERENCE_FILE);
         let unexpected_session = || panic!("built-in selection must not inspect the Shell session");
         assert!(
-            select_automatically(&state, unexpected_session, || Ok(false))
+            select_from_path(&state, unexpected_session, || Ok(false))
                 .await
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(fs::read_to_string(&state).unwrap(), "bundled\n");
+        expect_remembered(&state, "bundled").await;
         assert!(
-            select_automatically(&state, unexpected_session, || {
+            select_from_path(&state, unexpected_session, || {
                 panic!("a remembered decision must not re-read os-release");
             })
             .await
             .unwrap()
             .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn omarchy_stalled_state_io_falls_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join(PREFERENCE_FILE);
+        let (release, stalled) = std::sync::mpsc::channel::<()>();
+        let chosen = time::timeout(
+            PRESENT_TIMEOUT * 4,
+            select_from_path(
+                &state,
+                || panic!("a stalled disk must not select a Shell route"),
+                move || {
+                    // Stand in for a stalled read of the first-run os-release file.
+                    let _ = stalled.recv();
+                    Ok(true)
+                },
+            ),
+        )
+        .await;
+        // Release the blocking worker before checking the verdict.
+        drop(release);
+        assert!(
+            matches!(chosen, Ok(Ok(None))),
+            "renderer selection must choose the bundled route before the stalled read returns",
+        );
+        assert!(!state.exists());
     }
 
     #[tokio::test]
