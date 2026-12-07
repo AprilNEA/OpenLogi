@@ -2,7 +2,8 @@
 //! window.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::io;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -101,6 +102,10 @@ impl StartWindows {
     }
 }
 
+fn lock(started: &Mutex<StartWindows>) -> MutexGuard<'_, StartWindows> {
+    started.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// What the microphone and the windows look like to a toggle press.
 trait Desktop {
     /// Lower-case executable names of the recording applications.
@@ -109,6 +114,12 @@ trait Desktop {
     fn top_window_of(&mut self, exe: &str) -> Option<PointerTarget>;
     fn focus(&mut self, window: PointerTarget) -> bool;
     fn send(&mut self, app: &DictationApp);
+}
+
+/// The time the watcher keeps between its looks at the microphone.
+trait Clock {
+    fn sleep(&mut self, interval: Duration);
+    fn now(&self) -> Instant;
 }
 
 struct Native;
@@ -135,6 +146,27 @@ impl Desktop for Native {
     }
 }
 
+impl Clock for Native {
+    fn sleep(&mut self, interval: Duration) {
+        thread::sleep(interval);
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+/// Keep the remembered start windows current until none is left.
+fn keep_current(started: &Mutex<StartWindows>, desktop: &mut (impl Desktop + Clock)) {
+    loop {
+        desktop.sleep(WATCH_INTERVAL);
+        let recording = desktop.recording();
+        if !lock(started).look(recording.as_deref(), desktop.now()) {
+            return;
+        }
+    }
+}
+
 /// Decides what a press of the toggle button does. The microphone says
 /// whether dictation runs, so ending it by keyboard, or the application
 /// ending it alone, leaves nothing stale here. Only the window dictation
@@ -152,27 +184,25 @@ impl DictationToggles {
         }
     }
 
-    fn start_windows(&self) -> std::sync::MutexGuard<'_, StartWindows> {
-        self.started.lock().unwrap_or_else(PoisonError::into_inner)
+    fn start_windows(&self) -> MutexGuard<'_, StartWindows> {
+        lock(&self.started)
     }
 
     /// Start the thread that keeps the remembered windows current; it ends
     /// once none is left.
     fn watch(&self) {
+        self.watch_with(|watcher| {
+            thread::Builder::new()
+                .name("openlogi-dictation".into())
+                .spawn(watcher)
+                .map(drop)
+        });
+    }
+
+    /// Run the watcher on what `spawn` starts it on.
+    fn watch_with(&self, spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>) {
         let started = Arc::clone(&self.started);
-        let spawned = thread::Builder::new()
-            .name("openlogi-dictation".into())
-            .spawn(move || {
-                loop {
-                    thread::sleep(WATCH_INTERVAL);
-                    let recording = openlogi_hook::recording_applications();
-                    let mut windows = started.lock().unwrap_or_else(PoisonError::into_inner);
-                    if !windows.look(recording.as_deref(), Instant::now()) {
-                        return;
-                    }
-                }
-            });
-        if let Err(error) = spawned {
+        if let Err(error) = spawn(Box::new(move || keep_current(&started, &mut Native))) {
             warn!(%error, "could not watch the dictation windows — start windows are not remembered");
             self.start_windows().watcher_failed();
         }
@@ -275,6 +305,8 @@ impl DictationToggles {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+
     use openlogi_core::binding::ButtonId;
 
     use super::*;
@@ -296,6 +328,11 @@ mod tests {
         refuses_focus: Vec<PointerTarget>,
         focused: Vec<PointerTarget>,
         sent: Vec<String>,
+        /// The watcher's clock; each sleep moves it on and reads the next
+        /// microphone state from `script`.
+        clock: Option<Instant>,
+        script: VecDeque<Option<Vec<String>>>,
+        sleeps: usize,
     }
 
     impl Desktop for Fake {
@@ -318,6 +355,21 @@ mod tests {
 
         fn send(&mut self, app: &DictationApp) {
             self.sent.push(app.exe.clone());
+        }
+    }
+
+    impl Clock for Fake {
+        fn sleep(&mut self, interval: Duration) {
+            self.sleeps += 1;
+            self.clock = self.clock.map(|now| now + interval);
+            self.recording = self
+                .script
+                .pop_front()
+                .expect("the watcher ends before its script does");
+        }
+
+        fn now(&self) -> Instant {
+            self.clock.expect("the test sets the clock")
         }
     }
 
@@ -492,6 +544,61 @@ mod tests {
                 .start_windows()
                 .look(Some(&[][..]), start + START_GRACE)
         );
+        assert!(matches!(*toggles.start_windows(), StartWindows::Idle));
+    }
+
+    /// The toggles with Claude's start window remembered at `start`, and a
+    /// watcher clock at `start` that reads `script` after each sleep.
+    fn watching(start: Instant, script: Vec<Option<Vec<String>>>) -> (DictationToggles, Fake) {
+        let mut toggles = toggles();
+        let mut desktop = Fake {
+            foreground: Some(FIRST),
+            ..Fake::default()
+        };
+        assert!(toggles.started_on(&mut desktop, &haptic(), &shortcut("Ctrl+D"), start));
+        let watcher = Fake {
+            clock: Some(start),
+            script: script.into(),
+            ..Fake::default()
+        };
+        (toggles, watcher)
+    }
+
+    #[test]
+    fn the_watcher_polls_until_the_recording_it_saw_ends() {
+        let claude = || Some(vec!["claude.exe".to_owned()]);
+        let start = Instant::now();
+        let (toggles, mut watcher) = watching(
+            start,
+            vec![Some(Vec::new()), claude(), None, claude(), Some(Vec::new())],
+        );
+        keep_current(&toggles.started, &mut watcher);
+        assert_eq!(watcher.sleeps, 5, "one look per interval, until it ends");
+        assert!(watcher.script.is_empty());
+        assert!(matches!(*toggles.start_windows(), StartWindows::Idle));
+    }
+
+    #[test]
+    fn the_watcher_drops_a_start_window_whose_recording_never_began() {
+        let start = Instant::now();
+        let looks = usize::try_from(START_GRACE.as_millis() / WATCH_INTERVAL.as_millis())
+            .expect("a small count");
+        let (toggles, mut watcher) = watching(
+            start,
+            std::iter::repeat_n(Some(Vec::new()), looks).collect(),
+        );
+        keep_current(&toggles.started, &mut watcher);
+        assert_eq!(
+            watcher.sleeps, looks,
+            "kept through the grace, dropped at its end"
+        );
+        assert!(matches!(*toggles.start_windows(), StartWindows::Idle));
+    }
+
+    #[test]
+    fn a_watcher_that_cannot_start_forgets_the_start_window() {
+        let (toggles, _) = watching(Instant::now(), Vec::new());
+        toggles.watch_with(|_| Err(io::Error::other("no threads left")));
         assert!(matches!(*toggles.start_windows(), StartWindows::Idle));
     }
 
