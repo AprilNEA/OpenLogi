@@ -552,13 +552,24 @@ See [Windows wheel direction after handoff](FLOW-PROTOCOL.md#windows-wheel-direc
 
 ## Omarchy Shell Actions Ring
 
-On Hyprland, the optional [Omarchy Shell plugin](../crates/openlogi-overlay/omarchy-shell/README.md)
-can present the same Actions Ring layout and profiles. Enable the plugin and set
-`OPENLOGI_OMARCHY_ACTIONS_RING=1` in the agent's environment along with the desktop
-session's `XDG_RUNTIME_DIR` and `HYPRLAND_INSTANCE_SIGNATURE`. When the plugin
-cannot show the ring, OpenLogi uses its bundled renderer. The plugin needs room
-for the full ring and its action preview, so a display smaller than the selected
-ring's 330, 360, or 400 logical-pixel square uses the bundled renderer as well.
+The optional [Omarchy Shell plugin](../crates/openlogi-overlay/omarchy-shell/README.md)
+presents the same Actions Ring layout and profiles. On the first overlay launch
+with the plugin running, OpenLogi recognizes Omarchy by `ID=omarchy` in
+`os-release` and verifies the plugin in the current Hyprland session. It remembers
+the resulting choice under `$XDG_STATE_HOME/openlogi/actions-ring-renderer`
+(default `~/.local/state/openlogi/actions-ring-renderer`) and skips discovery on
+later launches. Other Linux distributions remember the bundled renderer.
+If the plugin is still starting, opening the ring checks its availability on
+demand. OpenLogi uses the bundled renderer until the plugin confirms it has
+shown a ring, then remembers the choice.
+
+The agent needs the desktop session's `XDG_RUNTIME_DIR` and
+`HYPRLAND_INSTANCE_SIGNATURE`. Set `OPENLOGI_OMARCHY_ACTIONS_RING=0` in the agent's
+environment to use the bundled renderer, or `OPENLOGI_OMARCHY_ACTIONS_RING=1` to
+try the Shell renderer explicitly. These overrides apply for that launch.
+Every invocation falls back to the bundled renderer when the plugin cannot
+show the ring. This includes displays smaller than the selected ring's
+330, 360, or 400 logical-pixel square.
 
 ## Actions
 

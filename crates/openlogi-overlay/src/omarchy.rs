@@ -23,6 +23,8 @@ use tokio::time::{self, Instant};
 use crate::ipc::OverlayCommand;
 use crate::ring::{Geometry, LABEL_MAX_HEIGHT, LabelPlace, action_label};
 
+mod activation;
+
 const OPT_IN: &str = "OPENLOGI_OMARCHY_ACTIONS_RING";
 /// Give the Shell at most a few display frames to take ownership of a ring.
 /// An absent socket fails immediately; a stuck Shell cannot stall GPUI.
@@ -33,29 +35,35 @@ const PROTOCOL_VERSION: u8 = 2;
 
 // Each shell reply is one ASCII byte. The connection itself identifies the
 // session so a queued byte can never control a later ring. See the plugin README.
+const PROBE_ACK: u8 = b'p';
 const READY: u8 = b'r';
 const CANCEL: u8 = b'c';
 const UNHOVER: u8 = b'n';
 const HOVER_FIRST: u8 = b'0';
 const ACTIVATE_FIRST: u8 = b'A';
 
-pub(crate) fn route(
+pub(crate) async fn route(
     native: mpsc::UnboundedSender<Option<ActionRingInvocation>>,
-    commands: &mpsc::UnboundedSender<OverlayCommand>,
+    commands: mpsc::UnboundedSender<OverlayCommand>,
 ) -> (
     mpsc::UnboundedSender<Option<ActionRingInvocation>>,
     impl Future<Output = ()> + use<>,
 ) {
-    let (output, external) = match Renderer::from_environment() {
-        Some(renderer) => {
+    let selection =
+        activation::select(env::var_os(OPT_IN).as_deref(), Renderer::from_session).await;
+    let (output, external) = match selection {
+        Some(selection) => {
             let (output, input) = mpsc::unbounded_channel();
-            (output, Some((renderer, input, native, commands.clone())))
+            (output, Some((selection, input, native, commands)))
         }
         None => (native, None),
     };
     (output, async move {
-        if let Some((renderer, input, native, commands)) = external {
-            renderer.run(input, native, commands).await;
+        if let Some((selection, input, native, commands)) = external {
+            selection
+                .renderer
+                .run(input, native, commands, selection.pending)
+                .await;
         }
     })
 }
@@ -66,10 +74,7 @@ struct Renderer {
 }
 
 impl Renderer {
-    fn from_environment() -> Option<Self> {
-        if env::var_os(OPT_IN).as_deref()? != "1" {
-            return None;
-        }
+    fn from_session() -> Option<Self> {
         let runtime = PathBuf::from(env::var_os("XDG_RUNTIME_DIR")?);
         let signature = env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
         let mut components = Path::new(&signature).components();
@@ -91,6 +96,7 @@ impl Renderer {
         mut updates: mpsc::UnboundedReceiver<Option<ActionRingInvocation>>,
         native: mpsc::UnboundedSender<Option<ActionRingInvocation>>,
         commands: mpsc::UnboundedSender<OverlayCommand>,
+        mut pending: Option<PathBuf>,
     ) {
         let mut update = updates.recv().await;
         while let Some(current) = update {
@@ -121,6 +127,11 @@ impl Renderer {
                 update = updates.recv().await;
                 continue;
             };
+            if let Some(path) = pending.take() {
+                // Presentation has already been acknowledged. The first
+                // action can proceed while the preference is written.
+                drop(activation::remember_omarchy(path));
+            }
             tokio::select! {
                 biased;
                 newer = updates.recv() => update = newer,
@@ -138,6 +149,16 @@ impl Renderer {
                 }
             }
         }
+    }
+
+    async fn probe(&self) -> io::Result<()> {
+        let mut socket = UnixStream::connect(&self.shell).await?;
+        let request = format!("{{\"version\":{PROTOCOL_VERSION},\"probe\":true}}\n");
+        socket.write_all(request.as_bytes()).await?;
+        if socket.read_u8().await? != PROBE_ACK {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
     }
 
     async fn present(&self, invocation: &ActionRingInvocation) -> io::Result<UnixStream> {
@@ -353,7 +374,7 @@ mod tests {
             drop(updates);
         };
         time::timeout(TEST_DEADLINE, async {
-            tokio::join!(renderer.run(input, output, commands), check);
+            tokio::join!(renderer.run(input, output, commands, None), check);
         })
         .await
         .expect("a missing renderer must deliver the native invocation and stop");
@@ -393,7 +414,7 @@ mod tests {
         };
         time::timeout(TEST_DEADLINE, async {
             tokio::join!(
-                renderer.run(input, output, commands),
+                renderer.run(input, output, commands, None),
                 cursor_reply,
                 silent_peer,
                 check
@@ -401,6 +422,72 @@ mod tests {
         })
         .await
         .expect("a silent renderer must not stall the native overlay");
+    }
+
+    #[tokio::test]
+    async fn omarchy_first_success_after_late_shell_start_is_remembered() {
+        let directory = tempfile::tempdir().unwrap();
+        let renderer = Renderer {
+            hyprland: directory.path().join("hyprland.sock"),
+            shell: directory.path().join("shell.sock"),
+        };
+        let state = directory.path().join("actions-ring-renderer");
+        let (output, mut native) = mpsc::unbounded_channel();
+        let (updates, input) = mpsc::unbounded_channel();
+        let (commands, _command_rx) = mpsc::unbounded_channel();
+        let check = async {
+            updates.send(Some(invocation(25))).unwrap();
+            assert_eq!(native.recv().await, Some(None));
+            assert_eq!(native.recv().await, Some(Some(invocation(25))));
+            assert!(!state.exists());
+
+            let hyprland = UnixListener::bind(&renderer.hyprland).unwrap();
+            let shell = UnixListener::bind(&renderer.shell).unwrap();
+            updates.send(Some(invocation(26))).unwrap();
+            let cursor_reply = async {
+                let (mut stream, _) = hyprland.accept().await.unwrap();
+                let mut command = [0; 11];
+                stream.read_exact(&mut command).await.unwrap();
+                assert_eq!(&command, b"j/cursorpos");
+                stream.write_all(br#"{"x":0,"y":0}"#).await.unwrap();
+            };
+            let confirm = async {
+                let (mut stream, _) = shell.accept().await.unwrap();
+                let mut frame = Vec::new();
+                tokio::io::AsyncBufReadExt::read_until(
+                    &mut tokio::io::BufReader::new(&mut stream),
+                    b'\n',
+                    &mut frame,
+                )
+                .await
+                .unwrap();
+                let sent: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+                assert_eq!(sent["version"], PROTOCOL_VERSION);
+                assert!(sent.get("probe").is_none());
+                stream.write_u8(READY).await.unwrap();
+                assert_eq!(native.recv().await, Some(None));
+
+                let mut writes = time::interval(Duration::from_millis(5));
+                while !state.exists() {
+                    writes.tick().await;
+                }
+                assert_eq!(std::fs::read_to_string(&state).unwrap(), "omarchy\n");
+                assert!(
+                    native.try_recv().is_err(),
+                    "the late Shell now owns the ring"
+                );
+                drop(updates);
+            };
+            tokio::join!(cursor_reply, confirm);
+        };
+        time::timeout(TEST_DEADLINE, async {
+            tokio::join!(
+                renderer.run(input, output, commands, Some(state.clone())),
+                check,
+            );
+        })
+        .await
+        .expect("a delayed Shell must own the next invocation and persist the choice");
     }
 
     #[tokio::test]

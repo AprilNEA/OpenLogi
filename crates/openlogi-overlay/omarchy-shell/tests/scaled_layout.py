@@ -131,6 +131,22 @@ async def expect(reader, data, context):
     assert received == data, f"{context}: expected {data!r}, got {received!r}"
 
 
+async def check_probe(ring_socket, version, reply):
+    reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(ring_socket), TIMEOUT)
+    try:
+        writer.write(json.dumps({"version": version, "probe": True}).encode() + b"\n")
+        await writer.drain()
+        try:
+            await expect(reader, reply, f"probe protocol version {version}")
+        except asyncio.IncompleteReadError as error:
+            raise AssertionError(f"probe closed before returning {reply!r}") from error
+        if reply:
+            await expect(reader, b"", "probe closes its connection")
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
 async def check_slots(pointer, ring_socket, screenshot, env):
     async def input_event(command):
         pointer.stdin.write(f"{command}\n".encode())
@@ -156,6 +172,8 @@ async def check_slots(pointer, ring_socket, screenshot, env):
         index = slot["index"]
         await input_event(f"move {frame['cursor']['x']} {frame['cursor']['y']} {LOGICAL_SIZE}")
         async with show() as reader:
+            if index == 0:
+                await check_probe(ring_socket, 2, b"p")
             try:
                 event = await asyncio.wait_for(reader.read(1), 0.1)
             except TimeoutError:
@@ -231,6 +249,8 @@ ShellRoot {
                 ):
                     ring_socket = hyprland / "olog-ring.sock"
                     await wait_for_socket(ring_socket, shell)
+                    await check_probe(ring_socket, 3, b"")
+                    await check_probe(ring_socket, 2, b"p")
                     await check_slots(pointer, ring_socket, args.screenshot, env)
             trace = shell_log.read_text()
             assert f"logical_size({LOGICAL_SIZE}, {LOGICAL_SIZE})" in trace

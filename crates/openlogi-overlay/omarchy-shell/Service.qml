@@ -51,8 +51,18 @@ Item {
       socket.connected = false
       return
     }
-    if (!next || next.version !== 2 || !next.cursor
-        || !Number.isFinite(next.cursor.x) || !Number.isFinite(next.cursor.y)
+    if (!next || next.version !== 2) {
+      socket.connected = false
+      return
+    }
+    // Startup discovery does not summon the overlay or replace a live lease.
+    if (next.probe === true) {
+      socket.write("p")
+      socket.flush()
+      socket.connected = false
+      return
+    }
+    if (!next.cursor || !Number.isFinite(next.cursor.x) || !Number.isFinite(next.cursor.y)
         || ![next.diameter, next.preview_height, next.radius, next.slot_size,
              next.selected_slot_size, next.glyph_size, next.selected_glyph_size,
              next.dead_zone, next.cancel_glyph_size].every(size => Number.isFinite(size) && size > 0)
