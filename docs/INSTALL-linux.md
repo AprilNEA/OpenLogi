@@ -367,6 +367,8 @@ systemd user manager before restarting `openlogi-agent.service`. The helper
 executables are resolved from `/usr/bin` and `/usr/local/bin`; missing helpers
 use the keyboard fallbacks above.
 
+Omarchy users can also enable the [optional Shell Actions Ring plugin](../crates/openlogi-overlay/omarchy-shell/README.md).
+
 ## Known limitations
 
 | Limitation | Status |

@@ -76,6 +76,10 @@ pub(crate) fn spawn() -> Handle {
     let (notice_tx, notices) = mpsc::unbounded_channel();
     let (lock_key_tx, lock_keys) = mpsc::unbounded_channel();
     let (commands, mut command_rx) = mpsc::unbounded_channel();
+    #[cfg(target_os = "linux")]
+    let (invocation_tx, omarchy) = crate::omarchy::route(invocation_tx, &commands);
+    #[cfg(not(target_os = "linux"))]
+    let omarchy = std::future::ready(());
     let started = openlogi_core::worker::spawn("openlogi-overlay-ipc", move |runtime| {
         runtime.block_on(async {
             tokio::join!(
@@ -91,7 +95,8 @@ pub(crate) fn spawn() -> Handle {
                 observe(connect, LOCK_KEYS, |observed| lock_key_tx
                     .send(observed)
                     .is_ok()),
-                send_commands(&mut command_rx)
+                send_commands(&mut command_rx),
+                omarchy,
             );
         });
     });

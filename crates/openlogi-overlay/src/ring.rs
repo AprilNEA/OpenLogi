@@ -32,8 +32,8 @@ pub(crate) struct Geometry {
     /// transparent.
     pub(crate) window: f32,
     /// From the centre to each slot's centre.
-    radius: f32,
-    slot: f32,
+    pub(crate) radius: f32,
+    pub(crate) slot: f32,
     /// A hovered slot grows by about 15% around the same centre.
     selected_slot: f32,
     /// How far the hovered slot's glow fades out past its edge.
@@ -90,7 +90,7 @@ impl Geometry {
     /// slot: out to the edge of the centre circle, so a slot lights up as
     /// the pointer leaves the circle. Inside it nothing is chosen: a click
     /// there, or a held trigger released there, closes the ring.
-    fn dead_zone(self) -> f32 {
+    pub(crate) fn dead_zone(self) -> f32 {
         self.cancel / 2.0
     }
 

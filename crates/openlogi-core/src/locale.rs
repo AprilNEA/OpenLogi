@@ -57,7 +57,8 @@ pub const SUPPORTED: &[(&str, &str)] = &[
 /// Resolve the locale to apply, preferring an explicit stored `setting`, then
 /// the system locale, and finally `"en"`. An unrecognized stored code is
 /// treated as "follow system" rather than failing.
-fn resolve(setting: Option<&str>) -> &'static str {
+#[must_use]
+pub fn resolve(setting: Option<&str>) -> &'static str {
     setting
         .and_then(match_supported)
         .or_else(|| {
