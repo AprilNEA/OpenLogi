@@ -242,6 +242,71 @@ fn a_keyboard_gets_no_buttons_and_no_editing(cx: &mut TestAppContext) {
     view.read_with(cx, |view, _| assert!(view.offered.is_empty()));
     click(cx, "dictation-remove-handy.exe");
     assert_eq!(saved(cx), Some(configured()), "the card is locked");
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| view.edit(cx, |toggle| toggle.apps.clear()));
+    });
+    draw(cx);
+    assert_eq!(
+        saved(cx),
+        Some(configured()),
+        "nothing is saved on a device without a button to offer"
+    );
+}
+
+/// Select the device `key`, of `kind` with `capabilities`.
+fn select(
+    cx: &mut VisualTestContext,
+    key: &str,
+    kind: DeviceKind,
+    capabilities: Option<Capabilities>,
+) {
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            state.set_current_device_for_test(key, LINK, kind, capabilities);
+            StateEvent::InventoryChanged.into()
+        });
+    });
+    draw(cx);
+}
+
+/// Start adding Chrome, which records its shortcut.
+fn add_chrome(view: &Entity<DictationPanel>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.add("chrome.exe", window, cx));
+    });
+    draw(cx);
+    cx.debug_bounds("dictation-draft").expect("a draft row");
+}
+
+#[gpui::test]
+fn a_draft_is_dropped_when_another_device_is_selected(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let (view, cx) = card(Some(configured()), |_| {}, cx);
+    add_chrome(&view, cx);
+    select(cx, "unit:0ther", DeviceKind::Mouse, Some(haptic_mouse()));
+    assert!(cx.debug_bounds("dictation-draft").is_none());
+    view.read_with(cx, |view, _| assert!(!view.is_recording("chrome.exe")));
+    cx.simulate_keystrokes("ctrl-e");
+    draw(cx);
+    assert_eq!(
+        saved(cx),
+        Some(configured()),
+        "nothing lands on the other device"
+    );
+}
+
+#[gpui::test]
+fn a_locked_card_records_no_draft(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let (view, cx) = card(Some(configured()), |_| {}, cx);
+    add_chrome(&view, cx);
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    // The same mouse, its capabilities lost: the draft stays, locked.
+    select(cx, MOUSE, DeviceKind::Mouse, None);
+    cx.debug_bounds("dictation-draft").expect("the draft stays");
+    click(cx, "dictation-record-draft");
+    view.read_with(cx, |view, _| assert!(!view.is_recording("chrome.exe")));
 }
 
 #[gpui::test]

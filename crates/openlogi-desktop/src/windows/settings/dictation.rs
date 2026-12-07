@@ -105,6 +105,8 @@ pub(super) struct DictationPanel {
     offered: Vec<ButtonId>,
     focus: FocusHandle,
     edit: Edit,
+    /// The settings key of the device the card last showed.
+    shown_device: Option<String>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -130,6 +132,7 @@ impl DictationPanel {
             offered: Vec::new(),
             focus: cx.focus_handle(),
             edit: Edit::Idle,
+            shown_device: None,
             _subscriptions: [catalog_obs, button_sub, state_obs],
         }
     }
@@ -152,17 +155,29 @@ impl DictationPanel {
         })
     }
 
-    /// The selected device's settings key, when its bindings can be saved.
+    /// The selected device's settings key, when the toggle can be saved on
+    /// it: its bindings are saved and it has a button to offer.
     fn device(cx: &gpui::App) -> Option<String> {
         let state = AppState::try_read(cx)?;
-        state
-            .current_device_is_persistent()
-            .then(|| {
-                state
-                    .current_record()
-                    .map(|record| record.config_key.clone())
-            })
-            .flatten()
+        let record = state.current_record()?;
+        (state.current_device_is_persistent() && !offered_buttons(record).is_empty())
+            .then(|| record.config_key.clone())
+    }
+
+    /// Drop an application being added or a shortcut being recorded once
+    /// another device is selected: either was begun for the device the card
+    /// showed, and would save onto the new one.
+    fn follow_device(&mut self, cx: &gpui::App) {
+        let selected = AppState::try_read(cx)
+            .and_then(AppState::current_record)
+            .map(|record| record.config_key.clone());
+        if selected == self.shown_device {
+            return;
+        }
+        self.shown_device = selected;
+        if matches!(self.edit, Edit::Adding { .. } | Edit::Recording { .. }) {
+            self.edit = Edit::Idle;
+        }
     }
 
     fn set_edit(&mut self, edit: Edit, cx: &mut Context<Self>) {
@@ -418,7 +433,12 @@ impl DictationPanel {
     }
 
     /// The application being added, until its shortcut is recorded.
-    fn draft_row(&self, pal: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn draft_row(
+        &self,
+        locked: bool,
+        pal: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let (exe, recording) = match &self.edit {
             Edit::Adding { exe, .. } => (exe.clone(), false),
             Edit::Recording {
@@ -445,6 +465,7 @@ impl DictationPanel {
                         .debug_selector(|| "dictation-record-draft".into())
                         .outline()
                         .selected(recording)
+                        .disabled(locked)
                         .label(tr!("actions.record_shortcut"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.toggle_recording(&exe, window, cx);
@@ -752,6 +773,7 @@ impl RecordsShortcut for DictationPanel {
 impl Render for DictationPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = theme::palette(cx);
+        self.follow_device(cx);
         let toggle = self.toggle(cx);
         let shown = match &self.edit {
             Edit::Confirming { next, .. } => next.button,
@@ -759,7 +781,7 @@ impl Render for DictationPanel {
         };
         self.sync_buttons(shown, window, cx);
         // Bindings belong to a mouse, so without one only the switch works.
-        let usable = Self::device(cx).is_some() && !self.offered.is_empty();
+        let usable = Self::device(cx).is_some();
         let locked = !usable || self.confirming();
         let missing = (usable && !toggle.apps.is_empty() && !self.offered.contains(&toggle.button))
             .then_some(toggle.button);
@@ -773,7 +795,7 @@ impl Render for DictationPanel {
                     .child(divider(pal))
             })
             .collect();
-        let draft = self.draft_row(pal, cx);
+        let draft = self.draft_row(locked, pal, cx);
         let empty = rows.is_empty() && draft.is_none();
         let caption = |text| div().text_caption().text_color(pal.text_muted).child(text);
         let error = match &self.edit {
