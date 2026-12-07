@@ -107,7 +107,7 @@ Things OpenLogi does that Options+ won't:
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/actions-ring.png" width="400" alt="Actions Ring editor with eight slots around the cursor"></td>
-        <td width="50%"><b>Actions Ring</b><ul><li>Eight actions in a ring around the cursor, including custom shortcuts, applications, text, scripts, and workflows</li><li>Its own layout per application</li></ul></td>
+        <td width="50%"><b>Actions Ring</b><ul><li>Eight actions in a ring around the cursor, including custom shortcuts, applications, text, scripts, and workflows</li><li>Its own layout per application</li><li>Optional <a href="docs/CONFIGURATION.md#omarchy-shell-actions-ring">Omarchy Shell renderer</a> on Hyprland</li></ul></td>
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/keys.png" width="400" alt="MX Keys S with three keys bound to Launchpad, Lock Screen, and Screenshot"></td>

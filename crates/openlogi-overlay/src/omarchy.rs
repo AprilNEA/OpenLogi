@@ -288,6 +288,8 @@ mod tests {
     use openlogi_ipc::ActionRingPresentation;
     use tokio::net::UnixListener;
 
+    const TEST_DEADLINE: Duration = Duration::from_secs(2);
+
     fn invocation(session_id: u64) -> ActionRingInvocation {
         ActionRingInvocation {
             session_id,
@@ -350,11 +352,15 @@ mod tests {
             assert_eq!(started.elapsed(), Duration::ZERO);
             drop(updates);
         };
-        tokio::join!(renderer.run(input, output, commands), check);
+        time::timeout(TEST_DEADLINE, async {
+            tokio::join!(renderer.run(input, output, commands), check);
+        })
+        .await
+        .expect("a missing renderer must deliver the native invocation and stop");
     }
 
     #[tokio::test]
-    async fn silent_shell_falls_back_and_loses_the_connection() {
+    async fn omarchy_presentation_peer_stall() {
         let directory = tempfile::tempdir().unwrap();
         let renderer = Renderer {
             hyprland: directory.path().join("hyprland.sock"),
@@ -385,7 +391,7 @@ mod tests {
             assert_eq!(native.recv().await, Some(Some(invocation(17))));
             drop(updates);
         };
-        time::timeout(Duration::from_secs(2), async {
+        time::timeout(TEST_DEADLINE, async {
             tokio::join!(
                 renderer.run(input, output, commands),
                 cursor_reply,
@@ -403,10 +409,13 @@ mod tests {
         let (commands, mut received) = mpsc::unbounded_channel();
         // Top, duplicate top, unknown slot, unhover, activate empty slot,
         // activate top, then a byte that must not produce a second action.
-        shell.write_all(b"001nBAc").await.unwrap();
-        interact(&mut client, &invocation(51), &commands)
-            .await
-            .unwrap();
+        time::timeout(TEST_DEADLINE, async {
+            shell.write_all(b"001nBAc").await.unwrap();
+            interact(&mut client, &invocation(51), &commands).await
+        })
+        .await
+        .expect("the terminal event must end the renderer interaction")
+        .unwrap();
         assert_eq!(
             received.try_recv().unwrap(),
             OverlayCommand::Hover {
@@ -472,7 +481,11 @@ mod tests {
             socket.write_all(b"r").await.unwrap();
         };
         let sample = invocation(51);
-        let (opened, (), ()) = tokio::join!(renderer.present(&sample), cursor_reply, shell_reply);
+        let (opened, (), ()) = time::timeout(TEST_DEADLINE, async {
+            tokio::join!(renderer.present(&sample), cursor_reply, shell_reply)
+        })
+        .await
+        .expect("the presentation must reach the peer before its acknowledgement");
         drop(opened.expect("an acknowledged renderer accepts the ring"));
     }
 }

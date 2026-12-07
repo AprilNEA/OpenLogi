@@ -550,6 +550,16 @@ After a Flow handoff to Windows, the first wheel notch can scroll in the opposit
 direction if you scroll before the mouse accepts its saved scroll direction.
 See [Windows wheel direction after handoff](FLOW-PROTOCOL.md#windows-wheel-direction-after-handoff).
 
+## Omarchy Shell Actions Ring
+
+On Hyprland, the optional [Omarchy Shell plugin](../crates/openlogi-overlay/omarchy-shell/README.md)
+can present the same Actions Ring layout and profiles. Enable the plugin and set
+`OPENLOGI_OMARCHY_ACTIONS_RING=1` in the agent's environment along with the desktop
+session's `XDG_RUNTIME_DIR` and `HYPRLAND_INSTANCE_SIGNATURE`. When the plugin
+cannot show the ring, OpenLogi uses its bundled renderer. The plugin needs room
+for the full ring and its action preview, so a display smaller than the selected
+ring's 330, 360, or 400 logical-pixel square uses the bundled renderer as well.
+
 ## Actions
 
 Action names are the serialized Rust variant names, including `Copy`,
