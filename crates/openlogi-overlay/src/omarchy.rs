@@ -1,0 +1,427 @@
+//! Optional Omarchy Shell presentation for the existing Actions Ring session.
+//! Each invocation uses a dedicated local socket. There is no listener, polling,
+//! or extra process on the OpenLogi side, and GPUI remains available as fallback.
+
+use std::borrow::Cow;
+use std::env;
+use std::future::Future;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+
+use openlogi_core::action_ring::DISPLAY_LIFETIME;
+use openlogi_core::binding::ActionRingSlot;
+use openlogi_ipc::ActionRingInvocation;
+use rust_i18n::t;
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+use tokio::sync::mpsc;
+use tokio::time::{self, Instant};
+
+use crate::ipc::OverlayCommand;
+use crate::ring::Geometry;
+
+const OPT_IN: &str = "OPENLOGI_OMARCHY_ACTIONS_RING";
+/// Give the Shell at most a few display frames to take ownership of a ring.
+/// An absent socket fails immediately; a stuck Shell cannot stall GPUI.
+const PRESENT_TIMEOUT: Duration = Duration::from_millis(80);
+const MAX_CURSOR_REPLY: u64 = 256;
+const MAX_PRESENTATION_BYTES: usize = 32 * 1024;
+const PROTOCOL_VERSION: u8 = 1;
+
+// Each shell reply is one ASCII byte. The connection itself identifies the
+// session so a queued byte can never control a later ring. See the plugin README.
+const READY: u8 = b'r';
+const CANCEL: u8 = b'c';
+const UNHOVER: u8 = b'n';
+const HOVER_FIRST: u8 = b'0';
+const ACTIVATE_FIRST: u8 = b'A';
+
+pub(crate) fn route(
+    native: mpsc::UnboundedSender<Option<ActionRingInvocation>>,
+    commands: &mpsc::UnboundedSender<OverlayCommand>,
+) -> (
+    mpsc::UnboundedSender<Option<ActionRingInvocation>>,
+    impl Future<Output = ()> + use<>,
+) {
+    let (output, external) = match Renderer::from_environment() {
+        Some(renderer) => {
+            let (output, input) = mpsc::unbounded_channel();
+            (output, Some((renderer, input, native, commands.clone())))
+        }
+        None => (native, None),
+    };
+    (output, async move {
+        if let Some((renderer, input, native, commands)) = external {
+            renderer.run(input, native, commands).await;
+        }
+    })
+}
+
+struct Renderer {
+    hyprland: PathBuf,
+    shell: PathBuf,
+}
+
+impl Renderer {
+    fn from_environment() -> Option<Self> {
+        if env::var_os(OPT_IN).as_deref()? != "1" {
+            return None;
+        }
+        let runtime = PathBuf::from(env::var_os("XDG_RUNTIME_DIR")?);
+        let signature = env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
+        let mut components = Path::new(&signature).components();
+        if !runtime.is_absolute()
+            || !matches!(components.next(), Some(Component::Normal(_)))
+            || components.next().is_some()
+        {
+            return None;
+        }
+        let directory = runtime.join("hypr").join(signature);
+        Some(Self {
+            hyprland: directory.join(".socket.sock"),
+            shell: directory.join("olog-ring.sock"),
+        })
+    }
+
+    async fn run(
+        &self,
+        mut updates: mpsc::UnboundedReceiver<Option<ActionRingInvocation>>,
+        native: mpsc::UnboundedSender<Option<ActionRingInvocation>>,
+        commands: mpsc::UnboundedSender<OverlayCommand>,
+    ) {
+        let mut update = updates.recv().await;
+        while let Some(current) = update {
+            let Some(invocation) = current else {
+                if native.send(None).is_err() {
+                    return;
+                }
+                update = updates.recv().await;
+                continue;
+            };
+            // Retire a previous GPUI ring before asking the Shell to map one.
+            if native.send(None).is_err() {
+                return;
+            }
+            let deadline = Instant::now() + DISPLAY_LIFETIME;
+            let socket = tokio::select! {
+                biased;
+                newer = updates.recv() => {
+                    update = newer;
+                    continue;
+                }
+                result = time::timeout(PRESENT_TIMEOUT, self.present(&invocation)) => result,
+            };
+            let Ok(Ok(mut socket)) = socket else {
+                if native.send(Some(invocation)).is_err() {
+                    return;
+                }
+                update = updates.recv().await;
+                continue;
+            };
+            tokio::select! {
+                biased;
+                newer = updates.recv() => update = newer,
+                () = time::sleep_until(deadline) => {
+                    drop(socket);
+                    let _ = commands.send(OverlayCommand::Cancel { session_id: invocation.session_id });
+                    update = updates.recv().await;
+                }
+                finished = interact(&mut socket, &invocation, &commands) => {
+                    drop(socket);
+                    if finished.is_err() {
+                        let _ = commands.send(OverlayCommand::Cancel { session_id: invocation.session_id });
+                    }
+                    update = updates.recv().await;
+                }
+            }
+        }
+    }
+
+    async fn present(&self, invocation: &ActionRingInvocation) -> io::Result<UnixStream> {
+        let mut shell = UnixStream::connect(&self.shell).await?;
+        let cursor = cursor_position(&self.hyprland).await?;
+        let mut payload = serde_json::to_vec(&presentation(invocation, cursor))?;
+        if payload.len() >= MAX_PRESENTATION_BYTES {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        payload.push(b'\n');
+        shell.write_all(&payload).await?;
+        if shell.read_u8().await? != READY {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(shell)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+async fn cursor_position(path: &Path) -> io::Result<Point> {
+    let mut socket = UnixStream::connect(path).await?;
+    socket.write_all(b"j/cursorpos").await?;
+    let mut reply = Vec::new();
+    socket
+        .take(MAX_CURSOR_REPLY)
+        .read_to_end(&mut reply)
+        .await?;
+    Ok(serde_json::from_slice(&reply)?)
+}
+
+#[derive(Serialize)]
+struct Presentation<'a> {
+    version: u8,
+    cursor: Point,
+    radius: f32,
+    slot_size: f32,
+    dead_zone: f32,
+    slots: Vec<Slot<'a>>,
+}
+
+#[derive(Serialize)]
+struct Slot<'a> {
+    index: usize,
+    x: f32,
+    y: f32,
+    label: Cow<'a, str>,
+}
+
+fn presentation(invocation: &ActionRingInvocation, cursor: Point) -> Presentation<'_> {
+    let geometry = Geometry::of(invocation.size);
+    let locale = openlogi_core::locale::resolve(invocation.language.as_deref());
+    let slots = ActionRingSlot::ALL
+        .iter()
+        .enumerate()
+        .filter_map(|(index, slot)| {
+            let entry = invocation.slots.get(slot)?;
+            let (x, y) = slot.unit_offset();
+            Some(Slot {
+                index,
+                x,
+                y,
+                label: if entry.literal {
+                    Cow::Borrowed(&entry.label)
+                } else {
+                    // Resolve display labels on the OpenLogi side. This never
+                    // changes the GPUI process's active locale from the worker.
+                    t!(&entry.label, locale = locale)
+                },
+            })
+        })
+        .collect();
+    Presentation {
+        version: PROTOCOL_VERSION,
+        cursor,
+        radius: geometry.radius,
+        slot_size: geometry.slot,
+        dead_zone: geometry.dead_zone(),
+        slots,
+    }
+}
+
+async fn interact(
+    socket: &mut UnixStream,
+    invocation: &ActionRingInvocation,
+    commands: &mpsc::UnboundedSender<OverlayCommand>,
+) -> io::Result<()> {
+    let session_id = invocation.session_id;
+    let mut hovered = None;
+    loop {
+        let event = socket.read_u8().await?;
+        if event == CANCEL {
+            let _ = commands.send(OverlayCommand::Cancel { session_id });
+            return Ok(());
+        }
+        if let Some(slot) = event_slot(event, ACTIVATE_FIRST, invocation) {
+            let _ = commands.send(OverlayCommand::Activate { session_id, slot });
+            return Ok(());
+        }
+        let slot = event_slot(event, HOVER_FIRST, invocation);
+        if (event == UNHOVER || slot.is_some()) && slot != hovered {
+            hovered = slot;
+            let _ = commands.send(OverlayCommand::Hover { session_id, slot });
+        }
+    }
+}
+
+fn event_slot(event: u8, first: u8, invocation: &ActionRingInvocation) -> Option<ActionRingSlot> {
+    let index = usize::from(event.checked_sub(first)?);
+    ActionRingSlot::ALL
+        .get(index)
+        .copied()
+        .filter(|slot| invocation.slots.contains_key(slot))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openlogi_core::binding::{ActionRingIcon, ActionRingSize};
+    use openlogi_ipc::ActionRingPresentation;
+    use tokio::net::UnixListener;
+
+    fn invocation(session_id: u64) -> ActionRingInvocation {
+        ActionRingInvocation {
+            session_id,
+            slots: [(
+                ActionRingSlot::Top,
+                ActionRingPresentation {
+                    label: "Literal label".into(),
+                    literal: true,
+                    icon: ActionRingIcon::Copy,
+                },
+            )]
+            .into_iter()
+            .collect(),
+            language: Some("en".into()),
+            size: ActionRingSize::Medium,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn missing_shell_falls_back_to_native() {
+        let directory = tempfile::tempdir().unwrap();
+        let renderer = Renderer {
+            hyprland: directory.path().join("hyprland.sock"),
+            shell: directory.path().join("shell.sock"),
+        };
+        let (output, mut native) = mpsc::unbounded_channel();
+        let (updates, input) = mpsc::unbounded_channel();
+        let (commands, _command_rx) = mpsc::unbounded_channel();
+        updates.send(Some(invocation(17))).unwrap();
+        let started = Instant::now();
+        let check = async move {
+            assert_eq!(native.recv().await, Some(None));
+            assert_eq!(native.recv().await, Some(Some(invocation(17))));
+            assert_eq!(started.elapsed(), Duration::ZERO);
+            drop(updates);
+        };
+        tokio::join!(renderer.run(input, output, commands), check);
+    }
+
+    #[tokio::test]
+    async fn silent_shell_falls_back_and_loses_the_connection() {
+        let directory = tempfile::tempdir().unwrap();
+        let renderer = Renderer {
+            hyprland: directory.path().join("hyprland.sock"),
+            shell: directory.path().join("shell.sock"),
+        };
+        let hyprland = UnixListener::bind(&renderer.hyprland).unwrap();
+        let shell = UnixListener::bind(&renderer.shell).unwrap();
+        let (output, mut native) = mpsc::unbounded_channel();
+        let (updates, input) = mpsc::unbounded_channel();
+        let (commands, _command_rx) = mpsc::unbounded_channel();
+        updates.send(Some(invocation(17))).unwrap();
+        let cursor_reply = async {
+            let (mut stream, _) = hyprland.accept().await.unwrap();
+            let mut command = [0; 11];
+            stream.read_exact(&mut command).await.unwrap();
+            stream.write_all(br#"{"x":0,"y":0}"#).await.unwrap();
+        };
+        let silent_peer = async {
+            let (mut stream, _) = shell.accept().await.unwrap();
+            let mut payload = Vec::new();
+            // The renderer writes a frame but receives no acknowledgement.
+            // EOF after the timeout tells the plugin to dismiss a late show.
+            stream.read_to_end(&mut payload).await.unwrap();
+            assert_eq!(payload.last(), Some(&b'\n'));
+        };
+        let check = async {
+            assert_eq!(native.recv().await, Some(None));
+            assert_eq!(native.recv().await, Some(Some(invocation(17))));
+            drop(updates);
+        };
+        time::timeout(Duration::from_secs(2), async {
+            tokio::join!(
+                renderer.run(input, output, commands),
+                cursor_reply,
+                silent_peer,
+                check
+            );
+        })
+        .await
+        .expect("a silent renderer must not stall the native overlay");
+    }
+
+    #[tokio::test]
+    async fn session_filters_slots_deduplicates_hover_and_stops_on_activation() {
+        let (mut shell, mut client) = UnixStream::pair().unwrap();
+        let (commands, mut received) = mpsc::unbounded_channel();
+        // Top, duplicate top, unknown slot, unhover, activate empty slot,
+        // activate top, then a byte that must not produce a second action.
+        shell.write_all(b"001nBAc").await.unwrap();
+        interact(&mut client, &invocation(51), &commands)
+            .await
+            .unwrap();
+        assert_eq!(
+            received.try_recv().unwrap(),
+            OverlayCommand::Hover {
+                session_id: 51,
+                slot: Some(ActionRingSlot::Top),
+            },
+        );
+        assert_eq!(
+            received.try_recv().unwrap(),
+            OverlayCommand::Hover {
+                session_id: 51,
+                slot: None,
+            },
+        );
+        assert_eq!(
+            received.try_recv().unwrap(),
+            OverlayCommand::Activate {
+                session_id: 51,
+                slot: ActionRingSlot::Top,
+            },
+        );
+        assert_eq!(received.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+    }
+
+    #[tokio::test]
+    async fn shell_receives_pointer_and_presentation_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let renderer = Renderer {
+            hyprland: directory.path().join("hyprland.sock"),
+            shell: directory.path().join("shell.sock"),
+        };
+        let hyprland = UnixListener::bind(&renderer.hyprland).unwrap();
+        let shell = UnixListener::bind(&renderer.shell).unwrap();
+        let cursor_reply = async {
+            let (mut socket, _) = hyprland.accept().await.unwrap();
+            let mut command = [0; 11];
+            socket.read_exact(&mut command).await.unwrap();
+            assert_eq!(&command, b"j/cursorpos");
+            socket.write_all(br#"{"x":-8,"y":26}"#).await.unwrap();
+        };
+        let shell_reply = async {
+            let (mut socket, _) = shell.accept().await.unwrap();
+            let mut line = Vec::new();
+            tokio::io::AsyncBufReadExt::read_until(
+                &mut tokio::io::BufReader::new(&mut socket),
+                b'\n',
+                &mut line,
+            )
+            .await
+            .unwrap();
+            assert_eq!(line.last(), Some(&b'\n'));
+            let payload: serde_json::Value = serde_json::from_slice(&line).unwrap();
+            assert_eq!(payload["cursor"]["x"].as_f64(), Some(-8.0));
+            assert_eq!(payload["slots"][0]["label"], "Literal label");
+            assert_eq!(payload["slots"][0]["index"], 0);
+            assert!(!payload.as_object().unwrap().contains_key("session_id"));
+            assert!(
+                !payload["slots"][0]
+                    .as_object()
+                    .unwrap()
+                    .contains_key("action")
+            );
+            socket.write_all(b"r").await.unwrap();
+        };
+        let sample = invocation(51);
+        let (opened, (), ()) = tokio::join!(renderer.present(&sample), cursor_reply, shell_reply);
+        drop(opened.expect("an acknowledged renderer accepts the ring"));
+    }
+}

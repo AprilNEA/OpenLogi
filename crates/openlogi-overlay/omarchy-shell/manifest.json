@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "openlogi.actions-ring",
+  "name": "OpenLogi Actions Ring",
+  "version": "0.1.0",
+  "author": "OpenLogi contributors",
+  "license": "MIT OR Apache-2.0",
+  "description": "Present the OpenLogi Actions Ring in Omarchy Shell.",
+  "keepLoaded": true,
+  "kinds": ["service", "overlay"],
+  "entryPoints": {"service": "Service.qml", "overlay": "Overlay.qml"}
+}
