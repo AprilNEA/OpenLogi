@@ -50,7 +50,7 @@ files; **keep this table in sync when you add or move one**:
 | `openlogi-inject/src/inject/macos/keyboard_layout.rs` | the active keyboard layout's `uchr` data (Text Input Source Services, read on the main thread) and `UCKeyTranslate` over it |
 | `openlogi-inject/src/inject/macos/main_thread.rs` | the bounded hand-off of main-thread work from the action worker to the main queue (`dispatch2`) |
 | `openlogi-inject/src/inject/macos/virtual_keyboard/device.rs` | the `IOHIDUserDevice` virtual keyboard that key synthesis types through: its creation (which needs the `com.apple.developer.hid.virtual.device` entitlement) and its timestamped input reports. The report state in `virtual_keyboard.rs` above it is safe code |
-| `openlogi-overlay/src/platform.rs` | the Actions Ring helper's window policy: accessory activation, a non-activating panel that a click does not make key, the `NSEvent` global click-away monitor (`block2`), and `CGGetActiveDisplayList` / `CGDisplayBounds` |
+| `openlogi-overlay/src/platform.rs` | the Actions Ring helper's window policy and reused panel lifecycle: accessory activation, a non-activating panel that a click does not make key (with `NSWindowAnimationBehavior::None` on the ring), `MacRingWindow` frame repositioning/resizing and `display` / `orderFront:` / `orderOut:` over `NSScreen` coordinates, the `NSEvent` global click-away monitor (`block2`), and `CGGetActiveDisplayList` / `CGDisplayBounds` |
 | `openlogi-permissions/src/macos.rs` | non-prompting permission reads + System-Settings deep links; `+[CBManager authorization]` via an `AnyClass` lookup |
 
 Every rule below binds all of them, whichever crate they live in.
@@ -307,7 +307,9 @@ under a `SAFETY` comment. Where it currently lives on macOS:
 - `permissions/macos.rs` — the CoreBluetooth force-link and the `CBManager`
   class-method send. `IOHIDCheckAccess` needs none: `objc2-io-kit` exposes it as
   a safe fn, in `openlogi-permissions` and `openlogi-hid` alike.
-- `overlay/platform.rs` — `NSEvent::removeMonitor` and the
+- `overlay/platform.rs` — borrowing GPUI's live `NSView` from
+  `RawWindowHandle::AppKit` on the main thread (`mac_ring_window`, retained into
+  `Retained<NSView>`), `NSEvent::removeMonitor`, and the
   `CGGetActiveDisplayList` / `CGDisplayBounds` pair.
 - `desktop/platform/os.rs` — reading AppKit's `NSAppearanceName` statics to set
   `NSApp.appearance`.
