@@ -1,5 +1,5 @@
 # OpenLogi configuration example. Copy only the sections you need.
-schema_version = 11
+schema_version = 12
 selected_device = "receiver:aabbccdd:slot:1"
 
 [app_settings]
@@ -120,6 +120,11 @@ tunable_torque = 50
 [devices."receiver:aabbccdd:slot:1".momentum_scrolling]
 enabled = true
 glide_ms = 600
+
+# macOS only: Command + wheel zooms the front app one step per notch.
+[devices."receiver:aabbccdd:slot:1".wheel_zoom]
+enabled = true
+modifier = "command"
 
 # Put host-switch links on the keyboard's physical entry.
 [devices."receiver:aabbccdd:slot:2"]
