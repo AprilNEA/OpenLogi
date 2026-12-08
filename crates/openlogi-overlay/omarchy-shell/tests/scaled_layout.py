@@ -181,10 +181,17 @@ async def check_slots(pointer, ring_socket, screenshot, env):
                 raise AssertionError(f"stationary corner cursor emitted {event!r}")
             # At the minimum the panel clamps to the output center on both axes.
             center = LOGICAL_SIZE / 2
-            x = round(center + slot["x"] * frame["radius"])
-            y = round(center + slot["y"] * frame["radius"])
-            await input_event(f"move {x} {y} {LOGICAL_SIZE}")
-            await expect(reader, str(index).encode(), f"hover slot {index}")
+            # Aim on both sides of the visible slot, crossing the dead zone
+            # in between so each movement must send its own hover.
+            for distance, reply in (
+                (frame["radius"] / 2, str(index).encode()),
+                (0, b"n"),
+                (frame["radius"] + frame["selected_slot_size"], str(index).encode()),
+            ):
+                x = round(center + slot["x"] * distance)
+                y = round(center + slot["y"] * distance)
+                await input_event(f"move {x} {y} {LOGICAL_SIZE}")
+                await expect(reader, reply, f"aim slot {index} at distance {distance}")
             if screenshot and index == 2:
                 await asyncio.sleep(0.05)
                 async with process("grim", screenshot, env=env) as capture:

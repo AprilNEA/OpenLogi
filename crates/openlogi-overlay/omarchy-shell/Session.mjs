@@ -5,7 +5,7 @@ export const idle = Object.freeze({ phase: Phase.Idle });
 const Pointer = Object.freeze({ Outside: 0, Stationary: 1, Aiming: 2 });
 
 export function prepare(request, screen, output, peer) {
-  const { diameter, cursor, radius, selected_slot_size } = request;
+  const { diameter, cursor } = request;
   const x = cursor.x - output.x;
   const y = cursor.y - output.y;
   if (screen.width < diameter || screen.height < diameter
@@ -16,7 +16,6 @@ export function prepare(request, screen, output, peer) {
     request, peer, screen, x, y,
     centerX: Math.max(half, Math.min(screen.width - half, x)),
     centerY: Math.max(half, Math.min(screen.height - half, y)),
-    edge: radius + selected_slot_size / 2,
     slots: request.slots.reduce((mask, slot) => mask | (1 << slot.index), 0),
   };
 }
@@ -78,10 +77,7 @@ export function transition(state, event) {
     }
     case 'click': {
       const index = select(view, x, y);
-      const inside = (x - view.centerX) ** 2 + (y - view.centerY) ** 2 <= view.edge ** 2;
-      return inside && index >= 0
-        ? hide(view, String.fromCharCode(65 + index))
-        : dismiss(state);
+      return index >= 0 ? hide(view, String.fromCharCode(65 + index)) : dismiss(state);
     }
     case 'leave':
       return state.pointer === Pointer.Outside ? null : dismiss(state);
