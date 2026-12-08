@@ -1506,10 +1506,13 @@ mod tests {
         .expect("button worker should start");
         let input = owner.input();
         let binding = Binding::Single(Action::MiddleClick);
-        let unsupported = || ActionDispatchTarget::Pointer {
-            target: openlogi_hook::PointerTarget::Unsupported,
-            focus: FocusBinding::Distinct,
-            fallback_safari_pid: None,
+        let unsupported = || {
+            ActionDispatchTarget::for_pointer(
+                Some(PointerPress::distinct(
+                    openlogi_hook::PointerTarget::Unsupported,
+                )),
+                || None,
+            )
         };
         let mut next = || {
             let event = received
