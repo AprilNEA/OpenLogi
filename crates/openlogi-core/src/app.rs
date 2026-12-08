@@ -177,6 +177,19 @@ pub fn executable_profile_keys<'a>(
         .collect()
 }
 
+/// The `exe:` key an editor adds beside `keys`, the [`executable_profile_keys`]
+/// of `exe`, so that every installation of it runs under one of them, or
+/// `None` when one already follows it from any directory. A path key names
+/// one installation. An `exe:` key follows it everywhere, and so does an
+/// `app:` key, which a new `exe:` key would shadow: [`overlay_for`] tries the
+/// `exe:` key first.
+#[must_use]
+pub fn executable_fallback_key(keys: &[&str], exe: &str) -> Option<String> {
+    keys.iter()
+        .all(|key| executable_selector(key).is_some())
+        .then(|| executable_profile_key(exe))
+}
+
 /// The `exe:<filename>` selector of a Windows executable path, or `None` for
 /// an identifier that names no executable.
 fn executable_selector(app: &str) -> Option<String> {
