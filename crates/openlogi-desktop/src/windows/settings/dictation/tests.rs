@@ -5,7 +5,7 @@ use openlogi_core::binding::{Action, Binding};
 #[cfg(target_os = "windows")]
 use openlogi_core::config::UiScale;
 use openlogi_core::config::{Config, DeviceConfig, LinkConfig, LinkOverrides};
-use openlogi_core::device::Capabilities;
+use openlogi_core::device::{Capabilities, DeviceKind};
 
 use super::*;
 use crate::services::assets::AssetResolver;
@@ -267,6 +267,76 @@ fn select(
         });
     });
     draw(cx);
+}
+
+#[gpui::test]
+fn dictation_supported_button_boundary(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let (view, cx) = card(Some(configured()), |_| {}, cx);
+    let os_hook = [ButtonId::MiddleClick, ButtonId::Back, ButtonId::Forward];
+    let cases: [(DeviceKind, Option<Capabilities>, &[ButtonId]); 5] = [
+        // Not measured yet: nothing, whatever the kind says.
+        (DeviceKind::Mouse, None, &[]),
+        // Reprogrammable controls but no pointer sensor: a mouse by name only.
+        (
+            DeviceKind::Mouse,
+            Some(Capabilities {
+                buttons: true,
+                ..Capabilities::default()
+            }),
+            &[],
+        ),
+        // A measured pointer sensor makes it one, whatever the kind says.
+        (
+            DeviceKind::Keyboard,
+            Some(Capabilities {
+                pointer: true,
+                ..Capabilities::default()
+            }),
+            &os_hook,
+        ),
+        // Motion scaling without adjustable DPI, as on a trackball.
+        (
+            DeviceKind::Unknown,
+            Some(Capabilities {
+                pointer_scaling: true,
+                buttons: true,
+                ..Capabilities::default()
+            }),
+            &[
+                ButtonId::GestureButton,
+                ButtonId::DpiToggle,
+                ButtonId::MiddleClick,
+                ButtonId::Back,
+                ButtonId::Forward,
+            ],
+        ),
+        (
+            DeviceKind::Mouse,
+            Some(haptic_mouse()),
+            &[
+                ButtonId::HapticPanel,
+                ButtonId::GestureButton,
+                ButtonId::DpiToggle,
+                ButtonId::MiddleClick,
+                ButtonId::Back,
+                ButtonId::Forward,
+            ],
+        ),
+    ];
+    for (kind, capabilities, expected) in cases {
+        select(cx, MOUSE, kind, capabilities);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.offered, expected, "{kind:?} {capabilities:?}");
+        });
+        let reason = cx.update(|_, cx| DictationPanel::lock_reason(cx));
+        let expected_reason = match (expected.is_empty(), capabilities) {
+            (false, _) => None,
+            (true, None) => Some(tr!("app.dictation_buttons_unknown")),
+            (true, Some(_)) => Some(tr!("app.dictation_needs_mouse")),
+        };
+        assert_eq!(reason, expected_reason, "{kind:?} {capabilities:?}");
+    }
 }
 
 /// Start adding Chrome, which records its shortcut.

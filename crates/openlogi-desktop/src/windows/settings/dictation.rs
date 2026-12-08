@@ -15,7 +15,6 @@ use gpui_kit::component::{
 use openlogi_core::app::{executable_name, executable_profile_key};
 use openlogi_core::binding::ButtonId;
 use openlogi_core::config::{DictationApp, DictationConflict, DictationError, DictationToggle};
-use openlogi_core::device::DeviceKind;
 
 use crate::features::binding_editor::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::features::profiles::{
@@ -32,16 +31,18 @@ const PICKER_W: f32 = 11.25;
 const NAME_MIN_W: f32 = 9.375;
 
 /// The buttons `record` can be the toggle on, from its measured (or last
-/// known) capabilities: the middle and side buttons every mouse the OS hook
-/// remaps has, the gesture and DPI buttons where HID++ reprogrammable
-/// controls were found, and the haptic panel where it was found. Nothing for
-/// anything but a mouse, nor for a mouse whose capabilities are not known
-/// yet: which buttons it has is not known either.
+/// known) capabilities alone. Only a device that measured a pointer sensor,
+/// adjustable DPI (`0x2201` / `0x2202`) or motion scaling (`0x2205`), has the
+/// middle and side buttons the OS hook remaps; a keyboard reports neither.
+/// On such a device the gesture and DPI buttons follow HID++ reprogrammable
+/// controls (`0x1b00`-`0x1b04`), and the haptic panel its `0x01a0` control.
+/// Nothing while the capabilities are not known: which buttons the device
+/// has is not known either.
 fn offered_buttons(record: &DeviceRecord) -> Vec<ButtonId> {
     let Some(caps) = record.capabilities else {
         return Vec::new();
     };
-    if !caps.pointer && !matches!(record.kind, DeviceKind::Mouse | DeviceKind::Trackball) {
+    if !(caps.pointer || caps.pointer_scaling) {
         return Vec::new();
     }
     let mut buttons = Vec::new();
@@ -162,6 +163,21 @@ impl DictationPanel {
         let record = state.current_record()?;
         (state.current_device_is_persistent() && !offered_buttons(record).is_empty())
             .then(|| record.config_key.clone())
+    }
+
+    /// Why the card cannot be edited, or `None` when it can.
+    fn lock_reason(cx: &gpui::App) -> Option<SharedString> {
+        if Self::device(cx).is_some() {
+            return None;
+        }
+        let unknown = AppState::try_read(cx)
+            .and_then(AppState::current_record)
+            .is_some_and(|record| record.capabilities.is_none());
+        Some(if unknown {
+            tr!("app.dictation_buttons_unknown")
+        } else {
+            tr!("app.dictation_needs_mouse")
+        })
     }
 
     /// Drop an application being added or a shortcut being recorded once
@@ -781,7 +797,8 @@ impl Render for DictationPanel {
         };
         self.sync_buttons(shown, window, cx);
         // Bindings belong to a mouse, so without one only the switch works.
-        let usable = Self::device(cx).is_some();
+        let lock_reason = Self::lock_reason(cx);
+        let usable = lock_reason.is_none();
         let locked = !usable || self.confirming();
         let missing = (usable && !toggle.apps.is_empty() && !self.offered.contains(&toggle.button))
             .then_some(toggle.button);
@@ -832,9 +849,7 @@ impl Render for DictationPanel {
             .when(empty, |card| {
                 card.child(caption(tr!("app.dictation_empty")))
             })
-            .when(!usable, |card| {
-                card.child(caption(tr!("app.dictation_needs_mouse")))
-            })
+            .children(lock_reason.map(caption))
             .children(error.map(|error| {
                 div()
                     .debug_selector(|| "dictation-error".into())
