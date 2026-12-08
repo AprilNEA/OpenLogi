@@ -685,7 +685,9 @@ digit as its navigation key while Num Lock is off. On Windows, `NumpadEquals`
 uses the OEM keypad-equals virtual key; support depends on the keyboard layout
 and receiving application.
 
-`CustomShortcut` emits an immediate key-down/key-up pair. `HoldShortcut` keeps
+`CustomShortcut` taps its trigger once. If another binding holds that key,
+the tap is skipped and the binding keeps its hold. Left and right modifiers
+are distinct triggers. `HoldShortcut` keeps
 the chord down until the originating physical button is released, and also
 releases it if capture is interrupted, the binding becomes invalid, or the
 agent shuts down. Use it for push-to-talk and other hold-to-activate controls.

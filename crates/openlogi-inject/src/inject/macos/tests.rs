@@ -16,6 +16,25 @@ const PAD: CGEventFlags = CGEventFlags::CGEventFlagNumericPad;
 const LEFT_ARROW: u16 = 0x7b;
 const RIGHT_ARROW: u16 = 0x7c;
 
+#[test]
+fn tapping_a_held_modifier_leaves_its_release_to_its_owner() {
+    let keyboard = virtual_keyboard::FakeVirtualKeyboard::install();
+    let hold = crate::press_hold_modifier("Ctrl".parse().unwrap());
+    let left = parse_shortcut("left_ctrl");
+    let reports = keyboard.hid_report_count();
+    clear_posted_cg_events();
+    super::press_combo(&left);
+    assert!(take_posted_cg_events().is_empty());
+    assert_eq!(keyboard.hid_report_count(), reports);
+
+    super::press_combo(&parse_shortcut("right_ctrl"));
+    assert!(keyboard.hid_report_count() > reports);
+    drop(hold);
+    let reports = keyboard.hid_report_count();
+    super::press_combo(&left);
+    assert!(keyboard.hid_report_count() > reports);
+}
+
 /// Reverting `macos.rs` `post_key`'s `needs_arrow_flags` guard restores the bug:
 /// ⌃←/⌃→ go through the installed virtual HID keyboard and lose arrow flags.
 #[test]

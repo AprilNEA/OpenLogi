@@ -299,12 +299,11 @@ impl HeldOutput {
                 .collect(),
             // A modifiers-only hold never owns its ordinary key, so an owner
             // here is another hold keeping that key down. Leave it alone.
-            tap: tapped.filter(|key| !self.owners.contains_key(key)),
+            tap: tapped.filter(|&key| !self.owns(key)),
         }
     }
 
     /// Whether a held chord keeps `key` down.
-    #[cfg(target_os = "linux")]
     fn owns(&self, key: HeldKey) -> bool {
         self.owners.contains_key(&key)
     }
@@ -939,8 +938,7 @@ fn emit_mouse_edge(edge: MouseEdge) {
 /// with a held transition.
 #[cfg(target_os = "macos")]
 fn with_held_modifiers<R>(post: impl FnOnce(HeldModifiers) -> R) -> R {
-    let output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
-    post(output.modifiers())
+    with_held_output(|held| post(held.modifiers()))
 }
 
 /// Run `post` with the keys held chords keep down, under the lock that orders
@@ -948,10 +946,20 @@ fn with_held_modifiers<R>(post: impl FnOnce(HeldModifiers) -> R) -> R {
 ///
 /// A one-shot keystroke posted through this sees exactly which keys held
 /// chords own and never interleaves with a held transition.
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn with_held_output<R>(post: impl FnOnce(&HeldOutput) -> R) -> R {
     let output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
     post(&output)
+}
+
+/// Keep an existing owner in control of its trigger's release throughout a one-shot tap.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn with_unheld_trigger(trigger: KeyboardUsage, post: impl FnOnce(&HeldOutput)) {
+    with_held_output(|held| {
+        if !held.owns(HeldKey::key(trigger)) {
+            post(held);
+        }
+    });
 }
 
 /// Let the frontmost app's menus answer shortcuts the keyboard layout

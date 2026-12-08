@@ -129,16 +129,14 @@ impl SpaceShortcut {
 /// No edge is offered to the virtual keyboard again. It declines a press of
 /// a key a held chord keeps down on it, but would accept that key's up edge
 /// and release the key under the chord.
-pub(super) fn post_keystroke(virtual_key: u16, flags: CGEventFlags) {
-    super::super::with_held_modifiers(|held| {
-        let Some(edges) = keystroke(virtual_key, flags, held) else {
-            tracing::warn!(virtual_key, "could not build the shortcut's key events");
-            return;
-        };
-        for edge in edges {
-            super::post_synthetic_keyboard_cg_event(&edge.event);
-        }
-    });
+pub(super) fn post_keystroke(virtual_key: u16, flags: CGEventFlags, held: HeldModifiers) {
+    let Some(edges) = keystroke(virtual_key, flags, held) else {
+        tracing::warn!(virtual_key, "could not build the shortcut's key events");
+        return;
+    };
+    for edge in edges {
+        super::post_synthetic_keyboard_cg_event(&edge.event);
+    }
 }
 
 /// One key edge of a keystroke, with the `CGEvent` that posts it when the

@@ -520,18 +520,17 @@ pub(super) fn post_scroll(delta: ScrollDelta) {
 
 pub(super) fn press_combo(combo: &KeyCombo) {
     let layout = ForegroundLayout::current();
-    let sent = super::with_held_output(|held| {
-        let inputs = combo_inputs(combo, layout, &ModifiersDown::current(held))?;
-        send_inputs(&inputs);
-        Some(())
+    super::with_unheld_trigger(combo.key(), |held| {
+        if let Some(inputs) = combo_inputs(combo, layout, &ModifiersDown::current(held)) {
+            send_inputs(&inputs);
+        } else {
+            tracing::warn!(
+                usage = combo.key().code(),
+                chord = %combo.rendered_label(),
+                "CustomShortcut key has no Windows mapping yet; press ignored"
+            );
+        }
     });
-    if sent.is_none() {
-        tracing::warn!(
-            usage = combo.key().code(),
-            chord = %combo.rendered_label(),
-            "CustomShortcut key has no Windows mapping yet; press ignored"
-        );
-    }
 }
 
 /// The key events that tap `combo` under `layout`, leaving out the modifiers

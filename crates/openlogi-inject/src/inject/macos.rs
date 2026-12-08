@@ -471,8 +471,12 @@ fn key_event(vk: u16, mut flags: CGEventFlags, phase: KeyPhase) -> Option<CGEven
 /// releases each modifier as a key of its own (see
 /// [`symbolic_hotkey::post_keystroke`]).
 fn post_key(vk: u16, flags: CGEventFlags) {
+    super::with_held_modifiers(|held| tap_key(vk, flags, held));
+}
+
+fn tap_key(vk: u16, flags: CGEventFlags, held: HeldModifiers) {
     if symbolic_hotkey::needs_arrow_flags(vk, flags) || !virtual_keyboard::tap(vk, flags) {
-        symbolic_hotkey::post_keystroke(vk, flags);
+        symbolic_hotkey::post_keystroke(vk, flags, held);
     }
 }
 
@@ -534,7 +538,9 @@ pub(super) fn press_combo(combo: &KeyCombo) {
         );
         return;
     };
-    post_key(vk, combo_flags(combo));
+    super::with_unheld_trigger(combo.key(), |held| {
+        tap_key(vk, combo_flags(combo), held.modifiers());
+    });
 }
 
 /// The key that types `usage`'s character under the user's keyboard layout;

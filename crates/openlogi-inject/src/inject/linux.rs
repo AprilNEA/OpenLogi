@@ -111,7 +111,9 @@ pub(super) fn press_combo(combo: &KeyCombo) {
         );
         return;
     };
-    press_key(&modifiers_to_keycodes(combo), key);
+    super::with_unheld_trigger(combo.key(), |held| {
+        tap_key(&modifiers_to_keycodes(combo), key, held);
+    });
 }
 
 /// Emit one edge for the physical keys whose ownership changed.
@@ -647,11 +649,13 @@ fn rel_ev(axis: RelativeAxisCode, value: i32) -> InputEvent {
 /// kernel drops the repeated press, but the release would lift the held
 /// chord's modifier while that chord is still held (#2413).
 fn press_key(mods: &[KeyCode], key: KeyCode) {
-    super::with_held_output(|held| {
-        let mods = unheld_modifiers(mods, held);
-        emit(&key_phase_events(&mods, key, KeyPhase::Down));
-        emit(&key_phase_events(&mods, key, KeyPhase::Up));
-    });
+    super::with_held_output(|held| tap_key(mods, key, held));
+}
+
+fn tap_key(mods: &[KeyCode], key: KeyCode, held: &HeldOutput) {
+    let mods = unheld_modifiers(mods, held);
+    emit(&key_phase_events(&mods, key, KeyPhase::Down));
+    emit(&key_phase_events(&mods, key, KeyPhase::Up));
 }
 
 /// The keys of `mods` no held chord keeps down on the device.
