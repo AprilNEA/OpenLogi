@@ -92,6 +92,7 @@ dictation_button_description = "Its profiles get the shortcuts below automatical
 dictation_applications = "Applications"
 dictation_empty = "Add an application to turn the toggle on."
 dictation_needs_mouse = "Select a mouse to change the button and applications."
+dictation_buttons_unknown = "This mouse's buttons are not known yet. Connect it to change the button and applications."
 dictation_starts_in_own_window = "Starts in: this application"
 dictation_starts_elsewhere = "Starts in: all other applications"
 dictation_bring_to_front = "Bring window to front"
