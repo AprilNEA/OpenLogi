@@ -426,7 +426,7 @@ fn queued_key_action_retains_its_press_time_target() {
     );
     assert_eq!(
         queued.recv().expect("action should be queued"),
-        (Action::BrowserBack, target, PressControl::Key(keycode))
+        QueuedAction::Bound(Action::BrowserBack, target, PressControl::Key(keycode))
     );
     assert!(owner.shutdown());
 }
@@ -1334,4 +1334,19 @@ fn a_re_press_ends_a_lost_hold_before_its_motion_commits_a_phantom_swipe() {
     );
     assert_eq!(back(false), EventDisposition::Suppress);
     assert!(owner.shutdown());
+}
+
+#[test]
+fn only_command_control_or_option_keep_a_wheel_tick_unsmoothed() {
+    let held = |shift, control, option, command| KeyModifiers {
+        shift,
+        control,
+        option,
+        command,
+    };
+    assert!(!wheel_command_held(KeyModifiers::default()));
+    assert!(!wheel_command_held(held(true, false, false, false)));
+    assert!(wheel_command_held(held(false, true, false, false)));
+    assert!(wheel_command_held(held(false, false, true, false)));
+    assert!(wheel_command_held(held(true, false, false, true)));
 }

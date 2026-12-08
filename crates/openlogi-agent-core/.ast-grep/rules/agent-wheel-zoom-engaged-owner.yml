@@ -1,0 +1,17 @@
+# Owner: wheel_zoom::engaged decides, for both main-wheel paths, whether the
+# wheel zooms right now.
+id: agent-wheel-zoom-engaged-owner
+language: rust
+severity: error
+message: Decide whether the wheel zooms with wheel_zoom::engaged, the one owner both wheel paths share.
+note: |
+  The OS hook and the diverted HID++ wheel must apply the same rule: the zoom
+  modifier held alone, and macOS Accessibility Zoom not claiming it.
+files:
+  - crates/openlogi-agent-core/src/**/*.rs
+  - crates/openlogi-agent/src/**/*.rs
+  - crates/openlogi-desktop/src/**/*.rs
+ignores:
+  - crates/openlogi-agent-core/src/wheel_zoom.rs
+rule:
+  pattern: $PARAMS.engaged_by($HELD)
