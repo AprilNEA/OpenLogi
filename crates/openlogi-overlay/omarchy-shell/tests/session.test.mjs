@@ -81,8 +81,18 @@ test('a stationary clamped pointer never selects a slot and hover changes once',
   const leave = apply(moved.state, 'leave', view);
   assert.equal(leave.reply, 'n');
   assert.deepEqual(apply(leave.state, 'hidden', view), { state: idle, reply: 'c' });
-  assert.deepEqual(apply(moved.state, 'click', view, 399, 200), leave);
+  assert.deepEqual(apply(moved.state, 'click', view, 200, 200), leave);
   assert.deepEqual(apply(moved.state, 'cancel', view), leave);
+});
+
+test('a left click chooses its sector before or beyond the visible slot', () => {
+  const view = offer();
+  for (const [x, y] of [[235, 207], [367, 235]]) {
+    const aimed = apply(visible(view), 'move', view, x, y);
+    assert.equal(aimed.reply, '2');
+    const clicked = apply(aimed.state, 'click', view, x, y);
+    assert.equal(apply(clicked.state, 'hidden', view).reply, 'C');
+  }
 });
 
 test('the full preview square fits at the supported minimum', () => {
