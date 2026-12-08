@@ -524,15 +524,36 @@ fn text_events(text: &str, vk: u16) -> Option<Vec<CGEvent>> {
 /// Press a key chord described by a `KeyCombo` modifier bitmask + virtual
 /// keycode. Used by the workflow sequencer's `PressKey` step.
 pub(super) fn press_combo(combo: &KeyCombo) {
+    if let Some(vk) = combo_key(combo) {
+        post_key(vk, combo_flags(combo));
+    }
+}
+
+/// Tap `combo`'s key with its modifiers carried only as event flags, for a
+/// user who is physically holding those modifiers. No modifier key goes down
+/// or up: [`press_combo`] would release them as it finishes, and that synthetic
+/// release ends the user's own hold for the rest of the system.
+pub(super) fn tap_under_held_modifiers(combo: &KeyCombo) {
+    let Some(vk) = combo_key(combo) else {
+        return;
+    };
+    let flags = combo_flags(combo);
+    post_cg_key_phase(vk, flags, KeyPhase::Down);
+    post_cg_key_phase(vk, flags, KeyPhase::Up);
+}
+
+/// The key `combo` presses under the user's keyboard layout, or `None`, with
+/// a warning, for a usage macOS has no key for.
+fn combo_key(combo: &KeyCombo) -> Option<u16> {
     // Super is Command on macOS, so it selects a layout's Command layer too.
-    let Some(vk) = key_for(combo.key(), combo.has_command() || combo.has_super()) else {
+    let vk = key_for(combo.key(), combo.has_command() || combo.has_super());
+    if vk.is_none() {
         tracing::warn!(
             usage = combo.key().code(),
             "shortcut usage has no macOS mapping"
         );
-        return;
-    };
-    post_key(vk, combo_flags(combo));
+    }
+    vk
 }
 
 /// The key that types `usage`'s character under the user's keyboard layout;
