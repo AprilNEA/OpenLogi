@@ -1,4 +1,4 @@
-//! Per-device settings: DPI and its presets, SmartShift, scroll inversion and resolution, the smooth wheel and its momentum scrolling, keeping the OS layout, the report rate, the camera preview's mode, and the stored bindings.
+//! Per-device settings: DPI and its presets, SmartShift, scroll inversion and resolution, the smooth wheel and its momentum scrolling, wheel zoom, keeping the OS layout, the report rate, the camera preview's mode, and the stored bindings.
 
 use super::*;
 use std::collections::BTreeSet;
@@ -118,6 +118,58 @@ fn a_smooth_wheel_opt_in_survives_route_adoption() {
         "sanity: the route entry folded"
     );
     assert!(config.smooth_wheel("unit:4f4c4403"));
+}
+
+#[test]
+fn wheel_zoom_defaults_off_and_roundtrips_per_device() {
+    let mut cfg = Config::default();
+    assert_eq!(cfg.wheel_zoom_for("mouse"), None);
+    let zoom = WheelZoom {
+        enabled: true,
+        modifier: ZoomModifier::Option,
+        invert: true,
+    };
+    cfg.set_wheel_zoom("mouse", zoom);
+    let body = toml::to_string_pretty(&cfg).expect("serialize");
+    assert!(body.contains("modifier = \"option\""), "{body}");
+    assert_eq!(write_and_read(&cfg).wheel_zoom("mouse"), zoom);
+
+    // Turned off, the chosen modifier is kept for the next time.
+    let off = WheelZoom {
+        enabled: false,
+        ..zoom
+    };
+    cfg.set_wheel_zoom("mouse", off);
+    assert_eq!(write_and_read(&cfg).wheel_zoom("mouse"), off);
+    assert_eq!(cfg.wheel_zoom_for("mouse"), None);
+
+    cfg.set_wheel_zoom("mouse", WheelZoom::default());
+    let body = toml::to_string_pretty(&cfg).expect("serialize");
+    assert!(!body.contains("wheel_zoom"), "defaults are omitted: {body}");
+}
+
+#[test]
+fn a_wheel_zoom_table_loads_with_its_defaults_filled_in() {
+    let cfg: Config = toml::from_str(&format!(
+        "schema_version = {SCHEMA_VERSION}\n\
+         [devices.mouse.wheel_zoom]\n\
+         enabled = true\n"
+    ))
+    .expect("parse");
+    assert_eq!(
+        cfg.wheel_zoom("mouse"),
+        WheelZoom {
+            enabled: true,
+            modifier: ZoomModifier::Command,
+            invert: false,
+        }
+    );
+    let unknown = toml::from_str::<Config>(&format!(
+        "schema_version = {SCHEMA_VERSION}\n\
+         [devices.mouse.wheel_zoom]\n\
+         modifier = \"shift\"\n"
+    ));
+    assert!(unknown.is_err(), "Shift is not a zoom modifier");
 }
 
 #[test]
