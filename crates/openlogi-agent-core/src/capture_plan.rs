@@ -299,6 +299,76 @@ pub(crate) fn shift_bindings_for(config: &Config, config_key: &str) -> BTreeMap<
         .collect()
 }
 
+/// Whether the thumb wheel is diverted: its sensitivity or a binding of it
+/// differs from the native wheel's.
+fn captures_thumbwheel(
+    bindings: &BTreeMap<ButtonId, Binding>,
+    sensitivity: ThumbwheelSensitivity,
+) -> bool {
+    sensitivity != ThumbwheelSensitivity::DEFAULT
+        || [
+            ButtonId::Thumbwheel,
+            ButtonId::ThumbwheelScrollUp,
+            ButtonId::ThumbwheelScrollDown,
+        ]
+        .iter()
+        .any(|button| {
+            bindings
+                .get(button)
+                .is_some_and(|binding| binding.click_action() != default_binding(*button))
+        })
+}
+
+/// `config_key`'s bindings under each of its profiles: the global one and
+/// every per-app profile, as the device runs them with that profile's
+/// application in front.
+fn profile_bindings(
+    config: &Config,
+    config_key: &str,
+    layout: Option<&GamingLayout>,
+) -> Vec<BTreeMap<ButtonId, Binding>> {
+    std::iter::once(None)
+        .chain(config.app_profiles(config_key).map(Some))
+        .map(|app| button_bindings_for(config, Some(config_key), app, layout))
+        .collect()
+}
+
+/// Whether a capture of `button` can stand in for its native report, so the
+/// plan diverts it in every context once any profile needs it diverted.
+/// Switching applications then never re-arms the session.
+///
+/// The OS-hook buttons hold their own click down for as long as the control
+/// is ([`ButtonId::is_native_click`]), and a gesture source has no host-visible
+/// report to lose. A wheel tilt is left out: its firmware repeats horizontal
+/// scroll while held, which one dispatched binding cannot reproduce, so it
+/// stays native wherever the current context binds it natively.
+fn diverts_across_profiles(button: ButtonId) -> bool {
+    button.is_os_hook_button()
+        || GESTURE_SOURCE_BUTTONS
+            .iter()
+            .any(|&(_, source)| source == button)
+}
+
+/// Whether `binding` on `button` runs only through a plain HID++ divert.
+fn needs_plain_divert(button: ButtonId, binding: &Binding) -> bool {
+    // Both decide on release whether the click runs, which only the shared
+    // button runtime can do.
+    if matches!(binding, Binding::LongPress(_) | Binding::WheelHold(_)) {
+        return true;
+    }
+    let action = binding.click_action();
+    // Gesture sources have no host-visible firmware action, so any single
+    // binding needs the divert. `None` leaves them native.
+    if GESTURE_SOURCE_BUTTONS
+        .iter()
+        .any(|(_, source)| *source == button)
+    {
+        action != Action::None
+    } else {
+        action != default_binding(button)
+    }
+}
+
 /// The device a capture plan is built for.
 pub struct PlanDevice<'a> {
     /// The physical device the plan's capture session belongs to.
@@ -313,6 +383,11 @@ pub struct PlanDevice<'a> {
 }
 
 /// Build one device's plan from the config (per-app effective for `app`).
+///
+/// Dispatch follows `app`. The plain diverts of the OS-hook buttons and the
+/// HID++ gesture sources, and the thumb wheel's capture, follow every profile
+/// of the device instead, so moving between applications keeps the capture
+/// session armed as it is.
 #[must_use]
 pub fn plan_for_device(
     config: &Config,
@@ -327,6 +402,8 @@ pub fn plan_for_device(
     os_mouse_hook_available: bool,
 ) -> DeviceCapturePlan {
     let bindings = button_bindings_for(config, Some(config_key), app, layout);
+    let profiles = profile_bindings(config, config_key, layout);
+    let contexts = || std::iter::once(&bindings).chain(&profiles);
     // Gesture-mode OS-hook controls normally stay native so the hook sees the
     // press. Back/Forward may additionally request device-owned HID++ raw XY:
     // macOS uses it exclusively, while Windows keeps the hook as fallback.
@@ -384,43 +461,27 @@ pub fn plan_for_device(
         })
         .filter(|(_, button)| !oshook.contains_key(button))
         .filter(|entry| !divert_wheel_buttons.contains(entry))
-        .filter(|(_, button)| {
-            bindings.get(button).is_some_and(|binding| {
-                // Both decide on release whether the click runs, which only
-                // the shared button runtime can do.
-                if matches!(binding, Binding::LongPress(_) | Binding::WheelHold(_)) {
-                    return true;
-                }
-                let action = binding.click_action();
-                // Gesture sources have no host-visible firmware action, so any
-                // single binding needs the divert. `None` leaves them native.
-                if GESTURE_SOURCE_BUTTONS.iter().any(|(_, source)| source == button) {
-                    action != Action::None
-                } else {
-                    action != default_binding(*button)
-                }
-            })
+        .filter(|&(_, button)| {
+            let needs = |bindings: &BTreeMap<ButtonId, Binding>| {
+                bindings
+                    .get(&button)
+                    .is_some_and(|binding| needs_plain_divert(button, binding))
+            };
+            if diverts_across_profiles(button) {
+                contexts().any(needs)
+            } else {
+                needs(&bindings)
+            }
         })
         .collect();
-    let thumbwheel_bindings_nondefault = [
-        ButtonId::Thumbwheel,
-        ButtonId::ThumbwheelScrollUp,
-        ButtonId::ThumbwheelScrollDown,
-    ]
-    .iter()
-    .any(|button| {
-        bindings
-            .get(button)
-            .is_some_and(|binding| binding.click_action() != default_binding(*button))
-    });
     let thumbwheel_sensitivity = config.thumbwheel_sensitivity(config_key);
     DeviceCapturePlan {
         target: CaptureTarget {
             physical_key,
             route,
             spec: CaptureSpec {
-                capture_thumbwheel: thumbwheel_sensitivity != ThumbwheelSensitivity::DEFAULT
-                    || thumbwheel_bindings_nondefault,
+                capture_thumbwheel: contexts()
+                    .any(|bindings| captures_thumbwheel(bindings, thumbwheel_sensitivity)),
                 divert_gesture_sources: GESTURE_SOURCE_BUTTONS
                     .into_iter()
                     .filter(|(_, button)| gesture_bindings.contains_key(button))
@@ -919,9 +980,9 @@ mod tests {
                 Action::BrowserForward,
             ),
         ] {
-            for (global, overridden, global_diverted) in [
-                (native.clone(), browser.clone(), false),
-                (browser, native, true),
+            for (global, overridden) in [
+                (native.clone(), browser.clone()),
+                (browser.clone(), native.clone()),
             ] {
                 let mut cfg = Config::default();
                 cfg.set_binding("2b023", button, Binding::Single(global.clone()));
@@ -932,10 +993,10 @@ mod tests {
                     Some(overridden.clone()),
                 );
 
-                for (app, expected_action, diverted) in [
-                    (None, &global, global_diverted),
-                    (Some("com.apple.Safari"), &overridden, !global_diverted),
-                    (Some("com.example.Other"), &global, global_diverted),
+                for (app, expected_action) in [
+                    (None, &global),
+                    (Some("com.apple.Safari"), &overridden),
+                    (Some("com.example.Other"), &global),
                 ] {
                     let plan = plan_for_device(&cfg, "2b023", route(), app, 0, true);
                     assert_eq!(
@@ -943,10 +1004,9 @@ mod tests {
                         Some(&Binding::Single(expected_action.clone())),
                         "{button:?} dispatch must resolve the profile for {app:?}"
                     );
-                    assert_eq!(
+                    assert!(
                         diverts(&plan, button),
-                        diverted,
-                        "{button:?} capture must follow its effective binding for {app:?}"
+                        "{button:?} stays diverted for {app:?} while a profile binds it otherwise"
                     );
                 }
 
@@ -955,15 +1015,147 @@ mod tests {
                     plan_for_device(&cfg, "2b023", route(), Some("com.apple.Safari"), 0, true);
                 assert_eq!(
                     inherited.dispatch.bindings.get(&button),
-                    Some(&Binding::Single(global))
+                    Some(&Binding::Single(global.clone()))
                 );
                 assert_eq!(
                     diverts(&inherited, button),
-                    global_diverted,
+                    global == browser,
                     "clearing {button:?}'s app override must restore global capture"
                 );
             }
         }
+    }
+
+    /// An MX Master 4 whose Forward is native globally while two
+    /// applications bind it their own way.
+    fn per_app_forward_config() -> Config {
+        let mut cfg = Config::default();
+        cfg.set_per_app_binding(
+            "2b042",
+            "exe:editor.exe",
+            ButtonId::Forward,
+            Some(Action::CustomShortcut(
+                "Backspace".parse().expect("valid shortcut"),
+            )),
+        );
+        cfg.set_per_app_binding(
+            "2b042",
+            "exe:chat.exe",
+            ButtonId::Forward,
+            Some(Action::MouseBack),
+        );
+        cfg.set_per_app_binding(
+            "2b042",
+            "exe:editor.exe",
+            ButtonId::ThumbwheelScrollDown,
+            Some(Action::Copy),
+        );
+        cfg
+    }
+
+    #[test]
+    fn switching_applications_keeps_the_capture_target() {
+        let cfg = per_app_forward_config();
+        let target = |app| plan_for_device(&cfg, "2b042", route(), app, 0, true).target;
+        let global = target(None);
+        assert!(diverts(
+            &plan_for_device(&cfg, "2b042", route(), None, 0, true),
+            ButtonId::Forward
+        ));
+        assert!(global.spec.capture_thumbwheel);
+        for app in [
+            Some("exe:editor.exe"),
+            Some("exe:chat.exe"),
+            Some("com.example.Other"),
+        ] {
+            assert_eq!(target(app), global, "{app:?} must not re-arm capture");
+        }
+    }
+
+    #[test]
+    fn a_native_binding_in_a_diverted_context_dispatches_its_own_click() {
+        let cfg = per_app_forward_config();
+        for app in [None, Some("com.example.Other")] {
+            let plan = plan_for_device(&cfg, "2b042", route(), app, 0, true);
+            assert!(diverts(&plan, ButtonId::Forward));
+            let binding = plan
+                .dispatch
+                .bindings
+                .get(&ButtonId::Forward)
+                .expect("Forward resolves a binding");
+            assert_eq!(binding, &Binding::Single(Action::MouseForward));
+            assert!(
+                ButtonId::Forward.is_native_click(&binding.click_action()),
+                "the runtime holds the native Forward button for the press"
+            );
+        }
+        let chat = plan_for_device(&cfg, "2b042", route(), Some("exe:chat.exe"), 0, true);
+        assert_eq!(
+            chat.dispatch.bindings.get(&ButtonId::Forward),
+            Some(&Binding::Single(Action::MouseBack))
+        );
+        assert!(
+            !ButtonId::Forward.is_native_click(&Action::MouseBack),
+            "another button's click is an ordinary action"
+        );
+    }
+
+    #[test]
+    fn a_device_without_app_profiles_diverts_only_what_its_bindings_need() {
+        let diverted = |cfg: &Config| {
+            let plan = plan_for_device(cfg, "2b042", route(), Some("com.example.Other"), 0, true);
+            let buttons: BTreeSet<ButtonId> = plan
+                .target
+                .spec
+                .divert_buttons
+                .iter()
+                .map(|&(_, button)| button)
+                .collect();
+            (buttons, plan.target.spec.capture_thumbwheel)
+        };
+        let mut cfg = Config::default();
+        // Another device's application profile is not this device's.
+        cfg.set_per_app_binding(
+            "other",
+            "com.example.Other",
+            ButtonId::Back,
+            Some(Action::Copy),
+        );
+        assert_eq!(
+            diverted(&cfg),
+            (BTreeSet::from([ButtonId::HapticPanel]), false),
+            "only the panel's Actions Ring needs a divert by default"
+        );
+        cfg.set_binding("2b042", ButtonId::Forward, Binding::Single(Action::Copy));
+        assert_eq!(
+            diverted(&cfg),
+            (
+                BTreeSet::from([ButtonId::Forward, ButtonId::HapticPanel]),
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn a_tilt_follows_the_current_context_alone() {
+        let mut cfg = Config::default();
+        cfg.set_per_app_binding(
+            "2b042",
+            "com.example.Editor",
+            ButtonId::WheelTiltLeft,
+            Some(Action::Copy),
+        );
+        let tilts = |app| {
+            diverts(
+                &plan_for_device(&cfg, "2b042", route(), app, 0, true),
+                ButtonId::WheelTiltLeft,
+            )
+        };
+        assert!(tilts(Some("com.example.Editor")));
+        assert!(
+            !tilts(Some("com.example.Other")),
+            "a native tilt repeats its scroll, which a divert cannot reproduce"
+        );
     }
 
     #[test]

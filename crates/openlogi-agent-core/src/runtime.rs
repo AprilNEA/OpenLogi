@@ -19,7 +19,7 @@ use openlogi_core::binding::{Action, Binding, ButtonId, Effect};
 use tracing::{debug, info, warn};
 
 use self::button::{
-    ButtonInputHandle, ButtonRuntimeEvent, ButtonRuntimeOwner, EndReason, PressControl,
+    ActivePress, ButtonInputHandle, ButtonRuntimeEvent, ButtonRuntimeOwner, EndReason, PressControl,
 };
 pub(crate) use self::button::{HidppSessionId, PressToken};
 pub(crate) use self::pointer::{FocusBinding, PointerPress, PointerSelection};
@@ -757,14 +757,14 @@ impl ButtonEventHandler {
                     if matches!(action, Action::ShowActionsRing) {
                         self.ring_triggers.insert(press.token().clone());
                     }
-                    self.start_action(press.token(), action, press.device_key(), press.target());
+                    self.start_press(&press, action);
                 }
             }
             ButtonRuntimeEvent::Triggered { press, action } => {
                 if press.captured_by_os_hook() {
                     log_bound_action(press.control(), &action);
                 }
-                self.start_action(press.token(), &action, press.device_key(), press.target());
+                self.start_press(&press, &action);
             }
             ButtonRuntimeEvent::Ended { press, reason } => {
                 self.held.end(press.token());
@@ -793,6 +793,18 @@ impl ButtonEventHandler {
                 }
             }
         }
+    }
+
+    fn start_press(&mut self, press: &ActivePress, action: &Action) {
+        // A diverted HID++ control bound to its own click here, such as one
+        // another profile binds otherwise: hold the button as the firmware
+        // would, so a drag or a press-and-hold keeps it down until release.
+        // Like the native report, it goes wherever the pointer is, so no
+        // pointer target gates it.
+        if press.is_native_click(action) && self.held.start(press.token(), action) {
+            return;
+        }
+        self.start_action(press.token(), action, press.device_key(), press.target());
     }
 
     fn start_action(
