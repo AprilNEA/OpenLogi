@@ -1,8 +1,9 @@
-//! Per-device scroll inversion, wheel resolution and smooth wheel.
+//! Per-device scroll inversion, wheel resolution, smooth wheel and wheel
+//! zoom.
 
 use tracing::debug;
 
-use openlogi_core::config::{Config, MomentumScrolling};
+use openlogi_core::config::{Config, MomentumScrolling, WheelZoom};
 
 use crate::state::devices::DeviceRecord;
 
@@ -188,6 +189,35 @@ impl AppState {
         };
         self.commit_device_momentum_scrolling(&key, momentum)
     }
+    /// The active device's wheel-zoom settings; off when no persistent
+    /// device is selected.
+    #[must_use]
+    pub fn current_wheel_zoom(&self) -> WheelZoom {
+        self.current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map_or_else(WheelZoom::default, |key| self.config.wheel_zoom(key))
+    }
+
+    /// Persist the active device's wheel-zoom settings and reload the agent.
+    /// Committing the current value saves and reloads nothing.
+    pub fn commit_wheel_zoom(&mut self, zoom: WheelZoom) -> StateEvents {
+        let events = self.for_current_device(StateEvent::DeviceConfigChanged);
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            debug!("no persistent device key — wheel-zoom change ignored");
+            return events;
+        };
+        if self.config.wheel_zoom(&key) == zoom {
+            return events;
+        }
+        self.config.edit(|config| config.set_wheel_zoom(&key, zoom));
+        self.persist_and_reload("wheel zoom");
+        events
+    }
+
     /// Turn the active device's smooth wheel on or off, persist it, and reload
     /// the agent so it diverts the wheel or hands it back. Turning it on needs
     /// `0x2121 HiResWheel` on the current link; turning it off stays possible

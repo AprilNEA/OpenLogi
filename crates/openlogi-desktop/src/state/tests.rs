@@ -71,6 +71,7 @@ mod smooth_wheel;
 mod transient_identity;
 mod wheel_hold;
 mod wheel_resolution;
+mod wheel_zoom;
 
 /// Config key of the mouse [`direct_inventory`] builds with a real unit id.
 ///
