@@ -15,8 +15,6 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ICON_DIR = HERE.parents[2] / "openlogi-ui" / "action-icons"
 LOGICAL_SIZE = 400
-PHYSICAL_SIZE = 500
-SCALE = 1.25
 TIMEOUT = 5
 
 
@@ -94,12 +92,13 @@ async def wait_for_socket(path, child):
             await asyncio.sleep(0.025)
 
 
-async def hyprland_request(reader, writer):
+async def hyprland_request(reader, writer, scale):
+    physical_size = round(LOGICAL_SIZE * scale)
     responses = {
         "j/monitors": [{
             "id": 0, "name": "HEADLESS-1", "description": "Headless",
-            "width": PHYSICAL_SIZE, "height": PHYSICAL_SIZE, "refreshRate": 60,
-            "x": 0, "y": 0, "scale": SCALE, "transform": 0, "focused": True,
+            "width": physical_size, "height": physical_size, "refreshRate": 60,
+            "x": 0, "y": 0, "scale": scale, "transform": 0, "focused": True,
             "activeWorkspace": {"id": 1, "name": "1"},
             "specialWorkspace": {"id": 0, "name": ""}, "reserved": [0, 0, 0, 0],
             "disabled": False,
@@ -196,13 +195,14 @@ async def check_slots(pointer, ring_socket, screenshot, env):
             await expect(reader, b"", f"close slot {index}")
 
 
-async def omarchy_ring_layout_at_125_percent(runtime, args):
+async def check_scaled_layout(runtime, args):
     env = os.environ | {
         "XDG_RUNTIME_DIR": str(runtime), "XDG_CONFIG_HOME": str(runtime / "config"),
         "XDG_CACHE_HOME": str(runtime / "cache"), "XDG_STATE_HOME": str(runtime / "state"),
         "XDG_DATA_HOME": str(runtime / "data"), "WAYLAND_DISPLAY": "wayland-1",
         "XDG_SESSION_TYPE": "wayland", "QT_QPA_PLATFORM": "wayland",
-        "QT_QUICK_BACKEND": "software", "HYPRLAND_INSTANCE_SIGNATURE": "fixture",
+        "QT_QUICK_BACKEND": os.environ.get("QT_QUICK_BACKEND", "software"),
+        "HYPRLAND_INSTANCE_SIGNATURE": "fixture",
         "WLR_BACKENDS": "headless", "WLR_HEADLESS_OUTPUTS": "1",
         "WLR_RENDERER": "pixman", "WLR_LIBINPUT_NO_DEVICES": "1",
     }
@@ -224,10 +224,14 @@ ShellRoot {
 }
 """)
     sway_config = runtime / "sway.conf"
+    physical_size = round(LOGICAL_SIZE * args.scale)
     sway_config.write_text(
-        f"xwayland disable\noutput HEADLESS-1 resolution {PHYSICAL_SIZE}x{PHYSICAL_SIZE}"
-        f" scale {SCALE}\nseat seat0 fallback true\n"
+        f"xwayland disable\noutput HEADLESS-1 resolution {physical_size}x{physical_size}"
+        f" scale {args.scale}\nseat seat0 fallback true\n"
     )
+    async def reply(reader, writer):
+        await hyprland_request(reader, writer, args.scale)
+
     pointer_bin = compile_pointer(runtime, args.protocol)
     sway_log = runtime / "sway.log"
     shell_log = runtime / "quickshell.log"
@@ -236,7 +240,7 @@ ShellRoot {
             async with (
                 process("sway", "--unsupported-gpu", "-c", sway_config,
                         env=env, stdout=sway_output, stderr=subprocess.STDOUT) as sway,
-                await asyncio.start_unix_server(hyprland_request, hyprland / ".socket.sock"),
+                await asyncio.start_unix_server(reply, hyprland / ".socket.sock"),
                 await asyncio.start_unix_server(hyprland_events, hyprland / ".socket2.sock"),
             ):
                 await wait_for_socket(runtime / "wayland-1", sway)
@@ -254,7 +258,7 @@ ShellRoot {
                     await check_slots(pointer, ring_socket, args.screenshot, env)
             trace = shell_log.read_text()
             assert f"logical_size({LOGICAL_SIZE}, {LOGICAL_SIZE})" in trace
-            assert f"preferred_scale({round(SCALE * 120)})" in trace
+            assert f"preferred_scale({round(args.scale * 120)})" in trace
             assert re.search(r"zwlr_layer_surface_v1#\d+\.configure\(\d+, 400, 400\)", trace)
             warnings = [line for line in trace.splitlines() if "WARN scene:" in line]
             assert not warnings, "\n".join(warnings)
@@ -269,9 +273,11 @@ def main():
     parser.add_argument("protocol", type=Path, help="path to wlr-virtual-pointer-unstable-v1.xml")
     parser.add_argument("--commons", type=Path, default=Path("/usr/share/omarchy/shell/Commons"))
     parser.add_argument("--screenshot", type=Path, help="capture the highlighted third slot using grim")
+    parser.add_argument("--scale", type=float, choices=[1.25, 2.0], default=1.25)
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="olog-layout-", dir="/tmp") as runtime:
-        asyncio.run(omarchy_ring_layout_at_125_percent(Path(runtime), parser.parse_args()))
-    print("125% Wayland scale, 400×400 logical pixels: all eight slots hover and activate")
+        asyncio.run(check_scaled_layout(Path(runtime), args))
+    print(f"{args.scale:.0%} Wayland scale, 400×400 logical pixels: all eight slots hover and activate")
 
 
 if __name__ == "__main__":

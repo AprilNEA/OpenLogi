@@ -1,6 +1,6 @@
 # Omarchy Shell Actions Ring
 
-This optional plugin presents the Actions Ring in Omarchy Shell. OpenLogi still owns the button assignment, slot configuration, haptics, and actions. The plugin displays one layer-shell window on the Hyprland output containing the cursor and leaves keyboard focus in the foreground application. Slots use OpenLogi’s action icons. Aim at a slot to preview its action name beside it, then release the held trigger or click the slot. Right-click or click outside the ring to dismiss it.
+This optional plugin presents the Actions Ring in Omarchy Shell. OpenLogi still owns the button assignment, slot configuration, haptics, and actions. The plugin displays one layer-shell window on the Hyprland output containing the cursor and leaves keyboard focus in the foreground application. Slot and cancel icons use OpenLogi’s embedded SVGs, drawn as vector paths at the output scale. SVGs with other drawing features use Qt’s SVG image renderer. Aim at a slot to preview its action name beside it, then release the held trigger or click the slot. Right-click or click outside the ring to dismiss it.
 
 ![Actions Ring with the Paste icon selected and its action preview visible](preview.png)
 
@@ -24,7 +24,7 @@ Each invocation connects to `olog-ring.sock` alongside the current Hyprland inst
 
 ## Verify
 
-From this directory, run `node --test tests/session.test.mjs` for session and configuration-link coverage.
+From this directory, run `node --test tests/*.test.mjs` for session, configuration-link, and vector glyph coverage.
 
 The Wayland test requires Python 3.11+, Sway, Quickshell, the Omarchy Shell Commons directory, a C compiler, `pkg-config`, `wayland-scanner`, Wayland client development files, and the wlr virtual-pointer protocol XML. Run:
 
@@ -32,4 +32,4 @@ The Wayland test requires Python 3.11+, Sway, Quickshell, the Omarchy Shell Comm
 python3 tests/scaled_layout.py /path/to/wlr-virtual-pointer-unstable-v1.xml
 ```
 
-The test starts a separate headless compositor at 125% scale, opens a Large ring at the edge of a 400×400 logical output, and moves and clicks the Wayland pointer through all eight slots. Use `--commons` if Omarchy Shell is installed outside `/usr/share/omarchy/shell/Commons`.
+The test starts a separate headless compositor at 125% scale, opens a Large ring at the edge of a 400×400 logical output, and moves and clicks the Wayland pointer through all eight slots. Use `--scale 2.0` for a 200% output and `--commons` if Omarchy Shell is installed outside `/usr/share/omarchy/shell/Commons`.
