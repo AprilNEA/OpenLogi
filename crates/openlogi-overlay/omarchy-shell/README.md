@@ -1,6 +1,8 @@
 # Omarchy Shell Actions Ring
 
-This optional plugin presents the Actions Ring in Omarchy Shell. OpenLogi still owns the button assignment, slot configuration, haptics, and actions. The plugin displays one layer-shell window on the Hyprland output containing the cursor and leaves keyboard focus in the foreground application. Slot and cancel icons use OpenLogi’s embedded SVGs, drawn as vector paths at the output scale. SVGs with other drawing features use Qt’s SVG image renderer. Aim at a slot to preview its action name beside it, then release the held trigger or click the slot. Right-click or click outside the ring to dismiss it.
+This optional plugin presents the Actions Ring in Omarchy Shell. OpenLogi still owns the button assignment, slot configuration, haptics, and actions. The plugin displays one layer-shell window on the Hyprland output containing the cursor and leaves keyboard focus in the foreground application. Slot and cancel icons use OpenLogi’s embedded SVGs, drawn as vector paths at the output scale. SVGs with other drawing features use Qt’s SVG image renderer.
+
+Aim in a slot's direction to preview its action. Hold the trigger, aim, then release to choose. Releasing within 250 ms of opening leaves the ring open for a left click. Both choosing methods work before or beyond the visible slot. Right-click to cancel, or choose the center or an empty sector.
 
 ![Actions Ring with the Paste icon selected and its action preview visible](preview.png)
 
@@ -15,6 +17,21 @@ See the [configuration guide](../../../docs/CONFIGURATION.md#omarchy-shell-actio
 When upgrading the integration, update this plugin directory and the OpenLogi overlay together.
 
 Omarchy integration and the split between the shell and the device agent were inspired by Alan Frigo's [omarchy-openlogi](https://github.com/alanfrigo/omarchy-openlogi).
+
+### Disable the Hyprland fade for the ring
+
+On Omarchy installations using Hyprland's Lua configuration, add this rule to
+`~/.config/hypr/looknfeel.lua` to skip the compositor fade for the Shell ring.
+Apply it with `hyprctl reload config-only`.
+
+```lua
+hl.layer_rule({
+  name = "openlogi-actions-ring-no-animation",
+  match = { namespace = "^openlogi-omarchy-actions-ring$" },
+  no_anim = true,
+  animation = "none",
+})
+```
 
 ## Transport
 
@@ -32,4 +49,4 @@ The Wayland test requires Python 3.11+, Sway, Quickshell, the Omarchy Shell Comm
 python3 tests/scaled_layout.py /path/to/wlr-virtual-pointer-unstable-v1.xml
 ```
 
-The test starts a separate headless compositor at 125% scale, opens a Large ring at the edge of a 400×400 logical output, and moves and clicks the Wayland pointer through all eight slots. Use `--scale 2.0` for a 200% output and `--commons` if Omarchy Shell is installed outside `/usr/share/omarchy/shell/Commons`.
+The test starts a separate headless compositor at 125% scale and opens a Large ring at the edge of a 400×400 logical output. It aims before and beyond each of the eight slots, verifies that returning to the center clears the selection, and clicks beyond each slot to activate it by direction. Use `--scale 2.0` for a 200% output and `--commons` if Omarchy Shell is installed outside `/usr/share/omarchy/shell/Commons`.
