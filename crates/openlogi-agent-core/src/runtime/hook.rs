@@ -865,7 +865,7 @@ pub fn start(
                         WheelTick::Zoom(step) => {
                             // A smoothed scroll from before the modifier went
                             // down would keep scrolling under the zoom.
-                            scroll.cancel_hooks();
+                            scroll.cancel_hook_source();
                             ZOOM_PACE.with_borrow_mut(|pace| {
                                 queue_zoom_step(&action_tx, pace, step, Instant::now())
                             })
