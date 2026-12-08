@@ -1489,6 +1489,86 @@ mod tests {
         );
     }
 
+    /// A diverted Middle button bound to its own click holds the click for
+    /// the press's lifetime even where the pointer target is unsupported, as
+    /// the native report would: one down edge at the press, one up edge at
+    /// the release or the cancellation. The plain binding goes through the
+    /// handler's `Started` arm and the long-press tap through `Triggered`.
+    #[test]
+    fn diverted_native_click_bypasses_pointer_target() {
+        let recorder = openlogi_inject::record_mouse_edges();
+        let mut handler = ButtonEventHandler::new(executor_with(Arc::default()));
+        let (sent, received) = mpsc::channel();
+        let mut owner = ButtonRuntimeOwner::spawn(move |event| {
+            sent.send(event)
+                .expect("test receiver should stay connected");
+        })
+        .expect("button worker should start");
+        let input = owner.input();
+        let binding = Binding::Single(Action::MiddleClick);
+        let unsupported = || ActionDispatchTarget::Pointer {
+            target: openlogi_hook::PointerTarget::Unsupported,
+            focus: FocusBinding::Distinct,
+            fallback_safari_pid: None,
+        };
+        let mut next = || {
+            let event = received
+                .recv_timeout(Duration::from_secs(1))
+                .expect("button worker should emit an event");
+            handler.handle(event);
+            recorder.edges()
+        };
+        let down = openlogi_inject::MouseEdge::Down(MouseButton::Middle);
+        let up = openlogi_inject::MouseEdge::Up(MouseButton::Middle);
+
+        let released = HidppSessionId::with_epoch("mouse", 1);
+        input
+            .try_hidpp_down(
+                &released,
+                ButtonId::MiddleClick,
+                Some(&binding),
+                unsupported(),
+            )
+            .expect("down should be queued");
+        assert_eq!(next(), vec![down]);
+        assert!(input.try_hidpp_up(&released, ButtonId::MiddleClick));
+        assert_eq!(next(), vec![down, up]);
+
+        let canceled = HidppSessionId::with_epoch("mouse", 2);
+        input
+            .try_hidpp_down(
+                &canceled,
+                ButtonId::MiddleClick,
+                Some(&binding),
+                unsupported(),
+            )
+            .expect("down should be queued");
+        assert_eq!(next(), vec![down, up, down]);
+        input.cancel_hidpp_session(&canceled);
+        assert_eq!(next(), vec![down, up, down, up]);
+
+        // A short release admits the click as a trigger; it ends with the press.
+        let tapped = HidppSessionId::with_epoch("mouse", 3);
+        let long_press = Binding::LongPress(openlogi_core::binding::LongPressBinding::new(
+            Action::MiddleClick,
+            Action::Copy,
+        ));
+        input
+            .try_hidpp_down(
+                &tapped,
+                ButtonId::MiddleClick,
+                Some(&long_press),
+                unsupported(),
+            )
+            .expect("down should be queued");
+        assert_eq!(next(), vec![down, up, down, up]);
+        assert!(input.try_hidpp_up(&tapped, ButtonId::MiddleClick));
+        assert_eq!(next(), vec![down, up, down, up, down]);
+        assert_eq!(next(), vec![down, up, down, up, down, up]);
+
+        assert!(owner.shutdown());
+    }
+
     /// An executor for one mouse with presets and no reachable device.
     fn dpi_shift_executor(current: Option<Dpi>) -> ActionExecutor {
         let mut cycles = DpiCycles::default();
