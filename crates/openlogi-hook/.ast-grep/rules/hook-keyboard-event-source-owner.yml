@@ -1,0 +1,12 @@
+id: hook-keyboard-event-source-owner
+language: rust
+severity: error
+message: Use macos::is_openlogi_keyboard_event so keyboard capture ignores both tagged CGEvents and the virtual HID keyboard.
+files:
+  - crates/openlogi-hook/src/**/*.rs
+ignores:
+  - crates/openlogi-hook/src/macos/translate.rs
+rule:
+  any:
+    - pattern: $EVENT.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA)
+    - pattern: openlogi_inject::is_virtual_keyboard_product

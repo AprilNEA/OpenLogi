@@ -1002,6 +1002,10 @@ fn snapshot_of(state: &State) -> AgentSnapshot {
               the real server impl, which is the point of the mock"
 )]
 impl Agent for MockAgent {
+    async fn record_custom_shortcut(self, _: Context) -> openlogi_ipc::RecordedShortcut {
+        Err(openlogi_core::binding::shortcut_recording::RecordingError::Unavailable)
+    }
+
     async fn protocol_version(self, _: Context) -> u32 {
         PROTOCOL_VERSION
     }

@@ -15,7 +15,9 @@
 //! snapshot shows what the device actually did.
 
 use std::future::Future;
+use std::time::{Duration, Instant};
 
+use openlogi_core::binding::shortcut_recording::RecordingError;
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
@@ -1105,6 +1107,28 @@ impl Request for PollEventMonitor {
     }
 }
 
+/// Capture runs alongside ordinary requests until the user finishes or closes the editor.
+fn record_shortcut(
+    mut reply: oneshot::Sender<openlogi_ipc::RecordedShortcut>,
+    client: Option<&AgentClient>,
+) {
+    let Some(client) = client.cloned() else {
+        let _ = reply.send(Err(RecordingError::Unavailable));
+        return;
+    };
+    tokio::spawn(async move {
+        let mut ctx = context::current();
+        ctx.deadline = Instant::now() + Duration::from_secs(300);
+        tokio::select! {
+            biased;
+            () = reply.closed() => {}
+            result = client.record_custom_shortcut(ctx) => {
+                let _ = reply.send(result.unwrap_or(Err(RecordingError::Unavailable)));
+            }
+        }
+    });
+}
+
 /// The message from the GPUI thread to the client thread: one variant per
 /// request type, so the state tests can see exactly what was sent. Every
 /// request converts into it with `From`, and running it dispatches to the
@@ -1115,6 +1139,8 @@ macro_rules! commands {
         /// `oneshot` for the reply; light writes and pairing commands report
         /// through [`GuiUpdate`]; the rest are fire-and-forget.
         pub enum Command {
+            /// A cancellable capture. Closing the reply receiver cancels the RPC.
+            RecordShortcut(oneshot::Sender<openlogi_ipc::RecordedShortcut>),
             $($(#[$cfg])* $variant($variant),)*
         }
 
@@ -1133,6 +1159,10 @@ macro_rules! commands {
                 updates: &UpdateSender,
             ) -> Result<(), LinkLost> {
                 match self {
+                    Self::RecordShortcut(reply) => {
+                        record_shortcut(reply, client);
+                        Ok(())
+                    }
                     $($(#[$cfg])* Self::$variant(request) => run(request, client, updates).await,)*
                 }
             }

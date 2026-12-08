@@ -151,9 +151,8 @@ pub enum Action {
     ///
     /// Holds the structured chord data so `openlogi_inject::execute` can post the
     /// real keystroke (macOS: CGEventPost with the encoded modifier flags).
-    /// The `display` field is used by [`Action::label`] so the popover
-    /// shows the user-friendly chord name.
-    CustomShortcut(KeyCombo),
+    /// The display label uses the host's keycap names. Config uses portable key names.
+    CustomShortcut(#[serde(serialize_with = "KeyCombo::serialize_custom_shortcut")] KeyCombo),
 
     // ── System (appended) ────────────────────────────────────────────────────
     /// Put the computer to sleep. Appended after `CustomShortcut` because the
@@ -264,6 +263,17 @@ pub enum Action {
     EasySwitchChannel2,
     /// Move the device to its third Easy-Switch channel.
     EasySwitchChannel3,
+    /// A selected custom shortcut with no recorded keys. Occupies its ring slot
+    /// and emits no input until replaced by `CustomShortcut`.
+    UnboundCustomShortcut,
+    /// A ring slot awaiting an application, folder, or URL.
+    UnboundOpenApplication,
+    /// A ring slot awaiting text to type.
+    UnboundTypeText,
+    /// A ring slot awaiting an AppleScript.
+    UnboundRunAppleScript,
+    /// A ring slot awaiting a shell command.
+    UnboundRunShellCommand,
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -332,6 +342,11 @@ macro_rules! for_each_unit_action {
             MouseForward "Forward (Button 5)" "actions.forward_button_5" Mouse MouseForward,
             GShift "G-Shift (Hold)" "actions.g_shift_hold" Mouse Layers not_pickable,
             // Editing
+            UnboundCustomShortcut "Custom shortcut" "action_ring.custom_shortcut" Editing Keyboard not_pickable,
+            UnboundOpenApplication "Open application or folder" "action_ring.open_application_or_folder" System Folder not_pickable,
+            UnboundTypeText "Type Text" "actions.type_text_heading" Editing Type not_pickable,
+            UnboundRunAppleScript "Run AppleScript" "actions.run_applescript_heading" Editing Layers2 not_pickable,
+            UnboundRunShellCommand "Run Shell Command" "actions.run_shell_command_heading" Editing Terminal not_pickable,
             Copy "Copy" "common.copy" Editing Copy,
             Paste "Paste" "common.paste" Editing Paste,
             Cut "Cut" "common.cut" Editing Cut,
@@ -409,7 +424,9 @@ macro_rules! derive_action_core {
                 match self {
                     $( Action::$variant => $label.into(), )*
                     Action::SetDpiPreset(i) => format!("DPI Preset {}", i + 1),
-                    Action::CustomShortcut(combo) => combo.rendered_label(),
+                    Action::CustomShortcut(combo) => combo.custom_shortcut_label(|side, key| {
+                        match side { super::KeySide::Left => format!("Left {key}"), super::KeySide::Right => format!("Right {key}") }
+                    }),
                     Action::TypeText(s) => format!("Type \"{s}\""),
                     Action::RunAppleScript(_) => "Run AppleScript".into(),
                     Action::RunShellCommand(_) => "Run Command".into(),

@@ -685,7 +685,11 @@ digit as its navigation key while Num Lock is off. On Windows, `NumpadEquals`
 uses the OEM keypad-equals virtual key; support depends on the keyboard layout
 and receiving application.
 
-`CustomShortcut` emits an immediate key-down/key-up pair. `HoldShortcut` keeps
+`CustomShortcut` taps its trigger once. If another binding holds that physical key,
+the tap is skipped and the binding keeps its hold. On the macOS Dvorak–QWERTY ⌘
+layout, `S` and `Cmd+S` use different physical keys, so holding `S` leaves
+`Cmd+S` available. Left and right modifiers
+are distinct triggers. `HoldShortcut` keeps
 the chord down until the originating physical button is released, and also
 releases it if capture is interrupted, the binding becomes invalid, or the
 agent shuts down. Use it for push-to-talk and other hold-to-activate controls.
@@ -770,6 +774,7 @@ An Actions Ring entry wraps the action and may add an icon or literal label:
 Top = { action = { CustomShortcut = "Cmd+Shift+P" }, icon = "Keyboard", label = "Command Palette" }
 ```
 
+A slot’s icon appears in its selected action row, the editor preview, and the ring.
 `ShowActionsRing` is rejected inside a ring slot to prevent recursive rings.
 
 The ring chooses a slot by direction. A slot lights up as soon as the pointer
@@ -778,3 +783,31 @@ or a held trigger released there, closes the ring. While the ring is open, aim
 at a slot and click the primary button to run that action, or click the centre
 cancel mark to close it without an action. A right click anywhere on the ring
 also closes it without running the slot it is aimed at.
+
+The **Shortcut** section groups Custom shortcut, Open application or folder,
+Type Text, Run AppleScript (macOS), and Run Shell Command. Selecting one assigns
+it to the slot immediately. An unconfigured slot performs no action. For a
+path, text, or script, click the pencil to edit, then press Enter to save.
+Saving an empty field clears the value and keeps the slot. Clicking × or
+moving focus away discards the draft.
+
+An unrecorded custom shortcut appears on the ring
+with a keyboard icon and sends no keys when activated. On macOS and Windows,
+click the pencil, press the shortcut, and release all its keys to save it.
+If any key is already down when recording starts, release all keys first,
+then press the full shortcut. Input during that initial hold is discarded.
+Click the pencil again to replace the shortcut. Clicking × or moving focus
+away cancels recording and keeps the previous binding. Escape itself can be recorded.
+On Linux, recorded keyboard shortcuts are read-only.
+The macOS agent needs Input Monitoring. If Secure Input is active during
+recording, the previous binding is kept. Typing keys follow the keyboard layout:
+recording Command+A on a French AZERTY keyboard saves Command+A.
+A single modifier keeps its side (for
+example, `right_option`). In a chord such as `Ctrl+Space`, either Control key
+records the same binding. Recorded chords list modifiers in Ctrl, Alt, Shift,
+Super order. On Windows, recording an AltGr chord such as AltGr+E shows an
+error and keeps the previous binding. Pressing AltGr alone records
+`right_option`. On macOS the ring displays the Super key as Command, including
+Left Command and Right Command when recorded alone. Function keys can be recorded alone.
+An enabled ring rejects a shortcut already used in another slot of the same
+layout, including `Cmd+K` and `Super+K` on macOS or `Cmd+K` and `Ctrl+K` on Windows.

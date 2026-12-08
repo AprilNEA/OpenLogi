@@ -194,7 +194,16 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// v47: record one custom shortcut, including a sided modifier key. Append
+/// unconfigured ring actions for keyboard shortcuts, launch targets, text, and scripts.
+/// Append the Type and Layers2 ring icons.
+pub const PROTOCOL_VERSION: u32 = 47;
+
+/// One recording result. Raw keyboard input stays inside the agent.
+pub type RecordedShortcut = Result<
+    openlogi_core::binding::KeyCombo,
+    openlogi_core::binding::shortcut_recording::RecordingError,
+>;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -1263,4 +1272,6 @@ pub trait Agent {
     /// held trigger cancels instead of choosing the slot last reported by
     /// [`Agent::action_ring_hover`].
     async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
+    /// Wait for a complete custom shortcut. Cancelling the call retires the capture.
+    async fn record_custom_shortcut() -> RecordedShortcut;
 }

@@ -420,6 +420,12 @@ impl InteractiveElement for MenuRow {
 
 impl StatefulInteractiveElement for MenuRow {}
 
+impl Styled for MenuRow {
+    fn style(&mut self) -> &mut gpui::StyleRefinement {
+        self.base.style()
+    }
+}
+
 impl RenderOnce for MenuRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = theme::palette(cx);

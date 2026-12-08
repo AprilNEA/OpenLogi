@@ -73,9 +73,12 @@ const _: () = {
     let _ = assert_send_sync::<Recorder>;
 };
 
-/// Serialises tests that install a fake virtual keyboard into the process slot.
+/// Reserve the process keyboard slot for a test using either HID or CGEvents.
 #[cfg(test)]
-static FAKE_VK_TEST_LOCK: Mutex<()> = Mutex::new(());
+pub(super) fn lock_test_keyboard() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The device's `Product` property. The hook reads it to recognise the
 /// device's keys as OpenLogi's own output.
@@ -616,7 +619,7 @@ impl<S: Sink> Drop for Keyboard<S> {
 
 /// A fake installed virtual keyboard that records HID reports for tests.
 ///
-/// Holds [`FAKE_VK_TEST_LOCK`] for its whole lifetime so parallel routing
+/// Holds [`lock_test_keyboard`] for its whole lifetime so parallel routing
 /// tests cannot contend for the process slot.
 #[cfg(test)]
 pub(super) struct FakeVirtualKeyboard {
@@ -629,9 +632,7 @@ pub(super) struct FakeVirtualKeyboard {
 #[cfg(test)]
 impl FakeVirtualKeyboard {
     pub(super) fn install() -> Self {
-        let test_lock = FAKE_VK_TEST_LOCK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let test_lock = lock_test_keyboard();
         let recorder = Recorder::default();
         let mut slot = lock_slot();
         assert!(

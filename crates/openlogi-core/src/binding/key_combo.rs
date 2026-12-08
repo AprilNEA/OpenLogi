@@ -21,6 +21,18 @@ use super::modifiers::Modifiers;
 pub struct KeyboardUsage(u8);
 
 impl KeyboardUsage {
+    /// Modifier family of a sided USB modifier key.
+    #[must_use]
+    pub const fn modifier(self) -> Option<Modifiers> {
+        match self.code() {
+            0xe0 | 0xe4 => Some(Modifiers::CONTROL),
+            0xe1 | 0xe5 => Some(Modifiers::SHIFT),
+            0xe2 | 0xe6 => Some(Modifiers::OPTION),
+            0xe3 | 0xe7 => Some(Modifiers::SUPER),
+            _ => None,
+        }
+    }
+
     /// Raw USB HID usage ID for platform injection backends.
     #[must_use]
     pub const fn code(self) -> u8 {
@@ -51,6 +63,13 @@ impl KeyboardUsage {
             0x38 => Some('/'),
             _ => None,
         }
+    }
+
+    /// Shortcut keys whose positions can change with the typing layout.
+    pub fn typing_keys() -> impl Iterator<Item = Self> {
+        (0x04..=0x38)
+            .filter_map(|code| Self::try_new(code).ok())
+            .filter(|key| key.ascii_char().is_some())
     }
 
     fn label(self) -> String {
@@ -97,7 +116,28 @@ impl KeyboardUsage {
             0x63 => "NumpadDecimal".to_string(),
             0x67 => "NumpadEquals".to_string(),
             0x68..=0x6f => format!("F{}", code - 0x68 + 13),
+            0xe0..=0xe7 => SIDED_MODIFIERS[usize::from(code - 0xe0)].to_owned(),
             _ => format!("Usage 0x{code:02X}"),
+        }
+    }
+}
+
+/// Side of a modifier key shown on a shortcut keycap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeySide {
+    /// Left-hand modifier.
+    Left,
+    /// Right-hand modifier.
+    Right,
+}
+
+impl KeySide {
+    /// Catalog template taking the modifier name as `key`.
+    #[must_use]
+    pub const fn translation_key(self) -> &'static str {
+        match self {
+            Self::Left => "keyboard.left_key",
+            Self::Right => "keyboard.right_key",
         }
     }
 }
@@ -107,6 +147,18 @@ impl KeyboardUsage {
 #[error("unsupported keyboard usage: {0:#04x}")]
 pub struct KeyboardUsageError(pub u8);
 
+// USB Keyboard/Keypad usages E0–E7, in usage order.
+const SIDED_MODIFIERS: [&str; 8] = [
+    "left_ctrl",
+    "left_shift",
+    "left_option",
+    "left_super",
+    "right_ctrl",
+    "right_shift",
+    "right_option",
+    "right_super",
+];
+
 #[expect(
     clippy::trivially_copy_pass_by_ref,
     reason = "nutype custom validators receive a reference to the wrapped value"
@@ -114,7 +166,7 @@ pub struct KeyboardUsageError(pub u8);
 const fn validate_keyboard_usage(value: &u8) -> Result<(), KeyboardUsageError> {
     if matches!(
         value,
-        0x04..=0x31 | 0x33..=0x38 | 0x3a..=0x46 | 0x49..=0x52 | 0x54..=0x63 | 0x67..=0x6f
+        0x04..=0x31 | 0x33..=0x38 | 0x3a..=0x46 | 0x49..=0x52 | 0x54..=0x63 | 0x67..=0x6f | 0xe0..=0xe7
     ) {
         Ok(())
     } else {
@@ -193,6 +245,83 @@ impl<'de> Deserialize<'de> for KeyCombo {
 }
 
 impl KeyCombo {
+    /// Build a chord from the physical trigger and the modifier families held at press.
+    #[must_use]
+    pub(super) const fn from_keys(modifiers: Modifiers, key: KeyboardUsage) -> Self {
+        Self { modifiers, key }
+    }
+
+    /// The physical chord this host plays. Use this for comparing bindings on
+    /// this machine; keep the original chord when saving portable config.
+    #[must_use]
+    pub const fn physical_keys(&self) -> Self {
+        Self::from_keys(self.modifiers.resolve_primary(), self.key)
+    }
+
+    /// Format a shortcut for this host, translating sided keycaps through the
+    /// supplied catalog lookup. Stored chords always use portable key names.
+    pub fn custom_shortcut_label(&self, sided_key: impl FnOnce(KeySide, &str) -> String) -> String {
+        let key = if let Some(modifier) = self.key.modifier() {
+            let name = match modifier {
+                Modifiers::CONTROL => "Ctrl",
+                Modifiers::SHIFT => "Shift",
+                Modifiers::OPTION if cfg!(target_os = "macos") => "Option",
+                Modifiers::OPTION => "Alt",
+                _ if cfg!(target_os = "macos") => "Command",
+                _ if cfg!(target_os = "windows") => "Windows",
+                _ => "Super",
+            };
+            sided_key(
+                if self.key.code() < 0xe4 {
+                    KeySide::Left
+                } else {
+                    KeySide::Right
+                },
+                name,
+            )
+        } else {
+            self.rendered_key()
+        };
+        if cfg!(target_os = "macos") {
+            self.physical_keys().format_custom_shortcut("Command", key)
+        } else {
+            self.format_custom_shortcut("Super", key)
+        }
+    }
+
+    fn portable_custom_shortcut_label(&self) -> String {
+        self.format_custom_shortcut("Super", self.rendered_key())
+    }
+
+    fn format_custom_shortcut(&self, logo_name: &str, key: String) -> String {
+        let prefix = self.modifiers.difference(Modifiers::SUPER).rendered_label();
+        match (prefix, self.has_super()) {
+            (Some(prefix), true) => format!("{prefix}+{logo_name}+{key}"),
+            (Some(prefix), false) => format!("{prefix}+{key}"),
+            (None, true) => format!("{logo_name}+{key}"),
+            (None, false) => key,
+        }
+    }
+
+    pub(super) fn serialize_custom_shortcut<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            serializer.serialize_str(&self.portable_custom_shortcut_label())
+        } else {
+            self.serialize(serializer)
+        }
+    }
+
+    /// Whether a custom shortcut recorder accepts this trigger on its own.
+    #[must_use]
+    pub fn valid_recorded_trigger(&self) -> bool {
+        !self.modifiers.is_empty()
+            || self.key.modifier().is_some()
+            || matches!(self.key.code(), 0x29 | 0x3a..=0x45 | 0x68..=0x6f)
+    }
+
     /// USB HID keyboard usage for the ordinary key.
     #[must_use]
     pub const fn key(&self) -> KeyboardUsage {
@@ -316,7 +445,12 @@ impl FromStr for KeyCombo {
 
 fn parse_key(token: &str) -> Result<KeyboardUsage, KeyComboParseError> {
     let lowercase = token.to_ascii_lowercase();
-    let usage = if lowercase.len() == 1 {
+    let usage = if let Some((code, _)) = (0xe0..=0xe7)
+        .zip(SIDED_MODIFIERS)
+        .find(|(_, name)| *name == lowercase)
+    {
+        code
+    } else if lowercase.len() == 1 {
         let character = lowercase.chars().next().unwrap_or_default();
         match character {
             'a'..='z' => 0x04 + u8::try_from(character as u32 - 'a' as u32).unwrap_or_default(),
@@ -388,6 +522,66 @@ fn parse_key(token: &str) -> Result<KeyboardUsage, KeyComboParseError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_keys_preserve_sides_and_other_modifiers() {
+        let keys = |text: &str| text.parse::<KeyCombo>().unwrap().physical_keys();
+        let (primary, other) = if cfg!(target_os = "macos") {
+            ("Super", "Ctrl")
+        } else {
+            ("Ctrl", "Super")
+        };
+        assert_eq!(keys("Cmd+Shift+K"), keys(&format!("Cmd+{primary}+Shift+K")));
+        assert_ne!(keys("Cmd+K"), keys(&format!("{other}+K")));
+        assert_ne!(keys("Cmd+K"), keys("Cmd+Shift+K"));
+        assert_ne!(keys("Cmd+K"), keys("Cmd+L"));
+        assert_ne!(keys("left_super"), keys("right_super"));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn custom_shortcuts_show_command_keycaps_and_keep_portable_config() {
+        use crate::binding::Action;
+
+        for (stored, display) in [
+            ("left_super", "Left Command"),
+            ("right_super", "Right Command"),
+            ("Super+K", "Command+K"),
+            ("Shift+Super+K", "Shift+Command+K"),
+            ("Cmd+K", "Command+K"),
+            ("Cmd+Super+K", "Command+K"),
+            ("Ctrl+K", "Ctrl+K"),
+        ] {
+            let action = Action::CustomShortcut(stored.parse().unwrap());
+            assert_eq!(action.label(), display, "{stored}");
+            let config = toml::Value::try_from(&action).unwrap();
+            assert_eq!(config["CustomShortcut"].as_str(), Some(stored));
+            assert_eq!(config.try_into::<Action>().unwrap(), action);
+        }
+    }
+
+    #[test]
+    fn only_custom_shortcuts_store_the_logo_modifier_last() {
+        use crate::binding::Action;
+
+        let chord: KeyCombo = "Super+Shift+Alt+Ctrl+K".parse().unwrap();
+        for (name, action, expected) in [
+            (
+                "CustomShortcut",
+                Action::CustomShortcut(chord.clone()),
+                "Ctrl+Alt+Shift+Super+K",
+            ),
+            (
+                "HoldShortcut",
+                Action::HoldShortcut(chord),
+                "Super+Ctrl+Alt+Shift+K",
+            ),
+        ] {
+            let value = toml::Value::try_from(&action).unwrap();
+            assert_eq!(value[name].as_str(), Some(expected));
+            assert_eq!(value.try_into::<Action>().unwrap(), action);
+        }
+    }
 
     #[test]
     fn ascii_char_names_the_character_a_layout_can_move() {

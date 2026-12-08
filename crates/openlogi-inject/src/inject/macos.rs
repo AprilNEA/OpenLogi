@@ -85,8 +85,10 @@ use app_services::symbol as app_services_symbol;
 pub(super) use browser::ax_browser_navigate;
 use dock::{app_expose, launchpad, mission_control, show_desktop};
 use keyboard_layout::layout_key;
+pub use keyboard_layout::macos_recorded_usage;
 use keycode::hid_usage_to_macos;
 pub(super) use keycode::pressed_usage;
+pub use keycode::{macos_modifier_down, macos_to_hid_usage};
 use menu_shortcut::{MenuPress, MenuShortcut};
 use scroll::dispatch_scroll;
 pub use scroll::zoom_gesture_engaged;
@@ -469,9 +471,14 @@ fn key_event(vk: u16, mut flags: CGEventFlags, phase: KeyPhase) -> Option<CGEven
 /// releases each modifier as a key of its own (see
 /// [`symbolic_hotkey::post_keystroke`]).
 fn post_key(vk: u16, flags: CGEventFlags) {
-    if symbolic_hotkey::needs_arrow_flags(vk, flags) || !virtual_keyboard::tap(vk, flags) {
-        symbolic_hotkey::post_keystroke(vk, flags);
-    }
+    super::with_held_modifiers(|held| {
+        if held_key_down(vk, held) {
+            return;
+        }
+        if symbolic_hotkey::needs_arrow_flags(vk, flags) || !virtual_keyboard::tap(vk, flags) {
+            symbolic_hotkey::post_keystroke(vk, flags, held);
+        }
+    });
 }
 
 /// The keys a typed character can go down on: A, S, D. The unicode payload
@@ -485,8 +492,8 @@ const TYPED_TEXT_KEYS: [u16; 3] = [0x00, 0x01, 0x02];
 /// held chord keeps down: a key-up on a held key would end that hold early.
 /// Every event is built before the first is posted.
 pub(super) fn type_text(text: &str) {
-    super::with_held_modifiers(|_| {
-        let Some(vk) = typed_text_key() else {
+    super::with_held_modifiers(|held| {
+        let Some(vk) = typed_text_key(held) else {
             tracing::warn!("held chords keep every TypeText key down");
             return;
         };
@@ -501,8 +508,10 @@ pub(super) fn type_text(text: &str) {
 
 /// The first of [`TYPED_TEXT_KEYS`] no held chord keeps down. Only meaningful
 /// under the held-chord lock, as [`held_key_down`] is.
-fn typed_text_key() -> Option<u16> {
-    TYPED_TEXT_KEYS.into_iter().find(|&vk| !held_key_down(vk))
+fn typed_text_key(held: HeldModifiers) -> Option<u16> {
+    TYPED_TEXT_KEYS
+        .into_iter()
+        .find(|&vk| !held_key_down(vk, held))
 }
 
 /// A key-down and a key-up on `vk` for each character of `text`, as a
@@ -525,7 +534,7 @@ fn text_events(text: &str, vk: u16) -> Option<Vec<CGEvent>> {
 /// keycode. Used by the workflow sequencer's `PressKey` step.
 pub(super) fn press_combo(combo: &KeyCombo) {
     // Super is Command on macOS, so it selects a layout's Command layer too.
-    let Some(vk) = key_for(combo.key(), combo.has_command() || combo.has_super()) else {
+    let Some(vk) = key_for(combo.key(), combo.physical_keys().has_super()) else {
         tracing::warn!(
             usage = combo.key().code(),
             "shortcut usage has no macOS mapping"
@@ -539,9 +548,17 @@ pub(super) fn press_combo(combo: &KeyCombo) {
 /// keys a layout never moves, and characters it types only with Shift or
 /// Option, keep their US ANSI position (see [`keyboard_layout`]).
 fn key_for(usage: KeyboardUsage, command: bool) -> Option<u16> {
+    resolve_key(usage, command, layout_key)
+}
+
+fn resolve_key(
+    usage: KeyboardUsage,
+    command: bool,
+    lookup: impl FnOnce(char, bool) -> Option<u16>,
+) -> Option<u16> {
     usage
         .ascii_char()
-        .and_then(|ch| layout_key(ch, command))
+        .and_then(|ch| lookup(ch, command))
         .or_else(|| hid_usage_to_macos(usage.code()))
 }
 
@@ -596,6 +613,7 @@ fn held_key_event(
         HeldKey::Shift => 0x38,
         HeldKey::Alt => 0x3a,
         HeldKey::Control => 0x3b,
+        HeldKey::Key(usage) if usage.modifier().is_some() => hid_usage_to_macos(usage.code())?,
         HeldKey::Key(usage) => held_key(usage, phase, *modifiers)?,
     };
     Some((vk, held_modifier_flags(*modifiers)))
@@ -617,36 +635,39 @@ fn held_key(usage: KeyboardUsage, phase: KeyPhase, modifiers: HeldModifiers) -> 
     }
 }
 
-/// Whether a held chord keeps the ordinary key `vk` down. Only meaningful
+/// Whether a held chord keeps the physical key `vk` down. Only meaningful
 /// under the held-chord lock, which orders every held-key edge.
-fn held_key_down(vk: u16) -> bool {
-    HELD_KEY_PRESSES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .values()
-        .any(|&held| held == vk)
+fn held_key_down(vk: u16, modifiers: HeldModifiers) -> bool {
+    modifiers
+        .usages()
+        .any(|usage| hid_usage_to_macos(usage) == Some(vk))
+        || HELD_KEY_PRESSES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .any(|&pressed| pressed == vk)
 }
 
 fn held_modifier_flags(modifiers: HeldModifiers) -> CGEventFlags {
-    let mut flags = CGEventFlags::CGEventFlagNull;
-    if modifiers.contains(HeldKey::Command) {
-        flags |= CGEventFlags::CGEventFlagCommand;
-    }
-    if modifiers.contains(HeldKey::Shift) {
-        flags |= CGEventFlags::CGEventFlagShift;
-    }
-    if modifiers.contains(HeldKey::Control) {
-        flags |= CGEventFlags::CGEventFlagControl;
-    }
-    if modifiers.contains(HeldKey::Alt) {
-        flags |= CGEventFlags::CGEventFlagAlternate;
-    }
-    flags
+    // Generic (left) modifier edges use the device-independent flags that
+    // WindowServer expects for symbolic hotkeys. Preserve explicit right keys.
+    modifiers
+        .usages()
+        .fold(CGEventFlags::CGEventFlagNull, |flags, usage| {
+            let Some((side, family)) = keycode::modifier_flags(usage) else {
+                return flags;
+            };
+            if usage >= 0xe4 {
+                flags | family | side
+            } else {
+                flags | family
+            }
+        })
 }
 
 fn combo_flags(combo: &KeyCombo) -> CGEventFlags {
     let mut flags = CGEventFlags::CGEventFlagNull;
-    if combo.has_command() || combo.has_super() {
+    if combo.physical_keys().has_super() {
         flags |= CGEventFlags::CGEventFlagCommand;
     }
     if combo.has_shift() {

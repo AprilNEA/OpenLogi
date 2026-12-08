@@ -12,6 +12,7 @@
 //! Screen key, and macOS reads a PC keyboard's Print Screen as F13, so
 //! [`hid_usage_to_macos`] presses F13 for it and F13 reads back as F13.
 
+use core_graphics::event::CGEventFlags;
 use openlogi_core::binding::KeyboardUsage;
 use openlogi_core::config::FunctionKey;
 
@@ -118,6 +119,10 @@ const KEYS: &[(u8, u16)] = &[
     (0xe1, 0x38), // Left Shift
     (0xe2, 0x3a), // Left Option
     (0xe3, 0x37), // Left Command
+    (0xe4, 0x3e), // Right Control
+    (0xe5, 0x3c), // Right Shift
+    (0xe6, 0x3d), // Right Option
+    (0xe7, 0x36), // Right Command
 ];
 
 fn keys() -> impl Iterator<Item = (u8, u16)> {
@@ -151,7 +156,8 @@ pub(super) fn hid_usage_to_macos(usage: u8) -> Option<u16> {
 }
 
 /// The HID usage of the key with macOS virtual keycode `vk`.
-pub(super) fn macos_to_hid_usage(vk: u16) -> Option<u8> {
+#[must_use]
+pub fn macos_to_hid_usage(vk: u16) -> Option<u8> {
     FunctionKey::from_keycode(vk)
         .and_then(function_key_usage)
         .or_else(|| {
@@ -159,6 +165,29 @@ pub(super) fn macos_to_hid_usage(vk: u16) -> Option<u8> {
                 .find(|&(_, key_vk)| key_vk == vk)
                 .map(|(usage, _)| usage)
         })
+}
+
+/// State of a specific modifier in a native FlagsChanged event. The family
+/// flag stays set while either side is down.
+#[must_use]
+pub fn macos_modifier_down(usage: u8, flags: CGEventFlags) -> Option<bool> {
+    modifier_flags(usage).map(|(side, _)| flags.contains(side))
+}
+
+/// NX_DEVICE*KEYMASK from IOLLEvent.h, paired with its device-independent flag.
+pub(super) fn modifier_flags(usage: u8) -> Option<(CGEventFlags, CGEventFlags)> {
+    let (side, family) = match usage {
+        0xe0 => (0x01, CGEventFlags::CGEventFlagControl),
+        0xe1 => (0x02, CGEventFlags::CGEventFlagShift),
+        0xe2 => (0x20, CGEventFlags::CGEventFlagAlternate),
+        0xe3 => (0x08, CGEventFlags::CGEventFlagCommand),
+        0xe4 => (0x2000, CGEventFlags::CGEventFlagControl),
+        0xe5 => (0x04, CGEventFlags::CGEventFlagShift),
+        0xe6 => (0x40, CGEventFlags::CGEventFlagAlternate),
+        0xe7 => (0x10, CGEventFlags::CGEventFlagCommand),
+        _ => return None,
+    };
+    Some((CGEventFlags::from_bits_retain(side), family))
 }
 
 /// The top-row key with HID usage `usage`: Escape, then F1–F12 and F13–F19,

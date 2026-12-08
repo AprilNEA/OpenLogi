@@ -22,13 +22,23 @@ use openlogi_core::scroll::ScrollDelta;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{VirtualKeyboard, is_virtual_keyboard_product, zoom_gesture_engaged};
+pub use macos::{
+    VirtualKeyboard, is_virtual_keyboard_product, macos_modifier_down, macos_recorded_usage,
+    macos_to_hid_usage, zoom_gesture_engaged,
+};
 
 #[cfg(any(target_os = "macos", test))]
 mod space_switch;
 
 #[cfg(target_os = "linux")]
 mod linux;
+
+#[cfg(any(target_os = "windows", test))]
+mod windows_keys;
+#[cfg(any(target_os = "windows", test))]
+use windows_keys::hid_usage_to_windows;
+#[cfg(target_os = "windows")]
+pub use windows_keys::windows_recorded_usage;
 
 #[cfg(target_os = "windows")]
 mod windows;
@@ -110,7 +120,16 @@ impl HeldKey {
     fn key(usage: KeyboardUsage) -> Self {
         #[cfg(target_os = "macos")]
         let usage = macos::pressed_usage(usage);
-        Self::Key(usage)
+        match usage.code() {
+            0xe0 => Self::Control,
+            0xe1 => Self::Shift,
+            0xe2 => Self::Alt,
+            #[cfg(target_os = "macos")]
+            0xe3 => Self::Command,
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            0xe3 => Self::Super,
+            _ => Self::Key(usage),
+        }
     }
 }
 
@@ -143,18 +162,38 @@ impl HeldModifiers {
         }
     }
 
-    fn contains(self, key: HeldKey) -> bool {
-        Self::mask(key).is_some_and(|mask| self.0 & mask != 0)
+    fn contains(self, family: HeldKey) -> bool {
+        self.family(family).0 != 0
+    }
+
+    fn family(self, key: HeldKey) -> Self {
+        let left = Self::mask(key).unwrap_or_default();
+        Self(self.0 & (left | (left << 4)))
+    }
+
+    fn usages(self) -> impl Iterator<Item = u8> {
+        (0..8)
+            .filter(move |bit| self.0 & (1 << bit) != 0)
+            .map(|bit| 0xe0 + bit)
+    }
+
+    fn held_sides(self, family: HeldKey) -> impl Iterator<Item = HeldKey> {
+        self.family(family)
+            .usages()
+            .filter_map(|code| KeyboardUsage::try_new(code).ok())
+            .map(HeldKey::key)
     }
 
     fn mask(key: HeldKey) -> Option<u8> {
-        match key {
-            HeldKey::Command => Some(1 << 0),
-            HeldKey::Control => Some(1 << 1),
-            HeldKey::Shift => Some(1 << 2),
-            HeldKey::Alt => Some(1 << 3),
-            HeldKey::Key(_) => None,
-        }
+        let bit = match key {
+            HeldKey::Control => 0,
+            HeldKey::Shift => 1,
+            HeldKey::Alt => 2,
+            HeldKey::Command => 3,
+            HeldKey::Key(usage) if usage.modifier().is_some() => usage.code() - 0xe0,
+            HeldKey::Key(_) => return None,
+        };
+        Some(1 << bit)
     }
 }
 
@@ -260,12 +299,11 @@ impl HeldOutput {
                 .collect(),
             // A modifiers-only hold never owns its ordinary key, so an owner
             // here is another hold keeping that key down. Leave it alone.
-            tap: tapped.filter(|key| !self.owners.contains_key(key)),
+            tap: tapped.filter(|&key| !self.owns(key)),
         }
     }
 
     /// Whether a held chord keeps `key` down.
-    #[cfg(target_os = "linux")]
     fn owns(&self, key: HeldKey) -> bool {
         self.owners.contains_key(&key)
     }
@@ -273,13 +311,8 @@ impl HeldOutput {
     #[cfg(target_os = "macos")]
     fn modifiers(&self) -> HeldModifiers {
         let mut modifiers = HeldModifiers::default();
-        for key in [
-            HeldKey::Command,
-            HeldKey::Control,
-            HeldKey::Shift,
-            HeldKey::Alt,
-        ] {
-            modifiers.set(key, self.owners.contains_key(&key));
+        for key in self.owners.keys() {
+            modifiers.set(*key, true);
         }
         modifiers
     }
@@ -292,8 +325,9 @@ static HELD_OUTPUT: LazyLock<Mutex<HeldOutput>> =
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn held_keys(combo: &KeyCombo, held: HeldKeys) -> Vec<HeldKey> {
     let mut keys = held_keys_for_modifiers(combo.modifiers());
-    if held == HeldKeys::WholeChord {
-        keys.push(HeldKey::key(combo.key()));
+    let key = HeldKey::key(combo.key());
+    if held == HeldKeys::WholeChord && !keys.contains(&key) {
+        keys.push(key);
     }
     keys
 }
@@ -306,16 +340,12 @@ fn held_keys(combo: &KeyCombo, held: HeldKeys) -> Vec<HeldKey> {
 /// holds.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn held_keys_for_modifiers(mods: Modifiers) -> Vec<HeldKey> {
+    let mods = mods.resolve_primary();
     let mut keys = Vec::with_capacity(4);
     #[cfg(target_os = "macos")]
-    if mods.contains(Modifiers::COMMAND) || mods.contains(Modifiers::SUPER) {
+    if mods.contains(Modifiers::SUPER) {
         keys.push(HeldKey::Command);
     }
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    if mods.contains(Modifiers::COMMAND) || mods.contains(Modifiers::CONTROL) {
-        keys.push(HeldKey::Control);
-    }
-    #[cfg(target_os = "macos")]
     if mods.contains(Modifiers::CONTROL) {
         keys.push(HeldKey::Control);
     }
@@ -908,8 +938,7 @@ fn emit_mouse_edge(edge: MouseEdge) {
 /// with a held transition.
 #[cfg(target_os = "macos")]
 fn with_held_modifiers<R>(post: impl FnOnce(HeldModifiers) -> R) -> R {
-    let output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
-    post(output.modifiers())
+    with_held_output(|held| post(held.modifiers()))
 }
 
 /// Run `post` with the keys held chords keep down, under the lock that orders
@@ -917,10 +946,20 @@ fn with_held_modifiers<R>(post: impl FnOnce(HeldModifiers) -> R) -> R {
 ///
 /// A one-shot keystroke posted through this sees exactly which keys held
 /// chords own and never interleaves with a held transition.
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn with_held_output<R>(post: impl FnOnce(&HeldOutput) -> R) -> R {
     let output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
     post(&output)
+}
+
+/// Keep an existing owner in control of its trigger's release throughout a one-shot tap.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn with_unheld_trigger(trigger: KeyboardUsage, post: impl FnOnce(&HeldOutput)) {
+    with_held_output(|held| {
+        if !held.owns(HeldKey::key(trigger)) {
+            post(held);
+        }
+    });
 }
 
 /// Let the frontmost app's menus answer shortcuts the keyboard layout
@@ -1124,66 +1163,6 @@ pub fn action_device_path() -> Option<std::path::PathBuf> {
 /// value is arbitrary but distinctive ("OLGI"); real events carry `0` here.
 pub const SYNTHETIC_EVENT_USER_DATA: i64 = 0x4F4C_4749;
 
-/// Translate a platform-neutral USB HID keyboard usage to a Win32 virtual key.
-// Not `expect`: the lint fires in the `--lib` build and not in the `--test`
-// one, so an expectation is always unfulfilled for one of them.
-#[cfg_attr(
-    not(target_os = "windows"),
-    expect(clippy::allow_attributes, reason = "see above"),
-    allow(dead_code, reason = "called only by the Windows backend")
-)]
-fn hid_usage_to_windows(usage: u8) -> Option<u16> {
-    match usage {
-        0x04..=0x1d => Some(u16::from(b'A' + usage - 0x04)),
-        0x1e..=0x26 => Some(u16::from(b'1' + usage - 0x1e)),
-        0x27 => Some(u16::from(b'0')),
-        0x3a..=0x45 => Some(0x70 + u16::from(usage - 0x3a)),
-        0x68..=0x6f => Some(0x7c + u16::from(usage - 0x68)),
-        // windows::Key::for_usage preserves keypad Enter's extended prefix;
-        // VK_RETURN alone cannot distinguish it from the main Enter.
-        0x28 | 0x58 => Some(0x0d),
-        0x29 => Some(0x1b),
-        0x2a => Some(0x08),
-        0x2b => Some(0x09),
-        0x2c => Some(0x20),
-        0x2d => Some(0xbd),
-        0x2e => Some(0xbb),
-        0x2f => Some(0xdb),
-        0x30 => Some(0xdd),
-        0x31 => Some(0xdc),
-        0x33 => Some(0xba),
-        0x34 => Some(0xde),
-        0x35 => Some(0xc0),
-        0x36 => Some(0xbc),
-        0x37 => Some(0xbe),
-        0x38 => Some(0xbf),
-        0x46 => Some(0x2c),
-        0x49 => Some(0x2d),
-        0x4a => Some(0x24),
-        0x4b => Some(0x21),
-        0x4c => Some(0x2e),
-        0x4d => Some(0x23),
-        0x4e => Some(0x22),
-        0x4f => Some(0x27),
-        0x50 => Some(0x25),
-        0x51 => Some(0x28),
-        0x52 => Some(0x26),
-        // Keypad: VK_DIVIDE, VK_MULTIPLY, VK_SUBTRACT, VK_ADD.
-        0x54 => Some(0x6f),
-        0x55 => Some(0x6a),
-        0x56 => Some(0x6d),
-        0x57 => Some(0x6b),
-        // VK_NUMPAD1..VK_NUMPAD9, VK_NUMPAD0, VK_DECIMAL.
-        0x59..=0x61 => Some(0x61 + u16::from(usage - 0x59)),
-        0x62 => Some(0x60),
-        0x63 => Some(0x6e),
-        // WinUser.h's VK_OEM_NEC_EQUAL, "'=' key on numpad": Windows has no
-        // other virtual key for it.
-        0x67 => Some(0x92),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use openlogi_core::scroll::ScrollDelta;
@@ -1238,6 +1217,32 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     fn bare(label: &str) -> HeldChordKind {
         HeldChordKind::Modifiers(label.parse().expect("test modifier set must be valid"))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn sided_control_shares_only_its_own_output() {
+        let generic = bare("Ctrl");
+        let left = whole(&combo("left_ctrl"));
+        let right = whole(&combo("right_ctrl"));
+        for (first, last) in [(&generic, &left), (&left, &generic)] {
+            let mut output = HeldOutput::default();
+            assert_eq!(
+                output.transition(None, Some(first)).down,
+                [HeldKey::Control]
+            );
+            assert_eq!(
+                output.transition(None, Some(last)),
+                HoldTransition::default()
+            );
+            assert_eq!(output.transition(None, Some(&right)).down.len(), 1);
+            assert_eq!(
+                output.transition(Some(first), None),
+                HoldTransition::default()
+            );
+            assert_eq!(output.transition(Some(last), None).up, [HeldKey::Control]);
+            assert_eq!(output.transition(Some(&right), None).up.len(), 1);
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

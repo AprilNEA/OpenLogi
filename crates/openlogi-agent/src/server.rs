@@ -52,6 +52,7 @@ use tracing::{debug, info, warn};
 /// Shared handle to the agent's state, cloned per connection (and per request).
 #[derive(Clone)]
 pub struct AgentServer {
+    shortcut_generation: Arc<std::sync::atomic::AtomicU64>,
     pub orchestrator: Arc<Mutex<Orchestrator>>,
     pub shared: SharedHandles,
     /// Everything the GUI observes, answered from here rather than recomposed
@@ -97,6 +98,7 @@ impl AgentServer {
                 action_ring,
                 dispatcher,
                 ring_haptics,
+                shortcut_generation: Arc::default(),
                 backlight_overlay,
                 demand,
             },
@@ -179,6 +181,26 @@ fn saved_config_verdict(saved: &SavedConfig, revision: ConfigRevision) -> SavedC
               future off a dozen of them with `std::future::ready`"
 )]
 impl Agent for AgentServer {
+    async fn record_custom_shortcut(self, _: Context) -> openlogi_ipc::RecordedShortcut {
+        use openlogi_core::binding::shortcut_recording::RecordingError;
+        use std::sync::atomic::Ordering;
+
+        let generation = self.shortcut_generation;
+        let id = generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let (reply, result) = tokio::sync::oneshot::channel();
+        tokio::task::spawn_blocking(move || {
+            let active = || !reply.is_closed() && generation.load(Ordering::Acquire) == id;
+            let captured = openlogi_hook::shortcut::record(active);
+            let current = active();
+            let _ = reply.send(if current {
+                captured
+            } else {
+                Err(RecordingError::Cancelled)
+            });
+        });
+        result.await.unwrap_or(Err(RecordingError::Unavailable))
+    }
+
     async fn protocol_version(self, _: Context) -> u32 {
         PROTOCOL_VERSION
     }

@@ -46,6 +46,7 @@ objc2-core-graphics = { workspace = true, features = [
     "std",
     "CGDirectDisplay",
     "CGError",
+    "CGEvent",
     "CGEventSource",
     "CGEventTypes",
     "CGRemoteOperation",
@@ -63,6 +64,7 @@ objc2-foundation = { workspace = true, features = [
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

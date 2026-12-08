@@ -111,7 +111,9 @@ pub(super) fn press_combo(combo: &KeyCombo) {
         );
         return;
     };
-    press_key(&modifiers_to_keycodes(combo), key);
+    super::with_unheld_trigger(combo.key(), |held| {
+        tap_key(&modifiers_to_keycodes(combo), key, held);
+    });
 }
 
 /// Emit one edge for the physical keys whose ownership changed.
@@ -565,6 +567,7 @@ const KEY_CAPABILITIES: &[KeyCode] = &[
     KeyCode::KEY_KPENTER, KeyCode::KEY_KPDOT,      KeyCode::KEY_KPEQUAL,
     // Modifiers (KEY_LEFTMETA used by LockScreen Super+L and Hyprland Super+Ctrl+L)
     KeyCode::KEY_LEFTCTRL, KeyCode::KEY_LEFTSHIFT, KeyCode::KEY_LEFTALT, KeyCode::KEY_LEFTMETA,
+    KeyCode::KEY_RIGHTCTRL, KeyCode::KEY_RIGHTSHIFT, KeyCode::KEY_RIGHTALT, KeyCode::KEY_RIGHTMETA,
     // Function keys
     KeyCode::KEY_F1,  KeyCode::KEY_F2,  KeyCode::KEY_F3,  KeyCode::KEY_F4,
     KeyCode::KEY_F5,  KeyCode::KEY_F6,  KeyCode::KEY_F7,  KeyCode::KEY_F8,
@@ -646,11 +649,13 @@ fn rel_ev(axis: RelativeAxisCode, value: i32) -> InputEvent {
 /// kernel drops the repeated press, but the release would lift the held
 /// chord's modifier while that chord is still held (#2413).
 fn press_key(mods: &[KeyCode], key: KeyCode) {
-    super::with_held_output(|held| {
-        let mods = unheld_modifiers(mods, held);
-        emit(&key_phase_events(&mods, key, KeyPhase::Down));
-        emit(&key_phase_events(&mods, key, KeyPhase::Up));
-    });
+    super::with_held_output(|held| tap_key(mods, key, held));
+}
+
+fn tap_key(mods: &[KeyCode], key: KeyCode, held: &HeldOutput) {
+    let mods = unheld_modifiers(mods, held);
+    emit(&key_phase_events(&mods, key, KeyPhase::Down));
+    emit(&key_phase_events(&mods, key, KeyPhase::Up));
 }
 
 /// The keys of `mods` no held chord keeps down on the device.
@@ -785,7 +790,7 @@ pub(super) fn device_node() -> Option<std::path::PathBuf> {
 /// Order is canonical: Ctrl → Shift → Alt.
 fn modifiers_to_keycodes(combo: &openlogi_core::binding::KeyCombo) -> Vec<KeyCode> {
     let mut modifiers = Vec::new();
-    if combo.has_command() || combo.has_control() {
+    if combo.physical_keys().has_control() {
         modifiers.push(KeyCode::KEY_LEFTCTRL);
     }
     if combo.has_shift() {
@@ -818,6 +823,18 @@ fn held_keycode(key: HeldKey) -> Option<KeyCode> {
         }
     }
 }
+
+// USB keyboard usages E0–E7, in usage order.
+const SIDED_MODIFIERS: [KeyCode; 8] = [
+    KeyCode::KEY_LEFTCTRL,
+    KeyCode::KEY_LEFTSHIFT,
+    KeyCode::KEY_LEFTALT,
+    KeyCode::KEY_LEFTMETA,
+    KeyCode::KEY_RIGHTCTRL,
+    KeyCode::KEY_RIGHTSHIFT,
+    KeyCode::KEY_RIGHTALT,
+    KeyCode::KEY_RIGHTMETA,
+];
 
 /// Map a platform-neutral USB HID keyboard usage to evdev.
 fn hid_usage_to_linux(usage: u8) -> Option<KeyCode> {
@@ -915,6 +932,7 @@ fn hid_usage_to_linux(usage: u8) -> Option<KeyCode> {
         0x50 => Some(KeyCode::KEY_LEFT),
         0x51 => Some(KeyCode::KEY_DOWN),
         0x52 => Some(KeyCode::KEY_UP),
+        0xe0..=0xe7 => Some(SIDED_MODIFIERS[usize::from(usage - 0xe0)]),
         _ => hid_keypad_usage_to_linux(usage),
     }
 }

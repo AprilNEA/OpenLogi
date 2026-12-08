@@ -1,0 +1,14 @@
+id: core-physical-shortcut-modifiers
+language: rust
+severity: error
+message: Resolve portable Cmd through KeyCombo::physical_keys or Modifiers::resolve_primary.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/binding/modifiers.rs
+rule:
+  any:
+    - pattern: $CHORD.has_command() || $CHORD.has_super()
+    - pattern: $CHORD.has_command() || $CHORD.has_control()
+    - pattern: $MODS.contains(Modifiers::COMMAND) || $MODS.contains(Modifiers::SUPER)
+    - pattern: $MODS.contains(Modifiers::COMMAND) || $MODS.contains(Modifiers::CONTROL)

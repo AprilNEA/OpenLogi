@@ -16,6 +16,25 @@ const PAD: CGEventFlags = CGEventFlags::CGEventFlagNumericPad;
 const LEFT_ARROW: u16 = 0x7b;
 const RIGHT_ARROW: u16 = 0x7c;
 
+#[test]
+fn tapping_a_held_modifier_leaves_its_release_to_its_owner() {
+    let keyboard = virtual_keyboard::FakeVirtualKeyboard::install();
+    let hold = crate::press_hold_modifier("Ctrl".parse().unwrap());
+    let left = parse_shortcut("left_ctrl");
+    let reports = keyboard.hid_report_count();
+    clear_posted_cg_events();
+    super::press_combo(&left);
+    assert!(take_posted_cg_events().is_empty());
+    assert_eq!(keyboard.hid_report_count(), reports);
+
+    super::press_combo(&parse_shortcut("right_ctrl"));
+    assert!(keyboard.hid_report_count() > reports);
+    drop(hold);
+    let reports = keyboard.hid_report_count();
+    super::press_combo(&left);
+    assert!(keyboard.hid_report_count() > reports);
+}
+
 /// Reverting `macos.rs` `post_key`'s `needs_arrow_flags` guard restores the bug:
 /// ⌃←/⌃→ go through the installed virtual HID keyboard and lose arrow flags.
 #[test]
@@ -124,6 +143,21 @@ fn held_edges_carry_the_aggregate_modifier_state() {
     assert!(flags.contains(CGEventFlags::CGEventFlagControl));
 }
 
+#[test]
+fn releasing_left_control_preserves_right_controls_flags() {
+    let right = HeldKey::key(KeyboardUsage::try_new(0xe4).unwrap());
+    let mut modifiers = HeldModifiers::default();
+    for key in [HeldKey::Control, right] {
+        held_key_event(key, KeyPhase::Down, &mut modifiers).unwrap();
+    }
+    let (_, flags) = held_key_event(HeldKey::Control, KeyPhase::Up, &mut modifiers).unwrap();
+    assert!(flags.contains(CONTROL));
+    assert_eq!(super::macos_modifier_down(0xe4, flags), Some(true));
+    assert_eq!(super::macos_modifier_down(0xe0, flags), Some(false));
+    let (_, flags) = held_key_event(right, KeyPhase::Up, &mut modifiers).unwrap();
+    assert!(!flags.contains(CONTROL));
+}
+
 /// A key-down with no key-up leaves its key logically down, and an event
 /// that inherits a held modifier types a shortcut instead of text.
 #[test]
@@ -154,7 +188,7 @@ fn typed_text_skips_a_key_a_held_chord_keeps_down() {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(usage, TYPED_TEXT_KEYS[0]);
-    let key = typed_text_key();
+    let key = typed_text_key(HeldModifiers::default());
     HELD_KEY_PRESSES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

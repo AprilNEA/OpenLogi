@@ -122,6 +122,10 @@ pub enum ActionRingIcon {
     Channel2,
     /// Easy-Switch channel 3 glyph.
     Channel3,
+    /// Lucide type glyph.
+    Type,
+    /// Two stacked layers.
+    Layers2,
 }
 
 impl ActionRingIcon {
@@ -189,11 +193,13 @@ impl ActionRingIcon {
             Self::Channel1 => "action-icons/square-1.svg",
             Self::Channel2 => "action-icons/square-2.svg",
             Self::Channel3 => "action-icons/square-3.svg",
+            Self::Type => "action-icons/type.svg",
+            Self::Layers2 => "action-icons/layers-2.svg",
         }
     }
 
     /// Every icon offered by the Actions Ring editor.
-    pub const ALL: [Self; 57] = [
+    pub const ALL: [Self; 59] = [
         Self::Pointer,
         Self::Mouse,
         Self::Copy,
@@ -251,6 +257,8 @@ impl ActionRingIcon {
         Self::Channel1,
         Self::Channel2,
         Self::Channel3,
+        Self::Type,
+        Self::Layers2,
     ];
 
     /// Stable catalog key used as this icon's accessible label.
@@ -312,6 +320,8 @@ impl ActionRingIcon {
             Self::Channel1 => "actions.easy_switch_channel_1",
             Self::Channel2 => "actions.easy_switch_channel_2",
             Self::Channel3 => "actions.easy_switch_channel_3",
+            Self::Type => "actions.type_text_heading",
+            Self::Layers2 => "actions.run_applescript_heading",
         }
     }
 }
@@ -330,13 +340,14 @@ macro_rules! derive_action_icon {
                     $( Action::$variant => Self::$icon, )*
                     Action::SetDpiPreset(_) => Self::Gauge,
                     Action::CustomShortcut(_)
-                    | Action::TypeText(_)
                     | Action::Workflow(_)
                     | Action::HoldShortcut(_)
                     | Action::TapKeyHoldingModifiers(_)
                     | Action::HoldModifier(_) => Self::Keyboard,
-                    Action::RunAppleScript(_) | Action::RunShellCommand(_) => Self::Terminal,
-                    Action::OpenApplication(_) => Self::Applications,
+                    Action::RunShellCommand(_) => Self::Terminal,
+                    Action::OpenApplication(_) => Self::for_action(&Action::UnboundOpenApplication),
+                    Action::TypeText(_) => Self::for_action(&Action::UnboundTypeText),
+                    Action::RunAppleScript(_) => Self::for_action(&Action::UnboundRunAppleScript),
                 }
             }
         }

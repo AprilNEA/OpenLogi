@@ -22,7 +22,8 @@ use std::ptr::NonNull;
 
 use objc2_core_foundation::{CFData, CFRetained, CFString, CFType};
 
-use super::main_thread::on_main;
+use super::{keycode::hid_usage_to_macos, main_thread::on_main};
+use openlogi_core::binding::{KeyboardUsage, Modifiers};
 
 // HIToolbox and CarbonCore have no objc2 bindings: `objc2-carbon` skips
 // HIToolbox and `objc2-core-services` skips CarbonCore.
@@ -68,6 +69,18 @@ pub(super) fn layout_key(target: char, command: bool) -> Option<u16> {
     current_layout()?.key_for(target, command)
 }
 
+/// The shortcut trigger that playback will send at the recorded position.
+#[must_use]
+pub fn macos_recorded_usage(
+    physical: KeyboardUsage,
+    modifiers: Modifiers,
+) -> Option<KeyboardUsage> {
+    if physical.ascii_char().is_none() {
+        return Some(physical);
+    }
+    current_layout()?.recorded_usage(physical, modifiers.contains(Modifiers::SUPER))
+}
+
 /// A keyboard layout's `uchr` data and the hardware keyboard type it is
 /// translated for.
 struct Layout {
@@ -76,6 +89,18 @@ struct Layout {
 }
 
 impl Layout {
+    fn recorded_usage(&self, physical: KeyboardUsage, command: bool) -> Option<KeyboardUsage> {
+        let vk = hid_usage_to_macos(physical.code())?;
+        let character = self.types(vk, if command { MOD_COMMAND } else { 0 });
+        // Some layout keys type a character outside the shortcut vocabulary. Their
+        // ANSI position is usable only if playback actually returns to that key.
+        let trigger = KeyboardUsage::typing_keys()
+            .find(|key| key.ascii_char() == character)
+            .unwrap_or(physical);
+        let replay = super::resolve_key(trigger, command, |ch, cmd| self.key_for(ch, cmd));
+        (replay == Some(vk)).then_some(trigger)
+    }
+
     fn key_for(&self, target: char, command: bool) -> Option<u16> {
         let modifiers = if command { MOD_COMMAND } else { 0 };
         typing_keys().find(|&vk| self.types(vk, modifiers) == Some(target))
@@ -118,6 +143,10 @@ pub(super) fn typing_keys() -> impl Iterator<Item = u16> {
 
 /// Read the active layout on the main thread.
 fn current_layout() -> Option<Layout> {
+    #[cfg(test)]
+    if let Some(id) = tests::INPUT_SOURCE.get() {
+        return Some(tests::installed(id));
+    }
     on_main("keyboard layout", |_| read_current_layout()).flatten()
 }
 
@@ -149,6 +178,7 @@ fn layout_data(source: &CFType) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::sync::{Mutex, PoisonError};
 
     use objc2_core_foundation::CFArray;
@@ -171,9 +201,13 @@ mod tests {
     /// race HIToolbox's lazy setup.
     static TIS: Mutex<()> = Mutex::new(());
 
+    thread_local! {
+        pub(super) static INPUT_SOURCE: Cell<Option<&'static str>> = const { Cell::new(None) };
+    }
+
     /// A layout that ships with every macOS, by input-source ID. The ID's
     /// case has varied across releases, so it is matched without it.
-    fn installed(id: &str) -> Layout {
+    pub(super) fn installed(id: &str) -> Layout {
         let _tis = TIS.lock().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: a Create-rule function; null properties list every source.
         let sources = unsafe { TISCreateInputSourceList(std::ptr::null(), true) }
@@ -209,6 +243,32 @@ mod tests {
     }
 
     #[test]
+    fn recording_command_a_on_azerty_replays_the_recorded_position() {
+        use openlogi_core::binding::shortcut_recording::{KeyEdge, PhysicalKey, ShortcutRecording};
+        let layout = installed("com.apple.keylayout.French");
+        let recorded_vk = 0x0c;
+        let position = super::super::macos_to_hid_usage(recorded_vk).unwrap();
+        let mut recording = ShortcutRecording::default();
+        let mut feed = |code, edge| {
+            recording.handle_with_layout(
+                PhysicalKey::Usage(KeyboardUsage::try_new(code).unwrap()),
+                edge,
+                |key, mods| layout.recorded_usage(key, mods.contains(Modifiers::SUPER)),
+            )
+        };
+        assert_eq!(feed(0xe3, KeyEdge::Down), None);
+        assert_eq!(feed(position, KeyEdge::Down), None);
+        assert_eq!(feed(0xe3, KeyEdge::Up), None);
+        let combo = feed(position, KeyEdge::Up).unwrap().unwrap();
+        assert_eq!(combo, "Super+A".parse().unwrap());
+        assert_eq!(
+            super::super::resolve_key(combo.key(), combo.has_super(), |ch, cmd| layout
+                .key_for(ch, cmd)),
+            Some(recorded_vk)
+        );
+    }
+
+    #[test]
     fn a_character_behind_shift_has_no_key() {
         // AZERTY types 3 only with Shift, and a shortcut must not gain one.
         let french = installed("com.apple.keylayout.French");
@@ -233,5 +293,46 @@ mod tests {
         let dvorak = installed("com.apple.keylayout.DVORAK-QWERTYCMD");
         assert_eq!(dvorak.key_for('s', true), Some(0x01));
         assert_eq!(dvorak.key_for('s', false), Some(0x29));
+    }
+
+    #[test]
+    fn dvorak_command_shortcut_respects_the_held_physical_key() {
+        use super::super::{
+            clear_posted_cg_events, press_combo, take_posted_cg_events, virtual_keyboard,
+        };
+        use crate::press_hold;
+        use openlogi_core::binding::HeldKeys;
+
+        let _keyboard = virtual_keyboard::lock_test_keyboard();
+        let edges = || {
+            take_posted_cg_events()
+                .into_iter()
+                .map(|edge| (edge.keycode, edge.down))
+                .collect::<Vec<_>>()
+        };
+        INPUT_SOURCE.set(Some("com.apple.keylayout.DVORAK-QWERTYCMD"));
+        clear_posted_cg_events();
+        let hold = press_hold(&"S".parse().unwrap(), HeldKeys::WholeChord);
+        press_combo(&"Cmd+S".parse().unwrap());
+        let sent = edges();
+        press_combo(&"Cmd+;".parse().unwrap());
+        let blocked = edges();
+        drop(hold);
+        INPUT_SOURCE.set(None);
+
+        // Dvorak S is at 0x29. The Command layer taps S at 0x01 independently.
+        assert_eq!(
+            sent,
+            [
+                (0x29, true),
+                (0x37, true),
+                (0x01, true),
+                (0x01, false),
+                (0x37, false)
+            ]
+        );
+        // Command-semicolon targets the held 0x29. Only the owner may release it.
+        assert!(blocked.is_empty());
+        assert_eq!(edges(), [(0x29, false)]);
     }
 }
