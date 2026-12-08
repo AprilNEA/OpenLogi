@@ -31,7 +31,7 @@ use super::{
 };
 use crate::event_monitor::SharedEventMonitor;
 use crate::flow::FlowInput;
-use crate::wheel_zoom::{self, StepPace, ZoomStep};
+use crate::wheel_zoom::{self, StepPace, WheelKeys, ZoomStep};
 pub(crate) use diverted::DivertedButtons;
 
 /// The button maps and HID++ capture observations the OS-hook callback reads,
@@ -414,6 +414,8 @@ thread_local! {
     /// matching key-up ends the lifecycle. A button's repeated press is the
     /// opposite, a lost release, which is why keys stay out of `PRESSES`.
     static HELD_KEYS: RefCell<HashSet<u16>> = RefCell::new(HashSet::new());
+    /// The pace of the zoom steps native wheel notches make.
+    static ZOOM_PACE: RefCell<StepPace> = RefCell::new(StepPace::default());
 }
 
 /// Whether a button event's physical source may be remapped/suppressed.
@@ -434,26 +436,61 @@ fn button_source_may_remap(device: Option<&EventDevice>) -> bool {
     }
 }
 
-/// The zoom step a native wheel tick makes instead of scrolling, while the
-/// selected device's wheel zoom is engaged. A native tick is one notch, and
-/// its sign already includes the device's inversion and natural scrolling.
-fn wheel_zoom_step(hooks: &SharedHookMaps, delta: ScrollDelta) -> Option<ZoomStep> {
-    let y = delta.y();
-    if y == 0.0 {
-        return None;
-    }
-    let zoom = wheel_zoom::engaged(hooks.try_read().ok()?.wheel_zoom)?;
-    Some(ZoomStep::of_notch(zoom, y > 0.0))
+/// What the OS hook does with a native wheel tick from a mouse it may
+/// intercept.
+#[derive(Debug, PartialEq)]
+enum WheelTick {
+    /// Zoom one step instead of scrolling.
+    Zoom(ZoomStep),
+    /// Hand the tick to the smooth-scroll worker.
+    Smooth,
+    /// Let the native tick through.
+    Native,
 }
 
-/// Whether a modifier that turns the wheel into a command (Command, Control
-/// or Option) is held. Apps zoom or step per notch under one, so smoothing
-/// would split a notch into a stream they count as several; the native tick
-/// passes through instead, unless Accessibility Zoom claims the keys: the
-/// smoothed stream is posted as its zoom. Shift alone keeps smoothing: it
-/// only turns the scroll sideways.
-fn wheel_command_held(held: KeyModifiers) -> bool {
-    held.command || held.control || held.option
+/// What a native tick of `delta` does under `keys`, with the selected
+/// device's `zoom`. A native tick is one notch, and its sign already includes
+/// the device's inversion and natural scrolling.
+///
+/// Apps zoom or step per notch under Command, Control or Option, so smoothing
+/// would split a notch into a stream they count as several; the tick stays
+/// native unless Accessibility Zoom claims the keys and posts the smoothed
+/// stream as its zoom. Shift alone keeps smoothing: it only turns the scroll
+/// sideways.
+fn wheel_tick(zoom: Option<WheelZoomParams>, keys: WheelKeys, delta: ScrollDelta) -> WheelTick {
+    let y = delta.y();
+    if y != 0.0
+        && let Some(zoom) = wheel_zoom::engaged(zoom, keys)
+    {
+        return WheelTick::Zoom(ZoomStep::of_notch(zoom, y > 0.0));
+    }
+    let KeyModifiers {
+        control,
+        option,
+        command,
+        ..
+    } = keys.held;
+    if (control || option || command) && !keys.accessibility_zoom {
+        WheelTick::Native
+    } else {
+        WheelTick::Smooth
+    }
+}
+
+/// Queue `step` for the action worker if `pace` admits it at `now`, the
+/// notch's arrival: paced by the worker instead, notches that came apart
+/// while it was busy would merge into one step. A dropped step still
+/// swallows its notch.
+fn queue_zoom_step(
+    tx: &mpsc::SyncSender<QueuedAction>,
+    pace: &mut StepPace,
+    step: ZoomStep,
+    now: Instant,
+) -> EventDisposition {
+    if !pace.admit(now) {
+        return EventDisposition::Suppress;
+    }
+    queued_event_disposition(try_queue_action(tx, QueuedAction::Zoom(step)))
 }
 
 /// Whether a wheel event may be replaced by host-side smooth output.
@@ -481,18 +518,13 @@ fn spawn_action_worker(dispatcher: ActionDispatcher) -> mpsc::SyncSender<QueuedA
     let _ = thread::Builder::new()
         .name("openlogi-action".into())
         .spawn(move || {
-            let mut zoom_pace = StepPace::default();
             while let Ok(queued) = rx.recv() {
                 match queued {
                     QueuedAction::Bound(action, target, control) => {
                         log_bound_action(&control, &action);
                         dispatcher.executor.dispatch_to(&action, None, target);
                     }
-                    QueuedAction::Zoom(step) => {
-                        if zoom_pace.admit(Instant::now()) {
-                            step.tap();
-                        }
-                    }
+                    QueuedAction::Zoom(step) => step.tap(),
                 }
             }
         });
@@ -825,18 +857,24 @@ pub fn start(
                     // ticks. A native horizontal tick therefore comes from
                     // another source, such as a touchpad pan or RDP input
                     // (#2242, #1708), which the hook cannot attribute.
-                    if scroll_source_may_intercept(from_trackpad, device.as_ref()) {
-                        if let Some(step) = wheel_zoom_step(&hooks, delta) {
-                            let queued = try_queue_action(&action_tx, QueuedAction::Zoom(step));
-                            return queued_event_disposition(queued);
-                        }
-                        if !wheel_command_held(openlogi_hook::held_modifiers())
-                            || wheel_zoom::accessibility_zoom_engaged()
-                        {
-                            return queued_event_disposition(scroll.try_hook_scroll(delta));
-                        }
+                    if !scroll_source_may_intercept(from_trackpad, device.as_ref()) {
+                        return EventDisposition::PassThrough;
                     }
-                    EventDisposition::PassThrough
+                    let zoom = hooks.try_read().ok().and_then(|maps| maps.wheel_zoom);
+                    match wheel_tick(zoom, WheelKeys::now(), delta) {
+                        WheelTick::Zoom(step) => {
+                            // A smoothed scroll from before the modifier went
+                            // down would keep scrolling under the zoom.
+                            scroll.cancel_hooks();
+                            ZOOM_PACE.with_borrow_mut(|pace| {
+                                queue_zoom_step(&action_tx, pace, step, Instant::now())
+                            })
+                        }
+                        WheelTick::Smooth => {
+                            queued_event_disposition(scroll.try_hook_scroll(delta))
+                        }
+                        WheelTick::Native => EventDisposition::PassThrough,
+                    }
                 }
             }
         }

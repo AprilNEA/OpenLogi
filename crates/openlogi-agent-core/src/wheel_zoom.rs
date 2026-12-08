@@ -1,13 +1,13 @@
 //! Zoom with a held modifier and the main wheel ([`WheelZoomParams`]): each
 //! notch sends the front app's Zoom In or Zoom Out shortcut instead of
 //! scrolling. Two paths reach here — the HID++ capture session for a diverted
-//! wheel, and the OS hook's action worker for a native one — and both take
-//! every decision from this module.
+//! wheel, and the OS hook for a native one — and both take every decision
+//! from this module.
 
 use std::time::{Duration, Instant};
 
 use openlogi_core::binding::KeyCombo;
-use openlogi_core::config::WheelZoomParams;
+use openlogi_core::config::{KeyModifiers, WheelZoomParams};
 use tracing::warn;
 
 /// The shortest time between two zoom steps. A ratchet notch never comes
@@ -54,26 +54,36 @@ impl ZoomStep {
     }
 }
 
-/// `params` while the wheel zooms right now, `None` while it scrolls: wheel
-/// zoom is on and its modifier is held alone, and macOS Accessibility Zoom
-/// does not claim the same modifiers for its own scroll gesture.
-pub(crate) fn engaged(params: Option<WheelZoomParams>) -> Option<WheelZoomParams> {
-    params.filter(|params| {
-        params.engaged_by(openlogi_hook::held_modifiers()) && !accessibility_zoom_engaged()
-    })
+/// The keys that decide what a main-wheel notch does.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WheelKeys {
+    pub(crate) held: KeyModifiers,
+    /// macOS Accessibility Zoom's scroll gesture claims `held`.
+    pub(crate) accessibility_zoom: bool,
 }
 
-/// Whether macOS Accessibility Zoom's scroll gesture claims the keys held
-/// right now.
-pub(crate) fn accessibility_zoom_engaged() -> bool {
-    cfg_select! {
-        target_os = "macos" => { openlogi_inject::zoom_gesture_engaged() }
-        _ => { false }
+impl WheelKeys {
+    /// The keys held right now.
+    pub(crate) fn now() -> Self {
+        Self {
+            held: openlogi_hook::held_modifiers(),
+            accessibility_zoom: cfg_select! {
+                target_os = "macos" => { openlogi_inject::zoom_gesture_engaged() }
+                _ => { false }
+            },
+        }
     }
 }
 
+/// `params` while `keys` make the wheel zoom, `None` while it scrolls: wheel
+/// zoom is on and its modifier is held alone, and Accessibility Zoom does not
+/// claim the same modifiers for its own scroll gesture.
+pub(crate) fn engaged(params: Option<WheelZoomParams>, keys: WheelKeys) -> Option<WheelZoomParams> {
+    params.filter(|params| params.engaged_by(keys.held) && !keys.accessibility_zoom)
+}
+
 /// Admits a zoom step at most every [`MIN_STEP_INTERVAL`]; each path that
-/// taps steps owns one.
+/// zooms owns one.
 #[derive(Debug, Default)]
 pub(crate) struct StepPace {
     last: Option<Instant>,

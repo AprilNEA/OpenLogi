@@ -20,7 +20,7 @@ use super::GestureOutputs;
 use crate::capture_plan::DispatchPlan;
 use crate::runtime::hook::SharedHookMaps;
 use crate::runtime::{HidppSessionId, PointerPress, PressToken};
-use crate::wheel_zoom::{self, StepPace, ZoomStep};
+use crate::wheel_zoom::{self, StepPace, WheelKeys, ZoomStep};
 
 /// Effective thumb-wheel configuration whose continuity is tied to one
 /// dispatch plan. A binding or sensitivity update clears accumulated state
@@ -304,7 +304,7 @@ impl InputDispatcher {
     ) {
         let natural = openlogi_inject::natural_scrolling();
         let notches = self.zoom_notches.entry(session.clone()).or_default();
-        let Some(zoom) = wheel_zoom::engaged(plan.wheel_zoom) else {
+        let Some(zoom) = wheel_zoom::engaged(plan.wheel_zoom, WheelKeys::now()) else {
             notches.reset();
             self.outputs.post_main_wheel_scroll(
                 session,
