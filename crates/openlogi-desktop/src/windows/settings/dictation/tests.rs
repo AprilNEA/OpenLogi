@@ -283,7 +283,7 @@ fn a_draft_is_dropped_when_another_device_is_selected(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     let (view, cx) = card(Some(configured()), |_| {}, cx);
     add_chrome(&view, cx);
-    select(cx, "unit:0ther", DeviceKind::Mouse, Some(haptic_mouse()));
+    select(cx, "unit:other", DeviceKind::Mouse, Some(haptic_mouse()));
     assert!(cx.debug_bounds("dictation-draft").is_none());
     view.read_with(cx, |view, _| assert!(!view.is_recording("chrome.exe")));
     cx.simulate_keystrokes("ctrl-e");
