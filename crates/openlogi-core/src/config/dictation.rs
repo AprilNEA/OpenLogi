@@ -365,6 +365,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::AppPlatform;
 
     const MOUSE: &str = "serial:mouse";
     const HAPTIC: ButtonId = ButtonId::HapticPanel;
@@ -550,38 +551,54 @@ mod tests {
         assert_eq!(at(&config, CLAUDE, HAPTIC), None);
     }
 
+    /// `claude.exe` as each platform's foreground application identifier:
+    /// macOS and Linux report the path it runs from, Windows a lower-cased
+    /// path in any directory, which the alias names by `exe:` file name.
+    const MACOS_CLAUDE: &str = "/Applications/Claude.app/Contents/MacOS/claude.exe";
+    const LINUX_CLAUDE: &str = "/opt/claude/claude.exe";
+    const WINDOWS_CLAUDE: &str = r"c:\apps\claude.exe";
+
     #[test]
     fn dictation_alias_other_buttons_boundary() {
-        // The alias follows the application from any directory, and its
-        // profile binds another button too.
-        let mut config: Config =
-            toml::from_str("schema_version = 9\n[apps.claude]\nwindows = [\"exe:claude.exe\"]\n")
-                .expect("an alias");
+        // The alias names the application on every platform, and its profile
+        // binds another button too.
+        let mut config: Config = toml::from_str(&format!(
+            "schema_version = 9\n[apps.claude]\nmacos = [{MACOS_CLAUDE:?}]\nlinux = [{LINUX_CLAUDE:?}]\nwindows = [\"exe:claude.exe\"]\n"
+        ))
+        .expect("an alias");
         config.set_per_app_binding(MOUSE, "app:claude", ButtonId::Forward, Some(Action::Copy));
         config.set_per_app_binding(MOUSE, "app:claude", HAPTIC, Some(Action::Undo));
+        let foreground = match AppPlatform::CURRENT {
+            AppPlatform::MacOs => MACOS_CLAUDE,
+            AppPlatform::Linux => LINUX_CLAUDE,
+            AppPlatform::Windows => WINDOWS_CLAUDE,
+        };
         let running = |config: &Config| {
             config
-                .effective_bindings(MOUSE, Some(r"c:\apps\claude.exe"))
+                .effective_bindings(MOUSE, Some(foreground))
                 .into_iter()
                 .map(|(button, binding)| (button, binding.click_action()))
                 .collect::<Vec<_>>()
         };
-        let before = running(&config);
+        assert_eq!(
+            running(&config),
+            [(ButtonId::Forward, Action::Copy), (HAPTIC, Action::Undo)]
+        );
         set(&mut config, toggle(vec![app("claude.exe", "Ctrl+D", true)]));
-        // Only Windows reads the alias's Windows identifiers.
-        if cfg!(target_os = "windows") {
-            assert_eq!(
-                running(&config),
-                [(ButtonId::Forward, Action::Copy), (HAPTIC, key("Ctrl+D"))]
-            );
-            assert_eq!(
-                at(&config, CLAUDE, HAPTIC),
-                None,
-                "no profile shadows the alias"
-            );
-        }
+        assert_eq!(
+            running(&config),
+            [(ButtonId::Forward, Action::Copy), (HAPTIC, key("Ctrl+D"))]
+        );
+        assert_eq!(
+            at(&config, CLAUDE, HAPTIC),
+            None,
+            "no profile shadows the alias"
+        );
         set(&mut config, toggle(Vec::new()));
-        assert_eq!(running(&config), before);
+        assert_eq!(
+            running(&config),
+            [(ButtonId::Forward, Action::Copy), (HAPTIC, Action::Undo)]
+        );
         assert_eq!(
             config.app_profiles(MOUSE).collect::<Vec<_>>(),
             ["app:claude"]
@@ -590,10 +607,11 @@ mod tests {
 
     #[test]
     fn two_applications_under_one_profile_are_refused_and_change_nothing() {
-        // One alias lists both executables, so both run under `app:claude`.
-        let mut config: Config = toml::from_str(
-            "schema_version = 9\n[apps.claude]\nwindows = [\"exe:claude.exe\", \"exe:claude-dev.exe\"]\n",
-        )
+        // One alias lists both executables on every platform, so both run
+        // under `app:claude`.
+        let mut config: Config = toml::from_str(&format!(
+            "schema_version = 9\n[apps.claude]\nmacos = [{MACOS_CLAUDE:?}, \"/Applications/Claude Dev.app/Contents/MacOS/claude-dev.exe\"]\nlinux = [{LINUX_CLAUDE:?}, \"/opt/claude/claude-dev.exe\"]\nwindows = [\"exe:claude.exe\", \"exe:claude-dev.exe\"]\n"
+        ))
         .expect("an alias");
         config.set_per_app_binding(MOUSE, "app:claude", HAPTIC, Some(Action::Undo));
         let before = toml::to_string(&config).expect("serialize");
@@ -604,17 +622,14 @@ mod tests {
                 app("claude-dev.exe", "Ctrl+E", true),
             ]),
         );
-        // Only Windows reads the alias's Windows identifiers.
-        if cfg!(target_os = "windows") {
-            assert_eq!(
-                refused,
-                Err(DictationError::SharedProfile(
-                    "claude.exe".into(),
-                    "app:claude".into()
-                ))
-            );
-            assert_eq!(toml::to_string(&config).expect("serialize"), before);
-        }
+        assert_eq!(
+            refused,
+            Err(DictationError::SharedProfile(
+                "claude.exe".into(),
+                "app:claude".into()
+            ))
+        );
+        assert_eq!(toml::to_string(&config).expect("serialize"), before);
     }
 
     #[test]
