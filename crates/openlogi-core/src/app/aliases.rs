@@ -367,8 +367,6 @@ impl AppAliases {
         key.starts_with(PROFILE_KEY_PREFIX) && self.for_profile_key(key).is_none()
     }
 
-    /// The alias that lists `identifier` for `platform`. Validation makes it
-    /// unique.
     /// The aliases that list, for `platform`, an identifier naming the
     /// executable file `exe` (lower case): its path or its `exe:` key.
     pub(crate) fn claiming_executable<'a>(
@@ -385,6 +383,8 @@ impl AppAliases {
         })
     }
 
+    /// The alias that lists `identifier` for `platform`. Validation makes it
+    /// unique.
     pub(crate) fn claiming(
         &self,
         platform: AppPlatform,
