@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use openlogi_core::binding::{
     Action, Binding, ButtonId, GestureDirection, SwipeAccumulator, default_binding,
 };
-use openlogi_core::config::KeyTrigger;
+use openlogi_core::config::{KeyModifiers, KeyTrigger, WheelZoomParams};
+use openlogi_core::scroll::ScrollDelta;
 use openlogi_hid::DeviceRoute;
 use openlogi_hook::{
     EventDevice, EventDisposition, Hook, HookEvent, KeyEvent, MouseEvent, source_is_remappable,
@@ -30,6 +31,7 @@ use super::{
 };
 use crate::event_monitor::SharedEventMonitor;
 use crate::flow::FlowInput;
+use crate::wheel_zoom::{self, StepPace, ZoomStep};
 pub(crate) use diverted::DivertedButtons;
 
 /// The button maps and HID++ capture observations the OS-hook callback reads,
@@ -61,6 +63,9 @@ pub struct HookMaps {
     /// Devices with a G-Shift button held, set by HID++ capture. Survives map
     /// rebuilds like `diverted_buttons`.
     pub(crate) shift_held: BTreeSet<String>,
+    /// The selected device's wheel zoom (see [`crate::wheel_zoom`]), `None`
+    /// while it is off.
+    pub(crate) wheel_zoom: Option<WheelZoomParams>,
 }
 
 impl HookMaps {
@@ -429,6 +434,28 @@ fn button_source_may_remap(device: Option<&EventDevice>) -> bool {
     }
 }
 
+/// The zoom step a native wheel tick makes instead of scrolling, while the
+/// selected device's wheel zoom is engaged. A native tick is one notch, and
+/// its sign already includes the device's inversion and natural scrolling.
+fn wheel_zoom_step(hooks: &SharedHookMaps, delta: ScrollDelta) -> Option<ZoomStep> {
+    let y = delta.y();
+    if y == 0.0 {
+        return None;
+    }
+    let zoom = wheel_zoom::engaged(hooks.try_read().ok()?.wheel_zoom)?;
+    Some(ZoomStep::of_notch(zoom, y > 0.0))
+}
+
+/// Whether a modifier that turns the wheel into a command (Command, Control
+/// or Option) is held. Apps zoom or step per notch under one, so smoothing
+/// would split a notch into a stream they count as several; the native tick
+/// passes through instead, unless Accessibility Zoom claims the keys: the
+/// smoothed stream is posted as its zoom. Shift alone keeps smoothing: it
+/// only turns the scroll sideways.
+fn wheel_command_held(held: KeyModifiers) -> bool {
+    held.command || held.control || held.option
+}
+
 /// Whether a wheel event may be replaced by host-side smooth output.
 ///
 /// Native trackpad/pixel gestures always stay untouched. macOS additionally
@@ -439,33 +466,44 @@ fn scroll_source_may_intercept(from_trackpad: bool, device: Option<&EventDevice>
     !from_trackpad && button_source_may_remap(device)
 }
 
-/// Off-thread worker for bound actions so the tap callback never injects input
-/// or writes a log line. The control is carried only for that log line.
-type QueuedAction = (Action, ActionDispatchTarget, PressControl);
+/// Work for the off-thread worker, so the tap callback never injects input
+/// or writes a log line.
+#[derive(Debug, PartialEq)]
+enum QueuedAction {
+    /// A bound action. The control is carried only for the log line.
+    Bound(Action, ActionDispatchTarget, PressControl),
+    /// One wheel-zoom step.
+    Zoom(ZoomStep),
+}
 
 fn spawn_action_worker(dispatcher: ActionDispatcher) -> mpsc::SyncSender<QueuedAction> {
     let (tx, rx) = mpsc::sync_channel::<QueuedAction>(64);
     let _ = thread::Builder::new()
         .name("openlogi-action".into())
         .spawn(move || {
-            while let Ok((action, target, control)) = rx.recv() {
-                log_bound_action(&control, &action);
-                dispatcher.executor.dispatch_to(&action, None, target);
+            let mut zoom_pace = StepPace::default();
+            while let Ok(queued) = rx.recv() {
+                match queued {
+                    QueuedAction::Bound(action, target, control) => {
+                        log_bound_action(&control, &action);
+                        dispatcher.executor.dispatch_to(&action, None, target);
+                    }
+                    QueuedAction::Zoom(step) => {
+                        if zoom_pace.admit(Instant::now()) {
+                            step.tap();
+                        }
+                    }
+                }
             }
         });
     tx
 }
 
-/// Queue a bound action without blocking the tap callback. Returns `false` if
-/// the queue is full (caller should fail open and pass the physical event).
-fn try_queue_action(
-    tx: &mpsc::SyncSender<QueuedAction>,
-    action: Action,
-    target: ActionDispatchTarget,
-    control: PressControl,
-) -> bool {
-    if tx.try_send((action, target, control)).is_err() {
-        warn!("action queue full — dropping bound action to keep the input hook live");
+/// Queue work without blocking the tap callback. Returns `false` if the queue
+/// is full (caller should fail open and pass the physical event).
+fn try_queue_action(tx: &mpsc::SyncSender<QueuedAction>, queued: QueuedAction) -> bool {
+    if tx.try_send(queued).is_err() {
+        warn!("action queue full — dropping queued work to keep the input hook live");
         false
     } else {
         true
@@ -716,7 +754,10 @@ fn handle_key(
         }
         queued
     } else {
-        try_queue_action(action_tx, action, action_target, PressControl::Key(keycode))
+        try_queue_action(
+            action_tx,
+            QueuedAction::Bound(action, action_target, PressControl::Key(keycode)),
+        )
     };
     queued_event_disposition(queued)
 }
@@ -785,7 +826,15 @@ pub fn start(
                     // another source, such as a touchpad pan or RDP input
                     // (#2242, #1708), which the hook cannot attribute.
                     if scroll_source_may_intercept(from_trackpad, device.as_ref()) {
-                        return queued_event_disposition(scroll.try_hook_scroll(delta));
+                        if let Some(step) = wheel_zoom_step(&hooks, delta) {
+                            let queued = try_queue_action(&action_tx, QueuedAction::Zoom(step));
+                            return queued_event_disposition(queued);
+                        }
+                        if !wheel_command_held(openlogi_hook::held_modifiers())
+                            || wheel_zoom::accessibility_zoom_engaged()
+                        {
+                            return queued_event_disposition(scroll.try_hook_scroll(delta));
+                        }
                     }
                     EventDisposition::PassThrough
                 }

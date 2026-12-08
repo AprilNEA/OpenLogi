@@ -27,6 +27,7 @@ pub mod runtime;
 #[cfg(test)]
 mod test_support;
 pub mod watchers;
+mod wheel_zoom;
 
 pub use dpi::{DpiCycleState, DpiCycles};
 pub use pointer_speed::PointerSpeeds;
