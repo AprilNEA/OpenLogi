@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
@@ -93,6 +94,26 @@ impl MaskScopeState {
         }
         true
     }
+
+    /// The physical sides every live frame has released, as bits over
+    /// [`PHYSICAL_MODIFIER_VKS`].
+    fn masked_bits(&self) -> u8 {
+        let Self::Active { keys } = self else {
+            return 0;
+        };
+        keys.iter()
+            .flatten()
+            .filter_map(|vk| PHYSICAL_MODIFIER_VKS.iter().position(|side| side == vk))
+            .fold(0, |bits, index| bits | (1 << index))
+    }
+}
+
+/// The sides an active mask scope has released, published for the keyboard
+/// hook thread. `MASK_SCOPE` is thread-local, so the hook cannot read it.
+static MASKED_PHYSICAL_KEYS: AtomicU8 = AtomicU8::new(0);
+
+fn publish_masked_keys(state: &MaskScopeState) {
+    MASKED_PHYSICAL_KEYS.store(state.masked_bits(), Ordering::Release);
 }
 
 const VK_D: u16 = 0x44;
@@ -185,17 +206,46 @@ pub(super) fn reset_physical_modifier_keys() {
         .fill(PhysicalModifierState::Unknown);
 }
 
-pub(super) fn observe_physical_modifier_key(vk: u32, scan: u32, extended: bool, pressed: bool) {
+/// Record a hardware modifier edge. Returns true when the hook should swallow
+/// it: an auto-repeat keydown of a side an active mask scope has released.
+/// Held keys repeat about every 30 ms, and a repeat landing between a masked
+/// click's down and up edges would put the modifier back under the up edge
+/// (Ctrl+click opening a link in a new tab).
+pub(super) fn observe_physical_modifier_key(
+    vk: u32,
+    scan: u32,
+    extended: bool,
+    pressed: bool,
+) -> bool {
     let Some(side) = physical_modifier_side(vk, scan, extended) else {
-        return;
+        return false;
     };
     let Some(index) = PHYSICAL_MODIFIER_VKS.iter().position(|&key| key == side) else {
-        return;
+        return false;
     };
     let mut states = PHYSICAL_MODIFIER_STATE
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
+    let previous = states[index];
     states[index] = PhysicalModifierState::from_edge(pressed);
+    swallows_masked_repeat(
+        previous,
+        pressed,
+        index,
+        MASKED_PHYSICAL_KEYS.load(Ordering::Acquire),
+    )
+}
+
+/// A keydown of a masked side that was not observed released is a repeat of
+/// the press the mask released. A fresh press after a release passes through,
+/// as do all releases.
+fn swallows_masked_repeat(
+    previous: PhysicalModifierState,
+    pressed: bool,
+    index: usize,
+    masked_bits: u8,
+) -> bool {
+    pressed && previous != PhysicalModifierState::Released && masked_bits & (1 << index) != 0
 }
 
 fn physical_modifier_side(vk: u32, scan: u32, extended: bool) -> Option<u16> {
@@ -880,14 +930,27 @@ impl Drop for RestoreMask {
             // Catch a physical release that arrived during restoration.
             send_modifier_recovery(&self.keys, false, input_size);
         }
-        if !MASK_SCOPE.with(|state| state.borrow_mut().exit(&self.keys)) {
+        let exited = MASK_SCOPE.with(|state| {
+            let mut state = state.borrow_mut();
+            let exited = state.exit(&self.keys);
+            publish_masked_keys(&state);
+            exited
+        });
+        if !exited {
             tracing::error!("unmatched Windows output mask scope exit");
         }
     }
 }
 
 fn run_masked_output_scope<R>(mask: KeyModifiers, action: impl FnOnce() -> R) -> R {
-    let keys = MASK_SCOPE.with(|state| state.borrow_mut().enter(masked_modifier_keys(mask)));
+    // Publish before the release batch so the hook swallows repeats from the
+    // first injected keyup through the last edge of the action.
+    let keys = MASK_SCOPE.with(|state| {
+        let mut state = state.borrow_mut();
+        let keys = state.enter(masked_modifier_keys(mask));
+        publish_masked_keys(&state);
+        keys
+    });
     let restore = RestoreMask { keys };
     send_inputs_batch(&mask_release_inputs(&restore.keys));
     action()
@@ -1456,6 +1519,48 @@ mod tests {
         assert!(state.exit(&outer));
         assert!(!state.is_active());
         assert!(!state.exit(&outer), "an unmatched exit changes nothing");
+    }
+
+    #[test]
+    fn masked_repeat_is_swallowed_only_while_its_side_is_masked() {
+        use super::PhysicalModifierState::{Held, Released, Unknown};
+        let layout = ForegroundLayout::current();
+        let control = Key::for_vk(VK_LCONTROL, layout);
+        let mut state = super::MaskScopeState::Inactive;
+        assert_eq!(state.masked_bits(), 0);
+        let frame = state.enter(vec![control]);
+        let bits = state.masked_bits();
+        assert_eq!(bits, 1, "left Ctrl is the first physical side");
+
+        assert!(
+            super::swallows_masked_repeat(Held, true, 0, bits),
+            "auto-repeat"
+        );
+        assert!(
+            super::swallows_masked_repeat(Unknown, true, 0, bits),
+            "a key held since before the hook saw it"
+        );
+        assert!(
+            !super::swallows_masked_repeat(Released, true, 0, bits),
+            "a fresh press after a release passes"
+        );
+        assert!(
+            !super::swallows_masked_repeat(Held, false, 0, bits),
+            "releases pass"
+        );
+        assert!(
+            !super::swallows_masked_repeat(Held, true, 1, bits),
+            "right Ctrl is not masked"
+        );
+
+        assert!(state.exit(&frame));
+        assert_eq!(state.masked_bits(), 0);
+        assert!(!super::swallows_masked_repeat(
+            Held,
+            true,
+            0,
+            state.masked_bits()
+        ));
     }
 
     /// Every edge of a tapped chord carries the scan code of its key: the

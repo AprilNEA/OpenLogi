@@ -45,9 +45,12 @@ use windows as platform;
 
 /// Record a physical Windows modifier edge before SendInput can affect the
 /// logical key state. Injected hook events must not be passed here.
+/// Returns true when the hook should swallow the edge: an auto-repeat of a
+/// modifier that a masked action has released.
 #[cfg(target_os = "windows")]
-pub fn observe_physical_modifier_key(vk: u32, scan: u32, extended: bool, pressed: bool) {
-    windows::observe_physical_modifier_key(vk, scan, extended, pressed);
+#[must_use]
+pub fn observe_physical_modifier_key(vk: u32, scan: u32, extended: bool, pressed: bool) -> bool {
+    windows::observe_physical_modifier_key(vk, scan, extended, pressed)
 }
 
 /// Discard hardware observations when the Windows keyboard hook starts or

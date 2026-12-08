@@ -582,13 +582,17 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             Ok(WM_KEYUP | WM_SYSKEYUP) => Some(false),
             _ => None,
         };
-        if let Some(pressed) = pressed {
-            openlogi_inject::observe_physical_modifier_key(
+        if let Some(pressed) = pressed
+            && openlogi_inject::observe_physical_modifier_key(
                 data.vkCode,
                 data.scanCode,
                 data.flags & LLKHF_EXTENDED != 0,
                 pressed,
-            );
+            )
+        {
+            // An auto-repeat of a modifier a masked action released would
+            // land mid-action and re-press it (Ctrl+click → new tab).
+            return 1;
         }
     }
     let Some(event) = translate_key(wparam, data, current_modifiers) else {
