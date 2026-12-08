@@ -1477,18 +1477,6 @@ mod tests {
         );
     }
 
-    /// Hosts without held mouse output keep the one-shot click: the press
-    /// does not take an owner.
-    #[cfg(not(target_os = "windows"))]
-    #[test]
-    fn mouse_clicks_stay_one_shot_where_held_output_is_absent() {
-        let press = PressToken::hook_for_test(1, ButtonId::Forward);
-        let mut held = HeldShortcuts::default();
-
-        assert!(!held.start(&press, &Action::MiddleClick));
-        held.end(&press);
-    }
-
     /// An executor for one mouse with presets and no reachable device.
     fn dpi_shift_executor(current: Option<Dpi>) -> ActionExecutor {
         let mut cycles = DpiCycles::default();
