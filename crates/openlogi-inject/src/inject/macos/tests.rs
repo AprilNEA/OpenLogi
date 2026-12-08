@@ -4,7 +4,7 @@ use core_graphics::event::{CGEventFlags, CGEventType, EventField};
 use openlogi_core::binding::{KeyboardUsage, Shortcut};
 
 use super::{
-    HELD_KEY_PRESSES, LOCK_SCREEN_CHORD, TYPED_TEXT_KEYS, clear_posted_cg_events, combo,
+    HELD_KEY_PRESSES, LOCK_SCREEN_CHORD, TYPED_TEXT_KEYS, clear_posted_cg_events, combo, combo_key,
     held_key_event, hid_usage_to_macos, key_event, post_key, take_posted_cg_events,
     tap_under_held_modifiers, text_events, typed_text_key, virtual_keyboard,
 };
@@ -227,4 +227,24 @@ fn a_tap_under_held_modifiers_posts_no_modifier_edge() {
         );
         assert_ne!(edge.keycode, 0x37, "no Command key edge: {edge:?}");
     }
+}
+
+/// A key-up on a key a held chord keeps down would end that hold early, so a
+/// tap posts nothing while a held `Cmd+-` keeps its key down.
+#[test]
+fn a_tap_skips_a_key_a_held_chord_keeps_down() {
+    let zoom_out = parse_shortcut("Cmd+-");
+    let vk = combo_key(&zoom_out).expect("`-` has a macOS key");
+    HELD_KEY_PRESSES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(zoom_out.key(), vk);
+    clear_posted_cg_events();
+    tap_under_held_modifiers(&zoom_out);
+    let posted = take_posted_cg_events();
+    HELD_KEY_PRESSES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&zoom_out.key());
+    assert!(posted.is_empty(), "no edge on the held key: {posted:?}");
 }

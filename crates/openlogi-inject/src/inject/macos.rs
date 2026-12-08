@@ -533,13 +533,28 @@ pub(super) fn press_combo(combo: &KeyCombo) {
 /// user who is physically holding those modifiers. No modifier key goes down
 /// or up: [`press_combo`] would release them as it finishes, and that synthetic
 /// release ends the user's own hold for the rest of the system.
+///
+/// As [`type_text`] does, the tap runs under the held-chord lock, skips a key
+/// a held chord keeps down, and builds both edges before posting either.
 pub(super) fn tap_under_held_modifiers(combo: &KeyCombo) {
-    let Some(vk) = combo_key(combo) else {
-        return;
-    };
-    let flags = combo_flags(combo);
-    post_cg_key_phase(vk, flags, KeyPhase::Down);
-    post_cg_key_phase(vk, flags, KeyPhase::Up);
+    super::with_held_modifiers(|_| {
+        let Some(vk) = combo_key(combo) else {
+            return;
+        };
+        if held_key_down(vk) {
+            tracing::debug!(vk, "a held chord keeps the tapped key down — tap skipped");
+            return;
+        }
+        let flags = combo_flags(combo);
+        let (Some(down), Some(up)) = (
+            key_event(vk, flags, KeyPhase::Down),
+            key_event(vk, flags, KeyPhase::Up),
+        ) else {
+            return;
+        };
+        post_synthetic_keyboard_cg_event(&down);
+        post_synthetic_keyboard_cg_event(&up);
+    });
 }
 
 /// The key `combo` presses under the user's keyboard layout, or `None`, with
