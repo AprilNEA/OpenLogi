@@ -2207,10 +2207,7 @@ impl Orchestrator {
         triggering_device: Option<&str>,
     ) -> Option<ActionRingSessionSpec> {
         let key = triggering_device.or_else(|| self.current_key())?;
-        let device = self
-            .devices
-            .iter()
-            .find(|device| device.config_key == key)?;
+        let device = devices::preferred_device(&self.devices, key)?;
         let ring = self.config.action_ring(key);
         if !ring.enabled {
             return None;
