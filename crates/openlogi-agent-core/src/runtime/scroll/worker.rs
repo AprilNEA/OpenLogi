@@ -383,11 +383,14 @@ impl ScrollInputHandle {
     }
 
     /// Cancel the calling OS-hook thread's output without blocking, leaving
-    /// every other source's running. Dropped while the queue is full.
+    /// every other source's running. A full queue cancels every source instead.
     pub(crate) fn cancel_hook_source(&self) {
-        let _ = self
-            .commands
-            .try_send(ScrollCommand::CancelSource(ScrollSource::current_hook()));
+        let source = ScrollSource::current_hook();
+        if let Err(mpsc::TrySendError::Full(_)) =
+            self.commands.try_send(ScrollCommand::CancelSource(source))
+        {
+            self.cancel_all();
+        }
     }
 
     /// Cancel output belonging to one HID++ capture-session incarnation.
@@ -1349,6 +1352,15 @@ mod tests {
             .fold(WheelDelta::ZERO, |sum, frame| sum.plus(frame.delta));
         assert!(total.x < 0.5, "the hook's scroll was cut short: {total:?}");
         assert!((total.y - 1.0).abs() < f64::EPSILON, "{total:?}");
+    }
+
+    #[test]
+    fn a_hook_cancellation_on_a_full_queue_cancels_every_source() {
+        let (input, _commands, _controls) = standalone_input(1, preferences(true, 14));
+        assert!(input.try_hook_scroll(ScrollDelta::wheel_ticks(0.0, 1.0)));
+
+        input.cancel_hook_source();
+        assert_eq!(input.generation.load(Ordering::Acquire), 1);
     }
 
     #[test]
