@@ -10,6 +10,7 @@ use openlogi_device_registry::keypad::{KeyPosition, MX_CREATIVE_KEYPAD_GRID};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use thiserror::Error;
 
+use super::action::Action;
 use super::control::Cid;
 use super::g_keys::{GKey, GKeyProfile, GKeySlot, ModeKey};
 
@@ -194,6 +195,24 @@ impl ButtonId {
             Self::GKey(slot) => Some(slot),
             _ => None,
         }
+    }
+
+    /// Whether `action` is just this control's own native event: the control
+    /// is bound to the very click (or extra-button press) it already produces.
+    /// The OS hook then passes the event through rather than suppressing and
+    /// re-synthesising it, which keeps the genuine hardware button 4/5 intact
+    /// for Back/Forward. A control diverted over HID++ holds the same click
+    /// down for as long as its press lasts.
+    #[must_use]
+    pub fn is_native_click(self, action: &Action) -> bool {
+        matches!(
+            (self, action),
+            (ButtonId::LeftClick, Action::LeftClick)
+                | (ButtonId::RightClick, Action::RightClick)
+                | (ButtonId::MiddleClick, Action::MiddleClick)
+                | (ButtonId::Back, Action::MouseBack)
+                | (ButtonId::Forward, Action::MouseForward)
+        )
     }
 
     /// Whether this button is one the OS hook (macOS `CGEventTap` / Linux evdev)
@@ -514,8 +533,8 @@ impl GridKey {
 /// One of a keypad's binding pages, numbered from 1.
 ///
 /// The keypad's nine keys carry one binding set per page; the page buttons
-/// (or any key bound to [`Action::NextKeypadPage`](super::Action::NextKeypadPage)
-/// / [`Action::PreviousKeypadPage`](super::Action::PreviousKeypadPage)) move
+/// (or any key bound to [`Action::NextKeypadPage`]
+/// / [`Action::PreviousKeypadPage`]) move
 /// between them. A device's page *count* is a page too: the last one.
 ///
 /// Persisted and sent as its number.
