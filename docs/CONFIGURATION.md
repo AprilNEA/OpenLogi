@@ -792,6 +792,8 @@ moving focus away discards the draft.
 An unrecorded custom shortcut appears on the ring
 with a keyboard icon and sends no keys when activated. On macOS and Windows,
 click the pencil, press the shortcut, and release all its keys to save it.
+If any key is already down when recording starts, release all keys first,
+then press the full shortcut. Input during that initial hold is discarded.
 Click the pencil again to replace the shortcut. Clicking × or moving focus
 away cancels recording and keeps the previous binding. Escape itself can be recorded.
 On Linux, recorded keyboard shortcuts are read-only.

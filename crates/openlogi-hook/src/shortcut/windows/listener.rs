@@ -13,8 +13,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SetWindowsHookExW,
     UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_BACK, VK_CANCEL, VK_OEM_CLEAR};
 
 use super::{KeyEvent, WindowsRecording};
+use crate::shortcut::{POLL_MS, fresh_recording};
 
 thread_local! {
     static EVENTS: RefCell<Vec<(KBDLLHOOKSTRUCT, bool)>> = const { RefCell::new(Vec::new()) };
@@ -47,22 +49,41 @@ pub(in crate::shortcut) fn record(active: impl Fn() -> bool) -> Result<KeyCombo,
     // SAFETY: collect has the low-level keyboard hook ABI and lives for the process lifetime.
     let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(collect), None, 0) }
         .map_err(|_| RecordingError::Unavailable)?;
-    let mut recording = WindowsRecording::default();
+    let result = listen(active);
+    // SAFETY: this thread owns the still-installed hook and releases it exactly once.
+    unsafe { UnhookWindowsHookEx(hook) }.map_err(|_| RecordingError::Unavailable)?;
+    result
+}
+
+fn keyboard_down() -> bool {
+    // Below Backspace, Cancel (Ctrl+Break) is the only keyboard virtual key.
+    std::iter::once(VK_CANCEL)
+        .chain(VK_BACK..=VK_OEM_CLEAR)
+        .any(crate::windows::key_held)
+}
+
+fn pump(millis: u32) -> Result<(), RecordingError> {
     let mut msg = MSG::default();
-    let result = 'listen: loop {
-        if !active() {
-            break Err(RecordingError::Cancelled);
-        }
-        // SAFETY: no handles to wait on. The timeout bounds cancellation while idle.
-        if unsafe { MsgWaitForMultipleObjects(None, false, 40, QS_ALLINPUT) } == WAIT_FAILED {
-            break Err(RecordingError::Unavailable);
-        }
-        // SAFETY: msg is writable. Peeking dispatches incoming low-level hook calls
-        // on this worker. It has no windows or other message consumers.
-        while unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {}
+    // SAFETY: no handles to wait on. The timeout bounds cancellation while idle.
+    if unsafe { MsgWaitForMultipleObjects(None, false, millis, QS_ALLINPUT) } == WAIT_FAILED {
+        return Err(RecordingError::Unavailable);
+    }
+    // SAFETY: msg is writable. Peeking dispatches incoming low-level hook calls
+    // on this worker. It has no windows or other message consumers.
+    while unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {}
+    Ok(())
+}
+
+fn listen(active: impl Fn() -> bool) -> Result<KeyCombo, RecordingError> {
+    let mut recording: WindowsRecording = fresh_recording(&active, keyboard_down, |millis| {
+        pump(millis)?;
+        Ok(!EVENTS.take().is_empty())
+    })?;
+    while active() {
+        pump(POLL_MS)?;
         for (event, down) in EVENTS.take() {
             if !active() {
-                break 'listen Err(RecordingError::Cancelled);
+                return Err(RecordingError::Cancelled);
             }
             let key = KeyEvent {
                 scan: event.scanCode,
@@ -73,11 +94,9 @@ pub(in crate::shortcut) fn record(active: impl Fn() -> bool) -> Result<KeyCombo,
             if let Some(result) =
                 recording.handle(key, down, openlogi_inject::windows_recorded_usage)
             {
-                break 'listen result;
+                return result;
             }
         }
-    };
-    // SAFETY: this thread owns the still-installed hook and releases it exactly once.
-    unsafe { UnhookWindowsHookEx(hook) }.map_err(|_| RecordingError::Unavailable)?;
-    result
+    }
+    Err(RecordingError::Cancelled)
 }

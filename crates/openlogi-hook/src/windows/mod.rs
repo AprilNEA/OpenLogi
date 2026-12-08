@@ -18,4 +18,4 @@ pub(crate) mod pointer;
 pub(crate) mod probe;
 
 #[cfg(target_os = "windows")]
-pub(crate) use hook::Backend;
+pub(crate) use hook::{Backend, key_held};

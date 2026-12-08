@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
-use core_foundation::runloop::{CFRunLoop, kCFRunLoopDefaultMode};
+use core_foundation::runloop::{CFRunLoop, CFRunLoopRunResult, kCFRunLoopDefaultMode};
 use core_graphics::event::{
     CGEvent, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
     CallbackResult, EventField,
@@ -48,12 +48,22 @@ pub(super) fn record(active: impl Fn() -> bool) -> Result<KeyCombo, RecordingErr
         || {
             // SAFETY: the default mode is a process-lifetime Core Foundation constant.
             let mode = unsafe { kCFRunLoopDefaultMode };
-            let mut recording = ShortcutRecording::default();
-            while active() {
-                CFRunLoop::run_in_mode(mode, Duration::from_millis(40), true);
+            let pump = |millis: u32| {
+                let result =
+                    CFRunLoop::run_in_mode(mode, Duration::from_millis(millis.into()), true);
                 if disabled.get() {
                     return Err(RecordingError::Unavailable);
                 }
+                Ok(result)
+            };
+            let mut recording = super::fresh_recording(&active, keyboard_down, |millis| {
+                ensure_recordable(crate::secure_input_enabled())?;
+                let result = pump(millis)?;
+                let pending = events.take();
+                Ok(!pending.is_empty() || result == CFRunLoopRunResult::HandledSource)
+            })?;
+            while active() {
+                pump(super::POLL_MS)?;
                 let mut events = events.borrow_mut();
                 let edges = events
                     .drain(..)
@@ -68,6 +78,13 @@ pub(super) fn record(active: impl Fn() -> bool) -> Result<KeyCombo, RecordingErr
         },
     )
     .map_err(|()| RecordingError::Unavailable)?
+}
+
+fn keyboard_down() -> bool {
+    use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
+
+    // The macOS virtual-key map contains 128 keys, including the sided modifiers.
+    (0..128).any(|vk| CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, vk))
 }
 
 fn record_batch(

@@ -185,6 +185,42 @@ mod tests {
     }
 
     #[test]
+    fn starting_with_ctrl_down_saves_only_the_next_complete_chord() {
+        let f5 = KeyEvent {
+            scan: 0x3f,
+            vk: 0x74,
+            ..E
+        };
+        let keys_down = std::cell::Cell::new(true);
+        let mut batches = [
+            (true, vec![(f5, true), (f5, false)]),
+            (false, vec![(CTRL, false)]),
+            // A completed tap can still be queued when the OS first reports neutral.
+            (false, vec![(f5, true), (f5, false)]),
+            (false, vec![]),
+            (
+                false,
+                vec![(CTRL, true), (f5, true), (f5, false), (CTRL, false)],
+            ),
+        ]
+        .into_iter();
+        let mut recording: WindowsRecording = crate::shortcut::fresh_recording(
+            || true,
+            || keys_down.get(),
+            |_| {
+                let (down, events) = batches.next().expect("recording should arm at idle");
+                keys_down.set(down);
+                Ok(!events.is_empty())
+            },
+        )
+        .unwrap();
+        let saved = batches
+            .flat_map(|(_, events)| events)
+            .find_map(|(event, down)| recording.handle(event, down, |key, _| Some(key)));
+        assert_eq!(saved, Some(Ok("Ctrl+F5".parse().unwrap())));
+    }
+
+    #[test]
     fn altgr_drops_only_the_synthetic_control_pair() {
         let ctrl = PhysicalKey::Usage(KeyboardUsage::try_new(0xe0).unwrap());
         let alt = PhysicalKey::Usage(KeyboardUsage::try_new(0xe6).unwrap());
