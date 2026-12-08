@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::{Config, DictationApp, DictationToggle};
-use crate::app::{executable_profile_key, executable_profile_keys};
+use crate::app::{executable_fallback_key, executable_profile_keys};
 use crate::binding::{Action, Binding, ButtonId};
 
 /// A binding the dictation toggle replaced.
@@ -107,23 +107,20 @@ fn shortcut(app: &DictationApp) -> Binding {
 impl Config {
     /// The profiles on `device` that start `app`'s dictation: the default
     /// profile for a global shortcut, else every profile the application runs
-    /// under and the `exe:` one that follows it from any directory: a path
+    /// under, and the `exe:` one when only path profiles name it: a path
     /// profile names one installation, and another one runs under `exe:`.
     fn dictation_profiles(&self, device: &str, app: &DictationApp) -> Vec<Option<String>> {
         if !app.focus {
             return vec![None];
         }
         let exe = app.exe.to_ascii_lowercase();
-        let fallback = executable_profile_key(&exe);
-        let mut profiles: Vec<Option<String>> =
-            executable_profile_keys(self.app_profiles(device), &self.apps, &exe)
-                .into_iter()
-                .map(|key| Some(key.to_owned()))
-                .collect();
-        if !profiles.contains(&Some(fallback.clone())) {
-            profiles.push(Some(fallback));
-        }
-        profiles
+        let keys = executable_profile_keys(self.app_profiles(device), &self.apps, &exe);
+        let fallback = executable_fallback_key(&keys, &exe);
+        keys.into_iter()
+            .map(str::to_owned)
+            .chain(fallback)
+            .map(Some)
+            .collect()
     }
 
     fn profile_binding(
@@ -551,6 +548,44 @@ mod tests {
         set(&mut config, toggle(Vec::new()));
         assert_eq!(at(&config, Some(old_install), HAPTIC), Some(Action::Undo));
         assert_eq!(at(&config, CLAUDE, HAPTIC), None);
+    }
+
+    #[test]
+    fn dictation_alias_other_buttons_boundary() {
+        // The alias follows the application from any directory, and its
+        // profile binds another button too.
+        let mut config: Config =
+            toml::from_str("schema_version = 9\n[apps.claude]\nwindows = [\"exe:claude.exe\"]\n")
+                .expect("an alias");
+        config.set_per_app_binding(MOUSE, "app:claude", ButtonId::Forward, Some(Action::Copy));
+        config.set_per_app_binding(MOUSE, "app:claude", HAPTIC, Some(Action::Undo));
+        let running = |config: &Config| {
+            config
+                .effective_bindings(MOUSE, Some(r"c:\apps\claude.exe"))
+                .into_iter()
+                .map(|(button, binding)| (button, binding.click_action()))
+                .collect::<Vec<_>>()
+        };
+        let before = running(&config);
+        set(&mut config, toggle(vec![app("claude.exe", "Ctrl+D", true)]));
+        // Only Windows reads the alias's Windows identifiers.
+        if cfg!(target_os = "windows") {
+            assert_eq!(
+                running(&config),
+                [(ButtonId::Forward, Action::Copy), (HAPTIC, key("Ctrl+D"))]
+            );
+            assert_eq!(
+                at(&config, CLAUDE, HAPTIC),
+                None,
+                "no profile shadows the alias"
+            );
+        }
+        set(&mut config, toggle(Vec::new()));
+        assert_eq!(running(&config), before);
+        assert_eq!(
+            config.app_profiles(MOUSE).collect::<Vec<_>>(),
+            ["app:claude"]
+        );
     }
 
     #[test]
