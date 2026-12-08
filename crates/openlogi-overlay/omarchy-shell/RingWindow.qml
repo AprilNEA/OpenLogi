@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Controls.impl as ControlsImpl
 import Quickshell
 import Quickshell.Wayland
 import qs.Commons as Commons
@@ -45,6 +44,19 @@ PanelWindow {
   }
 
   Rectangle {
+    readonly property var slot: panel.aimedSlot
+    visible: !!slot
+    x: panel.view.centerX + (slot ? slot.x : 0) * (panel.request.dead_zone + 3)
+    y: panel.view.centerY + (slot ? slot.y : 0) * (panel.request.dead_zone + 3) - height / 2
+    width: panel.request.radius - panel.request.selected_slot_size / 2 - panel.request.dead_zone - 6
+    height: 2
+    radius: height / 2
+    transformOrigin: Item.Left
+    rotation: slot ? Math.atan2(slot.y, slot.x) * 180 / Math.PI : 0
+    color: Commons.Color.accent
+  }
+
+  Rectangle {
     width: panel.request ? panel.request.dead_zone * 2 : 0
     height: width
     radius: width / 2
@@ -52,7 +64,7 @@ PanelWindow {
     y: panel.view.centerY - radius
     color: Commons.Color.background
     border.color: Commons.Color.foreground
-    ControlsImpl.IconImage {
+    ActionGlyph {
       anchors.centerIn: parent
       width: panel.request ? panel.request.cancel_glyph_size : 0
       height: width
@@ -67,9 +79,10 @@ PanelWindow {
     readonly property var place: slot ? slot.preview : null
     readonly property bool pointsUp: place && place.vertical === "after"
     readonly property real tailHeight: 5
+    readonly property real horizontalPadding: 6
 
     visible: place !== null
-    width: place ? Math.min(place.width, previewText.implicitWidth + 16) : 0
+    width: place ? Math.min(place.width, previewText.implicitWidth + 2 * horizontalPadding) : 0
     height: previewText.implicitHeight + 8
     x: {
       if (!place) return 0
@@ -96,23 +109,28 @@ PanelWindow {
       width: 8
       height: width
       rotation: 45
-      color: Commons.Color.tooltip.background
+      color: Commons.Color.tooltip.border
     }
 
     Rectangle {
       anchors.fill: parent
       radius: 6
       color: Commons.Color.tooltip.background
+      border.color: Commons.Color.tooltip.border
 
       Text {
         id: previewText
         anchors.centerIn: parent
-        width: Math.max(0, preview.width - 16)
+        width: Math.max(0, preview.width - 2 * preview.horizontalPadding)
         text: preview.slot ? preview.slot.label : ""
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         maximumLineCount: 2
         elide: Text.ElideRight
+        font.pixelSize: 12
+        font.weight: Font.Medium
+        lineHeightMode: Text.FixedHeight
+        lineHeight: 16
         color: Commons.Color.tooltip.text
       }
     }
@@ -130,13 +148,13 @@ PanelWindow {
       x: panel.view.centerX + modelData.x * (panel.request ? panel.request.radius : 0) - radius
       y: panel.view.centerY + modelData.y * (panel.request ? panel.request.radius : 0) - radius
       color: highlighted ? Commons.Color.accent : Commons.Color.background
-      border.color: highlighted ? Commons.Color.accent : Commons.Color.foreground
-      ControlsImpl.IconImage {
+      border.color: Commons.Color.foreground
+      border.width: highlighted ? 2 : 1
+      ActionGlyph {
         anchors.centerIn: parent
         width: panel.request ? (button.highlighted ? panel.request.selected_glyph_size : panel.request.glyph_size) : 0
         height: width
-        // A hover changes the logical size while reusing the SVG raster size.
-        sourceSize: Qt.size(panel.request.selected_glyph_size, panel.request.selected_glyph_size)
+        fallbackSize: panel.request.selected_glyph_size
         source: button.modelData.icon
         color: button.highlighted ? Commons.Color.background : Commons.Color.foreground
       }
