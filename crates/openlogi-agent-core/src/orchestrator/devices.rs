@@ -347,9 +347,12 @@ pub(super) fn published_inventories<'a>(
 }
 
 /// When one saved device still occupies more than one Bolt slot, pick the route
-/// host-switch and cookie writes should use: the online slot, or the lowest slot
+/// device operations should use: the online slot, or the lowest slot
 /// when every copy is asleep.
-fn preferred_device<'a>(devices: &'a [AgentDevice], key: &str) -> Option<&'a AgentDevice> {
+pub(super) fn preferred_device<'a>(
+    devices: &'a [AgentDevice],
+    key: &str,
+) -> Option<&'a AgentDevice> {
     devices
         .iter()
         .filter(|device| device.config_key == key)

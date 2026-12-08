@@ -74,6 +74,25 @@ fn dev(key: &str, slot: u8, online: bool) -> AgentDevice {
     }
 }
 
+#[test]
+fn action_ring_haptics_use_the_online_bolt_slot() {
+    let mut orch = orchestrator(Config::default());
+    let mut online = dev("mouse", 2, true);
+    online.capabilities = Some(Capabilities {
+        haptic_feedback: true,
+        ..Capabilities::default()
+    });
+    let expected_route = online.route.clone();
+    orch.devices = vec![dev("mouse", 1, false), online];
+
+    let session = orch.action_ring_session(Some("mouse")).unwrap();
+    assert_eq!(session.haptic_route, expected_route);
+
+    orch.devices[1].online = false;
+    let session = orch.action_ring_session(Some("mouse")).unwrap();
+    assert_eq!(session.haptic_route, None);
+}
+
 /// The one keyboard spec `orch` publishes, or `None` when it publishes none.
 fn sole_keyboard_spec(orch: &Orchestrator) -> Option<KeyboardSpec> {
     let mut specs = orch.keyboard_specs_for();

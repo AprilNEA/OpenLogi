@@ -20,6 +20,8 @@ mod backlight;
 mod ipc;
 mod lock_key;
 mod notice;
+#[cfg(target_os = "linux")]
+mod omarchy;
 mod platform;
 mod ring;
 mod session;
