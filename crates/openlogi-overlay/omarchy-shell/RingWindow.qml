@@ -15,6 +15,9 @@ PanelWindow {
   readonly property bool interactive: owned && service.session.phase === Session.Phase.Visible
   readonly property int hovered: interactive ? service.session.hovered : -1
   readonly property var aimedSlot: request.slots.find(slot => slot.index === hovered)
+  readonly property bool lightPalette: Commons.Color.background.hslLightness > Commons.Color.foreground.hslLightness
+  // Match the built-in ring's surface opacity with the shell's theme colors.
+  readonly property color idleSlotFill: Commons.Util.alpha(Commons.Color.background, lightPalette ? 0.78 : 0.70)
 
   screen: view.screen
   visible: owned && (interactive || service.session.phase === Session.Phase.Mapping)
@@ -62,8 +65,8 @@ PanelWindow {
     radius: width / 2
     x: panel.view.centerX - radius
     y: panel.view.centerY - radius
-    color: Commons.Color.background
-    border.color: Commons.Color.foreground
+    color: Commons.Util.alpha(Commons.Color.background, panel.lightPalette ? 0.94 : 0.92)
+    border.color: Commons.Util.alpha(Commons.Color.foreground, panel.lightPalette ? 0.10 : 0.12)
     ActionGlyph {
       anchors.centerIn: parent
       width: panel.request ? panel.request.cancel_glyph_size : 0
@@ -147,9 +150,9 @@ PanelWindow {
       radius: width / 2
       x: panel.view.centerX + modelData.x * (panel.request ? panel.request.radius : 0) - radius
       y: panel.view.centerY + modelData.y * (panel.request ? panel.request.radius : 0) - radius
-      color: highlighted ? Commons.Color.accent : Commons.Color.background
+      color: highlighted ? Commons.Color.accent : panel.idleSlotFill
       border.color: Commons.Color.foreground
-      border.width: highlighted ? 2 : 1
+      border.width: highlighted ? 2 : 0
       ActionGlyph {
         anchors.centerIn: parent
         width: panel.request ? (button.highlighted ? panel.request.selected_glyph_size : panel.request.glyph_size) : 0
