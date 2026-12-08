@@ -1498,7 +1498,7 @@ mod tests {
             before.bottom() > MIN_WINDOW.height,
             "the last control starts on screen, so scrolling proves nothing: {before:?} body {body_before:?}"
         );
-        scroll_camera_page(cx);
+        scroll_tab_body_down(cx);
         let after = cx
             .debug_bounds(last)
             .expect("the last control stays rendered");
@@ -1531,11 +1531,11 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
     }
 
-    fn scroll_camera_page(cx: &mut VisualTestContext) {
+    fn scroll_tab_body_down(cx: &mut VisualTestContext) {
         for _ in 0..2 {
             let body = cx
                 .debug_bounds("detail-tab-body")
-                .expect("the camera page scrolls");
+                .expect("the tab body scrolls");
             // A point inside the window, on the scrolling body. The body's
             // center can sit past the window once the columns have wrapped.
             cx.simulate_event(ScrollEvent {
@@ -1701,6 +1701,55 @@ mod tests {
             }
         );
         assert!(cx.debug_bounds("wheel-zoom-invert-row").is_none());
+    }
+
+    /// At 125% in the minimum window the Pointer tab runs past the fold; the
+    /// wheel-zoom rows' last control must scroll into view and still work.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn the_wheel_zoom_rows_reach_their_last_control_in_the_minimum_window(cx: &mut TestAppContext) {
+        use openlogi_core::config::UiScale;
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let mut config = Config::ephemeral();
+        config.app_settings.ui_scale = UiScale::ExtraLarge;
+        config.set_wheel_zoom(
+            KNOWN_MOUSE_KEY,
+            WheelZoom {
+                enabled: true,
+                ..WheelZoom::default()
+            },
+        );
+        let (app_view, cx) = crate::app::tests::open_device_detail(
+            cx,
+            direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
+            config,
+        );
+        cx.simulate_resize(MIN_WINDOW);
+        cx.update(|window, cx| {
+            app_view.update(cx, |view, cx| {
+                view.active_tab = super::DetailTab::Pointer;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        let last = "wheel-zoom-invert-row-control";
+        let before = cx
+            .debug_bounds(last)
+            .expect("the Scrolling card shows the zoom direction");
+        assert!(
+            before.bottom() > MIN_WINDOW.height,
+            "the control starts on screen, so scrolling proves nothing: {before:?}"
+        );
+        scroll_tab_body_down(cx);
+        let after = cx.debug_bounds(last).expect("the control stays rendered");
+        assert!(
+            after.top() >= px(0.) && after.bottom() <= MIN_WINDOW.height + px(1.),
+            "scrolling the Pointer tab did not reach the control: {after:?} from {before:?}"
+        );
+        click_across(cx, last, 0.5);
+        assert!(wheel_zoom(cx).invert);
     }
 
     /// Hosts the smooth-wheel row at a card-like width for a device whose
