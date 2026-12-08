@@ -143,6 +143,10 @@ pub(super) fn typing_keys() -> impl Iterator<Item = u16> {
 
 /// Read the active layout on the main thread.
 fn current_layout() -> Option<Layout> {
+    #[cfg(test)]
+    if let Some(id) = tests::INPUT_SOURCE.get() {
+        return Some(tests::installed(id));
+    }
     on_main("keyboard layout", |_| read_current_layout()).flatten()
 }
 
@@ -174,6 +178,7 @@ fn layout_data(source: &CFType) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::sync::{Mutex, PoisonError};
 
     use objc2_core_foundation::CFArray;
@@ -196,9 +201,13 @@ mod tests {
     /// race HIToolbox's lazy setup.
     static TIS: Mutex<()> = Mutex::new(());
 
+    thread_local! {
+        pub(super) static INPUT_SOURCE: Cell<Option<&'static str>> = const { Cell::new(None) };
+    }
+
     /// A layout that ships with every macOS, by input-source ID. The ID's
     /// case has varied across releases, so it is matched without it.
-    fn installed(id: &str) -> Layout {
+    pub(super) fn installed(id: &str) -> Layout {
         let _tis = TIS.lock().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: a Create-rule function; null properties list every source.
         let sources = unsafe { TISCreateInputSourceList(std::ptr::null(), true) }
@@ -284,5 +293,46 @@ mod tests {
         let dvorak = installed("com.apple.keylayout.DVORAK-QWERTYCMD");
         assert_eq!(dvorak.key_for('s', true), Some(0x01));
         assert_eq!(dvorak.key_for('s', false), Some(0x29));
+    }
+
+    #[test]
+    fn dvorak_command_shortcut_respects_the_held_physical_key() {
+        use super::super::{
+            clear_posted_cg_events, press_combo, take_posted_cg_events, virtual_keyboard,
+        };
+        use crate::press_hold;
+        use openlogi_core::binding::HeldKeys;
+
+        let _keyboard = virtual_keyboard::lock_test_keyboard();
+        let edges = || {
+            take_posted_cg_events()
+                .into_iter()
+                .map(|edge| (edge.keycode, edge.down))
+                .collect::<Vec<_>>()
+        };
+        INPUT_SOURCE.set(Some("com.apple.keylayout.DVORAK-QWERTYCMD"));
+        clear_posted_cg_events();
+        let hold = press_hold(&"S".parse().unwrap(), HeldKeys::WholeChord);
+        press_combo(&"Cmd+S".parse().unwrap());
+        let sent = edges();
+        press_combo(&"Cmd+;".parse().unwrap());
+        let blocked = edges();
+        drop(hold);
+        INPUT_SOURCE.set(None);
+
+        // Dvorak S is at 0x29. The Command layer taps S at 0x01 independently.
+        assert_eq!(
+            sent,
+            [
+                (0x29, true),
+                (0x37, true),
+                (0x01, true),
+                (0x01, false),
+                (0x37, false)
+            ]
+        );
+        // Command-semicolon targets the held 0x29. Only the owner may release it.
+        assert!(blocked.is_empty());
+        assert_eq!(edges(), [(0x29, false)]);
     }
 }

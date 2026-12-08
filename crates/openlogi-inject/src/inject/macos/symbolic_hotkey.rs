@@ -96,7 +96,7 @@ impl SpaceShortcut {
     /// shortcut's own key down: its key-up would end that hold early.
     pub(super) fn post(&self) -> bool {
         super::super::with_held_modifiers(|held| {
-            if super::held_key_down(self.virtual_key) {
+            if super::held_key_down(self.virtual_key, held) {
                 tracing::debug!("a held chord owns the Space shortcut's key");
                 return false;
             }

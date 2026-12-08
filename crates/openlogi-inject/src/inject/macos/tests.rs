@@ -188,7 +188,7 @@ fn typed_text_skips_a_key_a_held_chord_keeps_down() {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(usage, TYPED_TEXT_KEYS[0]);
-    let key = typed_text_key();
+    let key = typed_text_key(HeldModifiers::default());
     HELD_KEY_PRESSES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

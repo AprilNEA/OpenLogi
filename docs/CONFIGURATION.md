@@ -685,8 +685,10 @@ digit as its navigation key while Num Lock is off. On Windows, `NumpadEquals`
 uses the OEM keypad-equals virtual key; support depends on the keyboard layout
 and receiving application.
 
-`CustomShortcut` taps its trigger once. If another binding holds that key,
-the tap is skipped and the binding keeps its hold. Left and right modifiers
+`CustomShortcut` taps its trigger once. If another binding holds that physical key,
+the tap is skipped and the binding keeps its hold. On the macOS Dvorak–QWERTY ⌘
+layout, `S` and `Cmd+S` use different physical keys, so holding `S` leaves
+`Cmd+S` available. Left and right modifiers
 are distinct triggers. `HoldShortcut` keeps
 the chord down until the originating physical button is released, and also
 releases it if capture is interrupted, the binding becomes invalid, or the

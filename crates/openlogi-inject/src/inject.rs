@@ -953,7 +953,7 @@ fn with_held_output<R>(post: impl FnOnce(&HeldOutput) -> R) -> R {
 }
 
 /// Keep an existing owner in control of its trigger's release throughout a one-shot tap.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn with_unheld_trigger(trigger: KeyboardUsage, post: impl FnOnce(&HeldOutput)) {
     with_held_output(|held| {
         if !held.owns(HeldKey::key(trigger)) {
