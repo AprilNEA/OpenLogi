@@ -1,0 +1,180 @@
+# Timed keyboard macros
+
+A macro is a short script of key presses with exact timing: when each key
+goes down, how long it stays down, when it comes up, and how long to wait
+before the next step. Bind one to any mouse button, a gesture direction, the
+main wheel's up or down, or the thumb wheel's two directions, in the default
+profile or in a per-app profile.
+
+A macro is stored as the text you write. The editor, the recorder and
+`config.toml` all use that one format.
+
+## Example
+
+```text
+# Open slot 4, then step right four times
+tap 4
+wait 100
+tap Right x4 delay=50
+```
+
+This taps `4` (held 40 ms, the default), waits 100 ms, then taps the right
+arrow four times with 50 ms between the taps. Games that ignore very short
+key presses usually need a longer hold; raise it for the whole macro with
+`defaults hold=60`, or for one step with `hold=60`.
+
+## Syntax
+
+One step per line. Blank lines are ignored. `#` starts a comment; a comment
+on the first line is the macro's title, shown on the button's card.
+
+| Line | What it does |
+| --- | --- |
+| `tap <key> [hold=<t>] [delay=<t>] [x<N>]` | Press the key, hold it, release it. `x<N>` repeats the tap N times (1–100). |
+| `down <key> [delay=<t>]` | Press the key and leave it down. |
+| `up <key> [delay=<t>]` | Release a key that an earlier `down` pressed. |
+| `wait <t>` | Do nothing for this long. |
+| `defaults [hold=<t>] [delay=<t>]` | Change the default hold and delay for the steps below it. |
+
+Commands and option names are case-insensitive.
+
+### Keys
+
+Keys use the same names as custom shortcuts: `A`, `4`, `F5`, `Left`, `Right`,
+`Up`, `Down`, `Enter`, `Space`, `Tab`, `Escape`, and so on. A key can carry
+modifiers, as in `tap Ctrl+Shift+P`, which presses and releases the whole
+chord together. A modifier on its own is a key too: `down Shift`, `up Shift`.
+
+### Durations
+
+A bare number is milliseconds. `100`, `100ms` and `1.5s` are all accepted.
+One hold, delay or wait can be 60 seconds at most.
+
+### Timing rules
+
+- **hold** is how long a `tap` keeps the key down. Default 40 ms.
+- **delay** is the pause after a step before the next one starts. Default
+  50 ms.
+- The default delay is left out before a `wait` line and after the last step,
+  so `tap 4` / `wait 100` / `tap Right` puts exactly 100 ms between the
+  release of `4` and the press of `Right`. A `delay=` written on a step always
+  applies.
+- With `x<N>`, the delay also separates the repeats.
+- Steps are scheduled against the start of the macro, not against each other,
+  so small scheduling errors do not accumulate over a long macro.
+
+### Holding a key across steps
+
+```text
+down Shift
+tap Left x3
+up Shift delay=100
+tap Ctrl+C
+```
+
+`down` and `up` let a key stay pressed while other steps run. A key still
+down when the macro ends is released automatically.
+
+### Errors
+
+The editor checks the text as you type, underlines the problem and reports it
+with its line and column, for example ``Line 3, column 5: unknown key `Rihgt` ``.
+**Add** stays disabled until the text is a valid macro. These are errors:
+
+- an unknown command, key or option, or a malformed duration or repeat count
+- `up` for a key that is not down, `down` for a key that already is, or `tap`
+  of a key that is being held
+- a macro with no steps, more than 2000 key events, or longer than 10 minutes
+
+## Recording
+
+In the macro editor, click **Record**, press the keys, then click **Stop**.
+The recorder writes what you pressed as macro text, with the hold and delay
+you actually performed on every line:
+
+```text
+tap 4 hold=62 delay=118
+tap Right hold=48 delay=71
+tap Right hold=51
+```
+
+A key pressed and released on its own becomes a `tap`. Keys that overlap
+become `down` and `up` lines. Edit the result like any other macro: round the
+numbers, collapse repeats into `x<N>`, add a title.
+
+Things to know:
+
+- Recording replaces the editor's text. A recording with no keys leaves it
+  alone.
+- Recording stops if you click anywhere outside the Record button.
+- Keyboard auto-repeat is ignored; a held key is one press.
+- Shift with a digit or symbol key cannot be recorded, because the key
+  arrives as the character it types (`}` rather than `]`). The editor says how
+  many keys it skipped. Type those steps by hand: `down Shift`, `tap ]`,
+  `up Shift`.
+- Keys the operating system keeps for itself (the Windows key's Start menu,
+  Alt+Tab, Ctrl+Alt+Del) may not reach the recorder.
+
+## Binding a macro
+
+In the Buttons tab, select a control and open its action picker. The
+**Macro** section holds the editor; **Add** binds the macro. Reopening the
+picker on a button that already runs a macro loads that macro for editing.
+
+- **Buttons**, including Back, Forward, the mode-shift button, the gesture
+  button and the MX Master 4 haptic panel, bind like any other action. A
+  macro runs when the button is pressed; releasing the button does nothing.
+- **Gesture directions** take a macro the same way.
+- **Thumb wheel**: open the wheel's picker, and under **Custom** choose
+  **Thumb Wheel Up** or **Thumb Wheel Down**.
+- **Main wheel**: select the middle button, then choose **Wheel Up** or
+  **Wheel Down** above its action card. Picking **Scroll Up** / **Scroll
+  Down** again gives the wheel back to normal scrolling.
+
+In `config.toml`:
+
+```toml
+[devices."receiver:aabbccdd:slot:1".bindings]
+Back = { Macro = "tap 4\nwait 100\ntap Right x4 delay=50" }
+WheelScrollUp = { Macro = "tap PageUp" }
+
+[devices."receiver:aabbccdd:slot:1".per_app_bindings."exe:game.exe"]
+Forward = { Macro = "tap 4 hold=60" }
+```
+
+## Playback and retriggering
+
+A macro plays on its own thread. It never blocks the mouse, other bindings
+or the settings window.
+
+**One macro plays at a time.** If a macro is triggered while any macro is
+still playing, the new trigger is dropped. It is not queued, and it does not
+restart or cancel the one in progress. Press the button again after the macro
+finishes to run it again.
+
+On a wheel this means one notch starts the macro, and further notches while
+it plays do nothing. Notches cannot pile up into overlapping or back-to-back
+runs. A wheel bound to a macro (or any action) no longer scrolls in that
+direction.
+
+Wheel details:
+
+- The main wheel fires once per notch. On a high-resolution wheel, partial
+  movements add up to a notch, and a partial movement left idle for 300 ms is
+  forgotten. One wheel event starts at most four actions.
+- The thumb wheel fires once per turn past its sensitivity threshold, with a
+  200 ms cooldown, exactly as for its other actions.
+
+## Limits and known gaps
+
+- A macro sends keyboard keys only: no mouse clicks, text typing or commands.
+  Use a Workflow for those.
+- A macro cannot be stopped once started, other than by quitting OpenLogi. If
+  OpenLogi is killed mid-macro, a key it was holding can stay logically down
+  until you press and release that key.
+- On Windows the mouse hook cannot tell which mouse turned the main wheel, so
+  the selected device's wheel bindings apply to every mouse.
+- With **Smooth wheel** on, the mouse reports its wheel to OpenLogi directly,
+  and main-wheel bindings may not see the turns. Turn Smooth wheel off for a
+  mouse whose wheel runs a macro.
+- Error messages from the macro parser are in English in every language.

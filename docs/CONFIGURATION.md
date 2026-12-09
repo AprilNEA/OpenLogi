@@ -207,6 +207,17 @@ Common device fields are:
   direction only; the other direction keeps inheriting the default profile.
   Actions that last as long as a press (**DPI Shift**, **G-Shift**, a held
   shortcut) are not offered there, because a wheel turn has no release.
+  `WheelScrollUp` and `WheelScrollDown` are one notch of the main wheel in
+  each direction. Unbound, or bound to `ScrollUp` / `ScrollDown`, the wheel
+  scrolls as usual; any other one-shot action replaces scrolling in that
+  direction and fires once per notch. In the Buttons tab they are the
+  **Wheel Up** and **Wheel Down** choices on the middle button.
+  `{ Macro = "<text>" }` is a timed keyboard macro: key presses with exact
+  hold and delay timing, written in the syntax [MACROS.md](MACROS.md)
+  describes, e.g. `Back = { Macro = "tap 4
+wait 100
+tap Right x4" }`. Only
+  one macro plays at a time; a trigger while one is playing is dropped.
   Keyboard keys are named by their HID++ `0x1b04` control: a catalog name such
   as `KeyScreenCapture`, `KeyCalculator` or `KeyLock`, or `control:0x<cid>` for
   any control `openlogi diag controls` reports as divertable. A bound key is
