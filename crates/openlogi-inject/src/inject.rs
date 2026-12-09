@@ -8,15 +8,20 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::num::NonZeroU16;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::Instant;
 
 use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, MouseButton};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use openlogi_core::binding::{KeyboardUsage, Modifiers};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use openlogi_core::binding::{Script, WorkflowStep};
+use openlogi_core::hid::Dpi;
 use openlogi_core::scroll::ScrollDelta;
 
 #[cfg(target_os = "macos")]
@@ -24,6 +29,8 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{VirtualKeyboard, is_virtual_keyboard_product, zoom_gesture_engaged};
 
+#[cfg(any(target_os = "macos", test))]
+mod desktop_swipe;
 #[cfg(any(target_os = "macos", test))]
 mod space_switch;
 
@@ -921,6 +928,142 @@ fn with_held_modifiers<R>(post: impl FnOnce(HeldModifiers) -> R) -> R {
 fn with_held_output<R>(post: impl FnOnce(&HeldOutput) -> R) -> R {
     let output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
     post(&output)
+}
+
+/// Reports the travel of a held gesture to the desktop swipe it drives, and
+/// cancels the swipe if the track is dropped before the button comes up.
+///
+/// Made by [`track_desktop_swipe`] before the swipe begins, so travel reported
+/// while the swipe is still being admitted is applied once it starts instead
+/// of being lost. Keep it for as long as the control is physically held, not
+/// for as long as its binding stays valid: the swipe itself changes the
+/// foreground app, and ending it then would cut it short under the hand.
+/// Call [`Self::release`] on button-up to finish the gesture.
+#[must_use = "dropping the track cancels the swipe"]
+pub struct DesktopSwipeTrack {
+    input: Option<mpsc::Sender<SwipeInput>>,
+    start_gate: Arc<AtomicBool>,
+}
+
+#[cfg_attr(
+    not(any(target_os = "macos", test)),
+    expect(dead_code, reason = "only macOS consumes swipe travel")
+)]
+enum SwipeInput {
+    Travel { along: i32, at: Instant },
+    Release(Instant),
+}
+
+impl DesktopSwipeTrack {
+    /// Report `along` units of travel on the committed swipe direction;
+    /// negative travel retraces it. Returns `false` once no swipe listens, so
+    /// the caller can stop reporting. Never blocks.
+    #[must_use]
+    pub fn travel(&self, along: i32, at: Instant) -> bool {
+        self.input
+            .as_ref()
+            .is_some_and(|input| input.send(SwipeInput::Travel { along, at }).is_ok())
+    }
+
+    /// End the physical hold. The swipe completes or snaps back according to
+    /// its travel and velocity.
+    pub fn release(mut self, at: Instant) {
+        if let Some(input) = self.input.take() {
+            let _ = input.send(SwipeInput::Release(at));
+        }
+    }
+}
+
+impl Drop for DesktopSwipeTrack {
+    fn drop(&mut self) {
+        if self.input.is_some() {
+            self.start_gate.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// The travel a desktop swipe will follow, consumed by [`begin_desktop_swipe`].
+pub struct DesktopSwipeTravel {
+    action: Action,
+    travel: mpsc::Receiver<SwipeInput>,
+    dpi: NonZeroU16,
+    start_gate: Arc<AtomicBool>,
+}
+
+/// Prepare a desktop switch that follows the hand for `action`.
+///
+/// Returns `None` for other actions, unsupported platforms, or zero DPI,
+/// so the caller can use the regular action path. Otherwise report
+/// the gesture's remaining travel through the returned [`DesktopSwipeTrack`]
+/// and hand the [`DesktopSwipeTravel`] to [`begin_desktop_swipe`].
+#[must_use]
+pub fn track_desktop_swipe(
+    action: &Action,
+    dpi: Dpi,
+) -> Option<(DesktopSwipeTrack, DesktopSwipeTravel)> {
+    let dpi = NonZeroU16::new(dpi.into_inner())?;
+    cfg_select! {
+        target_os = "macos" => {
+            macos::desktop_swipe_direction(action)?;
+            Some(desktop_swipe_pair(action.clone(), dpi))
+        }
+        _ => {
+            let _ = (action, dpi);
+            None
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn desktop_swipe_pair(action: Action, dpi: NonZeroU16) -> (DesktopSwipeTrack, DesktopSwipeTravel) {
+    let (input, travel) = mpsc::channel();
+    let start_gate = Arc::new(AtomicBool::new(false));
+    (
+        DesktopSwipeTrack {
+            input: Some(input),
+            start_gate: Arc::clone(&start_gate),
+        },
+        DesktopSwipeTravel {
+            action,
+            travel,
+            dpi,
+            start_gate,
+        },
+    )
+}
+
+/// Start the desktop swipe prepared by [`track_desktop_swipe`].
+///
+/// The swipe runs until its [`DesktopSwipeTrack`] is released or dropped. On `Err`
+/// nothing was posted and the action is handed back to be [`execute`]d in one
+/// step. Returns without waiting for the swipe; call from an action worker,
+/// never an input-tap callback.
+///
+/// # Errors
+///
+/// Returns the action when another desktop switch is in flight or the swipe
+/// cannot be prepared.
+pub fn begin_desktop_swipe(travel: DesktopSwipeTravel) -> Result<(), Action> {
+    cfg_select! {
+        target_os = "macos" => {
+            let action = travel.action.clone();
+            let start_gate = Arc::clone(&travel.start_gate);
+            if start_gate.load(Ordering::Acquire)
+                || macos::desktop_swipe_direction(&action)
+                    .is_some_and(|direction| macos::follow_desktop_swipe(direction, travel))
+                || start_gate.load(Ordering::Acquire)
+            {
+                Ok(())
+            } else {
+                Err(action)
+            }
+        }
+        _ => {
+            let DesktopSwipeTravel { action, travel, dpi, start_gate } = travel;
+            drop((travel, dpi, start_gate));
+            Err(action)
+        }
+    }
 }
 
 /// Let the frontmost app's menus answer shortcuts the keyboard layout

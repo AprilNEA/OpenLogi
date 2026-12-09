@@ -216,6 +216,22 @@ fn desktop_switches_slide_unless_turned_off() {
 }
 
 #[test]
+fn following_desktop_swipes_defaults_off_and_persists_opt_in() {
+    let mut config = Config::default();
+    assert!(!config.app_settings.follow_hand_on_desktop_swipes);
+    let older: Config =
+        toml::from_str("schema_version = 9\n[app_settings]\nanimate_desktop_switch = true")
+            .expect("existing animation preference loads");
+    assert!(!older.app_settings.follow_hand_on_desktop_swipes);
+    config.app_settings.follow_hand_on_desktop_swipes = true;
+    assert!(
+        write_and_read(&config)
+            .app_settings
+            .follow_hand_on_desktop_swipes
+    );
+}
+
+#[test]
 fn a_config_without_an_update_channel_writes_back_unchanged() {
     let mut cfg = Config::default();
     cfg.app_settings.check_for_updates = true;
@@ -258,4 +274,11 @@ fn an_unknown_update_channel_is_rejected() {
     )
     .expect_err("an unknown channel must not load as another one");
     assert!(error.to_string().contains("nightly"), "{error}");
+}
+
+#[test]
+fn hand_following_requires_the_macos_27_event_layout() {
+    assert!(!super::super::supports_follow_hand_on_macos(26));
+    assert!(super::super::supports_follow_hand_on_macos(27));
+    assert!(super::super::supports_follow_hand_on_macos(28));
 }

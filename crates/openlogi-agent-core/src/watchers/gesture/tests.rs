@@ -986,6 +986,7 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
     ));
 
     let mut held = plan();
+    held.dispatch.follow_hand_on_desktop_swipes = true;
     held.dispatch.gesture_bindings.insert(
         ButtonId::GestureButton,
         [(GestureDirection::Left, Action::PreviousDesktop)].into(),
@@ -1016,8 +1017,19 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
         "a pointer-only refresh must not end the hold that caused it"
     );
 
-    // A real binding change still ends every admitted press.
+    // Hold the receiver open without posting native events to the host Dock.
+    let swipe_travel = openlogi_inject::track_desktop_swipe(
+        &Action::PreviousDesktop,
+        openlogi_hid::Dpi::new(1600),
+    )
+    .map(|(track, travel)| {
+        dispatcher.retain_swipe_for_test(&id, ButtonId::GestureButton, track);
+        travel
+    });
+
+    // A real binding change ends the old press while the swipe stays with its capture epoch.
     let mut rebound = moved;
+    rebound.dispatch.config_key = "rekeyed-device".into();
     rebound.dispatch.gesture_bindings.insert(
         ButtonId::GestureButton,
         [(GestureDirection::Left, Action::Copy)].into(),
@@ -1028,6 +1040,13 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
         &mut dispatcher,
     );
     assert!(!dispatcher.holds_gesture_press(&id, ButtonId::GestureButton));
+
+    if let Some(_travel) = swipe_travel {
+        assert_ne!(id.device_key(), session.id().device_key());
+        assert!(dispatcher.holds_swipe(session.id(), ButtonId::GestureButton));
+        dispatcher.dispatch(session.id(), session.dispatch(), CapturedInput::Interrupted);
+        assert!(!dispatcher.holds_swipe(session.id(), ButtonId::GestureButton));
+    }
 
     scroll.shutdown();
     actions.shutdown();

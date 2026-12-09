@@ -301,6 +301,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         bindings,
         gesture_bindings,
         side_gesture_bindings,
+        follow_hand_on_desktop_swipes,
         thumbwheel_sensitivity,
         invert_wheel,
         momentum,
@@ -311,6 +312,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         && *bindings == b.bindings
         && *gesture_bindings == b.gesture_bindings
         && *side_gesture_bindings == b.side_gesture_bindings
+        && *follow_hand_on_desktop_swipes == b.follow_hand_on_desktop_swipes
         && *thumbwheel_sensitivity == b.thumbwheel_sensitivity
         && *invert_wheel == b.invert_wheel
         && *momentum == b.momentum
@@ -326,12 +328,19 @@ fn reconcile_session(
     // republishing an otherwise identical plan. Keep the hold so the same
     // press can chain further swipes (#1634).
     let pointer_only = wanted.is_some_and(|(_, plan)| same_bindings(session.dispatch(), plan));
-    if session.reconcile_with(wanted, stop_for_target_change) == ReconcileAction::DispatchChanged {
-        if !pointer_only {
-            dispatcher.cancel_session(session.id());
+    match session.reconcile_with(wanted, stop_for_target_change) {
+        ReconcileAction::DispatchChanged => {
+            if !pointer_only {
+                dispatcher.refresh_bindings(session.id());
+            }
+            if !session.dispatch().follow_hand_on_desktop_swipes {
+                dispatcher.cancel_swipes(session.id());
+            }
+            let config_key = session.dispatch().config_key.clone();
+            session.rekey(&config_key);
         }
-        let config_key = session.dispatch().config_key.clone();
-        session.rekey(&config_key);
+        ReconcileAction::Retiring => dispatcher.cancel_swipes(session.id()),
+        ReconcileAction::None => {}
     }
 }
 
@@ -588,7 +597,12 @@ impl GestureManagerState {
                 let live = self.slots.get(key).and_then(GestureSlot::session);
                 let dispatch_context = dispatch_context_for(&event.session, live);
                 if let Some((session, plan)) = dispatch_context {
-                    self.input_dispatcher.dispatch(session, plan, event.input);
+                    self.input_dispatcher.dispatch_with_swipes(
+                        session,
+                        plan,
+                        event.input,
+                        live.is_some_and(RunningSession::is_active),
+                    );
                 } else {
                     self.input_dispatcher.cancel_session(&event.session);
                     debug!(

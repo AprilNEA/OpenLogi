@@ -3,6 +3,7 @@
 //! which held wheel-hold button the raw wheel belongs to.
 
 use std::num::NonZeroU8;
+use std::time::Instant;
 
 use openlogi_core::binding::{ButtonId, GestureDirection, SwipeAccumulator};
 use tokio::sync::mpsc;
@@ -118,6 +119,7 @@ impl CaptureAccum {
         button_cids: &[(u16, ButtonId)],
         sink: &mpsc::UnboundedSender<CapturedInput>,
     ) {
+        let at = Instant::now();
         match event {
             RawControlEvent::DivertedButtons(cids) => {
                 // The swipe accumulator belongs to the gesture-mode diverts:
@@ -160,11 +162,14 @@ impl CaptureAccum {
                         if let HoldState::Holding {
                             button, mut swipe, ..
                         } = previous
-                            && swipe.end()
                         {
-                            debug!(%button, "gesture click");
-                            let _ =
-                                sink.send(CapturedInput::Gesture(button, GestureDirection::Click));
+                            if swipe.has_swiped() {
+                                let _ = sink.send(CapturedInput::GestureReleased { button, at });
+                            } else if swipe.end() {
+                                debug!(%button, "gesture click");
+                                let _ = sink
+                                    .send(CapturedInput::Gesture(button, GestureDirection::Click));
+                            }
                         }
                         // ...and the first still-held source begins (or takes
                         // over) the hold. A source not down in the previous event
@@ -221,12 +226,18 @@ impl CaptureAccum {
                 }
             }
             RawControlEvent::RawXy { dx, dy } => {
-                self.on_raw_xy(dx, dy, sink);
+                self.on_raw_xy(dx, dy, at, sink);
             }
         }
     }
 
-    fn on_raw_xy(&mut self, dx: i16, dy: i16, sink: &mpsc::UnboundedSender<CapturedInput>) {
+    fn on_raw_xy(
+        &mut self,
+        dx: i16,
+        dy: i16,
+        at: Instant,
+        sink: &mpsc::UnboundedSender<CapturedInput>,
+    ) {
         // Motion is attributed to the holding source; outside a hold the report
         // is stray and dropped.
         let HoldState::Holding {
@@ -252,10 +263,16 @@ impl CaptureAccum {
         if *overlap {
             return;
         }
-        // Commit the instant a clean direction emerges (mid-swipe, repeatable per hold);
-        // the accumulator gates on hold duration internally and drops travel that
-        // arrives outside a hold.
-        if let Some(direction) = swipe.accumulate(i32::from(dx), i32::from(dy)) {
+        let (dx, dy) = (i32::from(dx), i32::from(dy));
+        if swipe.has_swiped() {
+            let _ = sink.send(CapturedInput::GestureTravel {
+                button: *button,
+                dx,
+                dy,
+                at,
+            });
+        }
+        if let Some(direction) = swipe.accumulate(dx, dy) {
             debug!(?direction, %button, "gesture committed");
             let _ = sink.send(CapturedInput::Gesture(*button, direction));
         }

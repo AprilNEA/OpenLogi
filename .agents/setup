@@ -6,9 +6,9 @@ cd "$repo_root"
 
 # Prints each argument that dpkg does not report as installed.
 missing_packages() {
-  local package
+  local package status
   for package in "$@"; do
-    if ! dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -Fqx installed; then
+    if ! status=$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null) || [[ "$status" != installed ]]; then
       printf '%s\n' "$package"
     fi
   done

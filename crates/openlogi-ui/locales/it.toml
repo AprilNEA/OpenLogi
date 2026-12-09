@@ -85,6 +85,8 @@ lock_key_notifications_description = "Mostra brevemente sullo schermo quando una
 lock_key_notifications_description_macos = "Mostra brevemente sullo schermo quando una tastiera attiva o disattiva Bloc Maiusc."
 animate_desktop_switch = "Anima il cambio di scrivania"
 animate_desktop_switch_description = "Scrivania precedente e Scrivania successiva scorrono verso la scrivania adiacente, come uno scorrimento a tre dita. Disattiva per cambiare all'istante."
+follow_hand_on_desktop_swipes = "Follow hand on desktop swipes"
+follow_hand_on_desktop_swipes_description = "Drag the desktop using a gesture bound to Previous Desktop or Next Desktop. Requires macOS 27 or later, desktop switch animations, and a known mouse DPI."
 openlogi = "OpenLogi"
 
 [device]

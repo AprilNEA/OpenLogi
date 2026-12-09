@@ -511,7 +511,9 @@ impl SharedHandles {
         // A rejected write leaves the mouse where it was, and a superseded
         // one where the newer write puts it, which only a reading of it can
         // tell.
-        if result.is_err()
+        if result.is_ok() {
+            self.pointer_speeds.confirm_dpi(route, &ticket, dpi);
+        } else if ticket.is_current()
             && let Ok(mut cycles) = self.dpi_cycle.write()
         {
             cycles.rejected_at(route, dpi);
@@ -1961,6 +1963,7 @@ impl Orchestrator {
         let route_key = stable_id(dev).route_key();
         let device = self.config.devices.get(key.as_str());
         let saved = saved_speed(&self.config, dev);
+        self.shared.pointer_speeds.forget_dpi(&route);
         let speed_write =
             saved.and_then(|saved| self.shared.pointer_speeds.reapply(key, &route, saved));
         // A DPI mouse gets its DPI from `speed_write`, numbered with the
@@ -2563,13 +2566,17 @@ impl Orchestrator {
             led,
         } = write;
         let speeds = Arc::clone(&self.shared.pointer_speeds);
+        let confirmation = ticket.clone();
         write_pointer_speed_in_background(
             self.shared.device(&route),
             ticket,
             target,
             led,
             None,
-            move || {
+            move |dpi| {
+                if let Some(dpi) = dpi {
+                    speeds.confirm_dpi(&route, &confirmation, dpi);
+                }
                 if let Some(restore) = restore {
                     speeds.restored(&restore);
                 }

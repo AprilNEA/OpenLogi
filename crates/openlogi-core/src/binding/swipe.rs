@@ -170,7 +170,7 @@ impl SwipeAccumulator {
             // Backtracking takes back that progress and its drift alike, so a
             // wobble never repeats and a corrected stroke isn't held to drift
             // it has undone.
-            let (a, c) = (along(dir, dx, dy), across(dir, dx, dy));
+            let (a, c) = (dir.project_travel(dx, dy), across(dir, dx, dy));
             let earlier = self.repeat;
             let total = earlier.saturating_add(a);
             // Only backtracking to the start clears drift: a purely
@@ -244,6 +244,12 @@ impl SwipeAccumulator {
         None
     }
 
+    /// Whether this hold has already committed a swipe.
+    #[must_use]
+    pub fn has_swiped(&self) -> bool {
+        self.is_holding() && self.fired
+    }
+
     /// End the current hold. Returns `true` when an in-progress hold ended
     /// without committing a swipe — the caller should fire the plain `Click`
     /// action — and `false` when a swipe already fired mid-motion, or when there
@@ -275,14 +281,18 @@ impl SwipeAccumulator {
     }
 }
 
-/// The signed component of one report along `direction` (positive continues it).
-fn along(direction: GestureDirection, dx: i32, dy: i32) -> i32 {
-    match direction {
-        GestureDirection::Left => dx.saturating_neg(),
-        GestureDirection::Right => dx,
-        GestureDirection::Up => dy.saturating_neg(),
-        GestureDirection::Down => dy,
-        GestureDirection::Click => 0,
+impl GestureDirection {
+    /// Project raw-XY travel onto this direction. Positive travel continues
+    /// the stroke and negative travel retraces it. Click has no travel.
+    #[must_use]
+    pub fn project_travel(self, dx: i32, dy: i32) -> i32 {
+        match self {
+            GestureDirection::Left => dx.saturating_neg(),
+            GestureDirection::Right => dx,
+            GestureDirection::Up => dy.saturating_neg(),
+            GestureDirection::Down => dy,
+            GestureDirection::Click => 0,
+        }
     }
 }
 
