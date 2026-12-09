@@ -9,7 +9,7 @@
 //! [`crate::flash_writes`]'s. This module only connects the two to the
 //! inventory and the configuration.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use openlogi_core::binding::flash::{flash_hook_binding, flash_intents};
 use openlogi_core::binding::{
@@ -89,7 +89,9 @@ impl Orchestrator {
     /// changed since the last request or the mouse came back. A mouse that
     /// leaves, sleeps or is disabled is forgotten, so its return syncs it
     /// again — which reads its played profile and writes it only if its
-    /// configuration changed since the agent last applied it. A disabled
+    /// configuration changed since the agent last applied it. A mouse no
+    /// configuration keys, with no bindings to ask for, is synced once as it
+    /// comes online all the same, for the profile it plays. A disabled
     /// mouse's writes not yet started are dropped.
     fn request_flash_writes(&mut self) {
         let disabled = self
@@ -104,6 +106,18 @@ impl Orchestrator {
             .map(|device| device.route.clone())
             .collect();
         self.shared.flash_writes.refuse(disabled);
+        let keyless: HashSet<DeviceRoute> = self
+            .flash_devices
+            .iter()
+            .filter(|device| device.config_key.is_none() && self.flash_device_live(device))
+            .map(|device| device.route.clone())
+            .collect();
+        for route in keyless.difference(&self.flash_observed) {
+            self.shared
+                .flash_writes
+                .request(route.clone(), FlashJob::default());
+        }
+        self.flash_observed = keyless;
         let wanted: HashMap<DeviceRoute, _> = self
             .flash_devices
             .iter()

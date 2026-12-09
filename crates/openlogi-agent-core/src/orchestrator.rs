@@ -775,6 +775,11 @@ pub struct Orchestrator {
     /// What each online flash mouse was last asked to hold, so a rebuild
     /// asks again only for a change or a mouse that came back.
     flash_requested: HashMap<DeviceRoute, crate::flash_writes::FlashBindingsRequest>,
+    /// The online flash mice no configuration keys — a G700 on its cable —
+    /// each asked for one sync when it came online: with no bindings to
+    /// write, that job only reads which profile the mouse plays, so the
+    /// watch of its profile button has one to compare with.
+    flash_observed: HashSet<DeviceRoute>,
 }
 
 /// See [`Orchestrator::inventory`] (the field) — the agent-side superset of
@@ -988,6 +993,7 @@ impl Orchestrator {
             low_battery: LowBatteryWatch::default(),
             flash_devices: Vec::new(),
             flash_requested: HashMap::new(),
+            flash_observed: HashSet::new(),
         };
         orch.rebuild();
         orch.observable

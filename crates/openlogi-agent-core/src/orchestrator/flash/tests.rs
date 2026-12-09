@@ -421,6 +421,46 @@ fn a_wired_g700_is_a_flash_mouse_without_bindings() {
     assert!(orch.flash_hook_bindings().is_empty());
 }
 
+/// A G700 on its cable has no bindings to sync, yet it is synced once as it
+/// comes online, so the watch of its profile button knows the profile it
+/// plays and follows a switch to another.
+#[tokio::test(start_paused = true)]
+async fn wired_g700_initial_profile_poll_boundary() {
+    let mut orch = orchestrator(Config::default());
+    orch.refresh_inventory(&[wired_g700_inventory()], &[], false);
+    let route = route(&orch);
+    assert_eq!(
+        orch.shared.flash_writes.state(&route).write,
+        FlashWrite::Pending,
+        "one sync is asked"
+    );
+    orch.shared.flash_writes.start(Plays(0));
+    tokio::time::sleep(crate::flash_writes::DEBOUNCE * 2).await;
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(orch.shared.flash_writes.played(&route), Some(Some(0)));
+    orch.refresh_inventory(&[wired_g700_inventory()], &[], false);
+    assert_eq!(
+        orch.shared.flash_writes.state(&route).write,
+        FlashWrite::Idle,
+        "asked once while it stays online"
+    );
+
+    orch.follow_played_profile(&route, Some(1));
+    assert_eq!(
+        orch.shared.flash_writes.state(&route).write,
+        FlashWrite::Pending,
+        "a switch on the mouse is followed"
+    );
+    tokio::time::timeout(
+        crate::flash_writes::DEBOUNCE * 10,
+        orch.shared.flash_writes.shutdown(),
+    )
+    .await
+    .expect("the exit has no write to wait for");
+}
+
 /// The hook's flash slots carry the pointer context their bindings were
 /// chosen for: a slot the app under the pointer binds otherwise than the
 /// focused app is marked so, on its own profile's page, and no other.
