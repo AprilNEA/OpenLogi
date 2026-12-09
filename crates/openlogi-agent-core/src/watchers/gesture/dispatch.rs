@@ -6,7 +6,9 @@ use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU8;
 use std::time::Instant;
 
-use openlogi_core::binding::{Action, Binding, ButtonId, HeldWheel, default_binding};
+use openlogi_core::binding::{
+    Action, Binding, ButtonId, GestureDirection, HeldWheel, default_binding,
+};
 use openlogi_core::config::ThumbwheelSensitivity;
 use openlogi_core::scroll::ScrollDelta;
 use openlogi_hid::CapturedInput;
@@ -223,6 +225,8 @@ impl InputDispatcher {
                         .try_dispatch_while_pressed(press, action)
                     {
                         debug!(key, %button, ?direction, "gesture press no longer active — ignored");
+                    } else if let Some(route) = tap_route(plan, button, direction, action) {
+                        self.outputs.taps.send(route);
                     }
                 } else {
                     debug!(key, %button, ?direction, "gesture with no binding — ignored");
@@ -441,6 +445,24 @@ impl HeldShift {
 /// The held G-Shift layer's binding for `button`.
 fn shift_binding(plan: &DispatchPlan, button: ButtonId, shifted: bool) -> Option<&Binding> {
     shifted.then(|| plan.shift_bindings.get(&button)).flatten()
+}
+
+/// The device a swipe that ran `action` taps: the plan's haptic route, for a
+/// recognized swipe of a HID++ gesture source bound to something other than
+/// "do nothing". A click is the button's own press, felt in the switch, and
+/// side gestures can also run through the OS hook, which never taps, so
+/// neither does.
+fn tap_route(
+    plan: &DispatchPlan,
+    button: ButtonId,
+    direction: GestureDirection,
+    action: &Action,
+) -> Option<openlogi_hid::DeviceRoute> {
+    (button.is_hidpp_gesture_source()
+        && direction != GestureDirection::Click
+        && *action != Action::None)
+        .then(|| plan.gesture_haptics.clone())
+        .flatten()
 }
 
 fn press_binding(plan: &DispatchPlan, button: ButtonId, shifted: bool) -> Option<&Binding> {

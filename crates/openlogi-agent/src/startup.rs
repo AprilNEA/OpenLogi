@@ -18,7 +18,10 @@ use openlogi_agent_core::orchestrator::{Orchestrator, SharedHandles};
 use openlogi_agent_core::runtime::scroll::{ScrollInputHandle, ScrollRuntime};
 use openlogi_agent_core::runtime::{ActionDispatcher, ActionRequest, ActionRuntime};
 use openlogi_agent_core::watchers::shutdown::{StopOutcome, WatcherHandle};
-use openlogi_agent_core::watchers::{self, gesture::GestureOutputs};
+use openlogi_agent_core::watchers::{
+    self,
+    gesture::{GestureOutputs, GestureTaps},
+};
 use openlogi_core::config::Config;
 #[cfg(target_os = "macos")]
 use openlogi_hook::Hook;
@@ -203,10 +206,19 @@ impl HidppWatcherHandles {
 }
 
 /// Start the HID++ background sessions that do not need Accessibility.
+/// Must be called from a tokio runtime: gesture taps play from a task.
 pub(crate) fn spawn_hidpp_watchers(
     shared: &SharedHandles,
     inputs: &InputServices,
+    ring_haptics: &server::RingHapticPlayer,
 ) -> HidppWatcherHandles {
+    // The task ends when the gesture watcher drops its sender.
+    let (taps, routes) = GestureTaps::channel();
+    tokio::spawn(server::play_gesture_taps(
+        routes,
+        Arc::clone(&inputs.ring),
+        ring_haptics.clone(),
+    ));
     let gesture = watchers::gesture::spawn(
         &shared.capture_plans,
         shared.device_access(),
@@ -214,6 +226,7 @@ pub(crate) fn spawn_hidpp_watchers(
             inputs.dispatcher.clone(),
             inputs.scroll_input.clone(),
             shared.hook_maps.clone(),
+            taps,
         ),
     );
     let host_switch = watchers::host_switch::spawn(

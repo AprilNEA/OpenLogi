@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use openlogi_core::config::GestureHaptics;
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::reprog_controls::BACK_CIDS;
 
@@ -161,6 +162,44 @@ fn published_plans_carry_the_held_wheel_inversion_of_the_link() {
         .first()
         .expect("the online device is planned");
     assert!(plan.dispatch.invert_wheel);
+}
+
+/// A device's gesture swipes tap its own route only while the user has
+/// gesture haptics on for it and it has a haptic engine.
+#[test]
+fn published_plans_tap_gesture_haptics_only_on_an_opted_in_haptic_mouse() {
+    let published_haptics = |gesture_haptics: GestureHaptics, haptic_feedback: bool| {
+        let mut config = Config::default();
+        config.set_gesture_haptics("a", gesture_haptics);
+        let mut device = dev("a", 1, true);
+        device.capabilities = Some(Capabilities {
+            haptic_feedback,
+            ..Capabilities::default()
+        });
+        let route = device.route.clone();
+        let mut orch = orchestrator(config);
+        orch.devices = vec![device];
+        orch.rebuild();
+        let published = orch.shared.capture_plans.borrow();
+        let plan = published
+            .plans()
+            .first()
+            .expect("the online device is planned");
+        (plan.dispatch.gesture_haptics.clone(), route)
+    };
+    let (tapped, route) = published_haptics(GestureHaptics::Tap, true);
+    assert!(tapped.is_some(), "the online device has a route");
+    assert_eq!(tapped, route);
+    assert_eq!(
+        published_haptics(GestureHaptics::Off, true).0,
+        None,
+        "not opted in"
+    );
+    assert_eq!(
+        published_haptics(GestureHaptics::Tap, false).0,
+        None,
+        "no haptic engine"
+    );
 }
 
 /// A smooth-wheel device's published plan asks its session to divert the

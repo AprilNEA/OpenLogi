@@ -87,6 +87,12 @@ pub struct DispatchPlan {
     pub(crate) pointer: Option<PointerSelection>,
     /// Bindings used while G-Shift is held.
     pub shift_bindings: BTreeMap<ButtonId, Binding>,
+    /// Where a swipe of one of this device's gesture sources taps the
+    /// device's haptic engine once it runs its action: the device's route
+    /// while gesture haptics are on and it has a `0x19b0` engine, else
+    /// `None`. Needs the device's capabilities, which [`plan_for_device`]
+    /// cannot see, so the orchestrator fills it in.
+    pub gesture_haptics: Option<DeviceRoute>,
 }
 
 /// One device's independently versioned hardware target and dispatch plan.
@@ -441,6 +447,7 @@ pub fn plan_for_device(
             momentum: config.momentum_scrolling(config_key),
             pointer: None,
             shift_bindings: shift_bindings_for(config, config_key),
+            gesture_haptics: None,
         },
     }
 }
