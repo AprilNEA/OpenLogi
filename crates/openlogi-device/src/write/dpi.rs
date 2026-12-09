@@ -1,11 +1,12 @@
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use hidpp::{
-    channel::HidppChannel,
+    channel::{ChannelError, HidppChannel},
     device::Device,
     feature::{
         CreatableFeature,
         adjustable_dpi::AdjustableDpiFeature,
+        device_information::DeviceInformationFeature,
         extended_dpi::{
             DpiDirection, DpiRange, ExtendedDpiFeature, SensorCapabilities, SetDpiParameters,
         },
@@ -17,7 +18,7 @@ use tracing::debug;
 
 use crate::SharedChannel;
 use crate::backend::HidBackend;
-use crate::channel::route::DeviceRoute;
+use crate::channel::route::{DIRECT_DEVICE_INDEX, DeviceRoute};
 
 use super::{HidppFeatureErrorKind, HidppOperation, WriteError, classify_hidpp_error, with_route};
 
@@ -49,23 +50,42 @@ enum CachedDpiKind {
     },
 }
 
+/// How a cached DPI descriptor proves the same physical device still sits on
+/// `(channel, device_index)`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CachedDpiIdentity {
+    /// A direct USB/Bluetooth HID++ channel is bound 1:1 to one physical
+    /// device; swapping devices closes the OS handle and allocates a new
+    /// [`HidppChannel`].
+    Direct,
+    /// A receiver slot (`1..=6`) shares one long-lived receiver channel across
+    /// pairing changes. Every cache hit verifies this `0x0003` unit ID before
+    /// reusing the cached feature index or supported-DPI table.
+    ReceiverUnit {
+        info_feature_index: u8,
+        unit_id: [u8; 4],
+    },
+}
+
 struct CachedDpi {
     channel: Weak<HidppChannel>,
     device_index: u8,
+    identity: CachedDpiIdentity,
     kind: CachedDpiKind,
     supported: DpiCapabilities,
 }
 
 /// Process-wide cache of resolved DPI feature indices and immutable supported
-/// DPI lists, keyed weakly by live [`HidppChannel`] identity plus device index.
-/// Never keeps a retired channel alive; any transport error evicts its entry
-/// so the call self-heals through a fresh ping and feature lookup.
+/// DPI lists, keyed weakly by live [`HidppChannel`] identity plus device index
+/// and gated on [`CachedDpiIdentity`] for receiver slots.
+/// Never keeps a retired channel alive; any identity mismatch or error evicts
+/// its entry so the call self-heals through a fresh ping and feature lookup.
 static DPI_CACHE: Mutex<Vec<CachedDpi>> = Mutex::new(Vec::new());
 
 fn cached_dpi(
     channel: &Arc<HidppChannel>,
     device_index: u8,
-) -> Option<(CachedDpiKind, DpiCapabilities)> {
+) -> Option<(CachedDpiIdentity, CachedDpiKind, DpiCapabilities)> {
     let mut entries = DPI_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     let pos = entries.iter().position(|entry| {
         entry.device_index == device_index
@@ -75,7 +95,7 @@ fn cached_dpi(
                 .is_some_and(|live| Arc::ptr_eq(&live, channel))
     })?;
     let entry = entries.remove(pos);
-    let hit = (entry.kind, entry.supported.clone());
+    let hit = (entry.identity, entry.kind, entry.supported.clone());
     entries.push(entry);
     Some(hit)
 }
@@ -83,6 +103,7 @@ fn cached_dpi(
 fn store_cached_dpi(
     channel: &Arc<HidppChannel>,
     device_index: u8,
+    identity: CachedDpiIdentity,
     kind: CachedDpiKind,
     supported: DpiCapabilities,
 ) {
@@ -98,6 +119,7 @@ fn store_cached_dpi(
     entries.push(CachedDpi {
         channel: Arc::downgrade(channel),
         device_index,
+        identity,
         kind,
         supported,
     });
@@ -446,11 +468,39 @@ pub async fn get_dpi_info(
     .await
 }
 
-/// Errors that can result from a stale cached feature index (for example,
-/// another mouse re-paired into the same receiver slot with a different
-/// feature table). Only these trigger an immediate cache eviction + fresh open
-/// retry; explicit device rejections (`InvalidArgument`, `Busy`, etc.) and
-/// transport errors surface without issuing a duplicate write.
+/// Raw HID++ 2.0 errors that can result from a stale cached DPI feature index.
+/// Checked before [`classify_dpi_error`], which folds `InvalidFunctionId`,
+/// `Unsupported`, and `UnsupportedResponse` into permanent
+/// [`WriteError::FeatureUnsupported`].
+fn is_stale_cached_hidpp_error(error: &Hidpp20Error) -> bool {
+    matches!(
+        error,
+        Hidpp20Error::Feature(
+            ErrorType::InvalidFeatureIndex | ErrorType::InvalidFunctionId | ErrorType::Unsupported
+        ) | Hidpp20Error::UnsupportedResponse
+    )
+}
+
+/// Errors from a cached `0x0003` identity check that indicate the feature table
+/// at that receiver slot no longer matches the cached mouse.
+fn is_stale_cached_identity_error(error: &Hidpp20Error) -> bool {
+    matches!(
+        error,
+        Hidpp20Error::Feature(
+            ErrorType::Unknown
+                | ErrorType::InvalidArgument
+                | ErrorType::OutOfRange
+                | ErrorType::InvalidFeatureIndex
+                | ErrorType::InvalidFunctionId
+                | ErrorType::Unsupported
+        ) | Hidpp20Error::UnsupportedResponse
+    )
+}
+
+/// Errors that can result from a stale cached feature index on the write path
+/// (which classifies through [`classify_hidpp_error`] rather than
+/// [`classify_dpi_error`]). Explicit device rejections (`InvalidArgument`,
+/// `Busy`, etc.) and transport errors surface without issuing a duplicate write.
 fn is_stale_cached_feature_error(error: &WriteError) -> bool {
     matches!(
         error,
@@ -463,11 +513,82 @@ fn is_stale_cached_feature_error(error: &WriteError) -> bool {
     )
 }
 
+/// Look up a cached DPI descriptor and, for receiver slots, verify the live
+/// `0x0003` unit ID before allowing the caller to reuse the cached feature
+/// index or supported-DPI table.
+async fn verify_cached_dpi(
+    channel: &Arc<HidppChannel>,
+    index: u8,
+    operation: HidppOperation,
+) -> Result<Option<(CachedDpiKind, DpiCapabilities)>, WriteError> {
+    let Some((identity, kind, supported)) = cached_dpi(channel, index) else {
+        return Ok(None);
+    };
+    match identity {
+        CachedDpiIdentity::Direct => Ok(Some((kind, supported))),
+        CachedDpiIdentity::ReceiverUnit {
+            info_feature_index,
+            unit_id,
+        } => {
+            let feature =
+                DeviceInformationFeature::new(Arc::clone(channel), index, info_feature_index);
+            match feature.get_device_info().await {
+                Ok(info) if info.unit_id == unit_id => Ok(Some((kind, supported))),
+                Ok(_) => {
+                    evict_cached_dpi(channel, index);
+                    Ok(None)
+                }
+                Err(error) if is_stale_cached_identity_error(&error) => {
+                    evict_cached_dpi(channel, index);
+                    Ok(None)
+                }
+                Err(Hidpp20Error::Channel(ChannelError::Timeout)) => {
+                    evict_cached_dpi(channel, index);
+                    Err(WriteError::RequestTimedOut { operation })
+                }
+                Err(error) => {
+                    evict_cached_dpi(channel, index);
+                    Err(classify_hidpp_error(
+                        error,
+                        operation,
+                        DeviceInformationFeature::ID,
+                    ))
+                }
+            }
+        }
+    }
+}
+
+/// Read the device identity required to safely cache DPI metadata for
+/// `(channel, index)`. Receiver slots must report a `0x0003` unit ID; without
+/// one we skip caching rather than risk reusing stale capabilities after a
+/// slot replacement.
+async fn probe_cache_identity(
+    device: &mut Device,
+    channel: &Arc<HidppChannel>,
+    index: u8,
+) -> Option<CachedDpiIdentity> {
+    if index == DIRECT_DEVICE_INDEX {
+        return Some(CachedDpiIdentity::Direct);
+    }
+    let info = feature_info(device, DeviceInformationFeature::ID)
+        .await
+        .ok()??;
+    let feature = DeviceInformationFeature::new(Arc::clone(channel), index, info.index);
+    let dev_info = feature.get_device_info().await.ok()?;
+    Some(CachedDpiIdentity::ReceiverUnit {
+        info_feature_index: info.index,
+        unit_id: dev_info.unit_id,
+    })
+}
+
 pub(super) async fn get_dpi_info_on_channel(
     channel: &Arc<HidppChannel>,
     index: u8,
 ) -> Result<DpiInfo, WriteError> {
-    if let Some((kind, capabilities)) = cached_dpi(channel, index) {
+    if let Some((kind, capabilities)) =
+        verify_cached_dpi(channel, index, HidppOperation::ReadDpiCapabilities).await?
+    {
         let feature = DpiFeature::from_cached(channel, index, kind);
         let feature_hex = feature.id();
         match feature.current_dpi().await {
@@ -478,10 +599,9 @@ pub(super) async fn get_dpi_info_on_channel(
                 });
             }
             Err(error) => {
-                let classified = classify_dpi_error(feature_hex, error);
                 evict_cached_dpi(channel, index);
-                if !is_stale_cached_feature_error(&classified) {
-                    return Err(classified);
+                if !is_stale_cached_hidpp_error(&error) {
+                    return Err(classify_dpi_error(feature_hex, error));
                 }
             }
         }
@@ -509,7 +629,19 @@ pub(super) async fn get_dpi_info_on_channel(
         .await
         .map_err(|e| classify_dpi_error(feature_hex, e))?;
     let capabilities = DpiCapabilities::new(values)?;
-    store_cached_dpi(channel, index, feature.cached_kind(), capabilities.clone());
+    // Direct channels are bound 1:1 to a single physical device and can cache
+    // immediately without extra HID++ traffic. Receiver slots require a live
+    // `0x0003` unit ID (populated on the write path so one-shot read probes do
+    // not add extra packets to receiver discovery).
+    if index == DIRECT_DEVICE_INDEX {
+        store_cached_dpi(
+            channel,
+            index,
+            CachedDpiIdentity::Direct,
+            feature.cached_kind(),
+            capabilities.clone(),
+        );
+    }
     Ok(DpiInfo {
         current,
         capabilities,
@@ -568,7 +700,9 @@ async fn set_dpi_target_on_channel(
     index: u8,
     target: DpiTarget,
 ) -> Result<Option<Dpi>, WriteError> {
-    if let Some((kind, supported)) = cached_dpi(channel, index) {
+    if let Some((kind, supported)) =
+        verify_cached_dpi(channel, index, HidppOperation::WriteDpi).await?
+    {
         let mut feature = DpiFeature::from_cached(channel, index, kind);
         match apply_dpi_target(channel, index, &mut feature, &supported, target).await {
             Ok(written) => return Ok(written),
@@ -603,7 +737,15 @@ async fn set_dpi_target_on_channel(
     // DPI may clamp it, ignore it or reject it, none of which the caller asked
     // for.
     let supported = DpiCapabilities::new(feature.supported_dpi().await.map_err(write_error)?)?;
-    store_cached_dpi(channel, index, feature.cached_kind(), supported.clone());
+    if let Some(identity) = probe_cache_identity(&mut device, channel, index).await {
+        store_cached_dpi(
+            channel,
+            index,
+            identity,
+            feature.cached_kind(),
+            supported.clone(),
+        );
+    }
     apply_dpi_target(channel, index, &mut feature, &supported, target).await
 }
 

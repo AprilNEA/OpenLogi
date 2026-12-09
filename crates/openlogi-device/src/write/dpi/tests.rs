@@ -625,3 +625,196 @@ async fn repeated_extended_dpi_writes_cache_feature_ranges_and_sensor_capabiliti
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn dpi_cache_rejects_replaced_slot_identity() -> Result<(), WriteError> {
+    const INFO_INDEX: u8 = 0x02;
+    const SLOT: u8 = 1;
+
+    struct SlotMouse {
+        unit_id: [u8; 4],
+        supported: [u16; 2],
+        current: u16,
+    }
+
+    let mouse = Arc::new(Mutex::new(SlotMouse {
+        unit_id: [0x11, 0x22, 0x33, 0x44],
+        supported: [800, 1600],
+        current: 800,
+    }));
+    let responder_mouse = Arc::clone(&mouse);
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+        if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) || request[1] != SLOT {
+            return None;
+        }
+        let mut mouse = responder_mouse
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut payload = [0u8; 16];
+        match (request[2], request[3] >> 4) {
+            (0x00, 0x01) => payload[0] = 4,
+            (0x00, 0x00) => match u16::from_be_bytes([request[4], request[5]]) {
+                0x0003 => payload[0] = INFO_INDEX,
+                0x2201 => payload[0] = ADJUSTABLE_INDEX,
+                _ => {}
+            },
+            (INFO_INDEX, 0x00) => {
+                payload[0] = 1;
+                payload[1..5].copy_from_slice(&mouse.unit_id);
+            }
+            (ADJUSTABLE_INDEX, GET_SENSOR_COUNT) => payload[0] = 1,
+            (ADJUSTABLE_INDEX, GET_DPI_LIST) => {
+                payload[0] = request[4];
+                payload[1..3].copy_from_slice(&mouse.supported[0].to_be_bytes());
+                payload[3..5].copy_from_slice(&mouse.supported[1].to_be_bytes());
+            }
+            (ADJUSTABLE_INDEX, GET_DPI) => {
+                payload[0] = request[4];
+                payload[1..3].copy_from_slice(&mouse.current.to_be_bytes());
+            }
+            (ADJUSTABLE_INDEX, SET_DPI) => {
+                mouse.current = u16::from_be_bytes([request[5], request[6]]);
+                payload[..3].copy_from_slice(&request[4..7]);
+            }
+            _ => return None,
+        }
+        let mut response = vec![0u8; 20];
+        response[0] = 0x11;
+        response[1..4].copy_from_slice(&request[1..4]);
+        response[4..].copy_from_slice(&payload);
+        Some(response)
+    });
+    let shared = SharedChannel::new(
+        scripted_channel(raw).await,
+        DeviceRoute::Bolt {
+            receiver_uid: "receiver-slot-identity".to_owned(),
+            slot: SLOT,
+        },
+    );
+
+    // Warm the slot cache with mouse A (supports 800, 1600).
+    set_dpi_on(&shared, Dpi::new(1600)).await?;
+    let after_first = handle.written_reports().len();
+    // Same mouse hits the verified cache: 0x0003 identity check + set + readback.
+    set_dpi_on(&shared, Dpi::new(800)).await?;
+    assert_eq!(
+        handle.written_reports().len() - after_first,
+        3,
+        "same receiver mouse should reuse cached DPI metadata after 0x0003 unit-ID check"
+    );
+
+    // Swap in mouse B on the exact same receiver channel, slot, and 0x2201
+    // feature index, but with a new unit ID and different supported DPI values.
+    {
+        let mut slot = mouse.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.unit_id = [0xAA, 0xBB, 0xCC, 0xDD];
+        slot.supported = [1000, 2000];
+        slot.current = 1000;
+    }
+
+    // A read must detect the identity change and return mouse B's range.
+    let info = get_dpi_info_on(&shared).await?;
+    assert_eq!(info.current, Dpi::new(1000));
+    assert_eq!(
+        info.capabilities.values(),
+        [Dpi::new(1000), Dpi::new(2000)],
+        "replaced receiver mouse must not inherit the prior mouse's cached DPI list"
+    );
+
+    // Re-warm cache with mouse B, then swap back to mouse A and write a DPI
+    // that mouse B does not support (1600): the cache must verify identity
+    // before rejecting with DpiUnsupported.
+    set_dpi_on(&shared, Dpi::new(2000)).await?;
+    {
+        let mut slot = mouse.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.unit_id = [0x11, 0x22, 0x33, 0x44];
+        slot.supported = [800, 1600];
+        slot.current = 800;
+    }
+    set_dpi_on(&shared, Dpi::new(1600)).await?;
+    assert_eq!(
+        mouse.lock().unwrap_or_else(PoisonError::into_inner).current,
+        1600
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cached_dpi_read_reopens_after_invalid_function() -> Result<(), WriteError> {
+    const INVALID_FUNCTION_ID: u8 = 0x07;
+    const MOVED_INDEX: u8 = 0x09;
+
+    struct MovingSensor {
+        active_index: u8,
+        current: u16,
+    }
+
+    let state = Arc::new(Mutex::new(MovingSensor {
+        active_index: ADJUSTABLE_INDEX,
+        current: 800,
+    }));
+    let responder_state = Arc::clone(&state);
+    let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+        if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
+            return None;
+        }
+        let state = responder_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut payload = [0u8; 16];
+        match (request[2], request[3] >> 4) {
+            (0x00, 0x01) => payload[0] = 4,
+            (0x00, 0x00) => {
+                if u16::from_be_bytes([request[4], request[5]]) == 0x2201 {
+                    payload[0] = state.active_index;
+                }
+            }
+            (index, _) if index == state.active_index => match request[3] >> 4 {
+                GET_SENSOR_COUNT => payload[0] = 1,
+                GET_DPI_LIST => {
+                    payload[0] = request[4];
+                    payload[1..7].copy_from_slice(&[0x03, 0x20, 0x06, 0x40, 0x00, 0x00]);
+                }
+                GET_DPI => {
+                    payload[0] = request[4];
+                    payload[1..3].copy_from_slice(&state.current.to_be_bytes());
+                }
+                _ => return None,
+            },
+            (ADJUSTABLE_INDEX, _) => return Some(feature_error(request, INVALID_FUNCTION_ID)),
+            _ => return None,
+        }
+        let mut response = vec![0u8; 20];
+        response[0] = 0x11;
+        response[1..4].copy_from_slice(&request[1..4]);
+        response[4..].copy_from_slice(&payload);
+        Some(response)
+    });
+    let shared = SharedChannel::new(
+        scripted_channel(raw).await,
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb034,
+        },
+    );
+
+    // Populate the cache with 0x2201 at ADJUSTABLE_INDEX.
+    let first = get_dpi_info_on(&shared).await?;
+    assert_eq!(first.current, Dpi::new(800));
+
+    // Move 0x2201 to MOVED_INDEX and make the stale ADJUSTABLE_INDEX answer
+    // InvalidFunctionId; the cached read must reopen instead of returning
+    // permanent FeatureUnsupported.
+    {
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.active_index = MOVED_INDEX;
+        state.current = 1600;
+    }
+    let reopened = get_dpi_info_on(&shared).await?;
+    assert_eq!(reopened.current, Dpi::new(1600));
+    assert_eq!(
+        reopened.capabilities.values(),
+        [Dpi::new(800), Dpi::new(1600)]
+    );
+    Ok(())
+}
