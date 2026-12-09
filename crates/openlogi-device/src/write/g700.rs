@@ -215,15 +215,11 @@ impl G700Link {
     /// mouse answers at none of its indexes.
     pub(crate) async fn on_shared(shared: &SharedChannel) -> Result<Option<Self>, WriteError> {
         let chan = shared.channel();
-        let Some(link) = g700_link(chan.vendor_id, chan.product_id)
-            .filter(|link| link.addresses_g700(shared.device_index()))
-        else {
+        let Some(link) = link_of(shared) else {
             return Ok(None);
         };
         let Some(registers) = shared.lock_registers().await else {
-            return Err(WriteError::Hidpp(
-                "another OpenLogi process or task holds the G700's register phase".into(),
-            ));
+            return Err(registers_busy());
         };
         let device_index = match link.device_indexes() {
             [index] => *index,
@@ -244,6 +240,41 @@ impl G700Link {
     pub(crate) fn device_index(&self) -> u8 {
         self.device_index
     }
+}
+
+/// The link of the G700 `shared` addresses, if it addresses one.
+fn link_of(shared: &SharedChannel) -> Option<Link> {
+    let chan = shared.channel();
+    g700_link(chan.vendor_id, chan.product_id)
+        .filter(|link| link.addresses_g700(shared.device_index()))
+}
+
+/// The G700's register phase stayed held past its wait.
+fn registers_busy() -> WriteError {
+    WriteError::Hidpp("another OpenLogi process or task holds the G700's register phase".into())
+}
+
+/// Run `work` — I/O on `shared` that a caller bounds by a deadline — with
+/// the register phase every G700 request takes held from before it starts.
+/// The phase waits up to [`crate::host_lock::RECEIVER_REGISTER_TIMEOUT`]
+/// for another OpenLogi process, longer than a write's deadline, so that
+/// wait must come before the deadline, not inside it. Any other device runs
+/// `work` as it is. Fails, without running `work`, when the phase stays
+/// held past that wait.
+pub async fn with_g700_registers<T>(
+    shared: &SharedChannel,
+    work: impl std::future::Future<Output = T>,
+) -> Result<T, WriteError> {
+    // Boxed: `work` is held across the wait for the phase, and is often
+    // itself a whole device operation.
+    let work = Box::pin(work);
+    if link_of(shared).is_none() {
+        return Ok(work.await);
+    }
+    shared
+        .holding_registers(work)
+        .await
+        .ok_or_else(registers_busy)
 }
 
 /// The index a G700 on its cable answers at (see

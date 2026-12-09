@@ -26,6 +26,12 @@ pub(crate) mod scripted;
 pub use pool::ChannelPool;
 pub use registry::ChannelRegistry;
 
+tokio::task_local! {
+    /// The register phase [`SharedChannel::holding_registers`] took for the
+    /// work it runs, with the node it is the phase of.
+    static HELD_REGISTERS: (NodeId, ReceiverRegisterPhase);
+}
+
 /// An open HID++ channel to a device, shared so route-addressed reads and writes
 /// can reuse an inventory- or capture-owned connection instead of
 /// re-enumerating and opening a fresh channel each time (which costs ~100ms+).
@@ -66,9 +72,37 @@ impl SharedChannel {
     /// Take the node's HID++ 1.0 register phase, which every OpenLogi process
     /// takes before register I/O on the node (see
     /// [`lock_receiver_registers`]); `None` when another process still holds
-    /// it after [`RECEIVER_REGISTER_TIMEOUT`].
+    /// it after [`RECEIVER_REGISTER_TIMEOUT`]. Within
+    /// [`Self::holding_registers`] of the same node, the phase it holds.
     pub(crate) async fn lock_registers(&self) -> Option<ReceiverRegisterPhase> {
+        if let Some(held) = self.held_registers() {
+            return Some(held);
+        }
         lock_receiver_registers(&self.node, RECEIVER_REGISTER_TIMEOUT).await
+    }
+
+    /// Run `work` holding the node's register phase, taken first: what
+    /// `work` does under a deadline then does not wait for the phase inside
+    /// it, and every [`Self::lock_registers`] of the node in `work` gets it
+    /// at once. `None`, without running `work`, when another process still
+    /// holds the phase after [`RECEIVER_REGISTER_TIMEOUT`].
+    pub(crate) async fn holding_registers<T>(
+        &self,
+        work: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        if self.held_registers().is_some() {
+            return Some(work.await);
+        }
+        let phase = self.lock_registers().await?;
+        Some(HELD_REGISTERS.scope((self.node.clone(), phase), work).await)
+    }
+
+    /// The node's register phase, when the running work holds it.
+    fn held_registers(&self) -> Option<ReceiverRegisterPhase> {
+        HELD_REGISTERS
+            .try_with(|(node, phase)| (*node == self.node).then(|| phase.clone()))
+            .ok()
+            .flatten()
     }
 
     /// Whether this channel reaches `route` — so the write path only reuses it

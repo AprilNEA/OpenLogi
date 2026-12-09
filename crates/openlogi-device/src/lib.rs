@@ -109,7 +109,7 @@ pub use write::{
     set_scroll_wheel_mode, set_scroll_wheel_mode_on, set_sidetone, set_sidetone_on, set_smartshift,
     set_smartshift_on, set_smartshift_sensitivity, set_smartshift_torque, sync_g700_on,
     toggle_smartshift, toggle_smartshift_on, update_backlight, update_backlight_on,
-    watch_button_spy, watch_litra, write_key_image_on,
+    watch_button_spy, watch_litra, with_g700_registers, write_key_image_on,
 };
 
 /// The value types and codecs of a Logitech G700's settings registers and

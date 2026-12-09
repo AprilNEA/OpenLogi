@@ -77,6 +77,7 @@ pub use g700::{
     read_g700_played_page_on, read_g700_played_profile_on, read_g700_profiles_on,
     resolve_g700_edit_on, restore_g700_pages, set_g700_current_profile, set_g700_profile_dpi,
     set_g700_profile_report_interval, set_g700_report_interval, set_g700_resolution, sync_g700_on,
+    with_g700_registers,
 };
 pub use haptic::{
     HapticRestore, HapticRestoreOutcome, ensure_haptics_armed_on, play_haptic, play_haptic_on,

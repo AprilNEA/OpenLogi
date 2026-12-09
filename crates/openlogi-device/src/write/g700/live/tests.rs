@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use openlogi_core::hid::{Dpi, ReportRate};
 
@@ -7,8 +8,8 @@ use crate::SharedChannel;
 use crate::channel::route::DeviceRoute;
 use crate::channel::scripted::{ScriptedRawHidChannel, register_error, scripted_channel};
 use crate::replay::ReplayChannelHandle;
-use crate::write::g700::G700Link;
-use crate::write::{DpiTarget, WriteError};
+use crate::write::g700::{G700Link, with_g700_registers};
+use crate::write::{DpiTarget, WriteError, get_dpi_info_on};
 
 /// The registers of a G700 behind its receiver, as these entry points see
 /// them, and its directory and profile pages for the default-DPI lookup.
@@ -73,6 +74,17 @@ impl Mouse {
 /// A link to `mouse` behind a G700 receiver whose uid is `uid` — unique per
 /// test, since the link takes the node's host-wide register lock.
 async fn link(mouse: Mouse, uid: &str) -> (G700Link, ReplayChannelHandle, Arc<Mutex<Mouse>>) {
+    let (shared, handle, mouse) = channel_to(mouse, uid).await;
+    let link = G700Link::on_shared(&shared).await.unwrap().unwrap();
+    (link, handle, mouse)
+}
+
+/// A channel to `mouse` behind a G700 receiver whose uid is `uid` (see
+/// [`link`]).
+async fn channel_to(
+    mouse: Mouse,
+    uid: &str,
+) -> (SharedChannel, ReplayChannelHandle, Arc<Mutex<Mouse>>) {
     let mouse = Arc::new(Mutex::new(mouse));
     let responder = Arc::clone(&mouse);
     let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
@@ -85,8 +97,37 @@ async fn link(mouse: Mouse, uid: &str) -> (G700Link, ReplayChannelHandle, Arc<Mu
             slot: 1,
         },
     );
-    let link = G700Link::on_shared(&shared).await.unwrap().unwrap();
-    (link, handle, mouse)
+    (shared, handle, mouse)
+}
+
+/// Another OpenLogi process holds the receiver's register phase for six
+/// seconds, as a memory dump may. A read the agent bounds by a five-second
+/// deadline still lands: the phase is waited for before the deadline
+/// starts, not inside it.
+///
+/// Real time: the scripted mouse answers from another thread, which a
+/// paused clock would not wait for.
+#[tokio::test]
+async fn g700_register_wait_budget_boundary() {
+    let (shared, _handle, _) = channel_to(Mouse::new(), "register-wait").await;
+    let elsewhere = shared.lock_registers().await.expect("the phase is free");
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        drop(elsewhere);
+    });
+    let deadline = Duration::from_secs(5);
+
+    // An async block: a timeout's deadline is fixed when it is created.
+    let info = with_g700_registers(&shared, async {
+        tokio::time::timeout(deadline, get_dpi_info_on(&shared)).await
+    })
+    .await
+    .expect("the phase is free within its wait")
+    .expect("the read fits its deadline once the phase is held")
+    .expect("the read");
+
+    assert_eq!(info.current, Dpi::new(850));
+    release.await.expect("release");
 }
 
 #[tokio::test]
