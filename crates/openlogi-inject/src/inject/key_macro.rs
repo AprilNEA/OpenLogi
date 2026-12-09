@@ -12,7 +12,9 @@
 //! events one turn of the wheel sends, and two macros can never interleave
 //! their keys.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use openlogi_core::binding::{HeldKeys, KeyEdge, KeyMacro, MacroKey, MacroTimeline};
@@ -164,6 +166,33 @@ pub(super) fn play(key_macro: &KeyMacro) {
     if let Err(error) = spawned {
         // The closure, and the claim inside it, were dropped with the error.
         tracing::warn!(%error, "could not start the macro player thread");
+    }
+}
+
+/// The saved macros [`play_saved`] plays from, by name.
+static LIBRARY: RwLock<BTreeMap<String, KeyMacro>> = RwLock::new(BTreeMap::new());
+
+/// Replace the saved macros. A macro already playing keeps its own copy.
+pub(super) fn set_library(library: BTreeMap<String, KeyMacro>) {
+    *LIBRARY.write().unwrap_or_else(PoisonError::into_inner) = library;
+}
+
+/// The macro saved as `name`, if the library holds one.
+fn saved(name: &str) -> Option<KeyMacro> {
+    LIBRARY
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(name)
+        .cloned()
+}
+
+/// [`play`] the macro saved as `name`. A name the library does not hold, as
+/// after a hand edit removed the macro but left a binding, plays nothing.
+pub(super) fn play_saved(name: &str) {
+    if let Some(key_macro) = saved(name) {
+        play(&key_macro);
+    } else {
+        tracing::warn!(name, "no saved macro has this name: nothing played");
     }
 }
 
@@ -425,5 +454,17 @@ mod tests {
                 edge.at
             );
         }
+    }
+
+    #[test]
+    fn a_saved_macro_is_found_by_name_until_the_library_is_replaced() {
+        let greet: KeyMacro = "tap H".parse().expect("valid macro");
+        set_library(BTreeMap::from([("Greet".to_string(), greet.clone())]));
+        assert_eq!(saved("Greet"), Some(greet));
+        assert_eq!(saved("greet"), None, "names are matched exactly");
+        set_library(BTreeMap::new());
+        assert_eq!(saved("Greet"), None);
+        // A name the library lacks plays nothing and does not panic.
+        play_saved("Greet");
     }
 }

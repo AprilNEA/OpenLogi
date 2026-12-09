@@ -1530,3 +1530,11 @@ fn timed_macro_action_and_wheel_buttons() {
         "0f576865656c5363726f6c6c446f776e",
     );
 }
+
+/// `Action::SavedMacro` is appended after `Action::Macro` and carries only the
+/// library name; the agent finds the text in its own copy of the config.
+#[test]
+fn saved_macro_action() {
+    use openlogi_core::binding::Action;
+    assert_wire(&Action::SavedMacro("Greet".into()), "42054772656574");
+}

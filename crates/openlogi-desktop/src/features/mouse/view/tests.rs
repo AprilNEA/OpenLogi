@@ -1704,8 +1704,11 @@ fn recording_writes_pressed_keys_as_macro_text(cx: &mut TestAppContext) {
             prefer_character_input: false,
         });
         cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        // Each line shows as its key is pressed, before Stop.
+        let shown = view.read_with(cx, |view, cx| view.macro_editor.read(cx).text(cx));
+        let expected = if key == "4" { "tap 4" } else { "tap Right" };
+        assert!(shown.contains(expected), "{shown}");
     }
-    assert_eq!(macro_text(&view, cx), None, "nothing is written until Stop");
     click_picker_control(cx, "macro-editor-record");
 
     let text = macro_text(&view, cx).expect("the recording is a valid macro");
@@ -1750,6 +1753,44 @@ fn a_macro_binds_to_a_main_wheel_direction(cx: &mut TestAppContext) {
                 .button_bindings()
                 .get(&ButtonId::WheelScrollUp),
             Some(&Action::Macro("tap PageUp".parse().unwrap()))
+        );
+    });
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// A saved macro is listed in the picker and binds by name, so the binding
+/// follows later edits to the library.
+#[gpui::test]
+fn a_saved_macro_binds_by_name(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            let _ = state
+                .commit_macro_save(None, "Greet", "tap H".parse().unwrap())
+                .unwrap();
+        });
+    });
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1400.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "label-card-Button(Forward)");
+    click_picker_control(cx, "inspector-current-action");
+    assert!(cx.debug_bounds("inspector-action-macro-library").is_some());
+
+    click_picker_control(cx, "inspector-action-SavedMacro(\"Greet\")");
+    cx.update(|_, cx| {
+        assert_eq!(
+            AppState::try_read(cx)
+                .unwrap()
+                .button_bindings()
+                .get(&ButtonId::Forward),
+            Some(&Action::SavedMacro("Greet".into()))
         );
     });
 

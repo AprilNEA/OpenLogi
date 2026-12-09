@@ -173,7 +173,7 @@ async fn a_file_changed_after_it_was_read_is_not_overwritten() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
     let agent = Agent::new(&path, true);
-    let external = "schema_version = 11\nselected_device = \"external\"\n";
+    let external = "schema_version = 12\nselected_device = \"external\"\n";
     let writer = path.clone();
     publish_dpi_mouse(
         &agent.shared().await.channel_registry,

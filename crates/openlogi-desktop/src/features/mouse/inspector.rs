@@ -25,7 +25,7 @@ use super::thumbwheel::{ThumbwheelDirection, ThumbwheelPreset, custom_pair_label
 use super::view::MouseModelView;
 use crate::features::binding_editor::{
     ActionOffer, GESTURE_BUTTON_ICON, MacroEditor, PickFn, action_icon_path, action_rows_with,
-    application_editor, command_editor, editor_section, gesture_direction_icon,
+    application_editor, command_editor, editor_section, gesture_direction_icon, saved_macro_names,
 };
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
@@ -354,6 +354,7 @@ fn button_inspector(
                 ActionOffer {
                     extra: &extra,
                     hidden: data.hidden_actions,
+                    saved_macros: &[],
                 },
                 release,
                 &on_pick,
@@ -497,6 +498,7 @@ fn inherited_gesture_inspector(
                 ActionOffer {
                     extra: data.extra_actions,
                     hidden: data.hidden_actions,
+                    saved_macros: &[],
                 },
                 Release::Delivered,
                 &on_pick,
@@ -573,6 +575,7 @@ fn gesture_inspector(
                 ActionOffer {
                     extra: &[],
                     hidden: data.hidden_actions,
+                    saved_macros: &[],
                 },
                 Release::Delivered,
                 &on_pick,
@@ -866,6 +869,7 @@ fn thumbwheel_tap_section(
                     // this list. The catalog already leaves them out.
                     extra: &[],
                     hidden: data.hidden_actions,
+                    saved_macros: &[],
                 },
                 Release::None,
                 &on_pick_tap,
@@ -957,6 +961,7 @@ fn thumbwheel_custom_editor(
             ActionOffer {
                 extra: &extra,
                 hidden: data.hidden_actions,
+                saved_macros: &[],
             },
             Release::None,
             &on_pick,
@@ -1103,6 +1108,11 @@ fn action_library(
     cx: &Context<MouseModelView>,
 ) -> impl IntoElement {
     let query = picker.search.read(cx).value();
+    let saved_macros = saved_macro_names(cx);
+    let offer = ActionOffer {
+        saved_macros: &saved_macros,
+        ..offer
+    };
     let rows = action_rows_with(id_prefix, current, &query, offer, on_pick, pal);
     v_flex()
         .gap_2()
@@ -1182,17 +1192,28 @@ fn macro_editor_section(
         .child(editor_section(tr!("actions.macro_heading"), pal))
         .child(editor.clone())
         .child(
-            Button::new(format!("{id_prefix}-macro-add"))
-                .debug_selector(move || format!("{id_prefix}-macro-add"))
-                .compact()
-                .label(tr!("common.add"))
-                .disabled(!ready)
-                .on_click(move |_, window, cx| {
-                    let key_macro = submit.read(cx).key_macro().cloned();
-                    if let Some(key_macro) = key_macro {
-                        (on_pick)(Action::Macro(key_macro), window, cx);
-                    }
-                }),
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new(format!("{id_prefix}-macro-add"))
+                        .debug_selector(move || format!("{id_prefix}-macro-add"))
+                        .compact()
+                        .label(tr!("common.add"))
+                        .disabled(!ready)
+                        .on_click(move |_, window, cx| {
+                            let key_macro = submit.read(cx).key_macro().cloned();
+                            if let Some(key_macro) = key_macro {
+                                (on_pick)(Action::Macro(key_macro), window, cx);
+                            }
+                        }),
+                )
+                .child(
+                    Button::new(format!("{id_prefix}-macro-library"))
+                        .debug_selector(move || format!("{id_prefix}-macro-library"))
+                        .compact()
+                        .label(tr!("macros.open_library"))
+                        .on_click(|_, _, cx| crate::windows::macros::open(cx)),
+                ),
         )
 }
 

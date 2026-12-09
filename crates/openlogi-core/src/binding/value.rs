@@ -134,6 +134,28 @@ pub enum Binding {
 }
 
 impl Binding {
+    /// Every action this binding holds, in any arm.
+    pub fn actions(&self) -> impl Iterator<Item = &Action> {
+        let arms: Vec<&Action> = match self {
+            Binding::Single(action) => vec![action],
+            Binding::Gesture(map) => map.values().collect(),
+            Binding::LongPress(binding) => vec![&binding.short, &binding.long],
+            Binding::WheelHold(binding) => vec![&binding.click],
+        };
+        arms.into_iter()
+    }
+
+    /// [`Self::actions`], to rewrite them in place.
+    pub(crate) fn actions_mut(&mut self) -> impl Iterator<Item = &mut Action> {
+        let arms: Vec<&mut Action> = match self {
+            Binding::Single(action) => vec![action],
+            Binding::Gesture(map) => map.values_mut().collect(),
+            Binding::LongPress(binding) => vec![&mut binding.short, &mut binding.long],
+            Binding::WheelHold(binding) => vec![&mut binding.click],
+        };
+        arms.into_iter()
+    }
+
     /// The plain-click action for this binding: the [`Single`](Binding::Single)
     /// action, the [`Gesture`](Binding::Gesture) map's
     /// [`Click`](GestureDirection::Click) entry, a

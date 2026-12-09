@@ -214,10 +214,14 @@ Common device fields are:
   **Wheel Up** and **Wheel Down** choices on the middle button.
   `{ Macro = "<text>" }` is a timed keyboard macro: key presses with exact
   hold and delay timing, written in the syntax [MACROS.md](MACROS.md)
-  describes, e.g. `Back = { Macro = "tap 4
-wait 100
-tap Right x4" }`. Only
+  describes, e.g. `Back = { Macro = "tap 4\nwait 100\ntap Right x4" }`. Only
   one macro plays at a time; a trigger while one is playing is dropped.
+  `{ SavedMacro = "<name>" }` plays the macro saved under that name in the
+  top-level `[macros]` table, which maps each name to its macro text. Every
+  binding that names a saved macro follows an edit to its text. The Macros
+  window renames a saved macro in every binding at once and resets the
+  bindings of one it deletes; a hand edit that removes a `[macros]` entry
+  leaves its bindings in place, and they play nothing.
   Keyboard keys are named by their HID++ `0x1b04` control: a catalog name such
   as `KeyScreenCapture`, `KeyCalculator` or `KeyLock`, or `control:0x<cid>` for
   any control `openlogi diag controls` reports as divertable. A bound key is

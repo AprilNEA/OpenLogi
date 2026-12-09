@@ -22,6 +22,7 @@ mod function_key;
 mod gestures;
 mod identity;
 mod key_trigger;
+mod macros;
 mod migrate;
 mod per_app;
 mod per_device;
@@ -51,6 +52,7 @@ pub use flow::{
 pub use function_key::FunctionKey;
 pub use identity::canonical_device_key;
 pub use key_trigger::{KeyModifiers, KeyTrigger, KeyboardConfig, ParseTriggerError};
+pub use macros::{MACRO_NAME_MAX, MacroLibraryError, MacroUse, MacroUseControl};
 pub use revision::ConfigRevision;
 pub use settings::LightSettings;
 pub use settings::{
@@ -62,12 +64,19 @@ pub use settings::{
 };
 
 use crate::app::AppAliases;
-use crate::binding::Action;
+use crate::binding::{Action, KeyMacro};
 #[cfg(all(test, feature = "fs"))]
 use crate::binding::{Binding, ButtonId, GestureDirection};
 /// The schema version the current build produces. Bumped whenever the
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file.
+///
+/// v12 adds the `[macros]` library and the bindings that play from it
+/// (`{ SavedMacro = "name" }`), along with inline `{ Macro = "..." }` bindings
+/// and the `WheelScrollUp` / `WheelScrollDown` buttons. Nothing older needs
+/// migrating; the bump makes a v11 build refuse a file that may hold any of
+/// them at the version check, instead of failing on the unknown table or
+/// binding.
 ///
 /// v11 adds the `[flow]` section for cross-machine device handoff. Nothing
 /// older needs migrating, and a file without it loads as disabled Flow. The
@@ -132,7 +141,7 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// next save; [`Config::load_from_path`] accepts supported versions `1` through
 /// [`SCHEMA_VERSION`] so an invalid or forward file fails loudly instead of
 /// silently losing bindings.
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -182,6 +191,12 @@ pub struct Config {
     /// rejects an `app:` profile key that names no alias here.
     #[serde(default, skip_serializing_if = "AppAliases::is_empty")]
     pub apps: AppAliases,
+    /// The macro library: timed keyboard macros saved under a name, each
+    /// stored as its source text. A binding plays one through
+    /// [`Action::SavedMacro`], so one edit here reaches every binding that
+    /// names it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub macros: BTreeMap<String, KeyMacro>,
 }
 
 impl Default for Config {
@@ -195,6 +210,7 @@ impl Default for Config {
             ephemeral: false,
             keyboard: KeyboardConfig::default(),
             apps: AppAliases::default(),
+            macros: BTreeMap::new(),
         }
     }
 }

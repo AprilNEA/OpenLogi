@@ -275,6 +275,11 @@ pub enum Action {
     /// that arrives while a macro is still playing. Appended — variant order
     /// is wire format.
     Macro(KeyMacro),
+    /// Play the macro saved under this name in the config's `[macros]`
+    /// library. The binding stores only the name, so editing the saved macro
+    /// changes every binding that names it. A name the library no longer
+    /// holds plays nothing. Appended — variant order is wire format.
+    SavedMacro(String),
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -435,6 +440,7 @@ macro_rules! derive_action_core {
                     },
                     Action::HoldModifier(mods) => format!("Hold {}", mods.rendered_label()),
                     Action::Macro(key_macro) => key_macro.label(),
+                    Action::SavedMacro(name) => format!("Macro: {name}"),
                 }
             }
 
@@ -457,7 +463,8 @@ macro_rules! derive_action_core {
                     | Action::HoldShortcut(_)
                     | Action::TapKeyHoldingModifiers(_)
                     | Action::HoldModifier(_)
-                    | Action::Macro(_) => None,
+                    | Action::Macro(_)
+                    | Action::SavedMacro(_) => None,
                 }
             }
 
@@ -489,7 +496,8 @@ macro_rules! derive_action_core {
                     | Action::HoldShortcut(_)
                     | Action::TapKeyHoldingModifiers(_)
                     | Action::HoldModifier(_)
-                    | Action::Macro(_) => Category::Editing,
+                    | Action::Macro(_)
+                    | Action::SavedMacro(_) => Category::Editing,
                     Action::SetDpiPreset(_) => Category::Dpi,
                     Action::OpenApplication(_) => Category::System,
                 }

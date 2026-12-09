@@ -1,5 +1,5 @@
 # OpenLogi configuration example. Copy only the sections you need.
-schema_version = 11
+schema_version = 12
 selected_device = "receiver:aabbccdd:slot:1"
 
 [app_settings]
@@ -184,6 +184,17 @@ dpi = 800
 [keyboard.bindings]
 f1 = "MissionControl"
 "shift+command+f5" = "ShowDesktop"
+f6 = { SavedMacro = "Step right" }
+
+# The macro library: timed keyboard macros saved under a name. A binding plays
+# one with `{ SavedMacro = "<name>" }`, so editing the text here changes every
+# binding that names it. docs/MACROS.md describes the syntax.
+[macros]
+"Step right" = """
+tap 4
+wait 100ms
+tap Right x4 delay=50
+"""
 # Application aliases: one name for an application across platforms. Each
 # platform field takes the identifiers OpenLogi reports there, one string or an
 # array of them. Windows identifiers are lower-case paths or `exe:<filename>`.

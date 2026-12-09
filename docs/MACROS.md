@@ -102,10 +102,14 @@ A key pressed and released on its own becomes a `tap`. Keys that overlap
 become `down` and `up` lines. Edit the result like any other macro: round the
 numbers, collapse repeats into `x<N>`, add a title.
 
+Each line appears in the editor as you press its key. While a key is still
+held it shows as a `down` line, and becomes a `tap` when you release it with
+nothing pressed in between.
+
 Things to know:
 
-- Recording replaces the editor's text. A recording with no keys leaves it
-  alone.
+- Recording replaces the editor's text from the first key you press. A
+  recording with no keys leaves it alone.
 - Recording stops if you click anywhere outside the Record button.
 - Keyboard auto-repeat is ignored; a held key is one press.
 - Shift with a digit or symbol key cannot be recorded, because the key
@@ -115,11 +119,38 @@ Things to know:
 - Keys the operating system keeps for itself (the Windows key's Start menu,
   Alt+Tab, Ctrl+Alt+Del) may not reach the recorder.
 
+## The macro library
+
+**Macros** in the main window's header opens the macro library: macros saved
+under a name, to bind in as many places as you like.
+
+- **New macro** starts an empty one. Give it a name, type or record its
+  steps, and **Save**. Save stays disabled until the name is filled in and
+  the text is a valid macro.
+- Selecting a saved macro loads it for editing. **Save** updates it, and
+  every binding that uses it plays the new steps from then on.
+- Changing the name and saving renames the macro in every binding that uses
+  it.
+- **Used by** lists each device, application profile and control the macro
+  is bound to.
+- **Delete** asks once more, then removes the macro and resets what used it:
+  a button, key or per-application override goes back to its default, an
+  Actions Ring slot is emptied, and one direction of a gesture or one half
+  of a long-press binding becomes Do Nothing.
+
+Names are at most 60 characters and unique. They are matched exactly,
+including case.
+
 ## Binding a macro
 
-In the Buttons tab, select a control and open its action picker. The
-**Macro** section holds the editor; **Add** binds the macro. Reopening the
-picker on a button that already runs a macro loads that macro for editing.
+In the Buttons tab, select a control and open its action picker.
+
+- To use a macro from the library, pick it under **Saved macros** at the top
+  of the action list. Keyboard keys list saved macros the same way.
+- To write one just for this control, use the **Macro** section: it holds
+  the editor, and **Add** binds the macro. Reopening the picker on a button
+  that already runs such a macro loads it for editing. **Macro library…**
+  opens the library.
 
 - **Buttons**, including Back, Forward, the mode-shift button, the gesture
   button and the MX Master 4 haptic panel, bind like any other action. A
@@ -141,6 +172,23 @@ WheelScrollUp = { Macro = "tap PageUp" }
 [devices."receiver:aabbccdd:slot:1".per_app_bindings."exe:game.exe"]
 Forward = { Macro = "tap 4 hold=60" }
 ```
+
+A saved macro lives in the top-level `[macros]` table and is bound by name:
+
+```toml
+[macros]
+"Step right" = """
+tap 4
+wait 100ms
+tap Right x4 delay=50
+"""
+
+[devices."receiver:aabbccdd:slot:1".bindings]
+Forward = { SavedMacro = "Step right" }
+```
+
+A binding that names a macro the table does not hold loads, and plays
+nothing.
 
 ## Playback and retriggering
 
@@ -178,3 +226,5 @@ Wheel details:
   and main-wheel bindings may not see the turns. Turn Smooth wheel off for a
   mouse whose wheel runs a macro.
 - Error messages from the macro parser are in English in every language.
+- The Actions Ring editor does not list saved macros yet. A ring slot can
+  play one through `config.toml` (`{ SavedMacro = "<name>" }`).

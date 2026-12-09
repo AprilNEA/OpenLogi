@@ -4,7 +4,8 @@
 //! The text is the macro (see `docs/MACROS.md`), so recording has no format
 //! of its own: it captures key edges with their timings and hands them to
 //! [`KeyMacro::text_from_recording`], and the result lands in the editor to
-//! be tidied by hand.
+//! be tidied by hand. The text is rewritten after every key edge, so the
+//! lines appear as the keys are pressed.
 
 use std::time::{Duration, Instant};
 
@@ -28,7 +29,7 @@ use crate::ui::theme::{self, Typography as _};
 #[cfg(test)]
 mod tests;
 
-/// Height of the code field: about eight lines.
+/// Height of the code field in a binding picker: about eight lines.
 const EDITOR_HEIGHT: f32 = 168.;
 
 /// What the editor's text currently is.
@@ -138,6 +139,8 @@ pub(crate) struct MacroEditor {
     draft: Draft,
     /// Keys the last recording pressed that the syntax cannot name.
     skipped: usize,
+    /// Height of the code field.
+    height: f32,
 }
 
 impl MacroEditor {
@@ -158,7 +161,25 @@ impl MacroEditor {
             capture: None,
             draft: Draft::Empty,
             skipped: 0,
+            height: EDITOR_HEIGHT,
         }
+    }
+
+    /// Show the code field `height` pixels tall, for a surface with more
+    /// room than a binding picker.
+    pub(crate) fn with_height(mut self, height: f32) -> Self {
+        self.height = height;
+        self
+    }
+
+    /// The text as it stands, valid or not.
+    pub(crate) fn text(&self, cx: &gpui::App) -> String {
+        self.editor.read(cx).value().to_string()
+    }
+
+    /// Whether a recording is in progress.
+    pub(crate) fn is_recording(&self) -> bool {
+        self.capture.is_some()
     }
 
     /// Replace the text with `text` and stop any recording: the picker opens
@@ -223,8 +244,8 @@ impl MacroEditor {
                 return;
             }
             cx.stop_propagation();
-            view.update(cx, |view, _| {
-                view.record_key(&event.keystroke.key, KeyEdge::Down);
+            view.update(cx, |view, cx| {
+                view.record_key(&event.keystroke.key, KeyEdge::Down, window, cx);
             })
             .ok();
         });
@@ -241,18 +262,48 @@ impl MacroEditor {
         cx.notify();
     }
 
-    fn record_key(&mut self, name: &str, edge: KeyEdge) {
+    fn record_key(
+        &mut self,
+        name: &str,
+        edge: KeyEdge,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(capture) = &mut self.capture {
             capture.recorder.key(name, edge, capture.started.elapsed());
         }
+        self.show_recording(window, cx);
     }
 
-    fn record_modifiers(&mut self, modifiers: Modifiers) {
+    fn record_modifiers(
+        &mut self,
+        modifiers: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(capture) = &mut self.capture {
             capture
                 .recorder
                 .modifiers(modifiers, capture.started.elapsed());
         }
+        self.show_recording(window, cx);
+    }
+
+    /// Write the recording so far into the code field. The text is not
+    /// checked until the recording stops: while a key is still held it ends
+    /// in a `down` with no `up`, which is not yet a mistake. The cursor is
+    /// left alone, because moving it would take focus from the recorder.
+    fn show_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(capture) = &self.capture else {
+            return;
+        };
+        let text = capture.recorder.text();
+        if text.is_empty() {
+            return;
+        }
+        self.editor
+            .update(cx, |editor, cx| editor.set_value(text, window, cx));
+        cx.notify();
     }
 
     /// Stop recording. A recording with at least one key replaces the text;
@@ -313,7 +364,7 @@ impl Render for MacroEditor {
             .child(
                 div().debug_selector(|| "macro-editor-input".into()).child(
                     Editor::new(&self.editor)
-                        .h(px(EDITOR_HEIGHT))
+                        .h(px(self.height))
                         .font_family(mono)
                         .text_size(cx.theme().mono_font_size),
                 ),
@@ -324,12 +375,12 @@ impl Render for MacroEditor {
                     .child(
                         div()
                             .track_focus(&self.record_focus)
-                            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
-                                this.record_key(&event.keystroke.key, KeyEdge::Up);
+                            .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
+                                this.record_key(&event.keystroke.key, KeyEdge::Up, window, cx);
                             }))
                             .on_modifiers_changed(cx.listener(
-                                |this, event: &ModifiersChangedEvent, _, _| {
-                                    this.record_modifiers(event.modifiers);
+                                |this, event: &ModifiersChangedEvent, window, cx| {
+                                    this.record_modifiers(event.modifiers, window, cx);
                                 },
                             ))
                             .child(

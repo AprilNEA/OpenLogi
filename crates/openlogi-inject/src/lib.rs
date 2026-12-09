@@ -8,6 +8,7 @@ pub use inject::{
     DesktopSwitch, HeldChord, HeldMouseButton, SYNTHETIC_EVENT_USER_DATA, SmoothScrollPhase,
     ax_navigate_browser, execute, flush_media, natural_scrolling, post_phased_scroll, post_scroll,
     post_smooth_scroll, press_hold, press_hold_modifier, press_mouse_hold, set_desktop_switch,
+    set_macro_library,
 };
 
 #[cfg(target_os = "linux")]

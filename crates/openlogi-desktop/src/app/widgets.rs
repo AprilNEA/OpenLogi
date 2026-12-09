@@ -69,6 +69,17 @@ pub(super) fn settings_button() -> impl IntoElement {
         .on_click(|_, _, cx| crate::windows::settings::open(cx))
 }
 
+/// Macros button in the Home header: opens the macro library.
+pub(super) fn macros_button() -> impl IntoElement {
+    control_button("home-macros")
+        .outline()
+        .icon(Icon::empty().path("action-icons/keyboard.svg"))
+        .label(tr!("macros.title"))
+        .tooltip(tr!("macros.tooltip"))
+        .debug_selector(|| "home-macros".into())
+        .on_click(|_, _, cx| crate::windows::macros::open(cx))
+}
+
 /// Opens the Flow window. Its dot repeats Flow's status — green when the
 /// pointer can cross to a peer, amber when something blocks it — and the
 /// tooltip and accessible label say it in words.

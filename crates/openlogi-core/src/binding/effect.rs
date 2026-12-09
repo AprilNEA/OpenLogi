@@ -206,7 +206,7 @@ pub enum NativeAction {
 
 /// A power-user scripting escape hatch, borrowed from the originating
 /// [`Action::RunAppleScript`], [`Action::RunShellCommand`],
-/// [`Action::Workflow`], or [`Action::Macro`].
+/// [`Action::Workflow`], [`Action::Macro`], or [`Action::SavedMacro`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Script<'a> {
     /// Run an AppleScript source string. macOS-only; other backends warn.
@@ -219,6 +219,9 @@ pub enum Script<'a> {
     /// dispatched like one: off the caller's thread, by the
     /// platform-independent sequencer rather than by a backend.
     Macro(&'a KeyMacro),
+    /// Play the macro the host registered under this name; see
+    /// [`Action::SavedMacro`].
+    SavedMacro(&'a str),
 }
 
 impl Action {
@@ -310,6 +313,7 @@ impl Action {
             Action::RunShellCommand(cmd) => Effect::Script(Script::ShellCommand(cmd)),
             Action::Workflow(steps) => Effect::Script(Script::Workflow(steps)),
             Action::Macro(key_macro) => Effect::Script(Script::Macro(key_macro)),
+            Action::SavedMacro(name) => Effect::Script(Script::SavedMacro(name)),
         }
     }
 }
