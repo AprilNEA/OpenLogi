@@ -15,6 +15,7 @@
 //! snapshot shows what the device actually did.
 
 use std::future::Future;
+use std::pin::Pin;
 
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
@@ -47,18 +48,53 @@ pub(super) struct Unavailable;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct LinkLost;
 
+/// How a completed [`PendingDelivery`] publishes to the GUI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeliveryMode {
+    /// Publish the RPC's actual verdict (`Ok(answer)` or `Err(Unavailable)`).
+    Normal,
+    /// The originating connection was retired before the reply was accepted:
+    /// discard any RPC success and settle the caller as [`Unavailable`] so
+    /// pending GUI writes never stall.
+    Retired,
+}
+
+/// Settles an in-flight request as [`Unavailable`] if its task is aborted
+/// before the RPC finishes, preserving the contract that every command handed
+/// to the IPC client is answered exactly once.
+struct AbortGuard<R: Request> {
+    request: Option<R>,
+    updates: UpdateSender,
+}
+
+impl<R: Request> Drop for AbortGuard<R> {
+    fn drop(&mut self) {
+        if let Some(request) = self.request.take() {
+            request.deliver(Err(Unavailable), &self.updates);
+        }
+    }
+}
+
+type DeliveryPublisher = Box<dyn FnOnce(DeliveryMode, &UpdateSender) + Send>;
+
 /// A completed RPC outcome held until the owning connection generation accepts
 /// it for delivery, so replies from a retired connection can never publish to
 /// the GUI update stream.
 pub(super) struct PendingDelivery {
-    publish: Box<dyn FnOnce(&UpdateSender) + Send>,
+    publish: DeliveryPublisher,
     transport: Result<(), LinkLost>,
 }
 
 impl PendingDelivery {
     /// Publish this request's outcome onto `updates`.
     pub(super) fn deliver(self, updates: &UpdateSender) {
-        (self.publish)(updates);
+        (self.publish)(DeliveryMode::Normal, updates);
+    }
+
+    /// Settle a reply from a retired connection as [`Unavailable`] without
+    /// publishing any stale success onto `updates`.
+    pub(super) fn settle_retired(self, updates: &UpdateSender) {
+        (self.publish)(DeliveryMode::Retired, updates);
     }
 
     pub(super) const fn transport(&self) -> Result<(), LinkLost> {
@@ -71,7 +107,7 @@ impl PendingDelivery {
         publish: impl FnOnce(&UpdateSender) + Send + 'static,
     ) -> Self {
         Self {
-            publish: Box::new(publish),
+            publish: Box::new(move |_mode, updates| publish(updates)),
             transport,
         }
     }
@@ -106,7 +142,7 @@ pub(super) async fn run<R: Request>(
         request.deliver(Err(Unavailable), updates);
         return Ok(());
     };
-    let pending = execute(request, client).await;
+    let pending = execute(request, client.clone(), updates.clone()).await;
     let transport = pending.transport();
     pending.deliver(updates);
     transport
@@ -115,17 +151,44 @@ pub(super) async fn run<R: Request>(
 /// Execute one request over a live `client` without publishing yet. The
 /// connection owner checks that the originating generation is still current
 /// before calling [`PendingDelivery::deliver`].
-pub(super) async fn execute<R: Request>(request: R, client: &AgentClient) -> PendingDelivery {
-    match request.call(client).await {
-        Ok(answer) => PendingDelivery {
-            publish: Box::new(move |updates| request.deliver(Ok(answer), updates)),
-            transport: Ok(()),
-        },
-        Err(error) => {
-            debug!(%error, "request lost in transit — reconnecting");
-            PendingDelivery {
-                publish: Box::new(move |updates| request.deliver(Err(Unavailable), updates)),
-                transport: Err(LinkLost),
+///
+/// Builds the [`AbortGuard`] synchronously before returning the future so even
+/// a task aborted before its first poll settles as [`Unavailable`].
+pub(super) fn execute<R: Request>(
+    request: R,
+    client: AgentClient,
+    updates: UpdateSender,
+) -> impl Future<Output = PendingDelivery> + Send {
+    let mut guard = AbortGuard {
+        request: Some(request),
+        updates,
+    };
+    async move {
+        let result = {
+            let Some(request) = guard.request.as_ref() else {
+                unreachable!("AbortGuard keeps request until completion");
+            };
+            request.call(&client).await
+        };
+        let Some(request) = guard.request.take() else {
+            unreachable!("AbortGuard keeps request until completion");
+        };
+        match result {
+            Ok(answer) => PendingDelivery {
+                publish: Box::new(move |mode, updates| match mode {
+                    DeliveryMode::Normal => request.deliver(Ok(answer), updates),
+                    DeliveryMode::Retired => request.deliver(Err(Unavailable), updates),
+                }),
+                transport: Ok(()),
+            },
+            Err(error) => {
+                debug!(%error, "request lost in transit — reconnecting");
+                PendingDelivery {
+                    publish: Box::new(move |_mode, updates| {
+                        request.deliver(Err(Unavailable), updates);
+                    }),
+                    transport: Err(LinkLost),
+                }
             }
         }
     }
@@ -1181,10 +1244,15 @@ macro_rules! commands {
             }
 
             /// Execute this request over a live `client` and defer publishing
-            /// its outcome until the owning connection accepts it.
-            pub(super) async fn execute(self, client: &AgentClient) -> PendingDelivery {
+            /// its outcome until the owning connection accepts it. Builds the
+            /// cancellation guard eagerly before returning the future.
+            pub(super) fn execute(
+                self,
+                client: AgentClient,
+                updates: UpdateSender,
+            ) -> Pin<Box<dyn Future<Output = PendingDelivery> + Send>> {
                 match self {
-                    $($(#[$cfg])* Self::$variant(request) => execute(request, client).await,)*
+                    $($(#[$cfg])* Self::$variant(request) => Box::pin(execute(request, client, updates)),)*
                 }
             }
         }

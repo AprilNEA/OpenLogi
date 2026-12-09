@@ -188,12 +188,25 @@ impl ConnectionOwner {
         &self.state
     }
 
-    /// Transition from up to down, cancelling the active observer and aborting
-    /// every in-flight job owned by the retired generation. A no-op while
-    /// already down: the original outage keeps its start.
-    pub(super) fn lose(&mut self, now: Instant) {
+    /// Transition from up to down, cancelling the active observer, aborting
+    /// every in-flight job owned by the retired generation, and settling each
+    /// unanswered job as unavailable without publishing any stale success.
+    /// A no-op while already down: the original outage keeps its start.
+    pub(super) async fn lose(&mut self, now: Instant, updates: &UpdateSender) {
         if matches!(self.state, ConnectionState::Up(_)) {
-            self.state = ConnectionState::Down(Down::new(Outage::Lost, now));
+            let previous = std::mem::replace(
+                &mut self.state,
+                ConnectionState::Down(Down::new(Outage::Lost, now)),
+            );
+            if let ConnectionState::Up(mut live) = previous {
+                drop(live.observer);
+                live.in_flight.abort_all();
+                while let Some(finished) = live.in_flight.join_next().await {
+                    if let Ok((_generation, delivery)) = finished {
+                        delivery.settle_retired(updates);
+                    }
+                }
+            }
         }
     }
 
@@ -268,20 +281,27 @@ impl ConnectionOwner {
 
     /// Spawn `cmd` against the active connection generation. Returns `Err(cmd)`
     /// when currently down so the caller can answer it as unavailable.
-    pub(super) fn spawn_command(&mut self, cmd: Command) -> Result<(), Command> {
+    pub(super) fn spawn_command(
+        &mut self,
+        cmd: Command,
+        updates: &UpdateSender,
+    ) -> Result<(), Command> {
         let ConnectionState::Up(live) = &mut self.state else {
             return Err(cmd);
         };
         let generation = live.generation;
         let client = live.observer.client().clone();
+        // Build the request future eagerly so its cancellation guard is live
+        // even if `lose` aborts this task before Tokio polls it once.
+        let future = cmd.execute(client, updates.clone());
         live.in_flight
-            .spawn(async move { (generation, cmd.execute(&client).await) });
+            .spawn(async move { (generation, future.await) });
         Ok(())
     }
 
     /// Gate a finished in-flight command reply on the active connection
     /// generation before publishing to `updates` or retiring the connection.
-    pub(super) fn accept_reply(
+    pub(super) async fn accept_reply(
         &mut self,
         generation: u64,
         delivery: PendingDelivery,
@@ -294,7 +314,7 @@ impl ConnectionOwner {
         let lost = delivery.transport().is_err();
         delivery.deliver(updates);
         if lost {
-            self.lose(now);
+            self.lose(now, updates).await;
             ReplyVerdict::DeliveredAndLostLink
         } else {
             ReplyVerdict::Delivered
@@ -326,11 +346,11 @@ impl ConnectionOwner {
 mod tests {
     use std::sync::Arc;
 
-    use openlogi_core::hid::{DeviceRoute, FnLockState, PointerSpeed, WriteError};
+    use openlogi_core::hid::{DeviceRoute, FnLockState, LightCommand, PointerSpeed, WriteError};
     use openlogi_ipc::testing::in_memory_agent;
     use openlogi_ipc::{AgentRequest, AgentResponse};
 
-    use super::super::request::{LinkLost, SetFnLock};
+    use super::super::request::{LinkLost, SetFnLock, SetLight};
     use super::*;
     use crate::state::DeviceKey;
 
@@ -431,19 +451,22 @@ mod tests {
 
     #[tokio::test]
     async fn losing_the_link_starts_one_fresh_outage() {
+        let (update_tx, _updates) = mpsc::unbounded_channel();
         let client = in_memory_agent(|_| Box::pin(std::future::pending()), std::future::pending());
         let mut owner = ConnectionOwner::cold(Instant::now());
         owner.connect_client(client);
         let lost_at = Instant::now();
 
-        owner.lose(lost_at);
+        owner.lose(lost_at, &update_tx).await;
         let ConnectionState::Down(down) = owner.state() else {
             panic!("a lost link is down");
         };
         assert_eq!(down.outage, Outage::Lost);
         assert_eq!(down.since, lost_at);
 
-        owner.lose(lost_at + Duration::from_secs(5));
+        owner
+            .lose(lost_at + Duration::from_secs(5), &update_tx)
+            .await;
         let ConnectionState::Down(down) = owner.state() else {
             panic!("still down");
         };
@@ -514,29 +537,42 @@ mod tests {
                     key: DeviceKey::from("keyboard"),
                 }
                 .into(),
+                &update_tx,
             )
             .ok()
             .expect("up connection accepts commands");
         tokio::task::yield_now().await;
 
         let lost_at = t0 + Duration::from_secs(1);
-        owner.lose(lost_at);
+        owner.lose(lost_at, &update_tx).await;
+        assert!(
+            matches!(
+                updates.try_recv(),
+                Ok(GuiUpdate::FnLockWritten {
+                    result: Err(WriteError::AgentUnavailable),
+                    ..
+                })
+            ),
+            "retiring a connection must settle its in-flight job as unavailable"
+        );
         gate.notify_waiters();
         tokio::task::yield_now().await;
         assert!(
             updates.try_recv().is_err(),
-            "aborted in-flight job must not publish after disconnect"
+            "aborted in-flight job must not publish a late success after disconnect"
         );
 
         let stale_disconnect =
             pointer_speed_delivery(Err(LinkLost), Err(WriteError::AgentUnavailable));
         assert_eq!(
-            owner.accept_reply(
-                gen1,
-                stale_disconnect,
-                &update_tx,
-                lost_at + Duration::from_secs(3),
-            ),
+            owner
+                .accept_reply(
+                    gen1,
+                    stale_disconnect,
+                    &update_tx,
+                    lost_at + Duration::from_secs(3),
+                )
+                .await,
             ReplyVerdict::DiscardedStale
         );
         assert!(updates.try_recv().is_err());
@@ -544,6 +580,69 @@ mod tests {
             panic!("owner remains down");
         };
         assert_eq!(down.since, lost_at);
+    }
+
+    #[tokio::test]
+    async fn losing_connection_settles_queued_success_as_unavailable() {
+        let (update_tx, mut updates) = mpsc::unbounded_channel();
+        let completed = Arc::new(tokio::sync::Notify::new());
+        let server_done = Arc::clone(&completed);
+        let client = in_memory_agent(
+            move |request| {
+                let server_done = Arc::clone(&server_done);
+                Box::pin(async move {
+                    match request {
+                        AgentRequest::SetLight { .. } => {
+                            server_done.notify_one();
+                            Ok(AgentResponse::SetLight(Ok(())))
+                        }
+                        _ => std::future::pending().await,
+                    }
+                })
+            },
+            std::future::pending(),
+        );
+
+        let t0 = Instant::now();
+        let mut owner = ConnectionOwner::cold(t0);
+        owner.connect_client(client);
+        owner
+            .spawn_command(
+                SetLight {
+                    route: DeviceRoute::Direct {
+                        vendor_id: 0x046d,
+                        product_id: 0xc900,
+                    },
+                    command: LightCommand::BrightnessPercent(80),
+                    key: DeviceKey::from("litra"),
+                    request_id: 7,
+                }
+                .into(),
+                &update_tx,
+            )
+            .ok()
+            .expect("up connection accepts commands");
+        completed.notified().await;
+        // Let the spawned JoinSet task finish its RPC and park the completed
+        // PendingDelivery inside JoinSet before `lose` drains it.
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+
+        owner.lose(t0 + Duration::from_secs(1), &update_tx).await;
+        assert!(
+            matches!(
+                updates.try_recv(),
+                Ok(GuiUpdate::LightCommandResult {
+                    key,
+                    request_id: 7,
+                    command: LightCommand::BrightnessPercent(80),
+                    result: Err(WriteError::AgentUnavailable),
+                }) if key == DeviceKey::from("litra")
+            ),
+            "already-finished job drained during lose must settle as unavailable without publishing stale Ok"
+        );
+        assert!(updates.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -558,7 +657,7 @@ mod tests {
         let mut owner = ConnectionOwner::cold(t0);
         owner.connect_client(first_client);
         let gen1 = owner.active_generation().expect("gen 1 active");
-        owner.lose(t0 + Duration::from_secs(1));
+        owner.lose(t0 + Duration::from_secs(1), &update_tx).await;
         owner.connect_client(second_client);
         let gen2 = owner.active_generation().expect("gen 2 active");
         assert_ne!(gen1, gen2);
@@ -572,20 +671,24 @@ mod tests {
             }),
         );
         assert_eq!(
-            owner.accept_reply(gen1, late_success, &update_tx, now),
+            owner
+                .accept_reply(gen1, late_success, &update_tx, now)
+                .await,
             ReplyVerdict::DiscardedStale
         );
 
         let late_error = pointer_speed_delivery(Ok(()), Err(WriteError::DeviceNotFound));
         assert_eq!(
-            owner.accept_reply(gen1, late_error, &update_tx, now),
+            owner.accept_reply(gen1, late_error, &update_tx, now).await,
             ReplyVerdict::DiscardedStale
         );
 
         let stale_disconnect =
             pointer_speed_delivery(Err(LinkLost), Err(WriteError::AgentUnavailable));
         assert_eq!(
-            owner.accept_reply(gen1, stale_disconnect, &update_tx, now),
+            owner
+                .accept_reply(gen1, stale_disconnect, &update_tx, now)
+                .await,
             ReplyVerdict::DiscardedStale
         );
         assert!(
@@ -601,7 +704,9 @@ mod tests {
         // Current gen 2 success publishes and keeps gen 2 up.
         let live_success = pointer_speed_delivery(Ok(()), Ok(PointerSpeed::clamped(256)));
         assert_eq!(
-            owner.accept_reply(gen2, live_success, &update_tx, now),
+            owner
+                .accept_reply(gen2, live_success, &update_tx, now)
+                .await,
             ReplyVerdict::Delivered
         );
         assert!(matches!(
@@ -613,7 +718,9 @@ mod tests {
         // Current gen 2 transport failure publishes unavailable and retires gen 2.
         let live_disconnect = fn_lock_delivery(Err(LinkLost), Err(WriteError::AgentUnavailable));
         assert_eq!(
-            owner.accept_reply(gen2, live_disconnect, &update_tx, now),
+            owner
+                .accept_reply(gen2, live_disconnect, &update_tx, now)
+                .await,
             ReplyVerdict::DeliveredAndLostLink
         );
         assert!(matches!(

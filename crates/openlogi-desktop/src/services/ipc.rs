@@ -373,10 +373,12 @@ async fn observe_loop(
             // Reconnecting re-reads the whole state, so nothing is lost.
             Woken::Connection(ConnectionEvent::Observed(Err(error))) => {
                 debug!(%error, "observe failed — reconnecting");
-                connection.lose(Instant::now());
+                connection.lose(Instant::now(), update_tx).await;
             }
             Woken::Connection(ConnectionEvent::CommandFinished(Ok((generation, delivery)))) => {
-                let _ = connection.accept_reply(generation, delivery, update_tx, Instant::now());
+                let _ = connection
+                    .accept_reply(generation, delivery, update_tx, Instant::now())
+                    .await;
             }
             Woken::Connection(ConnectionEvent::CommandFinished(Err(error))) => {
                 if !error.is_cancelled() {
@@ -407,11 +409,11 @@ async fn observe_loop(
                     // Pairing transitions must reset the `observe` cursor
                     // before the next buffered snapshot can be delivered.
                     if cmd.run(client.as_ref(), update_tx).await.is_err() {
-                        connection.lose(Instant::now());
+                        connection.lose(Instant::now(), update_tx).await;
                     } else {
                         connection.refresh_state();
                     }
-                } else if let Err(cmd) = connection.spawn_command(cmd) {
+                } else if let Err(cmd) = connection.spawn_command(cmd, update_tx) {
                     let _ = cmd.run(None, update_tx).await;
                 }
             }
@@ -423,7 +425,7 @@ async fn observe_loop(
         // moment there is one to carry it. A transport failure here is the
         // same as anywhere: drop the link, keep the reload for the next one.
         if owed.deliver(&connection, update_tx).await.is_err() {
-            connection.lose(Instant::now());
+            connection.lose(Instant::now(), update_tx).await;
         }
         let now = Instant::now();
         if let Some(notice) = connection.down_mut().and_then(|down| down.notice(now)) {
@@ -1757,20 +1759,20 @@ mod tests {
                 bounded("SetFnLock start", write_started.notified()).await;
                 let _ = drop_first.send(());
 
-                // Wait until the loop reports the disconnect and settles on the
-                // replacement snapshot.
+                // Wait until the loop settles the retired write as unavailable,
+                // reports the disconnect, and delivers the replacement snapshot.
                 let mut saw_reconnecting = false;
+                let mut saw_unavailable = false;
                 loop {
                     match bounded("reconnect sequence", updates.recv()).await {
                         Some(GuiUpdate::Snapshot(s)) if s.camera_active => break,
                         Some(GuiUpdate::Reconnecting) => saw_reconnecting = true,
-                        // A transport-failure FnLockWritten may precede Reconnecting if
-                        // SetFnLock noticed the broken pipe before Observe did; never
-                        // after Reconnecting or Snapshot.
                         Some(GuiUpdate::FnLockWritten {
                             result: Err(WriteError::AgentUnavailable),
                             ..
-                        }) if !saw_reconnecting => {}
+                        }) if !saw_reconnecting => {
+                            saw_unavailable = true;
+                        }
                         Some(GuiUpdate::FnLockWritten { .. }) => {
                             panic!("retired SetFnLock must not publish after disconnect");
                         }
@@ -1778,6 +1780,10 @@ mod tests {
                         None => panic!("update channel closed before replacement snapshot"),
                     }
                 }
+                assert!(
+                    saw_unavailable,
+                    "retired SetFnLock must settle as AgentUnavailable when connection drops"
+                );
 
                 // Releasing the retired server handler after reconnect must not
                 // publish any late FnLockWritten onto the replacement link.
@@ -1787,6 +1793,162 @@ mod tests {
                     updates.try_recv().is_err(),
                     "retired connection must never publish late FnLockWritten after reconnect"
                 );
+            }) => {}
+        }
+    }
+
+    fn stalling_light_agent(
+        both_started: &Arc<tokio::sync::Notify>,
+        release: &Arc<tokio::sync::Notify>,
+        dropped: oneshot::Receiver<()>,
+    ) -> AgentClient {
+        let started = Arc::new(AtomicUsize::new(0));
+        let both = Arc::clone(both_started);
+        let release = Arc::clone(release);
+        in_memory_agent(
+            move |request| {
+                let (started, both, release) = (
+                    Arc::clone(&started),
+                    Arc::clone(&both),
+                    Arc::clone(&release),
+                );
+                Box::pin(async move {
+                    let response = match request {
+                        AgentRequest::Observe { .. } => return std::future::pending().await,
+                        AgentRequest::SetLight { .. } => AgentResponse::SetLight(Ok(())),
+                        AgentRequest::SetLightManualPower { .. } => {
+                            AgentResponse::SetLightManualPower(Ok(()))
+                        }
+                        other => panic!("unexpected first-agent request: {other:?}"),
+                    };
+                    if started.fetch_add(1, Ordering::SeqCst) + 1 == 2 {
+                        both.notify_one();
+                    }
+                    release.notified().await;
+                    Ok(response)
+                })
+            },
+            async move {
+                let _ = dropped.await;
+            },
+        )
+    }
+
+    fn replacement_light_agent() -> AgentClient {
+        let observe_calls = Arc::new(AtomicUsize::new(0));
+        in_memory_agent(
+            move |request| {
+                let calls = Arc::clone(&observe_calls);
+                Box::pin(async move {
+                    match request {
+                        AgentRequest::Observe { .. }
+                            if calls.fetch_add(1, Ordering::SeqCst) == 0 =>
+                        {
+                            Ok(AgentResponse::Observe(Observation {
+                                generation: 1,
+                                snapshot: snapshot(true),
+                            }))
+                        }
+                        AgentRequest::Observe { .. } => std::future::pending().await,
+                        AgentRequest::SetLight { .. } => Ok(AgentResponse::SetLight(Ok(()))),
+                        other => panic!("unexpected replacement-agent request: {other:?}"),
+                    }
+                })
+            },
+            std::future::pending(),
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn light_write_settles_after_connection_loss() {
+        let (drop_first, first_dropped) = oneshot::channel::<()>();
+        let both_started = Arc::new(tokio::sync::Notify::new());
+        let release_first = Arc::new(tokio::sync::Notify::new());
+        let first_agent = stalling_light_agent(&both_started, &release_first, first_dropped);
+        let second_agent = replacement_light_agent();
+
+        let mut effects = ScriptedEffects::answering([Ok(first_agent), Ok(second_agent)]);
+        let (update_tx, mut updates) = mpsc::unbounded_channel();
+        let (commands, mut cmd_rx) = mpsc::unbounded_channel();
+        let key = DeviceKey::from("litra-glow");
+        let send_light = |request_id, command| {
+            commands
+                .send(
+                    SetLight {
+                        route: some_route(),
+                        command,
+                        key: key.clone(),
+                        request_id,
+                    }
+                    .into(),
+                )
+                .unwrap();
+        };
+        send_light(1, LightCommand::BrightnessPercent(65));
+        commands
+            .send(
+                SetLightManualPower {
+                    route: some_route(),
+                    enabled: false,
+                    key: key.clone(),
+                    request_id: 2,
+                }
+                .into(),
+            )
+            .unwrap();
+
+        tokio::select! {
+            () = observe_loop(&mut effects, &update_tx, &mut cmd_rx) => {
+                panic!("the loop ends only once the GUI hangs up")
+            }
+            () = bounded("light disconnect driver", async {
+                bounded("in-flight light commands start", both_started.notified()).await;
+                let _ = drop_first.send(());
+
+                let mut settled = Vec::new();
+                let mut saw_reconnecting = false;
+                loop {
+                    match bounded("light reconnect sequence", updates.recv()).await {
+                        Some(GuiUpdate::Snapshot(s)) if s.camera_active => break,
+                        Some(GuiUpdate::Reconnecting) => saw_reconnecting = true,
+                        Some(GuiUpdate::LightCommandResult {
+                            key: got_key,
+                            request_id,
+                            command,
+                            result: Err(WriteError::AgentUnavailable),
+                        }) if !saw_reconnecting => {
+                            assert_eq!(got_key, key);
+                            settled.push((request_id, command));
+                        }
+                        _ => panic!("unexpected update before replacement snapshot"),
+                    }
+                }
+                settled.sort_by_key(|(request_id, _)| *request_id);
+                assert_eq!(
+                    settled,
+                    vec![
+                        (1, LightCommand::BrightnessPercent(65)),
+                        (2, LightCommand::Power(false)),
+                    ],
+                    "every in-flight light command must settle on disconnect"
+                );
+
+                // Waking the retired server must not publish stale Ok results.
+                release_first.notify_waiters();
+                tokio::time::sleep(RECONNECT_DELAY * 2).await;
+                assert!(updates.try_recv().is_err());
+
+                // A new edit on the replacement link completes cleanly.
+                send_light(3, LightCommand::BrightnessPercent(90));
+                assert!(matches!(
+                    bounded("post-reconnect SetLight", updates.recv()).await,
+                    Some(GuiUpdate::LightCommandResult {
+                        key: got_key,
+                        request_id: 3,
+                        command: LightCommand::BrightnessPercent(90),
+                        result: Ok(()),
+                    }) if got_key == key
+                ));
             }) => {}
         }
     }
