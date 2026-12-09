@@ -66,9 +66,13 @@ pub struct HookMaps {
     /// flash-bindings mouse (the G700), by the profile's flash page, for the
     /// app in front. Configuration, rebuilt with the rest.
     pub(crate) flash_slot_bindings: BTreeMap<u8, BTreeMap<ButtonId, Binding>>,
+    /// The flash mouse whose slots [`Self::flash_slot_bindings`] holds, and
+    /// the only one whose flash jobs publish [`Self::flash_routes`].
+    /// Configuration, rebuilt with the rest.
+    pub(crate) flash_owner: Option<DeviceRoute>,
     /// The profile slot each agent button of that mouse stands for, as the
     /// flash-write task last found or wrote its flash. A hardware
-    /// observation, so it survives map rebuilds.
+    /// observation, so it survives map rebuilds that keep its owner.
     pub(crate) flash_routes: BTreeMap<MouseButtonNumber, FlashRoute>,
     /// The profile slots of that mouse the app under the pointer binds
     /// otherwise than the focused app. Configuration, rebuilt with the rest.

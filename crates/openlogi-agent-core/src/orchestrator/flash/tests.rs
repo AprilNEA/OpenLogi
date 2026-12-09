@@ -1,10 +1,12 @@
 //! Which mice are flash-bindings mice, when the orchestrator asks their
 //! flash for a change, and the bindings it hands the hook.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use openlogi_core::binding::{
-    Action, AgentButtonHook, Binding, ButtonId, FlashWrite, G700, RefusedSlot, SlotIntent,
+    Action, AgentButtonHook, Binding, ButtonId, FlashWrite, G700, MouseButtonNumber, RefusedSlot,
+    SlotIntent,
 };
 use openlogi_core::config::Config;
 use openlogi_core::device::{
@@ -107,7 +109,12 @@ fn an_online_g700_is_asked_for_its_configured_bindings_once() {
         orch.shared.flash_writes.state(&route).write,
         FlashWrite::Pending
     );
-    let asked = orch.flash_requested.get(&route).cloned().expect("asked");
+    let asked = orch
+        .flash_asked
+        .requested
+        .get(&route)
+        .cloned()
+        .expect("asked");
     assert_eq!(asked.owner, g700_key());
     assert_eq!(
         asked.pages.keys().copied().collect::<Vec<_>>(),
@@ -125,7 +132,7 @@ fn an_online_g700_is_asked_for_its_configured_bindings_once() {
         );
     }
     orch.refresh_inventory(&[g700_inventory(true)], &[], false);
-    assert_eq!(orch.flash_requested.get(&route), Some(&asked));
+    assert_eq!(orch.flash_asked.requested.get(&route), Some(&asked));
 
     let maps = orch.shared.hook_maps.read().expect("maps");
     assert_eq!(
@@ -152,7 +159,7 @@ fn a_mouse_that_sleeps_is_synced_again_when_it_returns() {
     orch.refresh_inventory(&[g700_inventory(true)], &[], false);
     let route = route(&orch);
     orch.refresh_inventory(&[g700_inventory(false)], &[], false);
-    assert!(orch.flash_requested.is_empty());
+    assert!(orch.flash_asked.requested.is_empty());
     assert!(
         orch.shared
             .hook_maps
@@ -163,7 +170,7 @@ fn a_mouse_that_sleeps_is_synced_again_when_it_returns() {
         "an offline mouse runs nothing"
     );
     orch.refresh_inventory(&[g700_inventory(true)], &[], false);
-    assert!(orch.flash_requested.contains_key(&route));
+    assert!(orch.flash_asked.requested.contains_key(&route));
 }
 
 #[test]
@@ -173,7 +180,7 @@ fn a_config_change_asks_the_flash_again() {
     let route = route(&orch);
     orch.reload_config(config_binding(ButtonId::G6, Action::None));
     let slot = usize::from(G700.slot_of(ButtonId::G6).expect("slot"));
-    let pages = &orch.flash_requested[&route].pages;
+    let pages = &orch.flash_asked.requested[&route].pages;
     assert!(matches!(pages[&EDITED][slot], SlotIntent::Native(_)));
     assert_eq!(
         pages[&OTHER][slot],
@@ -187,12 +194,12 @@ fn selecting_another_profile_to_edit_asks_the_flash_nothing() {
     let mut orch = orchestrator(config_binding(ButtonId::G6, Action::Copy));
     orch.refresh_inventory(&[g700_inventory(true)], &[], false);
     let route = route(&orch);
-    let asked = orch.flash_requested[&route].clone();
+    let asked = orch.flash_asked.requested[&route].clone();
     let mut config = config_binding(ButtonId::G6, Action::Copy);
     assert!(config.select_flash_profile(&g700_key(), OTHER));
     orch.reload_config(config);
     assert_eq!(
-        orch.flash_requested[&route], asked,
+        orch.flash_asked.requested[&route], asked,
         "the same profiles ask the same"
     );
 }
@@ -205,7 +212,7 @@ fn a_disabled_g700_is_left_alone() {
     }
     let mut orch = orchestrator(config);
     orch.refresh_inventory(&[g700_inventory(true)], &[], false);
-    assert!(orch.flash_requested.is_empty());
+    assert!(orch.flash_asked.requested.is_empty());
     assert_eq!(
         orch.shared.flash_writes.state(&route(&orch)).write,
         FlashWrite::Idle
@@ -417,7 +424,7 @@ fn a_wired_g700_is_a_flash_mouse_without_bindings() {
     orch.read_flash_bindings(&route)
         .expect("its flash state is served");
     assert_eq!(orch.online_flash_routes(), std::slice::from_ref(&route));
-    assert!(orch.flash_requested.is_empty(), "no bindings to sync");
+    assert!(orch.flash_asked.requested.is_empty(), "no bindings to sync");
     assert!(orch.flash_hook_bindings().is_empty());
 }
 
@@ -459,6 +466,70 @@ async fn wired_g700_initial_profile_poll_boundary() {
     )
     .await
     .expect("the exit has no write to wait for");
+}
+
+/// The hook runs the slots of one G700 only. A sync of another — one on its
+/// cable, which has no bindings to route — leaves that mouse's agent buttons
+/// alone; a change of the mouse the hook serves drops them.
+#[test]
+fn keyless_g700_sync_preserves_hook_routes_boundary() {
+    use crate::runtime::hook::FlashRoute;
+
+    let mut orch = orchestrator(config_binding(ButtonId::G6, Action::Copy));
+    let both = [g700_inventory(true), wired_g700_inventory()];
+    orch.refresh_inventory(&both, &[], false);
+    let wireless = orch
+        .flash_devices
+        .iter()
+        .find(|device| device.config_key.is_some())
+        .expect("the wireless G700")
+        .route
+        .clone();
+    let wired = orch
+        .flash_devices
+        .iter()
+        .find(|device| device.config_key.is_none())
+        .expect("the wired G700")
+        .route
+        .clone();
+    let number = MouseButtonNumber::try_new(16).expect("a button number");
+    let routed = BTreeMap::from([(
+        number,
+        FlashRoute {
+            page: EDITED,
+            slot: ButtonId::G6,
+        },
+    )]);
+    let published = |orch: &Orchestrator| {
+        orch.shared
+            .hook_maps
+            .read()
+            .expect("maps")
+            .flash_routes
+            .clone()
+    };
+    crate::flash_writes::publish_flash_routes(&orch.shared.hook_maps, &wireless, routed.clone());
+
+    crate::flash_writes::publish_flash_routes(&orch.shared.hook_maps, &wired, BTreeMap::new());
+    assert_eq!(
+        published(&orch),
+        routed,
+        "the wired mouse's sync routes nothing here"
+    );
+    orch.refresh_inventory(&both, &[], false);
+    assert_eq!(published(&orch), routed, "a rebuild keeps them");
+
+    let mut config = config_binding(ButtonId::G6, Action::Copy);
+    config
+        .devices
+        .get_mut(&g700_key())
+        .expect("the G700")
+        .enabled = false;
+    orch.reload_config(config);
+    assert!(
+        published(&orch).is_empty(),
+        "the hook no longer runs that mouse's slots"
+    );
 }
 
 /// The hook's flash slots carry the pointer context their bindings were

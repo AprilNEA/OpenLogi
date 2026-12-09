@@ -68,6 +68,23 @@ pub(super) fn flash_devices(config: &Config, inventories: &[DeviceInventory]) ->
     devices
 }
 
+/// What the orchestrator last asked of the flash mice, so a rebuild asks
+/// again only what changed.
+#[derive(Debug, Default)]
+pub(super) struct FlashAsks {
+    /// What each online flash mouse was last asked to hold, so a rebuild
+    /// asks again only for a change or a mouse that came back.
+    pub(super) requested: HashMap<DeviceRoute, FlashBindingsRequest>,
+    /// The online flash mice no configuration keys — a G700 on its cable —
+    /// each asked for one sync when it came online: with no bindings to
+    /// write, that job only reads which profile the mouse plays, so the
+    /// watch of its profile button has one to compare with.
+    pub(super) observed: HashSet<DeviceRoute>,
+    /// The flash mouse the hook last ran the slots of, so a change of it asks
+    /// the new one's flash where its agent buttons are.
+    pub(super) owner: Option<DeviceRoute>,
+}
+
 impl Orchestrator {
     /// Re-derive the flash-bindings mice from the latest inventory and the
     /// configuration, republish the hook's maps if they changed, and ask the
@@ -80,6 +97,17 @@ impl Orchestrator {
         if devices != self.flash_devices {
             self.flash_devices = devices;
             self.publish_hook_maps(self.hook_maps_for(self.current_device()));
+        }
+        let owner = self.flash_route_owner();
+        if owner != self.flash_asked.owner {
+            // The hook dropped the routes of the mouse it ran before; only a
+            // job of the new one publishes its own.
+            if let Some(route) = &owner {
+                self.shared
+                    .flash_writes
+                    .request(route.clone(), FlashJob::default());
+            }
+            self.flash_asked.owner = owner;
         }
         self.request_flash_writes();
     }
@@ -112,12 +140,12 @@ impl Orchestrator {
             .filter(|device| device.config_key.is_none() && self.flash_device_live(device))
             .map(|device| device.route.clone())
             .collect();
-        for route in keyless.difference(&self.flash_observed) {
+        for route in keyless.difference(&self.flash_asked.observed) {
             self.shared
                 .flash_writes
                 .request(route.clone(), FlashJob::default());
         }
-        self.flash_observed = keyless;
+        self.flash_asked.observed = keyless;
         let wanted: HashMap<DeviceRoute, _> = self
             .flash_devices
             .iter()
@@ -134,7 +162,7 @@ impl Orchestrator {
             .collect();
         let mut requested = HashMap::with_capacity(wanted.len());
         for (route, (layout, request)) in wanted {
-            let changed = self.flash_requested.get(&route) != Some(&request);
+            let changed = self.flash_asked.requested.get(&route) != Some(&request);
             if changed || self.shared.flash_writes.failed(&route) {
                 if changed {
                     for intents in request.pages.values() {
@@ -147,7 +175,7 @@ impl Orchestrator {
             }
             requested.insert(route, request);
         }
-        self.flash_requested = requested;
+        self.flash_asked.requested = requested;
     }
 
     /// Whether `route` is a mouse whose flash holds its settings.
@@ -280,6 +308,13 @@ impl Orchestrator {
                     .map(move |slot| FlashRoute { page, slot })
             })
             .collect()
+    }
+
+    /// The route of the flash mouse whose slots the hook runs
+    /// ([`Self::hooked_flash_device`]).
+    pub(super) fn flash_route_owner(&self) -> Option<DeviceRoute> {
+        self.hooked_flash_device()
+            .map(|(device, _)| device.route.clone())
     }
 
     /// The flash mouse whose slots the hook runs, and its configuration key:

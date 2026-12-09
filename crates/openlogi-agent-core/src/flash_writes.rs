@@ -282,17 +282,30 @@ impl FlashExecutor for G700FlashExecutor {
             info!(profile = ?synced.profile, page = ?synced.page, "the G700's flash is written");
         }
         let routes = hook_routes(&requests, &synced.others, synced.page, &synced.plan);
-        match self.hook_maps.write() {
-            Ok(mut maps) => maps.flash_routes = routes,
-            Err(error) => {
-                warn!(%error, lock = "hook_maps", "lock poisoned — agent buttons not published");
-            }
-        }
+        publish_flash_routes(&self.hook_maps, route, routes);
         Ok(FlashOutcome {
             profile: synced.profile,
             page: synced.page,
             plan: synced.plan,
         })
+    }
+}
+
+/// Hand the hook `routes`, the agent buttons a job of `route` found, when
+/// `route` is the mouse whose slots the hook runs. Any other flash mouse —
+/// a second G700, or one on its cable with no bindings of its own — would
+/// replace that mouse's agent buttons with its own.
+pub(crate) fn publish_flash_routes(
+    hook_maps: &SharedHookMaps,
+    route: &DeviceRoute,
+    routes: BTreeMap<MouseButtonNumber, FlashRoute>,
+) {
+    match hook_maps.write() {
+        Ok(mut maps) if maps.flash_owner.as_ref() == Some(route) => maps.flash_routes = routes,
+        Ok(_) => {}
+        Err(error) => {
+            warn!(%error, lock = "hook_maps", "lock poisoned — agent buttons not published");
+        }
     }
 }
 

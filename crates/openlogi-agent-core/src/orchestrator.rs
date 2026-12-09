@@ -772,14 +772,8 @@ pub struct Orchestrator {
     /// Kept apart from [`Self::devices`]: a HID++ 1.0 mouse reports no model
     /// info, and nothing else the agent does to a device applies to it.
     flash_devices: Vec<flash::FlashDevice>,
-    /// What each online flash mouse was last asked to hold, so a rebuild
-    /// asks again only for a change or a mouse that came back.
-    flash_requested: HashMap<DeviceRoute, crate::flash_writes::FlashBindingsRequest>,
-    /// The online flash mice no configuration keys — a G700 on its cable —
-    /// each asked for one sync when it came online: with no bindings to
-    /// write, that job only reads which profile the mouse plays, so the
-    /// watch of its profile button has one to compare with.
-    flash_observed: HashSet<DeviceRoute>,
+    /// What the flash mice were last asked for.
+    flash_asked: flash::FlashAsks,
 }
 
 /// See [`Orchestrator::inventory`] (the field) — the agent-side superset of
@@ -992,8 +986,7 @@ impl Orchestrator {
             observable,
             low_battery: LowBatteryWatch::default(),
             flash_devices: Vec::new(),
-            flash_requested: HashMap::new(),
-            flash_observed: HashSet::new(),
+            flash_asked: flash::FlashAsks::default(),
         };
         orch.rebuild();
         orch.observable
@@ -1072,11 +1065,13 @@ impl Orchestrator {
         // the user asked OpenLogi to leave alone.
         let flash_slot_bindings = self.flash_hook_bindings();
         let flash_unlike_focus = self.flash_unlike_focus();
+        let flash_owner = self.flash_route_owner();
         let (app, pointer_target) = self.mouse_context();
         if key.is_some_and(|k| !self.config.device_enabled(k)) {
             return HookMaps {
                 flash_slot_bindings,
                 flash_unlike_focus,
+                flash_owner,
                 // A flash press still carries the pointer context its
                 // bindings were chosen for.
                 pointer: self.pointer_selection(None, app, pointer_target),
@@ -1118,6 +1113,7 @@ impl Orchestrator {
             shift_bindings,
             flash_slot_bindings,
             flash_unlike_focus,
+            flash_owner,
             ..HookMaps::default()
         }
     }
@@ -1143,7 +1139,10 @@ impl Orchestrator {
             Ok(mut current) => {
                 maps.shift_held = std::mem::take(&mut current.shift_held);
                 maps.diverted_buttons = std::mem::take(&mut current.diverted_buttons);
-                maps.flash_routes = std::mem::take(&mut current.flash_routes);
+                // Another mouse's agent buttons would run this one's slots.
+                if maps.flash_owner == current.flash_owner {
+                    maps.flash_routes = std::mem::take(&mut current.flash_routes);
+                }
                 *current = maps;
             }
             Err(error) => {
