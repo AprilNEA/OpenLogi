@@ -604,3 +604,29 @@ fn every_control_is_reachable_at_125_percent_in_the_minimum_window(cx: &mut Test
     click_inside(visual, "macros-import-confirm");
     assert_eq!(library(visual).len(), 69);
 }
+
+/// "Used by" names a control in the interface language, not in English.
+#[gpui::test]
+fn macro_uses_localize_control_names(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("de");
+    let english = rust_i18n::t!(ButtonId::Back.translation_key(), locale = "en").to_string();
+    let german = rust_i18n::t!(ButtonId::Back.translation_key(), locale = "de").to_string();
+    assert_ne!(english, german, "the catalog translates this control");
+
+    let mut config = config();
+    config.set_gshift_binding(
+        DEVICE,
+        ButtonId::Back,
+        Some(Action::SavedMacro("Greet".into())),
+    );
+    install_state(cx, config, false);
+    let rows = cx.update(|cx| AppState::try_read(cx).unwrap().macro_uses("Greet"));
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        let text = use_text(row).to_string();
+        assert!(text.contains(&german), "{text}");
+        assert!(!text.contains(&english), "{text}");
+    }
+    rust_i18n::set_locale("en");
+}

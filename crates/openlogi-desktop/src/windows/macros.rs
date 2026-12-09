@@ -341,9 +341,9 @@ fn library_error_text(error: &MacroLibraryError) -> SharedString {
 /// profile when there is one, and the control.
 fn use_text(row: &MacroUseRow) -> SharedString {
     let control: SharedString = match &row.usage.control {
-        MacroUseControl::Button(button) => button.to_string().into(),
+        MacroUseControl::Button(button) => tr!(button.translation_key()),
         MacroUseControl::GShift(button) => {
-            tr!("macros.use_gshift", button => button.to_string())
+            tr!("macros.use_gshift", button => tr!(button.translation_key()).to_string())
         }
         MacroUseControl::RingSlot(_) => tr!("macros.use_ring"),
         MacroUseControl::Key(trigger) => trigger.to_string().into(),

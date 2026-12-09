@@ -3,8 +3,9 @@
 //! screens.
 
 use gpui::{
-    App, Context, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString,
-    Styled, Window, WindowControlArea, div, prelude::FluentBuilder as _, px, rgb,
+    App, Context, InteractiveElement as _, IntoElement, ParentElement, Rems, RenderOnce,
+    SharedString, Styled, Window, WindowControlArea, div, prelude::FluentBuilder as _, px, rems,
+    rgb,
 };
 use gpui_kit::component::{
     Disableable as _, Icon, IconName, Sizable as _,
@@ -57,27 +58,62 @@ pub(super) fn back_button(cx: &mut Context<AppView>) -> impl IntoElement {
         .on_click(move |_, _, cx| view.update(cx, AppView::go_home))
 }
 
+/// The window width below which the Home header's Flow, Macros and Settings
+/// buttons show their icon alone. In rems, so it tracks the interface scale:
+/// at 100% it sits under the window's 720 px minimum and the labels always
+/// show; at 125% the labelled row is wider than that minimum leaves beside
+/// the title and the caption buttons, and would push Add Device under them.
+const COMPACT_HEADER_W: Rems = rems(44.);
+
+/// Whether the Home header must drop its buttons' labels to fit `window`.
+fn header_is_compact(window: &Window) -> bool {
+    window.viewport_size().width < COMPACT_HEADER_W.to_pixels(window.rem_size())
+}
+
 /// Settings button in the Home header: opens the Settings window. The visible
-/// label keeps the action discoverable without requiring hover.
+/// label keeps the action discoverable without requiring hover; a window too
+/// narrow for it keeps the icon and the tooltip.
 pub(super) fn settings_button() -> impl IntoElement {
-    control_button("home-settings")
-        .outline()
-        .icon(IconName::Settings)
-        .label(tr!("app.settings"))
-        .tooltip(tr!("app.settings"))
-        .debug_selector(|| "home-settings".into())
-        .on_click(|_, _, cx| crate::windows::settings::open(cx))
+    SettingsButton
+}
+
+#[derive(IntoElement)]
+struct SettingsButton;
+
+impl RenderOnce for SettingsButton {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        control_button("home-settings")
+            .outline()
+            .icon(IconName::Settings)
+            .when(!header_is_compact(window), |button| {
+                button.label(tr!("app.settings"))
+            })
+            .tooltip(tr!("app.settings"))
+            .debug_selector(|| "home-settings".into())
+            .on_click(|_, _, cx| crate::windows::settings::open(cx))
+    }
 }
 
 /// Macros button in the Home header: opens the macro library.
 pub(super) fn macros_button() -> impl IntoElement {
-    control_button("home-macros")
-        .outline()
-        .icon(Icon::empty().path("action-icons/keyboard.svg"))
-        .label(tr!("macros.title"))
-        .tooltip(tr!("macros.tooltip"))
-        .debug_selector(|| "home-macros".into())
-        .on_click(|_, _, cx| crate::windows::macros::open(cx))
+    MacrosButton
+}
+
+#[derive(IntoElement)]
+struct MacrosButton;
+
+impl RenderOnce for MacrosButton {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        control_button("home-macros")
+            .outline()
+            .icon(Icon::empty().path("action-icons/keyboard.svg"))
+            .when(!header_is_compact(window), |button| {
+                button.label(tr!("macros.title"))
+            })
+            .tooltip(tr!("macros.tooltip"))
+            .debug_selector(|| "home-macros".into())
+            .on_click(|_, _, cx| crate::windows::macros::open(cx))
+    }
 }
 
 /// Opens the Flow window. Its dot repeats Flow's status — green when the
@@ -91,7 +127,8 @@ pub(super) fn flow_button() -> impl IntoElement {
 struct FlowButton;
 
 impl RenderOnce for FlowButton {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let compact = header_is_compact(window);
         let readiness = AppState::try_read(cx).map(AppState::flow_readiness);
         let status = readiness
             .as_ref()
@@ -103,7 +140,7 @@ impl RenderOnce for FlowButton {
         Button::new("home-flow")
             .outline()
             .icon(Icon::empty().path("action-icons/arrow-left-right.svg"))
-            .label(tr!("flow.title"))
+            .when(!compact, |button| button.label(tr!("flow.title")))
             .when_some(color, |button, color| {
                 button.child(div().size(px(8.)).rounded_full().bg(color))
             })

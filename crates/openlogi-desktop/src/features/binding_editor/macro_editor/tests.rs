@@ -83,3 +83,52 @@ fn an_error_underlines_its_own_text() {
     assert_eq!((start.line, start.character), (2, 4));
     assert_eq!((end.line, end.character), (2, 8));
 }
+
+fn keystroke(key: &str, modifiers: Modifiers) -> gpui::Keystroke {
+    gpui::Keystroke {
+        modifiers,
+        key: key.into(),
+        key_char: None,
+    }
+}
+
+/// Shift with a digit or symbol key reaches the recorder as the character
+/// it types, without Shift. Recording that as Shift held around the
+/// character's own key would press a different key than the user did, so
+/// the press and its release are refused and counted.
+#[test]
+fn macro_recording_rejects_shifted_symbols() {
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let mut recorder = Recorder::new(Modifiers::default());
+    recorder.modifiers(shift, ms(0));
+    // Shift+7 on a German layout: `/`, and no Shift on the keystroke.
+    recorder.press(&keystroke("/", Modifiers::default()), ms(40));
+    recorder.release("/", ms(80));
+    recorder.modifiers(Modifiers::default(), ms(120));
+
+    assert_eq!(recorder.skipped(), 1);
+    let text = recorder.text();
+    assert!(!text.contains('/'), "{text}");
+    // Only Shift itself was recorded: one press and one release.
+    let shift_only: KeyMacro = text.parse().expect("recorded text is a macro");
+    assert_eq!(shift_only.timeline().edges().len(), 2, "{text}");
+
+    // The same key without Shift held is an ordinary press, and so is a
+    // letter or a named key with Shift, which GPUI reports with Shift kept.
+    let mut recorder = Recorder::new(Modifiers::default());
+    recorder.press(&keystroke("/", Modifiers::default()), ms(0));
+    recorder.release("/", ms(40));
+    recorder.modifiers(shift, ms(100));
+    recorder.press(&keystroke("a", shift), ms(140));
+    recorder.release("a", ms(180));
+    recorder.press(&keystroke("tab", shift), ms(240));
+    recorder.release("tab", ms(280));
+    recorder.modifiers(Modifiers::default(), ms(320));
+    assert_eq!(recorder.skipped(), 0);
+    let text = recorder.text();
+    let key_macro: KeyMacro = text.parse().expect("recorded text is a macro");
+    assert_eq!(key_macro.timeline().edges().len(), 8, "{text}");
+}

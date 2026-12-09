@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyUpEvent,
-    Modifiers, ModifiersChangedEvent, ParentElement, Render, Styled, Subscription, Window, div,
-    point, prelude::FluentBuilder as _, px,
+    Keystroke, Modifiers, ModifiersChangedEvent, ParentElement, Render, Styled, Subscription,
+    Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::base::input::{Diagnostic, DiagnosticSeverity};
 use gpui_kit::component::{
@@ -24,6 +24,7 @@ use gpui_kit::component::{
 };
 use openlogi_core::binding::{KeyEdge, KeyMacro, MacroErrorKind, MacroParseError, RecordedEdge};
 
+use super::shortcut_recorder::is_symbol;
 use crate::ui::theme::{self, Typography as _};
 
 #[cfg(test)]
@@ -68,6 +69,9 @@ pub(super) struct Recorder {
     edges: Vec<RecordedEdge>,
     modifiers: Modifiers,
     skipped: usize,
+    /// Keys whose press was refused as ambiguous and whose release is still
+    /// to come, so the release is dropped too.
+    refused: Vec<String>,
 }
 
 impl Recorder {
@@ -77,6 +81,37 @@ impl Recorder {
         Self {
             modifiers: held,
             ..Self::default()
+        }
+    }
+
+    /// A non-modifier key was pressed at `at`.
+    ///
+    /// Shift with a digit or symbol key is refused and counted as skipped.
+    /// GPUI reports such a press as the character it types, without Shift
+    /// (`}` for Shift+]), and which key types that character depends on the
+    /// keyboard layout: on a German layout Shift+7 arrives as `/`, which
+    /// would otherwise record as Shift held around the slash key, a
+    /// different key from the one pressed. The held modifiers this recorder
+    /// tracks still show Shift, which is how the case is told apart.
+    pub(super) fn press(&mut self, keystroke: &Keystroke, at: Duration) {
+        let shift_was_dropped =
+            self.modifiers.shift && !keystroke.modifiers.shift && is_symbol(&keystroke.key);
+        if shift_was_dropped {
+            self.skipped += 1;
+            self.refused.push(keystroke.key.clone());
+        } else {
+            self.key(&keystroke.key, KeyEdge::Down, at);
+        }
+    }
+
+    /// The key GPUI names `name` was released at `at`. The release of a key
+    /// whose press was refused is dropped with it.
+    pub(super) fn release(&mut self, name: &str, at: Duration) {
+        match self.refused.iter().position(|refused| refused == name) {
+            Some(position) => {
+                self.refused.swap_remove(position);
+            }
+            None => self.key(name, KeyEdge::Up, at),
         }
     }
 
@@ -267,7 +302,7 @@ impl MacroEditor {
             }
             cx.stop_propagation();
             view.update(cx, |view, cx| {
-                view.record_key(&event.keystroke.key, KeyEdge::Down, window, cx);
+                view.record_press(&event.keystroke, window, cx);
             })
             .ok();
         });
@@ -283,15 +318,16 @@ impl MacroEditor {
         cx.notify();
     }
 
-    fn record_key(
-        &mut self,
-        name: &str,
-        edge: KeyEdge,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn record_press(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
         if let EditorMode::Recording(capture) = &mut self.mode {
-            capture.recorder.key(name, edge, capture.started.elapsed());
+            capture.recorder.press(keystroke, capture.started.elapsed());
+        }
+        self.show_recording(window, cx);
+    }
+
+    fn record_release(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let EditorMode::Recording(capture) = &mut self.mode {
+            capture.recorder.release(name, capture.started.elapsed());
         }
         self.show_recording(window, cx);
     }
@@ -405,7 +441,7 @@ impl Render for MacroEditor {
                         div()
                             .track_focus(&self.record_focus)
                             .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
-                                this.record_key(&event.keystroke.key, KeyEdge::Up, window, cx);
+                                this.record_release(&event.keystroke.key, window, cx);
                             }))
                             .on_modifiers_changed(cx.listener(
                                 |this, event: &ModifiersChangedEvent, window, cx| {

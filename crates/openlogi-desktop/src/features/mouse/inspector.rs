@@ -238,6 +238,14 @@ fn button_inspector(
         .filter(|action| !wheel_turn || !action.is_held())
         .cloned()
         .collect();
+    // The hook that sees a wheel turn cannot say which mouse turned, so an
+    // action that needs the firing device would be saved and then never run.
+    let hidden: Vec<Action> = data
+        .hidden_actions
+        .iter()
+        .chain(Action::NEEDS_FIRING_DEVICE.iter().filter(|_| wheel_turn))
+        .cloned()
+        .collect();
     let observer = picker.view.clone();
     let on_pick: PickFn = Rc::new(move |action, _window, cx| {
         AppState::apply(cx, |state| state.commit_binding(button, action));
@@ -353,7 +361,7 @@ fn button_inspector(
                 picker,
                 ActionOffer {
                     extra: &extra,
-                    hidden: data.hidden_actions,
+                    hidden: &hidden,
                     saved_macros: &[],
                 },
                 release,

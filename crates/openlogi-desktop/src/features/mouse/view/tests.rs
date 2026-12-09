@@ -1761,6 +1761,85 @@ fn a_macro_binds_to_a_main_wheel_direction(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+/// An application profile's picker opens on that profile's macro for the
+/// button, even when the default profile has the button in gesture mode with
+/// a macro of its own, and Add writes back to the application profile.
+#[gpui::test]
+fn app_macro_prefill_ignores_default_gestures(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let key = crate::state::tests::KNOWN_MOUSE_KEY;
+    let app = r"c:\tools\editor.exe";
+    let default_click = Action::Macro("tap D".parse().unwrap());
+    let in_app = Action::Macro("tap A\ntap P".parse().unwrap());
+    let mut config = Config::ephemeral();
+    config.set_gesture_mode(key, ButtonId::Back, true);
+    config.set_gesture_direction(
+        key,
+        ButtonId::Back,
+        GestureDirection::Click,
+        default_click.clone(),
+    );
+    config.set_per_app_binding(key, app, ButtonId::Back, Some(in_app.clone()));
+    let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| state.set_editing_app(Some(app.to_string())));
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    click_picker_control(cx, "inspector-current-action");
+    assert_eq!(macro_text(&view, cx).as_deref(), Some("tap A\ntap P"));
+
+    click_picker_control(cx, "inspector-action-macro-add");
+    cx.update(|_, cx| {
+        let state = AppState::try_read(cx).unwrap();
+        assert_eq!(state.button_bindings().get(&ButtonId::Back), Some(&in_app));
+        assert_eq!(
+            state.gesture_bindings()[&ButtonId::Back].get(&GestureDirection::Click),
+            Some(&default_click)
+        );
+    });
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// A wheel direction's picker leaves out the actions that need to know which
+/// device fired them: the hook that sees a turn cannot tell, so they would be
+/// saved and never run. A button's picker still offers them.
+#[gpui::test]
+fn main_wheel_picker_excludes_device_required_actions(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, cx) = wheel_hold_view(cx, true, Config::ephemeral(), ButtonId::Back);
+    cx.simulate_resize(size(px(1200.), px(6000.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "inspector-current-action");
+    assert!(
+        cx.debug_bounds("inspector-action-EasySwitchChannel1")
+            .is_some(),
+        "a button can switch its own device's channel"
+    );
+    assert!(cx.debug_bounds("inspector-action-Copy").is_some());
+
+    click_picker_control(cx, "label-card-Button(MiddleClick)");
+    click_picker_control(cx, "inspector-wheel-up");
+    click_picker_control(cx, "inspector-current-action");
+    assert!(cx.debug_bounds("inspector-action-Copy").is_some());
+    for hidden in [
+        "inspector-action-EasySwitchChannel1",
+        "inspector-action-EasySwitchChannel2",
+        "inspector-action-EasySwitchChannel3",
+    ] {
+        assert!(cx.debug_bounds(hidden).is_none(), "{hidden}");
+    }
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
 /// A middle button in gesture mode still offers Wheel Up and Wheel Down: the
 /// wheel's bindings are separate from the button's gestures.
 #[gpui::test]
