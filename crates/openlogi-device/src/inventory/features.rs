@@ -58,11 +58,12 @@ pub(super) struct ProbedFeatures {
     /// Which protocol the device answered in, and with it the configuration
     /// capabilities derived from its feature table.
     pub(super) protocol: ProbedProtocol,
-    /// A `DeviceInformation` read *failed* (vs. the feature being absent), so
-    /// the identity fields above may be missing data the device does have.
+    /// A `DeviceInformation` read went unanswered (see [`went_unanswered`]),
+    /// so the identity fields above may be missing data the device does have.
+    /// A read the device refused is its answer, and leaves this `false`.
     /// This is intentionally independent of `model_info`: `true` with `Some`
-    /// means only the serial-number read failed, while `true` with `None` means
-    /// the whole device-information read failed.
+    /// means only the serial-number read was lost, while `true` with `None`
+    /// means the whole device-information read was.
     pub(super) identity_incomplete: bool,
     /// A `0x0005` read went unanswered (see [`went_unanswered`]), so `kind` or
     /// `marketing_name` may be missing data the device does have. The cache
@@ -566,7 +567,7 @@ async fn probe_hidpp20(
                         Ok(serial) => normalize_serial_number(&serial),
                         Err(e) => {
                             debug!(slot, error = ?e, "DeviceInformation serial read failed");
-                            identity_incomplete = true;
+                            identity_incomplete |= went_unanswered(&e);
                             None
                         }
                     }
@@ -589,7 +590,7 @@ async fn probe_hidpp20(
             }
             Err(e) => {
                 debug!(slot, error = ?e, "DeviceInformation read failed");
-                identity_incomplete = true;
+                identity_incomplete |= went_unanswered(&e);
                 None
             }
         },

@@ -167,19 +167,32 @@ async fn ping_refreshes_cannot_postpone_an_expired_walk() {
 }
 
 /// A read the device refuses for good has been answered, so repeating the walk
-/// for it would never end. A read it could not serve just then has not.
+/// for it would never end. A read it could not serve just then has not. Both
+/// hold for a device seen for the first time and for one whose cached entry
+/// could fill the gap.
 #[tokio::test]
-async fn only_a_lost_marketing_read_forces_a_rewalk() {
-    for function in [0, 2] {
+async fn only_a_lost_identity_read_forces_a_rewalk() {
+    for (feature, function) in [(0x0003, 0), (0x0003, 2), (0x0005, 0), (0x0005, 2)] {
         for (error, rewalks) in [(UNSUPPORTED, false), (BUSY, true)] {
-            let mut bench = Bench::new("marketing-read").await;
-            bench.refuse(Some((0x0005, function, error)));
-            bench.pass().await;
-            assert_eq!(
-                bench.due_pass().await > 1,
-                rewalks,
-                "0x0005 function {function} refused with {error:#04x}"
-            );
+            for first_sight in [true, false] {
+                let mut bench = Bench::new("identity-read").await;
+                if first_sight {
+                    bench.refuse(Some((feature, function, error)));
+                    bench.pass().await;
+                } else {
+                    bench.pass().await;
+                    bench.refuse(Some((feature, function, error)));
+                    let key = bench.key();
+                    bench.cache.get_mut(&key).unwrap().walked_at = None;
+                    bench.due_pass().await;
+                }
+                assert_eq!(
+                    bench.due_pass().await > 1,
+                    rewalks,
+                    "{feature:#06x} function {function} refused with {error:#04x}, \
+                     first sight: {first_sight}"
+                );
+            }
         }
     }
 }

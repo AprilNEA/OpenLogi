@@ -336,7 +336,7 @@ async fn probe_or_reuse_registered(
             if let Some(c) = cached {
                 backfill_identity(&mut fresh, &c.probe);
             }
-            // A first-sight probe whose identity reads failed is served but not
+            // A first-sight probe whose identity reads were lost is served but not
             // memoized: caching it would pin a wrong (all-zero unit or
             // serial-less) config key for `REWALK_INTERVAL` (#482). The next
             // reconciliation re-probes instead.
