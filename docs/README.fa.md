@@ -168,7 +168,7 @@
 | تخصیص مجدد کلیدهای F1 تا F12 | ✓ | ✓ | — |
 | پروفایل‌های اختصاصی هر برنامه | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME با [افزونه همراه](../crates/openlogi-hook/gnome-shell-extension/README.md), KDE Plasma با [اسکریپت همراه KWin](../crates/openlogi-hook/kwin-script/README.md) |
 | پروفایل ماوس بر اساس پنجره زیر نشانگر | ✓ | ✓ | فقط X11 |
-| حلقه عملکردها در محل نشانگر | ✓ | ✓ | ✓; در GNOME Wayland به [افزونه همراه] نیاز است(crates/openlogi-hook/gnome-shell-extension/README.md) |
+| حلقه عملکردها در محل نشانگر | ✓ | ✓ | ✓; در GNOME Wayland به [افزونه همراه](../crates/openlogi-hook/gnome-shell-extension/README.md) نیاز است |
 | کلیدهای رسانه | بومی | بومی | D-Bus MPRIS |
 | عملکردهای مدیر پنجره (میزکارها، Mission Control و...) | بومی | معادل‌های بومی | GNOME, KDE (KWin), Hyprland; برخی عملکردهای مختص macOS اجرا نمی‌شوند |
 | آیکون نوار منو / سینی سیستم | ✓ | ✓ | — |
