@@ -20,9 +20,9 @@ use openlogi_core::device::{
 };
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PairingError,
-    PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
-    SidetoneLevel, SmartShiftStatus, WriteError,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, HeadphoneVolume, LightCommand, MicGain,
+    MicPattern, OnboardState, PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector,
+    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use serde::{Deserialize, Serialize};
 pub use succession::Identity;
@@ -194,7 +194,19 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// v47: `Capabilities::{mic_gain, mic_mute, headphone_volume, mic_pattern}`
+///      appended — a USB microphone's HID++ `0x8370` gain (field 1) and mute
+///      (field 0), its `0x8360` headphone volume and its `0x8330` polar
+///      pattern (Yeti X).
+///      `HidppOperation::{ReadMicGain, WriteMicGain, ReadMicMute, WriteMicMute,
+///      ReadHeadphoneVolume, WriteHeadphoneVolume, ReadMicPattern,
+///      WriteMicPattern}` and `Agent::{read_mic_gain, set_mic_gain,
+///      read_mic_mute, set_mic_mute, read_headphone_volume,
+///      set_headphone_volume, read_mic_pattern, set_mic_pattern}` appended
+///      after them — the gain as a [`MicGain`], the mute as a `bool`
+///      (`true` = muted), the volume as a [`HeadphoneVolume`], the pattern as
+///      a [`MicPattern`].
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -1263,4 +1275,39 @@ pub trait Agent {
     /// held trigger cancels instead of choosing the slot last reported by
     /// [`Agent::action_ring_hover`].
     async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
+
+    /// Read the input gain of the microphone on `route` (field 1 of HID++
+    /// `0x8370`).
+    async fn read_mic_gain(route: DeviceRoute) -> Result<MicGain, WriteError>;
+    /// Write the input gain of the microphone on `route` now and answer with
+    /// the gain the microphone confirms. The microphone keeps it, so nothing
+    /// is saved to the config.
+    async fn set_mic_gain(route: DeviceRoute, gain: MicGain) -> Result<MicGain, WriteError>;
+    /// Read whether the microphone on `route` is muted (field 0 of HID++
+    /// `0x8370`).
+    async fn read_mic_mute(route: DeviceRoute) -> Result<bool, WriteError>;
+    /// Mute (`true`) or unmute (`false`) the microphone on `route` now and
+    /// answer with the state the microphone confirms. The microphone keeps
+    /// it, so nothing is saved to the config.
+    async fn set_mic_mute(route: DeviceRoute, mute: bool) -> Result<bool, WriteError>;
+
+    /// Read the headphone output level of the microphone on `route` (HID++
+    /// `0x8360`).
+    async fn read_headphone_volume(route: DeviceRoute) -> Result<HeadphoneVolume, WriteError>;
+    /// Write the headphone output level of the microphone on `route` now and
+    /// answer with the level the microphone confirms. The microphone keeps
+    /// it, so nothing is saved to the config.
+    async fn set_headphone_volume(
+        route: DeviceRoute,
+        volume: HeadphoneVolume,
+    ) -> Result<HeadphoneVolume, WriteError>;
+    /// Read the polar pattern of the microphone on `route` (HID++ `0x8330`).
+    async fn read_mic_pattern(route: DeviceRoute) -> Result<MicPattern, WriteError>;
+    /// Select the polar pattern of the microphone on `route` now and answer
+    /// with the pattern the microphone confirms. The microphone keeps it, so
+    /// nothing is saved to the config.
+    async fn set_mic_pattern(
+        route: DeviceRoute,
+        pattern: MicPattern,
+    ) -> Result<MicPattern, WriteError>;
 }

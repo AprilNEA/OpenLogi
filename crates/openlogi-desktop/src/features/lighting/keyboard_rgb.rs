@@ -8,8 +8,8 @@
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, Rgba, Role, StatefulInteractiveElement as _, Styled, Subscription,
-    Toggled, Window, div, prelude::FluentBuilder as _, px, rgb,
+    ParentElement, Render, Rgba, Role, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, Toggled, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
@@ -18,6 +18,7 @@ use gpui_kit::component::slider::{Slider, SliderEvent};
 use gpui_kit::component::{IconName, Selectable as _, Sizable as _, Size, h_flex, v_flex};
 use openlogi_core::color::Rgb;
 use openlogi_core::config::Lighting;
+use openlogi_core::device::DeviceKind;
 
 use crate::state::{AppState, DeviceRecord, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
@@ -332,17 +333,21 @@ impl Render for LightingPanel {
             .map(|&color| swatch(color, &lighting, pal))
             .collect();
         let custom = self.custom_control(&lighting, pal, window, cx);
+        let kind = AppState::try_read(cx)
+            .and_then(AppState::current_record)
+            .map(|record| record.kind);
+        let (title, caption) = light_row_copy(kind);
 
         v_flex()
             .gap_3()
             .w_full()
             // The tab and the card already say "Lighting"; the row names what
-            // the switch does to the keyboard instead.
+            // the switch does to the device instead.
             .child(toggle_row(
                 "light-row",
                 pal,
-                tr!("device.light_the_keys"),
-                tr!("lighting.keyboard_lighting_description"),
+                title,
+                caption,
                 Toggle::new("light-toggle")
                     .selected(lighting.enabled)
                     .on_change(|enabled, _window, cx| {
@@ -427,6 +432,23 @@ fn swatch(color: Rgb, current: &Lighting, pal: Palette) -> impl IntoElement {
                 .bg(rgb(color.packed())),
         )
         .on_click(move |_event, _window, cx| light_the_keys(color, cx))
+}
+
+/// The switch row's title and caption. Only a keyboard has keys to light;
+/// every other device that lands on this panel (a mouse, a microphone) gets
+/// wording that names the device instead.
+fn light_row_copy(kind: Option<DeviceKind>) -> (SharedString, SharedString) {
+    if kind == Some(DeviceKind::Keyboard) {
+        (
+            tr!("device.light_the_keys"),
+            tr!("lighting.keyboard_lighting_description"),
+        )
+    } else {
+        (
+            tr!("lighting.light_the_device"),
+            tr!("lighting.device_lighting_description"),
+        )
+    }
 }
 
 #[cfg(test)]
