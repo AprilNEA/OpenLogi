@@ -364,13 +364,7 @@ fn device_list_row(
                 .when_some(glow, |this, (geom, color)| {
                     this.child(super::glow_canvas(geom, color))
                 })
-                .child(device_image(
-                    record,
-                    light_enabled,
-                    light_settings,
-                    pal,
-                    px(PHOTO_H),
-                )),
+                .child(device_image(record, light_enabled, light_settings, pal)),
         )
         .child(
             v_flex()

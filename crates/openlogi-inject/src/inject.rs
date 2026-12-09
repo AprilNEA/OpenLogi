@@ -6,12 +6,13 @@
 //! of which translates an [`Action`] into the native event(s) — CGEvent/NSEvent
 //! on macOS, uinput/D-Bus on Linux, SendInput on Windows.
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::sync::{LazyLock, Mutex, PoisonError};
 
-use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo};
+use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, MouseButton};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use openlogi_core::binding::{KeyboardUsage, Modifiers};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -21,7 +22,7 @@ use openlogi_core::scroll::ScrollDelta;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{VirtualKeyboard, is_virtual_keyboard_product};
+pub use macos::{VirtualKeyboard, is_virtual_keyboard_product, zoom_gesture_engaged};
 
 #[cfg(any(target_os = "macos", test))]
 mod space_switch;
@@ -459,6 +460,13 @@ fn run_workflow(steps: &[WorkflowStep]) {
 pub fn execute(action: &Action) {
     if let Action::OpenApplication(target) = action {
         let expanded = shellexpand::tilde(target.path());
+        // On Linux an executable path or a bare command name has to be
+        // spawned; `xdg-open` would only try to *open* it. Everything the
+        // desktop can genuinely open falls through to the opener below.
+        #[cfg(target_os = "linux")]
+        if linux::launch_program(expanded.as_ref()) {
+            return;
+        }
         if let Err(error) = opener::open(expanded.as_ref()) {
             tracing::warn!(
                 %error,
@@ -658,6 +666,238 @@ fn hold_transition(released: Option<&HeldChordKind>, pressed: Option<&HeldChordK
             );
         }
     }
+}
+
+/// One synthetic mouse button held down, released exactly once when dropped.
+///
+/// Keep this value with the physical press lifecycle, like [`HeldChord`], so a
+/// button remapped to a mouse click drags the way the native button does
+/// (middle-drag panning, left-drag selection). Overlapping holds of the same
+/// button share one down edge: only the last owner to drop releases it.
+#[must_use = "dropping the held mouse button immediately releases its synthetic output"]
+pub struct HeldMouseButton {
+    button: MouseButton,
+}
+
+impl Drop for HeldMouseButton {
+    fn drop(&mut self) {
+        mouse_hold_transition(self.button, KeyPhase::Up);
+    }
+}
+
+/// Synthesise the down edge of `button` and return its release owner, or
+/// `None` where this platform has no held mouse output, in which case the
+/// caller falls back to [`execute`]'s balanced click.
+///
+/// Keep the returned [`HeldMouseButton`] until the physical press ends.
+#[must_use = "dropping the held mouse button immediately releases its synthetic output"]
+pub fn press_mouse_hold(button: MouseButton) -> Option<HeldMouseButton> {
+    if !mouse_output_armed() {
+        return None;
+    }
+    // Construct the owner before posting the edge so unwinding from the
+    // backend still balances the ownership count.
+    let held = HeldMouseButton { button };
+    mouse_hold_transition(button, KeyPhase::Down);
+    Some(held)
+}
+
+/// One synthetic mouse edge. A hold posts a single down and, later, a single
+/// up. A one-shot click posts both when no owner keeps the button down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum MouseEdge {
+    /// The button went down.
+    Down(MouseButton),
+    /// The button went up.
+    Up(MouseButton),
+}
+
+/// Owners of each synthetic mouse button. Overlapping holds share one down
+/// edge, and the last owner posts the up edge.
+#[derive(Default)]
+struct MouseButtonOwners {
+    counts: HashMap<MouseButton, usize>,
+}
+
+impl MouseButtonOwners {
+    /// Record `edge` and return it only when ownership crosses zero.
+    fn transition(&mut self, edge: MouseEdge) -> Option<MouseEdge> {
+        match edge {
+            MouseEdge::Down(button) => {
+                let count = self.counts.entry(button).or_insert(0);
+                *count += 1;
+                (*count == 1).then_some(edge)
+            }
+            MouseEdge::Up(button) => {
+                let count = self.counts.get_mut(&button)?;
+                *count -= 1;
+                if *count == 0 {
+                    self.counts.remove(&button);
+                    Some(edge)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// The down/up pair of a one-shot click, or nothing when an owner keeps
+    /// `button` down. The up edge of that pair would end the owner's drag.
+    fn click(&self, button: MouseButton) -> Option<[MouseEdge; 2]> {
+        if self.counts.get(&button).is_some_and(|count| *count > 0) {
+            None
+        } else {
+            Some([MouseEdge::Down(button), MouseEdge::Up(button)])
+        }
+    }
+}
+
+/// The owner map and the edges posted through it while a recorder is installed.
+struct MouseSession {
+    owners: MouseButtonOwners,
+    edges: Vec<MouseEdge>,
+}
+
+thread_local! {
+    static MOUSE_SESSION: RefCell<Option<Rc<RefCell<MouseSession>>>> = const { RefCell::new(None) };
+}
+
+/// Record synthetic mouse edges on this thread instead of posting them.
+///
+/// Installing the recorder also arms held mouse output on hosts that otherwise
+/// fall back to a one-shot click, so tests can watch ownership without sending
+/// real mouse input. Drop it to restore the previous recorder.
+#[doc(hidden)]
+#[must_use = "dropping the recorder restores the previous mouse-edge sink"]
+pub struct MouseEdgeRecorder {
+    session: Rc<RefCell<MouseSession>>,
+    previous: Option<Rc<RefCell<MouseSession>>>,
+}
+
+impl MouseEdgeRecorder {
+    /// The edges posted through this recorder, oldest first.
+    #[must_use]
+    pub fn edges(&self) -> Vec<MouseEdge> {
+        self.session.borrow().edges.clone()
+    }
+}
+
+impl Drop for MouseEdgeRecorder {
+    fn drop(&mut self) {
+        MOUSE_SESSION.with(|cell| {
+            *cell.borrow_mut() = self.previous.take();
+        });
+    }
+}
+
+/// Install a fake mouse-edge sender on this thread.
+#[doc(hidden)]
+pub fn record_mouse_edges() -> MouseEdgeRecorder {
+    let session = Rc::new(RefCell::new(MouseSession {
+        owners: MouseButtonOwners::default(),
+        edges: Vec::new(),
+    }));
+    let previous = MOUSE_SESSION.with(|cell| cell.borrow_mut().replace(Rc::clone(&session)));
+    MouseEdgeRecorder { session, previous }
+}
+
+/// Owners per synthetic mouse button currently held down on Windows.
+#[cfg(target_os = "windows")]
+static HELD_MOUSE_BUTTONS: LazyLock<Mutex<MouseButtonOwners>> = LazyLock::new(Mutex::default);
+
+fn mouse_output_armed() -> bool {
+    MOUSE_SESSION.with(|cell| cell.borrow().is_some()) || cfg!(target_os = "windows")
+}
+
+fn mouse_hold_transition(button: MouseButton, phase: KeyPhase) {
+    let edge = match phase {
+        KeyPhase::Down => MouseEdge::Down(button),
+        KeyPhase::Up => MouseEdge::Up(button),
+    };
+    let _ = with_mouse_owners(|owners| {
+        let sent = owners.transition(edge);
+        ((), sent.into_iter().collect())
+    });
+}
+
+/// Post a one-shot click of `button`, unless an owner already holds it.
+///
+/// The check and the edges share the lock (or the test recorder) that
+/// [`press_mouse_hold`] uses, so a click cannot land its up edge between a
+/// hold's down and up.
+// Not `expect`: `dead_code` fires in the non-Windows `--lib` build and not
+// in `--tests`, so an expectation is unfulfilled for one of them.
+#[cfg_attr(
+    not(target_os = "windows"),
+    expect(clippy::allow_attributes, reason = "see above"),
+    allow(
+        dead_code,
+        reason = "Windows one-shot clicks go through here; tests call it on every host"
+    )
+)]
+pub(super) fn click_mouse(button: MouseButton) {
+    let _ = with_mouse_owners(|owners| {
+        let edges = owners.click(button).into_iter().flatten().collect();
+        ((), edges)
+    });
+}
+
+/// Run `body` against the mouse-owner map and post the edges it returns
+/// before releasing that map.
+#[cfg_attr(
+    target_os = "windows",
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "non-Windows builds return None when no test recorder is installed"
+    )
+)]
+fn with_mouse_owners<R>(
+    body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>),
+) -> Option<R> {
+    if let Some(session) = MOUSE_SESSION.with(|cell| cell.borrow().clone()) {
+        let mut session = session.borrow_mut();
+        let (result, edges) = body(&mut session.owners);
+        session.edges.extend(edges);
+        Some(result)
+    } else {
+        #[cfg(target_os = "windows")]
+        {
+            Some(apply_mouse_owners(body))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            apply_mouse_owners(body)
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn apply_mouse_owners<R>(body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>)) -> R {
+    let mut owners = HELD_MOUSE_BUTTONS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let (result, edges) = body(&mut owners);
+    for edge in edges {
+        emit_mouse_edge(edge);
+    }
+    result
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_mouse_owners<R>(
+    _body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>),
+) -> Option<R> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn emit_mouse_edge(edge: MouseEdge) {
+    let (button, phase) = match edge {
+        MouseEdge::Down(button) => (button, KeyPhase::Down),
+        MouseEdge::Up(button) => (button, KeyPhase::Up),
+    };
+    windows::post_mouse_edge(button, phase);
 }
 
 /// Run `post` with the synthetic modifiers held chords keep down, under the
@@ -953,7 +1193,7 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     use super::{HeldChordKind, HeldKey, HeldOutput, HoldTransition};
-    use super::{QuantizedScroll, ScrollQuantizer};
+    use super::{MouseButton, QuantizedScroll, ScrollQuantizer};
 
     /// Synthetic high-resolution input: eight eighth-ticks must total exactly
     /// one Windows/Linux wheel detent (120 raw units). This is deterministic
@@ -1689,6 +1929,102 @@ mod tests {
                 down: vec![],
                 tap: None,
             }
+        );
+    }
+
+    #[test]
+    fn overlapping_mouse_owners_share_one_down_and_release_on_the_last_drop() {
+        let recorder = super::record_mouse_edges();
+        let first = super::press_mouse_hold(MouseButton::Middle).expect("held output");
+        let second = super::press_mouse_hold(MouseButton::Middle).expect("held output");
+
+        assert_eq!(
+            recorder.edges(),
+            vec![super::MouseEdge::Down(MouseButton::Middle)]
+        );
+        drop(first);
+        assert_eq!(
+            recorder.edges(),
+            vec![super::MouseEdge::Down(MouseButton::Middle)]
+        );
+        drop(second);
+        assert_eq!(
+            recorder.edges(),
+            vec![
+                super::MouseEdge::Down(MouseButton::Middle),
+                super::MouseEdge::Up(MouseButton::Middle),
+            ]
+        );
+    }
+
+    /// Regression for held remapped mouse clicks; counter-proof:
+    /// [`one_shot_click_counter_proof_unconditional_up_ends_drag`].
+    #[test]
+    fn a_one_shot_click_does_not_release_a_button_an_owner_holds() {
+        let recorder = super::record_mouse_edges();
+        let held = super::press_mouse_hold(MouseButton::Middle).expect("held output");
+
+        super::click_mouse(MouseButton::Middle);
+        // A different button is not the held one, so its click still lands.
+        super::click_mouse(MouseButton::Left);
+
+        assert_eq!(
+            recorder.edges(),
+            vec![
+                super::MouseEdge::Down(MouseButton::Middle),
+                super::MouseEdge::Down(MouseButton::Left),
+                super::MouseEdge::Up(MouseButton::Left),
+            ]
+        );
+        drop(held);
+        assert_eq!(
+            recorder.edges(),
+            vec![
+                super::MouseEdge::Down(MouseButton::Middle),
+                super::MouseEdge::Down(MouseButton::Left),
+                super::MouseEdge::Up(MouseButton::Left),
+                super::MouseEdge::Up(MouseButton::Middle),
+            ]
+        );
+    }
+
+    /// A held middle click followed by another middle click must not post an up
+    /// edge until the hold ends. Unconditional down+up pairs do post that up, which
+    /// is why [`a_one_shot_click_does_not_release_a_button_an_owner_holds`] fails
+    /// when the ownership check in [`MouseButtonOwners::click`] is reverted.
+    #[test]
+    fn one_shot_click_counter_proof_unconditional_up_ends_drag() {
+        let mut owners = super::MouseButtonOwners::default();
+        owners.transition(super::MouseEdge::Down(MouseButton::Middle));
+
+        assert!(
+            owners.click(MouseButton::Middle).is_none(),
+            "held ownership must suppress the one-shot up edge"
+        );
+
+        let unconditional = [
+            super::MouseEdge::Down(MouseButton::Middle),
+            super::MouseEdge::Up(MouseButton::Middle),
+        ];
+        assert_eq!(
+            unconditional[1],
+            super::MouseEdge::Up(MouseButton::Middle),
+            "reverting the check always posts an up that ends the drag"
+        );
+    }
+
+    #[test]
+    fn a_one_shot_click_posts_both_edges_when_the_button_is_free() {
+        let recorder = super::record_mouse_edges();
+
+        super::click_mouse(MouseButton::Left);
+
+        assert_eq!(
+            recorder.edges(),
+            vec![
+                super::MouseEdge::Down(MouseButton::Left),
+                super::MouseEdge::Up(MouseButton::Left),
+            ]
         );
     }
 }

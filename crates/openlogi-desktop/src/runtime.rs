@@ -68,6 +68,56 @@ pub(crate) struct Startup {
     pub(crate) deeplinks: UnboundedReceiver<DeeplinkCommand>,
 }
 
+async fn await_optional_task<T: Unpin + 'static>(task: &mut Option<Task<T>>) -> T {
+    match task.as_mut() {
+        Some(pending) => pending.await,
+        None => std::future::pending().await,
+    }
+}
+
+fn initialize_window_and_state(
+    config: Config,
+    persistence: ConfigPersistence,
+    ipc_commands: UnboundedSender<ipc::Command>,
+    initial_resolver: &assets::AssetResolver,
+    cx: &mut gpui::App,
+) -> SwrClient {
+    let swr_runtime: Arc<dyn swr_core::Runtime> = Arc::new(GpuiRuntime::new(cx));
+    let swr = SwrClient::builder()
+        .default_options(assets::queries::default_options())
+        .build(swr_runtime.clone());
+    if AppState::try_global(cx).is_none() {
+        let state = cx.new(|_| {
+            let mut state = AppState::new(Sources {
+                config,
+                inventories: &[],
+                standalone: &[],
+                resolver: initial_resolver,
+                cameras: &[],
+                persistence,
+                ipc_commands,
+            });
+            state.connect_device_reads(swr.clone(), swr_runtime.clone());
+            state
+        });
+        AppState::set_global(state, cx);
+        AppState::load_current_device_reads(cx);
+    } else {
+        AppState::update(cx, |state, _| {
+            state.connect_device_reads(swr.clone(), swr_runtime);
+        });
+    }
+    windows::main_window::open(cx);
+    // First launch only: offer to opt in to the update check, since it
+    // defaults to off. Marked seen either way so it shows just once.
+    if AppState::try_global(cx)
+        .is_some_and(|state| !state.read(cx).app_settings().update_prompt_seen)
+    {
+        windows::update_consent::open(cx);
+    }
+    swr
+}
+
 /// Start the event loop. Returns once it is spawned; the task runs for the life
 /// of the process.
 pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
@@ -81,61 +131,13 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
             mut deeplinks,
         } = startup;
 
-        // Enumerate webcams off the UI thread: AVFoundation discovery can
-        // stall for hundreds of ms on first touch, which must never block
-        // the first paint (or, below, a snapshot merge mid-render).
-        let cams = cx
-            .background_executor()
-            .spawn(async { openlogi_camera::enumerate_cameras() })
-            .await;
-
-        // Install the shared AppState entity up front, then open the window at
-        // launch; closing it leaves the app live in the menu bar. Start with no
-        // devices and never block startup on HID enumeration — a sleeping or
-        // unresponsive device must not be able to wedge the main thread before
-        // the window opens. The agent's first snapshot wires up devices,
-        // bindings and the hook live.
-        // Built once: the initial device list resolves against it here, and the
-        // event loop below keeps resolving against the same one.
-        let resolver = assets::AssetResolver::new();
+        // Open the main window immediately without waiting for AVFoundation /
+        // V4L2 camera enumeration or disk-backed `AssetResolver` index parsing.
+        // Both run concurrently on the background executor right after first
+        // paint and fold into `Runtime` as soon as they finish.
+        let initial_resolver = assets::AssetResolver::empty();
         let swr = cx.update(|cx| {
-            let swr_runtime: Arc<dyn swr_core::Runtime> = Arc::new(GpuiRuntime::new(cx));
-            let swr = SwrClient::builder()
-                .default_options(assets::queries::default_options())
-                .build(swr_runtime.clone());
-            if AppState::try_global(cx).is_none() {
-                let state = cx.new(|_| {
-                    let mut state = AppState::new(Sources {
-                        config,
-                        inventories: &[],
-                        standalone: &[],
-                        resolver: &resolver,
-                        cameras: &cams,
-                        persistence,
-                        ipc_commands,
-                    });
-                    state.connect_device_reads(swr.clone(), swr_runtime.clone());
-                    state
-                });
-                AppState::set_global(state, cx);
-                AppState::load_current_device_reads(cx);
-            } else {
-                AppState::update(cx, |state, _| {
-                    state.connect_device_reads(swr.clone(), swr_runtime);
-                });
-            }
-            windows::main_window::open(cx);
-            swr
-        });
-
-        // First launch only: offer to opt in to the update check, since it
-        // defaults to off. Marked seen either way so it shows just once.
-        cx.update(|cx| {
-            let show = AppState::try_global(cx)
-                .is_some_and(|state| !state.read(cx).app_settings().update_prompt_seen);
-            if show {
-                windows::update_consent::open(cx);
-            }
+            initialize_window_and_state(config, persistence, ipc_commands, &initial_resolver, cx)
         });
 
         // One-time sweep of the legacy pre-rendered glow PNGs the old overlay
@@ -147,7 +149,17 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
         ensure_registration_at_startup(cx);
 
         let (sync_tx, mut sync_done) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let mut rt = Runtime::new(cams, sync_tx, swr, resolver);
+        let mut rt = Runtime::new(Vec::new(), sync_tx, swr, initial_resolver);
+        // Kick off both initial camera discovery and disk asset-index loading
+        // off the UI thread so neither delays window creation or blocks IPC.
+        let mut camera_probe: Option<Task<Vec<Camera>>> = Some(
+            cx.background_executor()
+                .spawn(async { openlogi_camera::enumerate_cameras() }),
+        );
+        let mut resolver_load: Option<Task<assets::AssetResolver>> = Some(
+            cx.background_executor()
+                .spawn(async { assets::AssetResolver::new() }),
+        );
         let mut camera_scan = Box::pin(cx.background_executor().timer(CAMERA_SCAN_PERIOD));
         // Cleared when the IPC update channel closes (the client thread died),
         // so the select stops polling a closed receiver.
@@ -171,6 +183,14 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
                     };
                     rt.on_agent_update(update, cx);
                 }
+                loaded = await_optional_task(&mut resolver_load), if resolver_load.is_some() => {
+                    resolver_load = None;
+                    rt.on_resolver_loaded(loaded, cx);
+                }
+                scanned = await_optional_task(&mut camera_probe), if camera_probe.is_some() => {
+                    camera_probe = None;
+                    rt.on_cameras_scanned(scanned, cx);
+                }
                 // GPUI drives this task on its own executor, never inside a
                 // Tokio runtime, so a `tokio::time::interval` panics the moment
                 // it is built ("there is no reactor running"). The background
@@ -182,15 +202,35 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
                 // asked for.
                 () = &mut camera_scan => {
                     camera_scan.set(cx.background_executor().timer(CAMERA_SCAN_PERIOD));
-                    rt.rescan_cameras(cx).await;
+                    // Nothing to show it to while idling in the menu bar with
+                    // every window closed, and never overlap two scans.
+                    if camera_probe.is_none() && !cx.update(|cx| cx.windows().is_empty()) {
+                        camera_probe = Some(
+                            cx.background_executor()
+                                .spawn(async { openlogi_camera::enumerate_cameras() }),
+                        );
+                    }
                 }
-                Some(cmd) = asset_commands.recv() => rt.on_asset_command(cmd, cx),
+                Some(cmd) = asset_commands.recv() => {
+                    if rt.on_asset_command(cmd, cx) == ResolverReload::Reload {
+                        resolver_load = Some(
+                            cx.background_executor()
+                                .spawn(async { assets::AssetResolver::new() }),
+                        );
+                    }
+                }
                 // Unguarded: we hold a live `sync_tx`, so this arm simply pends
                 // between downloads. The old guard existed to let `else => break`
                 // fire, which the always-armed camera timer above already makes
                 // unreachable. Manual commands no longer queue behind a sync —
                 // per-key in-flight state makes the exclusion the cache's job.
-                Some(()) = sync_done.recv() => rt.on_sync_finished(cx),
+                Some(()) = sync_done.recv() => {
+                    assets::refresh_scaled_image_cache();
+                    resolver_load = Some(
+                        cx.background_executor()
+                            .spawn(async { assets::AssetResolver::new() }),
+                    );
+                }
                 Some(cmd) = deeplinks.recv() => {
                     cx.update(|cx| rt.deeplinks.dispatch(cmd, cx));
                 }
@@ -229,7 +269,7 @@ struct Runtime {
     /// The camera set last merged into the UI.
     cams: Vec<Camera>,
     /// Consecutive empty camera scans while cameras were showing — see the
-    /// grace in [`Runtime::rescan_cameras`].
+    /// grace in [`Runtime::on_cameras_scanned`].
     camera_misses: u8,
     /// The agent's last reported state, so a camera hotplug can re-run the
     /// merge without waiting for the agent to change something of its own.
@@ -239,9 +279,8 @@ struct Runtime {
     /// disk, so it is built once and reused across snapshots: each one
     /// rebuilds the device list, and a keyboard render alone costs
     /// milliseconds to read. Replacing it is the only way its answers change,
-    /// so every path that changes the files on disk does — a settled download
-    /// ([`Self::on_sync_finished`]) and a cleared cache
-    /// ([`Self::on_asset_command`]).
+    /// so every path that changes the files on disk reloads it off the UI
+    /// thread and installs it through [`Self::on_resolver_loaded`].
     resolver: assets::AssetResolver,
     /// The process-wide swr cache, shared with `AppState`'s device reads. This
     /// runtime owns the asset mirror probe and depot-download subscriptions —
@@ -264,6 +303,14 @@ struct Runtime {
     deeplinks: app::deeplink::Deeplinks,
 }
 
+/// Whether a manual asset command changed on-disk files in a way that needs a
+/// fresh background [`assets::AssetResolver`] load.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResolverReload {
+    Keep,
+    Reload,
+}
+
 impl Runtime {
     fn new(
         cams: Vec<Camera>,
@@ -271,14 +318,15 @@ impl Runtime {
         swr: SwrClient,
         resolver: assets::AssetResolver,
     ) -> Self {
-        let auto_sync = sync::should_run(resolver.has_bundle_root());
         Self {
             cams,
             camera_misses: 0,
             snapshot: None,
             resolver,
             swr,
-            auto_sync,
+            // Held off until the background `AssetResolver::new()` finishes and
+            // reports whether a release bundle root exists.
+            auto_sync: false,
             asset_subs: Subscriptions::new(),
             sync_tx,
             inventories: Vec::new(),
@@ -484,22 +532,8 @@ impl Runtime {
         }
     }
 
-    /// Re-enumerate cameras and, when the set changed, re-run the merge with
-    /// the agent's last snapshot.
-    async fn rescan_cameras(&mut self, cx: &AsyncApp) {
-        // Nothing to show it to. The app runs from the menu bar with every
-        // window closed, and this scan is the only work left that is not driven
-        // by an agent change — so idling in the tray should cost nothing. The
-        // first tick after a window opens picks up whatever changed.
-        if cx.update(|cx| cx.windows().is_empty()) {
-            return;
-        }
-        // Off the UI thread: AVFoundation discovery is far too slow for the
-        // render path.
-        let scanned = cx
-            .background_executor()
-            .spawn(async { openlogi_camera::enumerate_cameras() })
-            .await;
+    /// Fold a finished background camera enumeration into the UI state.
+    fn on_cameras_scanned(&mut self, scanned: Vec<Camera>, cx: &AsyncApp) {
         // An empty scan gets a two-tick grace before it evicts anything: a USB
         // control seize (e.g. another process's CLI) blinks the camera out of
         // discovery for a moment, and one blink must not tear down the card —
@@ -518,6 +552,35 @@ impl Runtime {
         if let Some(snapshot) = self.snapshot.take() {
             self.apply_snapshot(&snapshot, cx);
             self.snapshot = Some(snapshot);
+        } else {
+            self.refresh_devices(cx);
+        }
+    }
+
+    /// Install a freshly built [`assets::AssetResolver`] loaded off the UI
+    /// thread (initial launch, settled download, or post-clear reload).
+    fn on_resolver_loaded(&mut self, resolver: assets::AssetResolver, cx: &AsyncApp) {
+        self.auto_sync = sync::should_run(resolver.has_bundle_root());
+        self.resolver = resolver;
+        self.refresh_devices(cx);
+        if self.auto_sync {
+            let (auto_download, asset_source, models) = cx.update(|cx| {
+                let state = AppState::global(cx);
+                let state = state.read(cx);
+                let settings = state.app_settings();
+                (
+                    settings.auto_download_assets,
+                    settings.asset_source,
+                    state.asset_models(),
+                )
+            });
+            if auto_download && (!models.is_empty() || !self.cams.is_empty()) {
+                let targets: Vec<_> = models
+                    .into_iter()
+                    .chain(camera_targets(&self.cams))
+                    .collect();
+                self.ensure_assets(asset_source, targets.into_iter(), cx);
+            }
         }
     }
 
@@ -531,39 +594,32 @@ impl Runtime {
     /// used, and Clear's own semantics are "wipe, then fetch again" — so the
     /// worst case is the wipe missing a file that was about to be re-fetched
     /// anyway.
-    fn on_asset_command(&mut self, cmd: AssetCommand, cx: &AsyncApp) {
+    fn on_asset_command(&mut self, cmd: AssetCommand, cx: &AsyncApp) -> ResolverReload {
         let (models, asset_source) = cx.update(|cx| {
             let state = AppState::global(cx);
             let state = state.read(cx);
             (state.asset_models(), state.app_settings().asset_source)
         });
-        if cmd == AssetCommand::ClearCache {
+        let reload = if cmd == AssetCommand::ClearCache {
             if let Err(e) = assets::clear_cache() {
                 warn!(error = %e, "could not clear asset cache");
             }
-            // The on-disk cache is gone: replace the resolver, which would go
-            // on answering from memory, and repaint so cleared art falls back
-            // to the silhouette (or bundled art) immediately.
-            self.resolver = assets::AssetResolver::new();
+            // The on-disk cache is gone: drop the in-memory index immediately
+            // so cleared art falls back right away, then reload off-thread to
+            // pick up any read-only bundled assets without stalling the UI.
+            self.resolver = assets::AssetResolver::empty();
             self.refresh_devices(cx);
-        }
+            ResolverReload::Reload
+        } else {
+            ResolverReload::Keep
+        };
         assets::queries::invalidate_all(&self.swr);
         let targets: Vec<_> = models
             .into_iter()
             .chain(camera_targets(&self.cams))
             .collect();
         self.ensure_assets(asset_source, targets.into_iter(), cx);
-    }
-
-    /// A sync settled, successfully or not. Replace the resolver either way: a
-    /// depot syncs file by file, so a failed sync may still have written some
-    /// of them, and the one that was here keeps answering with what it found
-    /// before the download. Re-resolve against the changed cache and repaint;
-    /// the whole-record comparison in `refresh_inventories` decides whether
-    /// anything actually changed.
-    fn on_sync_finished(&mut self, cx: &AsyncApp) {
-        self.resolver = assets::AssetResolver::new();
-        self.refresh_devices(cx);
+        reload
     }
 
     /// Rebuild the UI's device records against the current resolver.

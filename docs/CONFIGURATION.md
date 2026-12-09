@@ -82,8 +82,10 @@ optional physical device key.
   spin freely, the page glides off at the speed it was spun, slows along the
   chosen shape, and stops the moment a finger stops the wheel. Ratchet scrolling
   keeps its steps. A glide's speed is `(1 − t/T)^p` of its start speed over
-  `T = τ·(p + 1)`, so every shape covers start speed × τ. Each value is clamped
-  into its range when the agent reads it:
+  `T = τ·(p + 1)`, so every shape covers start speed × τ. On Windows, the curve
+  boosts incoming wheel reports and the page keeps moving while those reports
+  arrive, even after the curve ends. Each value is clamped into its range when
+  the agent reads it:
   - `enabled` (default `false`)
   - `pixels_per_notch`, `10` through `60` (default `28`): reference pixels per
     wheel notch, for ratchet steps and for the speed a spin launches the glide
@@ -149,6 +151,16 @@ optional physical device key.
 `receiver:<receiver-id>:slot:<number>`; direct, raw-HID, and camera devices use
 other generated keys. Do not substitute a model id such as `2b042`.
 
+Direct peripherals keyed as `unit:<hex>` or `serial:<s>` follow the usual
+schema-5 rule: the HID++ serial from `0x0003` wins when present. When it does
+not, a non-zero HID++ unit id keeps the `unit:` entry you already have.
+OpenLogi only copies the host transport's stable serial (Bluetooth address,
+USB descriptor serial, and similar) into the inventory identity when the unit
+id is all zero, so reconnects that used to mint a new `unit:` key each time can
+settle on one `serial:` key instead. Moving settings between machines still
+requires the same identity the file already uses; hand-editing route-only keys
+does not rename an existing `unit:` block to `serial:`.
+
 A camera without a USB serial has no unique port-stable identity. Its
 `custom_name` key therefore follows the OS capture id so two same-model cameras
 remain distinguishable; moving it to another USB port may require naming it
@@ -181,9 +193,10 @@ Common device fields are:
   set back to the Settings › General value
 - `bindings`: a button maps to one action, an independent short/long action
   pair, or a gesture-direction map.
-  `Thumbwheel` is the thumb wheel's capacitive tap — it has no GUI control and
-  stays inert unless bound here, because the wheel reports taps from incidental
-  thumb contact as well as from deliberate ones.
+  `Thumbwheel` is the thumb wheel's capacitive tap, bindable from the wheel's
+  entry in the Buttons panel alongside its rotation preset; it stays inert
+  (`None`) by default, because the wheel reports taps from incidental thumb
+  contact as well as from deliberate ones.
   `ThumbwheelScrollUp` and `ThumbwheelScrollDown` are the thumb wheel's two
   directions and take any one-shot action each, e.g.
   `ThumbwheelScrollUp = { CustomShortcut = "Tab" }`; a turn past the
@@ -220,16 +233,26 @@ Common device fields are:
   choose it from Recent applications to use the identifier the agent observed.
   Identifiers differ between platforms, so a profile keyed by one of them does
   not match on another. Key the profile `app:<alias>` instead to share it
-  across platforms (see [Application aliases](#application-aliases)). An
-  overlay holds one action per button; gesture-direction maps live in
-  `bindings`
+  across platforms (see [Application aliases](#application-aliases)). On Linux,
+  X11, XWayland, GNOME, and KDE Plasma all report `WM_CLASS` (Plasma reads
+  KWin's `resourceClass`). GNOME needs its
+  [companion extension](../crates/openlogi-hook/gnome-shell-extension/README.md).
+  KDE Plasma needs the
+  [companion KWin script](../crates/openlogi-hook/kwin-script/README.md); without
+  it, and on any other Wayland compositor, only XWayland windows match and a
+  native Wayland window has no per-app profile. wlroots compositors (sway,
+  Hyprland) report the xdg-shell `app_id` instead, which does not match a
+  `WM_CLASS` key. An overlay holds one action per button; gesture-direction
+  maps live in `bindings`
 - `gshift_bindings` for G-series mice: the G-Shift layer, one action per
   button, for example `G7 = "Copy"`. While a button bound to `GShift` is held,
   a button in this layer runs its layer action; a button the layer leaves out
   keeps its normal binding
 - `onboard_memory` for G-series mice with HID++ `0x8100` onboard profiles:
-  `"off"` puts the mouse in host mode, where OpenLogi owns its buttons, DPI and
-  report rate. `{ profile = <n> }` selects onboard profile `<n>` (from 1), and
+  `"off"` puts the mouse in host mode. When OpenLogi knows the mouse's button
+  layout, host mode hands OpenLogi its buttons, DPI and report rate. Without a
+  known layout, host mode sets only DPI and report rate; onboard profile and DPI
+  buttons stay inactive. `{ profile = <n> }` selects onboard profile `<n>` (from 1), and
   the mouse uses the buttons and DPI levels stored in that profile. When the
   field is absent, the agent selects host mode only if a setting needs it: a
   `report_rate`, a G-Shift binding, or a remapped button that the mouse
@@ -256,6 +279,13 @@ Common device fields are:
   carry, so on macOS and Windows the tab also says when a camera is on a slower
   link than it supports (for example a USB 3 camera on a USB 2 port, hub, or
   cable), which is when the list is shorter than the camera can offer
+- on Windows, the Camera tab also offers **Anti-flicker** (powerline frequency,
+  typically 50 Hz or 60 Hz) and **Low light compensation** for UVC webcams the
+  DirectShow stack exposes. Low light compensation has no factory default from
+  the driver; **Reset** uses the value read when the page opened. A batched save
+  that turns an auto mode on keeps that auto mode on each value write, so a
+  profile or reset does not silently drop Auto on focus, exposure, or white
+  balance
 - standalone `light`: the agent writes it when the light connects, when a save
   changes it, and, with `auto_camera` on, when camera use starts or stops.
   Saving another setting leaves a change made with the light's own buttons in
@@ -516,6 +546,10 @@ layout entries use the same edge, a layout entry or `peer_channels` names a
 peer that `[[flow.peers]]` does not define, two device entries share a key, a
 device has no `self` slot, or two machines share one slot.
 
+After a Flow handoff to Windows, the first wheel notch can scroll in the opposite
+direction if you scroll before the mouse accepts its saved scroll direction.
+See [Windows wheel direction after handoff](FLOW-PROTOCOL.md#windows-wheel-direction-after-handoff).
+
 ## Actions
 
 Action names are the serialized Rust variant names, including `Copy`,
@@ -591,6 +625,31 @@ GestureButton = { TapKeyHoldingModifiers = "Cmd+Tab" }
 MiddleClick = { OpenApplication = { path = "~/Downloads", display_name = "Downloads" } }
 DpiToggle = { short = "ShowDesktop", long = "MissionControl" }
 ```
+
+In the desktop app, `CustomShortcut` can also be bound directly without editing
+`config.toml`: select a key in a keyboard's **Keys** tab and choose **Power
+User → Custom Shortcut** in the inspector, or select an **Actions Ring** slot
+and choose **Custom Shortcut**. Both editors accept the `Modifier+Key` (or
+single-key) chord syntax below — such as `Cmd+Shift+P`, `Ctrl+Alt+T`,
+`Super+End`, or `PageUp`. The keyboard editor shows an inline error on Save
+for bare modifiers (such as `Ctrl+Shift`) or unrecognised key names and keeps
+the draft open. The Actions Ring editor uses **Add** and leaves invalid input
+unchanged without showing an error.
+
+On Linux, `OpenApplication` decides how to run `path` in this order:
+
+- A URL (`scheme://…`) goes to `xdg-open`.
+- A `.desktop` file is activated with the first launcher installed: `gio
+  launch`, then `kioclient exec`, then `kioclient5 exec`. With none
+  installed it goes to `xdg-open`.
+- A path containing `/` runs directly when it is an executable file;
+  anything else, such as a folder or a document, goes to `xdg-open`.
+- A bare name runs the program of that name on `PATH`. When there is none,
+  it is matched, ignoring case, against the desktop entries in
+  `$XDG_DATA_HOME/applications` and each `$XDG_DATA_DIRS/applications`, by
+  file name (`dolphin` for `org.kde.dolphin.desktop`) or untranslated
+  `Name=`; the first match is activated as above. With no match it goes to
+  `xdg-open`.
 
 Chord modifiers are `Cmd`, `Ctrl`, `Alt`, `Shift`, and `Super`. `Cmd` is the
 cross-platform primary modifier: Command on macOS, Control on Linux and Windows,
@@ -715,4 +774,7 @@ Top = { action = { CustomShortcut = "Cmd+Shift+P" }, icon = "Keyboard", label = 
 
 The ring chooses a slot by direction. A slot lights up as soon as the pointer
 leaves the centre circle. Inside the circle nothing is chosen: a click there,
-or a held trigger released there, closes the ring.
+or a held trigger released there, closes the ring. While the ring is open, aim
+at a slot and click the primary button to run that action, or click the centre
+cancel mark to close it without an action. A right click anywhere on the ring
+also closes it without running the slot it is aimed at.
