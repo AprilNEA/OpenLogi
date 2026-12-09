@@ -122,6 +122,44 @@ impl FunctionKey {
         Self::ALL.into_iter().find(|key| key.keycode() == keycode)
     }
 
+    /// The key's usage on the HID Keyboard/Keypad page (`0x07`), which
+    /// numbers F1–F12 and F13–F24 in two separate runs. Raw rather than a
+    /// [`KeyboardUsage`](crate::binding::KeyboardUsage): custom shortcuts do
+    /// not send F21, so that type rejects it.
+    #[must_use]
+    pub const fn hid_usage(self) -> u8 {
+        match self {
+            Self::Esc => 0x29,
+            Self::F1 => 0x3A,
+            Self::F2 => 0x3B,
+            Self::F3 => 0x3C,
+            Self::F4 => 0x3D,
+            Self::F5 => 0x3E,
+            Self::F6 => 0x3F,
+            Self::F7 => 0x40,
+            Self::F8 => 0x41,
+            Self::F9 => 0x42,
+            Self::F10 => 0x43,
+            Self::F11 => 0x44,
+            Self::F12 => 0x45,
+            Self::F13 => 0x68,
+            Self::F14 => 0x69,
+            Self::F15 => 0x6A,
+            Self::F16 => 0x6B,
+            Self::F17 => 0x6C,
+            Self::F18 => 0x6D,
+            Self::F19 => 0x6E,
+            Self::F20 => 0x6F,
+            Self::F21 => 0x70,
+        }
+    }
+
+    /// The key a HID Keyboard/Keypad usage names, if it is on this row.
+    #[must_use]
+    pub fn from_hid_usage(usage: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|key| key.hid_usage() == usage)
+    }
+
     /// The name a trigger is written with: `esc`, `f1` … `f21`.
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -210,12 +248,29 @@ mod tests {
         for key in FunctionKey::ALL {
             assert_eq!(FunctionKey::from_keycode(key.keycode()), Some(key));
             assert_eq!(FunctionKey::from_name(key.name()), Some(key));
+            assert_eq!(FunctionKey::from_hid_usage(key.hid_usage()), Some(key));
         }
-        // A keycode or a name entered twice would shadow a key silently.
+        // A keycode, name or usage entered twice would shadow a key silently.
         let keycodes: BTreeSet<u16> = FunctionKey::ALL.iter().map(|key| key.keycode()).collect();
         let names: BTreeSet<&str> = FunctionKey::ALL.iter().map(|key| key.name()).collect();
+        let usages: BTreeSet<u8> = FunctionKey::ALL.iter().map(|key| key.hid_usage()).collect();
         assert_eq!(keycodes.len(), FunctionKey::ALL.len());
         assert_eq!(names.len(), FunctionKey::ALL.len());
+        assert_eq!(usages.len(), FunctionKey::ALL.len());
+    }
+
+    /// The HID usage table numbers the row in two runs, F1–F12 from `0x3A`
+    /// and F13 on from `0x68`; the values come from that table.
+    #[test]
+    fn hid_usages_follow_the_usage_table() {
+        assert_eq!(FunctionKey::Esc.hid_usage(), 0x29);
+        assert_eq!(FunctionKey::F1.hid_usage(), 0x3A);
+        assert_eq!(FunctionKey::F12.hid_usage(), 0x45);
+        assert_eq!(FunctionKey::F13.hid_usage(), 0x68);
+        assert_eq!(FunctionKey::F21.hid_usage(), 0x70);
+        // F22, and a usage between the two runs, are off the row.
+        assert_eq!(FunctionKey::from_hid_usage(0x71), None);
+        assert_eq!(FunctionKey::from_hid_usage(0x46), None);
     }
 
     #[test]

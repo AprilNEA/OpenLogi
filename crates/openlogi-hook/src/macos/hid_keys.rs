@@ -39,9 +39,8 @@ const LOGITECH_VENDOR_ID: i32 = 0x046D;
 /// HID Generic Desktop page and its Keyboard usage.
 const GENERIC_DESKTOP_PAGE: i32 = 0x01;
 const KEYBOARD_USAGE: i32 = 0x06;
-/// HID Keyboard/Keypad page, and F21 on it.
+/// HID Keyboard/Keypad page.
 const KEYBOARD_PAGE: u32 = 0x07;
-const F21_USAGE: u32 = 0x70;
 /// How long a stop can wait for the run loop to notice it.
 const RUN_LOOP_SLICE: Duration = Duration::from_millis(500);
 
@@ -59,7 +58,7 @@ struct KeyEdges {
 impl KeyEdges {
     /// The keycode and press state `(page, usage, value)` changes, if any.
     fn observe(&mut self, page: u32, usage: u32, value: isize) -> Option<(u16, bool)> {
-        if page != KEYBOARD_PAGE || usage != F21_USAGE {
+        if page != KEYBOARD_PAGE || usage != u32::from(FunctionKey::F21.hid_usage()) {
             return None;
         }
         let pressed = value != 0;
@@ -244,6 +243,7 @@ mod tests {
     use super::*;
 
     const F21: u16 = FunctionKey::F21.keycode();
+    const F21_USAGE: u32 = FunctionKey::F21.hid_usage() as u32;
 
     #[test]
     fn a_press_and_release_give_one_edge_each() {
@@ -297,7 +297,10 @@ mod tests {
     fn other_keys_and_pages_are_ignored() {
         let mut edges = KeyEdges::default();
         // F20, which the tap already reports.
-        assert_eq!(edges.observe(KEYBOARD_PAGE, 0x6F, 1), None);
+        assert_eq!(
+            edges.observe(KEYBOARD_PAGE, u32::from(FunctionKey::F20.hid_usage()), 1),
+            None
+        );
         // The same usage number on the consumer page.
         assert_eq!(edges.observe(0x0C, F21_USAGE, 1), None);
     }
