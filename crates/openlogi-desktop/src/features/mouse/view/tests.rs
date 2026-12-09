@@ -1757,3 +1757,86 @@ fn a_macro_binds_to_a_main_wheel_direction(cx: &mut TestAppContext) {
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
 }
+
+/// A modifier held around a key records as `down` / `up` lines around the
+/// key's tap.
+#[gpui::test]
+fn recording_keeps_a_modifier_held_across_a_key(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1400.)));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "label-card-Button(Forward)");
+    click_picker_control(cx, "inspector-current-action");
+
+    click_picker_control(cx, "macro-editor-record");
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    cx.simulate_modifiers_change(shift);
+    let keystroke = Keystroke {
+        modifiers: shift,
+        key: "a".into(),
+        key_char: None,
+    };
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.simulate_modifiers_change(Modifiers::default());
+    click_picker_control(cx, "macro-editor-record");
+
+    let text = macro_text(&view, cx).expect("the recording is a valid macro");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert!(lines[0].starts_with("down Shift"), "{text}");
+    assert!(lines[1].starts_with("tap A"), "{text}");
+    assert!(lines[2].starts_with("up Shift"), "{text}");
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// A bound wheel direction offers its way back to scrolling, and taking it
+/// stores the direction's own scroll, which the agent leaves to the system.
+#[gpui::test]
+fn a_bound_wheel_direction_can_go_back_to_scrolling(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1400.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "label-card-Button(MiddleClick)");
+    click_picker_control(cx, "inspector-wheel-down");
+    assert!(cx.debug_bounds("inspector-wheel-use-scrolling").is_none());
+
+    click_picker_control(cx, "inspector-current-action");
+    set_macro_text(&view, cx, "tap PageDown");
+    click_picker_control(cx, "inspector-action-macro-add");
+    click_picker_control(cx, "inspector-wheel-use-scrolling");
+    cx.update(|_, cx| {
+        assert_eq!(
+            AppState::try_read(cx)
+                .unwrap()
+                .button_bindings()
+                .get(&ButtonId::WheelScrollDown),
+            Some(&Action::ScrollDown)
+        );
+    });
+    assert!(cx.debug_bounds("inspector-wheel-use-scrolling").is_none());
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}

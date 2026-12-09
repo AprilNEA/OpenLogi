@@ -346,11 +346,16 @@ impl MouseModelView {
     /// ignore it.
     pub(super) fn toggle_thumbwheel_preset_picker(
         &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
         opening: bool,
     ) {
         self.mode = mem::take(&mut self.mode).set_thumbwheel_presets(opening);
+        if opening {
+            // A macro drafted for a button must not reappear for the wheel.
+            self.macro_editor
+                .update(cx, |editor, cx| editor.reset("", window, cx));
+        }
     }
 
     pub(super) fn set_thumbwheel_custom_direction(&mut self, direction: ThumbwheelDirection) {

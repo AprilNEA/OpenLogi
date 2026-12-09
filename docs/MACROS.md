@@ -128,8 +128,8 @@ picker on a button that already runs a macro loads that macro for editing.
 - **Thumb wheel**: open the wheel's picker, and under **Custom** choose
   **Thumb Wheel Up** or **Thumb Wheel Down**.
 - **Main wheel**: select the middle button, then choose **Wheel Up** or
-  **Wheel Down** above its action card. Picking **Scroll Up** / **Scroll
-  Down** again gives the wheel back to normal scrolling.
+  **Wheel Down** above its action card. **Use normal scrolling** gives that
+  direction back to the system.
 
 In `config.toml`:
 

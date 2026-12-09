@@ -266,6 +266,27 @@ fn button_inspector(
             )
         })
         .child(current_action_card(&action, picker, pal))
+        .when(wheel_turn && action != default_binding(button), |panel| {
+            let observer = picker.view.clone();
+            panel.child(
+                control_button("inspector-wheel-use-scrolling")
+                    .debug_selector(|| "inspector-wheel-use-scrolling".into())
+                    .w_full()
+                    .icon(IconName::Undo)
+                    .label(tr!("pointer.wheel_use_scrolling"))
+                    .on_click(move |_, _, cx| {
+                        // The direction's own scroll is its default, which
+                        // the agent leaves to the system.
+                        AppState::apply(cx, |state| {
+                            state.commit_binding(button, default_binding(button))
+                        });
+                        observer.update(cx, |view, cx| {
+                            view.close_action_picker();
+                            cx.notify();
+                        });
+                    }),
+            )
+        })
         .children(wheel_hold_section(
             button,
             data,
