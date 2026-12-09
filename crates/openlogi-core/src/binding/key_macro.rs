@@ -287,7 +287,7 @@ pub enum MacroErrorKind {
     /// A duration that is not a number with an optional `ms` or `s`.
     #[error("`{0}` is not a duration: write milliseconds such as `100`, or `100ms`, or `1.5s`")]
     InvalidDuration(String),
-    /// A duration longer than [`MAX_STEP_DURATION`].
+    /// A duration longer than `MAX_STEP_DURATION`.
     #[error("`{0}` is too long: one hold, delay or wait can be 60 s at most")]
     DurationTooLong(String),
     /// A word after the key that is not an option the command takes.
@@ -303,7 +303,7 @@ pub enum MacroErrorKind {
     /// The same option twice on one line.
     #[error("`{0}` is set twice on this line")]
     DuplicateOption(&'static str),
-    /// A repeat count that is not a whole number from 1 to [`MAX_REPEAT`].
+    /// A repeat count that is not a whole number from 1 to `MAX_REPEAT`.
     #[error("`{0}` is not a repeat count: write `x2` to `x100`")]
     InvalidRepeat(String),
     /// `defaults` with nothing to set.
@@ -318,10 +318,10 @@ pub enum MacroErrorKind {
     /// `up` of a key no earlier `down` holds.
     #[error("`{0}` is not held down: `up` needs a matching `down {0}` before it")]
     NotHeld(String),
-    /// The macro posts more than [`MAX_EDGES`] key edges.
+    /// The macro posts more than `MAX_EDGES` key edges.
     #[error("the macro presses too many keys: 1000 key presses at most")]
     TooManyEdges,
-    /// The macro runs longer than [`MAX_MACRO_DURATION`].
+    /// The macro runs longer than `MAX_MACRO_DURATION`.
     #[error("the macro runs too long: 10 minutes at most")]
     TooLong,
 }
