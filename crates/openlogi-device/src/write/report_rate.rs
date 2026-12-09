@@ -17,10 +17,13 @@
 //! already reports at it, and is read back afterwards: a device whose onboard
 //! profile owns the rate acknowledges the write and keeps its own, which
 //! surfaces as [`WriteError::ReportRateNotApplied`] instead of a success
-//! nothing observed.
+//! nothing observed. Some refuse it with `InvalidArgument` instead (a G Pro
+//! Wireless in onboard mode); a refused rate the device listed, while it
+//! still reports another, surfaces the same way.
 
 use std::ops::RangeInclusive;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hidpp::{
     channel::HidppChannel,
@@ -38,9 +41,18 @@ use tracing::debug;
 use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::{DIRECT_DEVICE_INDEX, DeviceRoute};
-use openlogi_core::hid::{ReportRate, ReportRateInfo};
+use openlogi_core::hid::{HidppFeatureErrorKind, ReportRate, ReportRateInfo};
 
 use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
+
+/// How long the read that explains a refused write may take.
+///
+/// The caller gives the whole write 5 s (`openlogi-agent-core`'s
+/// `WRITE_TIMEOUT`), the same duration as
+/// [`hidpp::channel::SEND_RESPONSE_TIMEOUT`]. Without its own budget, a device
+/// that refuses and then stops answering would hold this read until the caller
+/// gave up, and the refusal would be reported as a timeout.
+const REFUSAL_READ_BUDGET: Duration = Duration::from_millis(500);
 
 /// The intervals `0x8060` can express, in milliseconds.
 fn legacy_intervals_ms() -> RangeInclusive<u8> {
@@ -288,7 +300,9 @@ pub(crate) async fn set_report_rate_on_channel(
         debug!(index, %rate, "report rate already set");
         return Ok(before);
     }
-    control.write(rate).await?;
+    if let Err(error) = control.write(rate).await {
+        return Err(refusal_of_listed_rate(&control, rate, error).await);
+    }
     match control.current(HidppOperation::WriteReportRate).await {
         Ok(actual) if actual == rate => {
             debug!(index, %rate, "report rate written");
@@ -311,6 +325,39 @@ pub(crate) async fn set_report_rate_on_channel(
                 ..before
             })
         }
+    }
+}
+
+/// What a refused write of `rate`, a rate the device lists, means. A device
+/// whose onboard profile owns the rate may refuse it with `InvalidArgument`
+/// rather than acknowledge it and keep its own; when it still reports another
+/// rate, that is [`WriteError::ReportRateNotApplied`]. Any other refusal, or a
+/// read that fails or outlasts [`REFUSAL_READ_BUDGET`], keeps the device's own
+/// error.
+async fn refusal_of_listed_rate(
+    control: &ReportRateControl,
+    rate: ReportRate,
+    error: WriteError,
+) -> WriteError {
+    if !matches!(
+        error,
+        WriteError::HidppFeature {
+            kind: HidppFeatureErrorKind::InvalidArgument,
+            ..
+        }
+    ) {
+        return error;
+    }
+    let read = control.current(HidppOperation::WriteReportRate);
+    match tokio::time::timeout(REFUSAL_READ_BUDGET, read).await {
+        Ok(Ok(actual)) if actual != rate => {
+            debug!(%rate, %actual, "listed report rate refused; the device keeps its own");
+            WriteError::ReportRateNotApplied {
+                requested: rate,
+                actual,
+            }
+        }
+        _ => error,
     }
 }
 

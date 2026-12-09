@@ -2,6 +2,7 @@
 
 use std::assert_matches;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use super::*;
 use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
@@ -58,6 +59,8 @@ const EXTENDED_INDEX: u8 = 0x0f;
 const LEGACY_INDEX: u8 = 0x0e;
 /// HID++ 2.0 `Busy`.
 const BUSY: u8 = 0x08;
+/// HID++ 2.0 `InvalidArgument`.
+const INVALID_ARGUMENT: u8 = 0x02;
 
 /// Which report-rate feature a scripted mouse lists.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,8 +87,13 @@ struct Mouse {
     interval_ms: u8,
     /// Whether a write changes the rate.
     takes_writes: bool,
+    /// The HID++ error a rate write answers with instead of an
+    /// acknowledgement, if any.
+    refuses_writes: Option<u8>,
     /// Whether a rate read after a write fails with `Busy`.
     fails_read_back: bool,
+    /// Whether a rate read after a write gets no answer at all.
+    silent_read_back: bool,
     /// Every rate write, as its wire byte.
     writes: Vec<u8>,
     /// The connection type every `0x8061` rate read named.
@@ -101,7 +109,9 @@ impl Mouse {
             connection: 0,
             interval_ms: 1,
             takes_writes: true,
+            refuses_writes: None,
             fails_read_back: false,
+            silent_read_back: false,
             writes: Vec::new(),
             rate_reads: Vec::new(),
         }
@@ -134,6 +144,9 @@ impl Mouse {
             (EXTENDED_INDEX, 0x00 | 0x01) => payload[1] = self.mask,
             (EXTENDED_INDEX, 0x02) => {
                 self.rate_reads.push(request[4]);
+                if self.silent_read_back && !self.writes.is_empty() {
+                    return None;
+                }
                 if self.fails_read_back && !self.writes.is_empty() {
                     return Some(feature_error(request, BUSY));
                 }
@@ -141,12 +154,18 @@ impl Mouse {
             }
             (EXTENDED_INDEX, 0x03) => {
                 self.writes.push(request[4]);
+                if let Some(code) = self.refuses_writes {
+                    return Some(feature_error(request, code));
+                }
                 if self.takes_writes {
                     self.extended_rates[self.connection] = request[4];
                 }
             }
             (LEGACY_INDEX, 0x00) => payload[0] = self.mask,
             (LEGACY_INDEX, 0x01) => {
+                if self.silent_read_back && !self.writes.is_empty() {
+                    return None;
+                }
                 if self.fails_read_back && !self.writes.is_empty() {
                     return Some(feature_error(request, BUSY));
                 }
@@ -154,6 +173,9 @@ impl Mouse {
             }
             (LEGACY_INDEX, 0x02) => {
                 self.writes.push(request[4]);
+                if let Some(code) = self.refuses_writes {
+                    return Some(feature_error(request, code));
+                }
                 if self.takes_writes {
                     self.interval_ms = request[4];
                 }
@@ -174,6 +196,14 @@ async fn mouse_channel(mouse: &Arc<Mutex<Mouse>>, route: DeviceRoute) -> SharedC
         mouse.lock().expect("mouse lock").respond(request)
     });
     SharedChannel::new(scripted_channel(raw).await, route)
+}
+
+/// Run `exchange` with the scripted mouse and panic naming `what` when it has
+/// not finished after two seconds, well inside a caller's 5 s write deadline.
+async fn unless_stalled<T>(what: &str, exchange: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(2), exchange)
+        .await
+        .unwrap_or_else(|_| panic!("{what} stalled"))
 }
 
 fn direct() -> DeviceRoute {
@@ -299,6 +329,102 @@ async fn a_rate_the_device_does_not_keep_is_not_applied() {
         }
     );
     assert_eq!(mouse.lock().expect("mouse lock").writes, [2]);
+}
+
+/// A G Pro Wireless in onboard mode lists 125–1000 Hz on `0x8060` but
+/// refuses a write of any of them with `InvalidArgument`, keeping the rate
+/// its profile sets.
+#[tokio::test]
+async fn a_listed_rate_the_device_refuses_is_not_applied() {
+    let mouse = Arc::new(Mutex::new(Mouse {
+        interval_ms: 1,
+        refuses_writes: Some(INVALID_ARGUMENT),
+        ..Mouse::legacy()
+    }));
+    let shared = unless_stalled(
+        "opening the scripted mouse",
+        mouse_channel(&mouse, behind_receiver()),
+    )
+    .await;
+
+    let error = unless_stalled(
+        "the refused report-rate write",
+        set_report_rate_on(&shared, ReportRate::new(500)),
+    )
+    .await
+    .expect_err("the onboard profile keeps 1 kHz");
+
+    assert_eq!(
+        error,
+        WriteError::ReportRateNotApplied {
+            requested: ReportRate::new(500),
+            actual: ReportRate::new(1000),
+        }
+    );
+    assert_eq!(mouse.lock().expect("mouse lock").writes, [2]);
+}
+
+/// The caller gives the whole write 5 s (`openlogi-agent-core`'s
+/// `WRITE_TIMEOUT`), the same as one unanswered HID++ request, so the read
+/// that explains a refusal must give up well before that to still report it.
+#[tokio::test]
+async fn a_refusal_outlives_a_read_back_that_never_arrives() {
+    let mouse = Arc::new(Mutex::new(Mouse {
+        interval_ms: 1,
+        refuses_writes: Some(INVALID_ARGUMENT),
+        silent_read_back: true,
+        ..Mouse::legacy()
+    }));
+    let shared = unless_stalled(
+        "opening the scripted mouse",
+        mouse_channel(&mouse, behind_receiver()),
+    )
+    .await;
+
+    let error = unless_stalled(
+        "the refused write with a silent read-back",
+        set_report_rate_on(&shared, ReportRate::new(500)),
+    )
+    .await
+    .expect_err("the mouse refused the write");
+
+    assert_matches!(
+        error,
+        WriteError::HidppFeature {
+            operation: HidppOperation::WriteReportRate,
+            feature_hex: 0x8060,
+            kind: HidppFeatureErrorKind::InvalidArgument,
+        }
+    );
+}
+
+#[tokio::test]
+async fn another_refusal_keeps_the_devices_error() {
+    let mouse = Arc::new(Mutex::new(Mouse {
+        refuses_writes: Some(BUSY),
+        ..Mouse::extended()
+    }));
+    let shared = unless_stalled(
+        "opening the scripted mouse",
+        mouse_channel(&mouse, direct()),
+    )
+    .await;
+
+    let error = unless_stalled(
+        "the refused report-rate write",
+        set_report_rate_on(&shared, ReportRate::new(500)),
+    )
+    .await
+    .expect_err("the mouse is busy");
+
+    assert_matches!(
+        error,
+        WriteError::HidppFeature {
+            operation: HidppOperation::WriteReportRate,
+            feature_hex: 0x8061,
+            kind: HidppFeatureErrorKind::Busy,
+        }
+    );
 }
 
 #[tokio::test]
