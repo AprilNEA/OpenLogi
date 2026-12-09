@@ -33,6 +33,9 @@ mod linux;
 #[cfg(target_os = "windows")]
 mod windows;
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod key_macro;
+
 #[cfg(target_os = "linux")]
 use linux as platform;
 #[cfg(target_os = "macos")]
@@ -340,8 +343,8 @@ fn parse_shortcut(text: &str) -> KeyCombo {
         .unwrap_or_else(|error| unreachable!("hardcoded shortcut table entry {text:?}: {error}"))
 }
 
-/// Run a script off the caller's thread: a shell command, an AppleScript or a
-/// workflow can take seconds, and the caller is the input hook.
+/// Run a script off the caller's thread: a shell command, an AppleScript, a
+/// workflow or a macro can take seconds, and the caller is the input hook.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn dispatch_script(script: Script<'_>) {
     match script {
@@ -357,6 +360,7 @@ fn dispatch_script(script: Script<'_>) {
             let steps = steps.to_vec();
             std::thread::spawn(move || run_workflow(&steps));
         }
+        Script::Macro(key_macro) => key_macro::play(key_macro),
     }
 }
 

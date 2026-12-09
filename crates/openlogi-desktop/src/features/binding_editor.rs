@@ -13,12 +13,14 @@ use gpui_kit::component::{
 };
 use openlogi_core::binding::{Action, ApplicationTarget, Category, GestureDirection};
 
+pub(crate) use self::macro_editor::MacroEditor;
 pub(crate) use self::shortcut_recorder::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{MenuRow, control_input};
 use crate::ui::section::section_label;
 use crate::ui::theme::{ACCENT_BLUE, Palette, Typography as _};
 
+mod macro_editor;
 mod shortcut_recorder;
 
 /// Height cap shared by compact inspector and editor lists.
@@ -118,7 +120,8 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         | Action::HoldShortcut(_)
         | Action::TapKeyHoldingModifiers(_)
         | Action::HoldModifier(_)
-        | Action::TypeText(_) => "action-icons/keyboard.svg",
+        | Action::TypeText(_)
+        | Action::Macro(_) => "action-icons/keyboard.svg",
         Action::RunAppleScript(_) | Action::RunShellCommand(_) => "action-icons/terminal.svg",
     }
 }
@@ -428,6 +431,7 @@ mod tests {
             Action::RunShellCommand(String::new()),
             Action::RunAppleScript(String::new()),
             Action::Workflow(Vec::new()),
+            Action::Macro("tap A".parse().expect("tap A is a valid macro")),
             Action::OpenApplication(
                 ApplicationTarget::new("/usr/bin/true", "true").expect("non-empty path"),
             ),

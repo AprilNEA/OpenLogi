@@ -1,0 +1,375 @@
+//! The timed-macro editor: a small code editor for macro text, checked as it
+//! is typed, with a recorder that writes real key presses as the same text.
+//!
+//! The text is the macro (see `docs/MACROS.md`), so recording has no format
+//! of its own: it captures key edges with their timings and hands them to
+//! [`KeyMacro::text_from_recording`], and the result lands in the editor to
+//! be tidied by hand.
+
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyUpEvent,
+    Modifiers, ModifiersChangedEvent, ParentElement, Render, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+use gpui_kit::base::input::{Diagnostic, DiagnosticSeverity};
+use gpui_kit::component::{
+    ActiveTheme as _, Selectable as _,
+    button::Button,
+    h_flex,
+    input::{Editor, EditorState, InputEvent, Position},
+    v_flex,
+};
+use openlogi_core::binding::{KeyEdge, KeyMacro, MacroErrorKind, MacroParseError, RecordedEdge};
+
+use crate::ui::theme::{self, Typography as _};
+
+#[cfg(test)]
+mod tests;
+
+/// Height of the code field: about eight lines.
+const EDITOR_HEIGHT: f32 = 168.;
+
+/// What the editor's text currently is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Draft {
+    /// No step yet; nothing to save and nothing to complain about.
+    Empty,
+    /// A macro that can be saved.
+    Valid(KeyMacro),
+    /// Text that is not a macro, and where it goes wrong.
+    Invalid(MacroParseError),
+}
+
+impl Draft {
+    fn of(text: &str) -> Self {
+        match text.parse::<KeyMacro>() {
+            Ok(key_macro) => Self::Valid(key_macro),
+            Err(MacroParseError {
+                kind: MacroErrorKind::Empty,
+                ..
+            }) => Self::Empty,
+            Err(error) => Self::Invalid(error),
+        }
+    }
+}
+
+/// Key edges captured while recording, in the order they happened.
+///
+/// Keys are named the way GPUI reports them (`4`, `right`, `a`); a key the
+/// macro syntax cannot name is counted in `skipped` rather than recorded.
+#[derive(Debug, Default)]
+pub(super) struct Recorder {
+    edges: Vec<RecordedEdge>,
+    modifiers: Modifiers,
+    skipped: usize,
+}
+
+impl Recorder {
+    /// Start with `held` modifiers already down, so only changes from here
+    /// on are recorded.
+    pub(super) fn new(held: Modifiers) -> Self {
+        Self {
+            modifiers: held,
+            ..Self::default()
+        }
+    }
+
+    /// A non-modifier key went down or came up at `at`.
+    pub(super) fn key(&mut self, name: &str, edge: KeyEdge, at: Duration) {
+        match name.parse() {
+            Ok(key) => self.edges.push(RecordedEdge { at, key, edge }),
+            // The release of a key whose press was skipped is not a second
+            // skipped key.
+            Err(_) if edge == KeyEdge::Down => self.skipped += 1,
+            Err(_) => {}
+        }
+    }
+
+    /// The held modifiers changed to `now` at `at`.
+    pub(super) fn modifiers(&mut self, now: Modifiers, at: Duration) {
+        let before = self.modifiers;
+        self.modifiers = now;
+        let platform = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Super"
+        };
+        for (was, is, name) in [
+            (before.control, now.control, "Ctrl"),
+            (before.alt, now.alt, "Alt"),
+            (before.shift, now.shift, "Shift"),
+            (before.platform, now.platform, platform),
+        ] {
+            if was != is {
+                let edge = if is { KeyEdge::Down } else { KeyEdge::Up };
+                self.key(name, edge, at);
+            }
+        }
+    }
+
+    /// The recording as macro text; empty when no usable key was pressed.
+    pub(super) fn text(&self) -> String {
+        KeyMacro::text_from_recording(&self.edges)
+    }
+
+    /// How many pressed keys the macro syntax could not name.
+    pub(super) fn skipped(&self) -> usize {
+        self.skipped
+    }
+}
+
+/// A recording in progress. Dropping it stops the key interception.
+struct Capture {
+    started: Instant,
+    recorder: Recorder,
+    _interceptor: Subscription,
+    _focus_out: Subscription,
+}
+
+/// The macro editor a binding picker shows. It owns the draft text; the
+/// picker reads [`MacroEditor::key_macro`] to enable and perform its Add.
+pub(crate) struct MacroEditor {
+    editor: Entity<EditorState>,
+    /// The Record button's area; a recording lasts while focus stays in it.
+    record_focus: FocusHandle,
+    capture: Option<Capture>,
+    draft: Draft,
+    /// Keys the last recording pressed that the syntax cannot name.
+    skipped: usize,
+}
+
+impl MacroEditor {
+    /// Create an empty editor.
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let editor =
+            cx.new(|cx| EditorState::new(window, cx).placeholder(tr!("actions.macro_placeholder")));
+        cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.skipped = 0;
+                this.revalidate(cx);
+            }
+        })
+        .detach();
+        Self {
+            editor,
+            record_focus: cx.focus_handle(),
+            capture: None,
+            draft: Draft::Empty,
+            skipped: 0,
+        }
+    }
+
+    /// Replace the text with `text` and stop any recording: the picker opens
+    /// with the bound macro's text, or empty.
+    pub(crate) fn reset(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.capture = None;
+        self.skipped = 0;
+        self.set_text(text, window, cx);
+    }
+
+    /// The macro the text describes, or `None` while it is empty or invalid.
+    pub(crate) fn key_macro(&self) -> Option<&KeyMacro> {
+        match &self.draft {
+            Draft::Valid(key_macro) => Some(key_macro),
+            Draft::Empty | Draft::Invalid(_) => None,
+        }
+    }
+
+    fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_string();
+        self.editor
+            .update(cx, |editor, cx| editor.set_value(text, window, cx));
+        // `set_value` reports no change, so check the new text here.
+        self.revalidate(cx);
+    }
+
+    /// Re-parse the text and move the editor's error underline to match.
+    fn revalidate(&mut self, cx: &mut Context<Self>) {
+        let draft = Draft::of(&self.editor.read(cx).value());
+        self.editor.update(cx, |editor, cx| {
+            let text = editor.text().clone();
+            if let Some(diagnostics) = editor.diagnostics_mut() {
+                diagnostics.reset(&text);
+                if let Draft::Invalid(error) = &draft {
+                    let (start, end) = error_span(error);
+                    diagnostics.push(
+                        Diagnostic::new(start..end, error.kind.to_string())
+                            .with_severity(DiagnosticSeverity::Error),
+                    );
+                }
+            }
+            cx.notify();
+        });
+        self.draft = draft;
+        cx.notify();
+    }
+
+    /// Start recording key presses, or stop and write what was recorded.
+    fn toggle_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.capture.is_some() {
+            self.finish_recording(window, cx);
+            return;
+        }
+        window.focus(&self.record_focus, cx);
+        let target = window.window_handle();
+        let view = cx.weak_entity();
+        let area = self.record_focus.clone();
+        // Key presses are taken ahead of the window's key bindings, so a
+        // chord such as Ctrl+W records instead of closing the window.
+        let interceptor = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != target || !area.contains_focused(window, cx) {
+                return;
+            }
+            cx.stop_propagation();
+            view.update(cx, |view, _| {
+                view.record_key(&event.keystroke.key, KeyEdge::Down);
+            })
+            .ok();
+        });
+        let focus_out = cx.on_focus_out(&self.record_focus, window, |view, _, window, cx| {
+            view.finish_recording(window, cx);
+        });
+        self.skipped = 0;
+        self.capture = Some(Capture {
+            started: Instant::now(),
+            recorder: Recorder::new(window.modifiers()),
+            _interceptor: interceptor,
+            _focus_out: focus_out,
+        });
+        cx.notify();
+    }
+
+    fn record_key(&mut self, name: &str, edge: KeyEdge) {
+        if let Some(capture) = &mut self.capture {
+            capture.recorder.key(name, edge, capture.started.elapsed());
+        }
+    }
+
+    fn record_modifiers(&mut self, modifiers: Modifiers) {
+        if let Some(capture) = &mut self.capture {
+            capture
+                .recorder
+                .modifiers(modifiers, capture.started.elapsed());
+        }
+    }
+
+    /// Stop recording. A recording with at least one key replaces the text;
+    /// an empty one leaves it alone.
+    fn finish_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(capture) = self.capture.take() else {
+            return;
+        };
+        let text = capture.recorder.text();
+        if !text.is_empty() {
+            self.set_text(&text, window, cx);
+        }
+        self.skipped = capture.recorder.skipped();
+        cx.notify();
+    }
+}
+
+/// The editor positions an error covers. Positions are zero-based.
+fn error_span(error: &MacroParseError) -> (Position, Position) {
+    let position = |column: usize| {
+        Position::new(
+            u32::try_from(error.line.saturating_sub(1)).unwrap_or(u32::MAX),
+            u32::try_from(column).unwrap_or(u32::MAX),
+        )
+    };
+    let start = error.column.saturating_sub(1);
+    (position(start), position(start + error.len.max(1)))
+}
+
+impl Render for MacroEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = theme::palette(cx);
+        let recording = self.capture.is_some();
+        let mono = cx.theme().mono_font_family.clone();
+        let status = match &self.draft {
+            _ if recording => Some((tr!("actions.macro_recording_hint"), pal.text_muted)),
+            Draft::Invalid(error) => Some((
+                tr!(
+                    "actions.macro_error",
+                    line => error.line.to_string(),
+                    column => error.column.to_string(),
+                    message => error.kind.to_string()
+                ),
+                pal.text_danger,
+            )),
+            Draft::Valid(key_macro) => Some((
+                tr!(
+                    "actions.macro_summary",
+                    steps => key_macro.step_count().to_string(),
+                    duration => key_macro.timeline().duration().as_millis().to_string()
+                ),
+                pal.text_muted,
+            )),
+            Draft::Empty => None,
+        };
+        v_flex()
+            .gap_1()
+            .child(
+                div().debug_selector(|| "macro-editor-input".into()).child(
+                    Editor::new(&self.editor)
+                        .h(px(EDITOR_HEIGHT))
+                        .font_family(mono)
+                        .text_size(cx.theme().mono_font_size),
+                ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .track_focus(&self.record_focus)
+                            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
+                                this.record_key(&event.keystroke.key, KeyEdge::Up);
+                            }))
+                            .on_modifiers_changed(cx.listener(
+                                |this, event: &ModifiersChangedEvent, _, _| {
+                                    this.record_modifiers(event.modifiers);
+                                },
+                            ))
+                            .child(
+                                Button::new("macro-editor-record")
+                                    .debug_selector(|| "macro-editor-record".into())
+                                    .compact()
+                                    .selected(recording)
+                                    .label(if recording {
+                                        tr!("actions.macro_stop_recording")
+                                    } else {
+                                        tr!("actions.record_shortcut")
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_recording(window, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_caption()
+                            .text_color(pal.text_muted)
+                            .child(tr!("actions.macro_syntax_hint")),
+                    ),
+            )
+            .when_some(status, |editor, (text, color)| {
+                editor.child(
+                    div()
+                        .debug_selector(|| "macro-editor-status".into())
+                        .text_caption()
+                        .text_color(color)
+                        .child(text),
+                )
+            })
+            .when(self.skipped > 0 && !recording, |editor| {
+                editor.child(div().text_caption().text_color(pal.text_muted).child(tr!(
+                    "actions.macro_keys_skipped",
+                    count => self.skipped.to_string()
+                )))
+            })
+    }
+}

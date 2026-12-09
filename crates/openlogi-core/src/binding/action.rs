@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::application_target::ApplicationTarget;
 use super::category::Category;
 use super::key_combo::KeyCombo;
+use super::key_macro::KeyMacro;
 use super::modifiers::BareModifiers;
 
 /// What pressing a [`ButtonId`](crate::binding::ButtonId) should do.
@@ -264,6 +265,16 @@ pub enum Action {
     EasySwitchChannel2,
     /// Move the device to its third Easy-Switch channel.
     EasySwitchChannel3,
+    /// Play a timed keyboard macro: key presses, holds, releases and pauses
+    /// written in the macro text syntax (`docs/MACROS.md`). Unlike
+    /// [`Action::Workflow`], whose `PressKey` step is an instantaneous tap, a
+    /// macro controls how long each key is held and may hold one key across
+    /// other steps.
+    ///
+    /// The injector plays it off the caller's thread, and ignores a trigger
+    /// that arrives while a macro is still playing. Appended — variant order
+    /// is wire format.
+    Macro(KeyMacro),
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -423,6 +434,7 @@ macro_rules! derive_action_core {
                         None => format!("Tap {}", combo.rendered_key()),
                     },
                     Action::HoldModifier(mods) => format!("Hold {}", mods.rendered_label()),
+                    Action::Macro(key_macro) => key_macro.label(),
                 }
             }
 
@@ -444,7 +456,8 @@ macro_rules! derive_action_core {
                     | Action::OpenApplication(_)
                     | Action::HoldShortcut(_)
                     | Action::TapKeyHoldingModifiers(_)
-                    | Action::HoldModifier(_) => None,
+                    | Action::HoldModifier(_)
+                    | Action::Macro(_) => None,
                 }
             }
 
@@ -475,7 +488,8 @@ macro_rules! derive_action_core {
                     | Action::Workflow(_)
                     | Action::HoldShortcut(_)
                     | Action::TapKeyHoldingModifiers(_)
-                    | Action::HoldModifier(_) => Category::Editing,
+                    | Action::HoldModifier(_)
+                    | Action::Macro(_) => Category::Editing,
                     Action::SetDpiPreset(_) => Category::Dpi,
                     Action::OpenApplication(_) => Category::System,
                 }

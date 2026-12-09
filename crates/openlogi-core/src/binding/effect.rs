@@ -20,6 +20,7 @@
 
 use super::action::{Action, WorkflowStep};
 use super::key_combo::KeyCombo;
+use super::key_macro::KeyMacro;
 
 /// What firing an [`Action`] should do, independent of platform.
 ///
@@ -204,8 +205,8 @@ pub enum NativeAction {
 }
 
 /// A power-user scripting escape hatch, borrowed from the originating
-/// [`Action::RunAppleScript`], [`Action::RunShellCommand`], or
-/// [`Action::Workflow`].
+/// [`Action::RunAppleScript`], [`Action::RunShellCommand`],
+/// [`Action::Workflow`], or [`Action::Macro`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Script<'a> {
     /// Run an AppleScript source string. macOS-only; other backends warn.
@@ -214,6 +215,10 @@ pub enum Script<'a> {
     ShellCommand(&'a str),
     /// Run an ordered sequence of workflow steps.
     Workflow(&'a [WorkflowStep]),
+    /// Play a timed keyboard macro. It sits with the scripts because it is
+    /// dispatched like one: off the caller's thread, by the
+    /// platform-independent sequencer rather than by a backend.
+    Macro(&'a KeyMacro),
 }
 
 impl Action {
@@ -304,6 +309,7 @@ impl Action {
             Action::RunAppleScript(src) => Effect::Script(Script::AppleScript(src)),
             Action::RunShellCommand(cmd) => Effect::Script(Script::ShellCommand(cmd)),
             Action::Workflow(steps) => Effect::Script(Script::Workflow(steps)),
+            Action::Macro(key_macro) => Effect::Script(Script::Macro(key_macro)),
         }
     }
 }

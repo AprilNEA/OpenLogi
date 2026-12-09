@@ -4,6 +4,7 @@
 //! and converts callback-thread mouse/key input into the shared action runtime.
 
 mod diverted;
+mod wheel;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -16,6 +17,7 @@ use openlogi_core::binding::{
     Action, Binding, ButtonId, GestureDirection, SwipeAccumulator, default_binding,
 };
 use openlogi_core::config::KeyTrigger;
+use openlogi_core::scroll::ScrollDelta;
 use openlogi_hid::DeviceRoute;
 use openlogi_hook::{
     EventDevice, EventDisposition, Hook, HookEvent, KeyEvent, MouseEvent, source_is_remappable,
@@ -409,6 +411,10 @@ thread_local! {
     /// matching key-up ends the lifecycle. A button's repeated press is the
     /// opposite, a lost release, which is why keys stay out of `PRESSES`.
     static HELD_KEYS: RefCell<HashSet<u16>> = RefCell::new(HashSet::new());
+    /// The part of a main-wheel notch turned so far, for a wheel direction
+    /// bound to an action.
+    static WHEEL_NOTCHES: RefCell<wheel::WheelNotches> =
+        RefCell::new(wheel::WheelNotches::default());
 }
 
 /// Whether a button event's physical source may be remapped/suppressed.
@@ -666,6 +672,48 @@ fn handle_moved(
     EventDisposition::PassThrough
 }
 
+/// Fire the action a main-wheel turn is bound to, once per notch, without
+/// blocking the hook callback.
+///
+/// `None` when the wheel scrolls natively in that direction, so the caller
+/// goes on to the ordinary scroll path. A bound direction swallows every
+/// event of the turn, including the ones that only add up towards the next
+/// notch: letting those through would scroll the page between actions.
+fn handle_wheel_turn(
+    delta: ScrollDelta,
+    hooks: &SharedHookMaps,
+    action_tx: &mpsc::SyncSender<QueuedAction>,
+    capture_safari_pid: impl FnOnce() -> Option<i32>,
+    now: Instant,
+) -> Option<EventDisposition> {
+    let (button, ticks) = wheel::vertical_turn(delta)?;
+    // `try_read` only, as for a button press: fail open to a native scroll.
+    let (action, pointer) = hooks.try_read().ok().and_then(|maps| {
+        let (binding, _) = maps.press_binding(button);
+        let action = wheel::turn_action(binding.as_ref(), button)?.clone();
+        Some((action, maps.pointer_press(button)))
+    })?;
+    // The hook cannot say which mouse turned, as for a key.
+    if action.needs_firing_device() {
+        return None;
+    }
+    let notches = WHEEL_NOTCHES.with_borrow_mut(|notches| notches.advance(button, ticks, now));
+    if notches > 0 {
+        let target = ActionDispatchTarget::for_pointer(pointer, capture_safari_pid);
+        for _ in 0..notches {
+            if !try_queue_action(
+                action_tx,
+                action.clone(),
+                target,
+                PressControl::Button(button),
+            ) {
+                break;
+            }
+        }
+    }
+    Some(EventDisposition::Suppress)
+}
+
 /// Remap one function-key edge without blocking the hook callback.
 fn handle_key(
     event: KeyEvent,
@@ -741,6 +789,7 @@ pub fn start(
 
     // Actions never run on the tap callback thread (HID CGEventTap freeze hazard).
     let action_tx = spawn_action_worker(dispatcher.clone());
+    let wheel_tx = action_tx.clone();
 
     // The per-hold pointer accumulator lives in the thread-local `PRESSES`;
     // the callback must never block — see the freeze-hazard note in `macos.rs`.
@@ -769,6 +818,7 @@ pub fn start(
                 MouseEvent::CaptureInterrupted => {
                     PRESSES.with_borrow_mut(ButtonPresses::interrupt);
                     HELD_KEYS.with_borrow_mut(HashSet::clear);
+                    WHEEL_NOTCHES.with_borrow_mut(wheel::WheelNotches::clear);
                     dispatcher.cancel_hook_thread_buttons();
                     scroll.cancel_hooks();
                     EventDisposition::PassThrough
@@ -784,7 +834,20 @@ pub fn start(
                     // ticks. A native horizontal tick therefore comes from
                     // another source, such as a touchpad pan or RDP input
                     // (#2242, #1708), which the hook cannot attribute.
+                    //
+                    // The main wheel has no diversion of its own, so a
+                    // direction bound to an action is resolved here, ahead
+                    // of smooth scrolling.
                     if scroll_source_may_intercept(from_trackpad, device.as_ref()) {
+                        if let Some(disposition) = handle_wheel_turn(
+                            delta,
+                            &hooks,
+                            &wheel_tx,
+                            openlogi_hook::frontmost_safari_pid,
+                            Instant::now(),
+                        ) {
+                            return disposition;
+                        }
                         return queued_event_disposition(scroll.try_hook_scroll(delta));
                     }
                     EventDisposition::PassThrough
