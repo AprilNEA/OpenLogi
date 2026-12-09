@@ -102,7 +102,8 @@ A key pressed and released on its own becomes a `tap`. Keys that overlap
 become `down` and `up` lines. Edit the result like any other macro: round the
 numbers, collapse repeats into `x<N>`, add a title.
 
-Each line appears in the editor as you press its key. While a key is still
+Each line appears in the editor as you press its key, and the editor
+scrolls to keep the newest line in view. While a key is still
 held it shows as a `down` line, and becomes a `tap` when you release it with
 nothing pressed in between.
 
@@ -141,12 +142,39 @@ under a name, to bind in as many places as you like.
 Names are at most 60 characters and unique. They are matched exactly,
 including case.
 
+### Importing Smart Actions from Logi Options+
+
+**Import from Options+…** in the macro library reads the Smart Actions of the
+Logi Options+ installed for your user account and lists them. Tick the ones
+you want and choose **Import**. Each becomes a saved macro under its Options+
+name; if that name is already in the library, the import is saved as
+`Name (2)` and the existing macro is left alone.
+
+- Only keyboard steps are imported: recorded key sequences, single
+  shortcuts and delays. Text, application, mouse and other steps are left
+  out, and the list says which kinds were left out of each Smart Action. A
+  Smart Action with no keyboard step cannot be imported.
+- Options+ stores the pause before each key and no hold time. The pauses are
+  kept as each line's `delay=`; every tap gets the default 40 ms hold. Adjust
+  the text after importing if a game needs longer holds.
+- Button assignments are not imported. Bind the imported macros from each
+  control's action picker.
+- Options+ is not changed. OpenLogi reads a private copy of its
+  `macros.db`, so the import works whether or not Options+ is running.
+- The Options+ file format is undocumented and may change. A Smart Action
+  this version cannot read is skipped or listed with the reason.
+
+Options+ runs on Windows and macOS; the button is not shown on Linux. The
+macOS location is taken from where Options+ documents its data and has not
+been tried.
+
 ## Binding a macro
 
 In the Buttons tab, select a control and open its action picker.
 
 - To use a macro from the library, pick it under **Saved macros** at the top
-  of the action list. Keyboard keys list saved macros the same way.
+  of the action list. Keyboard keys and Actions Ring slots list saved macros
+  the same way.
 - To write one just for this control, use the **Macro** section: it holds
   the editor, and **Add** binds the macro. Reopening the picker on a button
   that already runs such a macro loads it for editing. **Macro library…**
@@ -226,5 +254,3 @@ Wheel details:
   and main-wheel bindings may not see the turns. Turn Smooth wheel off for a
   mouse whose wheel runs a macro.
 - Error messages from the macro parser are in English in every language.
-- The Actions Ring editor does not list saved macros yet. A ring slot can
-  play one through `config.toml` (`{ SavedMacro = "<name>" }`).

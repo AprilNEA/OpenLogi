@@ -6,6 +6,7 @@
 //! shows where the selected macro is bound. Every change goes through
 //! [`AppState`]'s `commit_macro_*` methods into `[macros]`.
 
+mod import;
 #[cfg(test)]
 mod tests;
 
@@ -69,6 +70,8 @@ pub struct MacrosView {
     error: Option<MacroLibraryError>,
     /// Delete was clicked once and waits to be confirmed.
     confirming_delete: bool,
+    /// The Smart Actions found in Options+, while the import panel is open.
+    import: Option<import::ImportPanel>,
     appearance_obs: Option<Subscription>,
     #[expect(dead_code, reason = "held to repaint when the config changes")]
     state_obs: Subscription,
@@ -97,6 +100,7 @@ impl MacrosView {
             selection: Selection::New,
             error: None,
             confirming_delete: false,
+            import: None,
             appearance_obs: None,
             state_obs,
         };
@@ -127,6 +131,7 @@ impl MacrosView {
         self.selection = selection;
         self.error = None;
         self.confirming_delete = false;
+        self.import = None;
         cx.notify();
     }
 
@@ -284,7 +289,10 @@ impl Render for MacrosView {
                     .min_h_0()
                     .items_stretch()
                     .child(self.library(&names, pal, cx))
-                    .child(self.detail(uses.as_deref(), pal, cx)),
+                    .map(|panes| match &self.import {
+                        Some(panel) => panes.child(import::panel(panel, pal, cx)),
+                        None => panes.child(self.detail(uses.as_deref(), pal, cx)),
+                    }),
             )
     }
 }
@@ -310,6 +318,24 @@ impl MacrosView {
                     .on_click(move |_, window, cx| {
                         view.update(cx, |this, cx| this.select(Selection::New, window, cx));
                     })
+            })
+            // Options+ runs on Windows and macOS only.
+            .when(cfg!(not(target_os = "linux")), |column| {
+                let view = view.clone();
+                column.child(
+                    control_button("macros-import")
+                        .debug_selector(|| "macros-import".into())
+                        .w_full()
+                        .label(tr!("macros.import"))
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |this, cx| {
+                                this.begin_import(
+                                    crate::services::options_plus::installed_smart_actions(),
+                                    cx,
+                                );
+                            });
+                        }),
+                )
             })
             .when(names.is_empty(), |list| {
                 list.child(

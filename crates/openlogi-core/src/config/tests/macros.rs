@@ -226,3 +226,34 @@ fn a_binding_to_a_macro_the_library_lacks_still_loads() {
         Some(&Binding::Single(saved("Gone")))
     );
 }
+
+#[test]
+fn an_added_macro_never_replaces_one_already_saved() {
+    let mut config = bound_everywhere();
+    assert_eq!(
+        config.add_macro("Fresh", key_macro("tap F")),
+        Ok("Fresh".to_string())
+    );
+    assert_eq!(
+        config.add_macro(" Greet ", key_macro("tap G")),
+        Ok("Greet (2)".to_string())
+    );
+    assert_eq!(
+        config.add_macro("Greet", key_macro("tap X")),
+        Ok("Greet (3)".to_string())
+    );
+    assert_eq!(config.saved_macros()["Greet"].source(), "tap H\ntap I");
+    assert_eq!(config.saved_macros()["Greet (2)"].source(), "tap G");
+    assert_eq!(
+        config.add_macro("", key_macro("tap A")),
+        Err(MacroLibraryError::EmptyName)
+    );
+    // A name with no room left for the suffix is refused, not truncated.
+    config
+        .save_macro(None, &"n".repeat(60), key_macro("tap N"))
+        .expect("saved");
+    assert_eq!(
+        config.add_macro(&"n".repeat(60), key_macro("tap N")),
+        Err(MacroLibraryError::NameTooLong)
+    );
+}

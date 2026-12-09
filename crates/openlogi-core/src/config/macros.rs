@@ -151,6 +151,30 @@ impl Config {
         Ok(())
     }
 
+    /// Add `key_macro` to the library under `name`, or under `name (2)`,
+    /// `name (3)`, … when that name is taken: an import never replaces a macro
+    /// the library already holds. Returns the name it was saved under.
+    ///
+    /// # Errors
+    ///
+    /// The name is empty or too long. The config is unchanged on error.
+    pub fn add_macro(
+        &mut self,
+        name: &str,
+        key_macro: KeyMacro,
+    ) -> Result<String, MacroLibraryError> {
+        let name = Self::macro_name(name)?;
+        let mut free = name.to_string();
+        let mut copy = 2usize;
+        while self.macros.contains_key(&free) {
+            free = format!("{name} ({copy})");
+            copy += 1;
+        }
+        Self::macro_name(&free)?;
+        self.macros.insert(free.clone(), key_macro);
+        Ok(free)
+    }
+
     /// Delete the macro saved as `name` and unbind everything that played it.
     ///
     /// A button, key, G-Shift or per-application binding that was the macro

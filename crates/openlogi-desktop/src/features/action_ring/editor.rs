@@ -35,6 +35,10 @@ pub(super) struct PowerUserInputs {
     pub(super) shell_command: Entity<InputState>,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the library takes the slot, its inputs and what the picker offers"
+)]
 pub(super) fn action_library(
     slot: ActionRingSlot,
     current: Option<&ActionRingEntry>,
@@ -42,6 +46,7 @@ pub(super) fn action_library(
     shortcut_input: &Entity<InputState>,
     power_user: &PowerUserInputs,
     library_scroll: &ScrollHandle,
+    saved_macros: &[String],
     pal: Palette,
 ) -> impl IntoElement {
     let current_action = current.map(ActionRingEntry::action).cloned();
@@ -123,7 +128,12 @@ pub(super) fn action_library(
                     &power_user.shell_command,
                     pal,
                 ))
-                .children(action_sections(slot, current_action.as_ref(), pal)),
+                .children(action_sections(
+                    slot,
+                    current_action.as_ref(),
+                    saved_macros,
+                    pal,
+                )),
             library_scroll,
             pal,
         ))
@@ -361,54 +371,70 @@ fn power_user_action(kind: PowerUserKind, text: String) -> Option<Action> {
     }
 }
 
+/// The pickable actions in headed groups: the saved macros first, then the
+/// catalog by category.
 fn action_sections(
     slot: ActionRingSlot,
     current: Option<&Action>,
+    saved_macros: &[String],
     pal: Palette,
 ) -> impl Iterator<Item = impl IntoElement> {
     let mut index = 0usize;
-    ring_catalog().into_iter().map(move |(category, actions)| {
-        v_flex()
-            .child(editor_section(
-                rust_i18n::t!(category.translation_key()),
-                pal,
-            ))
-            .children(actions.into_iter().map(|action| {
-                let selected = current == Some(&action);
-                let action_to_commit = action.clone();
-                let label = localized_action_label(&action);
-                let icon_path = action_icon_path(&action);
-                let row_index = index;
-                index += 1;
-                MenuRow::new(("ring-action", row_index))
-                    .role(Role::MenuItem)
-                    .aria_label(label.clone())
-                    .selected(selected)
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                svg()
-                                    .path(icon_path)
-                                    .size_4()
-                                    .flex_none()
-                                    .text_color(pal.text_muted),
-                            )
-                            .child(label),
-                    )
-                    .when(selected, |row| {
-                        row.child(
-                            Icon::new(IconName::Check)
-                                .size_3()
-                                .text_color(rgb(theme::ACCENT_BLUE)),
+    let saved: Vec<Action> = saved_macros
+        .iter()
+        .cloned()
+        .map(Action::SavedMacro)
+        .collect();
+    let saved = (!saved.is_empty()).then(|| (tr!("macros.saved_heading").to_string(), saved));
+    let catalog = ring_catalog().into_iter().map(|(category, actions)| {
+        (
+            rust_i18n::t!(category.translation_key()).into_owned(),
+            actions,
+        )
+    });
+    saved
+        .into_iter()
+        .chain(catalog)
+        .map(move |(heading, actions)| {
+            v_flex()
+                .child(editor_section(heading, pal))
+                .children(actions.into_iter().map(|action| {
+                    let selected = current == Some(&action);
+                    let action_to_commit = action.clone();
+                    let label = localized_action_label(&action);
+                    let icon_path = action_icon_path(&action);
+                    let row_index = index;
+                    index += 1;
+                    MenuRow::new(("ring-action", row_index))
+                        .debug_selector(|| format!("ring-action-{action:?}"))
+                        .role(Role::MenuItem)
+                        .aria_label(label.clone())
+                        .selected(selected)
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    svg()
+                                        .path(icon_path)
+                                        .size_4()
+                                        .flex_none()
+                                        .text_color(pal.text_muted),
+                                )
+                                .child(label),
                         )
-                    })
-                    .on_click(move |_, _, cx| {
-                        commit_action(slot, action_to_commit.clone(), cx);
-                    })
-            }))
-    })
+                        .when(selected, |row| {
+                            row.child(
+                                Icon::new(IconName::Check)
+                                    .size_3()
+                                    .text_color(rgb(theme::ACCENT_BLUE)),
+                            )
+                        })
+                        .on_click(move |_, _, cx| {
+                            commit_action(slot, action_to_commit.clone(), cx);
+                        })
+                }))
+        })
 }
 
 fn ring_catalog() -> Vec<(Category, Vec<Action>)> {
@@ -473,6 +499,7 @@ mod tests {
                 &self.shortcut,
                 &self.power_user,
                 &self.library_scroll,
+                &[],
                 theme::palette(cx),
             ))
         }

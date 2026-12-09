@@ -163,3 +163,84 @@ fn deleting_a_macro_resets_its_bindings(cx: &mut TestAppContext) {
     assert_eq!(uses(visual, "Greet"), 0);
     assert!(visual.debug_bounds("macros-row-Greet").is_none());
 }
+
+fn smart_action(name: &str, text: &str) -> crate::services::options_plus::SmartAction {
+    crate::services::options_plus::SmartAction {
+        name: name.to_string(),
+        outcome: Ok(text.parse().unwrap()),
+        skipped: Vec::new(),
+    }
+}
+
+/// The import panel ticks what can be imported, leaves out what is unticked,
+/// and never replaces a macro the library already holds.
+#[gpui::test]
+fn chosen_smart_actions_are_added_to_the_library(cx: &mut TestAppContext) {
+    use crate::services::options_plus::{SmartAction, Unusable};
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, visual) = open_window(cx, config());
+    visual.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.begin_import(
+                Ok(vec![
+                    smart_action("Greet", "tap 4 delay=100\ntap Up"),
+                    smart_action("Skip me", "tap S"),
+                    SmartAction {
+                        name: "Launcher".into(),
+                        outcome: Err(Unusable::NoKeys),
+                        skipped: vec!["OPEN_WEB_PAGE".into()],
+                    },
+                    smart_action("Third", "tap T"),
+                ]),
+                cx,
+            );
+        });
+    });
+    draw(visual);
+    assert!(visual.debug_bounds("macros-import-panel").is_some());
+
+    // Untick one; clicking the one that cannot be imported changes nothing.
+    click(visual, "macros-import-row-1");
+    click(visual, "macros-import-row-2");
+    click(visual, "macros-import-confirm");
+
+    assert_eq!(
+        library(visual),
+        vec![
+            ("Greet".to_string(), "tap H".to_string()),
+            (
+                "Greet (2)".to_string(),
+                "tap 4 delay=100\ntap Up".to_string()
+            ),
+            ("Third".to_string(), "tap T".to_string()),
+        ]
+    );
+    assert_eq!(
+        uses(visual, "Greet"),
+        1,
+        "the existing macro keeps its binding"
+    );
+    assert!(visual.debug_bounds("macros-import-panel").is_none());
+    assert!(visual.debug_bounds("macros-row-Greet (2)").is_some());
+}
+
+/// A missing Options+ is said plainly, with nothing to import.
+#[gpui::test]
+fn a_missing_options_plus_is_reported(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, visual) = open_window(cx, config());
+    visual.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.begin_import(Err(crate::services::options_plus::ReadError::NotFound), cx);
+        });
+    });
+    draw(visual);
+    assert!(visual.debug_bounds("macros-import-failed").is_some());
+    click(visual, "macros-import-confirm");
+    assert_eq!(library(visual).len(), 1);
+    click(visual, "macros-import-cancel");
+    assert!(visual.debug_bounds("macros-import-panel").is_none());
+}

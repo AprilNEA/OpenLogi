@@ -70,6 +70,28 @@ impl AppState {
         Ok(self.macro_library_changed("macro library"))
     }
 
+    /// Add `macros` to the library in one save, each under its name or the
+    /// next free variant of it (see [`Config::add_macro`]). Returns the
+    /// names they were saved under; a macro whose name the library refuses
+    /// is left out.
+    ///
+    /// [`Config::add_macro`]: openlogi_core::config::Config::add_macro
+    pub(crate) fn commit_macros_import(
+        &mut self,
+        macros: Vec<(String, KeyMacro)>,
+    ) -> (StateEvents, Vec<String>) {
+        let added: Vec<String> = self.config.edit(|config| {
+            macros
+                .into_iter()
+                .filter_map(|(name, key_macro)| config.add_macro(&name, key_macro).ok())
+                .collect()
+        });
+        if added.is_empty() {
+            return (StateEvents::none(), added);
+        }
+        (self.macro_library_changed("macro import"), added)
+    }
+
     /// Delete the macro saved as `name` and unbind everything that played it.
     pub(crate) fn commit_macro_delete(&mut self, name: &str) -> StateEvents {
         if self.config.edit(|config| config.remove_macro(name)) {

@@ -4,6 +4,29 @@ Durable "why we did it this way" records that are not obvious from the code.
 Add a dated entry when a non-obvious architectural or dependency decision is
 made or revisited.
 
+## 2026-12: Smart Actions are imported by reading Options+'s SQLite file
+
+Logi Options+ keeps its Smart Actions in `macros.db`, a SQLite file whose
+`data` table holds one JSON document. The macro library's import reads it
+directly instead of asking the user to export each Smart Action to a file.
+
+- **`rusqlite` with the `bundled` feature, in `openlogi-desktop` only.** The
+  JSON sits in a SQLite blob, and the file is usually in write-ahead-log mode
+  with recent writes outside the main file, so a real SQLite reader is the
+  only reliable way in. `bundled` compiles SQLite into the settings app, so
+  no platform needs a system library. The agent does not link it.
+- **A private copy is read, never the live file.** The file and its `-wal`
+  and `-shm` companions are copied to a temporary directory first. Options+
+  may have the original open, and opening a WAL database can write to it.
+- **The format is undocumented.** It was read from an installed Options+ in
+  2026-12. Field names appear in both camel and snake case (the document is
+  proto3 JSON), so the reader accepts either, skips step kinds it does not
+  know, and reports them instead of failing the import.
+- **Only `macros.db` is read.** `settings.db` holds the button assignments,
+  and also account and device data. Importing assignments would mean reading
+  it and matching Options+'s device names to OpenLogi's devices; that is not
+  done.
+
 ## 2026-11: The virtual HID keyboard reports Apple's vendor ID
 
 The virtual keyboard first set no vendor or product ID, so both read as 0.

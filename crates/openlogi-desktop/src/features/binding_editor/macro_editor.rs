@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyUpEvent,
     Modifiers, ModifiersChangedEvent, ParentElement, Render, Styled, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    point, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::base::input::{Diagnostic, DiagnosticSeverity};
 use gpui_kit::component::{
@@ -31,6 +31,9 @@ mod tests;
 
 /// Height of the code field in a binding picker: about eight lines.
 const EDITOR_HEIGHT: f32 = 168.;
+
+/// A scroll distance longer than any macro's text is tall.
+const SCROLL_TO_END: f32 = 1.0e6;
 
 /// What the editor's text currently is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -291,7 +294,8 @@ impl MacroEditor {
 
     /// Write the recording so far into the code field. The text is not
     /// checked until the recording stops: while a key is still held it ends
-    /// in a `down` with no `up`, which is not yet a mistake. The cursor is
+    /// in a `down` with no `up`, which is not yet a mistake. The field is
+    /// scrolled to its end so the newest line stays in view; the cursor is
     /// left alone, because moving it would take focus from the recorder.
     fn show_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(capture) = &self.capture else {
@@ -301,8 +305,11 @@ impl MacroEditor {
         if text.is_empty() {
             return;
         }
-        self.editor
-            .update(cx, |editor, cx| editor.set_value(text, window, cx));
+        self.editor.update(cx, |editor, cx| {
+            editor.set_value(text, window, cx);
+            // Past the end: the editor clamps it, which shows the last line.
+            editor.set_scroll_offset(point(px(0.), px(-SCROLL_TO_END)), cx);
+        });
         cx.notify();
     }
 

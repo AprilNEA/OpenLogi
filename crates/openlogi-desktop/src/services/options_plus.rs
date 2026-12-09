@@ -1,0 +1,478 @@
+//! Reads the Smart Actions of an installed Logi Options+ and converts each
+//! one's keyboard steps to macro text.
+//!
+//! Options+ keeps its Smart Action library in `macros.db`, a SQLite file
+//! whose `data` table holds one JSON document. The format is undocumented
+//! and was read from an installed copy (2026-12), so everything here is
+//! lenient: both spellings of a field name are accepted, and a step of a
+//! kind this module does not know is skipped and reported, never an error.
+//!
+//! The file may be open in a running Options+, so it is never opened where
+//! it lives: it is copied, with its write-ahead log, into a temporary
+//! directory and read there.
+
+use std::path::{Path, PathBuf};
+
+use openlogi_core::binding::{KeyMacro, KeyboardUsage};
+use rusqlite::{Connection, OpenFlags};
+use serde_json::Value;
+
+/// The Smart Action library's file name inside the Options+ data directory.
+const LIBRARY_FILE: &str = "macros.db";
+
+/// First and last HID keyboard usages that are modifier keys (Left Control
+/// to Right GUI).
+const MODIFIER_USAGES: std::ops::RangeInclusive<u64> = 224..=231;
+
+/// One Smart Action found in Options+.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SmartAction {
+    /// The name Options+ shows for it.
+    pub name: String,
+    /// Its keyboard steps as a macro, or why it has none to import.
+    pub outcome: Result<KeyMacro, Unusable>,
+    /// Kinds of step a macro cannot hold, which the import leaves out.
+    pub skipped: Vec<String>,
+}
+
+/// Why a Smart Action cannot be imported at all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Unusable {
+    /// It holds no keyboard step.
+    NoKeys,
+    /// A key it presses has no name in the macro syntax.
+    UnknownKey(u64),
+    /// Its steps do not form a valid macro; the parser's reason.
+    Invalid(String),
+}
+
+/// Why the Options+ library could not be read.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ReadError {
+    /// Options+ keeps no data on this platform, or none was found.
+    #[error("no Options+ Smart Action library was found")]
+    NotFound,
+    #[error("could not copy the Options+ library: {0}")]
+    Copy(#[from] std::io::Error),
+    #[error("could not read the Options+ library: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("the Options+ library is not in a format this version reads: {0}")]
+    Format(String),
+}
+
+/// Where this platform's Options+ keeps its Smart Action library.
+fn library_path() -> Option<PathBuf> {
+    let data = if cfg!(target_os = "windows") {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+    } else if cfg!(target_os = "macos") {
+        PathBuf::from(std::env::var_os("HOME")?)
+            .join("Library")
+            .join("Application Support")
+    } else {
+        return None;
+    };
+    Some(data.join("LogiOptionsPlus").join(LIBRARY_FILE))
+}
+
+/// The Smart Actions of the Options+ installed for this user.
+///
+/// # Errors
+///
+/// Options+ has no library here, or it could not be copied or read.
+pub(crate) fn installed_smart_actions() -> Result<Vec<SmartAction>, ReadError> {
+    let path = library_path()
+        .filter(|path| path.exists())
+        .ok_or(ReadError::NotFound)?;
+    smart_actions_in(&path)
+}
+
+/// The Smart Actions in the library at `path`, read from a private copy.
+fn smart_actions_in(path: &Path) -> Result<Vec<SmartAction>, ReadError> {
+    let scratch = tempfile::tempdir()?;
+    let copy = scratch.path().join(LIBRARY_FILE);
+    std::fs::copy(path, &copy)?;
+    // Recent writes may still sit in the write-ahead log beside the file.
+    for suffix in ["-wal", "-shm"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        let sidecar = PathBuf::from(name);
+        if sidecar.exists() {
+            let mut target = copy.as_os_str().to_owned();
+            target.push(suffix);
+            std::fs::copy(&sidecar, PathBuf::from(target))?;
+        }
+    }
+    let connection = Connection::open_with_flags(
+        &copy,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let document: Vec<u8> = connection.query_row(
+        "SELECT file FROM data ORDER BY _id DESC LIMIT 1",
+        [],
+        |row| row.get(0),
+    )?;
+    let document = String::from_utf8(document)
+        .map_err(|_| ReadError::Format("the stored document is not text".into()))?;
+    smart_actions_from_json(&document)
+}
+
+/// The Smart Actions in the library document `json`.
+fn smart_actions_from_json(json: &str) -> Result<Vec<SmartAction>, ReadError> {
+    let document: Value =
+        serde_json::from_str(json).map_err(|error| ReadError::Format(error.to_string()))?;
+    let infos = field(&document, &["macro_infos", "macroInfos"])
+        .and_then(|library| field(library, &["macroInfos", "macro_infos"]))
+        .and_then(Value::as_array)
+        .ok_or_else(|| ReadError::Format("it lists no Smart Actions".into()))?;
+    Ok(infos.iter().map(smart_action).collect())
+}
+
+/// `object`'s first present field among `names`: Options+ writes some fields
+/// in camel case, some in snake case, and a few both ways.
+fn field<'a>(object: &'a Value, names: &[&str]) -> Option<&'a Value> {
+    names.iter().find_map(|name| object.get(name))
+}
+
+/// What a Smart Action does, flattened across its cards.
+enum Step {
+    Key {
+        usage: u64,
+        down: bool,
+    },
+    /// A whole shortcut: modifiers and a key, pressed and released.
+    Shortcut {
+        key: u64,
+        modifiers: Vec<u64>,
+    },
+    Delay(u64),
+}
+
+fn smart_action(info: &Value) -> SmartAction {
+    let name = info
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let mut steps = Vec::new();
+    let mut skipped = Vec::new();
+    let cards = info.get("cards").and_then(Value::as_array);
+    for card in cards.into_iter().flatten() {
+        let Some(step) = card.get("macro") else {
+            continue;
+        };
+        let kind = step.get("type").and_then(Value::as_str).unwrap_or_default();
+        match kind {
+            "INPUT_SEQUENCE" => input_sequence(step, &mut steps, &mut skipped),
+            "KEYSTROKE" => match shortcut(step) {
+                Some(shortcut) => steps.push(shortcut),
+                None => skip(&mut skipped, kind),
+            },
+            "DELAY" => steps.push(Step::Delay(duration(step.get("delay")))),
+            _ => skip(&mut skipped, kind),
+        }
+    }
+    SmartAction {
+        name,
+        outcome: macro_from(&steps),
+        skipped,
+    }
+}
+
+fn skip(skipped: &mut Vec<String>, kind: &str) {
+    let kind = if kind.is_empty() { "UNKNOWN" } else { kind };
+    if !skipped.iter().any(|seen| seen == kind) {
+        skipped.push(kind.to_string());
+    }
+}
+
+fn duration(delay: Option<&Value>) -> u64 {
+    delay
+        .and_then(|delay| field(delay, &["durationMs", "duration_ms"]))
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+}
+
+/// The key edges and delays of a recorded sequence. A release is a keyboard
+/// component without `isDown`: the format omits false fields.
+fn input_sequence(step: &Value, steps: &mut Vec<Step>, skipped: &mut Vec<String>) {
+    let lists = field(step, &["inputSequence", "input_sequence"])
+        .and_then(|sequence| field(sequence, &["componentLists", "component_lists"]))
+        .and_then(Value::as_array);
+    for list in lists.into_iter().flatten() {
+        let components = list.get("components").and_then(Value::as_array);
+        for component in components.into_iter().flatten() {
+            if let Some(delay) = component.get("delay") {
+                steps.push(Step::Delay(duration(Some(delay))));
+            } else if let Some(key) = component.get("keyboard") {
+                match field(key, &["hidUsage", "hid_usage"]).and_then(Value::as_u64) {
+                    Some(usage) => steps.push(Step::Key {
+                        usage,
+                        down: field(key, &["isDown", "is_down"])
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                    }),
+                    None => skip(skipped, "KEY_WITHOUT_CODE"),
+                }
+            } else if component.get("mouse").is_some() {
+                skip(skipped, "MOUSE");
+            } else {
+                skip(skipped, "UNKNOWN");
+            }
+        }
+    }
+}
+
+fn shortcut(step: &Value) -> Option<Step> {
+    let keystroke = step.get("keystroke")?;
+    Some(Step::Shortcut {
+        key: keystroke.get("code").and_then(Value::as_u64)?,
+        modifiers: keystroke
+            .get("modifiers")
+            .and_then(Value::as_array)
+            .map_or_default(|modifiers| modifiers.iter().filter_map(Value::as_u64).collect()),
+    })
+}
+
+/// The macro syntax's name for the HID keyboard usage `usage`.
+fn key_name(usage: u64) -> Result<String, Unusable> {
+    if MODIFIER_USAGES.contains(&usage) {
+        // Left and right share a name: the syntax has one of each modifier.
+        return Ok(match (usage - 224) % 4 {
+            0 => "Ctrl",
+            1 => "Shift",
+            2 => "Alt",
+            _ if cfg!(target_os = "macos") => "Cmd",
+            _ => "Super",
+        }
+        .to_string());
+    }
+    u8::try_from(usage)
+        .ok()
+        .and_then(|code| KeyboardUsage::try_new(code).ok())
+        .map(KeyboardUsage::label)
+        .ok_or(Unusable::UnknownKey(usage))
+}
+
+/// One line of macro text, before its trailing delay is known.
+enum Line {
+    Key(String),
+    Wait(u64),
+}
+
+/// Write `steps` as macro text and parse it.
+///
+/// Options+ stores the pause before each key and no hold time, so every
+/// key line carries the pause that follows it as an explicit `delay=`, and
+/// taps keep the macro syntax's default hold. A pause before the first key
+/// only delays the whole macro and is dropped.
+fn macro_from(steps: &[Step]) -> Result<KeyMacro, Unusable> {
+    let mut lines: Vec<Line> = Vec::new();
+    let mut index = 0;
+    while let Some(step) = steps.get(index) {
+        index += 1;
+        match step {
+            Step::Delay(millis) => lines.push(Line::Wait(*millis)),
+            Step::Shortcut { key, modifiers } => {
+                let mut chord = modifiers
+                    .iter()
+                    .map(|modifier| key_name(*modifier))
+                    .collect::<Result<Vec<_>, _>>()?;
+                chord.dedup();
+                chord.push(key_name(*key)?);
+                lines.push(Line::Key(format!("tap {}", chord.join("+"))));
+            }
+            Step::Key { usage, down } => {
+                let name = key_name(*usage)?;
+                let released_at_once = *down
+                    && matches!(
+                        steps.get(index),
+                        Some(Step::Key { usage: next, down: false }) if next == usage
+                    );
+                if released_at_once {
+                    index += 1;
+                    lines.push(Line::Key(format!("tap {name}")));
+                } else if *down {
+                    lines.push(Line::Key(format!("down {name}")));
+                } else {
+                    lines.push(Line::Key(format!("up {name}")));
+                }
+            }
+        }
+    }
+
+    let mut text = String::new();
+    let mut lines = lines
+        .into_iter()
+        .skip_while(|line| matches!(line, Line::Wait(_)))
+        .peekable();
+    while let Some(line) = lines.next() {
+        let Line::Key(key) = line else {
+            continue;
+        };
+        let mut pause = 0u64;
+        while let Some(Line::Wait(millis)) = lines.peek() {
+            pause = pause.saturating_add(*millis);
+            lines.next();
+        }
+        text.push_str(&key);
+        // The last line needs no delay; every other says its own, so the
+        // syntax's default delay never adds to what Options+ recorded.
+        if lines.peek().is_some() {
+            text.push_str(" delay=");
+            text.push_str(&pause.to_string());
+        }
+        text.push('\n');
+    }
+    if text.is_empty() {
+        return Err(Unusable::NoKeys);
+    }
+    text.trim_end()
+        .parse()
+        .map_err(|error: openlogi_core::binding::MacroParseError| {
+            Unusable::Invalid(error.kind.to_string())
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A library document in the shape Options+ writes: one recorded
+    /// sequence, one multi-card action with steps a macro cannot hold, and
+    /// one with no keyboard step.
+    const LIBRARY: &str = r#"{
+      "macros_settings_transferred": true,
+      "macro_infos": { "macroInfos": [
+        { "id": "a", "name": " Slot four ", "platform": "WIN",
+          "cards": [ { "attribute": "MACRO_PLAYBACK", "macro": {
+            "type": "INPUT_SEQUENCE", "inputSequence": {
+              "defaultDelay": 25, "useDefaultDelay": true,
+              "componentLists": [
+                { "components": [
+                  { "delay": { "durationMs": 21 } },
+                  { "keyboard": { "displayName": "4", "hidUsage": 33, "isDown": true } },
+                  { "keyboard": { "displayName": "4", "hidUsage": 33 } } ] },
+                { "components": [
+                  { "delay": { "durationMs": 100 } },
+                  { "keyboard": { "hidUsage": 82, "isDown": true } },
+                  { "keyboard": { "hidUsage": 82 } } ] },
+                { "components": [
+                  { "delay": { "durationMs": 50 } },
+                  { "keyboard": { "hidUsage": 79, "isDown": true } },
+                  { "keyboard": { "hidUsage": 79 } } ] } ] } } } ] },
+        { "id": "b", "name": "Mixed",
+          "cards": [
+            { "macro": { "type": "KEYSTROKE", "keystroke": { "code": 23, "modifiers": [224, 225] } } },
+            { "macro": { "type": "DELAY", "delay": { "durationMs": 300 } } },
+            { "macro": { "type": "TEXT_BLOCK", "text_block": { "text": "hello" } } },
+            { "macro": { "type": "INPUT_SEQUENCE", "input_sequence": { "component_lists": [
+              { "components": [
+                { "keyboard": { "hid_usage": 225, "is_down": true } },
+                { "keyboard": { "hid_usage": 4, "is_down": true } },
+                { "keyboard": { "hid_usage": 4 } },
+                { "keyboard": { "hid_usage": 225 } },
+                { "mouse": { "action": "BUTTON" } } ] } ] } } } ] },
+        { "id": "c", "name": "Launcher",
+          "cards": [ { "macro": { "type": "OPEN_WEB_PAGE", "open_web_page": { "url": "https://example.com" } } } ] },
+        { "id": "d", "name": "Odd key",
+          "cards": [ { "macro": { "type": "INPUT_SEQUENCE", "inputSequence": { "componentLists": [
+            { "components": [
+              { "keyboard": { "hidUsage": 1000, "isDown": true } },
+              { "keyboard": { "hidUsage": 1000 } } ] } ] } } } ] }
+      ] } }"#;
+
+    fn text(action: &SmartAction) -> &str {
+        action.outcome.as_ref().expect("importable").source()
+    }
+
+    #[test]
+    fn a_recorded_sequence_becomes_taps_with_its_pauses() {
+        let actions = smart_actions_from_json(LIBRARY).unwrap();
+        let slot = &actions[0];
+        assert_eq!(slot.name, "Slot four");
+        // The pause before the first key is dropped; each later pause is the
+        // delay of the key before it.
+        assert_eq!(text(slot), "tap 4 delay=100\ntap Up delay=50\ntap Right");
+        assert!(slot.skipped.is_empty());
+        // 40 ms default hold per tap, plus the two pauses.
+        assert_eq!(
+            slot.outcome.as_ref().unwrap().timeline().duration(),
+            std::time::Duration::from_millis(40 + 100 + 40 + 50 + 40)
+        );
+    }
+
+    #[test]
+    fn keyboard_steps_are_kept_and_the_rest_reported() {
+        let actions = smart_actions_from_json(LIBRARY).unwrap();
+        let mixed = &actions[1];
+        assert_eq!(
+            text(mixed),
+            "tap Ctrl+Shift+T delay=300\ndown Shift delay=0\ntap A delay=0\nup Shift"
+        );
+        assert_eq!(mixed.skipped, ["TEXT_BLOCK", "MOUSE"]);
+    }
+
+    #[test]
+    fn an_action_without_usable_keys_is_listed_with_the_reason() {
+        let actions = smart_actions_from_json(LIBRARY).unwrap();
+        assert_eq!(actions[2].outcome, Err(Unusable::NoKeys));
+        assert_eq!(actions[2].skipped, ["OPEN_WEB_PAGE"]);
+        assert_eq!(actions[3].outcome, Err(Unusable::UnknownKey(1000)));
+    }
+
+    #[test]
+    fn a_document_without_a_library_is_a_format_error() {
+        assert!(matches!(
+            smart_actions_from_json("{}"),
+            Err(ReadError::Format(_))
+        ));
+        assert!(matches!(
+            smart_actions_from_json("not json"),
+            Err(ReadError::Format(_))
+        ));
+    }
+
+    /// The library is read through SQLite from a copy, and the original is
+    /// left byte-for-byte as it was.
+    #[test]
+    fn the_library_is_read_from_a_copy_of_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LIBRARY_FILE);
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE data(_id INTEGER PRIMARY KEY, _date_created, file BLOB NOT NULL);",
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO data(file) VALUES (?1), (?2)",
+                    (b"{}".as_slice(), LIBRARY.as_bytes()),
+                )
+                .unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+
+        let actions = smart_actions_in(&path).unwrap();
+        assert_eq!(actions.len(), 4, "the newest row is the library");
+        assert_eq!(actions[0].name, "Slot four");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_library_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LIBRARY_FILE);
+        std::fs::write(&path, b"not a database").unwrap();
+        assert!(matches!(
+            smart_actions_in(&path),
+            Err(ReadError::Database(_))
+        ));
+        assert!(matches!(
+            smart_actions_in(&dir.path().join("missing.db")),
+            Err(ReadError::Copy(_))
+        ));
+    }
+}
