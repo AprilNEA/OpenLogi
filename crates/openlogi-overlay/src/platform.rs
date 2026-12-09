@@ -134,6 +134,36 @@ pub fn configure_application() {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn configure_ns_window(window: &objc2_app_kit::NSWindow) {
+    use objc2_app_kit::{NSPanel, NSWindowStyleMask};
+
+    // Only write styleMask when it differs: rewriting an identical style mask
+    // forces AppKit to rebuild window chrome/backing state on reused panels.
+    if window.styleMask() != NSWindowStyleMask::NonactivatingPanel {
+        window.setStyleMask(NSWindowStyleMask::NonactivatingPanel);
+    }
+    if window.hasShadow() {
+        window.setHasShadow(false);
+    }
+    if let Some(panel) = window.downcast_ref::<NSPanel>() {
+        panel.setBecomesKeyOnlyIfNeeded(true);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn configure_ring_ns_window(window: &objc2_app_kit::NSWindow) {
+    use objc2_app_kit::NSWindowAnimationBehavior;
+
+    configure_ns_window(window);
+    // Disable AppKit's utility-window fade on orderOut/orderFront so hiding
+    // clears NSWindowOcclusionState::Visible immediately (stopping GPUI's
+    // CVDisplayLink) and rapid re-invocations never collide with a fade-out.
+    if window.animationBehavior() != NSWindowAnimationBehavior::None {
+        window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+    }
+}
+
 /// Make the transparent ring panel borderless, remove its native shadow, and
 /// keep a click on it from making it the key window.
 ///
@@ -146,16 +176,115 @@ pub fn configure_application() {
 #[cfg(target_os = "macos")]
 pub fn configure_windows() {
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSPanel, NSWindowStyleMask};
+    use objc2_app_kit::NSApplication;
 
     if let Some(marker) = MainThreadMarker::new() {
         for window in NSApplication::sharedApplication(marker).windows() {
-            window.setStyleMask(NSWindowStyleMask::NonactivatingPanel);
-            window.setHasShadow(false);
-            if let Some(panel) = window.downcast_ref::<NSPanel>() {
-                panel.setBecomesKeyOnlyIfNeeded(true);
-            }
+            configure_ns_window(&window);
         }
+    }
+}
+
+/// Height of the primary `NSScreen` in AppKit points, used to convert
+/// CoreGraphics global top-left coordinates to AppKit global bottom-left space.
+#[cfg(target_os = "macos")]
+pub(crate) fn primary_screen_height() -> Option<f64> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+
+    let screens = NSScreen::screens(MainThreadMarker::new()?);
+    screens
+        .firstObject()
+        .map(|screen| screen.frame().size.height)
+}
+
+/// Retained main-thread AppKit handles for the reused macOS Actions Ring panel.
+///
+/// Operations that trigger AppKit resize/move/display delegate callbacks
+/// (`setFrame:display:`, `display`) run on this handle **outside** `App::update`
+/// so GPUI's synchronous callbacks can borrow `App` cleanly to resync scale
+/// factor, viewport size, and paint the new frame before `orderFront:`.
+#[cfg(target_os = "macos")]
+pub(crate) struct MacRingWindow {
+    window: objc2::rc::Retained<objc2_app_kit::NSWindow>,
+    view: objc2::rc::Retained<objc2_app_kit::NSView>,
+}
+
+#[cfg(target_os = "macos")]
+impl MacRingWindow {
+    /// Configure the panel style and draw once while ordered out so Metal
+    /// pipelines and SVG assets are warm before the first invocation.
+    pub(crate) fn warm_up(&self) {
+        configure_ring_ns_window(&self.window);
+        self.view.setNeedsDisplay(true);
+        self.view.display();
+        self.window.orderOut(None);
+    }
+
+    /// Reposition and resize the reused panel to `rect`, render the updated
+    /// `RingView` synchronously while off screen, then order it front without
+    /// activating the app.
+    pub(crate) fn place_and_show(&self, rect: placement::CocoaRect) {
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+        // If replacing an already-visible ring, order out first so the prior
+        // session cannot flash at the new coordinates before the redraw lands.
+        if self.window.isVisible() {
+            self.window.orderOut(None);
+        }
+        configure_ring_ns_window(&self.window);
+        let frame = NSRect::new(
+            NSPoint::new(rect.x, rect.y),
+            NSSize::new(rect.width, rect.height),
+        );
+        if self.window.frame() != frame {
+            self.window.setFrame_display(frame, false);
+        }
+        self.view.setNeedsDisplay(true);
+        self.view.display();
+        self.window.orderFront(None);
+    }
+}
+
+/// Resolve the live AppKit `NSWindow` and `NSView` backing a GPUI `Window`.
+///
+/// Returns `None` for headless test windows or off the main thread.
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "borrow GPUI's live NSView from AppKitWindowHandle on the main thread"
+)]
+pub(crate) fn mac_ring_window(window: &gpui::Window) -> Option<MacRingWindow> {
+    use objc2::MainThreadMarker;
+    use objc2::rc::Retained;
+    use objc2_app_kit::NSView;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let _mtm = MainThreadMarker::new()?;
+    let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
+    else {
+        return None;
+    };
+    // SAFETY: `window` is borrowed on the main thread, so its `GPUIView`
+    // (`NSView`) is alive for the duration of this call; `retain` extends
+    // ownership safely via `Retained<NSView>`.
+    let view_ref = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+    let ns_window = view_ref.window()?;
+    let view = Retained::from(view_ref);
+    Some(MacRingWindow {
+        window: ns_window,
+        view,
+    })
+}
+
+/// Order a reused ring window off screen without destroying it.
+///
+/// AppKit notifies GPUI's `windowDidChangeOcclusionState:` without `Visible`,
+/// which stops `CVDisplayLink` until the panel is ordered front again.
+#[cfg(target_os = "macos")]
+pub(crate) fn hide_ring_window(window: &gpui::Window) {
+    if let Some(mac_window) = mac_ring_window(window) {
+        mac_window.window.orderOut(None);
     }
 }
 
