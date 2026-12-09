@@ -85,6 +85,8 @@ enum Mode {
         /// The saved macro the editor still holds, to go back to on Cancel;
         /// `None` for an unsaved one.
         back: Option<String>,
+        /// Which read of Options+ this import is showing or waiting for.
+        attempt: u64,
     },
 }
 
@@ -121,6 +123,8 @@ pub struct MacrosView {
     editor: Entity<MacroEditor>,
     /// Changed only by [`Self::set_mode`].
     mode: Mode,
+    /// How many imports have been started; the latest is the current one.
+    import_attempts: u64,
     appearance_obs: Option<Subscription>,
     #[expect(dead_code, reason = "held to repaint when the config changes")]
     state_obs: Subscription,
@@ -146,6 +150,7 @@ impl MacrosView {
             name,
             editor,
             mode: Mode::New { error: None },
+            import_attempts: 0,
             appearance_obs: None,
             state_obs,
         };
@@ -295,7 +300,11 @@ impl MacrosView {
             return;
         }
         let mode = match std::mem::replace(&mut self.mode, Mode::New { error: None }) {
-            Mode::Import { panel, .. } => Mode::Import { panel, back: None },
+            Mode::Import { panel, attempt, .. } => Mode::Import {
+                panel,
+                back: None,
+                attempt,
+            },
             Mode::New { .. } | Mode::Editing { .. } | Mode::ConfirmDelete { .. } => {
                 Mode::New { error: None }
             }

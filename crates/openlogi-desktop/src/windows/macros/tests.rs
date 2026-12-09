@@ -349,6 +349,64 @@ fn an_import_shows_loading_until_the_read_returns(cx: &mut TestAppContext) {
     assert_eq!(selected(&view, visual).as_deref(), Some("Greet"));
 }
 
+/// The names of the Smart Actions the import panel lists.
+fn listed(view: &Entity<MacrosView>, visual: &mut VisualTestContext) -> Vec<String> {
+    view.read_with(visual, |view, _| match &view.mode {
+        Mode::Import {
+            panel: import::ImportPanel::Found(rows),
+            ..
+        } => rows.iter().map(|row| row.label().to_string()).collect(),
+        _ => Vec::new(),
+    })
+}
+
+/// An import cancelled and started again shows the second read's result,
+/// whichever order the two reads finish in: the first read's reply belongs
+/// to an attempt nobody is waiting for any more.
+#[gpui::test]
+fn cancelled_import_cannot_complete_a_new_attempt(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, visual) = open_window(cx, config());
+
+    // Two reads are out at once; neither has run yet.
+    visual.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.begin_import(|| Ok(vec![smart_action("First", "tap F")]), cx);
+            view.cancel_import(cx);
+            view.begin_import(|| Ok(vec![smart_action("Second", "tap S")]), cx);
+        });
+    });
+    draw(visual);
+    assert!(visual.debug_bounds("macros-import-loading").is_some());
+
+    visual.run_until_parked();
+    draw(visual);
+    assert_eq!(listed(&view, visual), ["Second"]);
+
+    // The same when the old reply is the last to arrive.
+    visual.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            let stale = view.import_attempts;
+            view.begin_import(|| Ok(vec![smart_action("Third", "tap T")]), cx);
+            view.deliver_import(stale, Ok(vec![smart_action("Stale", "tap X")]), cx);
+        });
+    });
+    assert!(
+        listed(&view, visual).is_empty(),
+        "still waiting for the new read"
+    );
+    visual.run_until_parked();
+    draw(visual);
+    assert_eq!(listed(&view, visual), ["Third"]);
+    visual.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.deliver_import(1, Ok(vec![smart_action("Stale", "tap X")]), cx);
+        });
+    });
+    assert_eq!(listed(&view, visual), ["Third"]);
+}
+
 /// The import panel ticks what can be imported, leaves out what is unticked,
 /// and never replaces a macro the library already holds.
 #[gpui::test]

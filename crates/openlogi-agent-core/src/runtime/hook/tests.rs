@@ -1460,8 +1460,38 @@ fn a_wheel_bound_to_its_own_scroll_or_to_a_held_action_scrolls_natively() {
     queued.try_recv().expect_err("nothing else queued");
 }
 
-/// A full action queue drops the rest of a burst instead of blocking the
-/// hook, and the turn stays swallowed.
+/// With the action queue already full, a bound turn queues nothing, so it
+/// is passed through as a scroll instead of vanishing.
+#[test]
+fn wheel_queue_failure_passes_through() {
+    let hooks = wheel_maps([(
+        ButtonId::WheelScrollDown,
+        Binding::Single(Action::VolumeDown),
+    )]);
+    let (actions, queued) = mpsc::sync_channel(1);
+    WHEEL_NOTCHES.with_borrow_mut(wheel::WheelNotches::clear);
+    let turn = |ticks: f64| {
+        handle_wheel_turn(
+            ScrollDelta::wheel_ticks(0.0, ticks),
+            &hooks,
+            &actions,
+            || None,
+            Instant::now(),
+        )
+    };
+
+    assert_eq!(turn(-1.0), Some(EventDisposition::Suppress));
+    // The queue now holds that action and has no room for another.
+    assert_eq!(turn(-1.0), None, "nothing queued: the turn scrolls");
+    assert_eq!(turn(-3.0), None);
+    assert_eq!(queued.try_iter().count(), 1);
+    // Room again: the next notch fires and is swallowed.
+    assert_eq!(turn(-1.0), Some(EventDisposition::Suppress));
+    assert_eq!(queued.try_iter().count(), 1);
+}
+
+/// A burst that fills the action queue drops the notches that do not fit
+/// instead of blocking the hook; the turn fired, so it stays swallowed.
 #[test]
 fn a_wheel_burst_never_blocks_on_a_full_action_queue() {
     let hooks = wheel_maps([(

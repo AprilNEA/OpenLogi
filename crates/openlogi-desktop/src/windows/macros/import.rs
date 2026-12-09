@@ -8,6 +8,7 @@ use gpui::{
 use gpui_kit::component::{
     Disableable as _, Icon, IconName, Selectable as _, button::ButtonVariants as _, h_flex, v_flex,
 };
+use openlogi_core::binding::KeyMacro;
 use openlogi_core::config::MacroLibraryError;
 
 use super::{MacrosView, Mode, library_error_text};
@@ -16,33 +17,92 @@ use crate::state::{AppState, MacroCommitError};
 use crate::ui::components::{MenuRow, control_button};
 use crate::ui::theme::{Palette, Typography as _};
 
+/// What can be done with one Smart Action. Exactly one of these holds, so a
+/// row that cannot be imported can never be ticked, and one the library
+/// refused cannot be offered again.
+enum RowState {
+    /// It converts to a macro, and is ticked for import or not.
+    Ready { key_macro: KeyMacro, chosen: bool },
+    /// It has no macro to import.
+    Unusable(Unusable),
+    /// It converted, and the library refused it when the import was tried.
+    Refused(MacroLibraryError),
+}
+
 /// One Smart Action in the panel.
 pub(super) struct Row {
-    action: SmartAction,
-    /// Ticked for import. Always false for one that cannot be imported.
-    chosen: bool,
-    /// Why the library refused it when the import was tried.
-    refused: Option<MacroLibraryError>,
+    /// The name Options+ shows for it; may be empty.
+    name: String,
+    /// Kinds of step the import leaves out.
+    skipped: Vec<String>,
+    /// Changed only by [`Self::toggle`] and [`Self::refuse`].
+    state: RowState,
 }
 
 impl Row {
-    fn importable(&self) -> bool {
-        self.action.outcome.is_ok() && self.refused.is_none()
+    /// A row for `action`, ticked when it can be imported.
+    fn new(action: SmartAction) -> Self {
+        Self {
+            name: action.name,
+            skipped: action.skipped,
+            state: match action.outcome {
+                Ok(key_macro) => RowState::Ready {
+                    key_macro,
+                    chosen: true,
+                },
+                Err(reason) => RowState::Unusable(reason),
+            },
+        }
     }
 
-    #[cfg(test)]
+    /// Tick or untick the row. Only a row that can be imported has a tick.
+    fn toggle(&mut self) {
+        if let RowState::Ready { chosen, .. } = &mut self.state {
+            *chosen = !*chosen;
+        }
+    }
+
+    /// Record that the library refused the row's macro. Only a row that was
+    /// offered for import can have been refused.
+    fn refuse(&mut self, error: MacroLibraryError) {
+        if matches!(self.state, RowState::Ready { .. }) {
+            self.state = RowState::Refused(error);
+        }
+    }
+
+    /// The macro to import, when the row is ticked.
+    fn chosen_macro(&self) -> Option<&KeyMacro> {
+        match &self.state {
+            RowState::Ready {
+                key_macro,
+                chosen: true,
+            } => Some(key_macro),
+            RowState::Ready { chosen: false, .. }
+            | RowState::Unusable(_)
+            | RowState::Refused(_) => None,
+        }
+    }
+
     pub(super) fn is_chosen(&self) -> bool {
-        self.chosen
+        self.chosen_macro().is_some()
     }
 
     #[cfg(test)]
     pub(super) fn refusal(&self) -> Option<&MacroLibraryError> {
-        self.refused.as_ref()
+        match &self.state {
+            RowState::Refused(error) => Some(error),
+            RowState::Ready { .. } | RowState::Unusable(_) => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn label(&self) -> &str {
+        &self.name
     }
 
     /// The name the Smart Action is imported under.
     fn name(&self) -> SharedString {
-        match self.action.name.as_str() {
+        match self.name.as_str() {
             "" => tr!("macros.import_unnamed"),
             name => name.to_string().into(),
         }
@@ -61,7 +121,7 @@ pub(super) enum ImportPanel {
 impl ImportPanel {
     fn chosen(&self) -> usize {
         match self {
-            Self::Found(rows) => rows.iter().filter(|row| row.chosen).count(),
+            Self::Found(rows) => rows.iter().filter(|row| row.is_chosen()).count(),
             Self::Loading | Self::Failed(_) => 0,
         }
     }
@@ -71,62 +131,83 @@ impl MacrosView {
     /// Open the import panel and read Options+ with `read` on a background
     /// thread: copying and parsing its library can take a while, and the
     /// window must stay responsive meanwhile.
+    ///
+    /// Each call is a new attempt. The read carries its attempt's number,
+    /// and its result is shown only while that attempt is still the one the
+    /// panel is waiting for.
     pub(super) fn begin_import(
         &mut self,
         read: impl FnOnce() -> Result<Vec<SmartAction>, ReadError> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         let back = self.mode.saved().map(str::to_string);
+        self.import_attempts += 1;
+        let attempt = self.import_attempts;
         self.set_mode(
             Mode::Import {
                 panel: ImportPanel::Loading,
                 back,
+                attempt,
             },
             cx,
         );
         cx.spawn(async move |this, cx| {
-            // Errors are worded on the background thread's side of the
-            // boundary only as far as their kind; the text is made here.
             let found = cx.background_executor().spawn(async move { read() }).await;
-            this.update(cx, |this, cx| this.import_loaded(found, cx))
+            this.update(cx, |this, cx| this.import_loaded(attempt, found, cx))
                 .ok();
         })
         .detach();
     }
 
-    /// Show what reading Options+ returned, unless the import was cancelled
-    /// meanwhile. Every Smart Action that can be imported starts ticked.
+    /// Show what the read for `attempt` returned. A result is dropped when
+    /// the panel is no longer waiting for that attempt: the import was
+    /// cancelled, or cancelled and started again, in which case the newer
+    /// read's result is the one to show.
     fn import_loaded(
         &mut self,
+        attempt: u64,
         found: Result<Vec<SmartAction>, ReadError>,
         cx: &mut Context<Self>,
     ) {
         let Mode::Import {
             panel: ImportPanel::Loading,
             back,
+            attempt: waiting_for,
         } = &self.mode
         else {
             return;
         };
+        if *waiting_for != attempt {
+            return;
+        }
         let back = back.clone();
         let panel = match found {
-            Ok(actions) => ImportPanel::Found(
-                actions
-                    .into_iter()
-                    .map(|action| Row {
-                        chosen: action.outcome.is_ok(),
-                        action,
-                        refused: None,
-                    })
-                    .collect(),
-            ),
+            Ok(actions) => ImportPanel::Found(actions.into_iter().map(Row::new).collect()),
             Err(ReadError::NotFound) => ImportPanel::Failed(tr!("macros.import_not_found")),
             Err(error) => ImportPanel::Failed(tr!(
                 "macros.import_failed",
                 reason => error.to_string()
             )),
         };
-        self.set_mode(Mode::Import { panel, back }, cx);
+        self.set_mode(
+            Mode::Import {
+                panel,
+                back,
+                attempt,
+            },
+            cx,
+        );
+    }
+
+    /// Deliver a read's result as the background task would.
+    #[cfg(test)]
+    pub(super) fn deliver_import(
+        &mut self,
+        attempt: u64,
+        found: Result<Vec<SmartAction>, ReadError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.import_loaded(attempt, found, cx);
     }
 
     fn toggle_import_row(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -135,15 +216,14 @@ impl MacrosView {
             ..
         } = &mut self.mode
             && let Some(row) = rows.get_mut(index)
-            && row.importable()
         {
-            row.chosen = !row.chosen;
+            row.toggle();
             cx.notify();
         }
     }
 
     /// Leave the import and go back to the macro the editor holds.
-    fn cancel_import(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn cancel_import(&mut self, cx: &mut Context<Self>) {
         if let Mode::Import { back, .. } = &self.mode {
             let back = back.clone();
             self.set_mode(Mode::editing(back), cx);
@@ -153,32 +233,27 @@ impl MacrosView {
     /// Add the ticked Smart Actions to the library.
     ///
     /// When all of them land, the first is shown. Any the library refused
-    /// stay in the panel, unticked, each with the reason; a write that
-    /// failed leaves the panel as it was with the failure said.
+    /// stay in the panel, each with the reason; a write that failed leaves
+    /// the panel open with the failure said.
     fn import_chosen(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let Mode::Import {
             panel: ImportPanel::Found(rows),
             back,
+            attempt,
         } = &self.mode
         else {
             return;
         };
-        let back = back.clone();
-        // The position of each requested macro among the panel's rows.
-        let requested: Vec<usize> = rows
+        let (back, attempt) = (back.clone(), *attempt);
+        // Each requested macro with its position among the panel's rows.
+        let (requested, macros): (Vec<usize>, Vec<_>) = rows
             .iter()
             .enumerate()
-            .filter(|(_, row)| row.chosen)
-            .map(|(index, _)| index)
-            .collect();
-        let macros: Vec<_> = requested
-            .iter()
-            .filter_map(|&index| {
-                let row = &rows[index];
-                let key_macro = row.action.outcome.as_ref().ok()?.clone();
-                Some((row.name().to_string(), key_macro))
+            .filter_map(|(index, row)| {
+                let key_macro = row.chosen_macro()?.clone();
+                Some((index, (row.name().to_string(), key_macro)))
             })
-            .collect();
+            .unzip();
         if macros.is_empty() {
             return;
         }
@@ -191,7 +266,14 @@ impl MacrosView {
             Ok(imported) => imported,
             Err(MacroCommitError::NotWritten | MacroCommitError::Refused(_)) => {
                 let panel = ImportPanel::Failed(tr!("macros.error_not_written"));
-                self.set_mode(Mode::Import { panel, back }, cx);
+                self.set_mode(
+                    Mode::Import {
+                        panel,
+                        back,
+                        attempt,
+                    },
+                    cx,
+                );
                 return;
             }
         };
@@ -218,13 +300,18 @@ impl MacrosView {
             .enumerate()
             .filter_map(|(index, mut row)| {
                 let at = refused.iter().position(|(refused, _)| *refused == index)?;
-                row.refused = Some(refused.swap_remove(at).1);
-                row.chosen = false;
+                row.refuse(refused.swap_remove(at).1);
                 Some(row)
             })
             .collect();
-        let panel = ImportPanel::Found(rows);
-        self.set_mode(Mode::Import { panel, back }, cx);
+        self.set_mode(
+            Mode::Import {
+                panel: ImportPanel::Found(rows),
+                back,
+                attempt,
+            },
+            cx,
+        );
     }
 }
 
@@ -240,19 +327,17 @@ fn unusable_text(reason: &Unusable) -> SharedString {
 
 /// The line under a Smart Action's name: what the import makes of it.
 fn outcome_text(row: &Row) -> SharedString {
-    if let Some(refused) = &row.refused {
-        return tr!(
-            "macros.import_refused",
-            reason => library_error_text(refused).to_string()
-        );
-    }
-    match &row.action.outcome {
-        Ok(key_macro) => tr!(
+    match &row.state {
+        RowState::Ready { key_macro, .. } => tr!(
             "macros.import_summary",
             steps => key_macro.step_count().to_string(),
             duration => key_macro.timeline().duration().as_millis().to_string()
         ),
-        Err(reason) => unusable_text(reason),
+        RowState::Unusable(reason) => unusable_text(reason),
+        RowState::Refused(error) => tr!(
+            "macros.import_refused",
+            reason => library_error_text(error).to_string()
+        ),
     }
 }
 
@@ -348,17 +433,19 @@ fn import_row(
     view: &gpui::Entity<MacrosView>,
     pal: Palette,
 ) -> impl IntoElement {
-    let usable = row.importable();
-    let left_out = (!row.action.skipped.is_empty()).then(|| {
+    let usable = matches!(row.state, RowState::Ready { .. });
+    let refused = matches!(row.state, RowState::Refused(_));
+    let chosen = row.is_chosen();
+    let left_out = (!row.skipped.is_empty()).then(|| {
         tr!(
             "macros.import_left_out",
-            kinds => row.action.skipped.join(", ")
+            kinds => row.skipped.join(", ")
         )
     });
     let view = view.clone();
     MenuRow::new(("macros-import-row", index))
         .debug_selector(move || format!("macros-import-row-{index}"))
-        .selected(row.chosen)
+        .selected(chosen)
         .child(
             v_flex()
                 .min_w_0()
@@ -371,7 +458,7 @@ fn import_row(
                 .child(
                     div()
                         .text_caption()
-                        .text_color(if row.refused.is_some() {
+                        .text_color(if refused {
                             pal.text_danger
                         } else {
                             pal.text_muted
@@ -385,7 +472,7 @@ fn import_row(
                         .child(left_out)
                 })),
         )
-        .when(row.chosen, |menu_row| {
+        .when(chosen, |menu_row| {
             menu_row.child(
                 div().flex_none().size_3().child(
                     Icon::new(IconName::Check)
@@ -397,4 +484,60 @@ fn import_row(
         .on_click(move |_, _, cx| {
             view.update(cx, |this, cx| this.toggle_import_row(index, cx));
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn usable() -> Row {
+        Row::new(SmartAction {
+            name: "Keys".into(),
+            outcome: Ok("tap A".parse().expect("valid macro")),
+            skipped: Vec::new(),
+        })
+    }
+
+    fn unusable() -> Row {
+        Row::new(SmartAction {
+            name: "Launcher".into(),
+            outcome: Err(Unusable::NoKeys),
+            skipped: vec!["OPEN_WEB_PAGE".into()],
+        })
+    }
+
+    #[test]
+    fn a_usable_row_starts_ticked_and_toggles() {
+        let mut row = usable();
+        assert!(row.is_chosen());
+        row.toggle();
+        assert!(!row.is_chosen());
+        assert!(row.chosen_macro().is_none());
+        row.toggle();
+        assert!(row.is_chosen());
+    }
+
+    #[test]
+    fn import_row_rejects_selection_after_refusal() {
+        let mut row = usable();
+        row.refuse(MacroLibraryError::NameTooLong);
+        assert_eq!(row.refusal(), Some(&MacroLibraryError::NameTooLong));
+        assert!(!row.is_chosen());
+        row.toggle();
+        assert!(!row.is_chosen(), "a refused row cannot be ticked again");
+        // A second refusal does not replace the first reason.
+        row.refuse(MacroLibraryError::EmptyName);
+        assert_eq!(row.refusal(), Some(&MacroLibraryError::NameTooLong));
+    }
+
+    #[test]
+    fn an_unusable_row_rejects_selection_and_refusal() {
+        let mut row = unusable();
+        assert!(!row.is_chosen());
+        row.toggle();
+        assert!(!row.is_chosen());
+        row.refuse(MacroLibraryError::NameTooLong);
+        assert_eq!(row.refusal(), None);
+        assert!(matches!(row.state, RowState::Unusable(Unusable::NoKeys)));
+    }
 }

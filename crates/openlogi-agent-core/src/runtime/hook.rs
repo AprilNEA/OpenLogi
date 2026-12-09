@@ -675,8 +675,9 @@ fn handle_moved(
 /// Fire the action a main-wheel turn is bound to, once per notch, without
 /// blocking the hook callback.
 ///
-/// `None` when the wheel scrolls natively in that direction, so the caller
-/// goes on to the ordinary scroll path. A bound direction swallows every
+/// `None` when the wheel scrolls natively in that direction, or when the
+/// action queue is full and nothing could be queued, so the caller goes on
+/// to the ordinary scroll path. A bound direction swallows every
 /// event of the turn, including the ones that only add up towards the next
 /// notch: letting those through would scroll the page between actions.
 fn handle_wheel_turn(
@@ -706,20 +707,26 @@ fn handle_wheel_turn(
         return None;
     };
     let notches = WHEEL_NOTCHES.with_borrow_mut(|notches| notches.advance(button, ticks, now));
-    if notches > 0 {
-        let target = ActionDispatchTarget::for_pointer(pointer, capture_safari_pid);
-        for _ in 0..notches {
-            if !try_queue_action(
+    if notches == 0 {
+        // Part of a notch: swallowed, to count towards the next action.
+        return Some(EventDisposition::Suppress);
+    }
+    let target = ActionDispatchTarget::for_pointer(pointer, capture_safari_pid);
+    let queued = (0..notches)
+        .take_while(|_| {
+            try_queue_action(
                 action_tx,
                 action.clone(),
                 target,
                 PressControl::Button(button),
-            ) {
-                break;
-            }
-        }
-    }
-    Some(EventDisposition::Suppress)
+            )
+        })
+        .count();
+    // With the queue full and nothing queued, the turn did nothing: let it
+    // through as a scroll rather than lose the physical input. Once one
+    // action is queued the turn has had its effect, and a burst's remaining
+    // notches are dropped.
+    (queued > 0).then_some(EventDisposition::Suppress)
 }
 
 /// Remap one function-key edge without blocking the hook callback.
