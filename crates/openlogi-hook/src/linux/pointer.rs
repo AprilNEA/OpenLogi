@@ -118,44 +118,77 @@ pub(crate) fn pointer_context() -> Option<PointerContext> {
 /// Resolve the topmost client window in `clients` (ordered bottom-to-top, as
 /// `_NET_CLIENT_LIST_STACKING` returns) whose ancestor directly under `root` is
 /// `pointer_child`. Uses wavefront-pipelined `query_tree` batches so reparented
-/// windows resolve in O(frame depth) X11 round trips instead of O(windows × depth).
+/// windows resolve in O(frame depth) X11 round trips instead of O(windows × depth),
+/// while never accepting a lower match before higher clients finish walking.
 fn find_client_under_root_child(
     conn: &RustConnection,
     root: Window,
     pointer_child: Window,
     clients: Vec<Window>,
 ) -> Result<Option<Window>, QueryError> {
+    resolve_client_under_root_child(root, pointer_child, clients, |pending| {
+        let mut cookies = Vec::with_capacity(pending.len());
+        for &(idx, ancestor) in pending {
+            let cookie = conn
+                .query_tree(ancestor)
+                .map_err(|_| QueryError::Connection)?;
+            cookies.push((idx, cookie));
+        }
+        let mut parents = Vec::with_capacity(cookies.len());
+        for (idx, cookie) in cookies {
+            let parent = reply_or_connection_error(cookie.reply())?.map(|tree| tree.parent);
+            parents.push((idx, parent));
+        }
+        Ok(parents)
+    })
+}
+
+fn resolve_client_under_root_child(
+    root: Window,
+    pointer_child: Window,
+    clients: Vec<Window>,
+    mut query_parents: impl FnMut(
+        &[(usize, Window)],
+    ) -> Result<Vec<(usize, Option<Window>)>, QueryError>,
+) -> Result<Option<Window>, QueryError> {
     let clients_rev: Vec<Window> = clients.into_iter().rev().collect();
     let mut ancestors = clients_rev.clone();
+    // Lowest index in `clients_rev` (highest in stacking order) confirmed to
+    // reach `pointer_child` under `root`. No window at or below `best_match`
+    // can beat it, so subsequent waves only walk strictly higher indices.
+    let mut best_match: Option<usize> = None;
+
     for _ in 0..32 {
-        if let Some(pos) = ancestors
-            .iter()
-            .position(|&ancestor| ancestor == pointer_child)
-        {
-            return Ok(Some(clients_rev[pos]));
-        }
-        let mut cookies = Vec::new();
-        for (idx, &ancestor) in ancestors.iter().enumerate() {
-            if ancestor != x11rb::NONE {
-                let cookie = conn
-                    .query_tree(ancestor)
-                    .map_err(|_| QueryError::Connection)?;
-                cookies.push((idx, cookie));
+        let search_limit = best_match.unwrap_or(ancestors.len());
+        for (idx, ancestor) in ancestors[..search_limit].iter_mut().enumerate() {
+            if *ancestor == pointer_child {
+                best_match = Some(idx);
+                *ancestor = x11rb::NONE;
+                break;
             }
         }
-        if cookies.is_empty() {
-            return Ok(None);
+
+        let limit = best_match.unwrap_or(ancestors.len());
+        let pending: Vec<(usize, Window)> = ancestors[..limit]
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &ancestor)| (ancestor != x11rb::NONE).then_some((idx, ancestor)))
+            .collect();
+        if pending.is_empty() {
+            return Ok(best_match.map(|idx| clients_rev[idx]));
         }
-        for (idx, cookie) in cookies {
-            match reply_or_connection_error(cookie.reply())? {
-                Some(tree) if tree.parent != root && tree.parent != x11rb::NONE => {
-                    ancestors[idx] = tree.parent;
+
+        for (idx, parent) in query_parents(&pending)? {
+            match parent {
+                Some(parent) if parent != root && parent != x11rb::NONE => {
+                    ancestors[idx] = parent;
                 }
                 _ => ancestors[idx] = x11rb::NONE,
             }
         }
     }
-    Ok(None)
+
+    Ok(best_match.map(|idx| clients_rev[idx]))
 }
 
 fn context_on_session(
@@ -303,6 +336,62 @@ mod tests {
 
     use super::*;
     use crate::linux::xvfb::XServer;
+
+    #[test]
+    fn x11_stacking_beats_ancestor_depth() {
+        const ROOT: Window = 1;
+        const FRAME: Window = 10;
+        const WRAPPER: Window = 11;
+        const TOP: Window = 12;
+        const LOWER: Window = 13;
+        const OTHER_FRAME: Window = 20;
+        const OTHER_WRAPPER: Window = 21;
+        const BOTTOM: Window = 22;
+        const UNRELATED_TOP: Window = 23;
+
+        let parent_of = |window: Window| match window {
+            TOP => Some(WRAPPER),
+            WRAPPER | LOWER => Some(FRAME),
+            BOTTOM => Some(OTHER_WRAPPER),
+            OTHER_WRAPPER | UNRELATED_TOP => Some(OTHER_FRAME),
+            FRAME | OTHER_FRAME => Some(ROOT),
+            _ => None,
+        };
+
+        // Shared frame: `top -> wrapper -> frame`, `lower -> frame`. Even though
+        // `lower` reaches `frame` in wave 1 and `top` needs wave 2, stacking order
+        // must choose `top`, and `bottom` below `lower` must be pruned after wave 1.
+        let mut waves: Vec<Vec<Window>> = Vec::new();
+        let winner =
+            resolve_client_under_root_child(ROOT, FRAME, vec![BOTTOM, LOWER, TOP], |pending| {
+                waves.push(pending.iter().map(|&(_, window)| window).collect());
+                Ok(pending
+                    .iter()
+                    .map(|&(idx, window)| (idx, parent_of(window)))
+                    .collect())
+            })
+            .ok()
+            .flatten();
+        assert_eq!(winner, Some(TOP));
+        assert_eq!(
+            waves,
+            vec![vec![TOP, LOWER, BOTTOM], vec![WRAPPER]],
+            "wave 2 must walk only clients stacked above the confirmed lower match"
+        );
+
+        // When the higher client does not belong to `frame`, the confirmed lower
+        // match wins once the higher client reaches `root`.
+        let fallback =
+            resolve_client_under_root_child(ROOT, FRAME, vec![LOWER, UNRELATED_TOP], |pending| {
+                Ok(pending
+                    .iter()
+                    .map(|&(idx, window)| (idx, parent_of(window)))
+                    .collect())
+            })
+            .ok()
+            .flatten();
+        assert_eq!(fallback, Some(LOWER));
+    }
 
     #[test]
     #[ignore = "requires Xvfb; starts its own isolated X server, never uses DISPLAY"]
