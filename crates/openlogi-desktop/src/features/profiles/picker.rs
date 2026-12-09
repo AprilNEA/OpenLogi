@@ -169,6 +169,82 @@ fn add_app_content(
         .when(show_applications && no_matches, |card| {
             card.child(catalog_message(tr!("profiles.no_applications_found"), pal))
         })
+        // An application is identified by its executable path on Windows
+        // only; elsewhere a file on disk does not name one.
+        .when(cfg!(target_os = "windows"), |card| {
+            card.child(div().pt_1().w_full().child(divider(pal)))
+                .child(browse_row(id_base, actions.clone(), pal, popover))
+        })
+}
+
+/// The row that opens the system file dialog, for an application the lists
+/// above do not hold: a portable tool, a game, a build of one's own.
+fn browse_row(
+    id_base: &'static str,
+    actions: ProfileScopeActions,
+    pal: Palette,
+    popover: WeakEntity<PopoverState>,
+) -> impl IntoElement {
+    MenuRow::new(format!("{id_base}:browse-application"))
+        .debug_selector(|| "browse-application".into())
+        .role(Role::MenuItem)
+        .child(
+            h_flex()
+                .min_w_0()
+                .items_center()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .w(px(ROW_ICON_EDGE))
+                        .flex_none()
+                        .justify_center()
+                        .child(Icon::new(IconName::FolderOpen).size_4()),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_body()
+                        .text_color(pal.text_primary)
+                        .child(tr!("profiles.browse_for_application")),
+                ),
+        )
+        .on_click(move |_event, window, cx| {
+            if let Some(popover) = popover.upgrade() {
+                popover.update(cx, |state, cx| state.dismiss(window, cx));
+            }
+            let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(tr!("profiles.browse_for_application_prompt")),
+            });
+            let actions = actions.clone();
+            cx.spawn(async move |cx| {
+                // Cancelling the dialog, or a failure to open it, adds nothing.
+                let Ok(Ok(Some(paths))) = chosen.await else {
+                    return;
+                };
+                let Some(app) = paths.first().and_then(|path| executable_identifier(path)) else {
+                    return;
+                };
+                cx.update(|cx| actions.select(Some(app), cx));
+            })
+            .detach();
+        })
+}
+
+/// The application identifier of the executable at `path`: the form Windows
+/// reports for a foreground application, its full path in lower case. `None`
+/// for a file that is not an `.exe`, which can never be in the foreground.
+fn executable_identifier(path: &std::path::Path) -> Option<String> {
+    let is_executable = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+    let path = path.to_str()?;
+    // The dialog can return an extended-length path; the foreground lookup
+    // never does.
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    is_executable.then(|| path.replace('/', r"\").to_lowercase())
 }
 
 /// The scrollable catalog body: a `uniform_list` capped at six rows, with a
@@ -349,7 +425,7 @@ mod tests {
     use gpui_kit::component::button::Button;
     use gpui_kit::component::popover::Popover;
 
-    use super::APP_ROW_H;
+    use super::{APP_ROW_H, executable_identifier};
     use crate::features::binding_editor::compact_panel;
     use crate::ui::components::MenuRow;
     use crate::ui::theme;
@@ -443,5 +519,24 @@ mod tests {
             Some(0),
             "after scrolling a different row sits under the cursor"
         );
+    }
+
+    #[test]
+    fn a_chosen_executable_is_keyed_like_a_foreground_application() {
+        use std::path::Path;
+        assert_eq!(
+            executable_identifier(Path::new(r"D:\Games\Tool\My Tool.EXE")).as_deref(),
+            Some(r"d:\games\tool\my tool.exe")
+        );
+        assert_eq!(
+            executable_identifier(Path::new(r"\\?\C:\Apps\Run.exe")).as_deref(),
+            Some(r"c:\apps\run.exe")
+        );
+        assert_eq!(
+            executable_identifier(Path::new("C:/Apps/run.exe")).as_deref(),
+            Some(r"c:\apps\run.exe")
+        );
+        assert_eq!(executable_identifier(Path::new(r"C:\Apps\notes.txt")), None);
+        assert_eq!(executable_identifier(Path::new(r"C:\Apps\run")), None);
     }
 }
