@@ -10,6 +10,10 @@
 //! tap's watchdogs. There is nothing to suppress: macOS drops these keys
 //! anyway. It needs Input Monitoring, which it checks and never prompts for;
 //! the agent owns that prompt. Without the grant the tap runs as usual.
+//!
+//! IOKit keeps reporting while Secure Event Input hides keys from the tap, so
+//! the listener drops a press then itself: a bound key stays as silent as the
+//! tap's keys while a password is typed.
 
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -57,12 +61,20 @@ struct KeyEdges {
 
 impl KeyEdges {
     /// The keycode and press state `(page, usage, value)` changes, if any.
-    fn observe(&mut self, page: u32, usage: u32, value: isize) -> Option<(u16, bool)> {
+    /// `secure` is asked only for a press: one made under Secure Event Input
+    /// is dropped, so its release is never delivered either.
+    fn observe(
+        &mut self,
+        page: u32,
+        usage: u32,
+        value: isize,
+        secure: impl FnOnce() -> bool,
+    ) -> Option<(u16, bool)> {
         if page != KEYBOARD_PAGE || usage != u32::from(FunctionKey::F21.hid_usage()) {
             return None;
         }
         let pressed = value != 0;
-        if pressed == self.f21_held {
+        if pressed == self.f21_held || (pressed && secure()) {
             return None;
         }
         self.f21_held = pressed;
@@ -104,6 +116,7 @@ unsafe extern "C-unwind" fn on_value(
         element.usage_page(),
         element.usage(),
         value.integer_value(),
+        super::secure_input_enabled,
     );
     if let Some(edge) = edge {
         listener.deliver(edge);
@@ -245,15 +258,20 @@ mod tests {
     const F21: u16 = FunctionKey::F21.keycode();
     const F21_USAGE: u32 = FunctionKey::F21.hid_usage() as u32;
 
+    /// A value read while Secure Event Input is off.
+    fn observe(edges: &mut KeyEdges, page: u32, usage: u32, value: isize) -> Option<(u16, bool)> {
+        edges.observe(page, usage, value, || false)
+    }
+
     #[test]
     fn a_press_and_release_give_one_edge_each() {
         let mut edges = KeyEdges::default();
         assert_eq!(
-            edges.observe(KEYBOARD_PAGE, F21_USAGE, 1),
+            observe(&mut edges, KEYBOARD_PAGE, F21_USAGE, 1),
             Some((F21, true))
         );
         assert_eq!(
-            edges.observe(KEYBOARD_PAGE, F21_USAGE, 0),
+            observe(&mut edges, KEYBOARD_PAGE, F21_USAGE, 0),
             Some((F21, false))
         );
     }
@@ -261,21 +279,21 @@ mod tests {
     #[test]
     fn a_repeated_value_is_not_a_second_press() {
         let mut edges = KeyEdges::default();
-        edges.observe(KEYBOARD_PAGE, F21_USAGE, 1);
-        assert_eq!(edges.observe(KEYBOARD_PAGE, F21_USAGE, 1), None);
-        edges.observe(KEYBOARD_PAGE, F21_USAGE, 0);
-        assert_eq!(edges.observe(KEYBOARD_PAGE, F21_USAGE, 0), None);
+        observe(&mut edges, KEYBOARD_PAGE, F21_USAGE, 1);
+        assert_eq!(observe(&mut edges, KEYBOARD_PAGE, F21_USAGE, 1), None);
+        observe(&mut edges, KEYBOARD_PAGE, F21_USAGE, 0);
+        assert_eq!(observe(&mut edges, KEYBOARD_PAGE, F21_USAGE, 0), None);
     }
 
     #[test]
     fn removing_a_keyboard_releases_a_held_key_once() {
         let mut edges = KeyEdges::default();
-        edges.observe(KEYBOARD_PAGE, F21_USAGE, 1);
+        observe(&mut edges, KEYBOARD_PAGE, F21_USAGE, 1);
         assert_eq!(edges.device_removed(), Some((F21, false)));
         assert_eq!(edges.device_removed(), None);
         // The next press after a reconnect is a real press.
         assert_eq!(
-            edges.observe(KEYBOARD_PAGE, F21_USAGE, 1),
+            observe(&mut edges, KEYBOARD_PAGE, F21_USAGE, 1),
             Some((F21, true))
         );
     }
@@ -287,21 +305,49 @@ mod tests {
 
     #[test]
     fn a_release_with_no_press_is_ignored() {
-        assert_eq!(
-            KeyEdges::default().observe(KEYBOARD_PAGE, F21_USAGE, 0),
-            None
-        );
+        let mut edges = KeyEdges::default();
+        assert_eq!(observe(&mut edges, KEYBOARD_PAGE, F21_USAGE, 0), None);
     }
 
     #[test]
     fn other_keys_and_pages_are_ignored() {
         let mut edges = KeyEdges::default();
         // F20, which the tap already reports.
-        assert_eq!(
-            edges.observe(KEYBOARD_PAGE, u32::from(FunctionKey::F20.hid_usage()), 1),
-            None
-        );
+        let f20 = u32::from(FunctionKey::F20.hid_usage());
+        assert_eq!(observe(&mut edges, KEYBOARD_PAGE, f20, 1), None);
         // The same usage number on the consumer page.
-        assert_eq!(edges.observe(0x0C, F21_USAGE, 1), None);
+        assert_eq!(observe(&mut edges, 0x0C, F21_USAGE, 1), None);
+    }
+
+    #[test]
+    fn a_press_under_secure_input_is_dropped_with_its_release() {
+        let mut edges = KeyEdges::default();
+        assert_eq!(edges.observe(KEYBOARD_PAGE, F21_USAGE, 1, || true), None);
+        // Secure input ended while the key was down: no orphan release.
+        assert_eq!(observe(&mut edges, KEYBOARD_PAGE, F21_USAGE, 0), None);
+        assert_eq!(edges.device_removed(), None);
+    }
+
+    #[test]
+    fn a_key_pressed_before_secure_input_still_releases() {
+        let mut edges = KeyEdges::default();
+        observe(&mut edges, KEYBOARD_PAGE, F21_USAGE, 1);
+        assert_eq!(
+            edges.observe(KEYBOARD_PAGE, F21_USAGE, 0, || true),
+            Some((F21, false))
+        );
+    }
+
+    #[test]
+    fn secure_input_is_read_only_for_a_press() {
+        let mut edges = KeyEdges::default();
+        let unread = || -> bool { panic!("read for a value that is not a press") };
+        // Other keys, which reach this callback on every keystroke.
+        let f20 = u32::from(FunctionKey::F20.hid_usage());
+        edges.observe(KEYBOARD_PAGE, f20, 1, unread);
+        edges.observe(KEYBOARD_PAGE, F21_USAGE, 0, unread);
+        observe(&mut edges, KEYBOARD_PAGE, F21_USAGE, 1);
+        edges.observe(KEYBOARD_PAGE, F21_USAGE, 1, unread);
+        edges.observe(KEYBOARD_PAGE, F21_USAGE, 0, unread);
     }
 }
