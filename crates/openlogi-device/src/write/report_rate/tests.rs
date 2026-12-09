@@ -2,6 +2,7 @@
 
 use std::assert_matches;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use super::*;
 use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
@@ -188,6 +189,14 @@ async fn mouse_channel(mouse: &Arc<Mutex<Mouse>>, route: DeviceRoute) -> SharedC
     SharedChannel::new(scripted_channel(raw).await, route)
 }
 
+/// Run `exchange` with the scripted mouse and panic naming `what` when it has
+/// not finished after two seconds, well inside a caller's 5 s write deadline.
+async fn unless_stalled<T>(what: &str, exchange: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(2), exchange)
+        .await
+        .unwrap_or_else(|_| panic!("{what} stalled"))
+}
+
 fn direct() -> DeviceRoute {
     DeviceRoute::Direct {
         vendor_id: 0x046d,
@@ -323,11 +332,18 @@ async fn a_listed_rate_the_device_refuses_is_not_applied() {
         refuses_writes: Some(INVALID_ARGUMENT),
         ..Mouse::legacy()
     }));
-    let shared = mouse_channel(&mouse, behind_receiver()).await;
+    let shared = unless_stalled(
+        "opening the scripted mouse",
+        mouse_channel(&mouse, behind_receiver()),
+    )
+    .await;
 
-    let error = set_report_rate_on(&shared, ReportRate::new(500))
-        .await
-        .expect_err("the onboard profile keeps 1 kHz");
+    let error = unless_stalled(
+        "the refused report-rate write",
+        set_report_rate_on(&shared, ReportRate::new(500)),
+    )
+    .await
+    .expect_err("the onboard profile keeps 1 kHz");
 
     assert_eq!(
         error,
@@ -345,11 +361,18 @@ async fn another_refusal_keeps_the_devices_error() {
         refuses_writes: Some(BUSY),
         ..Mouse::extended()
     }));
-    let shared = mouse_channel(&mouse, direct()).await;
+    let shared = unless_stalled(
+        "opening the scripted mouse",
+        mouse_channel(&mouse, direct()),
+    )
+    .await;
 
-    let error = set_report_rate_on(&shared, ReportRate::new(500))
-        .await
-        .expect_err("the mouse is busy");
+    let error = unless_stalled(
+        "the refused report-rate write",
+        set_report_rate_on(&shared, ReportRate::new(500)),
+    )
+    .await
+    .expect_err("the mouse is busy");
 
     assert_matches!(
         error,
