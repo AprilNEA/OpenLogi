@@ -92,6 +92,8 @@ struct Mouse {
     refuses_writes: Option<u8>,
     /// Whether a rate read after a write fails with `Busy`.
     fails_read_back: bool,
+    /// Whether a rate read after a write gets no answer at all.
+    silent_read_back: bool,
     /// Every rate write, as its wire byte.
     writes: Vec<u8>,
     /// The connection type every `0x8061` rate read named.
@@ -109,6 +111,7 @@ impl Mouse {
             takes_writes: true,
             refuses_writes: None,
             fails_read_back: false,
+            silent_read_back: false,
             writes: Vec::new(),
             rate_reads: Vec::new(),
         }
@@ -141,6 +144,9 @@ impl Mouse {
             (EXTENDED_INDEX, 0x00 | 0x01) => payload[1] = self.mask,
             (EXTENDED_INDEX, 0x02) => {
                 self.rate_reads.push(request[4]);
+                if self.silent_read_back && !self.writes.is_empty() {
+                    return None;
+                }
                 if self.fails_read_back && !self.writes.is_empty() {
                     return Some(feature_error(request, BUSY));
                 }
@@ -157,6 +163,9 @@ impl Mouse {
             }
             (LEGACY_INDEX, 0x00) => payload[0] = self.mask,
             (LEGACY_INDEX, 0x01) => {
+                if self.silent_read_back && !self.writes.is_empty() {
+                    return None;
+                }
                 if self.fails_read_back && !self.writes.is_empty() {
                     return Some(feature_error(request, BUSY));
                 }
@@ -353,6 +362,40 @@ async fn a_listed_rate_the_device_refuses_is_not_applied() {
         }
     );
     assert_eq!(mouse.lock().expect("mouse lock").writes, [2]);
+}
+
+/// The caller gives the whole write 5 s (`openlogi-agent-core`'s
+/// `WRITE_TIMEOUT`), the same as one unanswered HID++ request, so the read
+/// that explains a refusal must give up well before that to still report it.
+#[tokio::test]
+async fn a_refusal_outlives_a_read_back_that_never_arrives() {
+    let mouse = Arc::new(Mutex::new(Mouse {
+        interval_ms: 1,
+        refuses_writes: Some(INVALID_ARGUMENT),
+        silent_read_back: true,
+        ..Mouse::legacy()
+    }));
+    let shared = unless_stalled(
+        "opening the scripted mouse",
+        mouse_channel(&mouse, behind_receiver()),
+    )
+    .await;
+
+    let error = unless_stalled(
+        "the refused write with a silent read-back",
+        set_report_rate_on(&shared, ReportRate::new(500)),
+    )
+    .await
+    .expect_err("the mouse refused the write");
+
+    assert_matches!(
+        error,
+        WriteError::HidppFeature {
+            operation: HidppOperation::WriteReportRate,
+            feature_hex: 0x8060,
+            kind: HidppFeatureErrorKind::InvalidArgument,
+        }
+    );
 }
 
 #[tokio::test]
