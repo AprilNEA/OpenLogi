@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::Duration;
 
 use hidpp::{
     channel::{ChannelError, HidppChannel},
@@ -35,6 +36,17 @@ const SENSOR: u8 = 0;
 /// Maximum open `(channel, device_index)` DPI descriptors retained in memory.
 /// Small bounded LRU covers multi-mouse setups without unbounded growth.
 const MAX_CACHED_DPI_CHANNELS: usize = 8;
+
+/// Total budget for the optional `0x0003` identity check that qualifies or
+/// verifies a receiver-slot DPI cache entry.
+///
+/// The check runs alongside a DPI read or write whose caller gives the whole
+/// operation 5 s (`openlogi-agent-core`'s `WRITE_TIMEOUT`), the same duration
+/// as [`hidpp::channel::SEND_RESPONSE_TIMEOUT`]. A live receiver slot answers
+/// well inside 250 ms; bounding the optional check ensures a slot that answers
+/// DPI but ignores or drops `0x0003` falls back to uncached I/O instead of
+/// exhausting the caller's deadline before the DPI write is sent.
+const CACHE_IDENTITY_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Immutable feature-table and sensor-capability facts captured once per live
 /// `(HidppChannel, device_index)`.
@@ -532,21 +544,32 @@ async fn verify_cached_dpi(
         } => {
             let feature =
                 DeviceInformationFeature::new(Arc::clone(channel), index, info_feature_index);
-            match feature.get_device_info().await {
-                Ok(info) if info.unit_id == unit_id => Ok(Some((kind, supported))),
-                Ok(_) => {
+            match tokio::time::timeout(CACHE_IDENTITY_PROBE_TIMEOUT, feature.get_device_info())
+                .await
+            {
+                Ok(Ok(info)) if info.unit_id == unit_id => Ok(Some((kind, supported))),
+                Ok(Ok(_)) => {
                     evict_cached_dpi(channel, index);
                     Ok(None)
                 }
-                Err(error) if is_stale_cached_identity_error(&error) => {
+                Ok(Err(error)) if is_stale_cached_identity_error(&error) => {
                     evict_cached_dpi(channel, index);
                     Ok(None)
                 }
-                Err(Hidpp20Error::Channel(ChannelError::Timeout)) => {
+                Err(_) => {
+                    debug!(
+                        index,
+                        timeout = ?CACHE_IDENTITY_PROBE_TIMEOUT,
+                        "cached DPI identity check timed out; evicting cache"
+                    );
+                    evict_cached_dpi(channel, index);
+                    Ok(None)
+                }
+                Ok(Err(Hidpp20Error::Channel(ChannelError::Timeout))) => {
                     evict_cached_dpi(channel, index);
                     Err(WriteError::RequestTimedOut { operation })
                 }
-                Err(error) => {
+                Ok(Err(error)) => {
                     evict_cached_dpi(channel, index);
                     Err(classify_hidpp_error(
                         error,
@@ -560,9 +583,10 @@ async fn verify_cached_dpi(
 }
 
 /// Read the device identity required to safely cache DPI metadata for
-/// `(channel, index)`. Receiver slots must report a `0x0003` unit ID; without
-/// one we skip caching rather than risk reusing stale capabilities after a
-/// slot replacement.
+/// `(channel, index)`. Receiver slots must report a `0x0003` unit ID within
+/// [`CACHE_IDENTITY_PROBE_TIMEOUT`]; without one we skip caching rather than
+/// delaying the DPI write or risking stale capabilities after a slot
+/// replacement.
 async fn probe_cache_identity(
     device: &mut Device,
     channel: &Arc<HidppChannel>,
@@ -571,15 +595,28 @@ async fn probe_cache_identity(
     if index == DIRECT_DEVICE_INDEX {
         return Some(CachedDpiIdentity::Direct);
     }
-    let info = feature_info(device, DeviceInformationFeature::ID)
-        .await
-        .ok()??;
-    let feature = DeviceInformationFeature::new(Arc::clone(channel), index, info.index);
-    let dev_info = feature.get_device_info().await.ok()?;
-    Some(CachedDpiIdentity::ReceiverUnit {
-        info_feature_index: info.index,
-        unit_id: dev_info.unit_id,
+    if let Ok(identity) = tokio::time::timeout(CACHE_IDENTITY_PROBE_TIMEOUT, async {
+        let info = feature_info(device, DeviceInformationFeature::ID)
+            .await
+            .ok()??;
+        let feature = DeviceInformationFeature::new(Arc::clone(channel), index, info.index);
+        let dev_info = feature.get_device_info().await.ok()?;
+        Some(CachedDpiIdentity::ReceiverUnit {
+            info_feature_index: info.index,
+            unit_id: dev_info.unit_id,
+        })
     })
+    .await
+    {
+        identity
+    } else {
+        debug!(
+            index,
+            timeout = ?CACHE_IDENTITY_PROBE_TIMEOUT,
+            "DPI cache identity probe timed out; continuing uncached"
+        );
+        None
+    }
 }
 
 pub(super) async fn get_dpi_info_on_channel(
