@@ -189,6 +189,13 @@ pub enum G700Error {
     /// The edit would disable the last enabled profile.
     #[error("the last enabled profile cannot be disabled")]
     LastProfile,
+    /// Disabling the profile would lose it: its page is outside the pages
+    /// a profile is listed again from.
+    #[error("the profile on page {page} could not be enabled again once disabled")]
+    NotReenablable {
+        /// The page.
+        page: u8,
+    },
     /// The page holds no profile that can be listed again.
     #[error("page {page} holds no profile that can be enabled")]
     NotAStoredProfile {

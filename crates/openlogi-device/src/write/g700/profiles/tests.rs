@@ -438,6 +438,33 @@ async fn disabling_an_earlier_profile_keeps_the_played_one_playing() {
     );
 }
 
+/// A listed profile on a page no profile is enabled again from — one
+/// Logitech Gaming Software left on page 5 — stays listed: disabled, it could
+/// not be offered again.
+#[tokio::test]
+async fn disable_profile_outside_reenable_pages_boundary() {
+    let mut flash = dumped();
+    let mut bytes = [0xff; PAGE_SIZE];
+    bytes[..9].copy_from_slice(&[2, 0, 1, 5, 0, 3, 4, 0, 7]);
+    let mut directory = Page::from_bytes(bytes);
+    directory.update_crc();
+    flash.pages[1] = *directory.as_bytes();
+    let (shared, handle, flash) = g700(flash).await;
+
+    let mut job = G700Job {
+        edits: VecDeque::from([G700Edit::Disable { page: 5 }]),
+        ..G700Job::default()
+    };
+    let result = sync_g700_on(&shared, &mut job).await;
+
+    assert!(
+        matches!(result, Err(G700Error::NotReenablable { page: 5 })),
+        "{result:?}"
+    );
+    assert!(only_reads(&handle));
+    assert_eq!(directory_pages(&flash), [2, 5, 4]);
+}
+
 #[tokio::test]
 async fn the_last_enabled_profile_is_never_disabled() {
     let mut flash = dumped();

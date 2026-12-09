@@ -736,6 +736,10 @@ async fn apply_edit(link: &G700Link, edit: &G700Edit) -> Result<(), G700Error> {
             if directory.entries().len() <= 1 {
                 return Err(G700Error::LastProfile);
             }
+            // Only those pages are offered to enable again.
+            if !PROFILE_PAGES.contains(page) {
+                return Err(G700Error::NotReenablable { page: *page });
+            }
             let changed = directory
                 .without(position)
                 .ok_or(G700Error::NotListed { page: *page })?;
