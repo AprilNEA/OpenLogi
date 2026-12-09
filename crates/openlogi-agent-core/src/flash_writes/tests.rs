@@ -322,7 +322,7 @@ async fn a_restarted_agent_knows_its_own_agent_buttons() {
     settle().await;
     gate.permits.add_permits(1);
     settle().await;
-    writes.shutdown().await;
+    bounded("the exit", writes.shutdown()).await;
 
     let restarted = FlashWrites::default();
     restarted.keep_records_in(path);
@@ -345,7 +345,7 @@ async fn a_restarted_agent_knows_its_own_agent_buttons() {
     let cleared = &jobs[1].1.bindings[&PLAYED];
     assert_eq!(cleared.sync, FlashSync::Write);
     assert_eq!(cleared.owned, BTreeMap::from([(sixteen(), ButtonId::G6)]));
-    restarted.shutdown().await;
+    bounded("the exit", restarted.shutdown()).await;
 }
 
 #[test]
@@ -544,6 +544,14 @@ impl FlashExecutor for Gate {
     }
 }
 
+/// `wait`, failing the test as `what` did not end when it takes longer
+/// than twice the settle budget, the longest a hold or an exit may wait.
+async fn bounded<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    tokio::time::timeout(SETTLE_BUDGET * 2, wait)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not end"))
+}
+
 /// Lets the task run until it blocks again.
 async fn settle() {
     for _ in 0..8 {
@@ -568,7 +576,7 @@ async fn requests_before_start_wait_for_it() {
     assert_eq!(state.write, FlashWrite::Idle);
     assert_eq!(state.profile, Some(1));
     assert_eq!(state.routed, outcome(1).plan.routed);
-    writes.shutdown().await;
+    bounded("the exit", writes.shutdown()).await;
 }
 
 /// A write that takes far longer than any request deadline is not cut
@@ -588,7 +596,7 @@ async fn a_slow_write_is_never_abandoned() {
     settle().await;
     assert_eq!(gate.finished.load(Ordering::SeqCst), 1);
     assert_eq!(writes.state(&route(1)).profile, Some(1));
-    writes.shutdown().await;
+    bounded("the exit", writes.shutdown()).await;
 }
 
 /// Edits while a job runs coalesce into one more job with the latest of
@@ -637,7 +645,7 @@ async fn writes_are_serialised_and_coalesced() {
         ],
         "the superseded edit is never written"
     );
-    writes.shutdown().await;
+    bounded("the exit", writes.shutdown()).await;
 }
 
 /// Shutdown waits for the job in progress, drops the queued ones, and
@@ -662,7 +670,10 @@ async fn shutdown_waits_for_the_running_write() {
         "shutdown left before the write ended"
     );
     gate.permits.add_permits(1);
-    shutdown.await.expect("shutdown");
+    tokio::time::timeout(SETTLE_BUDGET, shutdown)
+        .await
+        .expect("shutdown ends once the write does")
+        .expect("shutdown");
     assert_eq!(gate.finished.load(Ordering::SeqCst), 1);
     assert_eq!(
         gate.started.load(Ordering::SeqCst),
@@ -702,7 +713,7 @@ async fn a_failure_is_retried_once_then_reported_until_the_next_request() {
     assert!(writes.failed(&route(1)));
     writes.request(route(1), job(&[SlotIntent::Agent]));
     assert_eq!(writes.state(&route(1)).write, FlashWrite::Pending);
-    writes.shutdown().await;
+    bounded("the exit", writes.shutdown()).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -723,7 +734,7 @@ async fn a_retry_that_succeeds_clears_the_failure() {
     assert_eq!(state.profile, Some(1));
     assert!(!writes.failed(&route(1)));
     assert_eq!(writes.played(&route(1)), Some(Some(1)));
-    writes.shutdown().await;
+    bounded("the exit", writes.shutdown()).await;
 }
 
 /// A profile edit that failed may have half happened, so the retry carries
@@ -757,7 +768,7 @@ async fn a_failed_edit_is_not_retried_but_the_rest_of_the_job_is() {
         FlashWrite::Failed("the mouse stopped answering".into())
     );
     assert_eq!(state.profile, Some(1), "what the retry found is kept");
-    writes.shutdown().await;
+    bounded("the exit", writes.shutdown()).await;
 }
 
 #[test]
@@ -813,7 +824,7 @@ async fn hold_waits_for_the_running_write_and_starts_none_until_resumed() {
     assert!(!hold.is_finished(), "hold left before the write ended");
     writes.request(route(2), job(&[SlotIntent::Agent]));
     gate.permits.add_permits(1);
-    hold.await.expect("hold");
+    bounded("the hold", hold).await.expect("hold");
     tokio::time::sleep(DEBOUNCE * 3).await;
     settle().await;
     assert_eq!(
@@ -826,7 +837,7 @@ async fn hold_waits_for_the_running_write_and_starts_none_until_resumed() {
     settle().await;
     assert_eq!(gate.started.load(Ordering::SeqCst), 2);
     gate.permits.add_permits(1);
-    writes.shutdown().await;
+    bounded("the exit", writes.shutdown()).await;
 }
 
 /// A job stuck waiting for the receiver keeps neither the agent's
@@ -844,7 +855,7 @@ async fn a_job_still_waiting_for_its_turn_is_called_off_after_the_budget() {
     assert_eq!(gate.started.load(Ordering::SeqCst), 1);
 
     let started = Instant::now();
-    writes.hold().await;
+    bounded("the hold", writes.hold()).await;
     let waited = started.elapsed();
     assert!(
         (SETTLE_BUDGET..SETTLE_BUDGET + DEBOUNCE).contains(&waited),
@@ -864,7 +875,7 @@ async fn a_job_still_waiting_for_its_turn_is_called_off_after_the_budget() {
     settle().await;
     assert_eq!(gate.started.load(Ordering::SeqCst), 2, "tried again");
     let started = Instant::now();
-    writes.shutdown().await;
+    bounded("the exit", writes.shutdown()).await;
     let waited = started.elapsed();
     assert!(
         (SETTLE_BUDGET..SETTLE_BUDGET + DEBOUNCE).contains(&waited),
@@ -903,7 +914,10 @@ async fn the_exit_waits_for_a_write_admitted_late() {
         "the exit left while the page was being written"
     );
     gate.permits.add_permits(1);
-    shutdown.await.expect("shutdown");
+    tokio::time::timeout(SETTLE_BUDGET, shutdown)
+        .await
+        .expect("the exit ends once the write does")
+        .expect("shutdown");
     assert_eq!(gate.finished.load(Ordering::SeqCst), 1);
 }
 
@@ -933,7 +947,7 @@ async fn a_retry_that_finds_the_factory_profile_keeps_the_failure() {
         FlashWrite::Failed("the mouse stopped answering".into())
     );
     assert!(writes.failed(&route(1)), "the next request writes again");
-    writes.shutdown().await;
+    bounded("the exit", writes.shutdown()).await;
 }
 
 /// Writes the mouse, then dies.

@@ -250,8 +250,15 @@ async fn a_profile_selection_waits_for_the_flash_write_asked_before_it() {
     assert!(!select.is_finished(), "the selection waits its turn");
 
     release.send(()).expect("the write waits for its release");
-    write.await.expect("write");
-    let result = select.await.expect("select");
+    let bound = std::time::Duration::from_secs(5);
+    tokio::time::timeout(bound, write)
+        .await
+        .expect("the write ends once released")
+        .expect("write");
+    let result = tokio::time::timeout(bound, select)
+        .await
+        .expect("the selection runs once the write ends")
+        .expect("select");
     assert!(
         matches!(result, Err(openlogi_hid::WriteError::DeviceNotFound)),
         "then it runs, and finds no mouse here: {result:?}"
@@ -317,7 +324,12 @@ async fn a_profile_switched_on_the_mouse_is_synced_and_announced() {
     );
     orch.follow_played_profile(&route, Some(1));
     assert_eq!(epoch(&orch), before + 1, "announced once");
-    orch.shared.flash_writes.shutdown().await;
+    tokio::time::timeout(
+        crate::flash_writes::DEBOUNCE * 10,
+        orch.shared.flash_writes.shutdown(),
+    )
+    .await
+    .expect("the exit has no write to wait for");
 }
 
 /// The watch's first look at the mouse is one period after it starts, not at
