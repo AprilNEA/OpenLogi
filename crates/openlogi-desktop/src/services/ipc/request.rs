@@ -44,7 +44,38 @@ pub(super) type UpdateSender = mpsc::UnboundedSender<GuiUpdate>;
 pub(super) struct Unavailable;
 
 /// The connection dropped while a request was in flight; the loop reconnects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct LinkLost;
+
+/// A completed RPC outcome held until the owning connection generation accepts
+/// it for delivery, so replies from a retired connection can never publish to
+/// the GUI update stream.
+pub(super) struct PendingDelivery {
+    publish: Box<dyn FnOnce(&UpdateSender) + Send>,
+    transport: Result<(), LinkLost>,
+}
+
+impl PendingDelivery {
+    /// Publish this request's outcome onto `updates`.
+    pub(super) fn deliver(self, updates: &UpdateSender) {
+        (self.publish)(updates);
+    }
+
+    pub(super) const fn transport(&self) -> Result<(), LinkLost> {
+        self.transport
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(
+        transport: Result<(), LinkLost>,
+        publish: impl FnOnce(&UpdateSender) + Send + 'static,
+    ) -> Self {
+        Self {
+            publish: Box::new(publish),
+            transport,
+        }
+    }
+}
 
 /// One request the GUI makes of the agent.
 pub(super) trait Request: Send + 'static {
@@ -75,15 +106,27 @@ pub(super) async fn run<R: Request>(
         request.deliver(Err(Unavailable), updates);
         return Ok(());
     };
+    let pending = execute(request, client).await;
+    let transport = pending.transport();
+    pending.deliver(updates);
+    transport
+}
+
+/// Execute one request over a live `client` without publishing yet. The
+/// connection owner checks that the originating generation is still current
+/// before calling [`PendingDelivery::deliver`].
+pub(super) async fn execute<R: Request>(request: R, client: &AgentClient) -> PendingDelivery {
     match request.call(client).await {
-        Ok(answer) => {
-            request.deliver(Ok(answer), updates);
-            Ok(())
-        }
+        Ok(answer) => PendingDelivery {
+            publish: Box::new(move |updates| request.deliver(Ok(answer), updates)),
+            transport: Ok(()),
+        },
         Err(error) => {
             debug!(%error, "request lost in transit — reconnecting");
-            request.deliver(Err(Unavailable), updates);
-            Err(LinkLost)
+            PendingDelivery {
+                publish: Box::new(move |updates| request.deliver(Err(Unavailable), updates)),
+                transport: Err(LinkLost),
+            }
         }
     }
 }
@@ -1134,6 +1177,14 @@ macro_rules! commands {
             ) -> Result<(), LinkLost> {
                 match self {
                     $($(#[$cfg])* Self::$variant(request) => run(request, client, updates).await,)*
+                }
+            }
+
+            /// Execute this request over a live `client` and defer publishing
+            /// its outcome until the owning connection accepts it.
+            pub(super) async fn execute(self, client: &AgentClient) -> PendingDelivery {
+                match self {
+                    $($(#[$cfg])* Self::$variant(request) => execute(request, client).await,)*
                 }
             }
         }

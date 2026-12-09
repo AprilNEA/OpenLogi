@@ -269,7 +269,7 @@ struct Runtime {
     /// The camera set last merged into the UI.
     cams: Vec<Camera>,
     /// Consecutive empty camera scans while cameras were showing — see the
-    /// grace in [`Runtime::rescan_cameras`].
+    /// grace in [`Runtime::on_cameras_scanned`].
     camera_misses: u8,
     /// The agent's last reported state, so a camera hotplug can re-run the
     /// merge without waiting for the agent to change something of its own.

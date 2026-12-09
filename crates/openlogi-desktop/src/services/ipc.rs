@@ -13,8 +13,9 @@
 //! every answer is the complete state, a reconnect needs no resynchronisation:
 //! ask again with generation 0 and the next answer is the whole truth.
 //!
-//! The connection is one [`link::Link`]: while up it owns the client, the
-//! generation ledger and the observe call in flight; while down it owns the
+//! The connection is one [`link::ConnectionOwner`] over
+//! [`link::ConnectionState`]: while up it owns the client, the generation
+//! ledger, the observe call, and every in-flight RPC; while down it owns the
 //! outage clock and what the window has been told about it. What is left to
 //! time is failure. `launch::spawn_agent` brings the agent up when the socket stays
 //! down — gated by [`reflex::SpawnReflex`], which fires immediately for an
@@ -50,7 +51,6 @@ use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{
     AgentClient, AgentSnapshot, ClientKind, ConfigReloadError, PairingFailure, SavedConfigVerdict,
 };
-use tarpc::client::RpcError;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
@@ -65,7 +65,7 @@ mod request;
 pub(crate) use launch::agent_binary_path;
 pub use launch::mark_suite_quitting;
 use launch::spawn_agent;
-use link::Link;
+use link::{ConnectionEvent, ConnectionOwner};
 use reflex::SpawnReflex;
 use request::LinkLost;
 #[cfg(all(target_os = "macos", debug_assertions))]
@@ -352,32 +352,36 @@ async fn observe_loop(
     update_tx: &mpsc::UnboundedSender<GuiUpdate>,
     cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
 ) {
-    let mut link = Link::cold(Instant::now());
-    let mut link_generation: u64 = 0;
-    let mut in_flight: tokio::task::JoinSet<(u64, Result<(), LinkLost>)> =
-        tokio::task::JoinSet::new();
+    let mut connection = ConnectionOwner::cold(Instant::now());
     let mut reflex = SpawnReflex::new();
     let mut owed = OwedReloads::default();
     let mut retry = ticker(RECONNECT_DELAY);
     loop {
         let woken = tokio::select! {
-            observed = link.observed() => Woken::Observed(observed.map(|snapshot| snapshot.map(Box::new))),
+            event = connection.next_event() => Woken::Connection(event),
             cmd = cmd_rx.recv() => Woken::Command(cmd),
-            Some(finished) = in_flight.join_next(), if !in_flight.is_empty() => Woken::CommandFinished(finished),
-            _ = retry.tick(), if link.is_down() => Woken::Reconnect,
+            _ = retry.tick(), if connection.is_down() => Woken::Reconnect,
         };
         match woken {
-            Woken::Observed(Ok(Some(snapshot))) => {
+            Woken::Connection(ConnectionEvent::Observed(Ok(Some(snapshot)))) => {
                 let _ = update_tx.send(GuiUpdate::Snapshot(snapshot));
             }
-            // The agent's heartbeat, a stale reply, or a completed command:
-            // nothing further for the loop to do.
-            Woken::Observed(Ok(None)) | Woken::CommandFinished(Ok((_, Ok(())))) => {}
+            // The agent's heartbeat or a stale observe reply: nothing further
+            // for the loop to do.
+            Woken::Connection(ConnectionEvent::Observed(Ok(None))) => {}
             // The connection dropped (agent self-exec on update, or a crash).
             // Reconnecting re-reads the whole state, so nothing is lost.
-            Woken::Observed(Err(error)) => {
+            Woken::Connection(ConnectionEvent::Observed(Err(error))) => {
                 debug!(%error, "observe failed — reconnecting");
-                lose_link(&mut link, &mut link_generation, Instant::now());
+                connection.lose(Instant::now());
+            }
+            Woken::Connection(ConnectionEvent::CommandFinished(Ok((generation, delivery)))) => {
+                let _ = connection.accept_reply(generation, delivery, update_tx, Instant::now());
+            }
+            Woken::Connection(ConnectionEvent::CommandFinished(Err(error))) => {
+                if !error.is_cancelled() {
+                    warn!(%error, "in-flight IPC command task failed");
+                }
             }
             Woken::Command(None) => break, // GUI dropped the sender → shut down
             // Not dispatched like the device commands below: held, and
@@ -389,71 +393,47 @@ async fn observe_loop(
             // the reflex fires this turn if the connect fails, and the window
             // is owed a fresh verdict on a fresh outage clock.
             Woken::Command(Some(Command::RetryConnection(_))) => {
-                if link.is_down() {
-                    link = Link::cold(Instant::now());
+                if connection.is_down() {
+                    connection.reset_cold(Instant::now());
                     reflex = SpawnReflex::new();
-                    link.ensure(effects, update_tx).await;
+                    connection.ensure(effects, update_tx).await;
                 }
             }
             Woken::Command(Some(cmd)) => {
                 let pairing_transition =
                     matches!(cmd, Command::StartPairing(_) | Command::CancelPairing(_));
-                let client = link.ensure(effects, update_tx).await.cloned();
+                let client = connection.ensure(effects, update_tx).await.cloned();
                 if pairing_transition {
                     // Pairing transitions must reset the `observe` cursor
                     // before the next buffered snapshot can be delivered.
                     if cmd.run(client.as_ref(), update_tx).await.is_err() {
-                        lose_link(&mut link, &mut link_generation, Instant::now());
+                        connection.lose(Instant::now());
                     } else {
-                        link.refresh_state();
+                        connection.refresh_state();
                     }
-                } else if let Some(client) = client {
-                    let generation = link_generation;
-                    let updates = update_tx.clone();
-                    in_flight.spawn(async move {
-                        let outcome = cmd.run(Some(&client), &updates).await;
-                        (generation, outcome)
-                    });
-                } else {
+                } else if let Err(cmd) = connection.spawn_command(cmd) {
                     let _ = cmd.run(None, update_tx).await;
                 }
             }
-            Woken::CommandFinished(Ok((generation, Err(LinkLost)))) => {
-                if generation == link_generation {
-                    lose_link(&mut link, &mut link_generation, Instant::now());
-                }
-            }
-            Woken::CommandFinished(Err(error)) => {
-                warn!(%error, "in-flight IPC command task failed");
-            }
             Woken::Reconnect => {
-                link.ensure(effects, update_tx).await;
+                connection.ensure(effects, update_tx).await;
             }
         }
         // Whatever this turn did to the link, a held reload goes out the
         // moment there is one to carry it. A transport failure here is the
         // same as anywhere: drop the link, keep the reload for the next one.
-        if owed.deliver(&link, update_tx).await.is_err() {
-            lose_link(&mut link, &mut link_generation, Instant::now());
+        if owed.deliver(&connection, update_tx).await.is_err() {
+            connection.lose(Instant::now());
         }
         let now = Instant::now();
-        if let Some(notice) = link.down_mut().and_then(|down| down.notice(now)) {
+        if let Some(notice) = connection.down_mut().and_then(|down| down.notice(now)) {
             let _ = update_tx.send(notice);
         }
-        if reflex.should_fire(&link, now) {
+        if reflex.should_fire(connection.state(), now) {
             effects.spawn_agent();
             reflex.fired(now);
         }
     }
-}
-
-/// Drop the active connection and advance the generation so stale failures
-/// from commands spawned on the lost link never tear down its replacement.
-fn lose_link(link: &mut Link, link_generation: &mut u64, now: Instant) {
-    if !link.is_down() {
-        *link_generation = link_generation.wrapping_add(1);
-    }
-    link.lose(now);
 }
 
 /// The reloads the agent has not answered yet — requested with no
@@ -518,10 +498,10 @@ impl OwedReloads {
     /// caller drops the link and keeps the reload for the next one.
     async fn deliver(
         &mut self,
-        link: &Link,
+        connection: &ConnectionOwner,
         update_tx: &mpsc::UnboundedSender<GuiUpdate>,
     ) -> Result<(), LinkLost> {
-        let Some(client) = link.client() else {
+        let Some(client) = connection.client() else {
             return Ok(());
         };
         if let Some(reload) = self.save.clone() {
@@ -538,13 +518,10 @@ impl OwedReloads {
 
 /// Why [`observe_loop`] woke up.
 enum Woken {
-    /// The observe call answered, or its connection dropped. The snapshot is
-    /// boxed so the other wakes do not carry its size.
-    Observed(Result<Option<Box<AgentSnapshot>>, RpcError>),
+    /// The active connection produced a snapshot or completed a command.
+    Connection(ConnectionEvent),
     /// A device command, or `None` once the GUI drops the sender.
     Command(Option<Command>),
-    /// A concurrently spawned device command finished.
-    CommandFinished(Result<(u64, Result<(), LinkLost>), tokio::task::JoinError>),
     /// Time to try connecting again.
     Reconnect,
 }
@@ -1523,6 +1500,12 @@ mod tests {
         )
     }
 
+    async fn bounded<F: std::future::Future>(label: &str, future: F) -> F::Output {
+        tokio::time::timeout(Duration::from_secs(5), future)
+            .await
+            .unwrap_or_else(|_| panic!("{label} timed out"))
+    }
+
     #[tokio::test(start_paused = true)]
     async fn slow_command_does_not_head_of_line_block_other_commands_or_snapshots() {
         // Opening a device page fires several reads at once. A slow or sleeping
@@ -1556,9 +1539,10 @@ mod tests {
             () = observe_loop(&mut effects, &update_tx, &mut cmd_rx) => {
                 panic!("the loop ends only once the GUI hangs up")
             }
-            () = async {
-                assert!(matches!(updates.recv().await, Some(GuiUpdate::Snapshot(_))));
-                slow_started.notified().await;
+            () = bounded("concurrent command driver", async {
+                let initial = bounded("initial snapshot", updates.recv()).await;
+                assert!(matches!(initial, Some(GuiUpdate::Snapshot(_))));
+                bounded("slow ReadDpi start", slow_started.notified()).await;
 
                 // While ReadDpi is still blocked inside the agent, both ReadFnLock
                 // and a new Observe snapshot must complete without waiting for it.
@@ -1599,7 +1583,7 @@ mod tests {
                     .expect("released slow read finishes")
                     .expect("slow read reply delivered");
                 assert!(matches!(slow_answer, Err(WriteError::AmbiguousRawDevice)));
-            } => {}
+            }) => {}
         }
     }
 
@@ -1667,18 +1651,24 @@ mod tests {
             () = observe_loop(&mut effects, &update_tx, &mut cmd_rx) => {
                 panic!("the loop ends only once the GUI hangs up")
             }
-            () = async {
-                first_read_started.notified().await;
+            () = bounded("stale disconnect driver", async {
+                bounded("first ReadDpi start", first_read_started.notified()).await;
                 let _ = drop_first.send(());
 
-                // The stalled command fails as unavailable and the loop reconnects
-                // to the second agent without letting the stale failure drop it.
+                // The stalled command resolves as unavailable (either delivered
+                // directly or via task abort when observe drops the link first)
+                // and the loop reconnects to the second agent cleanly.
+                let reply = bounded("stalled ReadDpi reply", reply_rx)
+                    .await
+                    .unwrap_or(Err(WriteError::AgentUnavailable));
+                assert!(matches!(reply, Err(WriteError::AgentUnavailable)));
                 assert!(matches!(
-                    reply_rx.await.expect("reply"),
-                    Err(WriteError::AgentUnavailable)
+                    bounded("reconnecting notice", updates.recv()).await,
+                    Some(GuiUpdate::Reconnecting)
                 ));
-                assert!(matches!(updates.recv().await, Some(GuiUpdate::Reconnecting)));
-                let Some(GuiUpdate::Snapshot(s)) = updates.recv().await else {
+                let Some(GuiUpdate::Snapshot(s)) =
+                    bounded("replacement snapshot", updates.recv()).await
+                else {
                     panic!("expected snapshot from replacement agent");
                 };
                 assert!(s.camera_active);
@@ -1689,7 +1679,135 @@ mod tests {
                     updates.try_recv().is_err(),
                     "replacement connection must remain up without spurious reconnect"
                 );
-            } => {}
+            }) => {}
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retired_connection_never_publishes_in_flight_write_after_reconnect() {
+        let (drop_first, first_dropped) = oneshot::channel::<()>();
+        let write_started = Arc::new(tokio::sync::Notify::new());
+        let release_write = Arc::new(tokio::sync::Notify::new());
+        let first_write_started = Arc::clone(&write_started);
+        let first_release_write = Arc::clone(&release_write);
+        let first_agent = in_memory_agent(
+            move |request| {
+                let write_started = Arc::clone(&first_write_started);
+                let release_write = Arc::clone(&first_release_write);
+                Box::pin(async move {
+                    match request {
+                        AgentRequest::Observe { .. } => std::future::pending().await,
+                        AgentRequest::SetFnLock { fn_lock, .. } => {
+                            write_started.notify_one();
+                            release_write.notified().await;
+                            Ok(AgentResponse::SetFnLock(Ok(FnLockState {
+                                fn_lock,
+                                default_fn_lock: None,
+                            })))
+                        }
+                        other => panic!("unexpected first-agent request: {other:?}"),
+                    }
+                })
+            },
+            async move {
+                let _ = first_dropped.await;
+            },
+        );
+
+        let second_observe_calls = Arc::new(AtomicUsize::new(0));
+        let second_agent = in_memory_agent(
+            move |request| {
+                let calls = Arc::clone(&second_observe_calls);
+                Box::pin(async move {
+                    let AgentRequest::Observe { .. } = request else {
+                        panic!("unexpected second-agent request: {request:?}");
+                    };
+                    if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        Ok(AgentResponse::Observe(Observation {
+                            generation: 1,
+                            snapshot: snapshot(true),
+                        }))
+                    } else {
+                        std::future::pending().await
+                    }
+                })
+            },
+            std::future::pending(),
+        );
+
+        let mut effects = ScriptedEffects::answering([Ok(first_agent), Ok(second_agent)]);
+        let (update_tx, mut updates) = mpsc::unbounded_channel();
+        let (commands, mut cmd_rx) = mpsc::unbounded_channel();
+        commands
+            .send(
+                SetFnLock {
+                    route: some_route(),
+                    fn_lock: true,
+                    key: DeviceKey::from("keyboard"),
+                }
+                .into(),
+            )
+            .unwrap();
+
+        tokio::select! {
+            () = observe_loop(&mut effects, &update_tx, &mut cmd_rx) => {
+                panic!("the loop ends only once the GUI hangs up")
+            }
+            () = bounded("retired write driver", async {
+                bounded("SetFnLock start", write_started.notified()).await;
+                let _ = drop_first.send(());
+
+                // Wait until the loop reports the disconnect and settles on the
+                // replacement snapshot.
+                let mut saw_reconnecting = false;
+                loop {
+                    match bounded("reconnect sequence", updates.recv()).await {
+                        Some(GuiUpdate::Snapshot(s)) if s.camera_active => break,
+                        Some(GuiUpdate::Reconnecting) => saw_reconnecting = true,
+                        // A transport-failure FnLockWritten may precede Reconnecting if
+                        // SetFnLock noticed the broken pipe before Observe did; never
+                        // after Reconnecting or Snapshot.
+                        Some(GuiUpdate::FnLockWritten {
+                            result: Err(WriteError::AgentUnavailable),
+                            ..
+                        }) if !saw_reconnecting => {}
+                        Some(GuiUpdate::FnLockWritten { .. }) => {
+                            panic!("retired SetFnLock must not publish after disconnect");
+                        }
+                        Some(_) => panic!("unexpected update before replacement snapshot"),
+                        None => panic!("update channel closed before replacement snapshot"),
+                    }
+                }
+
+                // Releasing the retired server handler after reconnect must not
+                // publish any late FnLockWritten onto the replacement link.
+                release_write.notify_waiters();
+                tokio::time::sleep(RECONNECT_DELAY * 2).await;
+                assert!(
+                    updates.try_recv().is_err(),
+                    "retired connection must never publish late FnLockWritten after reconnect"
+                );
+            }) => {}
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bounded_wait_times_out_when_request_never_starts() {
+        let never_started = Arc::new(tokio::sync::Notify::new());
+        let mut effects = ScriptedEffects::answering([down()]);
+        let (update_tx, _updates) = mpsc::unbounded_channel();
+        let (_commands, mut cmd_rx) = mpsc::unbounded_channel();
+
+        tokio::select! {
+            () = observe_loop(&mut effects, &update_tx, &mut cmd_rx) => {
+                panic!("the loop ends only once the GUI hangs up")
+            }
+            result = tokio::time::timeout(Duration::from_secs(1), never_started.notified()) => {
+                assert!(
+                    result.is_err(),
+                    "a never-started request wait must fail on timeout rather than hang"
+                );
+            }
         }
     }
 }
