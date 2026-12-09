@@ -1761,6 +1761,111 @@ fn a_macro_binds_to_a_main_wheel_direction(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+/// A gesture direction's picker opens on that direction's macro, and Add
+/// writes it back to the same direction: Click's macro is neither shown nor
+/// overwritten.
+#[gpui::test]
+fn gesture_macro_prefill_matches_commit_target(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let key = crate::state::tests::KNOWN_MOUSE_KEY;
+    let on_click = Action::Macro("tap C".parse().unwrap());
+    let on_up = Action::Macro("tap U\ntap P".parse().unwrap());
+    let mut config = Config::ephemeral();
+    config.set_gesture_mode(key, ButtonId::Back, true);
+    config.set_gesture_direction(
+        key,
+        ButtonId::Back,
+        GestureDirection::Click,
+        on_click.clone(),
+    );
+    config.set_gesture_direction(key, ButtonId::Back, GestureDirection::Up, on_up.clone());
+    let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
+    view.update(cx, |view, _| {
+        view.select_gesture_direction(GestureDirection::Up);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    click_picker_control(cx, "inspector-current-action");
+    assert_eq!(macro_text(&view, cx).as_deref(), Some("tap U\ntap P"));
+
+    click_picker_control(cx, "inspector-gesture-action-macro-add");
+    cx.update(|_, cx| {
+        let state = AppState::try_read(cx).unwrap();
+        let directions = &state.gesture_bindings()[&ButtonId::Back];
+        assert_eq!(directions.get(&GestureDirection::Up), Some(&on_up));
+        assert_eq!(directions.get(&GestureDirection::Click), Some(&on_click));
+    });
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// While a recording runs the editor offers no macro, so Add cannot bind
+/// the text that was there before; stopping publishes what was recorded.
+#[gpui::test]
+fn a_recording_cannot_be_added_until_it_stops(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1400.)));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "label-card-Button(Forward)");
+    click_picker_control(cx, "inspector-current-action");
+    set_macro_text(&view, cx, "tap Z");
+    assert_eq!(macro_text(&view, cx).as_deref(), Some("tap Z"));
+
+    click_picker_control(cx, "macro-editor-record");
+    let keystroke = Keystroke {
+        modifiers: Modifiers::default(),
+        key: "4".into(),
+        key_char: None,
+    };
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(macro_text(&view, cx), None, "no draft while recording");
+    let bound_before = cx.update(|_, cx| {
+        AppState::try_read(cx)
+            .unwrap()
+            .button_bindings()
+            .get(&ButtonId::Forward)
+            .cloned()
+    });
+    // Add is disabled; a click on it must not bind the old `tap Z`.
+    click_picker_control(cx, "inspector-action-macro-add");
+    let bound_after = cx.update(|_, cx| {
+        AppState::try_read(cx)
+            .unwrap()
+            .button_bindings()
+            .get(&ButtonId::Forward)
+            .cloned()
+    });
+    assert_eq!(bound_after, bound_before);
+    assert_ne!(bound_after, Some(Action::Macro("tap Z".parse().unwrap())));
+
+    // A click on the disabled button may or may not have moved focus off
+    // the recorder; stop the recording if it is still running.
+    if view.read_with(cx, |view, cx| view.macro_editor.read(cx).is_recording()) {
+        click_picker_control(cx, "macro-editor-record");
+    }
+    let recorded = macro_text(&view, cx).expect("stopping publishes the recording");
+    assert!(recorded.contains("tap 4"), "{recorded}");
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
 /// A saved macro is listed in the picker and binds by name, so the binding
 /// follows later edits to the library.
 #[gpui::test]
@@ -1771,9 +1876,8 @@ fn a_saved_macro_binds_by_name(cx: &mut TestAppContext) {
     install_app_state(cx);
     cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            let _ = state
-                .commit_macro_save(None, "Greet", "tap H".parse().unwrap())
-                .unwrap();
+            let (_, saved) = state.commit_macro_save(None, "Greet", "tap H".parse().unwrap());
+            saved.unwrap();
         });
     });
     let (view, cx) = cx.add_window_view(MouseModelView::new);

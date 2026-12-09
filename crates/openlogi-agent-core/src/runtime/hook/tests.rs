@@ -1388,6 +1388,40 @@ fn a_bound_wheel_direction_fires_once_per_notch_and_swallows_the_turn() {
     queued.try_recv().expect_err("nothing else queued");
 }
 
+/// With one direction bound, turning the other way scrolls natively and
+/// also forgets the part-notch already turned: coming back needs a whole
+/// notch again, not just what was missing before the reversal.
+#[test]
+fn wheel_reversal_with_one_bound_direction() {
+    let key_macro = Action::Macro("tap A".parse().expect("valid macro"));
+    let hooks = wheel_maps([(ButtonId::WheelScrollUp, Binding::Single(key_macro))]);
+    let (actions, queued) = mpsc::sync_channel(8);
+    let now = Instant::now();
+    WHEEL_NOTCHES.with_borrow_mut(wheel::WheelNotches::clear);
+    let turn = |ticks: f64, after_ms: u64| {
+        handle_wheel_turn(
+            ScrollDelta::wheel_ticks(0.0, ticks),
+            &hooks,
+            &actions,
+            || None,
+            now + Duration::from_millis(after_ms),
+        )
+    };
+
+    assert_eq!(turn(0.75, 0), Some(EventDisposition::Suppress));
+    assert_eq!(turn(-0.75, 10), None, "the unbound direction scrolls");
+    assert_eq!(turn(0.25, 20), Some(EventDisposition::Suppress));
+    queued
+        .try_recv()
+        .expect_err("the carry from before the reversal is gone");
+    assert_eq!(turn(0.75, 30), Some(EventDisposition::Suppress));
+    assert_eq!(
+        queued.try_iter().count(),
+        1,
+        "a whole notch since the reversal"
+    );
+}
+
 #[test]
 fn a_wheel_bound_to_its_own_scroll_or_to_a_held_action_scrolls_natively() {
     let (actions, queued) = mpsc::sync_channel(8);

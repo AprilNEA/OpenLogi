@@ -310,11 +310,18 @@ impl MouseModelView {
         self.mode = mem::take(&mut self.mode).open_picker();
     }
 
-    /// The text of the macro bound to the selected button, so reopening the
-    /// picker edits that macro instead of starting from nothing.
+    /// The text of the macro bound to what the picker will write to, so
+    /// reopening the picker edits that macro instead of starting from
+    /// nothing. For a button in gesture mode that is the selected
+    /// direction's action, not the button's click.
     fn bound_macro_text(&self, cx: &App) -> Option<String> {
-        let (button, _) = self.mode.selection()?.button()?;
-        match MouseWorkspaceData::read(cx)?.bindings.get(&button)? {
+        let (button, direction) = self.mode.selection()?.button()?;
+        let data = MouseWorkspaceData::read(cx)?;
+        let action = match data.gesture_maps.get(&button) {
+            Some(directions) => directions.get(&direction)?,
+            None => data.bindings.get(&button)?,
+        };
+        match action {
             Action::Macro(key_macro) => Some(key_macro.source().to_string()),
             _ => None,
         }

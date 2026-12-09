@@ -1,11 +1,16 @@
-use gpui::{AppContext as _, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{
+    AppContext as _, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase,
+    VisualTestContext, point,
+};
 use gpui_kit::component::Root;
 use openlogi_core::binding::{Action, Binding, ButtonId};
+use openlogi_core::config::{MACRO_NAME_MAX, UiScale};
 
 use super::*;
 use crate::services::assets::AssetResolver;
 use crate::services::i18n::LOCALE_LOCK;
-use crate::state::Sources;
+use crate::services::options_plus::{ReadError, SmartAction, Unusable};
+use crate::state::{ConfigPersistence, Sources};
 
 const DEVICE: &str = "unit:6be9d300";
 
@@ -23,18 +28,35 @@ fn config() -> Config {
     config
 }
 
-fn open_window(
-    cx: &mut TestAppContext,
-    config: Config,
-) -> (Entity<MacrosView>, &mut VisualTestContext) {
+fn install_state(cx: &mut TestAppContext, config: Config, read_only: bool) {
     cx.update(gpui_kit::init);
     cx.update(theme::register_builtin_themes);
     cx.update(|cx| {
         let resolver = AssetResolver::new();
         let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        let state = cx.new(|_| AppState::new(Sources::in_memory(config, &resolver, sender)));
+        let sources = Sources::in_memory(config, &resolver, sender);
+        let sources = if read_only {
+            Sources {
+                persistence: ConfigPersistence::ReadOnly("read-only".into()),
+                ..sources
+            }
+        } else {
+            sources
+        };
+        let state = cx.new(|_| AppState::new(sources));
         AppState::set_global(state, cx);
     });
+}
+
+fn open_window(
+    cx: &mut TestAppContext,
+    config: Config,
+) -> (Entity<MacrosView>, &mut VisualTestContext) {
+    install_state(cx, config, false);
+    window_on_state(cx)
+}
+
+fn window_on_state(cx: &mut TestAppContext) -> (Entity<MacrosView>, &mut VisualTestContext) {
     let mut view = None;
     let (_, visual) = cx.add_window_view(|window, cx| {
         let macros = cx.new(|cx| MacrosView::new(window, cx));
@@ -84,6 +106,41 @@ fn uses(visual: &mut VisualTestContext, name: &str) -> usize {
     visual.update(|_, cx| AppState::try_read(cx).unwrap().macro_uses(name).len())
 }
 
+/// The saved macro the window is editing or about to delete.
+fn selected(view: &Entity<MacrosView>, visual: &mut VisualTestContext) -> Option<String> {
+    view.read_with(visual, |view, _| match &view.mode {
+        Mode::Editing { name, .. } | Mode::ConfirmDelete { name } => Some(name.clone()),
+        Mode::New { .. } | Mode::Import { .. } => None,
+    })
+}
+
+fn confirming_delete(view: &Entity<MacrosView>, visual: &mut VisualTestContext) -> bool {
+    view.read_with(visual, |view, _| {
+        matches!(view.mode, Mode::ConfirmDelete { .. })
+    })
+}
+
+fn smart_action(name: &str, text: &str) -> SmartAction {
+    SmartAction {
+        name: name.to_string(),
+        outcome: Ok(text.parse().unwrap()),
+        skipped: Vec::new(),
+    }
+}
+
+/// Open the import panel on `found` and let the background read finish.
+fn import(
+    view: &Entity<MacrosView>,
+    visual: &mut VisualTestContext,
+    found: Result<Vec<SmartAction>, ReadError>,
+) {
+    visual.update(|_, cx| {
+        view.update(cx, |view, cx| view.begin_import(move || found, cx));
+    });
+    visual.run_until_parked();
+    draw(visual);
+}
+
 /// A new macro is saved only once it has a name and text that parses.
 #[gpui::test]
 fn a_new_macro_is_saved_to_the_library(cx: &mut TestAppContext) {
@@ -108,6 +165,7 @@ fn a_new_macro_is_saved_to_the_library(cx: &mut TestAppContext) {
         library(visual),
         vec![("Letters".to_string(), "tap A\ntap B".to_string())]
     );
+    assert_eq!(selected(&view, visual).as_deref(), Some("Letters"));
     assert!(visual.debug_bounds("macros-row-Letters").is_some());
     assert!(visual.debug_bounds("macros-unused").is_some());
 }
@@ -143,10 +201,41 @@ fn a_taken_name_is_refused(cx: &mut TestAppContext) {
     fill(&view, visual, "Greet", "tap X");
     click(visual, "macros-save");
     assert!(visual.debug_bounds("macros-error").is_some());
+    assert_eq!(selected(&view, visual), None, "still an unsaved macro");
     assert_eq!(
         library(visual),
         vec![("Greet".to_string(), "tap H".to_string())]
     );
+}
+
+/// A save the config file refuses keeps the macro that was selected, shows
+/// the failure, and changes nothing in the library.
+#[gpui::test]
+fn macro_save_failure_keeps_selection(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    install_state(cx, config(), true);
+    let (view, visual) = window_on_state(cx);
+    assert_eq!(selected(&view, visual).as_deref(), Some("Greet"));
+
+    fill(&view, visual, "Hello", "tap H\ntap I");
+    click(visual, "macros-save");
+
+    assert_eq!(selected(&view, visual).as_deref(), Some("Greet"));
+    assert!(visual.debug_bounds("macros-error").is_some());
+    assert_eq!(
+        library(visual),
+        vec![("Greet".to_string(), "tap H".to_string())]
+    );
+    assert_eq!(uses(visual, "Greet"), 1);
+
+    // The same holds for a deletion that cannot be written.
+    click(visual, "macros-delete");
+    click(visual, "macros-delete-confirm");
+    assert_eq!(selected(&view, visual).as_deref(), Some("Greet"));
+    assert!(!confirming_delete(&view, visual));
+    assert!(visual.debug_bounds("macros-error").is_some());
+    assert_eq!(library(visual).len(), 1);
 }
 
 /// Delete asks once more, then removes the macro and what it was bound to.
@@ -154,51 +243,133 @@ fn a_taken_name_is_refused(cx: &mut TestAppContext) {
 fn deleting_a_macro_resets_its_bindings(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let (_view, visual) = open_window(cx, config());
+    let (view, visual) = open_window(cx, config());
 
     click(visual, "macros-delete");
+    assert!(confirming_delete(&view, visual));
     assert_eq!(library(visual).len(), 1, "the first click only asks");
+    click(visual, "macros-delete-cancel");
+    assert!(!confirming_delete(&view, visual));
+    assert_eq!(library(visual).len(), 1);
+
+    click(visual, "macros-delete");
     click(visual, "macros-delete-confirm");
     assert!(library(visual).is_empty());
     assert_eq!(uses(visual, "Greet"), 0);
     assert!(visual.debug_bounds("macros-row-Greet").is_none());
+    assert_eq!(selected(&view, visual), None);
 }
 
-fn smart_action(name: &str, text: &str) -> crate::services::options_plus::SmartAction {
-    crate::services::options_plus::SmartAction {
-        name: name.to_string(),
-        outcome: Ok(text.parse().unwrap()),
-        skipped: Vec::new(),
-    }
+/// A deletion can be asked for only while a saved macro is being edited:
+/// not for an unsaved macro, and not during an import.
+#[gpui::test]
+fn delete_requests_are_refused_outside_editing(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, visual) = open_window(cx, config());
+
+    click(visual, "macros-new");
+    assert!(visual.debug_bounds("macros-delete").is_none());
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.request_delete(cx);
+            view.delete(window, cx);
+        });
+    });
+    assert!(!confirming_delete(&view, visual));
+    assert_eq!(library(visual).len(), 1);
+
+    import(&view, visual, Ok(vec![smart_action("Other", "tap O")]));
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.request_delete(cx);
+            view.delete(window, cx);
+        });
+    });
+    assert!(!confirming_delete(&view, visual));
+    assert!(visual.debug_bounds("macros-import-panel").is_some());
+    assert_eq!(library(visual).len(), 1);
+}
+
+/// A macro another writer removes while its deletion waits for confirmation
+/// leaves nothing to confirm: the window falls back to an unsaved macro.
+#[gpui::test]
+fn external_deletion_ends_a_pending_confirmation(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, visual) = open_window(cx, config());
+    click(visual, "macros-delete");
+    assert!(confirming_delete(&view, visual));
+
+    visual.update(|_, cx| {
+        AppState::apply(cx, |state| state.commit_macro_delete("Greet").0);
+    });
+    draw(visual);
+
+    assert!(!confirming_delete(&view, visual));
+    assert_eq!(selected(&view, visual), None);
+    assert!(visual.debug_bounds("macros-delete-confirm").is_none());
+    assert!(visual.debug_bounds("macros-delete").is_none());
+    assert!(visual.debug_bounds("macros-save").is_some());
+}
+
+/// Options+ is read off the window's thread: the panel says so until the
+/// read returns, and a result that arrives after Cancel is dropped.
+#[gpui::test]
+fn an_import_shows_loading_until_the_read_returns(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, visual) = open_window(cx, config());
+
+    visual.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.begin_import(|| Ok(vec![smart_action("Other", "tap O")]), cx);
+        });
+    });
+    draw(visual);
+    assert!(visual.debug_bounds("macros-import-loading").is_some());
+    assert!(visual.debug_bounds("macros-import-row-0").is_none());
+
+    visual.run_until_parked();
+    draw(visual);
+    assert!(visual.debug_bounds("macros-import-loading").is_none());
+    assert!(visual.debug_bounds("macros-import-row-0").is_some());
+
+    // Cancel while a second read is still out: its result changes nothing.
+    visual.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.begin_import(|| Ok(vec![smart_action("Late", "tap L")]), cx);
+        });
+    });
+    draw(visual);
+    click(visual, "macros-import-cancel");
+    visual.run_until_parked();
+    draw(visual);
+    assert!(visual.debug_bounds("macros-import-panel").is_none());
+    assert_eq!(selected(&view, visual).as_deref(), Some("Greet"));
 }
 
 /// The import panel ticks what can be imported, leaves out what is unticked,
 /// and never replaces a macro the library already holds.
 #[gpui::test]
 fn chosen_smart_actions_are_added_to_the_library(cx: &mut TestAppContext) {
-    use crate::services::options_plus::{SmartAction, Unusable};
-
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let (view, visual) = open_window(cx, config());
-    visual.update(|_, cx| {
-        view.update(cx, |view, cx| {
-            view.begin_import(
-                Ok(vec![
-                    smart_action("Greet", "tap 4 delay=100\ntap Up"),
-                    smart_action("Skip me", "tap S"),
-                    SmartAction {
-                        name: "Launcher".into(),
-                        outcome: Err(Unusable::NoKeys),
-                        skipped: vec!["OPEN_WEB_PAGE".into()],
-                    },
-                    smart_action("Third", "tap T"),
-                ]),
-                cx,
-            );
-        });
-    });
-    draw(visual);
+    import(
+        &view,
+        visual,
+        Ok(vec![
+            smart_action("Greet", "tap 4 delay=100\ntap Up"),
+            smart_action("Skip me", "tap S"),
+            SmartAction {
+                name: "Launcher".into(),
+                outcome: Err(Unusable::NoKeys),
+                skipped: vec!["OPEN_WEB_PAGE".into()],
+            },
+            smart_action("Third", "tap T"),
+        ]),
+    );
     assert!(visual.debug_bounds("macros-import-panel").is_some());
 
     // Untick one; clicking the one that cannot be imported changes nothing.
@@ -224,6 +395,55 @@ fn chosen_smart_actions_are_added_to_the_library(cx: &mut TestAppContext) {
     );
     assert!(visual.debug_bounds("macros-import-panel").is_none());
     assert!(visual.debug_bounds("macros-row-Greet (2)").is_some());
+    assert_eq!(selected(&view, visual).as_deref(), Some("Greet (2)"));
+}
+
+/// A Smart Action the library refuses stays in the panel with the reason,
+/// while the ones that fit are added.
+#[gpui::test]
+fn a_refused_import_stays_listed_with_its_reason(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let long = "n".repeat(MACRO_NAME_MAX);
+    let mut config = Config::ephemeral();
+    config
+        .save_macro(None, &long, "tap N".parse().unwrap())
+        .unwrap();
+    let (view, visual) = open_window(cx, config);
+    import(
+        &view,
+        visual,
+        Ok(vec![
+            smart_action("Fits", "tap F"),
+            smart_action(&long, "tap X"),
+        ]),
+    );
+
+    click(visual, "macros-import-confirm");
+
+    let names: Vec<String> = library(visual).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["Fits".to_string(), long.clone()]);
+    assert!(
+        visual.debug_bounds("macros-import-panel").is_some(),
+        "the panel stays open on what was refused"
+    );
+    assert!(visual.debug_bounds("macros-import-row-0").is_some());
+    assert!(visual.debug_bounds("macros-import-row-1").is_none());
+    view.read_with(visual, |view, _| {
+        let Mode::Import {
+            panel: import::ImportPanel::Found(rows),
+            ..
+        } = &view.mode
+        else {
+            panic!("the import is still open");
+        };
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].is_chosen());
+        assert_eq!(rows[0].refusal(), Some(&MacroLibraryError::NameTooLong));
+    });
+    // Nothing is ticked, so there is nothing left to import.
+    click(visual, "macros-import-confirm");
+    assert_eq!(library(visual).len(), 2);
 }
 
 /// A missing Options+ is said plainly, with nothing to import.
@@ -232,15 +452,97 @@ fn a_missing_options_plus_is_reported(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let (view, visual) = open_window(cx, config());
-    visual.update(|_, cx| {
-        view.update(cx, |view, cx| {
-            view.begin_import(Err(crate::services::options_plus::ReadError::NotFound), cx);
-        });
-    });
-    draw(visual);
+    import(&view, visual, Err(ReadError::NotFound));
     assert!(visual.debug_bounds("macros-import-failed").is_some());
     click(visual, "macros-import-confirm");
     assert_eq!(library(visual).len(), 1);
     click(visual, "macros-import-cancel");
     assert!(visual.debug_bounds("macros-import-panel").is_none());
+    assert_eq!(selected(&view, visual).as_deref(), Some("Greet"));
+}
+
+/// At 125% scale in the smallest window the Macros window opens at, every
+/// control is still reachable: Save, the delete confirmation, the last row of
+/// a long library and the import footer are all inside the window.
+#[gpui::test]
+fn every_control_is_reachable_at_125_percent_in_the_minimum_window(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let mut config = Config::ephemeral();
+    config.app_settings.ui_scale = UiScale::ExtraLarge;
+    for index in 0..40 {
+        config
+            .save_macro(None, &format!("Macro {index:02}"), "tap A".parse().unwrap())
+            .unwrap();
+    }
+    install_state(cx, config, false);
+    let mut view = None;
+    let handle = cx.open_window(WINDOW_SIZE, |window, cx| {
+        let macros = cx.new(|cx| MacrosView::new(window, cx));
+        view = Some(macros.clone());
+        Root::new(macros, window, cx)
+    });
+    let view = view.unwrap();
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    let visual = &mut visual;
+    visual.update(|window, cx| {
+        theme::apply_scale(window, UiScale::ExtraLarge);
+        window.draw(cx).clear(cx);
+    });
+    draw(visual);
+    // The window's size in the scaled layout's own units.
+    let viewport = visual.update(|window, _| window.viewport_size());
+    let click_inside = |visual: &mut VisualTestContext, selector: &'static str| {
+        let bounds = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("`{selector}` is drawn"));
+        assert!(
+            bounds.left() >= px(0.)
+                && bounds.top() >= px(0.)
+                && bounds.right() <= viewport.width
+                && bounds.bottom() <= viewport.height,
+            "`{selector}` at {bounds:?} is outside the {viewport:?} window"
+        );
+        visual.simulate_click(bounds.center(), Modifiers::none());
+        draw(visual);
+    };
+
+    // Save, with the tall editor above it.
+    fill(&view, visual, "Macro 00", "tap A\ntap B");
+    click_inside(visual, "macros-save");
+    assert_eq!(library(visual)[0].1, "tap A\ntap B");
+
+    // The delete confirmation and its Cancel.
+    click_inside(visual, "macros-delete");
+    click_inside(visual, "macros-delete-cancel");
+    click_inside(visual, "macros-delete");
+    click_inside(visual, "macros-delete-confirm");
+    assert_eq!(library(visual).len(), 39);
+
+    // The last row of the library, after scrolling the list to it.
+    let list = visual
+        .debug_bounds("macros-list")
+        .expect("the list is drawn");
+    visual.simulate_event(ScrollEvent {
+        position: list.center(),
+        delta: ScrollDelta::Lines(point(0., -200.)),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    draw(visual);
+    click_inside(visual, "macros-row-Macro 39");
+    assert_eq!(selected(&view, visual).as_deref(), Some("Macro 39"));
+
+    // The import footer, under more rows than fit.
+    let found = || {
+        (0..30)
+            .map(|index| smart_action(&format!("Imported {index:02}"), "tap I"))
+            .collect()
+    };
+    import(&view, visual, Ok(found()));
+    click_inside(visual, "macros-import-cancel");
+    import(&view, visual, Ok(found()));
+    click_inside(visual, "macros-import-confirm");
+    assert_eq!(library(visual).len(), 69);
 }

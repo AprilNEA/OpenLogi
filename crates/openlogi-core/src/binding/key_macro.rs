@@ -540,6 +540,18 @@ mod parse {
         Ok((token, key, rest))
     }
 
+    /// How long a `wait` line waits: its one word, a duration.
+    fn wait(command: Token<'_>, rest: &[Token<'_>]) -> Result<Duration, MacroParseError> {
+        let Some((&token, rest)) = rest.split_first() else {
+            return Err(command.error(MacroErrorKind::MissingDuration));
+        };
+        let wait = duration(token, token.text)?;
+        if let Some(extra) = rest.first() {
+            return Err(extra.error(MacroErrorKind::TrailingText(extra.text.to_string())));
+        }
+        Ok(wait)
+    }
+
     /// Parse `source` into its steps, checking that every `up` has its
     /// `down` and no key is pressed while it is already held.
     pub(super) fn steps(source: &str) -> Result<Vec<Step>, MacroParseError> {
@@ -547,10 +559,22 @@ mod parse {
         let mut held: Vec<MacroKey> = Vec::new();
         let mut default_hold = DEFAULT_HOLD;
         let mut default_delay = DEFAULT_DELAY;
+        // Key edges the steps so far post. Counted here, as each line is
+        // read, so text far over the limit is refused at the line that
+        // crosses it instead of being expanded in full first.
+        let mut edges = 0usize;
         for (index, line) in source.lines().enumerate() {
             let tokens = tokens(line, index + 1);
             let Some((&command, rest)) = tokens.split_first() else {
                 continue;
+            };
+            let mut count = |added: usize| {
+                edges = edges.saturating_add(added);
+                if edges > MAX_EDGES {
+                    Err(command.error(MacroErrorKind::TooManyEdges))
+                } else {
+                    Ok(())
+                }
             };
             let mut push = |kind, delay, token: Token<'_>| {
                 steps.push(Step {
@@ -568,7 +592,9 @@ mod parse {
                         return Err(token.error(MacroErrorKind::AlreadyHeld(key.to_string())));
                     }
                     let tap_hold = options.hold.unwrap_or(default_hold);
-                    for _ in 0..options.repeat.unwrap_or(1) {
+                    let repeat = options.repeat.unwrap_or(1);
+                    count(2 * repeat as usize)?;
+                    for _ in 0..repeat {
                         push(
                             StepKind::Tap {
                                 key: key.clone(),
@@ -585,6 +611,7 @@ mod parse {
                     if held.contains(&key) {
                         return Err(token.error(MacroErrorKind::AlreadyHeld(key.to_string())));
                     }
+                    count(1)?;
                     held.push(key.clone());
                     push(StepKind::Down(key), options.delay, command);
                 }
@@ -594,21 +621,11 @@ mod parse {
                     let Some(position) = held.iter().position(|held| *held == key) else {
                         return Err(token.error(MacroErrorKind::NotHeld(key.to_string())));
                     };
+                    count(1)?;
                     held.remove(position);
                     push(StepKind::Up(key), options.delay, command);
                 }
-                "wait" => {
-                    let Some((&token, rest)) = rest.split_first() else {
-                        return Err(command.error(MacroErrorKind::MissingDuration));
-                    };
-                    let wait = duration(token, token.text)?;
-                    if let Some(extra) = rest.first() {
-                        return Err(
-                            extra.error(MacroErrorKind::TrailingText(extra.text.to_string()))
-                        );
-                    }
-                    push(StepKind::Wait(wait), None, command);
-                }
+                "wait" => push(StepKind::Wait(wait(command, rest)?), None, command),
                 "defaults" => {
                     let options = options(rest, DEFAULTS)?;
                     if options.hold.is_none() && options.delay.is_none() {
@@ -1087,6 +1104,19 @@ mod tests {
         assert_eq!(rejected.kind, MacroErrorKind::TooManyEdges);
         assert_eq!(rejected.line, 11);
         parse(&"tap A x100 hold=1 delay=0\n".repeat(10));
+    }
+
+    /// The limit is enforced as lines are read: the line that crosses it is
+    /// the error, and nothing after it is expanded or even looked at.
+    #[test]
+    fn the_edge_limit_stops_parsing_at_the_line_that_crosses_it() {
+        let flood = "tap A x100\n".repeat(10_000) + "not a command";
+        let rejected = error(&flood);
+        assert_eq!(rejected.kind, MacroErrorKind::TooManyEdges);
+        assert_eq!((rejected.line, rejected.column), (11, 1));
+        // Held keys count as they go down, before their releases are known.
+        let held = "tap A x100\n".repeat(10) + "down B";
+        assert_eq!(error(&held).kind, MacroErrorKind::TooManyEdges);
     }
 
     /// A TOML document needs a table at its root.

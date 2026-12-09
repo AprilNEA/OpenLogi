@@ -132,16 +132,29 @@ struct Capture {
     _focus_out: Subscription,
 }
 
+/// What the editor is doing. One or the other, never both: while a
+/// recording runs there is no draft, so nothing can be saved from the text
+/// the recording is still rewriting.
+enum EditorMode {
+    /// The text is the user's to edit, and `draft` is what it parses to.
+    Editing {
+        draft: Draft,
+        /// Keys the last recording pressed that the syntax cannot name.
+        skipped: usize,
+    },
+    /// Key presses are being captured and written into the text.
+    Recording(Capture),
+}
+
 /// The macro editor a binding picker shows. It owns the draft text; the
 /// picker reads [`MacroEditor::key_macro`] to enable and perform its Add.
 pub(crate) struct MacroEditor {
     editor: Entity<EditorState>,
     /// The Record button's area; a recording lasts while focus stays in it.
     record_focus: FocusHandle,
-    capture: Option<Capture>,
-    draft: Draft,
-    /// Keys the last recording pressed that the syntax cannot name.
-    skipped: usize,
+    /// Changed only by [`Self::edit`], [`Self::toggle_recording`] and
+    /// [`Self::finish_recording`].
+    mode: EditorMode,
     /// Height of the code field.
     height: f32,
 }
@@ -152,18 +165,20 @@ impl MacroEditor {
         let editor =
             cx.new(|cx| EditorState::new(window, cx).placeholder(tr!("actions.macro_placeholder")));
         cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.skipped = 0;
-                this.revalidate(cx);
+            // The recorder rewrites the text itself; only the user's own
+            // edits are checked.
+            if matches!(event, InputEvent::Change) && !this.is_recording() {
+                this.edit(0, cx);
             }
         })
         .detach();
         Self {
             editor,
             record_focus: cx.focus_handle(),
-            capture: None,
-            draft: Draft::Empty,
-            skipped: 0,
+            mode: EditorMode::Editing {
+                draft: Draft::Empty,
+                skipped: 0,
+            },
             height: EDITOR_HEIGHT,
         }
     }
@@ -182,22 +197,25 @@ impl MacroEditor {
 
     /// Whether a recording is in progress.
     pub(crate) fn is_recording(&self) -> bool {
-        self.capture.is_some()
+        matches!(self.mode, EditorMode::Recording(_))
     }
 
     /// Replace the text with `text` and stop any recording: the picker opens
     /// with the bound macro's text, or empty.
     pub(crate) fn reset(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.capture = None;
-        self.skipped = 0;
         self.set_text(text, window, cx);
+        self.edit(0, cx);
     }
 
-    /// The macro the text describes, or `None` while it is empty or invalid.
+    /// The macro the text describes, or `None` while it is empty or invalid,
+    /// and for as long as a recording runs.
     pub(crate) fn key_macro(&self) -> Option<&KeyMacro> {
-        match &self.draft {
-            Draft::Valid(key_macro) => Some(key_macro),
-            Draft::Empty | Draft::Invalid(_) => None,
+        match &self.mode {
+            EditorMode::Editing {
+                draft: Draft::Valid(key_macro),
+                ..
+            } => Some(key_macro),
+            EditorMode::Editing { .. } | EditorMode::Recording(_) => None,
         }
     }
 
@@ -205,12 +223,13 @@ impl MacroEditor {
         let text = text.to_string();
         self.editor
             .update(cx, |editor, cx| editor.set_value(text, window, cx));
-        // `set_value` reports no change, so check the new text here.
-        self.revalidate(cx);
     }
 
-    /// Re-parse the text and move the editor's error underline to match.
-    fn revalidate(&mut self, cx: &mut Context<Self>) {
+    /// Enter [`EditorMode::Editing`] on the text as it stands: re-parse it
+    /// and move the editor's error underline to match. Ends a recording
+    /// without keeping it. `skipped` is what the recording that produced the
+    /// text could not name, or zero for text the user wrote.
+    fn edit(&mut self, skipped: usize, cx: &mut Context<Self>) {
         let draft = Draft::of(&self.editor.read(cx).value());
         self.editor.update(cx, |editor, cx| {
             let text = editor.text().clone();
@@ -226,13 +245,13 @@ impl MacroEditor {
             }
             cx.notify();
         });
-        self.draft = draft;
+        self.mode = EditorMode::Editing { draft, skipped };
         cx.notify();
     }
 
     /// Start recording key presses, or stop and write what was recorded.
     fn toggle_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.capture.is_some() {
+        if self.is_recording() {
             self.finish_recording(window, cx);
             return;
         }
@@ -255,8 +274,7 @@ impl MacroEditor {
         let focus_out = cx.on_focus_out(&self.record_focus, window, |view, _, window, cx| {
             view.finish_recording(window, cx);
         });
-        self.skipped = 0;
-        self.capture = Some(Capture {
+        self.mode = EditorMode::Recording(Capture {
             started: Instant::now(),
             recorder: Recorder::new(window.modifiers()),
             _interceptor: interceptor,
@@ -272,7 +290,7 @@ impl MacroEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(capture) = &mut self.capture {
+        if let EditorMode::Recording(capture) = &mut self.mode {
             capture.recorder.key(name, edge, capture.started.elapsed());
         }
         self.show_recording(window, cx);
@@ -284,7 +302,7 @@ impl MacroEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(capture) = &mut self.capture {
+        if let EditorMode::Recording(capture) = &mut self.mode {
             capture
                 .recorder
                 .modifiers(modifiers, capture.started.elapsed());
@@ -298,7 +316,7 @@ impl MacroEditor {
     /// scrolled to its end so the newest line stays in view; the cursor is
     /// left alone, because moving it would take focus from the recorder.
     fn show_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(capture) = &self.capture else {
+        let EditorMode::Recording(capture) = &self.mode else {
             return;
         };
         let text = capture.recorder.text();
@@ -313,18 +331,18 @@ impl MacroEditor {
         cx.notify();
     }
 
-    /// Stop recording. A recording with at least one key replaces the text;
-    /// an empty one leaves it alone.
+    /// Stop recording and return to editing. A recording with at least one
+    /// key replaces the text; an empty one leaves it as it was.
     fn finish_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(capture) = self.capture.take() else {
+        let EditorMode::Recording(capture) = &self.mode else {
             return;
         };
         let text = capture.recorder.text();
+        let skipped = capture.recorder.skipped();
         if !text.is_empty() {
             self.set_text(&text, window, cx);
         }
-        self.skipped = capture.recorder.skipped();
-        cx.notify();
+        self.edit(skipped, cx);
     }
 }
 
@@ -343,11 +361,15 @@ fn error_span(error: &MacroParseError) -> (Position, Position) {
 impl Render for MacroEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = theme::palette(cx);
-        let recording = self.capture.is_some();
+        let recording = self.is_recording();
         let mono = cx.theme().mono_font_family.clone();
-        let status = match &self.draft {
-            _ if recording => Some((tr!("actions.macro_recording_hint"), pal.text_muted)),
-            Draft::Invalid(error) => Some((
+        let (draft, skipped) = match &self.mode {
+            EditorMode::Editing { draft, skipped } => (Some(draft), *skipped),
+            EditorMode::Recording(_) => (None, 0),
+        };
+        let status = match draft {
+            None => Some((tr!("actions.macro_recording_hint"), pal.text_muted)),
+            Some(Draft::Invalid(error)) => Some((
                 tr!(
                     "actions.macro_error",
                     line => error.line.to_string(),
@@ -356,7 +378,7 @@ impl Render for MacroEditor {
                 ),
                 pal.text_danger,
             )),
-            Draft::Valid(key_macro) => Some((
+            Some(Draft::Valid(key_macro)) => Some((
                 tr!(
                     "actions.macro_summary",
                     steps => key_macro.step_count().to_string(),
@@ -364,7 +386,7 @@ impl Render for MacroEditor {
                 ),
                 pal.text_muted,
             )),
-            Draft::Empty => None,
+            Some(Draft::Empty) => None,
         };
         v_flex()
             .gap_1()
@@ -423,10 +445,10 @@ impl Render for MacroEditor {
                         .child(text),
                 )
             })
-            .when(self.skipped > 0 && !recording, |editor| {
+            .when(skipped > 0, |editor| {
                 editor.child(div().text_caption().text_color(pal.text_muted).child(tr!(
                     "actions.macro_keys_skipped",
-                    count => self.skipped.to_string()
+                    count => skipped.to_string()
                 )))
             })
     }

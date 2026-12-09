@@ -976,6 +976,9 @@ import_no_keys = "Can't import: it has no keyboard steps."
 import_unknown_key = "Can't import: it presses a key the macro syntax can't name (code %{code})."
 import_invalid = "Can't import: %{reason}"
 import_unnamed = "Smart Action"
+import_loading = "Reading Logi Options+…"
+import_refused = "Not imported: %{reason}"
+error_not_written = "Couldn't save the change. The settings file could not be written."
 
 [flow]
 title = "Flow"

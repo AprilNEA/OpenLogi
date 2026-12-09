@@ -688,15 +688,23 @@ fn handle_wheel_turn(
 ) -> Option<EventDisposition> {
     let (button, ticks) = wheel::vertical_turn(delta)?;
     // `try_read` only, as for a button press: fail open to a native scroll.
-    let (action, pointer) = hooks.try_read().ok().and_then(|maps| {
-        let (binding, _) = maps.press_binding(button);
-        let action = wheel::turn_action(binding.as_ref(), button)?.clone();
-        Some((action, maps.pointer_press(button)))
-    })?;
-    // The hook cannot say which mouse turned, as for a key.
-    if action.needs_firing_device() {
+    let bound = hooks
+        .try_read()
+        .ok()
+        .and_then(|maps| {
+            let (binding, _) = maps.press_binding(button);
+            let action = wheel::turn_action(binding.as_ref(), button)?.clone();
+            Some((action, maps.pointer_press(button)))
+        })
+        // The hook cannot say which mouse turned, as for a key.
+        .filter(|(action, _)| !action.needs_firing_device());
+    let Some((action, pointer)) = bound else {
+        // A turn that scrolls natively ends any notch the other direction
+        // had begun: a reversal must not leave distance behind to complete
+        // a notch when the wheel comes back.
+        WHEEL_NOTCHES.with_borrow_mut(wheel::WheelNotches::clear);
         return None;
-    }
+    };
     let notches = WHEEL_NOTCHES.with_borrow_mut(|notches| notches.advance(button, ticks, now));
     if notches > 0 {
         let target = ActionDispatchTarget::for_pointer(pointer, capture_safari_pid);

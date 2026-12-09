@@ -5,6 +5,10 @@
 //! library, edits one macro at a time in the same editor the pickers use, and
 //! shows where the selected macro is bound. Every change goes through
 //! [`AppState`]'s `commit_macro_*` methods into `[macros]`.
+//!
+//! What the window is doing is one [`Mode`], changed only by
+//! [`MacrosView::set_mode`]: a macro being written, a saved one being edited,
+//! a deletion waiting to be confirmed, or an import from Logi Options+.
 
 mod import;
 #[cfg(test)]
@@ -25,7 +29,7 @@ use gpui_kit::component::{
 use openlogi_core::config::{Config, MacroLibraryError, MacroUseControl};
 
 use crate::features::binding_editor::MacroEditor;
-use crate::state::{AppState, MacroUseRow};
+use crate::state::{AppState, MacroCommitError, MacroUseRow};
 use crate::ui::components::{MenuRow, control_button, control_input};
 use crate::ui::theme::{self, Palette, Typography as _};
 use crate::windows::{self, AuxWindow};
@@ -34,12 +38,18 @@ use crate::windows::{self, AuxWindow};
 /// binding picker does.
 const EDITOR_HEIGHT: f32 = 300.;
 
+/// The size the window is authored for, which is also its floor.
+const WINDOW_SIZE: Size<gpui::Pixels> = Size {
+    width: px(900.),
+    height: px(640.),
+};
+
 /// Open the Macros window, or focus it when it is already open.
 pub fn open(cx: &mut App) {
     windows::open_or_focus(
         |reg| &mut reg.macros,
         window_title(),
-        Size::new(px(900.), px(640.)),
+        WINDOW_SIZE,
         MacrosView::new,
         cx,
     );
@@ -51,13 +61,57 @@ pub(crate) fn window_title() -> SharedString {
     tr!("macros.title")
 }
 
-/// Which macro the editor holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Selection {
-    /// A macro not saved yet.
-    New,
-    /// The macro saved under this name.
-    Saved(String),
+/// What the window is doing. Each variant carries only what is true of it:
+/// there is no pending deletion without a saved macro to delete, and no save
+/// error while importing.
+enum Mode {
+    /// Writing a macro that is not saved yet.
+    New {
+        /// Why the last save was refused.
+        error: Option<MacroCommitError>,
+    },
+    /// Editing the macro saved as `name`.
+    Editing {
+        name: String,
+        /// Why the last save or deletion was refused.
+        error: Option<MacroCommitError>,
+    },
+    /// Delete was clicked for the macro saved as `name` and waits to be
+    /// confirmed.
+    ConfirmDelete { name: String },
+    /// Importing from Logi Options+.
+    Import {
+        panel: import::ImportPanel,
+        /// The saved macro the editor still holds, to go back to on Cancel;
+        /// `None` for an unsaved one.
+        back: Option<String>,
+    },
+}
+
+impl Mode {
+    /// The mode that edits the macro saved as `name`, or a new one.
+    fn editing(name: Option<String>) -> Self {
+        match name {
+            Some(name) => Self::Editing { name, error: None },
+            None => Self::New { error: None },
+        }
+    }
+
+    /// The saved macro this mode is about, if it is about one.
+    fn saved(&self) -> Option<&str> {
+        match self {
+            Self::Editing { name, .. } | Self::ConfirmDelete { name } => Some(name),
+            Self::Import { back, .. } => back.as_deref(),
+            Self::New { .. } => None,
+        }
+    }
+
+    fn error(&self) -> Option<&MacroCommitError> {
+        match self {
+            Self::New { error } | Self::Editing { error, .. } => error.as_ref(),
+            Self::ConfirmDelete { .. } | Self::Import { .. } => None,
+        }
+    }
 }
 
 /// Standalone Macros window root view.
@@ -65,13 +119,8 @@ pub struct MacrosView {
     focus_handle: FocusHandle,
     name: Entity<InputState>,
     editor: Entity<MacroEditor>,
-    selection: Selection,
-    /// Why the last save was refused.
-    error: Option<MacroLibraryError>,
-    /// Delete was clicked once and waits to be confirmed.
-    confirming_delete: bool,
-    /// The Smart Actions found in Options+, while the import panel is open.
-    import: Option<import::ImportPanel>,
+    /// Changed only by [`Self::set_mode`].
+    mode: Mode,
     appearance_obs: Option<Subscription>,
     #[expect(dead_code, reason = "held to repaint when the config changes")]
     state_obs: Subscription,
@@ -85,8 +134,7 @@ impl MacrosView {
             cx.new(|cx| InputState::new(window, cx).placeholder(tr!("macros.name_placeholder")));
         cx.subscribe(&name, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                this.error = None;
-                cx.notify();
+                this.clear_error(cx);
             }
         })
         .detach();
@@ -97,49 +145,47 @@ impl MacrosView {
             focus_handle,
             name,
             editor,
-            selection: Selection::New,
-            error: None,
-            confirming_delete: false,
-            import: None,
+            mode: Mode::New { error: None },
             appearance_obs: None,
             state_obs,
         };
         // Open on the first saved macro, when there is one.
         let first =
             AppState::try_read(cx).and_then(|state| state.saved_macro_names().into_iter().next());
-        if let Some(first) = first {
-            view.select(Selection::Saved(first), window, cx);
-        }
+        view.select(first, window, cx);
         view
     }
 
-    /// Show `selection` in the editor, discarding unsaved edits.
-    fn select(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
-        let (name, text) = match &selection {
-            Selection::New => (String::new(), String::new()),
-            Selection::Saved(name) => {
-                let text = AppState::try_read(cx)
+    /// The one place the mode changes.
+    fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        self.mode = mode;
+        cx.notify();
+    }
+
+    /// Load the macro saved as `saved`, or an empty new one, into the editor
+    /// and edit it. Unsaved edits to what was there are discarded.
+    fn select(&mut self, saved: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let text = saved
+            .as_deref()
+            .and_then(|name| {
+                AppState::try_read(cx)
                     .and_then(|state| state.saved_macros().get(name))
-                    .map_or_default(|key_macro| key_macro.source().to_string());
-                (name.clone(), text)
-            }
-        };
+                    .map(|key_macro| key_macro.source().to_string())
+            })
+            .unwrap_or_default();
+        let name = saved.clone().unwrap_or_default();
         self.name
             .update(cx, |input, cx| input.set_value(name, window, cx));
         self.editor
             .update(cx, |editor, cx| editor.reset(&text, window, cx));
-        self.selection = selection;
-        self.error = None;
-        self.confirming_delete = false;
-        self.import = None;
-        cx.notify();
+        self.set_mode(Mode::editing(saved), cx);
     }
 
-    /// The saved name the editor's macro replaces, if it is a saved one.
-    fn previous(&self) -> Option<&str> {
-        match &self.selection {
-            Selection::New => None,
-            Selection::Saved(name) => Some(name),
+    /// Drop a shown save error once the user edits the name again.
+    fn clear_error(&mut self, cx: &mut Context<Self>) {
+        if self.mode.error().is_some() {
+            let saved = self.mode.saved().map(str::to_string);
+            self.set_mode(Mode::editing(saved), cx);
         }
     }
 
@@ -147,9 +193,9 @@ impl MacrosView {
     fn is_dirty(&self, cx: &App) -> bool {
         let name = self.name.read(cx).value();
         let text = self.editor.read(cx).text(cx);
-        match &self.selection {
-            Selection::New => !name.trim().is_empty() || !text.trim().is_empty(),
-            Selection::Saved(saved) => {
+        match self.mode.saved() {
+            None => !name.trim().is_empty() || !text.trim().is_empty(),
+            Some(saved) => {
                 let saved_text = AppState::try_read(cx)
                     .and_then(|state| state.saved_macros().get(saved))
                     .map(|key_macro| key_macro.source().to_string());
@@ -161,44 +207,100 @@ impl MacrosView {
     /// Whether Save would do something: a usable name, a macro that parses,
     /// and a change to save.
     fn can_save(&self, cx: &App) -> bool {
-        let editor = self.editor.read(cx);
         Config::macro_name(&self.name.read(cx).value()).is_ok()
-            && editor.key_macro().is_some()
-            && !editor.is_recording()
+            && self.editor.read(cx).key_macro().is_some()
             && self.is_dirty(cx)
     }
 
+    /// Save the editor's macro. Only a macro being written or edited can be
+    /// saved; a refused save keeps what was selected and says why.
     fn save(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.mode, Mode::New { .. } | Mode::Editing { .. }) {
+            return;
+        }
         let name = self.name.read(cx).value().trim().to_string();
         let Some(key_macro) = self.editor.read(cx).key_macro().cloned() else {
             return;
         };
-        let previous = self.previous().map(str::to_string);
-        let result = AppState::update(cx, |state, cx| {
-            state
-                .commit_macro_save(previous.as_deref(), &name, key_macro)
-                .map(|events| events.emit(cx))
+        let previous = self.mode.saved().map(str::to_string);
+        let saved = AppState::update(cx, |state, cx| {
+            let (events, saved) = state.commit_macro_save(previous.as_deref(), &name, key_macro);
+            events.emit(cx);
+            saved
         });
-        match result {
-            Ok(()) => {
-                self.selection = Selection::Saved(name);
-                self.error = None;
-            }
-            Err(error) => self.error = Some(error),
-        }
-        self.confirming_delete = false;
-        cx.notify();
+        let mode = match (saved, previous) {
+            (Ok(()), _) => Mode::editing(Some(name)),
+            (Err(error), Some(name)) => Mode::Editing {
+                name,
+                error: Some(error),
+            },
+            (Err(error), None) => Mode::New { error: Some(error) },
+        };
+        self.set_mode(mode, cx);
     }
 
+    /// Ask for confirmation before deleting. Only a saved macro being edited
+    /// can be deleted; the request is refused anywhere else.
+    fn request_delete(&mut self, cx: &mut Context<Self>) {
+        if let Mode::Editing { name, .. } = &self.mode {
+            let name = name.clone();
+            self.set_mode(Mode::ConfirmDelete { name }, cx);
+        }
+    }
+
+    fn cancel_delete(&mut self, cx: &mut Context<Self>) {
+        if let Mode::ConfirmDelete { name } = &self.mode {
+            let name = name.clone();
+            self.set_mode(Mode::editing(Some(name)), cx);
+        }
+    }
+
+    /// Delete the macro whose deletion was confirmed, then show the first
+    /// one left. A deletion that could not be written keeps the macro
+    /// selected and says why.
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self.previous().map(str::to_string) else {
+        let Mode::ConfirmDelete { name } = &self.mode else {
             return;
         };
-        AppState::apply(cx, |state| state.commit_macro_delete(&name));
-        let next = AppState::try_read(cx)
-            .and_then(|state| state.saved_macro_names().into_iter().next())
-            .map_or(Selection::New, Selection::Saved);
-        self.select(next, window, cx);
+        let name = name.clone();
+        let deleted = AppState::update(cx, |state, cx| {
+            let (events, deleted) = state.commit_macro_delete(&name);
+            events.emit(cx);
+            deleted
+        });
+        match deleted {
+            Ok(()) => {
+                let next = AppState::try_read(cx)
+                    .and_then(|state| state.saved_macro_names().into_iter().next());
+                self.select(next, window, cx);
+            }
+            Err(error) => self.set_mode(
+                Mode::Editing {
+                    name,
+                    error: Some(error),
+                },
+                cx,
+            ),
+        }
+    }
+
+    /// A macro another writer removed cannot stay selected, be deleted, or
+    /// be returned to: its text stays in the editor as an unsaved macro.
+    fn forget_removed(&mut self, names: &[String], cx: &mut Context<Self>) {
+        let removed = self
+            .mode
+            .saved()
+            .is_some_and(|name| !names.iter().any(|saved| saved == name));
+        if !removed {
+            return;
+        }
+        let mode = match std::mem::replace(&mut self.mode, Mode::New { error: None }) {
+            Mode::Import { panel, .. } => Mode::Import { panel, back: None },
+            Mode::New { .. } | Mode::Editing { .. } | Mode::ConfirmDelete { .. } => {
+                Mode::New { error: None }
+            }
+        };
+        self.set_mode(mode, cx);
     }
 }
 
@@ -208,7 +310,14 @@ impl AuxWindow for MacrosView {
     }
 }
 
-fn error_text(error: &MacroLibraryError) -> SharedString {
+fn error_text(error: &MacroCommitError) -> SharedString {
+    match error {
+        MacroCommitError::NotWritten => tr!("macros.error_not_written"),
+        MacroCommitError::Refused(error) => library_error_text(error),
+    }
+}
+
+fn library_error_text(error: &MacroLibraryError) -> SharedString {
     match error {
         MacroLibraryError::EmptyName => tr!("macros.error_empty_name"),
         MacroLibraryError::NameTooLong => tr!("macros.error_name_too_long"),
@@ -265,15 +374,7 @@ impl Render for MacrosView {
         theme::apply_ui_scale(window, cx);
         let pal = theme::palette(cx);
         let names = AppState::try_read(cx).map_or_default(AppState::saved_macro_names);
-        // A macro removed by another writer cannot stay selected.
-        if let Selection::Saved(name) = &self.selection
-            && !names.contains(name)
-        {
-            self.selection = Selection::New;
-        }
-        let uses = self
-            .previous()
-            .map(|name| AppState::try_read(cx).map_or_default(|state| state.macro_uses(name)));
+        self.forget_removed(&names, cx);
 
         v_flex()
             .size_full()
@@ -289,18 +390,24 @@ impl Render for MacrosView {
                     .min_h_0()
                     .items_stretch()
                     .child(self.library(&names, pal, cx))
-                    .map(|panes| match &self.import {
-                        Some(panel) => panes.child(import::panel(panel, pal, cx)),
-                        None => panes.child(self.detail(uses.as_deref(), pal, cx)),
+                    .map(|panes| match &self.mode {
+                        Mode::Import { panel, .. } => panes.child(import::panel(panel, pal, cx)),
+                        Mode::New { .. } | Mode::Editing { .. } | Mode::ConfirmDelete { .. } => {
+                            panes.child(self.detail(pal, cx))
+                        }
                     }),
             )
     }
 }
 
 impl MacrosView {
-    /// The list of saved macros, with the way to start a new one.
+    /// The list of saved macros, with the ways to start a new one.
     fn library(&self, names: &[String], pal: Palette, cx: &Context<Self>) -> impl IntoElement {
         let view = cx.entity();
+        let selected = match &self.mode {
+            Mode::Editing { name, .. } | Mode::ConfirmDelete { name } => Some(name.as_str()),
+            Mode::New { .. } | Mode::Import { .. } => None,
+        };
         v_flex()
             .flex_none()
             .w(px(260.))
@@ -316,7 +423,7 @@ impl MacrosView {
                     .w_full()
                     .label(tr!("macros.new"))
                     .on_click(move |_, window, cx| {
-                        view.update(cx, |this, cx| this.select(Selection::New, window, cx));
+                        view.update(cx, |this, cx| this.select(None, window, cx));
                     })
             })
             // Options+ runs on Windows and macOS only.
@@ -330,7 +437,7 @@ impl MacrosView {
                         .on_click(move |_, _, cx| {
                             view.update(cx, |this, cx| {
                                 this.begin_import(
-                                    crate::services::options_plus::installed_smart_actions(),
+                                    crate::services::options_plus::installed_smart_actions,
                                     cx,
                                 );
                             });
@@ -349,106 +456,95 @@ impl MacrosView {
             .child(
                 v_flex()
                     .id("macros-list")
+                    .debug_selector(|| "macros-list".into())
                     .flex_1()
                     .min_h_0()
                     .gap_0p5()
                     .overflow_y_scroll()
                     .children(names.iter().enumerate().map(|(index, name)| {
-                        let selected = self.previous() == Some(name.as_str());
                         let view = view.clone();
                         let pick = name.clone();
                         let selector = name.clone();
                         MenuRow::new(("macros-row", index))
                             .debug_selector(move || format!("macros-row-{selector}"))
-                            .selected(selected)
+                            .selected(selected == Some(name.as_str()))
                             .child(div().min_w_0().truncate().child(name.clone()))
                             .on_click(move |_, window, cx| {
                                 let pick = pick.clone();
                                 view.update(cx, |this, cx| {
-                                    this.select(Selection::Saved(pick), window, cx);
+                                    this.select(Some(pick), window, cx);
                                 });
                             })
                     })),
             )
     }
 
-    /// The selected macro: its name, its text, Save and Delete, and where it
-    /// is bound.
-    fn detail(
-        &self,
-        uses: Option<&[MacroUseRow]>,
-        pal: Palette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let in_use = uses.map_or(0, <[MacroUseRow]>::len);
+    /// The macro being written or edited: its name, its text and where it is
+    /// bound, above a footer that stays in view with Save and Delete.
+    fn detail(&self, pal: Palette, cx: &Context<Self>) -> impl IntoElement {
+        let uses = self
+            .mode
+            .saved()
+            .map(|name| AppState::try_read(cx).map_or_default(|state| state.macro_uses(name)));
+        let in_use = uses.as_ref().map_or(0, Vec::len);
         v_flex()
-            .id("macros-detail")
             .flex_1()
             .min_w_0()
-            .p_4()
-            .gap_3()
-            .overflow_y_scroll()
             .child(
                 v_flex()
-                    .gap_1()
+                    .id("macros-detail")
+                    .flex_1()
+                    .min_h_0()
+                    .p_4()
+                    .gap_3()
+                    .overflow_y_scroll()
                     .child(
-                        div()
-                            .text_caption()
-                            .text_color(pal.text_muted)
-                            .child(tr!("macros.name")),
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_caption()
+                                    .text_color(pal.text_muted)
+                                    .child(tr!("macros.name")),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "macros-name".into())
+                                    .child(control_input(&self.name)),
+                            ),
                     )
-                    .child(
-                        div()
-                            .debug_selector(|| "macros-name".into())
-                            .child(control_input(&self.name)),
-                    ),
+                    .child(self.editor.clone())
+                    .when_some(uses.as_deref(), |detail, uses| {
+                        detail.child(used_by(uses, pal))
+                    }),
             )
-            .child(self.editor.clone())
-            .when_some(self.error.as_ref(), |detail, error| {
-                detail.child(
-                    div()
-                        .debug_selector(|| "macros-error".into())
-                        .text_caption()
-                        .text_color(pal.text_danger)
-                        .child(error_text(error)),
-                )
-            })
-            .child(self.actions(in_use, pal, cx))
-            .when_some(uses, |detail, uses| detail.child(used_by(uses, pal)))
+            .child(
+                v_flex()
+                    .flex_none()
+                    .px_4()
+                    .py_3()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(pal.border)
+                    .when_some(self.mode.error(), |footer, error| {
+                        footer.child(
+                            div()
+                                .debug_selector(|| "macros-error".into())
+                                .text_caption()
+                                .text_color(pal.text_danger)
+                                .child(error_text(error)),
+                        )
+                    })
+                    .child(self.actions(in_use, pal, cx)),
+            )
     }
 
     /// Save, and Delete with its confirmation.
     fn actions(&self, in_use: usize, pal: Palette, cx: &Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let can_save = self.can_save(cx);
-        let saved = self.previous().is_some();
-        h_flex()
-            .gap_2()
-            .items_center()
-            .child({
-                let view = view.clone();
-                control_button("macros-save")
-                    .debug_selector(|| "macros-save".into())
-                    .primary()
-                    .label(tr!("common.save"))
-                    .disabled(!can_save)
-                    .on_click(move |_, _, cx| view.update(cx, Self::save))
-            })
-            .when(saved && !self.confirming_delete, |row| {
-                let view = view.clone();
-                row.child(
-                    control_button("macros-delete")
-                        .debug_selector(|| "macros-delete".into())
-                        .label(tr!("macros.delete"))
-                        .on_click(move |_, _, cx| {
-                            view.update(cx, |this, cx| {
-                                this.confirming_delete = true;
-                                cx.notify();
-                            });
-                        }),
-                )
-            })
-            .when(saved && self.confirming_delete, |row| {
+        h_flex().gap_2().items_center().map(|row| match &self.mode {
+            Mode::ConfirmDelete { .. } => {
                 let confirm = view.clone();
                 let cancel = view.clone();
                 row.child(
@@ -462,21 +558,48 @@ impl MacrosView {
                 )
                 .child(
                     control_button("macros-delete-cancel")
+                        .debug_selector(|| "macros-delete-cancel".into())
                         .label(tr!("common.cancel"))
                         .on_click(move |_, _, cx| {
-                            cancel.update(cx, |this, cx| {
-                                this.confirming_delete = false;
-                                cx.notify();
-                            });
+                            cancel.update(cx, Self::cancel_delete);
                         }),
                 )
                 .when(in_use > 0, |row| {
-                    row.child(div().text_caption().text_color(pal.text_danger).child(tr!(
-                        "macros.delete_resets",
-                        count => in_use.to_string()
-                    )))
+                    row.child(
+                        div()
+                            .min_w_0()
+                            .text_caption()
+                            .text_color(pal.text_danger)
+                            .child(tr!(
+                                "macros.delete_resets",
+                                count => in_use.to_string()
+                            )),
+                    )
                 })
-            })
+            }
+            Mode::New { .. } | Mode::Editing { .. } | Mode::Import { .. } => {
+                let save = view.clone();
+                row.child(
+                    control_button("macros-save")
+                        .debug_selector(|| "macros-save".into())
+                        .primary()
+                        .label(tr!("common.save"))
+                        .disabled(!can_save)
+                        .on_click(move |_, _, cx| save.update(cx, Self::save)),
+                )
+                .when(matches!(self.mode, Mode::Editing { .. }), |row| {
+                    let view = view.clone();
+                    row.child(
+                        control_button("macros-delete")
+                            .debug_selector(|| "macros-delete".into())
+                            .label(tr!("macros.delete"))
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, Self::request_delete);
+                            }),
+                    )
+                })
+            }
+        })
     }
 }
 
