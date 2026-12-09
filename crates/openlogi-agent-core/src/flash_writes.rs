@@ -25,7 +25,7 @@
 
 pub mod records;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -199,15 +199,24 @@ enum Phase {
 
 /// The one moment a job turns from waiting into writing. See
 /// [`FlashExecutor::execute`].
-pub struct Admission<'a>(&'a watch::Sender<Phase>);
+pub struct Admission<'a> {
+    shared: &'a Shared,
+    route: &'a DeviceRoute,
+}
 
 impl Admission<'_> {
-    /// Admit the job to write, unless it was called off meanwhile. Returns
-    /// whether it may write.
+    /// Admit the job to write, unless it was called off meanwhile or its
+    /// device may no longer be written ([`FlashWrites::refuse`]), which
+    /// calls it off. Returns whether it may write.
     #[must_use]
     pub fn admit(&self) -> bool {
+        let refused = self.shared.book().queue.is_refused(self.route);
         let mut admitted = false;
-        self.0.send_if_modified(|phase| match phase {
+        self.shared.phase.send_if_modified(|phase| match phase {
+            Phase::Waiting if refused => {
+                *phase = Phase::Refused;
+                true
+            }
             Phase::Waiting => {
                 *phase = Phase::Writing;
                 admitted = true;
@@ -363,14 +372,19 @@ pub struct FlashQueue {
     /// What the agent last applied to each profile, which decides what a
     /// job may write.
     records: FlashRecords,
+    /// The devices that may not be written: their requests are dropped.
+    refused: HashSet<DeviceRoute>,
 }
 
 impl FlashQueue {
     /// Ask that `route` be brought to `job`, [`DEBOUNCE`] from `now` unless
     /// another request for it follows. A request merges into a queued one
     /// ([`FlashJob::merge`]); one asked while the device's job runs waits
-    /// for that job.
+    /// for that job. A refused device's request is dropped.
     pub fn request(&mut self, route: DeviceRoute, job: FlashJob, now: Instant) {
+        if self.refused.contains(&route) {
+            return;
+        }
         if let Some(request) = &job.bindings {
             self.asked.insert(route.clone(), request.clone());
         }
@@ -427,6 +441,21 @@ impl FlashQueue {
         ))
     }
 
+    /// Refuse writes to `routes` from now on, and to no other device:
+    /// their requests not started are dropped. Returns how many were.
+    pub fn refuse(&mut self, routes: HashSet<DeviceRoute>) -> usize {
+        let before = self.queued.len();
+        self.queued.retain(|route, _| !routes.contains(route));
+        self.refused = routes;
+        before - self.queued.len()
+    }
+
+    /// Whether `route` may not be written.
+    #[must_use]
+    pub fn is_refused(&self, route: &DeviceRoute) -> bool {
+        self.refused.contains(route)
+    }
+
     /// The running job ended.
     pub fn finish(&mut self) {
         self.running = None;
@@ -434,8 +463,11 @@ impl FlashQueue {
 
     /// Put back `job`, started for `route` but called off before it reached
     /// the mouse, ahead of whatever was asked of the device since: its edits
-    /// first, the bindings as last asked.
+    /// first, the bindings as last asked. A refused device's job is dropped.
     pub fn requeue(&mut self, route: DeviceRoute, job: G700Job, now: Instant) {
+        if self.refused.contains(&route) {
+            return;
+        }
         let G700Job {
             edits, dpi, rate, ..
         } = job;
@@ -645,6 +677,17 @@ impl FlashWrites {
         self.shared.wake.notify_one();
     }
 
+    /// Write none of `routes` — the devices the user disabled — and every
+    /// other device again: their requests not started are dropped, and a
+    /// job of one still waiting for the receiver is called off at its
+    /// admission. A job already writing runs to its end.
+    pub fn refuse(&self, routes: HashSet<DeviceRoute>) {
+        let dropped = self.shared.book().queue.refuse(routes);
+        if dropped > 0 {
+            info!(dropped, "flash writes of a disabled mouse are dropped");
+        }
+    }
+
     /// What `route`'s flash bindings were last found to be, and where its
     /// write stands. A device no job has run for yet reads as default with
     /// the write's queue state.
@@ -780,7 +823,7 @@ async fn run_with_retry<E: FlashExecutor>(
     route: &DeviceRoute,
     job: &mut G700Job,
 ) -> Option<Settled> {
-    let admission = Admission(&shared.phase);
+    let admission = Admission { shared, route };
     let error = match executor.execute(route, job, &admission).await {
         Ok(outcome) => return Some(Settled::Done(outcome)),
         Err(_) if *shared.phase.borrow() == Phase::Refused => return None,

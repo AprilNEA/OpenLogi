@@ -921,6 +921,45 @@ async fn the_exit_waits_for_a_write_admitted_late() {
     assert_eq!(gate.finished.load(Ordering::SeqCst), 1);
 }
 
+/// A refused device's queued request is dropped and its new ones too; a
+/// job of it still waiting for the receiver is called off at admission and
+/// not put back; once no longer refused, it is written again.
+#[tokio::test(start_paused = true)]
+async fn a_refused_device_is_neither_queued_nor_admitted() {
+    let writes = FlashWrites::default();
+    let gate = Gate::turn_held();
+    writes.start(gate.clone());
+    writes.request(route(1), job(&[SlotIntent::Agent]));
+    writes.refuse(HashSet::from([route(1)]));
+    assert_eq!(writes.state(&route(1)).write, FlashWrite::Idle);
+    writes.request(route(1), job(&[SlotIntent::Agent]));
+    tokio::time::sleep(DEBOUNCE).await;
+    settle().await;
+    assert_eq!(gate.started.load(Ordering::SeqCst), 0, "nothing queued");
+
+    writes.refuse(HashSet::new());
+    writes.request(route(1), job(&[SlotIntent::Agent]));
+    tokio::time::sleep(DEBOUNCE).await;
+    settle().await;
+    assert_eq!(gate.started.load(Ordering::SeqCst), 1, "waiting its turn");
+    writes.refuse(HashSet::from([route(1)]));
+    gate.turn.as_ref().expect("turn").add_permits(1);
+    settle().await;
+    assert_eq!(gate.admitted.load(Ordering::SeqCst), 0, "called off");
+    assert_eq!(
+        writes.state(&route(1)).write,
+        FlashWrite::Idle,
+        "not put back"
+    );
+    tokio::time::sleep(DEBOUNCE).await;
+    settle().await;
+    assert_eq!(gate.started.load(Ordering::SeqCst), 1);
+
+    tokio::time::timeout(SETTLE_BUDGET * 2, writes.shutdown())
+        .await
+        .expect("the exit has no write to wait for");
+}
+
 /// A write that failed after its erase leaves the mouse on its factory
 /// profile. The retry finds nothing there to write, and the first error
 /// stays reported instead of passing for a success.
@@ -978,7 +1017,11 @@ async fn flash_worker_panic_completion_boundary() {
 
     assert_eq!(*writes.shared.phase.borrow(), Phase::Idle);
     assert!(
-        !Admission(&writes.shared.phase).admit(),
+        !Admission {
+            shared: &writes.shared,
+            route: &route(1),
+        }
+        .admit(),
         "a stale admission is refused"
     );
     assert_eq!(writes.state(&route(1)).write, FlashWrite::Idle);

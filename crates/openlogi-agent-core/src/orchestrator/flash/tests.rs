@@ -220,6 +220,49 @@ fn a_disabled_g700_is_left_alone() {
     );
 }
 
+/// A G700 disabled while its flash write waits out the debounce is not
+/// written: the write is dropped, not left to run on a mouse the agent no
+/// longer manages.
+#[test]
+fn disable_g700_before_flash_admission_boundary() {
+    let mut orch = orchestrator(config_binding(ButtonId::G6, Action::Copy));
+    orch.refresh_inventory(&[g700_inventory(true)], &[], false);
+    let route = route(&orch);
+    assert_eq!(
+        orch.shared.flash_writes.state(&route).write,
+        FlashWrite::Pending
+    );
+
+    let mut config = config_binding(ButtonId::G6, Action::Copy);
+    config
+        .devices
+        .get_mut(&g700_key())
+        .expect("the G700")
+        .enabled = false;
+    orch.reload_config(config);
+
+    assert_eq!(
+        orch.shared.flash_writes.state(&route).write,
+        FlashWrite::Idle,
+        "the queued write is dropped"
+    );
+    orch.shared
+        .flash_writes
+        .request(route.clone(), crate::flash_writes::FlashJob::default());
+    assert_eq!(
+        orch.shared.flash_writes.state(&route).write,
+        FlashWrite::Idle,
+        "and no other is queued"
+    );
+
+    orch.reload_config(config_binding(ButtonId::G6, Action::Copy));
+    assert_eq!(
+        orch.shared.flash_writes.state(&route).write,
+        FlashWrite::Pending,
+        "enabled again, it is synced"
+    );
+}
+
 /// A profile selection asked while a flash write of the same mouse is queued
 /// ahead of it waits for that write: both take the mouse's flash write order,
 /// so neither lands on a profile the other was about to change.

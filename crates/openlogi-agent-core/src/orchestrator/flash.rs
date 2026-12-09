@@ -89,8 +89,21 @@ impl Orchestrator {
     /// changed since the last request or the mouse came back. A mouse that
     /// leaves, sleeps or is disabled is forgotten, so its return syncs it
     /// again — which reads its played profile and writes it only if its
-    /// configuration changed since the agent last applied it.
+    /// configuration changed since the agent last applied it. A disabled
+    /// mouse's writes not yet started are dropped.
     fn request_flash_writes(&mut self) {
+        let disabled = self
+            .flash_devices
+            .iter()
+            .filter(|device| {
+                device
+                    .config_key
+                    .as_deref()
+                    .is_some_and(|key| !self.config.device_enabled(key))
+            })
+            .map(|device| device.route.clone())
+            .collect();
+        self.shared.flash_writes.refuse(disabled);
         let wanted: HashMap<DeviceRoute, _> = self
             .flash_devices
             .iter()
