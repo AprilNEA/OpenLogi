@@ -473,6 +473,14 @@ mod tests {
         assert_eq!(down.since, lost_at, "an outage keeps its original start");
     }
 
+    const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    async fn bounded<T>(label: &str, future: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(TEST_TIMEOUT, future)
+            .await
+            .unwrap_or_else(|_| panic!("{label} timed out after {TEST_TIMEOUT:?}"))
+    }
+
     fn fn_lock_delivery(
         transport: Result<(), LinkLost>,
         result: Result<FnLockState, WriteError>,
@@ -544,7 +552,11 @@ mod tests {
         tokio::task::yield_now().await;
 
         let lost_at = t0 + Duration::from_secs(1);
-        owner.lose(lost_at, &update_tx).await;
+        bounded(
+            "lose with blocked SetFnLock",
+            owner.lose(lost_at, &update_tx),
+        )
+        .await;
         assert!(
             matches!(
                 updates.try_recv(),
@@ -584,28 +596,86 @@ mod tests {
 
     #[tokio::test]
     async fn losing_connection_settles_queued_success_as_unavailable() {
+        bounded("losing_connection_settles_queued_success_as_unavailable", async {
+            let (update_tx, mut updates) = mpsc::unbounded_channel();
+            let completed = Arc::new(tokio::sync::Notify::new());
+            let server_done = Arc::clone(&completed);
+            let client = in_memory_agent(
+                move |request| {
+                    let server_done = Arc::clone(&server_done);
+                    Box::pin(async move {
+                        match request {
+                            AgentRequest::SetLight { .. } => {
+                                server_done.notify_one();
+                                Ok(AgentResponse::SetLight(Ok(())))
+                            }
+                            _ => std::future::pending().await,
+                        }
+                    })
+                },
+                std::future::pending(),
+            );
+
+            let t0 = Instant::now();
+            let mut owner = ConnectionOwner::cold(t0);
+            owner.connect_client(client);
+            owner
+                .spawn_command(
+                    SetLight {
+                        route: DeviceRoute::Direct {
+                            vendor_id: 0x046d,
+                            product_id: 0xc900,
+                        },
+                        command: LightCommand::BrightnessPercent(80),
+                        key: DeviceKey::from("litra"),
+                        request_id: 7,
+                    }
+                    .into(),
+                    &update_tx,
+                )
+                .ok()
+                .expect("up connection accepts commands");
+            bounded("SetLight handler completion", completed.notified()).await;
+            // Let the spawned JoinSet task finish its RPC and park the completed
+            // PendingDelivery inside JoinSet before `lose` drains it.
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+
+            bounded(
+                "lose with queued SetLight success",
+                owner.lose(t0 + Duration::from_secs(1), &update_tx),
+            )
+            .await;
+            assert!(
+                matches!(
+                    updates.try_recv(),
+                    Ok(GuiUpdate::LightCommandResult {
+                        key,
+                        request_id: 7,
+                        command: LightCommand::BrightnessPercent(80),
+                        result: Err(WriteError::AgentUnavailable),
+                    }) if key == DeviceKey::from("litra")
+                ),
+                "already-finished job drained during lose must settle as unavailable without publishing stale Ok"
+            );
+            assert!(updates.try_recv().is_err());
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn losing_connection_settles_never_started_light_write_as_unavailable() {
         let (update_tx, mut updates) = mpsc::unbounded_channel();
         let completed = Arc::new(tokio::sync::Notify::new());
-        let server_done = Arc::clone(&completed);
-        let client = in_memory_agent(
-            move |request| {
-                let server_done = Arc::clone(&server_done);
-                Box::pin(async move {
-                    match request {
-                        AgentRequest::SetLight { .. } => {
-                            server_done.notify_one();
-                            Ok(AgentResponse::SetLight(Ok(())))
-                        }
-                        _ => std::future::pending().await,
-                    }
-                })
-            },
-            std::future::pending(),
-        );
+        let first_client =
+            in_memory_agent(|_| Box::pin(std::future::pending()), std::future::pending());
+        let second_client =
+            in_memory_agent(|_| Box::pin(std::future::pending()), std::future::pending());
 
         let t0 = Instant::now();
         let mut owner = ConnectionOwner::cold(t0);
-        owner.connect_client(client);
+        owner.connect_client(first_client);
         owner
             .spawn_command(
                 SetLight {
@@ -613,34 +683,79 @@ mod tests {
                         vendor_id: 0x046d,
                         product_id: 0xc900,
                     },
-                    command: LightCommand::BrightnessPercent(80),
+                    command: LightCommand::BrightnessPercent(55),
                     key: DeviceKey::from("litra"),
-                    request_id: 7,
+                    request_id: 8,
                 }
                 .into(),
                 &update_tx,
             )
             .ok()
             .expect("up connection accepts commands");
-        completed.notified().await;
-        // Let the spawned JoinSet task finish its RPC and park the completed
-        // PendingDelivery inside JoinSet before `lose` drains it.
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-        }
 
-        owner.lose(t0 + Duration::from_secs(1), &update_tx).await;
+        // Retire immediately before yielding so the spawned task has not even
+        // been polled once: the eager AbortGuard must still settle SetLight.
+        bounded(
+            "lose with unpolled SetLight",
+            owner.lose(t0 + Duration::from_secs(1), &update_tx),
+        )
+        .await;
         assert!(
             matches!(
                 updates.try_recv(),
                 Ok(GuiUpdate::LightCommandResult {
                     key,
-                    request_id: 7,
-                    command: LightCommand::BrightnessPercent(80),
+                    request_id: 8,
+                    command: LightCommand::BrightnessPercent(55),
                     result: Err(WriteError::AgentUnavailable),
                 }) if key == DeviceKey::from("litra")
             ),
-            "already-finished job drained during lose must settle as unavailable without publishing stale Ok"
+            "unpolled SetLight must settle as unavailable on disconnect"
+        );
+        assert!(updates.try_recv().is_err());
+
+        // When SetLight never reaches a handler that signals `completed`, the
+        // bounded startup wait must time out rather than hang, and losing the
+        // connection must still settle the pending light write.
+        owner.connect_client(second_client);
+        owner
+            .spawn_command(
+                SetLight {
+                    route: DeviceRoute::Direct {
+                        vendor_id: 0x046d,
+                        product_id: 0xc900,
+                    },
+                    command: LightCommand::BrightnessPercent(40),
+                    key: DeviceKey::from("litra"),
+                    request_id: 9,
+                }
+                .into(),
+                &update_tx,
+            )
+            .ok()
+            .expect("up connection accepts commands");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), completed.notified())
+                .await
+                .is_err(),
+            "startup wait must time out if SetLight never reaches the handler"
+        );
+        bounded(
+            "lose with stalled SetLight",
+            owner.lose(t0 + Duration::from_secs(2), &update_tx),
+        )
+        .await;
+        assert!(
+            matches!(
+                updates.try_recv(),
+                Ok(GuiUpdate::LightCommandResult {
+                    key,
+                    request_id: 9,
+                    command: LightCommand::BrightnessPercent(40),
+                    result: Err(WriteError::AgentUnavailable),
+                }) if key == DeviceKey::from("litra")
+            ),
+            "stalled SetLight must settle as unavailable on disconnect"
         );
         assert!(updates.try_recv().is_err());
     }
