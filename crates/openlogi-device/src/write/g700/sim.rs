@@ -29,6 +29,9 @@ pub(super) struct Flash {
     pub(super) resolution: [u16; 2],
     /// Register `0x64`, milliseconds.
     pub(super) interval: u8,
+    /// A page whose read fails once, after the given number of reads of it
+    /// succeed.
+    pub(super) fail_read: Option<(u8, usize)>,
     upload: Option<(usize, usize)>,
 }
 
@@ -39,6 +42,7 @@ impl Flash {
             current,
             resolution: [0x24, 0x24],
             interval: 4,
+            fail_read: None,
             upload: None,
         }
     }
@@ -100,6 +104,15 @@ impl Flash {
                 Some(vec![0x10, DEVICE, 0x80, 0x64, 0, 0, 0])
             }
             [0x10, DEVICE, 0x83, 0xa2, page, word, 0] => {
+                if word == 0
+                    && let Some((failing, before)) = self.fail_read
+                    && failing == page
+                {
+                    self.fail_read = before.checked_sub(1).map(|left| (page, left));
+                    if before == 0 {
+                        return Some(vec![0x10, DEVICE, 0x8f, 0x83, 0xa2, 0x04, 0x00]);
+                    }
+                }
                 let Some(bytes) = self.pages.get(usize::from(page)) else {
                     return Some(vec![0x10, DEVICE, 0x8f, 0x83, 0xa2, 0x0b, 0x00]);
                 };

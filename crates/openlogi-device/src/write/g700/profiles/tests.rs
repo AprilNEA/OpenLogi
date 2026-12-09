@@ -615,6 +615,35 @@ async fn a_dpi_save_lands_in_the_mode_the_mouse_was_in_and_the_live_values_stay(
     assert_eq!(flash.interval, 1);
 }
 
+/// A save for a profile the mouse no longer plays stays in the job when
+/// that profile's page does not read, so the retry stores it.
+#[tokio::test]
+async fn nonplayed_profile_save_retry_boundary() {
+    let (shared, _handle, flash) = g700(dumped()).await;
+    // The sync reads page 2 once among the other profiles, then again to
+    // save to it: the second read fails.
+    flash.lock().unwrap().fail_read = Some((2, 1));
+    let mut job = G700Job {
+        rate: BTreeMap::from([(2, ReportRate::new(1000))]),
+        ..G700Job::default()
+    };
+
+    let failed = sync_g700_on(&shared, &mut job).await;
+
+    assert!(
+        matches!(failed, Err(G700Error::PageRead { page: 2, .. })),
+        "{failed:?}"
+    );
+    assert_eq!(job.rate, BTreeMap::from([(2, ReportRate::new(1000))]));
+    assert_ne!(page(&flash, 2).report_interval_millis, 1);
+
+    let retried = sync_g700_on(&shared, &mut job).await.unwrap();
+
+    assert!(retried.written);
+    assert_eq!(page(&flash, 2).report_interval_millis, 1);
+    assert!(job.rate.is_empty());
+}
+
 #[tokio::test]
 async fn a_dpi_save_from_a_dpi_no_mode_holds_writes_nothing() {
     let (shared, handle, _flash) = g700(dumped()).await;

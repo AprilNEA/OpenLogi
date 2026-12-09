@@ -600,8 +600,10 @@ fn save_pointer(profile: &mut G700Profile, dpi: Option<DpiSave>, rate: Option<Re
 }
 
 /// Writes the saves `job` still holds — those of profiles the mouse no
-/// longer plays — to their own pages, and empties them. A page the directory
-/// no longer lists is left alone. Returns whether a page was written.
+/// longer plays — to their own pages, removing each once it is stored, so a
+/// failed job keeps the saves it did not store for its retry. A page the
+/// directory no longer lists is left alone. Returns whether a page was
+/// written.
 async fn save_elsewhere(
     link: &G700Link,
     entries: &[DirectoryEntry],
@@ -611,12 +613,14 @@ async fn save_elsewhere(
     let pages: BTreeSet<u8> = job.dpi.keys().chain(job.rate.keys()).copied().collect();
     let mut written = false;
     for page in pages {
-        let dpi = job.dpi.remove(&page);
-        let rate = job.rate.remove(&page);
         if !entries.iter().any(|entry| entry.page == page) {
             debug!(page, "a save for a profile no longer listed — dropped");
+            job.dpi.remove(&page);
+            job.rate.remove(&page);
             continue;
         }
+        let dpi = job.dpi.get(&page).copied();
+        let rate = job.rate.get(&page).copied();
         let base = read_trusted(chan, index, page).await?;
         let mut profile = G700Profile::parse(&base);
         save_pointer(&mut profile, dpi, rate);
@@ -628,6 +632,8 @@ async fn save_elsewhere(
                 .await?;
             written = true;
         }
+        job.dpi.remove(&page);
+        job.rate.remove(&page);
     }
     Ok(written)
 }
