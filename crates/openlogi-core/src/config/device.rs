@@ -385,6 +385,13 @@ pub struct DeviceConfig {
     /// device's force alone".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub force_sensing: Option<u16>,
+    /// What this device plays when a swipe of one of its HID++ gesture
+    /// sources (the gesture button, the DPI button, the MX Master 4 haptic
+    /// panel) runs its action. Only a device with the HID++ `0x19b0` haptic
+    /// engine plays anything. [`GestureHaptics::Off`] (default) is silent,
+    /// and is omitted from `config.toml`.
+    #[serde(default, skip_serializing_if = "is_gesture_haptics_off")]
+    pub gesture_haptics: GestureHaptics,
     /// Known keys OpenLogi should disable on reconnect. `None` leaves the
     /// firmware unmanaged; an explicit empty set re-enables every known key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -520,6 +527,7 @@ impl Default for DeviceConfig {
             report_rate: None,
             pointer_speed: None,
             force_sensing: None,
+            gesture_haptics: GestureHaptics::Off,
             disabled_keys: None,
             onboard_memory: None,
             gshift_bindings: BTreeMap::new(),
@@ -529,6 +537,28 @@ impl Default for DeviceConfig {
             g_key_profile_names: BTreeMap::new(),
         }
     }
+}
+
+/// What a mouse with a haptic engine plays when a swipe of one of its
+/// gesture sources runs its action.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GestureHaptics {
+    /// Nothing: the swipe runs its action silently.
+    #[default]
+    Off,
+    /// One short tap once the swipe's action runs.
+    Tap,
+}
+
+/// `skip_serializing_if` helper: gesture haptics that play nothing stay out
+/// of `config.toml`.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if requires a fn(&T) -> bool signature"
+)]
+fn is_gesture_haptics_off(haptics: &GestureHaptics) -> bool {
+    *haptics == GestureHaptics::Off
 }
 
 /// `skip_serializing_if` helper: a single-page keypad (or any other device)
@@ -691,6 +721,8 @@ struct RawDeviceConfig {
     pointer_speed: Option<PointerSpeed>,
     #[serde(default)]
     force_sensing: Option<u16>,
+    #[serde(default)]
+    gesture_haptics: GestureHaptics,
     disabled_keys: Option<BTreeSet<DisableKey>>,
     onboard_memory: Option<OnboardMemory>,
     #[serde(default, deserialize_with = "deserialize_button_map")]
@@ -770,6 +802,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
             report_rate: raw.report_rate,
             pointer_speed: raw.pointer_speed,
             force_sensing: raw.force_sensing,
+            gesture_haptics: raw.gesture_haptics,
             disabled_keys: raw.disabled_keys,
             onboard_memory: raw.onboard_memory,
             gshift_bindings: raw.gshift_bindings,

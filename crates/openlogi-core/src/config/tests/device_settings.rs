@@ -107,6 +107,25 @@ fn smooth_wheel_defaults_off_and_roundtrips_per_device() {
 }
 
 #[test]
+fn gesture_haptics_defaults_off_and_roundtrips_per_device() {
+    let mut cfg = Config::default();
+    assert_eq!(cfg.gesture_haptics("mouse"), GestureHaptics::Off);
+    cfg.set_gesture_haptics("mouse", GestureHaptics::Tap);
+    let body = toml::to_string_pretty(&cfg).expect("serialize");
+    assert!(body.contains("gesture_haptics = \"tap\""), "{body}");
+    let restored = write_and_read(&cfg);
+    assert_eq!(restored.gesture_haptics("mouse"), GestureHaptics::Tap);
+    assert_eq!(restored.gesture_haptics("absent"), GestureHaptics::Off);
+    cfg.set_gesture_haptics("mouse", GestureHaptics::Off);
+    let body = toml::to_string_pretty(&cfg).expect("serialize");
+    assert!(!body.contains("gesture_haptics"), "off is omitted: {body}");
+    assert_eq!(
+        write_and_read(&cfg).gesture_haptics("mouse"),
+        GestureHaptics::Off
+    );
+}
+
+#[test]
 fn a_smooth_wheel_opt_in_survives_route_adoption() {
     let route = "receiver:82839805:slot:2";
     let mut config = Config::default();
@@ -118,6 +137,20 @@ fn a_smooth_wheel_opt_in_survives_route_adoption() {
         "sanity: the route entry folded"
     );
     assert!(config.smooth_wheel("unit:4f4c4403"));
+}
+
+#[test]
+fn a_gesture_haptics_choice_survives_route_adoption() {
+    let route = "receiver:82839805:slot:2";
+    let mut config = Config::default();
+    config.set_gesture_haptics(route, GestureHaptics::Tap);
+    let canonical = crate::device_order::PhysicalDeviceKey::parse("unit:4f4c4403").expect("valid");
+    assert!(config.adopt_route(&canonical, route, None));
+    assert!(
+        !config.devices.contains_key(route),
+        "sanity: the route entry folded"
+    );
+    assert_eq!(config.gesture_haptics("unit:4f4c4403"), GestureHaptics::Tap);
 }
 
 #[test]
