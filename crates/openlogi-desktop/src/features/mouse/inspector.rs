@@ -470,6 +470,11 @@ fn inherited_gesture_inspector(
             Some(tr!("profiles.inherited_from_default")),
             pal,
         ))
+        // The wheel's two directions are bindings of their own, reached from
+        // the middle button whatever that button itself does.
+        .when(button == ButtonId::MiddleClick, |panel| {
+            panel.child(wheel_rotation_row(button, picker.view, pal))
+        })
         .child(gesture_summary_card(picker, pal))
         .child(div().text_caption().text_color(pal.text_muted).child(tr!(
             "actions.app_profile_action_replaces_gestures",
@@ -540,6 +545,11 @@ fn gesture_inspector(
             Some(tr!("actions.five_directions")),
             pal,
         ))
+        // As in the single-action inspector: gestures on the middle button
+        // must not hide the wheel's own bindings.
+        .when(button == ButtonId::MiddleClick, |panel| {
+            panel.child(wheel_rotation_row(button, picker.view, pal))
+        })
         .child(gesture_directions(
             direction,
             gesture_map,

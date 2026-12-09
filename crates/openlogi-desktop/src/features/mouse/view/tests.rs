@@ -1761,6 +1761,53 @@ fn a_macro_binds_to_a_main_wheel_direction(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+/// A middle button in gesture mode still offers Wheel Up and Wheel Down: the
+/// wheel's bindings are separate from the button's gestures.
+#[gpui::test]
+fn wheel_choices_remain_available_with_middle_gestures(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let mut config = Config::ephemeral();
+    config.set_gesture_mode(
+        crate::state::tests::KNOWN_MOUSE_KEY,
+        ButtonId::MiddleClick,
+        true,
+    );
+    let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::MiddleClick);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(in_gesture_mode(cx, ButtonId::MiddleClick));
+    assert!(
+        cx.debug_bounds("inspector-use-gestures").is_none(),
+        "the gesture inspector is showing, not the single-action one"
+    );
+    assert!(cx.debug_bounds("inspector-wheel-click").is_some());
+    assert!(cx.debug_bounds("inspector-wheel-down").is_some());
+
+    click_picker_control(cx, "inspector-wheel-up");
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.mode.selection().and_then(Selection::button),
+            Some((ButtonId::WheelScrollUp, GestureDirection::Click))
+        );
+    });
+    // And back to the button, whose gestures are untouched.
+    click_picker_control(cx, "inspector-wheel-click");
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.mode
+                .selection()
+                .and_then(Selection::button)
+                .map(|(button, _)| button),
+            Some(ButtonId::MiddleClick)
+        );
+    });
+    assert!(in_gesture_mode(cx, ButtonId::MiddleClick));
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
 /// A gesture direction's picker opens on that direction's macro, and Add
 /// writes it back to the same direction: Click's macro is neither shown nor
 /// overwritten.

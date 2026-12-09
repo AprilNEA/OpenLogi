@@ -257,3 +257,35 @@ fn an_added_macro_never_replaces_one_already_saved() {
         Err(MacroLibraryError::NameTooLong)
     );
 }
+
+/// The library is an optional addition: a config that uses none of it is
+/// written without it, under the same schema version an older build reads,
+/// and a file of that version loads whether or not it holds macros.
+#[test]
+fn optional_macros_preserve_schema_compatibility() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+
+    let mut plain = Config::default();
+    plain.set_binding(DEVICE, ButtonId::Back, Binding::Single(Action::Copy));
+    plain.save_to_path(&path).expect("save");
+    let written = std::fs::read_to_string(&path).expect("read");
+    assert!(written.contains("schema_version = 11"), "{written}");
+    assert!(!written.contains("macros"), "{written}");
+    assert!(!written.contains("Macro"), "{written}");
+
+    // A version 11 file from a build without the library loads with none.
+    std::fs::write(&path, "schema_version = 11\n").expect("write");
+    let loaded = Config::load_from_path(&path).expect("a v11 file without macros loads");
+    assert!(loaded.saved_macros().is_empty());
+
+    // The same version carries the library when there is one.
+    std::fs::write(
+        &path,
+        "schema_version = 11\n\n[macros]\nGreet = \"tap H\"\n",
+    )
+    .expect("write");
+    let loaded = Config::load_from_path(&path).expect("a v11 file with macros loads");
+    assert_eq!(loaded.saved_macros()["Greet"].source(), "tap H");
+    assert_eq!(write_and_read(&loaded).schema_version, 11);
+}

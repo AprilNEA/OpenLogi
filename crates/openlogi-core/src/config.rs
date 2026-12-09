@@ -71,12 +71,10 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file.
 ///
-/// v12 adds the `[macros]` library and the bindings that play from it
-/// (`{ SavedMacro = "name" }`), along with inline `{ Macro = "..." }` bindings
-/// and the `WheelScrollUp` / `WheelScrollDown` buttons. Nothing older needs
-/// migrating; the bump makes a v11 build refuse a file that may hold any of
-/// them at the version check, instead of failing on the unknown table or
-/// binding.
+/// The `[macros]` library is optional and did not require a version bump: a
+/// file without it loads with an empty library, and a config that holds no
+/// macro, macro binding or main-wheel binding is written exactly as before,
+/// so an older build still reads it.
 ///
 /// v11 adds the `[flow]` section for cross-machine device handoff. Nothing
 /// older needs migrating, and a file without it loads as disabled Flow. The
@@ -141,7 +139,7 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// next save; [`Config::load_from_path`] accepts supported versions `1` through
 /// [`SCHEMA_VERSION`] so an invalid or forward file fails loudly instead of
 /// silently losing bindings.
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 11;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]
