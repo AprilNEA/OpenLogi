@@ -164,6 +164,14 @@ pub fn pointer_context() -> PointerContext {
     }
 }
 
+/// Fade the cursor back in after a gesture: for `fade.duration_ms` its moves
+/// start at `fade.start_percent` of their distance and rise to full speed.
+/// macOS only, where the HID tap can rewrite each move.
+#[cfg(target_os = "macos")]
+pub fn fade_in_pointer(fade: openlogi_core::config::CursorFade) {
+    crate::macos::fade::start(fade);
+}
+
 /// Whether this session has a pointer-window backend; does not probe permissions
 /// or connect to the window server. Unsupported Wayland never falls back to X11.
 #[must_use]

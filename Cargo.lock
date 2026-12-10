@@ -6201,6 +6201,7 @@ dependencies = [
  "openlogi-device",
  "openlogi-fixture",
  "openlogi-hook",
+ "openlogi-inject",
  "openlogi-ipc",
  "openlogi-permissions",
  "openlogi-ui",

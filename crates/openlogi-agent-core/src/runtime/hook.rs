@@ -13,7 +13,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use openlogi_core::binding::{
-    Action, Binding, ButtonId, GestureDirection, SwipeAccumulator, default_binding,
+    Action, Binding, ButtonId, GESTURE_HOLD_FOR_SWIPE, GestureDirection, SwipeAccumulator,
+    default_binding,
 };
 use openlogi_core::config::KeyTrigger;
 use openlogi_hid::DeviceRoute;
@@ -58,6 +59,9 @@ pub struct HookMaps {
     pub(crate) diverted_buttons: DivertedButtons,
     /// The selected device's G-Shift bindings.
     pub(crate) shift_bindings: BTreeMap<ButtonId, Binding>,
+    /// Gesture buttons whose hold before a swipe is configured; the rest use
+    /// [`GESTURE_HOLD_FOR_SWIPE`].
+    pub swipe_holds: BTreeMap<ButtonId, Duration>,
     /// Devices with a G-Shift button held, set by HID++ capture. Survives map
     /// rebuilds like `diverted_buttons`.
     pub(crate) shift_held: BTreeSet<String>,
@@ -166,10 +170,11 @@ struct GestureHold {
 }
 
 impl GestureHold {
-    /// Hold the press the accepted lifecycle `Down` returned.
-    fn new(press: PressToken, now: Instant) -> Self {
+    /// Hold the press the accepted lifecycle `Down` returned; it needs `hold`
+    /// before travel can commit a swipe.
+    fn new(press: PressToken, now: Instant, hold: Duration) -> Self {
         let mut swipe = SwipeAccumulator::default();
-        swipe.begin();
+        swipe.begin(hold);
         Self {
             started_at: now,
             press,
@@ -512,23 +517,29 @@ fn handle_button(
     }
     // `try_read` only: a blocking read on the tap thread freezes every pointer
     // event while a config rebuild holds the write lock. Fail open if unavailable.
-    let (binding, is_gesture, pointer, diverted) =
-        hooks.try_read().map_or((None, false, None, None), |maps| {
-            let (binding, is_gesture) = maps.press_binding(id);
-            (
-                binding,
-                is_gesture,
-                maps.pointer_press(id),
-                maps.diverted_press(id, device),
-            )
-        });
+    let (binding, is_gesture, pointer, diverted, hold) =
+        hooks
+            .try_read()
+            .map_or((None, false, None, None, GESTURE_HOLD_FOR_SWIPE), |maps| {
+                let (binding, is_gesture) = maps.press_binding(id);
+                (
+                    binding,
+                    is_gesture,
+                    maps.pointer_press(id),
+                    maps.diverted_press(id, device),
+                    maps.swipe_holds
+                        .get(&id)
+                        .copied()
+                        .unwrap_or(GESTURE_HOLD_FOR_SWIPE),
+                )
+            });
     let phase = match diverted {
         Some(diverted) => PressPhase::Diverted(diverted),
         None => start_press(
             id,
             device,
             binding,
-            is_gesture,
+            is_gesture.then_some(hold),
             ActionDispatchTarget::for_pointer(pointer, capture_safari_pid),
             dispatcher,
         ),
@@ -554,11 +565,12 @@ fn start_press(
     id: ButtonId,
     device: Option<&EventDevice>,
     binding: Option<Binding>,
-    is_gesture: bool,
+    // The hold a gesture button needs before a swipe; `None` for any other.
+    gesture: Option<Duration>,
     target: ActionDispatchTarget,
     dispatcher: &ActionDispatcher,
 ) -> PressPhase {
-    if is_gesture {
+    if let Some(hold) = gesture {
         // A refused admission — a second gesture button, or the same button
         // from another device, pressed mid-hold — falls through to the
         // single-action path: the first hold wins and this press still means
@@ -573,7 +585,7 @@ fn start_press(
                 return dispatcher
                     .try_hook_button_down(device, id, None, target)
                     .map_or(PressPhase::Passthrough, |press| PressPhase::HeldAsGesture {
-                        hold: GestureHold::new(press, now),
+                        hold: GestureHold::new(press, now, hold),
                     });
             }
         }

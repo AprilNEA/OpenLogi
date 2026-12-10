@@ -6,8 +6,9 @@ use super::{AppState, StateEvent};
 use crate::platform::app_icon::AppIconExt as _;
 use gpui_kit::component::ThemeMode;
 use openlogi_core::config::{
-    AppIcon, AppSettings, Appearance, AssetSourcePreference, DeviceViewMode, MomentumScrolling,
-    MouseProfileTarget, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
+    AppIcon, AppSettings, Appearance, AssetSourcePreference, CursorFade, DeviceViewMode,
+    MomentumScrolling, MouseProfileTarget, PanTuning, ThumbwheelSensitivity, UiScale,
+    VerticalScrollSensitivity,
 };
 use openlogi_core::update_feed::UpdateChannel;
 
@@ -441,6 +442,39 @@ impl AppState {
         self.config
             .edit(|config| config.app_settings.vertical_scroll_sensitivity = sensitivity);
         self.persist_and_reload("vertical scroll sensitivity");
+        StateEvent::SettingsChanged.into()
+    }
+    /// The pan tuning in force, clamped into [`PanTuning::RANGES`].
+    #[must_use]
+    pub fn pan_tuning(&self) -> PanTuning {
+        self.config.app_settings.pan.clamped()
+    }
+    /// Persist the pan tuning, clamped, and reload the agent so the next pan
+    /// uses it.
+    pub fn commit_pan_tuning(&mut self, tuning: PanTuning) -> StateEvents {
+        let tuning = tuning.clamped();
+        if self.config.app_settings.pan == tuning {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config.edit(|config| config.app_settings.pan = tuning);
+        self.persist_and_reload("pan tuning");
+        StateEvent::SettingsChanged.into()
+    }
+    /// How the cursor fades back in after a gesture, clamped.
+    #[must_use]
+    pub fn cursor_fade(&self) -> CursorFade {
+        self.config.app_settings.cursor_fade.clamped()
+    }
+    /// Persist how the cursor fades back in after a gesture, clamped, and
+    /// reload the agent so the next gesture uses it.
+    pub fn commit_cursor_fade(&mut self, fade: CursorFade) -> StateEvents {
+        let fade = fade.clamped();
+        if self.config.app_settings.cursor_fade == fade {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.cursor_fade = fade);
+        self.persist_and_reload("cursor fade");
         StateEvent::SettingsChanged.into()
     }
     pub fn commit_auto_download_assets(&mut self, enabled: bool) -> StateEvents {

@@ -581,3 +581,24 @@ fn gesture_maps_cover_every_gesture_mode_button() {
         "a promoted OS-hook button gets its own menu simultaneously"
     );
 }
+
+#[test]
+fn the_click_timeout_is_saved_per_button_and_only_for_the_default_profile() {
+    let mut state = state_with_a_known_mouse();
+    assert_eq!(state.swipe_hold_ms(ButtonId::HapticPanel), 0);
+
+    let _ = state.commit_swipe_hold(ButtonId::HapticPanel, 80);
+    assert_eq!(state.swipe_hold_ms(ButtonId::HapticPanel), 80);
+    assert_eq!(state.swipe_hold_ms(ButtonId::GestureButton), 0);
+    assert_eq!(
+        state
+            .config
+            .swipe_hold_ms(KNOWN_MOUSE_KEY, ButtonId::HapticPanel),
+        80
+    );
+
+    // Like gesture mode, a per-app profile cannot change it for every app.
+    let mut per_app = state_editing("com.apple.Safari");
+    let _ = per_app.commit_swipe_hold(ButtonId::HapticPanel, 40);
+    assert_eq!(per_app.swipe_hold_ms(ButtonId::HapticPanel), 0);
+}

@@ -46,6 +46,7 @@ objc2-core-graphics = { workspace = true, features = [
     "std",
     "CGDirectDisplay",
     "CGError",
+    "CGEvent",
     "CGEventSource",
     "CGEventTypes",
     "CGRemoteOperation",

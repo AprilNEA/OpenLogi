@@ -693,6 +693,46 @@ impl Config {
                 .any(|(button, action)| on_page(button) && *action != Action::None)
     }
 
+    /// How long, in ms, `device_key`'s `button` must be held before a swipe —
+    /// the value the settings show, the default when none is set.
+    #[must_use]
+    pub fn swipe_hold_ms(&self, device_key: &str, button: ButtonId) -> u16 {
+        let configured = self
+            .devices
+            .get(device_key)
+            .and_then(|device| device.swipe_hold_ms.get(&button).copied());
+        u16::try_from(crate::binding::swipe_hold(configured).as_millis()).unwrap_or(u16::MAX)
+    }
+
+    /// Set how long `button` must be held before a swipe. The default value
+    /// removes the entry, so the file only lists buttons that differ.
+    pub fn set_swipe_hold_ms(&mut self, device_key: &str, button: ButtonId, ms: u16) {
+        let holds = &mut self
+            .devices
+            .entry(device_key.to_string())
+            .or_default()
+            .swipe_hold_ms;
+        if crate::binding::swipe_hold(Some(ms)) == crate::binding::GESTURE_HOLD_FOR_SWIPE {
+            holds.remove(&button);
+        } else {
+            holds.insert(button, ms);
+        }
+    }
+
+    /// How long each of `device_key`'s gesture buttons must be held before a
+    /// swipe, for the buttons configured away from the default (see
+    /// [`crate::binding::swipe_hold`]).
+    #[must_use]
+    pub fn swipe_holds(&self, device_key: &str) -> BTreeMap<ButtonId, std::time::Duration> {
+        self.devices.get(device_key).map_or_default(|device| {
+            device
+                .swipe_hold_ms
+                .iter()
+                .map(|(button, ms)| (*button, crate::binding::swipe_hold(Some(*ms))))
+                .collect()
+        })
+    }
+
     /// The effective thumb-wheel sensitivity for `device_key`: the device's
     /// override when set, else the app-wide default.
     #[must_use]

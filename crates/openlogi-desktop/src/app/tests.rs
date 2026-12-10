@@ -1588,6 +1588,10 @@ fn a_sidetone_headset_opens_on_the_audio_tab() {
 fn unprobed_mouse_falls_back_to_presumed_capabilities() {
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, None));
     assert!(tabs.contains(&DetailTab::Buttons));
+    assert_eq!(
+        tabs.contains(&DetailTab::Animations),
+        cfg!(target_os = "macos")
+    );
     assert!(tabs.contains(&DetailTab::Pointer));
     assert!(!tabs.contains(&DetailTab::Lighting));
 }
