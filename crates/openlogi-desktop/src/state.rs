@@ -29,8 +29,11 @@ pub use config::ConfigPersistence;
 pub(crate) use device_key::DeviceKey;
 pub(crate) use device_session::ObservedConnection;
 pub use devices::DeviceRecord;
+/// For test fixtures that build a record by hand.
+#[cfg(test)]
+pub(crate) use devices::{Link, Presence};
 pub(crate) use easy_switch::HostRenameRefusal;
-pub(crate) use events::{StateEvent, StateEvents};
+pub(crate) use events::{RemovalOrigin, StateEvent, StateEvents};
 pub(crate) use flow::{
     FlowDeviceRow, FlowHealth, FlowHost, FlowIssue, FlowPairingRefusal, FlowReadiness,
 };
@@ -41,6 +44,7 @@ pub use load::{
     BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
     OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
 };
+pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 
 /// Result of confirming a SmartShift write by reading the value back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +105,7 @@ mod onboard;
 mod os_layout;
 mod pointer;
 mod pointer_speed;
+mod receivers;
 mod reconciliation;
 mod report_rate;
 mod scroll;
@@ -187,12 +192,6 @@ pub enum AgentLink {
     Ready(openlogi_ipc::AgentStatus),
 }
 
-/// Inventory snapshots can briefly miss a real device while another HID++
-/// request is in flight. Keep the previous record through this many
-/// consecutive misses so a transient probe timeout does not make the device card
-/// disappear mid-interaction.
-const INVENTORY_MISS_GRACE: u8 = 2;
-
 pub struct AppState {
     /// Live configuration and its last persisted rollback point.
     config: ConfigState,
@@ -200,6 +199,8 @@ pub struct AppState {
     agent: AgentSession,
     /// Merged device catalog, valid active selection, and per-device sessions.
     devices: DeviceStore,
+    /// Every slot of each connected receiver, derived alongside `devices`.
+    receivers: Vec<ReceiverSlots>,
     /// Binding-editor scope and projections derived from config.
     bindings: BindingState,
     /// Per-device Actions Ring profile open in this window's editor.
@@ -316,10 +317,12 @@ impl AppState {
             current_record.and_then(DeviceRecord::persistent_config_key),
             current_record.and_then(|record| GamingLayout::for_model_key(&record.model_key)),
         );
+        let receivers = receivers::build_receivers(inventories, &device_list);
         let mut state = Self {
             config,
             agent: AgentSession::default(),
             devices: DeviceStore::new(device_list, current_device),
+            receivers,
             bindings,
             action_ring_editing_apps: BTreeMap::new(),
             pointer: PointerState::default(),
@@ -404,12 +407,23 @@ impl AppState {
 
     fn restore_config_projections(&mut self) {
         self.restore_binding_projections();
-        if let Some(dpi) = self.current_record().and_then(|record| {
-            record
-                .persistent_config_key()
-                .and_then(|key| self.config.devices.get(key))
-                .and_then(|device| device.effective_dpi(&record.route_key))
-        }) {
+        // A DPI the mouse has not answered yet keeps showing; its answer
+        // decides what shows next (`apply_dpi_written`).
+        if let Some(dpi) = self
+            .current_record()
+            .filter(|record| {
+                !self
+                    .pointer
+                    .pending_dpi_writes
+                    .contains_key(&record.device_key())
+            })
+            .and_then(|record| {
+                record
+                    .persistent_config_key()
+                    .and_then(|key| self.config.devices.get(key))
+                    .and_then(|device| device.effective_dpi(&record.route_key))
+            })
+        {
             self.pointer.dpi = dpi;
         }
     }
@@ -498,6 +512,12 @@ impl AppState {
     #[must_use]
     pub fn devices(&self) -> &[DeviceRecord] {
         &self.devices.records
+    }
+
+    /// Every slot of each connected receiver, in inventory order.
+    #[must_use]
+    pub(crate) fn receivers(&self) -> &[ReceiverSlots] {
+        &self.receivers
     }
 
     /// The selected gallery index, or `None` when there are no devices.

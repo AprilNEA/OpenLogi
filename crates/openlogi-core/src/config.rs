@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 mod button_map;
 mod device;
 #[cfg(feature = "fs")]
+mod edit;
+#[cfg(feature = "fs")]
 mod file;
 mod flow;
 mod function_key;
@@ -34,6 +36,8 @@ mod wheel_hold;
 mod tests;
 
 pub use device::{DeviceConfig, DeviceIdentity, DisableKey, LinkConfig, LinkOverrides};
+#[cfg(feature = "fs")]
+pub use edit::{ConfigEdit, DeviceEdit, DeviceEditError, DeviceSetting};
 #[cfg(all(test, feature = "fs", unix))]
 use file::resolve_symlinks;
 #[cfg(feature = "fs")]
@@ -64,11 +68,6 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// The schema version the current build produces. Bumped whenever the
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file.
-///
-/// v12 adds `app_settings.acrylic_glass` and `app_settings.acrylic_opacity`.
-/// Older files load with glass off and opacity at 75%. Serde supplies these
-/// defaults without a conversion. The version check protects older builds
-/// from files that contain the new settings.
 ///
 /// v11 adds the `[flow]` section for cross-machine device handoff. Nothing
 /// older needs migrating, and a file without it loads as disabled Flow. The
@@ -133,7 +132,7 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// next save; [`Config::load_from_path`] accepts supported versions `1` through
 /// [`SCHEMA_VERSION`] so an invalid or forward file fails loudly instead of
 /// silently losing bindings.
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 11;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]

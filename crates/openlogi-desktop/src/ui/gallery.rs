@@ -26,19 +26,21 @@ use super::carousel::Carousel;
 use super::choice_card::ChoiceCard;
 use super::commit_slider::{CommitSlider, SliderRange};
 use super::components::{
-    MenuRow, PanelCard, Pill, PresetChip, ProfileTab, Toggle, stacked_row, toggle_row,
+    MenuRow, PanelCard, Pill, PresetChip, ProfileTab, Toggle, segment_track, stacked_row,
+    toggle_row,
 };
 use super::slider_row::{SliderRow, disabled_track};
 use super::status::{retry_line, status_line};
 use super::theme::{
-    self, ContentWidth, OPENLOGI_DARK, OPENLOGI_LIGHT, Palette, SelectableStyle as _,
-    Typography as _,
+    self, ContentWidth, OPENLOGI_DARK, OPENLOGI_LIGHT, Palette, PressableStyle as _,
+    SelectableStyle as _, Typography as _,
 };
 
 const TITLE: &str = "OpenLogi Component Gallery";
 
 /// Run the isolated development gallery application.
 pub(crate) fn run() {
+    openlogi_core::locale::activate(None);
     let app = gpui_kit::application().with_assets(crate::app_assets::AppAssets);
     app.run(|cx| {
         gpui_kit::init(cx);
@@ -322,11 +324,6 @@ impl ComponentGallery {
     }
 
     fn toggle_panel(&self, pal: Palette, cx: &mut Context<Self>) -> gpui::Div {
-        let label = if self.toggle_selected {
-            "Enabled"
-        } else {
-            "Disabled"
-        };
         gallery_panel(
             "Toggle",
             IconName::Settings,
@@ -335,7 +332,7 @@ impl ComponentGallery {
                 .child(
                     Toggle::new("gallery-toggle")
                         .selected(self.toggle_selected)
-                        .label(Some(SharedString::from(label)))
+                        .accessibility_label("Toggle")
                         .on_change(cx.listener(|this, selected: &bool, _, cx| {
                             this.toggle_selected = *selected;
                             cx.notify();
@@ -344,6 +341,7 @@ impl ComponentGallery {
                 .child(
                     Toggle::new("gallery-toggle-disabled")
                         .selected(true)
+                        .accessibility_label("Disabled toggle")
                         .label(Some(SharedString::from("Unavailable")))
                         .disabled(true),
                 )
@@ -428,9 +426,7 @@ impl ComponentGallery {
         gallery_panel(
             "ProfileTab",
             IconName::Eye,
-            h_flex()
-                .gap_2()
-                .flex_wrap()
+            segment_track(pal)
                 .child(
                     ProfileTab::new("gallery-profile-default", "Default")
                         .selected(self.profile_selected == 0)
@@ -547,18 +543,15 @@ impl ComponentGallery {
                         Slider::new(self.row_slider.slider()).horizontal(),
                     )
                     .value(shown.to_string(), ["100"])
-                    .value_action(
-                        Button::new("gallery-slider-reset")
-                            .ghost()
-                            .xsmall()
-                            .label("Reset")
-                            .disabled(shown == ROW_DEFAULT)
-                            .when(shown == ROW_DEFAULT, Styled::invisible)
-                            .on_click(cx.listener(|this, _, window, cx| {
+                    .value_reset(
+                        BaseButton::new("gallery-slider-reset").on_click(cx.listener(
+                            |this, _, window, cx| {
                                 this.row_committed = ROW_DEFAULT;
                                 this.row_slider.seat(ROW_DEFAULT, window, cx);
                                 cx.notify();
-                            })),
+                            },
+                        )),
+                        shown != ROW_DEFAULT,
                     )
                     .when(shown == ROW_DEFAULT, |row| row.marker("Default"))
                     .description(
@@ -619,7 +612,7 @@ impl ComponentGallery {
                 } else {
                     pal.text_muted
                 })
-                .hover(move |style| style.bg(pal.control_hover))
+                .pressable_fill(auto, pal)
                 .focus_visible(move |style| style.focus_ring(pal))
                 .child("Auto")
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -793,7 +786,7 @@ fn choice_card(id: &'static str, label: &'static str, selected: bool, pal: Palet
             pal.border
         })
         .bg(pal.control)
-        .hover(move |style| style.bg(pal.control_hover))
+        .pressable_fill(false, pal)
         .focus_visible(move |style| style.focus_ring(pal))
         .gap_1()
         // A preview strip above the label: the stacked shape the settings
@@ -810,6 +803,7 @@ mod tests {
 
     #[gpui::test]
     fn gallery_renders_without_application_state(cx: &mut TestAppContext) {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
         cx.update(gpui_kit::init);
         cx.update(theme::register_builtin_themes);
         cx.update(install_openlogi_themes);
@@ -819,11 +813,19 @@ mod tests {
         view.update(cx, |gallery, cx| {
             gallery.mode = ThemeMode::Dark;
             gallery.scale = UiScale::ExtraLarge;
+            gallery.row_committed = ROW_DEFAULT + 1;
             cx.notify();
         });
         cx.update(|window, cx| {
             Theme::change(ThemeMode::Dark, Some(window), cx);
+            let previous = rust_i18n::locale().to_string();
+            openlogi_core::locale::activate(Some("de"));
             window.draw(cx).clear(cx);
+            rust_i18n::set_locale(&previous);
+            let reset =
+                gpui_kit::base::test_support::find(window, &[], &"gallery-slider-reset".into())
+                    .expect("gallery Reset button");
+            assert_eq!(reset.label(), Some("Zurücksetzen"));
         });
     }
 }

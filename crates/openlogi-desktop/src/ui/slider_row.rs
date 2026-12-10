@@ -20,7 +20,7 @@ use gpui::{
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{h_flex, v_flex};
 
-use super::theme::{self, FocusRingStyle as _, Palette, Typography as _};
+use super::theme::{self, FocusRingStyle as _, Palette, PressableStyle as _, Typography as _};
 
 /// Selects a row's value column in GPUI tests.
 const VALUE_SELECTOR: &str = "slider-row-value";
@@ -35,7 +35,7 @@ pub(crate) struct SliderRow {
     marker: Option<AnyElement>,
     /// The button the value becomes when it can be typed in exactly.
     entry: Option<BaseButton>,
-    value_action: Option<AnyElement>,
+    value_reset: Option<(BaseButton, bool)>,
     description: Option<SharedString>,
     hint: Option<AnyElement>,
     disabled: bool,
@@ -55,7 +55,7 @@ impl SliderRow {
             widest: Vec::new(),
             marker: None,
             entry: None,
-            value_action: None,
+            value_reset: None,
             description: None,
             hint: None,
             disabled: false,
@@ -107,11 +107,10 @@ impl SliderRow {
         self
     }
 
-    /// A secondary command beside the value. Keep its space reserved when
-    /// hiding it so the label and track do not move during a drag.
+    /// Show Reset beside a changed value. Reserve its space at the default value.
     #[must_use]
-    pub(crate) fn value_action(mut self, action: impl IntoElement) -> Self {
-        self.value_action = Some(action.into_any_element());
+    pub(crate) fn value_reset(mut self, button: BaseButton, changed: bool) -> Self {
+        self.value_reset = Some((button, changed));
         self
     }
 
@@ -191,12 +190,28 @@ impl RenderOnce for SliderRow {
                 )
                 .child(number)
         });
-        let value = match self.value_action {
-            Some(action) => Some(
+        let value = match self.value_reset {
+            Some((button, changed)) => Some(
                 h_flex()
                     .flex_shrink_0()
                     .gap_2()
-                    .child(action)
+                    .child({
+                        let label = tr!("appearance.reset_opacity");
+                        button
+                            .accessibility_label(label.clone())
+                            .disabled(self.disabled || !changed)
+                            .when(!changed, Styled::invisible)
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(pal.control_radius)
+                            .text_caption()
+                            .text_color(text)
+                            .when(!self.disabled && changed, |button| {
+                                button.cursor_pointer().pressable_fill(false, pal)
+                            })
+                            .focus_visible(move |style| style.focus_ring(pal))
+                            .child(label)
+                    })
                     .children(value)
                     .into_any_element(),
             ),
@@ -258,7 +273,7 @@ fn entry_button(button: BaseButton, number: Div, pal: Palette) -> BaseButton {
         .border_1()
         .border_color(pal.border)
         .bg(pal.control)
-        .hover(move |style| style.bg(pal.control_hover))
+        .pressable_fill(false, pal)
         .focus_visible(move |style| style.focus_ring(pal))
         .child(number)
 }

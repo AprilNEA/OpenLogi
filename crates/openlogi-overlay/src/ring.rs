@@ -7,16 +7,17 @@
 //! the same panel is drawn at the pointer, in the one window that heard it last.
 
 use gpui::{
-    Bounds, BoxShadow, ClickEvent, Context, Div, Entity, Hsla, InteractiveElement, IntoElement,
-    MouseMoveEvent, ParentElement, PathBuilder, Pixels, Point, Render, SharedString, Size,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, WindowAppearance,
-    WindowBackgroundAppearance, WindowId, WindowKind, WindowOptions, canvas, div,
-    linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, svg,
+    App, AppContext as _, Bounds, BoxShadow, ClickEvent, Context, Div, Entity, Hsla,
+    InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, PathBuilder, Pixels, Point,
+    Render, SharedString, Size, StatefulInteractiveElement as _, Styled, Subscription, Window,
+    WindowAppearance, WindowBackgroundAppearance, WindowHandle, WindowId, WindowKind,
+    WindowOptions, canvas, div, linear_color_stop, linear_gradient, point,
+    prelude::FluentBuilder as _, px, svg,
 };
 use openlogi_core::binding::{Action, ActionRingSize, ActionRingSlot};
 use openlogi_ipc::ActionRingInvocation;
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
-use openlogi_ui::color;
+use openlogi_ui::color::{self, neutral};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -41,10 +42,6 @@ pub(crate) struct Geometry {
     selected_glyph: f32,
     cancel: f32,
     cancel_glyph: f32,
-    /// How far the pointer must move from the centre before it aims at a
-    /// slot. Inside it nothing is chosen: a click there, or a held trigger
-    /// released there, closes the ring.
-    dead_zone: f32,
 }
 
 impl Geometry {
@@ -63,7 +60,6 @@ impl Geometry {
                 selected_glyph: 18.0,
                 cancel: 24.0,
                 cancel_glyph: 12.0,
-                dead_zone: 20.0,
             },
             ActionRingSize::Medium => Self {
                 window: 360.0,
@@ -75,7 +71,6 @@ impl Geometry {
                 selected_glyph: 22.0,
                 cancel: 28.0,
                 cancel_glyph: 14.0,
-                dead_zone: 24.0,
             },
             ActionRingSize::Large => Self {
                 window: 400.0,
@@ -87,9 +82,16 @@ impl Geometry {
                 selected_glyph: 26.0,
                 cancel: 32.0,
                 cancel_glyph: 16.0,
-                dead_zone: 28.0,
             },
         }
+    }
+
+    /// How far the pointer must move from the centre before it aims at a
+    /// slot: out to the edge of the centre circle, so a slot lights up as
+    /// the pointer leaves the circle. Inside it nothing is chosen: a click
+    /// there, or a held trigger released there, closes the ring.
+    fn dead_zone(self) -> f32 {
+        self.cancel / 2.0
     }
 
     /// The ring's footprint, out to a hovered slot's edge plus a margin.
@@ -130,8 +132,8 @@ pub(crate) const RING_APP_ID: &str = "openlogi-action-ring";
 /// through it; only the selected slot is solid. In light the disc is a shade
 /// off white, so it still reads over a white page. The ring follows the system
 /// appearance rather than the settings app's theme, which this process does
-/// not load. Only the accent is shared (`openlogi_ui::color`); these greys are
-/// local by nature.
+/// not load. Only the accent and the shape of a grey are shared
+/// (`openlogi_ui::color`); which greys the ring picks is local by nature.
 #[derive(Clone, Copy)]
 struct RingColors {
     slot: Hsla,
@@ -169,15 +171,6 @@ impl RingColors {
     }
 }
 
-const fn neutral(lightness: f32, alpha: f32) -> Hsla {
-    Hsla {
-        h: 0.0,
-        s: 0.0,
-        l: lightness,
-        a: alpha,
-    }
-}
-
 /// The accent deepened for a selected slot: the brand lightness sits too close
 /// to the white glyph it carries, so the fill drops to `0.48` and the ring
 /// around it rises to `0.78`. Both keep the brand hue and saturation, and read
@@ -212,7 +205,7 @@ fn aimed_slot(
     x: f32,
     y: f32,
 ) -> Option<ActionRingSlot> {
-    if x.hypot(y) < geometry.dead_zone {
+    if x.hypot(y) < geometry.dead_zone() {
         return None;
     }
     let aimed = ActionRingSlot::toward(x, y);
@@ -415,70 +408,19 @@ impl RingPointer {
     }
 }
 
-pub(crate) struct RingView {
+struct ActiveRing {
     invocation: ActionRingInvocation,
     commands: mpsc::UnboundedSender<OverlayCommand>,
     hovered: Option<ActionRingSlot>,
-    placement: Placement,
-    /// Shared by every window of this ring.
-    pointer: Entity<RingPointer>,
-    /// Redraws this window when the panel moves, whichever window took it.
-    _pointer_changes: Subscription,
-    /// Publishes click-away identity for exactly this view's lifetime.
+    /// Publishes click-away identity for exactly this active session's lifetime.
     _showing: ShowingRing,
 }
 
-impl RingView {
-    /// Open a view on `invocation` in `window`, reporting interactions through
-    /// `commands`. `pointer` is shared by all of the ring's windows.
-    pub(crate) fn new(
-        invocation: ActionRingInvocation,
-        commands: mpsc::UnboundedSender<OverlayCommand>,
-        live: &Arc<ClickAwaySession>,
-        placement: Placement,
-        pointer: Entity<RingPointer>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let showing = live.showing(invocation.session_id);
-        let pointer_changes = cx.observe_in(&pointer, window, |this, pointer, window, cx| {
-            // A window that stopped drawing the panel has no slot under the pointer.
-            if pointer
-                .read(cx)
-                .center_in(window.window_handle().window_id())
-                .is_none()
-            {
-                let _ = this.hover(None);
-            }
-            cx.notify();
-        });
-        Self {
-            invocation,
-            commands,
-            hovered: None,
-            placement,
-            pointer,
-            _pointer_changes: pointer_changes,
-            _showing: showing,
-        }
+impl ActiveRing {
+    const fn geometry(&self) -> Geometry {
+        Geometry::of(self.invocation.size)
     }
 
-    /// The ring session this view is showing.
-    pub(crate) const fn session_id(&self) -> u64 {
-        self.invocation.session_id
-    }
-
-    /// Report this ring cancelled. The window is closed by the caller, which
-    /// is the only one holding the handle.
-    pub(crate) fn cancel(&self) {
-        let _ = self.commands.send(OverlayCommand::Cancel {
-            session_id: self.invocation.session_id,
-        });
-    }
-
-    /// Highlight `slot`, or none, and tell the agent when that changes: a
-    /// held trigger's release chooses what the agent last heard. Answers
-    /// whether it changed.
     fn hover(&mut self, slot: Option<ActionRingSlot>) -> bool {
         if self.hovered == slot {
             return false;
@@ -489,11 +431,6 @@ impl RingView {
             slot,
         });
         true
-    }
-
-    /// The dimensions this ring is drawn at.
-    const fn geometry(&self) -> Geometry {
-        Geometry::of(self.invocation.size)
     }
 
     fn slot_element(&self, slot: ActionRingSlot, colors: RingColors) -> Option<gpui::AnyElement> {
@@ -545,9 +482,7 @@ impl RingView {
                 .into_any_element(),
         )
     }
-}
 
-impl RingView {
     /// The ring's square panel. Both placements anchor this same element.
     fn panel(&self, colors: RingColors) -> Div {
         let geometry = self.geometry();
@@ -620,6 +555,210 @@ impl RingView {
                     geometry,
                 ))
             })
+    }
+}
+
+enum RingState {
+    /// Idle reusable window parked off screen with no active session or
+    /// click-away guard.
+    #[cfg_attr(
+        not(any(target_os = "macos", test)),
+        expect(dead_code, reason = "only macOS parks reusable ring windows")
+    )]
+    Parked,
+    /// Single off-screen warm-up pass on startup that compiles Metal pipelines
+    /// and uploads a glyph into the atlas before the first real invocation.
+    #[cfg(target_os = "macos")]
+    Warming,
+    Active(ActiveRing),
+}
+
+pub(crate) struct RingView {
+    state: RingState,
+    placement: Placement,
+    /// Shared by every window of this ring.
+    pointer: Entity<RingPointer>,
+    /// Redraws this window when the panel moves, whichever window took it.
+    _pointer_changes: Subscription,
+}
+
+fn observe_pointer(
+    pointer: &Entity<RingPointer>,
+    window: &mut Window,
+    cx: &mut Context<RingView>,
+) -> Subscription {
+    cx.observe_in(pointer, window, |this, pointer, window, cx| {
+        // A window that stopped drawing the panel has no slot under the pointer.
+        if pointer
+            .read(cx)
+            .center_in(window.window_handle().window_id())
+            .is_none()
+        {
+            let _ = this.hover(None);
+        }
+        cx.notify();
+    })
+}
+
+impl RingView {
+    /// Open a view on `invocation` in `window`, reporting interactions through
+    /// `commands`. `pointer` is shared by all of the ring's windows.
+    #[cfg(any(not(target_os = "macos"), test))]
+    pub(crate) fn new(
+        invocation: ActionRingInvocation,
+        commands: mpsc::UnboundedSender<OverlayCommand>,
+        live: &Arc<ClickAwaySession>,
+        placement: Placement,
+        pointer: Entity<RingPointer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let showing = live.showing(invocation.session_id);
+        let pointer_changes = observe_pointer(&pointer, window, cx);
+        Self {
+            state: RingState::Active(ActiveRing {
+                invocation,
+                commands,
+                hovered: None,
+                _showing: showing,
+            }),
+            placement,
+            pointer,
+            _pointer_changes: pointer_changes,
+        }
+    }
+
+    /// Create an idle reusable view with no active session.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn new_parked(
+        placement: Placement,
+        pointer: Entity<RingPointer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let pointer_changes = observe_pointer(&pointer, window, cx);
+        Self {
+            state: RingState::Parked,
+            placement,
+            pointer,
+            _pointer_changes: pointer_changes,
+        }
+    }
+
+    /// Create the startup reusable view in its one-shot off-screen warm-up
+    /// state before parking it.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn new_warming(
+        pointer: Entity<RingPointer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let pointer_changes = observe_pointer(&pointer, window, cx);
+        Self {
+            state: RingState::Warming,
+            placement: Placement::Window,
+            pointer,
+            _pointer_changes: pointer_changes,
+        }
+    }
+
+    /// Transition a startup warm-up view to [`RingState::Parked`] unless a
+    /// real invocation already activated it.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn finish_warm_up(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.state, RingState::Warming) {
+            self.state = RingState::Parked;
+            cx.notify();
+        }
+    }
+
+    /// Replace the view's active session in place for window reuse, clearing
+    /// prior hover state, handing off the click-away guard, and refreshing the
+    /// localized window title.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn present(
+        &mut self,
+        invocation: ActionRingInvocation,
+        commands: mpsc::UnboundedSender<OverlayCommand>,
+        live: &Arc<ClickAwaySession>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Publish the new session BEFORE dropping any previous `ShowingRing`
+        // guard so an in-flight outside click cannot observe `None` or pair
+        // the old session id with the new ring.
+        let showing = live.showing(invocation.session_id);
+        self.state = RingState::Active(ActiveRing {
+            invocation,
+            commands,
+            hovered: None,
+            _showing: showing,
+        });
+        window.set_window_title(&window_title());
+        cx.notify();
+    }
+
+    /// Park this reusable view with no active session, dropping any click-away
+    /// guard immediately. Reports whether a session was active.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn park(&mut self, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.state, RingState::Active(_)) {
+            return false;
+        }
+        self.state = RingState::Parked;
+        cx.notify();
+        true
+    }
+
+    /// Park this reusable view only when it is currently showing `session_id`.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn park_session(&mut self, session_id: u64, cx: &mut Context<Self>) -> bool {
+        if self.session_id() != Some(session_id) {
+            return false;
+        }
+        self.park(cx)
+    }
+
+    /// The ring session this view is currently showing, or `None` when parked.
+    pub(crate) const fn session_id(&self) -> Option<u64> {
+        match &self.state {
+            RingState::Active(active) => Some(active.invocation.session_id),
+            RingState::Parked => None,
+            #[cfg(target_os = "macos")]
+            RingState::Warming => None,
+        }
+    }
+
+    /// Report this ring cancelled if an active session is showing. The window
+    /// is dismissed by the caller, which is the only one holding the handle.
+    pub(crate) fn cancel(&self) {
+        if let RingState::Active(active) = &self.state {
+            let _ = active.commands.send(OverlayCommand::Cancel {
+                session_id: active.invocation.session_id,
+            });
+        }
+    }
+
+    /// Highlight `slot`, or none, and tell the agent when that changes: a
+    /// held trigger's release chooses what the agent last heard. Answers
+    /// whether it changed.
+    fn hover(&mut self, slot: Option<ActionRingSlot>) -> bool {
+        match &mut self.state {
+            RingState::Active(active) => active.hover(slot),
+            RingState::Parked => false,
+            #[cfg(target_os = "macos")]
+            RingState::Warming => false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn hovered(&self) -> Option<ActionRingSlot> {
+        match &self.state {
+            RingState::Active(active) => active.hovered,
+            RingState::Parked => None,
+            #[cfg(target_os = "macos")]
+            RingState::Warming => None,
+        }
     }
 }
 
@@ -754,25 +893,39 @@ fn label_tail(horizontal: Grow, points_up: bool) -> impl IntoElement {
 
 impl Render for RingView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let session_id = self.invocation.session_id;
-        let root_commands = self.commands.clone();
+        let active = match &self.state {
+            RingState::Active(active) => active,
+            RingState::Parked => return div().id("ring-root").size_full(),
+            #[cfg(target_os = "macos")]
+            RingState::Warming => {
+                return div()
+                    .id("ring-root")
+                    .size_full()
+                    .child(svg().path(RING_CANCEL_ICON).size(px(14.0)));
+            }
+        };
+        let session_id = active.invocation.session_id;
+        let root_commands = active.commands.clone();
         let placement = self.placement;
         let center = self
             .pointer
             .read(cx)
             .center_in(window.window_handle().window_id());
         let colors = RingColors::for_appearance(window.appearance());
-        let geometry = self.geometry();
+        let geometry = active.geometry();
         let panel =
             panel_origin(placement, geometry, center, window.viewport_size()).map(|origin| {
                 div()
                     .absolute()
                     .left(origin.x)
                     .top(origin.y)
-                    .child(self.panel(colors))
+                    .child(active.panel(colors))
             });
         let click_pointer = self.pointer.clone();
-        let filled: Vec<_> = self.invocation.slots.keys().copied().collect();
+        let filled: Vec<_> = active.invocation.slots.keys().copied().collect();
+        let cancel_commands = active.commands.clone();
+        let click_view = cx.entity();
+        let cancel_view = click_view.clone();
 
         div()
             .id("ring-root")
@@ -787,7 +940,10 @@ impl Render for RingView {
                         }
                     });
                 }
-                let geometry = this.geometry();
+                let RingState::Active(active) = &mut this.state else {
+                    return;
+                };
+                let geometry = active.geometry();
                 let Some((x, y)) = offset_from_centre(
                     this.placement,
                     geometry,
@@ -797,8 +953,8 @@ impl Render for RingView {
                 ) else {
                     return;
                 };
-                let aimed = aimed_slot(this.invocation.slots.keys().copied(), geometry, x, y);
-                if this.hover(aimed) {
+                let aimed = aimed_slot(active.invocation.slots.keys().copied(), geometry, x, y);
+                if active.hover(aimed) {
                     cx.notify();
                 }
             }))
@@ -819,7 +975,17 @@ impl Render for RingView {
                     None => OverlayCommand::Cancel { session_id },
                 };
                 let _ = root_commands.send(command);
-                session::dismiss_from_window(cx, window, session_id);
+                session::dismiss_from_window(cx, window, &click_view, session_id);
+            })
+            // A right click anywhere on the ring closes it without an action,
+            // whichever slot it is aimed at: the way out a hand on the mouse
+            // reaches without moving to the centre.
+            .on_aux_click(move |event: &ClickEvent, window, cx| {
+                if !event.is_right_click() {
+                    return;
+                }
+                let _ = cancel_commands.send(OverlayCommand::Cancel { session_id });
+                session::dismiss_from_window(cx, window, &cancel_view, session_id);
             })
     }
 }
@@ -856,6 +1022,86 @@ pub(crate) fn ring_window_options() -> WindowOptions {
         app_id: Some(RING_APP_ID.to_string()),
         ..WindowOptions::default()
     }
+}
+
+/// Localized OS window title for Actions Ring overlay windows.
+pub(crate) fn window_title() -> String {
+    rust_i18n::t!("overlay.actions_ring_window_title").into_owned()
+}
+
+/// Open the Actions Ring windows from the first alternative set that succeeds,
+/// naming each window inside `open_window` so multi-display Wayland openings
+/// never leave secondary windows untitled.
+#[cfg(any(not(target_os = "macos"), test))]
+pub(crate) fn open_windows(
+    cx: &mut App,
+    openings: Vec<Vec<(WindowOptions, Placement)>>,
+    invocation: &ActionRingInvocation,
+    commands: &mpsc::UnboundedSender<OverlayCommand>,
+    live_session: &Arc<ClickAwaySession>,
+) -> Option<WindowHandle<RingView>> {
+    let pointer = cx.new(|_| RingPointer::default());
+    let title = window_title();
+    crate::platform::open_first(openings, |(options, panel)| {
+        let invocation = invocation.clone();
+        let commands = commands.clone();
+        let pointer = pointer.clone();
+        let live_session = Arc::clone(live_session);
+        let title = title.clone();
+        cx.open_window(options, move |window, cx| {
+            window.set_window_title(&title);
+            cx.new(|cx| {
+                RingView::new(
+                    invocation,
+                    commands,
+                    &live_session,
+                    panel,
+                    pointer,
+                    window,
+                    cx,
+                )
+            })
+        })
+    })
+}
+
+/// Reuse an existing `RingView` window, or open one hidden when none exists
+/// yet, updating it in place for `invocation`.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn present_reusable(
+    cx: &mut App,
+    hidden_options: WindowOptions,
+    invocation: &ActionRingInvocation,
+    commands: &mpsc::UnboundedSender<OverlayCommand>,
+    live_session: &Arc<ClickAwaySession>,
+) -> anyhow::Result<WindowHandle<RingView>> {
+    let existing = cx
+        .windows()
+        .into_iter()
+        .find_map(|handle| handle.downcast::<RingView>());
+    if let Some(handle) = existing {
+        handle.update(cx, |view, window, cx| {
+            view.present(
+                invocation.clone(),
+                commands.clone(),
+                live_session,
+                window,
+                cx,
+            );
+        })?;
+        return Ok(handle);
+    }
+    let pointer = cx.new(|_| RingPointer::default());
+    let invocation = invocation.clone();
+    let commands = commands.clone();
+    let live_session = Arc::clone(live_session);
+    cx.open_window(hidden_options, move |window, cx| {
+        cx.new(|cx| {
+            let mut view = RingView::new_parked(Placement::Window, pointer, window, cx);
+            view.present(invocation, commands, &live_session, window, cx);
+            view
+        })
+    })
 }
 
 /// Top-left of the ring panel within its window, or nothing while this window
@@ -899,7 +1145,7 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use gpui::{AppContext as _, Modifiers, TestAppContext, VisualTestContext, WindowHandle};
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle};
     use openlogi_core::binding::ActionRingIcon;
     use openlogi_ipc::ActionRingPresentation;
 
@@ -1102,7 +1348,7 @@ mod tests {
         below_cx.simulate_mouse_move(center, None, Modifiers::default());
         below_cx.simulate_mouse_move(top_slot_at(center), None, Modifiers::default());
         assert_eq!(
-            below.read_with(cx, |view, _| view.hovered).unwrap(),
+            below.read_with(cx, |view, _| view.hovered()).unwrap(),
             Some(ActionRingSlot::Top),
             "the window that heard the pointer draws the panel"
         );
@@ -1128,7 +1374,7 @@ mod tests {
             Some(center)
         );
         assert_eq!(
-            below.read_with(cx, |view, _| view.hovered).unwrap(),
+            below.read_with(cx, |view, _| view.hovered()).unwrap(),
             None,
             "the covered window no longer has a slot under the pointer"
         );
@@ -1139,7 +1385,7 @@ mod tests {
 
         above_cx.simulate_mouse_move(top_slot_at(center), None, Modifiers::default());
         assert_eq!(
-            above.read_with(cx, |view, _| view.hovered).unwrap(),
+            above.read_with(cx, |view, _| view.hovered()).unwrap(),
             Some(ActionRingSlot::Top),
             "the window on top draws a working panel"
         );
@@ -1170,7 +1416,7 @@ mod tests {
             let centre = geometry.window / 2.0;
             let at = |x: f32, y: f32| point(px(centre + x), px(centre + y));
             let hovered =
-                |cx: &mut VisualTestContext| ring.read_with(cx, |view, _| view.hovered).unwrap();
+                |cx: &mut VisualTestContext| ring.read_with(cx, |view, _| view.hovered()).unwrap();
             let hover = |slot| OverlayCommand::Hover {
                 session_id: 7,
                 slot,
@@ -1181,8 +1427,9 @@ mod tests {
             assert_eq!(hovered(&mut ring_cx), Some(ActionRingSlot::Top), "{size:?}");
             assert_eq!(sent.try_recv().ok(), Some(hover(Some(ActionRingSlot::Top))));
 
-            // Straight up toward the top slot, just inside this size's dead zone.
-            let edge = geometry.dead_zone;
+            // Straight up toward the top slot, either side of the centre
+            // circle's drawn edge.
+            let edge = geometry.cancel / 2.0;
             ring_cx.simulate_mouse_move(at(0.0, 2.0 - edge), None, Modifiers::default());
             assert_eq!(
                 hovered(&mut ring_cx),
@@ -1213,6 +1460,84 @@ mod tests {
                 "{size:?}"
             );
         }
+    }
+
+    /// A right click closes the ring without running the slot it is aimed at.
+    #[gpui::test]
+    fn a_right_click_cancels_the_ring_over_any_slot(cx: &mut TestAppContext) {
+        let live = Arc::new(ClickAwaySession::new());
+        let ring_live = Arc::clone(&live);
+        let (commands, mut sent) = mpsc::unbounded_channel();
+        let pointer = cx.new(|_| RingPointer::default());
+        let ring = cx.add_window(move |window, cx| {
+            RingView::new(
+                invocation(),
+                commands,
+                &ring_live,
+                Placement::Window,
+                pointer,
+                window,
+                cx,
+            )
+        });
+        let mut ring_cx = VisualTestContext::from_window(ring.into(), cx);
+        let centre = MEDIUM.window / 2.0;
+        let top = point(px(centre), px(centre - MEDIUM.radius));
+        ring_cx.simulate_mouse_move(top, None, Modifiers::default());
+        ring_cx.simulate_mouse_down(top, MouseButton::Right, Modifiers::default());
+        ring_cx.simulate_mouse_up(top, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                cx.windows().len(),
+                1,
+                "macOS keeps the dismissed ring window parked for reuse"
+            );
+            assert_eq!(
+                ring.read_with(cx, |view, _| view.session_id()).unwrap(),
+                None,
+                "a right click must park the active session"
+            );
+        } else {
+            assert!(
+                cx.windows().is_empty(),
+                "a right click must dismiss the ring window"
+            );
+        }
+        assert_eq!(
+            live.observe(),
+            None,
+            "dismissal must drop the click-away session guard"
+        );
+
+        let mut commands = Vec::new();
+        while let Ok(command) = sent.try_recv() {
+            commands.push(command);
+        }
+        assert!(
+            !commands
+                .iter()
+                .any(|command| matches!(command, OverlayCommand::Activate { .. })),
+            "a right click must not activate a slot: {commands:?}"
+        );
+        assert!(
+            commands.iter().any(|command| {
+                matches!(
+                    command,
+                    OverlayCommand::Hover {
+                        session_id: 7,
+                        slot: Some(ActionRingSlot::Top),
+                    }
+                )
+            }),
+            "the move onto the top slot should still hover: {commands:?}"
+        );
+        assert_eq!(
+            commands.last(),
+            Some(&OverlayCommand::Cancel { session_id: 7 }),
+            "commands: {commands:?}"
+        );
     }
 
     /// At every ring size, a hovered slot's label, at its longest and tallest,
@@ -1271,5 +1596,110 @@ mod tests {
             clamp_window_origin(desired, Size::new(px(400.0), px(400.0)), display),
             desired
         );
+    }
+
+    #[gpui::test]
+    fn reusable_ring_window_resets_hover_hands_off_session_and_retitles(cx: &mut TestAppContext) {
+        let _locale_lock = crate::tests::LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rust_i18n::set_locale("en");
+
+        let live = Arc::new(ClickAwaySession::new());
+        let (commands, mut sent) = mpsc::unbounded_channel();
+        let hidden = || WindowOptions {
+            show: false,
+            ..ring_window_options()
+        };
+
+        let first_invocation = ActionRingInvocation {
+            session_id: 11,
+            ..sized_invocation(ActionRingSize::Medium)
+        };
+        let first = cx
+            .update(|cx| present_reusable(cx, hidden(), &first_invocation, &commands, &live))
+            .expect("first reusable invocation opens one window");
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+        assert_eq!(live.observe(), Some(11));
+
+        // Hover Top slot during session 11.
+        let mut ring_cx = VisualTestContext::from_window(first.into(), cx);
+        let centre = MEDIUM.window / 2.0;
+        let top = point(px(centre), px(centre - MEDIUM.radius));
+        ring_cx.simulate_mouse_move(top, None, Modifiers::default());
+        assert_eq!(
+            first.read_with(&ring_cx, |view, _| view.hovered()).unwrap(),
+            Some(ActionRingSlot::Top)
+        );
+        assert_eq!(
+            ring_cx.window_title().as_deref(),
+            Some("OpenLogi Actions Ring")
+        );
+
+        // Re-present with session 12 in zh-CN and Large size: must reuse the
+        // exact same window handle, clear prior hover state, update title, and
+        // hand off ClickAwaySession cleanly.
+        rust_i18n::set_locale("zh-CN");
+        let second_invocation = ActionRingInvocation {
+            session_id: 12,
+            ..sized_invocation(ActionRingSize::Large)
+        };
+        let second = cx
+            .update(|cx| present_reusable(cx, hidden(), &second_invocation, &commands, &live))
+            .expect("second reusable invocation reuses the existing window");
+        assert_eq!(
+            second.window_id(),
+            first.window_id(),
+            "reusable ring must keep the same window handle"
+        );
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+        assert_eq!(
+            second.read_with(cx, |view, _| view.session_id()).unwrap(),
+            Some(12)
+        );
+        assert_eq!(
+            second.read_with(cx, |view, _| view.hovered()).unwrap(),
+            None,
+            "previous session's hover must not leak into the new session"
+        );
+        assert_eq!(live.observe(), Some(12));
+        assert_eq!(
+            VisualTestContext::from_window(second.into(), cx)
+                .window_title()
+                .as_deref(),
+            Some("OpenLogi 操作环")
+        );
+
+        // Stale dismissal for session 11 must leave session 12 untouched.
+        assert!(
+            !second
+                .update(cx, |view, _, cx| view.park_session(11, cx))
+                .unwrap()
+        );
+        assert_eq!(live.observe(), Some(12));
+        assert_eq!(
+            second.read_with(cx, |view, _| view.session_id()).unwrap(),
+            Some(12)
+        );
+
+        // Parking session 12 drops click-away visibility while keeping the window.
+        assert!(
+            second
+                .update(cx, |view, _, cx| view.park_session(12, cx))
+                .unwrap()
+        );
+        assert_eq!(live.observe(), None);
+        assert_eq!(
+            second.read_with(cx, |view, _| view.session_id()).unwrap(),
+            None
+        );
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+
+        // Click-away for stale session 12 while parked must send no Cancel.
+        while sent.try_recv().is_ok() {}
+        cx.update(|cx| session::dismiss_click_away(cx, 12));
+        let _ = sent.try_recv().unwrap_err();
+
+        rust_i18n::set_locale("en");
     }
 }

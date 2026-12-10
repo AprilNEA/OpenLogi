@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::binding::ButtonId;
 use crate::color::Rgb;
 use crate::device::ChangedOnLight;
-use crate::hid::{SmartShiftAutoDisengage, SmartShiftThreshold, TunableTorque};
+use crate::hid::{LightCommand, SmartShiftAutoDisengage, SmartShiftThreshold, TunableTorque};
 use crate::update_feed::UpdateChannel;
 
 /// Light/dark appearance preference. `System` follows the OS appearance (the
@@ -318,11 +318,12 @@ pub struct AppSettings {
     pub animate_desktop_switch: bool,
     /// Use a translucent, blurred window background on supported platforms.
     /// Off by default. macOS Reduce Transparency and Increase Contrast override it.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub acrylic_glass: bool,
     /// Window background opacity, in whole percentages. Defaults to 75%.
     #[serde(
         default = "default_acrylic_opacity",
+        skip_serializing_if = "is_default_acrylic_opacity",
         deserialize_with = "deserialize_acrylic_opacity"
     )]
     pub acrylic_opacity: u8,
@@ -330,6 +331,14 @@ pub struct AppSettings {
 
 const fn default_acrylic_opacity() -> u8 {
     75
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if requires a fn(&T) -> bool signature"
+)]
+const fn is_default_acrylic_opacity(value: &u8) -> bool {
+    *value == default_acrylic_opacity()
 }
 
 fn deserialize_acrylic_opacity<'de, D: serde::Deserializer<'de>>(
@@ -825,6 +834,18 @@ impl LightSettings {
             brightness_percent: brightness_percent.min(100),
             temperature_kelvin,
             color: None,
+        }
+    }
+
+    /// The settings once a light has taken `command`. A brightness in the
+    /// light's native unit changes nothing saved: settings keep brightness as
+    /// a percentage of the light's range, which the command does not name.
+    pub fn apply(&mut self, command: LightCommand) {
+        match command {
+            LightCommand::Power(enabled) => self.enabled = enabled,
+            LightCommand::BrightnessPercent(percent) => self.brightness_percent = percent.min(100),
+            LightCommand::TemperatureKelvin(kelvin) => self.temperature_kelvin = Some(kelvin),
+            LightCommand::BrightnessNative(_) => {}
         }
     }
 

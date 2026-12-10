@@ -6,13 +6,13 @@
 //! duplicate — and a window closed while the app kept running in the menu bar
 //! can be brought back.
 
-use gpui::{App, AppContext as _, Pixels, Size, WindowOptions, px};
+use gpui::{App, AppContext as _, Context, Pixels, Size, WindowOptions, px};
 use openlogi_core::brand::APP_ID;
 use tracing::warn;
 
 use crate::app::AppView;
 use crate::ui::theme;
-use crate::windows::{WindowFit, WindowRegistry, titlebar_options};
+use crate::windows::{WindowFit, WindowRegistry, main_titlebar_options};
 
 /// The client size a fresh main window opens at when the work area holds it.
 pub(super) const PREFERRED_SIZE: Size<Pixels> = Size {
@@ -42,8 +42,9 @@ fn window_options(cx: &mut App) -> WindowOptions {
         app_id: Some(APP_ID.into()),
         // Linux: transparent chrome so `AppView::render` can draw a client-side
         // `TitleBar` (the compositor declines server-side decorations and gpui's
-        // fallback is unpainted). macOS/Windows keep their native titlebar.
-        titlebar: Some(titlebar_options("OpenLogi")),
+        // fallback is unpainted). Windows: transparent so the top bar carries
+        // the window controls. macOS keeps its native titlebar.
+        titlebar: Some(main_titlebar_options("OpenLogi")),
         ..WindowOptions::from(fit)
     }
 }
@@ -91,5 +92,22 @@ pub fn open(cx: &mut App) {
 pub fn ensure(cx: &mut App) {
     if cx.windows().is_empty() {
         open(cx);
+    }
+}
+
+/// Focus or create the main window, then let its root view move to another
+/// page.
+pub(crate) fn navigate(cx: &mut App, to: impl FnOnce(&mut AppView, &mut Context<AppView>)) {
+    open(cx);
+    let Some(handle) = cx.default_global::<WindowRegistry>().main else {
+        return;
+    };
+    let navigated = handle.update(cx, |root, _, cx| {
+        if let Ok(view) = root.view().clone().downcast::<AppView>() {
+            view.update(cx, to);
+        }
+    });
+    if let Err(error) = navigated {
+        warn!(%error, "could not navigate the main window");
     }
 }

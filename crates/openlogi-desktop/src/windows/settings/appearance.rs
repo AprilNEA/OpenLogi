@@ -2,7 +2,9 @@
 
 use super::language::{LanguageOption, language_select_field};
 use crate::ui::theme::FocusRingStyle as _;
-use gpui::{ClickEvent, ElementId, Window, img};
+use gpui::{ClickEvent, ElementId, Window};
+use gpui_kit::base::Button as BaseButton;
+use gpui_kit::component::tooltip::Tooltip;
 use openlogi_core::config::{AppIcon, AppSettings};
 
 use super::{
@@ -19,9 +21,7 @@ use crate::ui::components::control_input;
 use crate::ui::slider_row::SliderRow;
 use crate::ui::theme::{SelectableStyle as _, Typography as _};
 use gpui_kit::component::slider::{Slider, SliderState};
-use gpui_kit::component::{
-    Disableable as _, Sizable as _, button::ButtonVariants as _, switch::Switch,
-};
+use gpui_kit::component::{Disableable as _, Sizable as _, switch::Switch};
 
 /// The Appearance page: light/dark mode, the theme grid, corner radius, and the
 /// interface language. Every theme here re-skins the whole app — the bespoke
@@ -200,16 +200,12 @@ fn opacity_row(
             ),
     )
     .value(format!("{value}%"), ["100%"])
-    .value_action(
-        Button::new("glass-opacity-reset")
+    .value_reset(
+        BaseButton::new("glass-opacity-reset")
             .debug_selector(|| "glass-opacity-reset".into())
-            .ghost()
-            .xsmall()
-            .label(tr!("appearance.reset_opacity"))
-            .tooltip(reset_description)
-            .disabled(disabled || !changed)
-            .when(!changed, Styled::invisible)
+            .tooltip(move |window, cx| Tooltip::new(reset_description.clone()).build(window, cx))
             .on_click(on_reset),
+        changed,
     )
     .description(tr!("appearance.glass_opacity_description"))
     .disabled(disabled)
@@ -399,7 +395,7 @@ fn icon_card(icon: AppIcon, selected: bool, accent: Hsla, pal: Palette) -> impl 
                 // No preview means a bundle built before this icon existed;
                 // the card stays, empty, rather than shifting the row.
                 .when_some(preview, |this, path| {
-                    this.child(img(path).size(px(64.)))
+                    this.child(crate::services::assets::ScaledImage::exact(path, 64., 64.))
                 }),
         )
         .child(
@@ -998,6 +994,18 @@ mod tests {
             });
             cx.update(|window, cx| window.draw(cx).clear(cx));
             cx.update(Window::focus_next);
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                if supported {
+                    let reset = gpui_kit::base::test_support::find(
+                        window,
+                        &[],
+                        &ElementId::from("glass-opacity-reset"),
+                    )
+                    .expect("visible Reset");
+                    assert_eq!(reset.focused(), Some(true));
+                }
+            });
             activate_key(cx, key);
             cx.run_until_parked();
             assert_opacity(
