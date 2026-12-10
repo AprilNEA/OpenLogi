@@ -10,8 +10,23 @@ fn token(id: u64, button: ButtonId) -> PressToken {
 }
 
 #[test]
-fn senderless_buttons_follow_the_platform_source_policy() {
-    assert_eq!(button_source_may_remap(None), !cfg!(target_os = "macos"));
+#[cfg(target_os = "macos")]
+fn an_unattributed_auxiliary_button_is_still_remappable() {
+    for id in [ButtonId::MiddleClick, ButtonId::Forward, ButtonId::Back] {
+        assert!(
+            button_source_may_remap(id, None),
+            "{id:?} must stay remappable without attribution, or its bindings can never fire"
+        );
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn an_unattributed_primary_button_still_fails_closed() {
+    assert!(
+        !button_source_may_remap(ButtonId::LeftClick, None),
+        "an unattributed primary click must not be remappable on macOS"
+    );
 }
 
 #[test]
@@ -25,8 +40,14 @@ fn attributed_sources_still_follow_the_device_policy() {
         ..EventDevice::default()
     };
 
-    assert!(!button_source_may_remap(Some(&trackpad)));
-    assert!(button_source_may_remap(Some(&logitech_mouse)));
+    assert!(!button_source_may_remap(
+        ButtonId::MiddleClick,
+        Some(&trackpad)
+    ));
+    assert!(button_source_may_remap(
+        ButtonId::MiddleClick,
+        Some(&logitech_mouse)
+    ));
 }
 
 fn test_dispatcher() -> (
@@ -747,7 +768,7 @@ fn safari_target_never_relaxes_device_isolation() {
         ]),
         ..HookMaps::default()
     }));
-    let sources = [
+    let attributed_foreign = [
         Some(EventDevice {
             vendor_id: Some(0x045e),
             product_name: Some("Microsoft Mouse".into()),
@@ -757,13 +778,8 @@ fn safari_target_never_relaxes_device_isolation() {
             product_name: Some("Magic Trackpad".into()),
             ..EventDevice::default()
         }),
-        None,
     ];
-    for source in &sources {
-        // Linux/Windows filter attachment upstream and permit unknown senders.
-        if source.is_none() && !cfg!(target_os = "macos") {
-            continue;
-        }
+    for source in &attributed_foreign {
         for id in [ButtonId::Back, ButtonId::Forward] {
             for pressed in [true, false] {
                 assert_eq!(
@@ -782,6 +798,34 @@ fn safari_target_never_relaxes_device_isolation() {
         }
     }
     assert!(owner.shutdown());
+    assert!(matches!(
+        events.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
+    ));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn unattributed_auxiliary_presses_reach_safari_bindings() {
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(HookMaps {
+        bindings: BTreeMap::from([
+            (ButtonId::Back, Action::BrowserBack.into()),
+            (ButtonId::Forward, Action::BrowserForward.into()),
+        ]),
+        ..HookMaps::default()
+    }));
+    for id in [ButtonId::Back, ButtonId::Forward] {
+        for pressed in [true, false] {
+            assert_eq!(
+                handle_button(id, pressed, None, &[], &hooks, &dispatcher, || Some(417)),
+                EventDisposition::Suppress,
+                "unattributed auxiliary presses must still reach configured bindings"
+            );
+        }
+    }
+    assert!(owner.shutdown());
+    while events.try_recv().is_ok() {}
     assert!(matches!(
         events.try_recv(),
         Err(mpsc::TryRecvError::Disconnected)

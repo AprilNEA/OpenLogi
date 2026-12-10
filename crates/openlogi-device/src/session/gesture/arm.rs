@@ -5,29 +5,31 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU8;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hidpp::feature::{
     CreatableFeature as _, gestures2::Gestures2Feature, hires_wheel::HiResWheelFeature,
 };
-use hidpp::protocol::v20::Hidpp20Error;
+use hidpp::protocol::v20::{ErrorType, Hidpp20Error};
 use hidpp::{channel::HidppChannel, device::Device};
 use openlogi_core::binding::ButtonId;
 use tracing::{debug, info, warn};
 
-use super::CaptureSpec;
 use super::main_wheel::{self, ArmedMainWheel, MainWheelDivert};
 use super::spy::{self, ArmedOnboard};
+use super::{CaptureSpec, DIVERTABLE_STANDARD_BUTTONS, GESTURE_SOURCE_BUTTONS};
 use crate::reprog_controls::{self, ReprogControlsV4};
 use crate::session::capture::{ReportingChangeStream, open_device, subscribe_reporting_changes};
 use crate::session::capture_restore::{
     ArmedReporting, CaptureError, CaptureSessionFailure, HiResWheelRestore, PendingCaptureRestore,
-    PointerDivert, ReprogRestore, ThumbwheelRestore,
+    PointerDivert, ReprogRestore, ThumbwheelRestore, kernel_diverts,
+    release_unowned_diversion_change,
 };
 use crate::session::restore::rollback_start;
 use crate::thumbwheel::{
     self, ReportingMode, Thumbwheel, ThumbwheelInfo, WheelDirection, WheelResolution,
 };
-use crate::{ChannelRegistry, SharedChannel};
+use crate::{ChannelRegistry, DeviceRoute, SharedChannel};
 
 /// The set of controls a session has diverted, kept so they can be handed back
 /// to the firmware on teardown.
@@ -256,7 +258,9 @@ pub(super) async fn arm_controls(
     let chan = shared.channel();
     let slot = shared.device_index();
     let mut armed = ArmedControls::default();
-    if let Err(error) = arm_controls_into(&device, chan, slot, spec, &mut armed).await {
+    if let Err(error) =
+        arm_controls_into(&device, chan, slot, shared.route(), spec, &mut armed).await
+    {
         let pending = armed.into_pending(shared);
         return Err(rollback_start(error, pending, registry).await);
     }
@@ -281,6 +285,7 @@ pub(super) async fn arm_controls_into(
     device: &Device,
     chan: &Arc<HidppChannel>,
     slot: u8,
+    route: &DeviceRoute,
     spec: &CaptureSpec,
     armed: &mut ArmedControls,
 ) -> Result<(), CaptureError> {
@@ -363,6 +368,17 @@ pub(super) async fn arm_controls_into(
             }
         }
         arm_wheel_hold_controls(device, chan, slot, &rc, &controls, spec, armed).await?;
+
+        let owned: BTreeSet<u16> = armed
+            .gesture_cids
+            .iter()
+            .copied()
+            .chain(armed.dpi_cids.iter().copied())
+            .chain(armed.button_cids.iter().map(|&(cid, _)| cid))
+            .chain(armed.gesture_button_cids.iter().map(|&(cid, _)| cid))
+            .chain(armed.wheel_button_cids.iter().map(|&(cid, _)| cid))
+            .collect();
+        release_unowned_diversions(&rc, &controls, &owned, route).await?;
     }
 
     if spec.capture_thumbwheel
@@ -586,6 +602,126 @@ async fn read_hires_per_notch(
     let wheel = HiResWheelFeature::new(Arc::clone(chan), slot, info.index);
     let capabilities = wheel.get_wheel_capabilities().await?;
     Ok(NonZeroU8::new(capabilities.multiplier))
+}
+
+/// The `0x1b04` controls OpenLogi ever diverts: gesture sources, DPI/ModeShift,
+/// rebindable standard buttons, and wheel-hold controls that share diversion
+/// with them. A control outside this set is left to other clients.
+fn managed_cids() -> BTreeSet<u16> {
+    GESTURE_SOURCE_BUTTONS
+        .iter()
+        .map(|&(cid, _)| cid)
+        .chain(reprog_controls::DPI_MODE_SHIFT_CIDS)
+        .chain(DIVERTABLE_STANDARD_BUTTONS.iter().map(|&(cid, _)| cid))
+        .collect()
+}
+
+/// OpenLogi-managed controls this session leaves native but the device still
+/// reports as divertable. Each is a candidate for [`release_unowned_diversions`].
+pub(crate) fn unowned_divertable_cids(
+    controls: &[reprog_controls::CtrlIdInfo],
+    owned: &BTreeSet<u16>,
+) -> Vec<u16> {
+    let managed = managed_cids();
+    controls
+        .iter()
+        .filter(|control| control.is_divertable())
+        .map(|control| control.cid)
+        .filter(|cid| managed.contains(cid) && !owned.contains(cid))
+        .collect()
+}
+
+/// Hand back managed controls this session does not own but the device still
+/// reports as diverted. A persistent diversion may belong to another desktop
+/// client and is left alone; non-persistent leftovers are typical crash state.
+/// A control the host kernel diverts on `route` is the kernel's and stays
+/// diverted. A transient failure that outlasts the retries fails arming, so
+/// the session's arm retry reconciles it again.
+async fn release_unowned_diversions(
+    rc: &ReprogControlsV4,
+    controls: &[reprog_controls::CtrlIdInfo],
+    owned: &BTreeSet<u16>,
+    route: &DeviceRoute,
+) -> Result<(), CaptureError> {
+    for cid in unowned_divertable_cids(controls, owned) {
+        if kernel_diverts(route, cid) {
+            debug!(cid, "leaving the host kernel's diversion");
+            continue;
+        }
+        release_one_unowned_diversion(rc, cid).await?;
+    }
+    Ok(())
+}
+
+fn definitive_hidpp_error(error: &Hidpp20Error) -> bool {
+    matches!(
+        error,
+        Hidpp20Error::Feature(
+            ErrorType::InvalidArgument
+                | ErrorType::LogitechInternal
+                | ErrorType::InvalidFunctionId
+                | ErrorType::Unsupported
+                | ErrorType::InvalidFeatureIndex
+                | ErrorType::OutOfRange
+        )
+    )
+}
+
+async fn release_one_unowned_diversion(
+    rc: &ReprogControlsV4,
+    cid: u16,
+) -> Result<(), CaptureError> {
+    const MAX_ATTEMPTS: u32 = 3;
+    for attempt in 1..=MAX_ATTEMPTS {
+        match rc.get_cid_reporting(cid).await {
+            Ok(reporting) if reporting.diverted => {
+                if reporting.persistently_diverted {
+                    debug!(
+                        cid,
+                        "leaving persistent diversion — another client may own it"
+                    );
+                    return Ok(());
+                }
+                info!(cid, "releasing a diversion this session does not own");
+                match rc
+                    .set_cid_reporting_full(cid, release_unowned_diversion_change())
+                    .await
+                {
+                    Ok(_) => return Ok(()),
+                    Err(error) if definitive_hidpp_error(&error) => {
+                        debug!(cid, ?error, "device refused unowned diversion release");
+                        return Ok(());
+                    }
+                    Err(error) if attempt < MAX_ATTEMPTS => {
+                        debug!(cid, ?error, attempt, "retrying unowned diversion release");
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Ok(_) => return Ok(()),
+            Err(error) if definitive_hidpp_error(&error) => {
+                debug!(cid, ?error, "device refused diversion read during release");
+                return Ok(());
+            }
+            Err(error) if attempt < MAX_ATTEMPTS => {
+                debug!(
+                    cid,
+                    ?error,
+                    attempt,
+                    "retrying diversion read during release"
+                );
+            }
+            Err(error) => return Err(error.into()),
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    match rc.get_cid_reporting(cid).await {
+        Ok(reporting) if reporting.diverted && !reporting.persistently_diverted => {
+            Err(Hidpp20Error::Feature(ErrorType::Busy).into())
+        }
+        Ok(_) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Read the device's full reprogrammable-control table in one pass, so we can
