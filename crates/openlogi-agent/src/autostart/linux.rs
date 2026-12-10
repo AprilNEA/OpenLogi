@@ -1,5 +1,11 @@
 //! Linux systemd user-unit ownership and autostart reconciliation.
 //!
+//! Inside a Flatpak none of this applies: the sandbox has no `systemctl`, the
+//! host's systemd never reads the sandbox's `$XDG_DATA_HOME`, and the host's
+//! session never reads the sandbox's `$XDG_CONFIG_HOME/autostart` entry that
+//! starts the unit. [`portal`] takes over there, sharing only the enablement
+//! claim described below.
+//!
 //! When a packaged unit already launches this exact binary — installed by a
 //! distribution package, `install.sh`, or an administrator — it is simply
 //! enabled. Generating a second copy would duplicate its directives one tier
@@ -36,11 +42,24 @@ use std::path::{Path, PathBuf};
 
 use tracing::{debug, info, warn};
 
+mod portal;
+
 /// Reconcile the agent's autostart state with `enabled`.
 ///
 /// Idempotent; failures are logged, not propagated — startup must not abort
 /// because an autostart directory is read-only or systemd is unavailable.
 pub(super) fn reconcile(enabled: bool) {
+    reconcile_in(
+        openlogi_core::sandbox::is_flatpak(),
+        enabled,
+        portal::reconcile,
+        reconcile_systemd,
+    );
+}
+
+/// The route outside a Flatpak: the systemd user unit, plus the XDG autostart
+/// entry that starts it on desktops without `graphical-session.target`.
+fn reconcile_systemd(enabled: bool) {
     if let Err(e) = apply(enabled) {
         warn!(error = %e, enabled, "agent systemd unit reconcile failed");
     }
@@ -50,6 +69,21 @@ pub(super) fn reconcile(enabled: bool) {
             enabled,
             "agent XDG autostart entry reconcile failed",
         );
+    }
+}
+
+/// [`reconcile`] over an injectable sandbox answer and the two routes, so the
+/// choice between them can be tested without a sandbox, a bus, or systemd.
+fn reconcile_in(
+    in_flatpak: bool,
+    enabled: bool,
+    portal: impl FnOnce(bool),
+    systemd: impl FnOnce(bool),
+) {
+    if in_flatpak {
+        portal(enabled);
+    } else {
+        systemd(enabled);
     }
 }
 
@@ -230,6 +264,16 @@ fn enablement_marker_path() -> io::Result<PathBuf> {
 }
 
 /// Enable the unit and record that this app is the one that did.
+fn enable_unit() {
+    let Ok(marker) = enablement_marker_path() else {
+        return;
+    };
+    claim_enablement_at(&marker, || run_systemctl(&["enable", UNIT_NAME]));
+}
+
+/// Run `enable`, the step that turns autostart on, under this app's claim on
+/// the enablement at `marker`. Shared with [`portal`], so both routes keep
+/// the same ownership rules.
 ///
 /// The claim is recorded *before* enabling. An enablement this app cannot
 /// record is one a later reconcile could never withdraw, leaving autostart
@@ -242,21 +286,12 @@ fn enablement_marker_path() -> io::Result<PathBuf> {
 /// Claiming an enablement the user made by hand is deliberate: reaching the
 /// toggle at all is an explicit request for this app to manage autostart, and
 /// the setting has to mean what it says when it is switched back off.
-fn enable_unit() {
-    let Ok(marker) = enablement_marker_path() else {
-        return;
-    };
-    enable_unit_with(&marker, || run_systemctl(&["enable", UNIT_NAME]));
-}
-
-/// The ordering and rollback rules of [`enable_unit`], over an injectable
-/// marker path and enable step so the state transitions can be tested.
 ///
 /// A claim that already existed is left alone when `enable` fails: the failure
 /// may be transient (no session bus yet at login), and dropping a claim made by
 /// an earlier reconcile would leave an enablement this app owns with nothing
 /// able to withdraw it. Only a claim *this* call created is rolled back.
-fn enable_unit_with(marker: &Path, enable: impl FnOnce() -> bool) {
+fn claim_enablement_at(marker: &Path, enable: impl FnOnce() -> bool) {
     let claimed_now = match record_enablement_at(marker) {
         Ok(claimed_now) => claimed_now,
         Err(e) => {
@@ -289,7 +324,7 @@ fn clear_marker_at(marker: &Path) {
 /// Created exclusively, so the answer is decided by the filesystem and not by
 /// a check made a moment earlier: of any number of callers racing for a
 /// missing marker, exactly one is told it made the claim. The rollback in
-/// [`enable_unit_with`] trusts that answer, and a second "yes" there would let
+/// [`claim_enablement_at`] trusts that answer, and a second "yes" there would let
 /// one caller's failure withdraw a claim another caller still holds.
 fn record_enablement_at(path: &Path) -> io::Result<bool> {
     if let Some(parent) = path.parent() {
@@ -306,26 +341,53 @@ fn record_enablement_at(path: &Path) -> io::Result<bool> {
     }
 }
 
-/// Withdraw the enablement only when this app recorded making it.
-///
-/// A missing marker means the enablement came from somewhere else — the
-/// install instructions, another tool, the user — and is not ours to remove.
-/// Losing the marker therefore fails safe: autostart keeps working, and the
-/// user can still turn it off the way they turned it on.
+/// Disable the unit, if this app is the one that enabled it.
 fn disable_unit_if_ours() {
     let Ok(marker) = enablement_marker_path() else {
         return;
     };
+    withdraw_enablement_at(&marker, || {
+        if run_systemctl(&["disable", UNIT_NAME]) {
+            Withdrawal::Done
+        } else {
+            Withdrawal::Failed
+        }
+    });
+}
+
+/// What a disable step did with the enablement it was asked to withdraw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Withdrawal {
+    /// Autostart is off: the claim is dropped.
+    Done,
+    /// Autostart may still be on: the claim stays, so the next reconcile
+    /// retries rather than stranding an enablement this app is still
+    /// responsible for.
+    Failed,
+    /// Asked for, and not yet confirmed: the claim stays, and whatever
+    /// confirms the removal drops it.
+    Pending,
+}
+
+/// Run `disable`, the step that turns autostart off, only when this app
+/// recorded making the enablement at `marker`. Shared with [`portal`], so both
+/// routes keep the same ownership rules.
+///
+/// A missing marker means the enablement came from somewhere else — the
+/// install instructions, another tool, the user — and is not ours to remove.
+/// Losing the marker therefore fails safe: autostart keeps working, and the
+/// user can still turn it off the way they turned it on. For the same reason
+/// the marker goes only once autostart is known to be off, never when the
+/// removal has merely been asked for.
+fn withdraw_enablement_at(marker: &Path, disable: impl FnOnce() -> Withdrawal) {
     if !marker.exists() {
         debug!("autostart enablement was not made by OpenLogi; leaving it alone");
         return;
     }
-    if !run_systemctl(&["disable", UNIT_NAME]) {
-        // Keep the marker so the next reconcile retries rather than stranding
-        // an enablement this app is still responsible for.
-        return;
+    match disable() {
+        Withdrawal::Done => clear_marker_at(marker),
+        Withdrawal::Failed | Withdrawal::Pending => {}
     }
-    clear_marker_at(&marker);
 }
 
 /// Path to the generated unit:
