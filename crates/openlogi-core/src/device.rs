@@ -456,6 +456,247 @@ impl BatteryInfo {
     }
 }
 
+/// What a battery reading can show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatteryReading {
+    /// A measured state of charge.
+    Percent(u8),
+    /// Only the firmware's coarse level: the device has no state-of-charge
+    /// gauge, so there is no percentage to show.
+    Level(BatteryLevel),
+    /// Neither a percentage nor a level is usable yet.
+    NoReading,
+}
+
+/// What a battery surface shows as the value: the percentage, a coarse level
+/// word, "Charging", or nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatteryValue {
+    /// A measured state of charge.
+    Percent(u8),
+    /// A level-only reading, localized by the surface.
+    Level(BatteryLevel),
+    /// A charging cold start with no reading yet.
+    Charging,
+    /// Nothing usable to show.
+    None,
+}
+
+impl BatteryValue {
+    /// The shared catalog key for the value's localized word, when it has one.
+    ///
+    /// Percentages format themselves and [`BatteryValue::None`] is a dash, so
+    /// only the level words and "Charging" resolve through the catalogs.
+    #[must_use]
+    pub const fn translation_key(self) -> Option<&'static str> {
+        match self {
+            Self::Level(BatteryLevel::Full) => Some("device.full"),
+            Self::Level(BatteryLevel::Good) => Some("device.battery_good"),
+            Self::Level(BatteryLevel::Low | BatteryLevel::Critical) => Some("device.low_battery"),
+            Self::Percent(_) | Self::Level(BatteryLevel::Unknown) | Self::None => None,
+            Self::Charging => Some("device.charging"),
+        }
+    }
+}
+
+/// The semantic colour role a battery reading maps to.
+///
+/// A surface chooses the actual colours; this shared mapping keeps the
+/// settings app, the tray, and the floating widget on the same tone for the
+/// same device state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatteryTone {
+    /// A healthy discharging reading.
+    Normal,
+    /// Charging at either rate.
+    Charging,
+    /// Charge complete.
+    Full,
+    /// Low, by [`BatteryInfo::attention`].
+    Low,
+    /// The most urgent bucket, by [`BatteryInfo::attention`].
+    Critical,
+    /// The device reported a charging fault.
+    Error,
+}
+
+/// The three-stage colour band a measured percentage maps to.
+///
+/// A surface chooses the actual colours; this shared mapping keeps the
+/// settings app, the tray, and the floating widget on the same band for the
+/// same percentage: 70% and above is healthy, 40% up to 70% is mid, and
+/// anything below 40% is low. Level-only readings have no percentage to
+/// band — [`BatteryInfo::color`] falls back to the firmware level for them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatteryStage {
+    /// 70% and above.
+    Healthy,
+    /// 40% up to, but not including, 70%.
+    Mid,
+    /// Below 40%.
+    Low,
+}
+
+/// The percentage at or above which a reading is healthy.
+const HEALTHY_PERCENT: u8 = 70;
+/// The percentage at or above which a reading is in the middle band.
+const MID_PERCENT: u8 = 40;
+
+impl BatteryStage {
+    /// The band `percentage` falls in.
+    #[must_use]
+    pub const fn for_percentage(percentage: u8) -> Self {
+        if percentage >= HEALTHY_PERCENT {
+            Self::Healthy
+        } else if percentage >= MID_PERCENT {
+            Self::Mid
+        } else {
+            Self::Low
+        }
+    }
+}
+
+/// The colour role a battery surface paints a reading with.
+///
+/// A surface chooses the actual colours; this shared mapping keeps the
+/// settings app, the tray badge, and the floating widget on one colour for
+/// one reading. Status roles win over the percentage band: charging and
+/// charge complete paint green, a fault paints red, and only a discharging
+/// percentage takes its [`BatteryStage`]. A level-only reading keeps its
+/// firmware meaning, or stays neutral when the firmware reports nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatteryColor {
+    /// Charging, charge complete, or a healthy percentage.
+    Green,
+    /// A percentage in the middle band, or a firmware low level.
+    Amber,
+    /// A charging fault, a critical firmware level, or a low percentage.
+    Red,
+    /// Neither a percentage nor an urgent firmware level.
+    Neutral,
+}
+
+impl BatteryInfo {
+    /// What this reading can show: a measured percentage, the firmware's
+    /// coarse level, or nothing usable yet.
+    ///
+    /// Some devices cannot gauge charge while under load. On a cold start they
+    /// report 0% until a later poll, which must not be presented as an empty
+    /// or critically depleted battery.
+    #[must_use]
+    pub fn reading(&self) -> BatteryReading {
+        match self.percentage {
+            Some(0) if self.is_charging() => BatteryReading::NoReading,
+            Some(percentage) => BatteryReading::Percent(percentage),
+            None if matches!(self.level, BatteryLevel::Unknown) => BatteryReading::NoReading,
+            None => BatteryReading::Level(self.level),
+        }
+    }
+
+    /// What a surface shows as this reading's value.
+    #[must_use]
+    pub fn value(&self) -> BatteryValue {
+        match self.reading() {
+            BatteryReading::Percent(percentage) => BatteryValue::Percent(percentage),
+            BatteryReading::Level(level) => BatteryValue::Level(level),
+            BatteryReading::NoReading if self.charging_without_reading() => BatteryValue::Charging,
+            BatteryReading::NoReading => BatteryValue::None,
+        }
+    }
+
+    /// The semantic tone this reading maps to.
+    ///
+    /// Status decides first: charging, full, and error readings never carry a
+    /// low-battery tone. A discharging reading takes its tone from
+    /// [`Self::attention`], the one low/critical rule.
+    #[must_use]
+    pub fn tone(&self) -> BatteryTone {
+        match self.status {
+            BatteryStatus::Charging | BatteryStatus::ChargingSlow => BatteryTone::Charging,
+            BatteryStatus::Error => BatteryTone::Error,
+            BatteryStatus::Full => BatteryTone::Full,
+            BatteryStatus::Discharging | BatteryStatus::Unknown => match self.attention() {
+                Some(BatteryAttention::Critical) => BatteryTone::Critical,
+                Some(BatteryAttention::Low) => BatteryTone::Low,
+                None => BatteryTone::Normal,
+            },
+        }
+    }
+
+    /// The three-stage colour band this reading's percentage falls in.
+    ///
+    /// `None` for a level-only or missing reading: there is no percentage to
+    /// band, so a surface asks [`Self::color`] instead, which falls back to
+    /// the firmware level.
+    #[must_use]
+    pub fn stage(&self) -> Option<BatteryStage> {
+        match self.reading() {
+            BatteryReading::Percent(percentage) => Some(BatteryStage::for_percentage(percentage)),
+            BatteryReading::Level(_) | BatteryReading::NoReading => None,
+        }
+    }
+
+    /// The colour role a surface paints this reading with.
+    ///
+    /// Precedence is status first, then the percentage band, then the
+    /// firmware level: a charging 45% device paints green (the bolt explains
+    /// why) rather than the band's amber, and a fault paints red even while
+    /// the firmware still reports a healthy percentage.
+    #[must_use]
+    pub fn color(&self) -> BatteryColor {
+        match self.status {
+            BatteryStatus::Charging | BatteryStatus::ChargingSlow | BatteryStatus::Full => {
+                BatteryColor::Green
+            }
+            BatteryStatus::Error => BatteryColor::Red,
+            BatteryStatus::Discharging | BatteryStatus::Unknown => match self.stage() {
+                Some(BatteryStage::Healthy) => BatteryColor::Green,
+                Some(BatteryStage::Mid) => BatteryColor::Amber,
+                Some(BatteryStage::Low) => BatteryColor::Red,
+                None => match self.level {
+                    BatteryLevel::Critical => BatteryColor::Red,
+                    BatteryLevel::Low => BatteryColor::Amber,
+                    BatteryLevel::Full => BatteryColor::Green,
+                    BatteryLevel::Good | BatteryLevel::Unknown => BatteryColor::Neutral,
+                },
+            },
+        }
+    }
+
+    /// How full a bar should draw this reading, in percent.
+    ///
+    /// A level-only reading fills to a fixed point inside its band — a coarse
+    /// representation, not a charge estimate. `None` means no usable reading:
+    /// the bar keeps an empty track and must never show `0%`.
+    #[must_use]
+    pub fn bar_percentage(&self) -> Option<u8> {
+        match self.reading() {
+            BatteryReading::Percent(percentage) => Some(percentage),
+            BatteryReading::Level(BatteryLevel::Critical) => Some(10),
+            BatteryReading::Level(BatteryLevel::Low) => Some(25),
+            BatteryReading::Level(BatteryLevel::Good) => Some(70),
+            BatteryReading::Level(BatteryLevel::Full) => Some(100),
+            BatteryReading::Level(BatteryLevel::Unknown) | BatteryReading::NoReading => None,
+        }
+    }
+
+    /// Whether the device is charging with neither a percentage nor a level
+    /// to show, so "Charging" is all there is to say.
+    #[must_use]
+    pub fn charging_without_reading(&self) -> bool {
+        self.is_charging() && matches!(self.reading(), BatteryReading::NoReading)
+    }
+
+    /// Charging at either rate; [`BatteryStatus::Full`] is charge complete,
+    /// not charging.
+    fn is_charging(&self) -> bool {
+        matches!(
+            self.status,
+            BatteryStatus::Charging | BatteryStatus::ChargingSlow
+        )
+    }
+}
+
 /// Tidy a device name reported over HID++ for display.
 ///
 /// Logitech reports gaming names in ALL CAPS (e.g. `"G513 RGB MECHANICAL
@@ -783,8 +1024,9 @@ pub struct DeviceInventory {
 #[cfg(test)]
 mod tests {
     use super::{
-        BatteryAttention, BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceInventory,
-        DeviceKind, DeviceModelInfo, DeviceTransports, LightValueRange, LightValueUnit, LockKey,
+        BatteryAttention, BatteryColor, BatteryInfo, BatteryLevel, BatteryReading, BatteryStage,
+        BatteryStatus, BatteryTone, BatteryValue, Capabilities, DeviceInventory, DeviceKind,
+        DeviceModelInfo, DeviceTransports, LightValueRange, LightValueUnit, LockKey,
         ModelTransport, PairedDevice, ReceiverInfo, prettify_codename,
     };
 
@@ -1308,5 +1550,270 @@ mod tests {
         ] {
             assert!(!kind.is_keyboard_family(), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn a_reading_without_a_percentage_falls_back_to_the_level() {
+        let cases = [
+            (
+                Some(0),
+                BatteryLevel::Good,
+                BatteryStatus::Charging,
+                BatteryReading::NoReading,
+            ),
+            (
+                Some(0),
+                BatteryLevel::Critical,
+                BatteryStatus::Discharging,
+                BatteryReading::Percent(0),
+            ),
+            (
+                Some(64),
+                BatteryLevel::Good,
+                BatteryStatus::Discharging,
+                BatteryReading::Percent(64),
+            ),
+            (
+                None,
+                BatteryLevel::Good,
+                BatteryStatus::Discharging,
+                BatteryReading::Level(BatteryLevel::Good),
+            ),
+            (
+                None,
+                BatteryLevel::Low,
+                BatteryStatus::Charging,
+                BatteryReading::Level(BatteryLevel::Low),
+            ),
+            (
+                None,
+                BatteryLevel::Unknown,
+                BatteryStatus::Charging,
+                BatteryReading::NoReading,
+            ),
+            (
+                None,
+                BatteryLevel::Unknown,
+                BatteryStatus::Unknown,
+                BatteryReading::NoReading,
+            ),
+        ];
+        for (percentage, level, status, expected) in cases {
+            let battery = BatteryInfo {
+                percentage,
+                level,
+                status,
+            };
+            assert_eq!(battery.reading(), expected, "{battery:?}");
+        }
+    }
+
+    #[test]
+    fn a_battery_value_names_the_word_a_surface_should_show() {
+        let value = |percentage, level, status| {
+            BatteryInfo {
+                percentage,
+                level,
+                status,
+            }
+            .value()
+        };
+        assert_eq!(
+            value(Some(64), BatteryLevel::Good, BatteryStatus::Discharging),
+            BatteryValue::Percent(64)
+        );
+        assert_eq!(
+            value(None, BatteryLevel::Good, BatteryStatus::Discharging),
+            BatteryValue::Level(BatteryLevel::Good)
+        );
+        assert_eq!(
+            value(None, BatteryLevel::Unknown, BatteryStatus::Charging),
+            BatteryValue::Charging
+        );
+        assert_eq!(
+            value(None, BatteryLevel::Unknown, BatteryStatus::Discharging),
+            BatteryValue::None
+        );
+        assert_eq!(
+            BatteryValue::Level(BatteryLevel::Good).translation_key(),
+            Some("device.battery_good")
+        );
+        assert_eq!(
+            BatteryValue::Charging.translation_key(),
+            Some("device.charging")
+        );
+        assert_eq!(BatteryValue::Percent(50).translation_key(), None);
+        assert_eq!(BatteryValue::None.translation_key(), None);
+    }
+
+    #[test]
+    fn tone_respects_status_priority_and_attention() {
+        let tone = |percentage, level, status| {
+            BatteryInfo {
+                percentage: Some(percentage),
+                level,
+                status,
+            }
+            .tone()
+        };
+        assert_eq!(
+            tone(5, BatteryLevel::Good, BatteryStatus::Charging),
+            BatteryTone::Charging
+        );
+        assert_eq!(
+            tone(80, BatteryLevel::Good, BatteryStatus::Error),
+            BatteryTone::Error
+        );
+        assert_eq!(
+            tone(5, BatteryLevel::Good, BatteryStatus::Full),
+            BatteryTone::Full
+        );
+        assert_eq!(
+            tone(10, BatteryLevel::Good, BatteryStatus::Discharging),
+            BatteryTone::Critical
+        );
+        assert_eq!(
+            tone(20, BatteryLevel::Good, BatteryStatus::Discharging),
+            BatteryTone::Low
+        );
+        assert_eq!(
+            tone(21, BatteryLevel::Good, BatteryStatus::Discharging),
+            BatteryTone::Normal
+        );
+
+        let level_only = |level, status| {
+            BatteryInfo {
+                percentage: None,
+                level,
+                status,
+            }
+            .tone()
+        };
+        assert_eq!(
+            level_only(BatteryLevel::Critical, BatteryStatus::Discharging),
+            BatteryTone::Critical
+        );
+        assert_eq!(
+            level_only(BatteryLevel::Low, BatteryStatus::Discharging),
+            BatteryTone::Low
+        );
+        assert_eq!(
+            level_only(BatteryLevel::Good, BatteryStatus::Discharging),
+            BatteryTone::Normal
+        );
+    }
+
+    #[test]
+    fn a_bar_fills_inside_a_level_band_and_never_at_zero_for_no_reading() {
+        let bar = |percentage, level, status| {
+            BatteryInfo {
+                percentage,
+                level,
+                status,
+            }
+            .bar_percentage()
+        };
+        assert_eq!(
+            bar(Some(42), BatteryLevel::Good, BatteryStatus::Discharging),
+            Some(42)
+        );
+        assert_eq!(
+            bar(None, BatteryLevel::Critical, BatteryStatus::Discharging),
+            Some(10)
+        );
+        assert_eq!(
+            bar(None, BatteryLevel::Low, BatteryStatus::Discharging),
+            Some(25)
+        );
+        assert_eq!(
+            bar(None, BatteryLevel::Good, BatteryStatus::Discharging),
+            Some(70)
+        );
+        assert_eq!(
+            bar(None, BatteryLevel::Full, BatteryStatus::Discharging),
+            Some(100)
+        );
+        assert_eq!(
+            bar(None, BatteryLevel::Unknown, BatteryStatus::Unknown),
+            None
+        );
+        assert_eq!(
+            bar(Some(0), BatteryLevel::Good, BatteryStatus::Charging),
+            None
+        );
+    }
+
+    #[test]
+    fn battery_color_respects_stage_edges_and_status() {
+        assert_eq!(BatteryStage::for_percentage(0), BatteryStage::Low);
+        assert_eq!(BatteryStage::for_percentage(39), BatteryStage::Low);
+        assert_eq!(BatteryStage::for_percentage(40), BatteryStage::Mid);
+        assert_eq!(BatteryStage::for_percentage(69), BatteryStage::Mid);
+        assert_eq!(BatteryStage::for_percentage(70), BatteryStage::Healthy);
+        assert_eq!(BatteryStage::for_percentage(100), BatteryStage::Healthy);
+
+        let info = |percentage, level, status| BatteryInfo {
+            percentage,
+            level,
+            status,
+        };
+
+        for (percentage, expected_stage, expected_color) in [
+            (39, BatteryStage::Low, BatteryColor::Red),
+            (40, BatteryStage::Mid, BatteryColor::Amber),
+            (69, BatteryStage::Mid, BatteryColor::Amber),
+            (70, BatteryStage::Healthy, BatteryColor::Green),
+        ] {
+            let battery = info(
+                Some(percentage),
+                BatteryLevel::Good,
+                BatteryStatus::Discharging,
+            );
+            assert_eq!(battery.stage(), Some(expected_stage), "{battery:?}");
+            assert_eq!(battery.color(), expected_color, "{battery:?}");
+        }
+        assert_eq!(
+            info(Some(50), BatteryLevel::Good, BatteryStatus::Unknown).color(),
+            BatteryColor::Amber
+        );
+
+        // Status priority wins over the percentage band, and charging 0% is a cold start.
+        for powered in [
+            BatteryStatus::Charging,
+            BatteryStatus::ChargingSlow,
+            BatteryStatus::Full,
+        ] {
+            let battery = info(Some(15), BatteryLevel::Critical, powered);
+            assert_eq!(battery.stage(), Some(BatteryStage::Low), "{battery:?}");
+            assert_eq!(battery.color(), BatteryColor::Green, "{battery:?}");
+        }
+        let cold_start = info(Some(0), BatteryLevel::Good, BatteryStatus::Charging);
+        assert_eq!(cold_start.stage(), None);
+        assert_eq!(cold_start.color(), BatteryColor::Green);
+
+        let fault = info(Some(90), BatteryLevel::Full, BatteryStatus::Error);
+        assert_eq!(fault.stage(), Some(BatteryStage::Healthy));
+        assert_eq!(fault.color(), BatteryColor::Red);
+
+        // Level-only and missing readings fall back from stage() == None.
+        for (level, expected_color) in [
+            (BatteryLevel::Critical, BatteryColor::Red),
+            (BatteryLevel::Low, BatteryColor::Amber),
+            (BatteryLevel::Full, BatteryColor::Green),
+            (BatteryLevel::Good, BatteryColor::Neutral),
+            (BatteryLevel::Unknown, BatteryColor::Neutral),
+        ] {
+            let battery = info(None, level, BatteryStatus::Discharging);
+            assert_eq!(battery.stage(), None, "{battery:?}");
+            assert_eq!(battery.color(), expected_color, "{battery:?}");
+        }
+        assert_eq!(
+            info(None, BatteryLevel::Unknown, BatteryStatus::Charging).color(),
+            BatteryColor::Green
+        );
+        assert_eq!(
+            info(None, BatteryLevel::Full, BatteryStatus::Error).color(),
+            BatteryColor::Red
+        );
     }
 }
