@@ -19,6 +19,7 @@ use openlogi_core::binding::{
     ActionRingIcon, Binding, ButtonId, GamingButtons, GamingLayout, GridKey, KeypadPage, ModeKey,
 };
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for, oshook_gestures_for};
+use openlogi_core::config::Lighting;
 use openlogi_core::config::{
     AppSettings, Config, ConfigRevision, GKeyOwner, GamingKeyMode, LightSettings,
     MouseProfileTarget, canonical_device_key,
@@ -28,10 +29,11 @@ use openlogi_core::device::{
     LightState, StandaloneDevice, prettify_codename,
 };
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
+use openlogi_core::hid::OnboardMode;
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, GamingWanted, HidppOperation, HostOs, PointerSpeed, ReportRate,
+    ForceSensingInfo, GamingWanted, HidppOperation, HostOs, ModeMove, PointerSpeed, ReportRate,
     ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError, commands_for_light_settings,
     is_reserved_keyboard_control, key_display_for,
 };
@@ -193,6 +195,8 @@ pub struct SharedHandles {
     /// Orders the GUI's report-rate writes and the reconnect reapply's per
     /// mouse.
     report_rate_order: WriteOrder,
+    /// Orders every path's lighting writes per device.
+    lighting_order: WriteOrder,
     /// Precision mode of the mice whose speed `0x2205` scales, and the order
     /// of every path's pointer-speed writes.
     pointer_speeds: Arc<PointerSpeeds>,
@@ -279,6 +283,44 @@ impl SharedHandles {
     #[must_use]
     pub fn keyboard_device(&self, route: &DeviceRoute) -> DeviceOp {
         self.keyboard_access().op(route).confirming(self.reaching)
+    }
+
+    /// Write `lighting` to the device at `route`. A newer lighting write for
+    /// it supersedes this one ([`WriteError::WriteSuperseded`]).
+    pub fn set_lighting(
+        &self,
+        route: &DeviceRoute,
+        lighting: &Lighting,
+    ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
+        self.device(route)
+            .lighting(lighting, self.lighting_order.request(route), None)
+    }
+
+    /// [`Self::set_lighting`] without waiting, for the mode move `moved` if it
+    /// answers one; the outcome is logged.
+    fn set_lighting_in_background(
+        &self,
+        route: &DeviceRoute,
+        lighting: &Lighting,
+        moved: Option<ModeMove>,
+    ) {
+        crate::hardware::set_lighting_in_background(
+            self.device(route),
+            lighting,
+            self.lighting_order.request(route),
+            moved,
+        );
+    }
+
+    /// Hand the lighting of the device that made the mode move `moved` at
+    /// `route` back to its firmware, superseding every write not done yet; the
+    /// outcome is logged.
+    fn hand_back_lighting_in_background(&self, route: &DeviceRoute, moved: ModeMove) {
+        crate::hardware::hand_back_lighting_in_background(
+            self.device(route),
+            self.lighting_order.request(route),
+            moved,
+        );
     }
 
     /// Return the `0x8071` software control this session's lighting writes
@@ -664,6 +706,16 @@ impl SharedHandles {
     }
 }
 
+/// What a keyboard's lighting is owed after it moved between onboard and host
+/// mode.
+#[derive(Debug, PartialEq, Eq)]
+enum AfterMode {
+    /// Write this colour, which the move dropped.
+    Paint(Lighting),
+    /// Leave the keys to the firmware.
+    HandBack,
+}
+
 /// Owns the config + device selection and keeps [`SharedHandles`] in sync.
 pub struct Orchestrator {
     config: Config,
@@ -921,6 +973,7 @@ impl Orchestrator {
             watched_lights,
             fn_lock_order: WriteOrder::default(),
             report_rate_order: WriteOrder::default(),
+            lighting_order: WriteOrder::default(),
             pointer_speeds: Arc::default(),
             force_sensing_order: WriteOrder::default(),
             sidetone_order: WriteOrder::default(),
@@ -1939,6 +1992,54 @@ impl Orchestrator {
         self.forced_reapply = self.forced_reapply.device_reconnected();
     }
 
+    /// The keyboard at `route` moved to another mode: write the colour it lost.
+    /// A move made before the keyboard was replaced is ignored before it takes
+    /// a place among the lighting writes, where it would supersede one of the
+    /// replacement's own.
+    pub fn onboard_mode_set(&self, route: &DeviceRoute, moved: ModeMove) {
+        let current = self.shared.channel_registry.lookup(route);
+        if !current.is_some_and(|channel| moved.is_through(&channel)) {
+            debug!(%route, mode = ?moved.mode, "mode move of a keyboard that is gone — ignored");
+            return;
+        }
+        match self.lighting_after_mode(route, moved.mode) {
+            Some(AfterMode::Paint(lighting)) => {
+                self.shared
+                    .set_lighting_in_background(route, &lighting, Some(moved));
+            }
+            Some(AfterMode::HandBack) => {
+                self.shared.hand_back_lighting_in_background(route, moved);
+            }
+            None => {}
+        }
+    }
+
+    /// What the keyboard at `route` is owed once it is in `mode`. One with no
+    /// saved colour would stay dark in host mode, so it gets what the Lighting
+    /// tab shows. In onboard mode its stored effect runs, as it does on a
+    /// disabled keyboard, and a host-mode colour still on its way must not
+    /// cover it: the hand-back supersedes the write, or clears it if it was
+    /// faster.
+    fn lighting_after_mode(&self, route: &DeviceRoute, mode: OnboardMode) -> Option<AfterMode> {
+        let dev = self
+            .devices
+            .iter()
+            .find(|dev| dev.online && dev.route.as_ref() == Some(route))
+            .filter(|dev| dev.capabilities.is_some_and(|c| c.lighting))?;
+        let enabled = self.config.device_enabled(&dev.config_key);
+        let saved = self
+            .config
+            .devices
+            .get(dev.config_key.as_str())
+            .filter(|_| enabled)
+            .and_then(|device| device.effective_lighting(&stable_id(dev).route_key()));
+        match (saved, mode) {
+            (Some(lighting), _) => Some(AfterMode::Paint(lighting.clone())),
+            (None, OnboardMode::Host) => enabled.then(|| AfterMode::Paint(Lighting::default())),
+            (None, OnboardMode::Onboard) => Some(AfterMode::HandBack),
+        }
+    }
+
     /// Push the persisted volatile settings (lighting, sensor DPI, SmartShift,
     /// native wheel mode) to one device. Mouse settings run on one background
     /// thread and one HID++ channel so concurrent multi-open of the same
@@ -1999,7 +2100,8 @@ impl Orchestrator {
         // whose firmware powers its lighting back on would otherwise ignore the
         // user's "off" after every reconnect.
         if let Some(lighting) = device.and_then(|d| d.effective_lighting(&route_key)) {
-            crate::hardware::set_lighting_in_background(self.shared.device(&route), lighting);
+            self.shared
+                .set_lighting_in_background(&route, lighting, None);
         }
         if let Some(fn_lock) = self.config.fn_lock(key) {
             self.shared.write_fn_lock_in_background(&route, fn_lock);
