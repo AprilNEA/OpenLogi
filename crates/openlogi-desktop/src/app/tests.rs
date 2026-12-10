@@ -1122,7 +1122,7 @@ fn keyboard_bolt_and_bluetooth_switch_does_not_duplicate_the_profile() {
     );
 }
 
-fn record(kind: DeviceKind, capabilities: Option<Capabilities>) -> DeviceRecord {
+pub(super) fn record(kind: DeviceKind, capabilities: Option<Capabilities>) -> DeviceRecord {
     DeviceRecord {
         config_key: "test".to_string(),
         canonical_key: None,
@@ -1149,6 +1149,9 @@ fn record(kind: DeviceKind, capabilities: Option<Capabilities>) -> DeviceRecord 
         slot: 1,
         presence: Presence::Listed(Link::Online),
         battery: None,
+        chat_mix: None,
+        headset_volume: None,
+        headset_bluetooth: None,
         settings_revision: 0,
         stale_pairings: Vec::new(),
     }

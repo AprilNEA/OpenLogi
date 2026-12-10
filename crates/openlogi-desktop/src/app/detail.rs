@@ -17,7 +17,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::config::{OnboardMemory, ScrollResolution};
-use openlogi_core::device::DeviceKind;
+use openlogi_core::device::{DeviceKind, HeadsetBluetooth};
 
 use super::widgets::{
     Connectivity, agent_live, back_button, bar_action, connection_summary, kind_label,
@@ -1244,6 +1244,25 @@ fn device_description_list(record: DeviceRecord, pal: Palette) -> impl IntoEleme
         (tr!("device.connection"), connection),
         (tr!("device.device_key"), elided_key(&record.config_key)),
     ];
+    if let Some(step) = record.chat_mix.filter(|_| record.is_online()) {
+        let game_end = openlogi_core::device::CHAT_MIX_GAME_END;
+        rows.push((
+            tr!("device.chat_mix"),
+            tr!("device.chat_mix_balance", step => step.to_string(), maximum => game_end.to_string()).to_string(),
+        ));
+    }
+    if let Some(step) = record.headset_volume.filter(|_| record.is_online()) {
+        let maximum = openlogi_core::device::A50_VOLUME_MAX;
+        rows.push((tr!("device.headset_volume"), format!("{step}/{maximum}")));
+    }
+    if let Some(status) = record.headset_bluetooth.filter(|_| record.is_online()) {
+        let label = match status {
+            HeadsetBluetooth::Unknown => tr!("device.connection_unknown"),
+            HeadsetBluetooth::Disconnected => tr!("device.disconnected"),
+            HeadsetBluetooth::Connected => tr!("device.connected"),
+        };
+        rows.push((tr!("device.bluetooth"), label.to_string()));
+    }
     if let Some(serial) = record.serial_number {
         rows.push((tr!("device.serial"), serial));
     }
@@ -1264,6 +1283,11 @@ fn detail_list(
         .label_width(rems(12.))
         .bordered(false)
         .children(rows.into_iter().map(|(label, value)| {
+            let value = div()
+                .debug_selector(|| format!("{label}={value}"))
+                .text_body()
+                .text_color(pal.text_primary)
+                .child(value);
             DescriptionItem::new(
                 div()
                     .text_body()
@@ -1271,13 +1295,7 @@ fn detail_list(
                     .child(label)
                     .into_any_element(),
             )
-            .value(
-                div()
-                    .text_body()
-                    .text_color(pal.text_primary)
-                    .child(value)
-                    .into_any_element(),
-            )
+            .value(value.into_any_element())
         }))
 }
 
@@ -1315,6 +1333,38 @@ mod tests {
     use crate::state::tests::{KNOWN_MOUSE_KEY, direct_inventory};
     use crate::state::{AppState, Sources};
     use crate::ui::theme;
+
+    struct HeadsetDetails;
+
+    impl Render for HeadsetDetails {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut headset =
+                super::super::tests::record(openlogi_core::device::DeviceKind::Headset, None);
+            headset.chat_mix = Some(6);
+            super::device_description_list(headset, theme::palette(cx))
+        }
+    }
+
+    #[gpui::test]
+    fn headset_balance_uses_selected_locale(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|_, _| HeadsetDetails);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("ChatMix=Voice  ·  6/12  ·  Game").is_some());
+
+        rust_i18n::set_locale("de");
+        cx.update(|window, cx| {
+            view.update(cx, |_, cx| cx.notify());
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("ChatMix=Sprache  ·  6/12  ·  Spiel")
+                .is_some()
+        );
+        rust_i18n::set_locale("en");
+    }
 
     /// The camera page, as the window root: presets, preview, and every control.
     struct CameraPage {

@@ -12,11 +12,13 @@ use std::future::pending;
 use std::time::{Instant, SystemTime};
 
 use futures_lite::StreamExt as _;
-use openlogi_core::device::{DeviceInventory, StandaloneDevice};
+use openlogi_core::device::{DeviceInventory, HeadsetReading, RawDeviceAddress, StandaloneDevice};
 use openlogi_hid::inventory::events::{BacklightUpdate, HidppEventSource, LockKeyUpdate};
-use openlogi_hid::{ChannelRegistry, DeviceIoGate};
+use openlogi_hid::inventory::standalone::HeadsetWatch;
+use openlogi_hid::{BackendError, ChannelRegistry, DeviceIoGate};
 use openlogi_ipc::LockKeyChange;
 use tokio::sync::{mpsc, watch};
+use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 
 use schedule::{
@@ -70,6 +72,13 @@ pub enum InventoryEvent {
     /// set/route/online state looks unchanged across the gap, so the agent
     /// re-applies volatile settings on the next snapshot (#189).
     SystemWake,
+    /// A standalone headset reported a reading change.
+    HeadsetReadingChanged {
+        /// Raw device that reported the change.
+        address: RawDeviceAddress,
+        /// New vendor-protocol reading.
+        reading: HeadsetReading,
+    },
     /// A keyboard firmware event carrying the latest backlight level.
     BacklightChanged {
         device_index: u8,
@@ -121,7 +130,13 @@ impl RawNodeLedger {
     /// again is replaced by its fresh descriptor and its miss count resets.
     fn reconcile(&mut self, live: Vec<StandaloneDevice>) -> Vec<StandaloneDevice> {
         let live_keys: HashSet<String> = live.iter().map(raw_node_key).collect();
-        for device in live {
+        for mut device in live {
+            if device.battery.is_none() {
+                device.battery = self
+                    .entries
+                    .get(&raw_node_key(&device))
+                    .and_then(|entry| entry.device.battery.clone());
+            }
             self.entries
                 .insert(raw_node_key(&device), RawNodeEntry { device, misses: 0 });
         }
@@ -160,13 +175,27 @@ impl RawNodeLedger {
             .collect()
     }
 
+    fn update_headset_reading(
+        &mut self,
+        address: &RawDeviceAddress,
+        reading: HeadsetReading,
+    ) -> bool {
+        let Some(entry) = self.entries.get_mut(&raw_address_key(address)) else {
+            return false;
+        };
+        entry.device.online && entry.device.apply_headset_reading(reading)
+    }
+
     fn has_pending_misses(&self) -> bool {
         self.entries.values().any(|entry| entry.misses > 0)
     }
 }
 
 fn raw_node_key(device: &StandaloneDevice) -> String {
-    let address = &device.address;
+    raw_address_key(&device.address)
+}
+
+fn raw_address_key(address: &RawDeviceAddress) -> String {
     format!(
         "{:04x}:{:04x}:{:04x}:{:04x}:{}",
         address.vendor_id,
@@ -378,6 +407,7 @@ async fn run_watcher(
         state: WatchState::default(),
         hotplug,
         hid_events,
+        headset_watches: JoinSet::new(),
         schedule: Schedule::new(now),
         wake_detector: WakeDetector::new(SystemTime::now(), now),
         device_io,
@@ -464,6 +494,7 @@ struct InventoryWorker {
     state: WatchState,
     hotplug: Option<openlogi_hid::backend::HotplugStream>,
     hid_events: openlogi_hid::inventory::events::EventReceiver,
+    headset_watches: JoinSet<HeadsetRead>,
     schedule: Schedule,
     wake_detector: WakeDetector,
     device_io: DeviceIoGate,
@@ -471,11 +502,18 @@ struct InventoryWorker {
     rescans_open: bool,
 }
 
+struct HeadsetRead {
+    address: RawDeviceAddress,
+    watch: HeadsetWatch,
+    result: Result<HeadsetReading, BackendError>,
+}
+
 impl InventoryWorker {
     async fn run(&mut self) {
         let mut trigger = ReconcileTrigger::Initial;
         loop {
             if !self.device_io.allows_io() {
+                self.headset_watches.shutdown().await;
                 if !self.device_io.wait_until_allowed().await {
                     return;
                 }
@@ -543,6 +581,9 @@ impl InventoryWorker {
         // start, and the cache stays fresh through `PROBE_CACHE_FRESHNESS`.
         // Repair retries use completion, or a pass longer than
         // `FAST_RETRY_DELAY` would already be due when it returns (#1774).
+        // Drain and close the old readers before getting a fresh baseline.
+        // Old queued headset reports must not overwrite the next GET.
+        self.headset_watches.shutdown().await;
         let started = Instant::now();
         let result = self.enumerator.enumerate().await;
         self.complete_enumeration(trigger, result, started).await
@@ -558,7 +599,14 @@ impl InventoryWorker {
     ) -> bool {
         let (event, outcome, replaced) = match result {
             Ok(inventories) => {
-                let standalone = self.hardware.enumerate_standalone().await;
+                let standalone = self.hardware.enumerate_standalone().await.map(|scan| {
+                    if self.device_io.allows_io() {
+                        for (address, watch) in scan.headset_watches {
+                            self.arm_headset_watch(address, watch);
+                        }
+                    }
+                    scan.devices
+                });
                 let standalone_failed = standalone.is_err();
                 let open_failures = self.enumerator.open_failures_last_tick();
                 let event = self.state.classify_parts(
@@ -612,6 +660,46 @@ impl InventoryWorker {
         true
     }
 
+    fn arm_headset_watch(&mut self, address: RawDeviceAddress, mut watch: HeadsetWatch) {
+        self.headset_watches.spawn(async move {
+            let result = watch.next_reading().await;
+            HeadsetRead {
+                address,
+                watch,
+                result,
+            }
+        });
+    }
+
+    fn apply_headset_read(&mut self, read: HeadsetRead) {
+        if !self.device_io.allows_io() {
+            return;
+        }
+        let HeadsetRead {
+            address,
+            watch,
+            result,
+        } = read;
+        match result {
+            Ok(reading) => {
+                if self
+                    .state
+                    .raw_nodes
+                    .update_headset_reading(&address, reading)
+                {
+                    let _ = self.events.send(InventoryEvent::HeadsetReadingChanged {
+                        address: address.clone(),
+                        reading,
+                    });
+                }
+                self.arm_headset_watch(address, watch);
+            }
+            Err(error) => {
+                debug!(%error, "A50 headset listener ended — inventory recovery remains active");
+            }
+        }
+    }
+
     async fn next_trigger(&mut self) -> ReconcileTrigger {
         let trigger = loop {
             let (deadline, purpose) = self.schedule.next_deadline();
@@ -636,9 +724,17 @@ impl InventoryWorker {
                 () = self.enumerator.dead_channel_reported() => {
                     break ReconcileTrigger::DeadChannel;
                 }
+                reading = self.headset_watches.join_next(), if !self.headset_watches.is_empty() => {
+                    if let Some(Ok(reading)) = reading {
+                        self.apply_headset_read(reading);
+                    }
+                }
                 allowed = self.device_io.changed() => {
-                    if allowed == Some(false) && self.device_io.wait_until_allowed().await {
-                        break ReconcileTrigger::SystemResume;
+                    if allowed == Some(false) {
+                        self.headset_watches.shutdown().await;
+                        if self.device_io.wait_until_allowed().await {
+                            break ReconcileTrigger::SystemResume;
+                        }
                     }
                     if allowed == Some(true) {
                         break ReconcileTrigger::SystemResume;
@@ -709,7 +805,7 @@ mod tests {
     use openlogi_core::device::{DeviceKind, RawDeviceAddress, StandaloneDevice};
     use openlogi_hid::{BackendError, InventoryError};
 
-    use super::{INITIAL_FAILURE_LIMIT, InventoryEvent, WatchState};
+    use super::{INITIAL_FAILURE_LIMIT, InventoryEvent, RawNodeLedger, WatchState};
 
     /// A transport-level enumerate failure — what the watcher's `Err` arm now
     /// sees (a partial per-node read is replayed by the hid ledger as `Ok`).
@@ -778,6 +874,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn raw_battery_failure_retains_last_reading_and_later_success_replaces_it() {
+        use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
+        let mut ledger = RawNodeLedger::default();
+        let mut device = raw_light("id:astro-battery-test");
+        device.battery = Some(BatteryInfo {
+            percentage: Some(93),
+            level: BatteryLevel::Unknown,
+            status: BatteryStatus::Unknown,
+        });
+        ledger.reconcile(vec![device.clone()]);
+        device.battery = None;
+        let stale = ledger.reconcile(vec![device.clone()]);
+        assert_eq!(stale[0].battery.as_ref().unwrap().percentage, Some(93));
+        assert!(stale[0].online);
+        device.battery = Some(BatteryInfo {
+            percentage: Some(92),
+            level: BatteryLevel::Unknown,
+            status: BatteryStatus::Unknown,
+        });
+        let fresh = ledger.reconcile(vec![device]);
+        assert_eq!(fresh[0].battery.as_ref().unwrap().percentage, Some(92));
+        let detached = ledger.reconcile(Vec::new());
+        assert!(!detached[0].online);
+    }
+
     fn raw_light(identity: &str) -> StandaloneDevice {
         StandaloneDevice {
             address: RawDeviceAddress {
@@ -797,6 +919,10 @@ mod tests {
             light_capabilities: None,
             driver_id: "litra".into(),
             registry_model_id: None,
+            battery: None,
+            chat_mix: None,
+            headset_volume: None,
+            headset_bluetooth: None,
         }
     }
 
