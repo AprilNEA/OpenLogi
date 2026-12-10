@@ -29,7 +29,7 @@ use super::inspector::{
 };
 use super::leader_lines::{Geometry as LeaderGeometry, Label, paint as paint_leader_lines};
 use super::thumbwheel::ThumbwheelDirection;
-use crate::app::{glow_canvas, keyboard_glow};
+use crate::app::{GlowImage, glow_canvas, keyboard_glow_from_inputs, keyboard_glow_inputs};
 use crate::features::binding_editor::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::features::profiles::{profile_canvas_status, profile_name};
@@ -98,7 +98,6 @@ struct MouseWorkspaceData<'a> {
     active: Option<MouseControlId>,
     bindings: &'a BTreeMap<ButtonId, Action>,
     gesture_maps: &'a BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
-    glow: Option<(Arc<GlowGeometry>, Hsla)>,
     thumbwheel: bool,
     dpi_gestures: bool,
     virtual_thumbwheel: bool,
@@ -123,9 +122,6 @@ impl<'a> MouseWorkspaceData<'a> {
                 .map(MouseControlId::from_active_button),
             bindings: state.button_bindings(),
             gesture_maps: state.gesture_bindings(),
-            glow: state
-                .current_record()
-                .and_then(|record| keyboard_glow(state, record)),
             thumbwheel: state
                 .current_record()
                 .and_then(|record| record.capabilities)
@@ -171,7 +167,6 @@ impl<'a> MouseWorkspaceData<'a> {
             active: None,
             bindings: &NO_BINDINGS,
             gesture_maps: &NO_GESTURE_MAPS,
-            glow: None,
             thumbwheel: false,
             dpi_gestures: false,
             virtual_thumbwheel: false,
@@ -548,13 +543,20 @@ impl Render for MouseModelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.localize_action_picker_inputs(window, cx);
         let force_sensing = self.sync_selection(window, cx);
+        let glow = {
+            let glow_inputs = AppState::try_read(cx).and_then(|state| {
+                state
+                    .current_record()
+                    .and_then(|record| keyboard_glow_inputs(state, record, GlowImage::Detail))
+            });
+            glow_inputs.and_then(|inputs| keyboard_glow_from_inputs(inputs, cx))
+        };
         let MouseWorkspaceData {
             asset,
             layout,
             active,
             bindings,
             gesture_maps,
-            glow,
             thumbwheel,
             dpi_gestures,
             virtual_thumbwheel,

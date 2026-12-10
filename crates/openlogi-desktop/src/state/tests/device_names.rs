@@ -194,7 +194,7 @@ fn persist_identities_keeps_persisted_product_name_without_resolved_asset() {
         display_name: "MX Vertical Ergonomic".to_string(),
         kind: Some(DeviceKind::Mouse),
         image_path: std::path::PathBuf::from("/tmp/mx-vertical.png"),
-        hero_image_path: None,
+        gallery_hero: crate::services::assets::GalleryHero::Missing,
         glow: None,
         metadata: openlogi_assets::Metadata::default(),
         png_width: 640,

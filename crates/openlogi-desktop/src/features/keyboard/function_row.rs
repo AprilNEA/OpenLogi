@@ -48,7 +48,7 @@ use openlogi_core::config::GamingKeyMode;
 use super::editors::{
     PowerUserKind, text_editor_placeholder, text_editor_seed, workflow_editor_seed,
 };
-use crate::app::{glow_canvas, keyboard_glow};
+use crate::app::{GlowImage, glow_canvas, keyboard_glow_from_inputs, keyboard_glow_inputs};
 use crate::features::binding_editor::{
     ActionOffer, PickFn, action_icon_path, action_rows_with, compact_panel, divider,
     editor_scroll_list, editor_section,
@@ -866,12 +866,6 @@ impl Render for FunctionRowView {
         // Without a record there is no device surface to trust, and the F-row
         // fallback is as honest as anything that shows.
         let known_keypad = state.and_then(AppState::current_keypad);
-        let glow = state.and_then(|state| {
-            state
-                .current_record()
-                .and_then(|record| keyboard_glow(state, record))
-        });
-
         let viewport = window.viewport_size();
         let viewport_h = f32::from(viewport.height);
         let image_path = asset.map(|asset| asset.image_path.clone());
@@ -946,6 +940,14 @@ impl Render for FunctionRowView {
             }
         }
         let view = cx.entity();
+        let glow = {
+            let glow_inputs = AppState::try_read(cx).and_then(|state| {
+                state
+                    .current_record()
+                    .and_then(|record| keyboard_glow_inputs(state, record, GlowImage::Detail))
+            });
+            glow_inputs.and_then(|inputs| keyboard_glow_from_inputs(inputs, cx))
+        };
         // The same selection, panel, and editor machinery on either surface:
         // the keyboard's photo with callouts, or the keypad's photo beside
         // drawn keycaps.

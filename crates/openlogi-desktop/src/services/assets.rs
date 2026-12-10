@@ -25,7 +25,9 @@ mod paths;
 pub(crate) mod queries;
 pub mod sync;
 
-pub(crate) use self::glow::GlowGeometry;
+#[cfg(test)]
+pub(crate) use self::glow::glow_geometry_for_test;
+pub(crate) use self::glow::{CachedSplat, GlowGeometry, request_glow_geometry};
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -119,6 +121,44 @@ fn open_in_file_manager(path: &Path) {
 
 pub const SIDE_VIEW_KEY: &str = "device_side";
 
+/// Which render the home gallery draws and where its inter-key holes live.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GalleryHero {
+    /// Depot ships no front render for the gallery.
+    Missing,
+    /// Gallery draws [`ResolvedAsset::image_path`]; holes live in [`ResolvedAsset::glow`].
+    SameAsDetail,
+    /// Gallery draws another file with its own measured holes.
+    Distinct {
+        path: PathBuf,
+        glow: Option<Arc<GlowGeometry>>,
+    },
+}
+
+impl GalleryHero {
+    /// Single transition into a gallery mode from the resolved paths.
+    pub(crate) fn from_hero(
+        image_path: &Path,
+        hero_path: Option<PathBuf>,
+        hero_glow: Option<Arc<GlowGeometry>>,
+    ) -> Self {
+        match hero_path {
+            None => Self::Missing,
+            Some(path) if path == image_path => {
+                debug_assert!(
+                    hero_glow.is_none(),
+                    "hero-only glow on a shared image belongs in glow"
+                );
+                Self::SameAsDetail
+            }
+            Some(path) => Self::Distinct {
+                path,
+                glow: hero_glow,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedAsset {
     pub depot: String,
@@ -130,14 +170,10 @@ pub struct ResolvedAsset {
     /// `None` when the registry type was missing/unmodelled: no asset opinion.
     pub kind: Option<DeviceKind>,
     pub image_path: PathBuf,
-    /// The front/hero render (`device_image`, typically `front_*.png`) used for
-    /// the device gallery cards — distinct from [`Self::image_path`], which is
-    /// the side/buttons view the mouse model aligns hotspots against. `None`
-    /// when the depot ships no front render.
-    pub hero_image_path: Option<PathBuf>,
-    /// Precomputed inter-key lighting holes for a light-up keyboard, decoded
-    /// from the depot's baked RLE mask and painted live over the device image
-    /// (see [`crate::app::glow_canvas`]). `None` for depots without a mask.
+    /// Gallery render choice and the glow measured on the file the gallery draws.
+    pub gallery_hero: GalleryHero,
+    /// Inter-key holes measured on [`Self::image_path`]. The device-detail
+    /// model draws that file. `None` when it has no enclosed holes.
     pub glow: Option<Arc<GlowGeometry>>,
     pub metadata: Metadata,
     /// Actual pixel dimensions of `image_path`. Logi's
@@ -150,6 +186,29 @@ pub struct ResolvedAsset {
     pub png_height: u32,
     /// G-series side render, drawn beside the main one.
     pub side_view: Option<SideView>,
+}
+
+impl ResolvedAsset {
+    /// The front/hero render for gallery cards, when one exists.
+    pub fn hero_image_path(&self) -> Option<&Path> {
+        match &self.gallery_hero {
+            GalleryHero::Missing => None,
+            GalleryHero::SameAsDetail => Some(&self.image_path),
+            GalleryHero::Distinct { path, .. } => Some(path),
+        }
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "depot hero masks; exercised in unit tests")
+    )]
+    pub(crate) fn gallery_glow(&self) -> Option<&Arc<GlowGeometry>> {
+        match &self.gallery_hero {
+            GalleryHero::Missing => None,
+            GalleryHero::SameAsDetail => self.glow.as_ref(),
+            GalleryHero::Distinct { glow, .. } => glow.as_ref(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -240,11 +299,16 @@ impl AssetResolver {
     /// downloaded.
     #[cfg(test)]
     pub(crate) fn isolated(root: &Path) -> Self {
+        Self::isolated_with_index(root, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn isolated_with_index(root: &Path, index: Option<Index>) -> Self {
         Self {
             read_roots: vec![root.to_path_buf()],
             write_root: root.to_path_buf(),
             has_bundle: false,
-            index: None,
+            index,
             resolved: RefCell::default(),
         }
     }
@@ -485,19 +549,17 @@ impl AssetResolver {
                 "asset hit"
             );
             let kind = DeviceKind::from_registry_type(&entry.kind);
-            // Only keyboards paint the inter-key glow, and the runtime
-            // fallback decodes the full render — don't pay that for mice.
-            let glow = (kind == Some(DeviceKind::Keyboard))
-                .then(|| self::glow::resolve_glow_geometry(&dir, &image_path))
-                .flatten()
-                .map(Arc::new);
+            // Inter-key glow is measured lazily on a background executor when
+            // the gallery paints a lit keyboard (`request_glow_geometry`), not
+            // while this synchronous depot read runs on the UI thread.
+            let gallery_hero = GalleryHero::from_hero(&image_path, hero_image_path, None);
             return Some(ResolvedAsset {
                 depot: depot.to_string(),
                 display_name: entry.display_name.clone(),
                 kind,
                 image_path,
-                hero_image_path,
-                glow,
+                gallery_hero,
+                glow: None,
                 metadata,
                 png_width,
                 png_height,
@@ -546,7 +608,7 @@ impl AssetResolver {
                 display_name: entry.display_name.clone(),
                 kind: DeviceKind::from_registry_type(&entry.kind),
                 image_path: image_path.clone(),
-                hero_image_path: Some(image_path),
+                gallery_hero: GalleryHero::SameAsDetail,
                 glow: None,
                 // Standalone-light rendering intentionally consumes only the
                 // verified front image; shared metadata remains for HID++
