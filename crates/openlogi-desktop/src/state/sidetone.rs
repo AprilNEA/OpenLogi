@@ -4,10 +4,12 @@
 //! nothing is persisted here. The reading is the swr-backed device query the
 //! device-read service owns, and the slider shows it.
 //!
-//! A release of the slider writes the headset. Its answer is the level the
-//! headset confirms. A refusal reads the headset again, so the slider returns
-//! to the headset's own level; as for a mouse with no saved pointer speed,
-//! nothing else needs marking.
+//! A release of the slider writes the headset. Each write is numbered, and
+//! only the newest one's answer changes the slider: an older answer arriving
+//! late would otherwise pull it back to a level the person already moved
+//! past. That answer is the level the headset confirms. A refusal reads the
+//! headset again, so the slider returns to the headset's own level; as for a
+//! mouse with no saved pointer speed, nothing else needs marking.
 
 use openlogi_core::hid::{DeviceRoute, SidetoneLevel, WriteError};
 use tracing::{debug, warn};
@@ -62,19 +64,44 @@ impl AppState {
             return events;
         };
         self.pointer.reads.set_sidetone_ready(&key, level);
-        self.send_ipc(crate::services::ipc::SetSidetone { route, level, key });
+        let write = self.pointer.next_sidetone_write;
+        self.pointer.next_sidetone_write = write.saturating_add(1);
+        self.pointer
+            .pending_sidetone_writes
+            .insert(key.clone(), write);
+        self.send_ipc(crate::services::ipc::SetSidetone {
+            route,
+            level,
+            key,
+            write,
+        });
         events
     }
 
-    /// The headset's answer to a [`Self::commit_sidetone`] write: show the
-    /// confirmed level, or — when the headset refused or could not be
-    /// reached — read it again so the optimistic value does not stand in for
-    /// its own.
+    /// The headset's answer to the [`Self::commit_sidetone`] write numbered
+    /// `write`: show the confirmed level, or — when the headset refused or
+    /// could not be reached — read it again so the optimistic value does not
+    /// stand in for its own.
+    ///
+    /// Only the newest write's answer counts; an older one changes nothing,
+    /// so the slider stays on the newer release. The agent answers a write
+    /// that a newer one superseded before its turn with a plain read, which
+    /// this check drops too.
     pub fn apply_sidetone_written(
         &mut self,
         key: &DeviceKey,
+        write: u64,
         result: Result<SidetoneLevel, WriteError>,
     ) -> StateEvents {
+        if self.pointer.pending_sidetone_writes.get(key) != Some(&write) {
+            if self.pointer.pending_sidetone_writes.contains_key(key) {
+                debug!(key = %key, write, "a newer sidetone write is pending — ignoring this answer");
+            } else {
+                debug!(key = %key, write, "this sidetone answer is no longer current — ignoring it");
+            }
+            return StateEvents::none();
+        }
+        self.pointer.pending_sidetone_writes.remove(key);
         match result {
             Ok(level) => self.pointer.reads.set_sidetone_ready(key, level),
             Err(error) => {
