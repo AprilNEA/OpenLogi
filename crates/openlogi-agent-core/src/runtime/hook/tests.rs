@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::runtime::FocusBinding;
-use openlogi_core::binding::{GESTURE_SWIPE_THRESHOLD, LongPressBinding};
+use openlogi_core::binding::{AgentButton, GESTURE_SWIPE_THRESHOLD, LongPressBinding};
 use openlogi_core::config::KeyModifiers;
 
 fn token(id: u64, button: ButtonId) -> PressToken {
@@ -349,7 +349,7 @@ fn resolve_gesture_click_prefers_explicit_then_falls_back_to_default() {
         BTreeMap::from([(GestureDirection::Click, Action::Copy)]),
     )]);
     assert_eq!(
-        resolve_gesture_click(&gestures, ButtonId::Back),
+        resolve_gesture_click(gestures.get(&ButtonId::Back), ButtonId::Back),
         Action::Copy
     );
 
@@ -357,7 +357,10 @@ fn resolve_gesture_click_prefers_explicit_then_falls_back_to_default() {
         ButtonId::Back,
         BTreeMap::from([(GestureDirection::Click, Action::None)]),
     )]);
-    assert_eq!(resolve_gesture_click(&off, ButtonId::Back), Action::None);
+    assert_eq!(
+        resolve_gesture_click(off.get(&ButtonId::Back), ButtonId::Back),
+        Action::None
+    );
 }
 
 #[test]
@@ -826,13 +829,13 @@ fn resolve_gesture_click_falls_back_when_click_is_absent() {
         BTreeMap::from([(GestureDirection::Up, Action::Copy)]),
     )]);
     assert_eq!(
-        resolve_gesture_click(&no_click, ButtonId::Back),
+        resolve_gesture_click(no_click.get(&ButtonId::Back), ButtonId::Back),
         default_binding(ButtonId::Back)
     );
 
-    let empty = BTreeMap::new();
+    let empty: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> = BTreeMap::new();
     assert_eq!(
-        resolve_gesture_click(&empty, ButtonId::Forward),
+        resolve_gesture_click(empty.get(&ButtonId::Forward), ButtonId::Forward),
         default_binding(ButtonId::Forward)
     );
 }
@@ -1333,5 +1336,401 @@ fn a_re_press_ends_a_lost_hold_before_its_motion_commits_a_phantom_swipe() {
         "no swipe fired"
     );
     assert_eq!(back(false), EventDisposition::Suppress);
+    assert!(owner.shutdown());
+}
+
+fn g700_receiver() -> EventDevice {
+    EventDevice {
+        vendor_id: Some(0x046d),
+        product_id: Some(0xc531),
+        product_name: Some("Logitech USB Receiver".into()),
+    }
+}
+
+fn agent_button(number: u8) -> ButtonId {
+    ButtonId::Numbered(AgentButton::from_number(number).expect("an agent button"))
+}
+
+/// A G700 whose played profile (page 4) routes G6 to agent button 16 and
+/// whose profile on page 2 routes its own G6 to 14, while the selected
+/// device's maps (another mouse's) bind Back.
+fn g700_maps() -> SharedHookMaps {
+    let number = |n| MouseButtonNumber::try_new(n).expect("a mouse button number");
+    Arc::new(RwLock::new(HookMaps {
+        bindings: BTreeMap::from([(ButtonId::Back, Action::NextTab.into())]),
+        flash_slot_bindings: BTreeMap::from([
+            (
+                4,
+                BTreeMap::from([
+                    (ButtonId::G6, Action::Copy.into()),
+                    (ButtonId::Back, Action::Paste.into()),
+                ]),
+            ),
+            (2, BTreeMap::from([(ButtonId::G6, Action::Undo.into())])),
+        ]),
+        flash_routes: BTreeMap::from([
+            (
+                number(16),
+                FlashRoute {
+                    page: 4,
+                    slot: ButtonId::G6,
+                },
+            ),
+            (
+                number(14),
+                FlashRoute {
+                    page: 2,
+                    slot: ButtonId::G6,
+                },
+            ),
+        ]),
+        ..HookMaps::default()
+    }))
+}
+
+/// Each profile's agent buttons run that profile's binding of the slot,
+/// whichever profile the agent last saw the mouse play.
+#[test]
+fn an_agent_button_runs_the_binding_of_its_own_profile() {
+    use super::super::button::ButtonRuntimeEvent;
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let hooks = g700_maps();
+    let g700 = g700_receiver();
+    assert_eq!(
+        handle_button(
+            agent_button(14),
+            true,
+            Some(&g700),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None
+        ),
+        EventDisposition::Suppress
+    );
+    let ButtonRuntimeEvent::Started(press) =
+        events.recv_timeout(Duration::from_secs(1)).expect("down")
+    else {
+        panic!("started");
+    };
+    assert_eq!(press.start_action(), Some(&Action::Undo));
+    handle_button(
+        agent_button(14),
+        false,
+        Some(&g700),
+        &[],
+        &hooks,
+        &dispatcher,
+        || None,
+    );
+    assert!(owner.shutdown());
+}
+
+/// A G700 agent-button press whose attribution is lost before its release
+/// ends, even when the event reporting the loss is itself unattributed.
+#[test]
+fn an_agent_button_press_that_loses_its_g700_ends() {
+    use super::super::button::ButtonRuntimeEvent;
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let hooks = g700_maps();
+    let g700 = g700_receiver();
+    assert_eq!(
+        handle_button(
+            agent_button(14),
+            true,
+            Some(&g700),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None
+        ),
+        EventDisposition::Suppress
+    );
+    let ButtonRuntimeEvent::Started(press) =
+        events.recv_timeout(Duration::from_secs(1)).expect("down")
+    else {
+        panic!("started");
+    };
+    handle_button(
+        agent_button(14),
+        false,
+        None,
+        std::slice::from_ref(&g700),
+        &hooks,
+        &dispatcher,
+        || None,
+    );
+    assert_stale_hold_ended(&events, &press);
+    assert!(owner.shutdown());
+}
+
+#[test]
+fn a_routed_agent_button_of_the_g700_runs_its_slots_binding() {
+    use super::super::button::ButtonRuntimeEvent;
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let hooks = g700_maps();
+    let g700 = g700_receiver();
+    assert_eq!(
+        handle_button(
+            agent_button(16),
+            true,
+            Some(&g700),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None
+        ),
+        EventDisposition::Suppress
+    );
+    let ButtonRuntimeEvent::Started(press) =
+        events.recv_timeout(Duration::from_secs(1)).expect("down")
+    else {
+        panic!("started");
+    };
+    assert_eq!(press.start_action(), Some(&Action::Copy));
+    assert_eq!(
+        handle_button(
+            agent_button(16),
+            false,
+            Some(&g700),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None
+        ),
+        EventDisposition::Suppress
+    );
+    assert!(matches!(
+        events.recv_timeout(Duration::from_secs(1)).expect("up"),
+        ButtonRuntimeEvent::Ended { .. }
+    ));
+    assert!(owner.shutdown());
+}
+
+/// Everything else the G700 reports is what its flash made of the press:
+/// Back and Forward (buttons 6 and 7 included, which evdev reports as the
+/// same codes) and agent buttons nothing routes pass through untouched, and
+/// the selected device's Back binding is not applied to them.
+#[test]
+fn the_g700s_other_buttons_pass_through() {
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let hooks = g700_maps();
+    let g700 = g700_receiver();
+    for id in [
+        ButtonId::Back,
+        ButtonId::Forward,
+        ButtonId::MiddleClick,
+        agent_button(15),
+        agent_button(9),
+    ] {
+        for pressed in [true, false] {
+            assert_eq!(
+                handle_button(id, pressed, Some(&g700), &[], &hooks, &dispatcher, || None),
+                EventDisposition::PassThrough,
+                "{id:?} pressed {pressed}"
+            );
+        }
+    }
+    assert!(
+        events.recv_timeout(Duration::from_millis(200)).is_err(),
+        "no G700 button but a routed one dispatches"
+    );
+    assert!(owner.shutdown());
+}
+
+/// The routes are the G700's alone: another mouse reporting a button past
+/// eight is not dispatched, and its Back still follows the selected maps.
+#[test]
+fn agent_buttons_of_another_mouse_are_not_routed() {
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let hooks = g700_maps();
+    let other = EventDevice {
+        vendor_id: Some(0x046d),
+        product_id: Some(0xc548),
+        product_name: Some("Logitech USB Receiver".into()),
+    };
+    assert_eq!(
+        handle_button(
+            agent_button(16),
+            true,
+            Some(&other),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None
+        ),
+        EventDisposition::PassThrough
+    );
+    assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
+    assert_eq!(
+        handle_button(
+            ButtonId::Back,
+            true,
+            Some(&other),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None
+        ),
+        EventDisposition::Suppress,
+        "another mouse keeps the selected device's remap"
+    );
+    assert!(owner.shutdown());
+}
+
+/// A route that names a slot the configuration no longer binds fails open.
+#[test]
+fn a_routed_button_without_a_binding_passes_through() {
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let hooks = g700_maps();
+    hooks.write().expect("maps").flash_slot_bindings.clear();
+    let g700 = g700_receiver();
+    for pressed in [true, false] {
+        assert_eq!(
+            handle_button(
+                agent_button(16),
+                pressed,
+                Some(&g700),
+                &[],
+                &hooks,
+                &dispatcher,
+                || None
+            ),
+            EventDisposition::PassThrough
+        );
+    }
+    assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
+    assert!(owner.shutdown());
+}
+
+/// A G700 slot in gesture mode holds like any gesture button: the agent
+/// button's press starts a hold, and a swipe runs that slot's direction, not
+/// the selected device's.
+#[test]
+fn g700_flash_gesture_swipe_boundary() {
+    use super::super::button::ButtonRuntimeEvent;
+    use openlogi_core::binding::GESTURE_HOLD_FOR_SWIPE;
+
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let hooks = g700_maps();
+    hooks.write().expect("maps").flash_slot_bindings.insert(
+        4,
+        BTreeMap::from([(
+            ButtonId::G6,
+            Binding::Gesture(BTreeMap::from([
+                (GestureDirection::Click, Action::Copy),
+                (GestureDirection::Right, Action::Paste),
+            ])),
+        )]),
+    );
+    let g700 = g700_receiver();
+    let sixteen = |pressed| {
+        handle_button(
+            agent_button(16),
+            pressed,
+            Some(&g700),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None,
+        )
+    };
+
+    assert_eq!(sixteen(true), EventDisposition::Suppress);
+    assert!(matches!(
+        events.recv_timeout(Duration::from_secs(1)).expect("down"),
+        ButtonRuntimeEvent::Started(_)
+    ));
+    thread::sleep(GESTURE_HOLD_FOR_SWIPE);
+    handle_moved(GESTURE_SWIPE_THRESHOLD + 10, 0, &hooks, &dispatcher);
+    let ButtonRuntimeEvent::Triggered { action, .. } =
+        events.recv_timeout(Duration::from_secs(1)).expect("swipe")
+    else {
+        panic!("the swipe runs an action");
+    };
+    assert_eq!(action, Action::Paste);
+    assert_eq!(sixteen(false), EventDisposition::Suppress);
+    assert!(owner.shutdown());
+}
+
+/// A flash press carries its own slot's focus check: one the app under the
+/// pointer binds otherwise than the focused app runs only in a focused
+/// window, any other as focus would run it.
+#[test]
+fn flash_pointer_profile_focus_boundary() {
+    let target = openlogi_hook::PointerTarget::Window {
+        process_id: 41,
+        window_id: 7,
+    };
+    let hooks = g700_maps();
+    let mut maps = hooks.write().expect("maps");
+    maps.pointer = Some(PointerSelection::new(
+        target,
+        BTreeSet::from([ButtonId::G6, ButtonId::Back]),
+    ));
+    maps.flash_unlike_focus = BTreeSet::from([FlashRoute {
+        page: 2,
+        slot: ButtonId::G6,
+    }]);
+    let number = |n| MouseButtonNumber::try_new(n).expect("a mouse button number");
+
+    let focus = |n| {
+        maps.flash_press(number(n))
+            .and_then(|(_, p)| p)
+            .map(|p| p.focus)
+    };
+    assert_eq!(
+        focus(14),
+        Some(FocusBinding::Distinct),
+        "page 2's G6 differs"
+    );
+    assert_eq!(
+        focus(16),
+        Some(FocusBinding::Shared),
+        "page 4's G6 does not, whatever the selected device's G6 does"
+    );
+}
+
+/// The input callback logs nothing for a G700 press: its file and stderr
+/// writers may block, and the callback must not.
+#[test]
+fn flash_button_callback_logging_boundary() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountEvents(Arc<AtomicUsize>);
+    impl tracing::Subscriber for CountEvents {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, _: &tracing::Event<'_>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    let (dispatcher, mut owner, _events) = test_dispatcher();
+    let hooks = g700_maps();
+    let g700 = g700_receiver();
+    let logged = Arc::new(AtomicUsize::new(0));
+    tracing::subscriber::with_default(CountEvents(Arc::clone(&logged)), || {
+        for pressed in [true, false] {
+            handle_button(
+                agent_button(16),
+                pressed,
+                Some(&g700),
+                &[],
+                &hooks,
+                &dispatcher,
+                || None,
+            );
+        }
+    });
+    assert_eq!(logged.load(Ordering::SeqCst), 0);
     assert!(owner.shutdown());
 }

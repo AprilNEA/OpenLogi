@@ -60,7 +60,10 @@ use super::features::{BatteryProbe, ProbedFeatures};
 /// which also records HID++ 1.0, and adds the HID++ 1.0 battery registers to
 /// `BatteryProbe`.
 /// v20 adds the `Capabilities::change_host` flag (`0x1814` host switching).
-const SCHEMA_VERSION: u32 = 20;
+/// v21 gives HID++ 1.0 the capabilities measured from a G700's registers,
+/// with the `Capabilities::flash_bindings` flag (its onboard-profile
+/// bindings).
+const SCHEMA_VERSION: u32 = 21;
 
 impl ProbeCacheError {
     /// Report why a store could not keep a snapshot.
@@ -344,6 +347,17 @@ mod tests {
     fn a_foreign_schema_yields_a_cold_start() {
         let mut snapshot = ProbeCacheSnapshot::of(&HashMap::new());
         snapshot.version = SCHEMA_VERSION + 1;
+
+        assert!(snapshot.into_entries().is_empty());
+    }
+
+    /// One schema step over the release before: a snapshot it wrote, which
+    /// lacks the HID++ 1.0 capabilities, starts cold.
+    #[test]
+    fn the_g700_capabilities_are_one_schema_step() {
+        assert_eq!(SCHEMA_VERSION, 21);
+        let mut snapshot = ProbeCacheSnapshot::of(&HashMap::new());
+        snapshot.version = 20;
 
         assert!(snapshot.into_entries().is_empty());
     }

@@ -29,6 +29,8 @@ pub(super) struct PointerState {
     /// save it.
     pub(super) pending_force_sensing_writes: HashMap<DeviceKey, u64>,
     pub(super) next_force_sensing_write: u64,
+    /// Where the profile edits asked of each flash mouse stand.
+    pub(super) flash_edits: HashMap<DeviceKey, super::flash_edit::FlashEdits>,
 }
 
 impl Default for PointerState {
@@ -41,6 +43,7 @@ impl Default for PointerState {
             next_dpi_write: 0,
             refused_pointer_speeds: HashSet::new(),
             refused_force_sensing: HashSet::new(),
+            flash_edits: HashMap::new(),
             pending_force_sensing_writes: HashMap::new(),
             next_force_sensing_write: 0,
         }
