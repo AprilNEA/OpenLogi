@@ -12,6 +12,7 @@ mod secure_input;
 mod sender;
 mod senderless_button;
 mod translate;
+mod universal_control;
 mod watchdog;
 
 use std::cell::RefCell;
@@ -43,6 +44,7 @@ use grant::{ProbeCue, can_filter_events};
 pub(crate) use secure_input::{secure_input_app, secure_input_enabled};
 use senderless_button::SenderlessButtonResolver;
 use translate::{VERTICAL, translate, translate_key};
+pub(crate) use universal_control::pointer_on_other_device;
 use watchdog::{
     CALLBACK_POLL_INTERVAL, CallbackActivity, CallbackWatchdog, LIFECYCLE_POLL_INTERVAL,
     LifecycleDecision, LifecycleExitReason, LifecycleObservation, LifecycleWatchdog, PowerEpoch,
