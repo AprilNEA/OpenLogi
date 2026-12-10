@@ -20,7 +20,7 @@ use openlogi_core::binding::{
 };
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for, oshook_gestures_for};
 use openlogi_core::config::{
-    AppSettings, Config, ConfigRevision, GKeyOwner, GamingKeyMode, LightSettings,
+    AppSettings, Config, ConfigRevision, GKeyOwner, GamingKeyMode, LightSettings, Lighting,
     MouseProfileTarget, canonical_device_key,
 };
 use openlogi_core::device::{
@@ -2436,6 +2436,9 @@ impl Orchestrator {
             .retain(|key, _| retained_overrides.contains(key));
         self.current = pick_current(&self.devices, self.config.selected_device());
         self.rebuild();
+        for (route, lighting, enabled) in self.configured_rgb_paints() {
+            crate::hardware::set_rgb_repaint(&route, lighting, enabled);
+        }
         self.apply_native_wheel_modes();
         self.apply_changed_fn_locks(&previous);
         self.apply_changed_force_sensing(&previous);
@@ -2473,6 +2476,33 @@ impl Orchestrator {
         // switch back to pointer mode resumes it with an immediate query.
         crate::watchers::pointer::set_profile_target(self.config.app_settings.mouse_profile_target);
         self.changed_lights(&previous_lights)
+    }
+
+    /// The configured lighting of each device with a route, as a reconnect
+    /// writes it: what a wake of its lighting paints again. A reload writes
+    /// no keyboard lighting, so a changed or removed entry reaches the wake
+    /// only through this. The key is the one the current config resolves for
+    /// the device, not the key that inventory stored: a reload can move the
+    /// settings of a device from a legacy key to its identity key. The last
+    /// value tells whether the config enables the device.
+    fn configured_rgb_paints(&self) -> Vec<(DeviceRoute, Option<Lighting>, bool)> {
+        self.devices
+            .iter()
+            .filter_map(|dev| {
+                let route = dev.route.clone()?;
+                let key = dev
+                    .resolve_config_key(&self.config)
+                    .or_else(|| PhysicalDeviceKey::parse(&dev.config_key))?;
+                let route_key = stable_id(dev).route_key();
+                let lighting = self
+                    .config
+                    .devices
+                    .get(key.as_str())
+                    .and_then(|device| device.effective_lighting(&route_key))
+                    .cloned();
+                Some((route, lighting, self.config.device_enabled(key.as_str())))
+            })
+            .collect()
     }
 
     /// Put each keyboard whose "keep OS layout" just took effect — turned on,
