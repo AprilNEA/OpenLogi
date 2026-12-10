@@ -13,9 +13,9 @@
 //! different device paired into that slot while the agent is down would
 //! inherit the previous occupant's probe on warm start. A `CacheKey::Direct`
 //! is an OS-runtime node id with no cross-boot stability. Loaded entries
-//! restart the elapsed refresh window, so the regular self-healing pass
-//! re-walks them on schedule; until (and unless) that walk succeeds, the
-//! persisted data serves exactly like an in-memory cache hit.
+//! restart the elapsed refresh window, and their first due refresh repeats
+//! the walk; until (and unless) that walk succeeds, the persisted data serves
+//! exactly like an in-memory cache hit.
 //!
 //! *Where* a snapshot is kept is the host's business, not this module's: the
 //! enumerator writes through a [`ProbeCacheStore`]; `openlogi-hid` supplies
@@ -207,10 +207,10 @@ impl ProbeCacheSnapshot {
                         battery: entry.battery,
                         events: entry.events,
                         // Restart the refresh clock: the entry serves
-                        // immediately as a cache hit, and the periodic
-                        // self-healing re-walk decides when it is due for a
-                        // fresh read.
+                        // immediately as a cache hit. Its walk predates this
+                        // process, so the first due refresh repeats it.
                         probed_at: Instant::now(),
+                        walked_at: None,
                     },
                 )
             })
@@ -283,6 +283,7 @@ mod tests {
                 }),
                 events,
                 probed_at: Instant::now(),
+                walked_at: Some(Instant::now()),
             },
         );
         cache.insert(
@@ -295,6 +296,7 @@ mod tests {
                 battery: None,
                 events: EventFeatureIndices::default(),
                 probed_at: Instant::now(),
+                walked_at: Some(Instant::now()),
             },
         );
 
@@ -325,8 +327,8 @@ mod tests {
             "the battery *reading* is volatile — restoring it would resurrect a stale value"
         );
         assert!(
-            bolt.probed_at >= restored_after,
-            "a restored entry restarts the refresh clock"
+            bolt.probed_at >= restored_after && bolt.walked_at.is_none(),
+            "a restored entry restarts the refresh clock, and its first refresh repeats the walk"
         );
         assert!(
             !restored.contains_key(&CacheKey::UnifyingSlot {

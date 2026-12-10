@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use hidpp::protocol::v10::{Message, MessageHeader};
@@ -10,8 +11,8 @@ use openlogi_core::device::{
 };
 
 use super::cache::{
-    CACHE_MISS_GRACE, CacheKey, CacheOutcome, Cached, REFRESH_INTERVAL, backfill_identity,
-    is_stale, keep_known_capabilities,
+    CACHE_MISS_GRACE, CacheKey, CacheOutcome, Cached, REFRESH_INTERVAL, REWALK_INTERVAL,
+    backfill_identity, is_stale, keep_known_capabilities, walk_is_due,
 };
 use super::events::EventFeatureIndices;
 use super::features::{ProbedFeatures, ProbedProtocol};
@@ -40,6 +41,7 @@ mod deferral;
 mod eviction_backoff;
 mod publication;
 mod retry;
+mod rewalk;
 mod unifying;
 
 fn cache_entry() -> Cached {
@@ -48,6 +50,7 @@ fn cache_entry() -> Cached {
         battery: None,
         events: EventFeatureIndices::default(),
         probed_at: Instant::now(),
+        walked_at: Some(Instant::now()),
     }
 }
 
