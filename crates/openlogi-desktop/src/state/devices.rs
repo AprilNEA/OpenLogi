@@ -4,7 +4,9 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashSet};
 
 use openlogi_camera::Camera;
-use openlogi_core::config::{Config, DeviceConfig, DeviceIdentity, canonical_device_key};
+use openlogi_core::config::{
+    Config, DeviceConfig, DeviceIdentity, canonical_device_key, canonical_route_scoped_device_key,
+};
 use openlogi_core::device::{
     BatteryInfo, Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports,
     LightCapabilities, PairedDevice, StandaloneDevice, prettify_codename,
@@ -54,7 +56,9 @@ pub struct DeviceRecord {
     /// transient probe, the dev-only demo keyboard.
     pub(crate) canonical_key: Option<String>,
     /// Whether `config_key` identifies one physical device and may be written
-    /// to configuration. False for a direct/routeless all-zero unit identity.
+    /// to configuration. False for a direct/routeless all-zero unit identity
+    /// that still reports a model id (a half-read probe); a `0x0003` v0
+    /// device reports no model id at all and is keyed by its route instead.
     pub(crate) persistent: bool,
     /// Key of the route this record was reached by — [`DeviceStableId::route_key`].
     /// A record with no route of its own (a camera, an offline placeholder,
@@ -327,14 +331,29 @@ fn paired_record(
         unit_id,
     );
     let identity = RouteIdentity::from_parts(serial_number.as_deref(), unit_id);
-    let (config_key, persistent) = config
-        .resolve_device_key(&stable_id, paired.online.then_some(&identity))
-        .map_or_else(
-            || (stable_id.runtime_key(), false),
-            |key| (key.into_string(), true),
-        );
-    let canonical_key = canonical_device_key(&stable_id, paired.online.then_some(&identity))
-        .map(PhysicalDeviceKey::into_string);
+    // A 0x0003 v0 device (the G302) reports no identity and no model id ever,
+    // so its direct route is the only stable handle its settings can live
+    // under. A half-read probe of a capable device keeps its model id and is
+    // still transient.
+    let route_scoped = model_info
+        .as_ref()
+        .is_some_and(DeviceModelInfo::is_identity_free);
+    let probe = paired.online.then_some(&identity);
+    let (config_key, persistent) = (if route_scoped {
+        config.resolve_route_scoped_device_key(&stable_id, probe)
+    } else {
+        config.resolve_device_key(&stable_id, probe)
+    })
+    .map_or_else(
+        || (stable_id.runtime_key(), false),
+        |key| (key.into_string(), true),
+    );
+    let canonical_key = (if route_scoped {
+        canonical_route_scoped_device_key(&stable_id, probe)
+    } else {
+        canonical_device_key(&stable_id, probe)
+    })
+    .map(PhysicalDeviceKey::into_string);
     let route_key = stable_id.route_key();
 
     let display_name = paired_display_name(
@@ -1072,7 +1091,30 @@ pub(super) fn pick_initial_device(list: &[DeviceRecord], saved: Option<&str>) ->
             list.iter()
                 .position(|record| record.is_persistent() && record.config_key == key)
         })
+        // A first launch has no saved selection. Prefer a device the agent
+        // will also pick: the agent ignores devices it did not read online, so
+        // selecting one here would leave the gallery and the remapping on
+        // different units. `sighting_key` is the record's own answer for "the
+        // latest snapshot read this persistent device online".
+        .or_else(|| {
+            list.iter()
+                .position(|record| record.sighting_key().is_some())
+        })
+        .or_else(|| list.iter().position(DeviceRecord::is_persistent))
         .unwrap_or(0)
+}
+
+/// The selection to persist for a first launch, if any.
+///
+/// Only a key the agent can resolve is worth writing. The dev demo keyboard is
+/// deliberately selectable in the gallery but is not a device the agent will
+/// ever remap, so persisting it would leave a `selected_device` that matches
+/// nothing once the demo is gone.
+pub(super) fn persistable_selection(record: &DeviceRecord) -> Option<String> {
+    record
+        .persistent_config_key()
+        .filter(|key| PhysicalDeviceKey::parse(key).is_some())
+        .map(str::to_string)
 }
 
 #[cfg(test)]

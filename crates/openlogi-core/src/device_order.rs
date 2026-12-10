@@ -185,6 +185,23 @@ impl DeviceStableId {
         }
     }
 
+    /// The config key for a direct device whose `0x0003` snapshot reports no
+    /// identity and no model id: its wire route.
+    ///
+    /// [`Self::physical_key`] is deliberately identity-only, so such a device
+    /// has none; a `0x0003` v0 device (the G302) never gains one either, and
+    /// the route is the only stable handle left. Two identical units then
+    /// share configuration — the accepted cost of not treating them as
+    /// transient probes forever. `None` for every other variant: a receiver
+    /// route names a slot, not a device, and a raw OS-node identity does not
+    /// survive a reconnect.
+    #[must_use]
+    pub fn route_named_key(&self) -> Option<PhysicalDeviceKey> {
+        matches!(self, Self::Direct { .. })
+            .then(|| PhysicalDeviceKey::parse(&self.route_key()))
+            .flatten()
+    }
+
     /// The direct route a saved [`Self::route_key`] names — a config entry's
     /// `links` key, `direct:<vid>:<pid>` — or `None` for any other key,
     /// including a key that carries more after the product ID.
@@ -250,7 +267,8 @@ impl DeviceIdentity {
 }
 
 impl PhysicalDeviceKey {
-    /// Parse a key emitted by [`DeviceStableId::physical_key`].
+    /// Parse a key emitted by [`DeviceStableId::physical_key`], or a direct
+    /// route key emitted by [`DeviceStableId::route_named_key`].
     ///
     /// Legacy model-scoped configuration keys intentionally return `None`;
     /// callers can use that distinction when applying compatibility behavior
@@ -258,6 +276,7 @@ impl PhysicalDeviceKey {
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         if receiver_key_is_valid(value)
+            || direct_route_key_is_valid(value)
             || direct_identity_fragment(value).is_some_and(identity_fragment_is_physical)
             || raw_identity_fragment(value).is_some_and(raw_identity_is_physical)
             || unknown_identity_fragment(value).is_some_and(identity_fragment_is_physical)
@@ -323,6 +342,20 @@ fn direct_identity_fragment(value: &str) -> Option<&str> {
     let product_id = parts.next()?;
     let identity = parts.next()?;
     (is_hex_word(vendor_id) && is_hex_word(product_id)).then_some(identity)
+}
+
+/// Whether `value` is exactly a direct route key, `direct:<vid>:<pid>` —
+/// the shape [`DeviceStableId::route_named_key`] emits.
+fn direct_route_key_is_valid(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("direct:") else {
+        return false;
+    };
+    let mut parts = rest.split(':');
+    let (Some(vendor_id), Some(product_id), None) = (parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    is_hex_word(vendor_id) && is_hex_word(product_id)
 }
 
 fn raw_identity_fragment(value: &str) -> Option<&str> {
@@ -473,6 +506,8 @@ mod tests {
     fn parser_distinguishes_physical_keys_from_legacy_model_keys() {
         assert!(PhysicalDeviceKey::parse("receiver:d0289db2:slot:1").is_some());
         assert!(PhysicalDeviceKey::parse("direct:046d:b023:unit:a393cae0").is_some());
+        // An identity-free device is keyed by its bare direct route.
+        assert!(PhysicalDeviceKey::parse("direct:046d:c07f").is_some());
         assert!(PhysicalDeviceKey::parse("2b034").is_none());
     }
 
@@ -525,6 +560,26 @@ mod tests {
         };
         assert_eq!(id.runtime_key(), "direct:046d:c08d:unit:6be9d300");
         assert_eq!(id.route_key(), "direct:046d:c08d");
+    }
+
+    #[test]
+    fn only_a_zeroless_direct_route_can_name_the_device() {
+        let identity_free = DeviceStableId::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xc07f,
+            identity: DeviceIdentity::Unit([0; 4]),
+        };
+        assert_eq!(
+            identity_free
+                .route_named_key()
+                .map(PhysicalDeviceKey::into_string),
+            Some("direct:046d:c07f".to_string())
+        );
+        let receiver = DeviceStableId::Bolt {
+            receiver_uid: "82839805".to_string(),
+            slot: 1,
+        };
+        assert!(receiver.route_named_key().is_none());
     }
 
     #[test]

@@ -179,7 +179,11 @@ fn a_route_shared_by_two_online_twins_is_never_adopted() {
     // neither claims it, and nothing is persisted or reloaded.
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    // Not a first launch: a saved selection keeps the first-snapshot selection
+    // write out of the receiver this test inspects for adoption-only writes.
+    let mut config = Config::ephemeral();
+    config.set_selected_device(Some("unit:01010101".into()));
+    let mut state = AppState::new(Sources::in_memory(config, &resolver, commands));
 
     let _ = state.refresh_inventories(
         &[
