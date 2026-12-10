@@ -252,7 +252,11 @@ Common device fields are:
   `"off"` puts the mouse in host mode. When OpenLogi knows the mouse's button
   layout, host mode hands OpenLogi its buttons, DPI and report rate. Without a
   known layout, host mode sets only DPI and report rate; onboard profile and DPI
-  buttons stay inactive. `{ profile = <n> }` selects onboard profile `<n>` (from 1), and
+  buttons stay inactive. The Buttons panel draws only a mouse's front and side
+  views, so a button pictured on another view has no hotspot there; bind it in
+  `bindings` instead. The PRO Wireless DPI button sits underneath, as `G6`, and
+  keeps its DPI cycle until bound, for example `G6 = "Copy"`.
+  `{ profile = <n> }` selects onboard profile `<n>` (from 1), and
   the mouse uses the buttons and DPI levels stored in that profile. When the
   field is absent, the agent selects host mode only if a setting needs it: a
   `report_rate`, a G-Shift binding, or a remapped button that the mouse
