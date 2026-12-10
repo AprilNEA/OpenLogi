@@ -1,7 +1,34 @@
+use std::cell::Cell;
+
 use objc2_foundation::NSArray;
 
 use super::*;
-use crate::inject::space_switch::Outcome;
+use crate::inject::space_switch::{DesktopSwitchClock, Outcome};
+
+struct StepClock {
+    now: Cell<Instant>,
+}
+
+impl DesktopSwitchClock for StepClock {
+    fn now(&self) -> Instant {
+        self.now.get()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        self.now.set(self.now.get() + duration);
+    }
+}
+
+#[test]
+fn acquire_post_slot_expires_when_the_previous_post_never_finishes() {
+    let (_lock, _posting) = space_switch::seize_posting_slot_for_test();
+    let start = Instant::now();
+    let clock = StepClock {
+        now: Cell::new(start),
+    };
+    assert!(acquire_post_slot_with(Direction::Next, &clock).is_none());
+    assert!(clock.now.get() >= start + POST_WAIT);
+}
 
 #[test]
 fn dock_swipe_encodes_both_directions_and_balanced_phases() {
