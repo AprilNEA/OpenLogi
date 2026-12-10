@@ -17,6 +17,10 @@ asset_source = "automatic"
 language = "en"
 thumbwheel_sensitivity = 14
 appearance = "system"
+# On macOS, enable glass to blur the background behind windows and popups.
+acrylic_glass = false
+# Set the glass opacity to a whole percentage from 0 to 100.
+acrylic_opacity = 75
 ui_scale = "normal"
 device_view_mode = "grid"
 # macOS only: "openlogi" (the signed icon) or "prism".
