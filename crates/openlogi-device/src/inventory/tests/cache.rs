@@ -46,15 +46,53 @@ fn cache_dirty_tracks_only_persistable_keys() {
     );
 }
 
+fn direct_node(serial: Option<&str>) -> NodeInfo {
+    NodeInfo {
+        id: NodeId::from("/dev/hidraw3".to_string()),
+        vendor_id: 0x046d,
+        product_id: 0xb378,
+        usage_page: 0xff43,
+        usage_id: 0x0202,
+        name: "MX KEYS S".to_string(),
+        manufacturer: None,
+        serial_number: serial.map(str::to_string),
+    }
+}
+
 #[test]
-fn cache_entry_survives_grace_then_evicts() {
+fn a_direct_device_is_keyed_on_its_serial_when_the_backend_reports_one() {
+    // A Bluetooth device's serial is its address, which is the same after it
+    // has been away on another computer. The node it arrives under is not.
+    assert_eq!(
+        direct_cache_key(&direct_node(Some("D9:D2:69:B2:4B:96"))),
+        CacheKey::DirectSerial("d9:d2:69:b2:4b:96".to_string()),
+    );
+}
+
+#[test]
+fn a_direct_device_without_a_serial_falls_back_to_its_node() {
+    // Weaker, but still better than enumeration order, and it is all there is.
+    assert!(matches!(
+        direct_cache_key(&direct_node(None)),
+        CacheKey::Direct(_)
+    ));
+    assert!(matches!(
+        direct_cache_key(&direct_node(Some(""))),
+        CacheKey::Direct(_)
+    ));
+}
+
+#[test]
+fn a_slot_keyed_entry_survives_the_grace_then_evicts() {
     let mut e = Enumerator::with_backend(ScriptedBackend::new(Vec::new()));
-    let key = CacheKey::Bolt {
-        unit_id: [1, 2, 3, 4],
+    // A slot can belong to a different device the moment this one leaves, so
+    // what it memoizes stops being true once the device is gone for good.
+    let key = CacheKey::UnifyingSlot {
+        receiver_uid: "DA2699E1".to_string(),
+        slot: 1,
     };
     e.cache.insert(key.clone(), cache_entry());
     let nobody = HashSet::new();
-    // Missing for the whole grace window: kept.
     for _ in 0..CACHE_MISS_GRACE {
         e.evict_unseen(&nobody, &nobody);
         assert!(
@@ -62,11 +100,107 @@ fn cache_entry_survives_grace_then_evicts() {
             "evicted inside the grace window"
         );
     }
-    // One miss past the grace: evicted.
+
     e.evict_unseen(&nobody, &nobody);
+
     assert!(
         !e.cache.contains_key(&key),
         "should evict past the grace window"
+    );
+}
+
+#[test]
+fn a_serial_keyed_direct_entry_is_kept_however_long_the_device_is_away() {
+    let mut e = Enumerator::with_backend(ScriptedBackend::new(Vec::new()));
+    let direct = CacheKey::DirectSerial("d9:d2:69:b2:4b:96".to_string());
+    e.cache.insert(direct.clone(), cache_entry());
+    let nobody = HashSet::new();
+
+    // Well past the grace: a keyboard on another computer.
+    for _ in 0..(CACHE_MISS_GRACE * 10) {
+        e.evict_unseen(&nobody, &nobody);
+    }
+
+    // The serial names the device, so nothing else can claim what it memoizes,
+    // and keeping it is what lets the device come back without re-answering.
+    assert!(e.cache.contains_key(&direct));
+}
+
+#[test]
+fn a_serial_keyed_direct_entry_serves_on_return_without_resetting_refresh_clock() {
+    let mut e = Enumerator::with_backend(ScriptedBackend::new(Vec::new()));
+    let direct = CacheKey::DirectSerial("d9:d2:69:b2:4b:96".to_string());
+    let mut entry = cache_entry();
+    let aged = Instant::now()
+        .checked_sub(REFRESH_INTERVAL * 10)
+        .expect("the monotonic clock reaches back past the refresh interval");
+    entry.reuse = ProbeReuse::probed(aged);
+    e.cache.insert(direct.clone(), entry);
+
+    e.evict_unseen(&HashSet::new(), &HashSet::new());
+
+    let kept = e.cache.get(&direct).expect("serial-keyed entry kept");
+    assert!(
+        kept.reuse.is_away(),
+        "absence arms reconnect grace so the return is not blocked"
+    );
+    assert_eq!(
+        kept.reuse.probed_at(),
+        aged,
+        "the refresh clock must not be reset by absence"
+    );
+    assert!(
+        is_stale(kept, Instant::now()),
+        "probed_at still governs when self-healing is due"
+    );
+    assert!(
+        !needs_blocking_refresh(kept, Instant::now()),
+        "reconnect grace defers the blocking refresh on the first return"
+    );
+}
+
+#[test]
+fn probe_reuse_refuses_repeated_transitions() {
+    let probed_at = Instant::now();
+    let mut reuse = ProbeReuse::probed(probed_at);
+    assert!(!reuse.arrive(), "a present entry has no grace to consume");
+    assert!(reuse.leave(), "present to away");
+    assert!(!reuse.leave(), "an away entry cannot leave again");
+    assert!(reuse.is_away());
+    assert!(reuse.arrive(), "the return consumes grace");
+    assert!(!reuse.arrive(), "grace is consumed only once");
+    assert_eq!(
+        reuse,
+        ProbeReuse::probed(probed_at),
+        "transitions keep probed_at"
+    );
+}
+
+#[test]
+fn a_failed_seen_does_not_consume_reconnect_grace() {
+    let mut e = Enumerator::with_backend(ScriptedBackend::new(Vec::new()));
+    let direct = CacheKey::DirectSerial("d9:d2:69:b2:4b:96".to_string());
+    let aged = Instant::now()
+        .checked_sub(REFRESH_INTERVAL * 10)
+        .expect("the monotonic clock reaches back past the refresh interval");
+    let mut entry = cache_entry();
+    entry.reuse = ProbeReuse::Away { probed_at: aged };
+    e.cache.insert(direct.clone(), entry);
+
+    e.apply_outcomes(vec![CacheOutcome::Seen(direct.clone())]);
+    assert!(
+        e.cache.get(&direct).expect("entry kept").reuse.is_away(),
+        "a replayed failure must not consume reconnect grace"
+    );
+    assert!(
+        !needs_blocking_refresh(e.cache.get(&direct).expect("entry kept"), Instant::now()),
+        "grace must still defer a blocking refresh after a failed return"
+    );
+
+    e.apply_outcomes(vec![CacheOutcome::Served(direct.clone())]);
+    assert!(
+        !e.cache.get(&direct).expect("entry kept").reuse.is_away(),
+        "a successful serve consumes grace"
     );
 }
 
@@ -95,7 +229,7 @@ fn cached_probe_is_reused_until_refresh_interval() {
         probe: ProbedFeatures::default(),
         battery: None,
         events: EventFeatureIndices::default(),
-        probed_at,
+        reuse: ProbeReuse::probed(probed_at),
     };
     assert!(!is_stale(&cached, probed_at), "same instant is fresh");
     assert!(
@@ -120,18 +254,22 @@ fn unifying_cache_hits_use_only_the_battery_refresh_budget() {
     let cached = cache_entry();
     let timeouts = &ProbeTimeouts::DEFAULT;
     assert_eq!(
-        unifying_probe_budget(Some(&cached), cached.probed_at, timeouts),
+        unifying_probe_budget(Some(&cached), cached.reuse.probed_at(), timeouts),
         UNIFYING_CACHED_SLOT_PROBE_TIMEOUT
     );
     assert_eq!(
-        unifying_probe_budget(Some(&cached), cached.probed_at + REFRESH_INTERVAL, timeouts),
+        unifying_probe_budget(
+            Some(&cached),
+            cached.reuse.probed_at() + REFRESH_INTERVAL,
+            timeouts
+        ),
         UNIFYING_CACHED_SLOT_PROBE_TIMEOUT,
         "an entry aged exactly one refresh interval is still a cache hit"
     );
     assert_eq!(
         unifying_probe_budget(
             Some(&cached),
-            cached.probed_at + REFRESH_INTERVAL + Duration::from_nanos(1),
+            cached.reuse.probed_at() + REFRESH_INTERVAL + Duration::from_nanos(1),
             timeouts,
         ),
         UNIFYING_SLOT_PROBE_TIMEOUT,
@@ -350,9 +488,11 @@ fn stale_pointer_entry() -> Cached {
         },
         incomplete: false,
     };
-    last_good.probed_at = Instant::now()
-        .checked_sub(REFRESH_INTERVAL + Duration::from_nanos(1))
-        .expect("the refresh interval fits the monotonic clock");
+    last_good.reuse = ProbeReuse::probed(
+        Instant::now()
+            .checked_sub(REFRESH_INTERVAL + Duration::from_nanos(1))
+            .expect("the refresh interval fits the monotonic clock"),
+    );
     last_good
 }
 
