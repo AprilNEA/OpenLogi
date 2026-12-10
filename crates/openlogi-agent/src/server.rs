@@ -66,6 +66,23 @@ pub struct AgentServer {
     /// Forwards each connection's [`ClientKind`] declaration to the
     /// dormancy gate.
     pub demand: tokio::sync::mpsc::UnboundedSender<ClientKind>,
+    /// The config file a test reloads instead of the user's. A reload that
+    /// reads it also leaves the user's autostart entry, menu-bar item and
+    /// language alone.
+    #[cfg(test)]
+    config_path: Option<std::path::PathBuf>,
+}
+
+/// What a config reload does to the presses in flight.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Presses {
+    /// End them all: the reload may have changed the bindings they follow.
+    Cancel,
+    /// Leave them when the reload changed nothing but a SmartShift wheel, and
+    /// end them all when the file differs in more, such as a binding edited
+    /// by hand before the save: a press released under another binding would
+    /// run its new action.
+    KeepIfOnlySmartShiftChanged,
 }
 
 impl AgentServer {
@@ -99,6 +116,8 @@ impl AgentServer {
                 ring_haptics,
                 backlight_overlay,
                 demand,
+                #[cfg(test)]
+                config_path: None,
             },
             declarations,
         )
@@ -112,7 +131,34 @@ impl AgentServer {
         &self,
         saved: Option<&SavedConfig>,
     ) -> Result<ConfigRevision, ConfigReloadError> {
-        match ConfigFile::load_or_default() {
+        self.reload_keeping(saved, Presses::Cancel).await
+    }
+
+    /// The config file a reload reads: the user's, or in a test the file
+    /// that test named.
+    #[cfg_attr(
+        not(test),
+        expect(clippy::unused_self, reason = "only a test reads another file")
+    )]
+    fn load_config(
+        &self,
+    ) -> Result<(openlogi_core::config::Config, ConfigFile), openlogi_core::config::ConfigError>
+    {
+        #[cfg(test)]
+        if let Some(path) = &self.config_path {
+            return ConfigFile::load_from_path(path);
+        }
+        ConfigFile::load_or_default()
+    }
+
+    /// [`Self::reload`], with `presses` deciding what becomes of the presses
+    /// in flight.
+    async fn reload_keeping(
+        &self,
+        saved: Option<&SavedConfig>,
+        presses: Presses,
+    ) -> Result<ConfigRevision, ConfigReloadError> {
+        match self.load_config() {
             Ok((config, file)) => {
                 let revision = file.revision();
                 let launch_at_login = config.app_settings.launch_at_login;
@@ -121,20 +167,38 @@ impl AgentServer {
                 #[cfg(target_os = "macos")]
                 let show_in_menu_bar = config.app_settings.show_in_menu_bar;
                 let language = config.app_settings.language.clone();
-                // The menu reads the config on the main thread, from its own
-                // copy.
                 #[cfg(target_os = "macos")]
-                crate::tray::set_config(Arc::new(config.clone()));
-                match saved {
-                    None => self.orchestrator.lock().await.reload_config(config),
-                    Some(saved) => self
+                let menu_config = Arc::new(config.clone());
+                let mut keep_presses = false;
+                match (saved, presses) {
+                    (None, Presses::KeepIfOnlySmartShiftChanged) => {
+                        keep_presses = self
+                            .orchestrator
+                            .lock()
+                            .await
+                            .reload_smartshift_config(config);
+                    }
+                    (None, Presses::Cancel) => self.orchestrator.lock().await.reload_config(config),
+                    (Some(saved), _) => self
                         .orchestrator
                         .lock()
                         .await
                         .reload_saved_config(config, revision, saved),
                 }
                 self.observable.set_config_revision(revision);
-                self.dispatcher.cancel_all_buttons();
+                // Bindings may have changed, which the presses in flight
+                // belong to.
+                if !keep_presses {
+                    self.dispatcher.cancel_all_buttons();
+                }
+                #[cfg(test)]
+                if self.config_path.is_some() {
+                    return Ok(revision);
+                }
+                // The menu reads the config on the main thread, from its own
+                // copy. A test's file never reaches it.
+                #[cfg(target_os = "macos")]
+                crate::tray::set_config(menu_config);
                 // The GUI's launch-at-login toggle reaches us through this
                 // reload, so re-reconcile the autostart from the new config.
                 crate::autostart::reconcile(launch_at_login);
@@ -1164,16 +1228,26 @@ async fn reload_after_flow_pairing(server: AgentServer) {
 
 #[cfg(test)]
 mod tests {
+    use super::AgentServer;
     use super::{
         ARM_BUDGET, Budget, HapticBreaker, PLAY_BUDGET, PlayOutcome, RESTORE_BUDGET, WriteError,
         haptic_restore, is_worth_retrying,
     };
     use super::{DeviceRoute, ObservableState, Orchestrator, saved_config_verdict};
-    use openlogi_core::config::{Config, ConfigFile};
+    use crate::pairing::PairingManager;
+    use openlogi_agent_core::backlight_overlay::BacklightOverlayManager;
+    use openlogi_agent_core::orchestrator::ConfigReload as _;
+    use openlogi_agent_core::runtime::{ActionRequest, ActionRuntime};
+    use openlogi_core::binding::ButtonId;
+    use openlogi_core::binding::{Action, GestureDirection};
+    use openlogi_core::config::{Config, ConfigFile, SmartShift, WheelMode};
+    use openlogi_core::hid::SmartShiftAutoDisengage;
     use openlogi_device::test_support::publish_scripted_channel;
     use openlogi_ipc::{SavedConfig, SavedConfigVerdict};
+    use std::path::Path;
     use std::sync::{Arc, PoisonError};
     use std::time::{Duration, Instant};
+    use tokio::sync::Mutex;
 
     fn disable_keys_response(request: &[u8]) -> Option<Vec<u8>> {
         if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
@@ -1405,5 +1479,180 @@ mod tests {
             !played.record(PlayOutcome::Failed, now),
             "a play reset the streak"
         );
+    }
+
+    /// An agent server that reads and saves `path`, the Actions Ring trigger
+    /// [`ButtonId::MiddleClick`] pressable on it, and the requests that
+    /// press sends the agent.
+    struct HeldPresses {
+        server: AgentServer,
+        requests: tokio::sync::mpsc::UnboundedReceiver<ActionRequest>,
+        runtime: ActionRuntime,
+    }
+
+    impl HeldPresses {
+        fn new(path: &Path) -> Self {
+            let observable = Arc::new(ObservableState::new("test".to_string()));
+            let orchestrator = Orchestrator::new(
+                Config::load_from_path(path).expect("seed config"),
+                Arc::clone(&observable),
+            );
+            let shared = orchestrator.shared();
+            let (sender, requests) = tokio::sync::mpsc::unbounded_channel();
+            let runtime = ActionRuntime::new(
+                shared.dpi_cycle.clone(),
+                shared.pointer_speeds(),
+                shared.device_access(),
+                sender,
+            )
+            .expect("the button worker must start");
+            let pairing = Arc::new(PairingManager::new(shared.clone(), Arc::clone(&observable)));
+            let (mut server, _demand) = AgentServer::new(
+                Arc::new(Mutex::new(orchestrator)),
+                shared,
+                observable,
+                pairing,
+                Arc::default(),
+                Arc::default(),
+                runtime.dispatcher(),
+                BacklightOverlayManager::default(),
+            );
+            server.config_path = Some(path.to_path_buf());
+            Self {
+                server,
+                requests,
+                runtime,
+            }
+        }
+
+        fn press(&self) {
+            let dispatcher = self.runtime.dispatcher();
+            assert!(dispatcher.press_ring_trigger_for_test(ButtonId::MiddleClick));
+        }
+
+        fn release(&self) {
+            let dispatcher = self.runtime.dispatcher();
+            assert!(dispatcher.release_ring_trigger_for_test(ButtonId::MiddleClick));
+        }
+
+        async fn next(&mut self) -> ActionRequest {
+            tokio::time::timeout(Duration::from_secs(10), self.requests.recv())
+                .await
+                .expect("the held press sent no request in 10 s")
+                .expect("the request channel stays open")
+        }
+    }
+
+    const MOUSE: &str = "unit:12345678";
+
+    fn seed(path: &Path, click: Action) {
+        let mut config = Config::default();
+        config.set_gesture_direction(
+            MOUSE,
+            ButtonId::GestureButton,
+            GestureDirection::Click,
+            click,
+        );
+        config.save_to_path(path).expect("seed config file");
+    }
+
+    /// A save of nothing but a SmartShift wheel leaves a held press be, so it
+    /// releases once, as the user's press did: the toggle that triggered the
+    /// save came from another button.
+    #[tokio::test]
+    async fn smartshift_only_reload_keeps_held_action() {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let dir = tempfile::tempdir().expect("temporary config directory");
+            let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+            seed(&path, Action::Copy);
+            let mut held = HeldPresses::new(&path);
+            held.press();
+            assert_eq!(
+                held.next().await,
+                ActionRequest::ShowActionsRing { device_key: None }
+            );
+
+            let mut saved = Config::load_from_path(&path).expect("seeded config");
+            saved.set_smartshift(
+                MOUSE,
+                SmartShift {
+                    mode: WheelMode::Ratchet,
+                    auto_disengage: SmartShiftAutoDisengage::try_from(20).expect("a threshold"),
+                    tunable_torque: None,
+                },
+            );
+            saved.save_to_path(&path).expect("saved wheel");
+            held.server
+                .reload_device_config_file()
+                .await
+                .expect("the reload succeeds");
+            held.release();
+
+            assert_eq!(held.next().await, ActionRequest::ActionsRingTriggerReleased);
+            held.press();
+            held.release();
+            assert_eq!(
+                held.next().await,
+                ActionRequest::ShowActionsRing { device_key: None },
+                "the first release was the only one"
+            );
+            held.runtime.shutdown();
+        })
+        .await
+        .expect("the held press and its reload finish");
+    }
+
+    /// A binding changed by hand before the toggle's save rides the same
+    /// reload. The press in flight belongs to the old binding, so it ends
+    /// rather than release under the new one: the gesture button's click is
+    /// Copy when pressed and Paste when the file is read.
+    #[tokio::test]
+    async fn smartshift_reload_with_changed_gesture_click() {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let dir = tempfile::tempdir().expect("temporary config directory");
+            let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+            seed(&path, Action::Copy);
+            let mut held = HeldPresses::new(&path);
+            held.press();
+            assert_eq!(
+                held.next().await,
+                ActionRequest::ShowActionsRing { device_key: None }
+            );
+
+            let mut edited = Config::load_from_path(&path).expect("seeded config");
+            edited.set_gesture_direction(
+                MOUSE,
+                ButtonId::GestureButton,
+                GestureDirection::Click,
+                Action::Paste,
+            );
+            edited.set_smartshift(
+                MOUSE,
+                SmartShift {
+                    mode: WheelMode::Ratchet,
+                    auto_disengage: SmartShiftAutoDisengage::try_from(20).expect("a threshold"),
+                    tunable_torque: None,
+                },
+            );
+            edited.save_to_path(&path).expect("edited file");
+            held.server
+                .reload_device_config_file()
+                .await
+                .expect("the reload succeeds");
+            held.release();
+            held.press();
+            held.release();
+
+            // The first press ended without a release; the next one is whole.
+            assert_eq!(
+                held.next().await,
+                ActionRequest::ShowActionsRing { device_key: None },
+                "the press in flight was canceled"
+            );
+            assert_eq!(held.next().await, ActionRequest::ActionsRingTriggerReleased);
+            held.runtime.shutdown();
+        })
+        .await
+        .expect("the held press and its reload finish");
     }
 }

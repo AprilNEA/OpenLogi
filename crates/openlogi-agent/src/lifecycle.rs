@@ -27,17 +27,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt as _;
+use openlogi_agent_core::ToggleTarget;
 use openlogi_agent_core::action_ring::ActionRingRelease;
 use openlogi_agent_core::backlight_overlay::BacklightOverlayManager;
 use openlogi_agent_core::event_monitor::EventMonitor;
 use openlogi_agent_core::observable::ObservableState;
-use openlogi_agent_core::orchestrator::{Orchestrator, SharedHandles};
+use openlogi_agent_core::orchestrator::{Orchestrator, SettingError, SharedHandles, ToggleSave};
 use openlogi_agent_core::runtime::{ActionRequest, hook};
 use openlogi_agent_core::watchers::foreground_app::ForegroundUpdate;
 use openlogi_agent_core::watchers::input_monitoring::InputMonitoring;
 use openlogi_agent_core::watchers::inventory::{InventoryEvent, InventoryRefresh};
 use openlogi_agent_core::watchers::light::LightEvent;
-use openlogi_core::config::Config;
+use openlogi_core::config::{Config, DeviceEditError};
+use openlogi_hid::SmartShiftStatus;
 use openlogi_hook::Hook;
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
@@ -46,6 +48,7 @@ use tracing::{debug, info, warn};
 use openlogi_ipc::ClientKind;
 
 use self::transition::{Replacement, WatcherFleet};
+use crate::server::AgentServer;
 use crate::shutdown::{self, ShutdownRequest, ShutdownRequests, ShutdownSignals};
 use crate::startup::{self, Core, InputServices};
 use crate::virtual_keyboard::VirtualKeyboard;
@@ -248,8 +251,7 @@ impl Wanted {
             inputs,
             backlight_overlay,
             ring_haptics,
-            #[cfg(target_os = "macos")]
-                server: _,
+            server,
             demand,
         } = core;
         observable.set_virtual_keyboard(virtual_keyboard.status());
@@ -265,6 +267,7 @@ impl Wanted {
                 inputs,
                 backlight_overlay,
                 ring_haptics,
+                server,
                 signals,
                 shutdown_requests,
                 hidpp_watchers: WatcherFleet::Inactive,
@@ -293,6 +296,9 @@ struct Running {
     inputs: InputServices,
     backlight_overlay: BacklightOverlayManager,
     ring_haptics: server::RingHapticPlayer,
+    /// The IPC server, whose device settings an action's SmartShift toggle
+    /// saves.
+    server: AgentServer,
     signals: ShutdownSignals,
     shutdown_requests: ShutdownRequests,
     hidpp_watchers: WatcherFleet,
@@ -369,6 +375,17 @@ impl Armed {
                             .await
                             .switch_host_for_action(device_key.as_deref(), slot);
                     }
+                    // Saved here, one toggle at a time, so rapid presses
+                    // save their modes in order and the last one stays.
+                    ActionRequest::SmartShiftToggled {
+                        target,
+                        status,
+                        stamp,
+                    } => {
+                        running
+                            .save_toggled_smartshift(&target, status, stamp)
+                            .await;
+                    }
                     ActionRequest::SettingsWritten { route } => {
                         running
                             .orchestrator
@@ -395,6 +412,50 @@ impl Armed {
 }
 
 impl Running {
+    /// Save the wheel an action's SmartShift toggle left the mouse `target` in
+    /// (#2738). Only config work, so the loop is held for the file and never
+    /// for the device. A per-link SmartShift override decides the wheel on
+    /// reconnect and takes no device-wide mode, so it is left as it is; the
+    /// toggle itself already took effect.
+    ///
+    /// The orchestrator's config, which a reconnect reapplies, takes the mode
+    /// here. A reconnect the loop handles first — inventory events win the
+    /// `select!` — reapplies the older mode, and the wheel then keeps it
+    /// though the file says otherwise, until the next toggle or reconnect. The
+    /// window is the time between a toggle settling and this request being
+    /// reached, and the device must have left and come back within it.
+    async fn save_toggled_smartshift(
+        &self,
+        target: &ToggleTarget,
+        status: SmartShiftStatus,
+        stamp: u64,
+    ) {
+        let route = &target.route;
+        // The wheel changed whatever becomes of the save, so clients read it.
+        self.orchestrator
+            .lock()
+            .await
+            .announce_settings_changed(route);
+        match self
+            .server
+            .device_settings()
+            .save_toggled_smartshift(target, status, stamp)
+            .await
+        {
+            Ok(ToggleSave::Saved) => debug!(mode = ?status.mode, "SmartShift toggle saved"),
+            Ok(ToggleSave::Superseded) => {
+                debug!("a SmartShift mode was chosen after the toggle — toggle not saved");
+            }
+            Err(SettingError::Refused(DeviceEditError::LinkOverride)) => {
+                debug!("SmartShift is overridden for this link — toggle not saved");
+            }
+            Err(SettingError::UnknownDevice(route)) => {
+                debug!(%route, "SmartShift toggled on a device that is gone — mode not saved");
+            }
+            Err(error) => warn!(%error, "SmartShift toggle not saved"),
+        }
+    }
+
     /// Retire a terminal hook worker and publish that input capture is no
     /// longer installed. The native callbacks have already been cleared, so
     /// the interval before this check remains pass-through rather than

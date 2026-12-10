@@ -28,5 +28,5 @@ pub mod runtime;
 mod test_support;
 pub mod watchers;
 
-pub use dpi::{DpiCycleState, DpiCycles};
+pub use dpi::{DpiCycleState, DpiCycles, SmartShiftOrder, ToggleTarget};
 pub use pointer_speed::PointerSpeeds;

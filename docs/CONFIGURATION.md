@@ -591,6 +591,44 @@ After an agent restart, precision mode is off. A mouse with a saved speed gets
 that speed when the agent connects to it. A mouse without one keeps the
 slowest speed until precision mode is switched on and off again.
 
+`ToggleSmartShift` switches a mouse's wheel between free spin and ratchet. The
+mode it sets is saved as that mouse's `smartshift` mode in `config.toml`, so a
+reconnect, a wake or an agent restart puts the wheel back in the mode of the
+last toggle, as it does for a mode chosen in the desktop app or the menu-bar
+item. The saved threshold and torque stay as they are. A mouse with no saved
+`smartshift` gets one from the first toggle, with the threshold and torque the
+wheel reported; a reported threshold below `8`, which the config cannot hold
+(an MX Master 3 reports `4`), is saved as the default threshold instead.
+
+- A mouse whose current link has its own `smartshift` override is the
+  exception. The toggle takes effect on the wheel, but nothing is saved, and
+  the next reconnect applies the override instead. A mode chosen in the app
+  changes the device-wide `smartshift` only when no override applies, and is
+  refused otherwise, so the two behave alike.
+- A mode written to the wheel after the toggle, from the menu-bar item or
+  `openlogi api`, stays in the file; the toggle's save is dropped. A mode saved
+  in the app also stays, once the agent has handled the app's reload: while a
+  toggle of that mouse is still saving, the wheel the app saved counts as a
+  choice even if it equals the one before. A toggle saved in the few
+  milliseconds between the app saving the file and the agent handling its
+  reload can still put its mode over the app's. Rapid toggles save in the
+  order they settled, and the last one stays.
+- `openlogi api smartshift --save` stages its edit before it writes the wheel.
+  If a toggle saved the file in between, the command fails with
+  `config_conflict`: the wheel holds the mode the command wrote and the file
+  holds the toggle's. Run it again to save.
+- A toggle is saved for the mouse it was pressed on. If another mouse took its
+  receiver slot first, or `config.toml` was changed by another writer while the
+  save was read, nothing is saved and the wheel keeps the toggled mode until
+  the next reconnect.
+- The save runs shortly after the toggle settles. A mouse that disconnects and
+  reconnects within that interval is reapplied from the older saved mode, so
+  its wheel keeps that mode, though the file already holds the toggled one,
+  until the next toggle or reconnect.
+- The save reloads `config.toml`, which does not end a button held while it
+  runs, unless the file changed more than the wheel: a binding edited by hand
+  since the last reload ends every held button, as any reload does.
+
 `EasySwitchChannel1`, `EasySwitchChannel2` and `EasySwitchChannel3` (shown as
 **Easy-Switch Channel 1** to **3** in the action list) move a device to one of
 its Easy-Switch channels, as its own channel key does (HID++ `0x1814`). Bind

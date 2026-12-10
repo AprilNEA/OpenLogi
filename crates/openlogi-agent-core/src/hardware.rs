@@ -775,15 +775,29 @@ fn submit_background_write(label: &str, job: impl FnOnce() + Send + 'static) -> 
 /// Schedule a background write that toggles SmartShift (free ↔ ratchet) on
 /// `op`'s device via its current shared channel. Returns immediately; failures
 /// (incl. devices that expose neither `0x2111` nor the older `0x2110`
-/// SmartShift feature) are logged.
-pub fn toggle_smartshift_in_background(op: DeviceOp) {
+/// SmartShift feature) are logged. `toggled` runs with the wheel as the
+/// toggle left it, and the stamp `order` gave the write, once a toggle
+/// succeeds. The stamp is taken while the write holds the device's transport
+/// turn, so it orders the toggle against the other writes of the wheel as
+/// they reached it. Toggles of one device settle in the order they were
+/// made: each is one write behind that turn.
+pub fn toggle_smartshift_in_background(
+    op: DeviceOp,
+    order: crate::SmartShiftOrder,
+    toggled: impl FnOnce(openlogi_hid::SmartShiftStatus, u64) + Send + 'static,
+) {
     let index = op.route.device_index();
+    let route = op.route.clone();
     op.spawn_write(
         "SmartShift toggle",
-        |c| async move { openlogi_hid::toggle_smartshift_on(&c).await },
+        |c| async move {
+            let status = openlogi_hid::toggle_smartshift_status_on(&c).await?;
+            Ok((status, order.toggled(&route)))
+        },
         move |result| {
-            log_outcome(index, "SmartShift toggle", result, |mode| {
-                debug!(index, ?mode, "SmartShift toggled");
+            log_outcome(index, "SmartShift toggle", result, |(status, stamp)| {
+                debug!(index, mode = ?status.mode, "SmartShift toggled");
+                toggled(status, stamp);
             });
         },
     );

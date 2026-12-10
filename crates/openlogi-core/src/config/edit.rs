@@ -14,9 +14,12 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-use super::{Config, ConfigError, ConfigFile, ConfigRevision, DisableKey, SmartShift};
+use super::{
+    Config, ConfigError, ConfigFile, ConfigRevision, DisableKey, LinkOverrides,
+    SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift, WheelMode,
+};
 use crate::device_order::{DeviceIdentity, DeviceStableId};
-use crate::hid::{DisableKeysMask, Dpi, LightCommand, ReportRate};
+use crate::hid::{DisableKeysMask, Dpi, LightCommand, ReportRate, SmartShiftAutoDisengage};
 
 /// How many times a save waits for another writer to release the lock.
 const LOCK_WAITS: u32 = 5;
@@ -166,17 +169,11 @@ impl DeviceEdit {
     /// it at the next reconnect, and so is a SmartShift threshold no config
     /// can hold.
     pub fn set(&mut self, setting: DeviceSetting) -> Result<(), DeviceEditError> {
-        let config = &mut self.edit.config;
-        let overrides = config
-            .devices
-            .get(&self.key)
-            .and_then(|device| device.links.get(&self.link))
-            .map(|link| &link.overrides);
         let overridden = match setting {
-            DeviceSetting::Dpi(_) => overrides.is_some_and(|overrides| overrides.dpi.is_some()),
-            DeviceSetting::SmartShift(_) => {
-                overrides.is_some_and(|overrides| overrides.smartshift.is_some())
-            }
+            DeviceSetting::Dpi(_) => self
+                .link_overrides()
+                .is_some_and(|overrides| overrides.dpi.is_some()),
+            DeviceSetting::SmartShift(_) => self.smartshift_overridden(),
             DeviceSetting::Enabled(_)
             | DeviceSetting::FnLock(_)
             | DeviceSetting::KeepOsLayout(_)
@@ -187,6 +184,7 @@ impl DeviceEdit {
         if overridden {
             return Err(DeviceEditError::LinkOverride);
         }
+        let config = &mut self.edit.config;
         let key = &self.key;
         match setting {
             DeviceSetting::Dpi(dpi) => config.set_dpi(key, dpi),
@@ -211,6 +209,48 @@ impl DeviceEdit {
             }
         }
         Ok(())
+    }
+
+    /// Change only the wheel `mode` the device-wide SmartShift saves, keeping
+    /// the threshold and torque already saved. `unsaved` is the whole wheel
+    /// to save when the device has none yet; a threshold of it that no config
+    /// can hold — an MX Master 3 reports `4` (#2079) — becomes the default,
+    /// as the settings app does for the wheel it writes, so the first toggle
+    /// is saved too. Refused like [`Self::set`] with
+    /// [`DeviceSetting::SmartShift`] when the device's current link overrides
+    /// it.
+    pub fn set_smartshift_mode(
+        &mut self,
+        mode: WheelMode,
+        unsaved: SmartShift,
+    ) -> Result<(), DeviceEditError> {
+        let wheel = self.edit.config.smartshift(&self.key).map_or_else(
+            || SmartShift {
+                auto_disengage: if SmartShift::accepts_auto_disengage(unsaved.auto_disengage) {
+                    unsaved.auto_disengage
+                } else {
+                    SmartShiftAutoDisengage::Threshold(SMARTSHIFT_AUTO_DISENGAGE_DEFAULT)
+                },
+                mode,
+                ..unsaved
+            },
+            |saved| SmartShift { mode, ..saved },
+        );
+        self.set(DeviceSetting::SmartShift(wheel))
+    }
+
+    fn link_overrides(&self) -> Option<&LinkOverrides> {
+        self.edit
+            .config
+            .devices
+            .get(&self.key)
+            .and_then(|device| device.links.get(&self.link))
+            .map(|link| &link.overrides)
+    }
+
+    fn smartshift_overridden(&self) -> bool {
+        self.link_overrides()
+            .is_some_and(|overrides| overrides.smartshift.is_some())
     }
 
     /// Save the change; see [`ConfigEdit::commit`].

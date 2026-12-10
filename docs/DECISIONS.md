@@ -4,6 +4,44 @@ Durable "why we did it this way" records that are not obvious from the code.
 Add a dated entry when a non-obvious architectural or dependency decision is
 made or revisited.
 
+## 2026-12: A SmartShift toggle is saved when it settles
+
+`ToggleSmartShift` wrote the wheel and nothing else, so the next reconnect
+reapplied the older mode saved in `config.toml` (#2738). Reading the wheel
+back and saving it at the next reconnect would race the reapply, so the toggle
+reports the status it wrote and the agent saves that.
+
+- **One save at a time, in the agent's main loop.** Toggles settle in the
+  order they were pressed, and the loop saves them in that order, so the last
+  press stays. The save is config work only: it never reads or writes the
+  device, so holding the loop for it never waits on hardware.
+- **The ordering lives where the writes are ordered.** Every write of the
+  wheel, a toggle's or a choice's from the app, the menu or the CLI, takes a
+  stamp while it holds the device's transport turn, so the later stamp is what
+  the wheel holds. A choice's stamp is allocated and published under one lock
+  acquisition. A toggle is saved only if no choice has a later stamp. The
+  check and the save run under a per-device save lock that a choice's save
+  also holds from reading the file to saving it, and that the IPC
+  `set_smartshift` write holds across the write, so a choice is either
+  finished before the toggle checks, and seen, or reads what the toggle saved.
+- **The app saves before it writes.** The settings app saves `config.toml`,
+  asks the agent to reload it, and only then writes the wheel. The reload
+  marks a changed wheel as a choice, which covers the interval until the write.
+  Known window: a toggle saved in the few milliseconds between the app's file
+  save and the agent handling its reload can still put its mode over the app's.
+- **A per-link override is not overwritten.** The override decides the wheel at
+  every reconnect, so the toggle is left unsaved rather than written under a
+  setting that would not apply.
+- **Known window.** A reconnect the loop handles before the save reapplies the
+  older mode. The save then still holds the toggled mode in the file, and the
+  wheel differs from it until the next toggle or reconnect. Closing the window
+  would mean holding the reapply behind the save, which would put config I/O
+  in the reconnect path; the window needs a disconnect inside the interval
+  between a toggle settling and the loop reaching it.
+- **The reload keeps held buttons only when nothing but the wheel changed.**
+  A held button's release reads the bindings in force then, so a reload that
+  also changed a binding ends the hold instead of running the new action.
+
 ## 2026-11: The virtual HID keyboard reports Apple's vendor ID
 
 The virtual keyboard first set no vendor or product ID, so both read as 0.
