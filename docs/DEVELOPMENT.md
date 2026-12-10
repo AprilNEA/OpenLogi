@@ -508,7 +508,9 @@ the updater does not yet change behavior based on it.
   from `PATH`, without executing brew. An undiscoverable custom prefix cannot
   be recognized. Other macOS bundles report `MacAppBundle`, not "DMG".
 - **Linux:** recognizes a resolved `/nix/store/` executable, or queries dpkg,
-  rpm, and pacman for ownership of the exact executable by `openlogi`.
+  rpm, and pacman for ownership of the exact executable by `openlogi`. The
+  Arch AUR ships it as `openlogi` (built from source) or `openlogi-bin` (the
+  release binaries repacked); both own the executables and both count.
   Package queries are read-only, with a two-second timeout per command.
 - **Windows:** the MSI writes its `InstallLocation` under
   `HKCU\Software\OpenLogi`; only a matching executable is `WindowsMsi`.
