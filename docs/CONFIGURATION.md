@@ -616,6 +616,16 @@ that fires it is the one that moves.
 - If the device's receiver slot is paired to another device before the request
   runs, the request is refused.
 
+`SmartZoom` (shown as **Smart Zoom** in the action list) sends what a
+trackpad's two-finger double tap sends on macOS. One press zooms in on the
+content under the pointer, the next zooms back out.
+
+- Only apps that support the gesture respond, such as Safari, Preview and
+  Maps. Elsewhere the press does nothing.
+- The app decides what to zoom on, from where the pointer is: a paragraph, an
+  image, a spot on a map.
+- macOS only. On Linux and Windows the action is skipped and logged.
+
 Payload actions use a one-key inline table:
 
 ```toml

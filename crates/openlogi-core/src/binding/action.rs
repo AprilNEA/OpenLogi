@@ -264,6 +264,12 @@ pub enum Action {
     EasySwitchChannel2,
     /// Move the device to its third Easy-Switch channel.
     EasySwitchChannel3,
+    /// Smart Zoom: what a trackpad's two-finger double tap does. Zooms in on
+    /// the content under the pointer and, fired again, back out — in apps
+    /// that support the gesture (Safari, Preview, Maps, …). macOS-only;
+    /// other backends log and do nothing. Appended — variant order is wire
+    /// format.
+    SmartZoom,
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -356,6 +362,7 @@ macro_rules! for_each_unit_action {
             NextDesktop "Next Desktop" "actions.next_desktop" Navigation NextDesktop,
             ShowDesktop "Show Desktop" "actions.show_desktop" Navigation Monitor,
             LaunchpadShow "Launchpad" "actions.launchpad" Navigation Applications,
+            SmartZoom "Smart Zoom" "actions.smart_zoom" Navigation Search,
             // System
             None "Do Nothing" "pointer.do_nothing" System Ban,
             LockScreen "Lock Screen" "actions.lock_screen" System Lock,
