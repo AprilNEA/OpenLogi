@@ -108,7 +108,10 @@ impl SpaceShortcut {
             for edge in edges {
                 // A virtual keyboard report cannot carry the arrow's Fn and
                 // numeric-pad flags that WindowServer matches for ⌃←/⌃→.
-                if needs_flags || !super::virtual_keyboard::edge(edge.virtual_key, edge.phase) {
+                if needs_flags
+                    || super::super::output_modifier_mask().is_some()
+                    || !super::virtual_keyboard::edge(edge.virtual_key, edge.phase)
+                {
                     super::post_synthetic_keyboard_cg_event(&edge.event);
                 }
             }

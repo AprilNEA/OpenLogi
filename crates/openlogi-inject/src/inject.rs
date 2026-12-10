@@ -6,9 +6,11 @@
 //! of which translates an [`Action`] into the native event(s) — CGEvent/NSEvent
 //! on macOS, uinput/D-Bus on Linux, SendInput on Windows.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use std::sync::atomic::{AtomicU8, Ordering};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::sync::{LazyLock, Mutex, PoisonError};
 
@@ -17,6 +19,7 @@ use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, MouseBut
 use openlogi_core::binding::{KeyboardUsage, Modifiers};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use openlogi_core::binding::{Script, WorkflowStep};
+use openlogi_core::config::KeyModifiers;
 use openlogi_core::scroll::ScrollDelta;
 
 #[cfg(target_os = "macos")]
@@ -39,6 +42,31 @@ use linux as platform;
 use macos as platform;
 #[cfg(target_os = "windows")]
 use windows as platform;
+
+/// Record a physical Windows modifier edge before SendInput can affect the
+/// logical key state. Injected hook events must not be passed here.
+/// Returns true when the hook should swallow the edge: an auto-repeat of a
+/// modifier that a masked action has released.
+#[cfg(target_os = "windows")]
+#[must_use]
+pub fn observe_physical_modifier_key(vk: u32, scan: u32, extended: bool, pressed: bool) -> bool {
+    windows::observe_physical_modifier_key(vk, scan, extended, pressed)
+}
+
+/// Discard hardware observations when the Windows keyboard hook starts or
+/// stops, since it cannot see a release while it is uninstalled.
+#[cfg(target_os = "windows")]
+pub fn reset_physical_modifier_keys() {
+    windows::reset_physical_modifier_keys();
+}
+
+/// Resolve mouse-trigger modifiers from hardware-only Windows key edges when
+/// available, falling back to the hook snapshot for sides not yet observed.
+#[cfg(target_os = "windows")]
+#[must_use]
+pub fn physical_mouse_modifiers(snapshot: KeyModifiers) -> KeyModifiers {
+    windows::physical_mouse_modifiers(snapshot, synthetic_modifiers())
+}
 
 /// Which isolated edge of a held keyboard chord to synthesize.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,6 +222,30 @@ enum Press {
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 impl HeldOutput {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn posted_modifier_mask(&self) -> u8 {
+        let posted = |key| self.owners.get(&key).is_some_and(Owned::posted);
+        let mut mask = 0;
+        if posted(HeldKey::Shift) {
+            mask |= 1;
+        }
+        if posted(HeldKey::Control) {
+            mask |= 2;
+        }
+        if posted(HeldKey::Alt) {
+            mask |= 4;
+        }
+        #[cfg(target_os = "macos")]
+        if posted(HeldKey::Command) {
+            mask |= 8;
+        }
+        #[cfg(target_os = "windows")]
+        if posted(HeldKey::Super) {
+            mask |= 8;
+        }
+        mask
+    }
+
     /// [`Self::transition_around`] with no key down outside OpenLogi.
     #[cfg(any(target_os = "linux", target_os = "macos", test))]
     fn transition(
@@ -289,6 +341,29 @@ impl HeldOutput {
 static HELD_OUTPUT: LazyLock<Mutex<HeldOutput>> =
     LazyLock::new(|| Mutex::new(HeldOutput::default()));
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+static POSTED_MODIFIERS: AtomicU8 = AtomicU8::new(0);
+
+/// Modifiers whose down edge OpenLogi posted for an active held action.
+/// A button trigger must ignore these when deciding what the user is holding.
+#[must_use]
+pub fn synthetic_modifiers() -> KeyModifiers {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let mask = POSTED_MODIFIERS.load(Ordering::Acquire);
+        KeyModifiers {
+            shift: mask & 1 != 0,
+            control: mask & 2 != 0,
+            option: mask & 4 != 0,
+            command: mask & 8 != 0,
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        KeyModifiers::default()
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn held_keys(combo: &KeyCombo, held: HeldKeys) -> Vec<HeldKey> {
     let mut keys = held_keys_for_modifiers(combo.modifiers());
@@ -355,7 +430,8 @@ fn dispatch_script(script: Script<'_>) {
         }
         Script::Workflow(steps) => {
             let steps = steps.to_vec();
-            std::thread::spawn(move || run_workflow(&steps));
+            let modifier = output_modifier_mask();
+            std::thread::spawn(move || run_workflow(&steps, modifier));
         }
     }
 }
@@ -383,13 +459,19 @@ fn finish(command: &mut std::process::Command) -> std::io::Result<std::process::
 
 /// Run workflow steps in order on the current (worker) thread, so a `Delay`
 /// never stalls the event tap. Each step is one call into the platform
-/// backend; a backend that cannot perform a step logs and moves on.
+/// backend; a backend that cannot perform a step logs and moves on. Mask only
+/// synthetic input steps so a delay or blocking script never holds the
+/// Windows held-output guard.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn run_workflow(steps: &[WorkflowStep]) {
+fn run_workflow(steps: &[WorkflowStep], modifier: Option<KeyModifiers>) {
     for step in steps {
         match step {
-            WorkflowStep::TypeText(text) => platform::type_text(text),
-            WorkflowStep::PressKey(combo) => platform::press_combo(combo),
+            WorkflowStep::TypeText(text) => {
+                with_optional_output_modifier_mask(modifier, || platform::type_text(text));
+            }
+            WorkflowStep::PressKey(combo) => {
+                with_optional_output_modifier_mask(modifier, || platform::press_combo(combo));
+            }
             WorkflowStep::Delay { millis } => {
                 std::thread::sleep(std::time::Duration::from_millis(*millis));
             }
@@ -494,6 +576,52 @@ pub fn execute(action: &Action) {
             );
         }
     }
+}
+
+thread_local! {
+    static OUTPUT_MODIFIER_MASK: Cell<Option<KeyModifiers>> = const { Cell::new(None) };
+}
+
+pub(super) fn output_modifier_mask() -> Option<KeyModifiers> {
+    OUTPUT_MODIFIER_MASK.with(Cell::get)
+}
+
+/// Dispatch one mouse modifier-layer action without carrying its trigger key
+/// into the synthetic input. The mask is scoped to this worker thread, so
+/// unrelated actions retain their ordinary modifier behavior.
+pub fn execute_with_modifier_mask(action: &Action, modifier_mask: Option<KeyModifiers>) {
+    with_optional_output_modifier_mask(modifier_mask, || execute(action));
+}
+
+fn with_optional_output_modifier_mask<R>(
+    modifier_mask: Option<KeyModifiers>,
+    action: impl FnOnce() -> R,
+) -> R {
+    match modifier_mask {
+        Some(mask) => with_output_modifier_mask(mask, action),
+        None => action(),
+    }
+}
+
+fn with_output_modifier_mask<R>(modifier_mask: KeyModifiers, action: impl FnOnce() -> R) -> R {
+    OUTPUT_MODIFIER_MASK.with(|mask| {
+        struct Restore<'a>(&'a Cell<Option<KeyModifiers>>, Option<KeyModifiers>);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1);
+            }
+        }
+        let previous = mask.replace(Some(modifier_mask));
+        let _restore = Restore(mask, previous);
+        #[cfg(target_os = "windows")]
+        {
+            windows::with_masked_output_scope(modifier_mask, action)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            action()
+        }
+    })
 }
 
 /// How [`Action::PreviousDesktop`] and [`Action::NextDesktop`] reach the
@@ -625,6 +753,9 @@ fn hold_transition(released: Option<&HeldChordKind>, pressed: Option<&HeldChordK
             // edges, then prove it reached the map's post-transition state.
             let modifiers = output.modifiers();
             let transition = output.transition(released, pressed);
+            let posted_after = output.posted_modifier_mask();
+            let posted_before = POSTED_MODIFIERS.load(Ordering::Relaxed);
+            POSTED_MODIFIERS.store(posted_before | posted_after, Ordering::Release);
             let modifiers = macos::hold_keys(&transition.up, KeyPhase::Up, modifiers);
             let modifiers = macos::hold_keys(&transition.down, KeyPhase::Down, modifiers);
             debug_assert_eq!(modifiers, output.modifiers());
@@ -636,6 +767,7 @@ fn hold_transition(released: Option<&HeldChordKind>, pressed: Option<&HeldChordK
                 let tapped = macos::hold_keys(&[key], KeyPhase::Up, tapped);
                 debug_assert_eq!(tapped, output.modifiers());
             }
+            POSTED_MODIFIERS.store(posted_after, Ordering::Release);
         }
         target_os = "linux" => {
             let mut output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
@@ -653,12 +785,16 @@ fn hold_transition(released: Option<&HeldChordKind>, pressed: Option<&HeldChordK
             // other held edge lands between the read and the send.
             let already_down = windows::held_modifiers_down(&output);
             let transition = output.transition_around(released, pressed, &already_down);
+            let posted_after = output.posted_modifier_mask();
+            let posted_before = POSTED_MODIFIERS.load(Ordering::Relaxed);
+            POSTED_MODIFIERS.store(posted_before | posted_after, Ordering::Release);
             windows::hold_keys(&transition.up, KeyPhase::Up);
             windows::hold_keys(&transition.down, KeyPhase::Down);
             if let Some(key) = transition.tap {
                 windows::hold_keys(&[key], KeyPhase::Down);
                 windows::hold_keys(&[key], KeyPhase::Up);
             }
+            POSTED_MODIFIERS.store(posted_after, Ordering::Release);
         }
         _ => {
             tracing::warn!(
@@ -1186,6 +1322,65 @@ fn hid_usage_to_windows(usage: u8) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn masked_workflow_release_boundary() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use openlogi_core::binding::{HeldKeys, KeyCombo, WorkflowStep};
+        use openlogi_core::config::KeyModifiers;
+
+        let mut guard = super::HELD_OUTPUT.lock().expect("held-output lock");
+        let shortcut: KeyCombo = "Ctrl+K".parse().expect("test shortcut");
+        let held = super::HeldChordKind::Chord(shortcut, HeldKeys::WholeChord);
+        let _ = guard.transition_around(None, Some(&held), &[]);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            started_tx.send(()).expect("test receiver");
+            super::run_workflow(
+                &[WorkflowStep::Delay { millis: 25 }],
+                Some(KeyModifiers {
+                    control: true,
+                    ..KeyModifiers::default()
+                }),
+            );
+            done_tx.send(()).expect("test receiver");
+        });
+        started_rx.recv().expect("worker started");
+        // This is the held shortcut's release. It must complete while the
+        // masked workflow is sleeping, without posting a real key in a test.
+        let _ = guard.transition_around(Some(&held), None, &[]);
+        let completed = done_rx.recv_timeout(Duration::from_secs(2));
+        drop(guard);
+        worker.join().expect("workflow worker");
+        completed.expect("a masked workflow delayed the held shortcut release");
+    }
+
+    #[test]
+    fn output_modifier_mask_restores_outer_scope() {
+        use openlogi_core::config::KeyModifiers;
+
+        let control = KeyModifiers {
+            control: true,
+            ..KeyModifiers::default()
+        };
+        let shift = KeyModifiers {
+            shift: true,
+            ..KeyModifiers::default()
+        };
+
+        assert_eq!(super::output_modifier_mask(), None);
+        super::with_output_modifier_mask(control, || {
+            assert_eq!(super::output_modifier_mask(), Some(control));
+            super::with_output_modifier_mask(shift, || {
+                assert_eq!(super::output_modifier_mask(), Some(shift));
+            });
+            assert_eq!(super::output_modifier_mask(), Some(control));
+        });
+        assert_eq!(super::output_modifier_mask(), None);
+    }
     use openlogi_core::scroll::ScrollDelta;
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -1238,6 +1433,25 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     fn bare(label: &str) -> HeldChordKind {
         HeldChordKind::Modifiers(label.parse().expect("test modifier set must be valid"))
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn only_posted_held_modifiers_count_as_synthetic() {
+        let control = bare("Ctrl");
+        let mut output = HeldOutput::default();
+        #[cfg(target_os = "macos")]
+        let _ = output.transition(None, Some(&control));
+        #[cfg(target_os = "windows")]
+        let _ = output.transition_around(None, Some(&control), &[]);
+        assert_eq!(output.posted_modifier_mask() & 2, 2);
+
+        #[cfg(target_os = "windows")]
+        {
+            let mut physical = HeldOutput::default();
+            let _ = physical.transition_around(None, Some(&control), &[HeldKey::Control]);
+            assert_eq!(physical.posted_modifier_mask() & 2, 0);
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use openlogi_core::binding::ButtonId;
-use openlogi_core::config::MomentumParams;
+use openlogi_core::config::{KeyModifiers, MomentumParams};
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_core::scroll::ScrollDelta;
 use openlogi_hid::{
@@ -134,6 +134,18 @@ struct CapturedEvent {
     physical_key: PhysicalDeviceKey,
     session: HidppSessionId,
     input: CapturedInput,
+    modifiers: Option<KeyModifiers>,
+}
+
+fn modifiers_on_input(
+    input: CapturedInput,
+    reader: &dyn crate::runtime::ModifierReader,
+) -> Option<KeyModifiers> {
+    matches!(
+        input,
+        CapturedInput::ButtonDown(_) | CapturedInput::ButtonPulse(_)
+    )
+    .then(|| crate::runtime::mouse_modifiers_from(reader))
 }
 
 struct SessionDone {
@@ -218,6 +230,7 @@ fn spawn_input_forwarder(
             let _ = events.send(SessionEvent::Input(CapturedEvent {
                 physical_key: physical_key.clone(),
                 session: session.clone(),
+                modifiers: modifiers_on_input(input, &crate::runtime::LiveModifierReader),
                 input,
             }));
         }
@@ -299,6 +312,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
     let DispatchPlan {
         config_key,
         bindings,
+        modifier_bindings,
         gesture_bindings,
         side_gesture_bindings,
         thumbwheel_sensitivity,
@@ -309,6 +323,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
     } = a;
     *config_key == b.config_key
         && *bindings == b.bindings
+        && *modifier_bindings == b.modifier_bindings
         && *gesture_bindings == b.gesture_bindings
         && *side_gesture_bindings == b.side_gesture_bindings
         && *thumbwheel_sensitivity == b.thumbwheel_sensitivity
@@ -588,7 +603,12 @@ impl GestureManagerState {
                 let live = self.slots.get(key).and_then(GestureSlot::session);
                 let dispatch_context = dispatch_context_for(&event.session, live);
                 if let Some((session, plan)) = dispatch_context {
-                    self.input_dispatcher.dispatch(session, plan, event.input);
+                    self.input_dispatcher.dispatch_sampled(
+                        session,
+                        plan,
+                        event.input,
+                        event.modifiers.unwrap_or_default(),
+                    );
                 } else {
                     self.input_dispatcher.cancel_session(&event.session);
                     debug!(

@@ -17,7 +17,7 @@ use gpui_kit::component::{
 };
 use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection};
 
-use super::editor_mode::{EditorMode, PickerDrafts};
+use super::editor_mode::{EditorMode, EditorScope, PickerDrafts, PickerTarget};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
 use super::geometry::{
     LABEL_H, LabelDistribution, asset_dimensions_for_png, asset_has_button_labels,
@@ -34,7 +34,7 @@ use crate::features::binding_editor::{Recording, RecordsShortcut, ShortcutRecord
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::features::profiles::{profile_canvas_status, profile_name};
 use crate::services::assets::{GlowGeometry, ResolvedAsset};
-use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord, StateEvent};
+use crate::state::{AppState, BindingLayer, StateEvent};
 use crate::ui::theme::{self, ACCENT_BLUE};
 
 const SIDE_GAP: f32 = 24.;
@@ -92,16 +92,39 @@ const MODEL_HORIZONTAL_RESERVE: f32 =
 /// Floor for the model's available width on a narrow window.
 const MODEL_MIN_CONTENT_W: f32 = 200.;
 
+#[derive(Clone, Copy)]
+enum MouseEventCapture {
+    Enabled,
+    Disabled,
+}
+
+impl MouseEventCapture {
+    fn from_setting(enabled: bool) -> Self {
+        if enabled {
+            Self::Enabled
+        } else {
+            Self::Disabled
+        }
+    }
+
+    fn enabled(self) -> bool {
+        matches!(self, Self::Enabled)
+    }
+}
+
 struct MouseWorkspaceData<'a> {
     asset: Option<&'a ResolvedAsset>,
     layout: Option<&'static GamingLayout>,
     active: Option<MouseControlId>,
     bindings: &'a BTreeMap<ButtonId, Action>,
+    modifier_bindings:
+        &'a BTreeMap<openlogi_core::config::MouseModifier, BTreeMap<ButtonId, Action>>,
     gesture_maps: &'a BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     glow: Option<(Arc<GlowGeometry>, Hsla)>,
     thumbwheel: bool,
     dpi_gestures: bool,
     virtual_thumbwheel: bool,
+    capture_mouse_events: MouseEventCapture,
     wheel_hold: &'a BTreeSet<ButtonId>,
     editing_app: Option<String>,
     overridden: Option<&'a BTreeMap<ButtonId, Action>>,
@@ -122,6 +145,7 @@ impl<'a> MouseWorkspaceData<'a> {
                 .active_button()
                 .map(MouseControlId::from_active_button),
             bindings: state.button_bindings(),
+            modifier_bindings: state.all_mouse_modifier_bindings(),
             gesture_maps: state.gesture_bindings(),
             glow: state
                 .current_record()
@@ -138,6 +162,9 @@ impl<'a> MouseWorkspaceData<'a> {
                 .current_record()
                 .and_then(|record| record.capabilities)
                 .is_some_and(|capabilities| capabilities.virtual_thumbwheel),
+            capture_mouse_events: MouseEventCapture::from_setting(
+                state.app_settings().capture_mouse_events,
+            ),
             wheel_hold: state.wheel_hold_buttons(),
             editing_app: if state.binding_layer() == BindingLayer::GShift {
                 Some(tr!("actions.g_shift").to_string())
@@ -162,6 +189,10 @@ impl<'a> MouseWorkspaceData<'a> {
 
     fn empty() -> Self {
         static NO_BINDINGS: BTreeMap<ButtonId, Action> = BTreeMap::new();
+        static NO_MODIFIER_BINDINGS: BTreeMap<
+            openlogi_core::config::MouseModifier,
+            BTreeMap<ButtonId, Action>,
+        > = BTreeMap::new();
         static NO_GESTURE_MAPS: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> =
             BTreeMap::new();
         static NO_WHEEL_HOLD: BTreeSet<ButtonId> = BTreeSet::new();
@@ -170,11 +201,13 @@ impl<'a> MouseWorkspaceData<'a> {
             layout: None,
             active: None,
             bindings: &NO_BINDINGS,
+            modifier_bindings: &NO_MODIFIER_BINDINGS,
             gesture_maps: &NO_GESTURE_MAPS,
             glow: None,
             thumbwheel: false,
             dpi_gestures: false,
             virtual_thumbwheel: false,
+            capture_mouse_events: MouseEventCapture::Enabled,
             wheel_hold: &NO_WHEEL_HOLD,
             editing_app: None,
             overridden: None,
@@ -184,10 +217,23 @@ impl<'a> MouseWorkspaceData<'a> {
     }
 }
 
+fn visible_gesture_buttons(
+    maps: &BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
+    editing_app: Option<&str>,
+    overridden: Option<&BTreeMap<ButtonId, Action>>,
+) -> Vec<ButtonId> {
+    maps.keys()
+        .copied()
+        .filter(|button| {
+            editing_app.is_none()
+                || !overridden.is_some_and(|bindings| bindings.contains_key(button))
+        })
+        .collect()
+}
+
 /// Interactive mouse model with button hotspots.
 pub struct MouseModelView {
     focus_handle: FocusHandle,
-    current_device_key: Option<DeviceKey>,
     hovered: Option<MouseControlId>,
     mode: EditorMode,
     action_search: Entity<InputState>,
@@ -260,9 +306,8 @@ impl MouseModelView {
         });
         Self {
             focus_handle: cx.focus_handle(),
-            current_device_key: None,
             hovered: None,
-            mode: EditorMode::Idle,
+            mode: EditorMode::default(),
             action_search,
             custom_shortcut_input,
             custom_application_input,
@@ -289,6 +334,15 @@ impl MouseModelView {
     /// draft cleared, so a shortcut, application or command typed for one
     /// button doesn't reappear for another. Callers must `cx.notify()`.
     pub(super) fn open_action_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_picker_for(PickerTarget::Plain, window, cx);
+    }
+
+    fn open_picker_for(
+        &mut self,
+        target: PickerTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         for input in [
             &self.action_search,
             &self.custom_shortcut_input,
@@ -297,7 +351,7 @@ impl MouseModelView {
         ] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
-        self.mode = mem::take(&mut self.mode).open_picker();
+        self.mode = mem::take(&mut self.mode).open_picker(target);
     }
 
     /// Close the action picker, ending any recording. Callers must
@@ -316,6 +370,79 @@ impl MouseModelView {
     ) {
         if opening {
             self.open_action_picker(window, cx);
+        } else {
+            self.close_action_picker();
+        }
+    }
+
+    pub(super) fn toggle_command_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        opening: bool,
+    ) {
+        if opening {
+            self.open_picker_for(PickerTarget::Command, window, cx);
+        } else {
+            self.close_action_picker();
+        }
+    }
+
+    pub(super) fn toggle_shift_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        opening: bool,
+    ) {
+        if opening {
+            self.open_picker_for(PickerTarget::Shift, window, cx);
+        } else {
+            self.close_action_picker();
+        }
+    }
+
+    pub(super) fn toggle_option_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        opening: bool,
+    ) {
+        if opening {
+            self.open_picker_for(PickerTarget::Option, window, cx);
+        } else {
+            self.close_action_picker();
+        }
+    }
+
+    pub(super) fn toggle_add_modifier_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        opening: bool,
+    ) {
+        if opening {
+            self.open_picker_for(PickerTarget::AddModifier, window, cx);
+        } else {
+            self.close_action_picker();
+        }
+    }
+
+    pub(super) fn stage_modifier_action(&mut self, button: ButtonId, action: Action) {
+        self.mode = mem::take(&mut self.mode).stage_modifier_action(button, action);
+    }
+
+    pub(super) fn clear_modifier_draft(&mut self) {
+        self.mode = mem::take(&mut self.mode).clear_modifier_draft();
+    }
+
+    pub(super) fn toggle_control_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        opening: bool,
+    ) {
+        if opening {
+            self.open_picker_for(PickerTarget::Control, window, cx);
         } else {
             self.close_action_picker();
         }
@@ -377,7 +504,9 @@ impl MouseModelView {
             invalid,
         } = drafts.unwrap_or_default();
         ActionPickerContext {
-            open: self.mode.tap_disclosed(),
+            open: self.mode.picker_target() == Some(PickerTarget::Plain),
+            modifier_open: self.mode.picker_target(),
+            modifier_draft: self.mode.modifier_draft(),
             search: &self.action_search,
             shortcut_input: &self.custom_shortcut_input,
             application_input: &self.custom_application_input,
@@ -390,15 +519,6 @@ impl MouseModelView {
             view,
             toggle: Self::toggle_action_picker,
         }
-    }
-
-    fn reset_for_device(&mut self, device_key: Option<DeviceKey>) {
-        if self.current_device_key == device_key {
-            return;
-        }
-        self.current_device_key = device_key;
-        self.hovered = None;
-        self.mode = EditorMode::Idle;
     }
 
     /// Keep the canvas area measured in the last frame, and lay the model out
@@ -500,11 +620,17 @@ impl MouseModelView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<ForceSensingFacts> {
-        self.reset_for_device(
-            AppState::try_read(cx)
-                .and_then(AppState::current_record)
-                .map(DeviceRecord::device_key),
-        );
+        let scope = AppState::try_read(cx).map_or_else(EditorScope::default, |state| EditorScope {
+            device_key: state
+                .current_record()
+                .map(|record| record.device_key().to_string()),
+            editing_app: state.editing_app().map(str::to_owned),
+            layer: state.binding_layer(),
+        });
+        if self.mode.scope() != &scope {
+            self.hovered = None;
+            self.mode = mem::take(&mut self.mode).set_scope(scope);
+        }
         let press_force = self.mode.press_force_mut()?;
         let facts = ForceSensingFacts::current(cx);
         ForceSensingSlider::sync(press_force, facts.as_ref(), window, cx);
@@ -553,11 +679,13 @@ impl Render for MouseModelView {
             layout,
             active,
             bindings,
+            modifier_bindings,
             gesture_maps,
             glow,
             thumbwheel,
             dpi_gestures,
             virtual_thumbwheel,
+            capture_mouse_events,
             wheel_hold,
             editing_app,
             overridden,
@@ -565,14 +693,8 @@ impl Render for MouseModelView {
             hidden_actions,
         } = MouseWorkspaceData::read(cx).unwrap_or_else(MouseWorkspaceData::empty);
 
-        let gesture_buttons: Vec<ButtonId> = gesture_maps
-            .keys()
-            .copied()
-            .filter(|button| {
-                editing_app.is_none()
-                    || !overridden.is_some_and(|overrides| overrides.contains_key(button))
-            })
-            .collect();
+        let gesture_buttons =
+            visible_gesture_buttons(gesture_maps, editing_app.as_deref(), overridden);
 
         let value = |control| binding_label_for_control(control, bindings, &gesture_buttons).text;
         let ModelLayout {
@@ -627,10 +749,12 @@ impl Render for MouseModelView {
             BindingInspectorData {
                 selected: self.mode.selection(),
                 bindings,
+                modifier_bindings,
                 layout,
                 gesture_maps,
                 dpi_gestures,
                 virtual_thumbwheel,
+                capture_mouse_events: capture_mouse_events.enabled(),
                 wheel_hold,
                 editing_app: editing_app.as_deref(),
                 overridden,

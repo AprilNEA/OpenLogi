@@ -119,6 +119,21 @@ impl ActionDispatchTarget {
         is_focused: impl FnOnce(PointerTarget) -> bool,
         frontmost_safari_pid: impl FnOnce() -> Option<i32>,
     ) -> Option<Self> {
+        if let Self::ModifiedPointer {
+            target,
+            focus,
+            fallback_safari_pid,
+            modifier_mask,
+        } = self
+        {
+            return Self::Pointer {
+                target,
+                focus,
+                fallback_safari_pid,
+            }
+            .resolve_with(action, current, is_focused, frontmost_safari_pid)
+            .map(|resolved| resolved.with_modifier_mask(modifier_mask));
+        }
         let Self::Pointer {
             target,
             focus,
@@ -203,6 +218,7 @@ fn needs_focus(action: &Action) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openlogi_core::config::KeyModifiers;
 
     const BROWSER: PointerTarget = PointerTarget::Window {
         process_id: 41,
@@ -242,6 +258,30 @@ mod tests {
         assert_eq!(
             selection.press(ButtonId::Forward),
             press(PointerTarget::Desktop, FocusBinding::Shared)
+        );
+    }
+
+    #[test]
+    fn pointer_resolution_keeps_the_press_time_modifier_layer() {
+        let target = ActionDispatchTarget::for_pointer(
+            Some(press(PointerTarget::Desktop, FocusBinding::Shared)),
+            || None,
+        )
+        .with_modifier_mask(KeyModifiers {
+            control: true,
+            ..KeyModifiers::default()
+        });
+        assert_eq!(
+            target.resolve_with(
+                &Action::ScrollDown,
+                || PointerTarget::Desktop,
+                |_| true,
+                || None,
+            ),
+            Some(ActionDispatchTarget::ModifiedKeyboard(KeyModifiers {
+                control: true,
+                ..KeyModifiers::default()
+            }))
         );
     }
 

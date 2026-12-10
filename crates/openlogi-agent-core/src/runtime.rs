@@ -10,12 +10,13 @@ pub mod hook;
 mod pointer;
 pub mod scroll;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
 use openlogi_core::binding::{Action, Binding, ButtonId, Effect};
+use openlogi_core::config::{KeyModifiers, MouseModifier};
 use tracing::{debug, info, warn};
 
 use self::button::{
@@ -31,6 +32,71 @@ use crate::hardware::{
 use crate::pointer_speed::{PrecisionPress, Restore, ShiftRestore, SpeedPlace, SpeedWrite};
 use crate::{DpiCycleState, DpiCycles, PointerSpeeds};
 use openlogi_hid::{DeviceRoute, Dpi};
+
+/// Resolve a mouse button's modifier layer at press time. Both OS-hook and
+/// HID++ capture call this so they agree on the chosen action.
+pub(crate) fn modifier_binding_for(
+    bindings: &BTreeMap<MouseModifier, BTreeMap<ButtonId, Action>>,
+    button: ButtonId,
+    modifiers: KeyModifiers,
+) -> Option<(MouseModifier, Binding)> {
+    [
+        (MouseModifier::Command, modifiers.command),
+        (MouseModifier::Control, modifiers.control),
+        (MouseModifier::Option, modifiers.option),
+        (MouseModifier::Shift, modifiers.shift),
+    ]
+    .into_iter()
+    .filter(|(modifier, held)| *held && modifier.supported_on_host())
+    .find_map(|(modifier, _)| {
+        bindings
+            .get(&modifier)
+            .and_then(|map| map.get(&button))
+            .cloned()
+            .map(|action| (modifier, Binding::Single(action)))
+    })
+}
+
+/// Keyboard state lookup shared by OS-hook and HID++ input producers.
+pub(crate) trait ModifierReader: Send + Sync {
+    fn read(&self) -> KeyModifiers;
+}
+
+pub(crate) struct LiveModifierReader;
+
+impl ModifierReader for LiveModifierReader {
+    fn read(&self) -> KeyModifiers {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            openlogi_hook::current_modifiers()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            KeyModifiers::default()
+        }
+    }
+}
+
+/// Physical keyboard modifiers when a mouse button arrives.
+#[must_use]
+pub(crate) fn mouse_modifiers_from(reader: &dyn ModifierReader) -> KeyModifiers {
+    #[cfg(target_os = "windows")]
+    {
+        openlogi_inject::physical_mouse_modifiers(reader.read())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // macOS does not expose the hardware-only modifier edges available to
+        // the Windows hook, so subtract OpenLogi's own posted holds here.
+        let mut physical = reader.read();
+        let synthetic = openlogi_inject::synthetic_modifiers();
+        physical.shift &= !synthetic.shift;
+        physical.control &= !synthetic.control;
+        physical.option &= !synthetic.option;
+        physical.command &= !synthetic.command;
+        physical
+    }
+}
 
 /// Wait for a runtime worker's next command, or until its earliest deadline.
 ///
@@ -119,9 +185,49 @@ pub(crate) enum ActionDispatchTarget {
         focus: FocusBinding,
         fallback_safari_pid: Option<i32>,
     },
+    /// A modifier layer selected this action at press time.
+    ModifiedKeyboard(KeyModifiers),
+    /// A modifier layer selected Safari navigation at press time.
+    ModifiedSafariProcess(i32, KeyModifiers),
+    /// A pointer-selected modifier layer; focus admission still applies.
+    ModifiedPointer {
+        target: openlogi_hook::PointerTarget,
+        focus: FocusBinding,
+        fallback_safari_pid: Option<i32>,
+        modifier_mask: KeyModifiers,
+    },
 }
 
 impl ActionDispatchTarget {
+    fn with_modifier_mask(self, modifier_mask: KeyModifiers) -> Self {
+        match self {
+            Self::Keyboard => Self::ModifiedKeyboard(modifier_mask),
+            Self::SafariProcess(pid) => Self::ModifiedSafariProcess(pid, modifier_mask),
+            Self::Pointer {
+                target,
+                focus,
+                fallback_safari_pid,
+            } => Self::ModifiedPointer {
+                target,
+                focus,
+                fallback_safari_pid,
+                modifier_mask,
+            },
+            Self::ModifiedKeyboard(..)
+            | Self::ModifiedSafariProcess(..)
+            | Self::ModifiedPointer { .. } => self,
+        }
+    }
+
+    fn modifier_mask(self) -> Option<KeyModifiers> {
+        match self {
+            Self::ModifiedKeyboard(modifier_mask)
+            | Self::ModifiedSafariProcess(_, modifier_mask)
+            | Self::ModifiedPointer { modifier_mask, .. } => Some(modifier_mask),
+            _ => None,
+        }
+    }
+
     fn capture() -> Self {
         Self::for_pointer(None, openlogi_hook::frontmost_safari_pid)
     }
@@ -550,7 +656,12 @@ impl ActionExecutor {
                         action,
                         target,
                         openlogi_inject::ax_navigate_browser,
-                        || openlogi_inject::execute(action),
+                        || {
+                            openlogi_inject::execute_with_modifier_mask(
+                                action,
+                                target.modifier_mask(),
+                            );
+                        },
                     ) {
                         browser_nav_debounce_commit(reservation);
                     } else {
@@ -562,7 +673,7 @@ impl ActionExecutor {
                 None
             }
             other => {
-                openlogi_inject::execute(other);
+                openlogi_inject::execute_with_modifier_mask(other, target.modifier_mask());
                 None
             }
         };
@@ -809,7 +920,11 @@ impl ButtonEventHandler {
             self.held_dpi.start(&self.executor, press, device_key);
             return;
         }
-        if !self.held.start(press, action) {
+        // A modifier-layer click is a tap, so its output can be isolated from
+        // the triggering key. Explicit hold actions keep their hold lifetime.
+        let modifier_click =
+            target.modifier_mask().is_some() && matches!(action.effect(), Effect::Click(_));
+        if modifier_click || !self.held.start(press, action) {
             self.executor.dispatch_to(action, device_key, target);
         }
     }
@@ -965,12 +1080,15 @@ impl ActionDispatcher {
         button: ButtonId,
         binding: Option<&Binding>,
         pointer: Option<PointerPress>,
+        modifier_mask: Option<KeyModifiers>,
     ) -> Option<PressToken> {
+        let target =
+            ActionDispatchTarget::for_pointer(pointer, openlogi_hook::frontmost_safari_pid);
         self.buttons.try_hidpp_down(
             session,
             button,
             binding,
-            ActionDispatchTarget::for_pointer(pointer, openlogi_hook::frontmost_safari_pid),
+            modifier_mask.map_or(target, |mask| target.with_modifier_mask(mask)),
         )
     }
 
@@ -987,12 +1105,15 @@ impl ActionDispatcher {
         button: ButtonId,
         binding: Option<&Binding>,
         pointer: Option<PointerPress>,
+        modifier_mask: Option<KeyModifiers>,
     ) {
+        let target =
+            ActionDispatchTarget::for_pointer(pointer, openlogi_hook::frontmost_safari_pid);
         self.buttons.try_hidpp_pulse(
             session,
             button,
             binding,
-            ActionDispatchTarget::for_pointer(pointer, openlogi_hook::frontmost_safari_pid),
+            modifier_mask.map_or(target, |mask| target.with_modifier_mask(mask)),
         );
     }
 
@@ -1097,18 +1218,19 @@ fn dispatch_browser_navigation(
     keyboard: impl FnOnce(),
 ) -> bool {
     match target {
-        ActionDispatchTarget::SafariProcess(pid) => {
+        ActionDispatchTarget::SafariProcess(pid)
+        | ActionDispatchTarget::ModifiedSafariProcess(pid, _) => {
             let navigated = ax_navigate(pid, matches!(action, Action::BrowserForward));
             if !navigated {
                 info!(pid, action = %action.label(), "captured Safari navigation unavailable — keyboard fallback suppressed");
             }
             navigated
         }
-        ActionDispatchTarget::Keyboard => {
+        ActionDispatchTarget::Keyboard | ActionDispatchTarget::ModifiedKeyboard(_) => {
             keyboard();
             true
         }
-        ActionDispatchTarget::Pointer { .. } => {
+        ActionDispatchTarget::Pointer { .. } | ActionDispatchTarget::ModifiedPointer { .. } => {
             unreachable!("pointer targets resolve before navigation")
         }
     }
@@ -1121,6 +1243,82 @@ mod tests {
     use openlogi_core::binding::MouseButton;
 
     use super::*;
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn modifier_binding_selects_matching_button_and_command_precedence() {
+        let bindings = BTreeMap::from([
+            (
+                MouseModifier::Control,
+                BTreeMap::from([(ButtonId::Back, Action::ScrollDown)]),
+            ),
+            (
+                MouseModifier::Command,
+                BTreeMap::from([(ButtonId::Back, Action::ScrollUp)]),
+            ),
+            (
+                MouseModifier::Shift,
+                BTreeMap::from([(ButtonId::Back, Action::Copy)]),
+            ),
+            (
+                MouseModifier::Option,
+                BTreeMap::from([(ButtonId::Back, Action::Paste)]),
+            ),
+        ]);
+        assert_eq!(
+            modifier_binding_for(
+                &bindings,
+                ButtonId::Back,
+                KeyModifiers {
+                    control: true,
+                    ..KeyModifiers::default()
+                }
+            ),
+            Some((MouseModifier::Control, Binding::Single(Action::ScrollDown)))
+        );
+        assert_eq!(
+            modifier_binding_for(&bindings, ButtonId::Back, KeyModifiers::default()),
+            None
+        );
+        assert_eq!(
+            modifier_binding_for(
+                &bindings,
+                ButtonId::Forward,
+                KeyModifiers {
+                    command: true,
+                    ..KeyModifiers::default()
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            modifier_binding_for(
+                &bindings,
+                ButtonId::Back,
+                KeyModifiers {
+                    control: true,
+                    command: true,
+                    ..KeyModifiers::default()
+                }
+            ),
+            if cfg!(target_os = "macos") {
+                Some((MouseModifier::Command, Binding::Single(Action::ScrollUp)))
+            } else {
+                Some((MouseModifier::Control, Binding::Single(Action::ScrollDown)))
+            }
+        );
+        assert_eq!(
+            modifier_binding_for(
+                &bindings,
+                ButtonId::Back,
+                KeyModifiers {
+                    option: true,
+                    ..KeyModifiers::default()
+                }
+            ),
+            Some((MouseModifier::Option, Binding::Single(Action::Paste)))
+        );
+    }
 
     static BROWSER_NAV_TEST_LOCK: Mutex<()> = Mutex::new(());
 

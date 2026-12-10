@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use openlogi_core::binding::{
     Action, Binding, ButtonId, GestureDirection, SwipeAccumulator, default_binding,
 };
-use openlogi_core::config::KeyTrigger;
+use openlogi_core::config::{KeyTrigger, MouseModifier};
 use openlogi_hid::DeviceRoute;
 use openlogi_hook::{
     EventDevice, EventDisposition, Hook, HookEvent, KeyEvent, MouseEvent, source_is_remappable,
@@ -40,6 +40,8 @@ pub(crate) use diverted::DivertedButtons;
 pub struct HookMaps {
     /// Per-button immediate or threshold binding — the non-gesture dispatch path.
     pub bindings: BTreeMap<ButtonId, Binding>,
+    /// The selected device's mouse actions by held keyboard modifier.
+    pub modifier_bindings: BTreeMap<MouseModifier, BTreeMap<ButtonId, Action>>,
     /// Per-direction maps for the OS-hook gesture buttons (Middle/Back/Forward in
     /// gesture mode), so a hold+swipe resolves to a bound action. HID++
     /// gesture sources use the gesture watcher's separate map instead.
@@ -482,6 +484,34 @@ fn handle_button(
     dispatcher: &ActionDispatcher,
     capture_safari_pid: impl FnOnce() -> Option<i32>,
 ) -> EventDisposition {
+    handle_button_with_reader(
+        id,
+        pressed,
+        device,
+        invalidated_sources,
+        hooks,
+        dispatcher,
+        ButtonLookups {
+            modifiers: &super::LiveModifierReader,
+            safari_pid: capture_safari_pid,
+        },
+    )
+}
+
+struct ButtonLookups<'a, F> {
+    modifiers: &'a dyn super::ModifierReader,
+    safari_pid: F,
+}
+
+fn handle_button_with_reader<F: FnOnce() -> Option<i32>>(
+    id: ButtonId,
+    pressed: bool,
+    device: Option<&EventDevice>,
+    invalidated_sources: &[EventDevice],
+    hooks: &SharedHookMaps,
+    dispatcher: &ActionDispatcher,
+    lookups: ButtonLookups<'_, F>,
+) -> EventDisposition {
     // Primary L/R always pass through (suppressing them would brick the mouse).
     if !id.is_os_hook_button() {
         return EventDisposition::PassThrough;
@@ -512,26 +542,37 @@ fn handle_button(
     }
     // `try_read` only: a blocking read on the tap thread freezes every pointer
     // event while a config rebuild holds the write lock. Fail open if unavailable.
-    let (binding, is_gesture, pointer, diverted) =
-        hooks.try_read().map_or((None, false, None, None), |maps| {
-            let (binding, is_gesture) = maps.press_binding(id);
-            (
-                binding,
-                is_gesture,
-                maps.pointer_press(id),
-                maps.diverted_press(id, device),
-            )
-        });
+    let (binding, is_gesture, pointer, diverted, modifier_mask) =
+        hooks
+            .try_read()
+            .map_or((None, false, None, None, None), |maps| {
+                let (binding, is_gesture) = maps.press_binding(id);
+                let modifiers = super::mouse_modifiers_from(lookups.modifiers);
+                let modifier_binding =
+                    super::modifier_binding_for(&maps.modifier_bindings, id, modifiers);
+                let modified = modifier_binding.is_some();
+                let (binding, is_gesture) = modifier_binding
+                    .as_ref()
+                    .map_or((binding, is_gesture), |(_, override_binding)| {
+                        (Some(override_binding.clone()), false)
+                    });
+                (
+                    binding,
+                    is_gesture,
+                    if modified {
+                        maps.pointer.as_ref().map(PointerSelection::unscoped_press)
+                    } else {
+                        maps.pointer_press(id)
+                    },
+                    maps.diverted_press(id, device),
+                    modifier_binding.map(|_| modifiers),
+                )
+            });
+    let target = ActionDispatchTarget::for_pointer(pointer, lookups.safari_pid);
+    let target = modifier_mask.map_or(target, |mask| target.with_modifier_mask(mask));
     let phase = match diverted {
         Some(diverted) => PressPhase::Diverted(diverted),
-        None => start_press(
-            id,
-            device,
-            binding,
-            is_gesture,
-            ActionDispatchTarget::for_pointer(pointer, capture_safari_pid),
-            dispatcher,
-        ),
+        None => start_press(id, device, binding, is_gesture, target, dispatcher),
     };
     let disposition = phase.disposition();
     // A lifecycle the runtime accepted for this press replaces a lost one on
@@ -579,7 +620,7 @@ fn start_press(
         }
     }
     let accepted = binding.and_then(|binding| {
-        (!binding_is_native_click(id, &binding))
+        (target.modifier_mask().is_some() || !binding_is_native_click(id, &binding))
             .then(|| dispatcher.try_hook_button_down(device, id, Some(&binding), target))
             .flatten()
     });

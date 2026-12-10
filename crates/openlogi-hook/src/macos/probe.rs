@@ -80,6 +80,12 @@ impl Probe {
     }
 }
 
+pub(crate) fn current_modifiers() -> KeyModifiers {
+    modifiers(CGEventSource::flags_state(
+        CGEventSourceStateID::HIDSystemState,
+    ))
+}
+
 fn modifiers(flags: CGEventFlags) -> KeyModifiers {
     KeyModifiers {
         shift: flags.contains(CGEventFlags::MaskShift),
