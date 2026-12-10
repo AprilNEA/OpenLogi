@@ -64,13 +64,25 @@ impl CameraDebouncer {
 #[cfg(target_os = "macos")]
 #[must_use]
 pub fn spawn(period: Duration) -> mpsc::UnboundedReceiver<bool> {
+    spawn_with_probe(period, camera_in_use)
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_with_probe(
+    period: Duration,
+    mut probe: impl FnMut() -> Result<bool, i32> + Send + 'static,
+) -> mpsc::UnboundedReceiver<bool> {
     let (tx, rx) = mpsc::unbounded_channel();
     let spawn_result = thread::Builder::new()
         .name("openlogi-camera-watcher".into())
         .spawn(move || {
             let mut debouncer = CameraDebouncer::default();
             loop {
-                match camera_in_use() {
+                // CoreMediaIO autoreleases internal Objective-C temporaries during
+                // `CMIOObjectGetPropertyData`. This watcher runs on a bare
+                // `std::thread` with no run loop, so bracket each poll in an
+                // explicit pool to drain them before the next iteration.
+                match objc2::rc::autoreleasepool(|_| probe()) {
                     Ok(active) => {
                         if let Some(active) = debouncer.observe(active) {
                             info!(active, "camera usage state changed");
@@ -296,5 +308,129 @@ mod tests {
         debouncer.retain_last_state_after_probe_error();
         assert_eq!(debouncer.observe(false), None);
         assert_eq!(debouncer.observe(false), Some(false));
+    }
+}
+
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+mod macos_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc as std_mpsc;
+    use std::time::Duration;
+
+    use objc2::rc::Retained;
+    use objc2::runtime::NSObject;
+    use objc2::{AnyThread, define_class, msg_send};
+
+    use super::spawn_with_probe;
+
+    struct DropCounter(Arc<AtomicUsize>);
+
+    impl Drop for DropCounter {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "defining an NSObject test probe requires objc2::define_class! and msg_send!"
+    )]
+    mod probe_object {
+        use super::{AnyThread, DropCounter, NSObject, Retained, define_class, msg_send};
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+
+        define_class!(
+            // SAFETY: `NSObject` has no subclassing requirements and
+            // `AutoreleaseProbe` does not implement `Drop`; objc2 drops its
+            // `DropCounter` ivar during `dealloc` when the autorelease pool
+            // drains.
+            #[unsafe(super(NSObject))]
+            #[name = "OLCameraWatcherAutoreleaseProbe"]
+            #[ivars = DropCounter]
+            pub(super) struct AutoreleaseProbe;
+        );
+
+        impl AutoreleaseProbe {
+            pub(super) fn autorelease_into_ambient_pool(dropped: Arc<AtomicUsize>) {
+                let this = Self::alloc().set_ivars(DropCounter(dropped));
+                // SAFETY: `init` initializes the freshly allocated `NSObject`
+                // subclass and returns it (objc2's two-phase construction).
+                let object: Retained<Self> = unsafe { msg_send![super(this), init] };
+                let _ = Retained::autorelease_return(object);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn watcher_drains_autorelease_pool_after_each_poll() {
+        const RECV_TIMEOUT: Duration = Duration::from_secs(2);
+
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let probe_dropped = Arc::clone(&dropped);
+        let (resume_tx, resume_rx) = std_mpsc::channel();
+        let (exit_tx, exit_rx) = std_mpsc::channel();
+        let mut step = 0_u8;
+
+        let mut rx = spawn_with_probe(Duration::ZERO, move || {
+            let current = step;
+            step = step.saturating_add(1);
+            match current {
+                0 => {
+                    probe_object::AutoreleaseProbe::autorelease_into_ambient_pool(Arc::clone(
+                        &probe_dropped,
+                    ));
+                    Ok(true)
+                }
+                1 => {
+                    let _ = resume_rx.recv();
+                    probe_object::AutoreleaseProbe::autorelease_into_ambient_pool(Arc::clone(
+                        &probe_dropped,
+                    ));
+                    Err(-1)
+                }
+                2 | 3 => {
+                    probe_object::AutoreleaseProbe::autorelease_into_ambient_pool(Arc::clone(
+                        &probe_dropped,
+                    ));
+                    Ok(false)
+                }
+                _ => {
+                    let _ = exit_rx.recv();
+                    Ok(true)
+                }
+            }
+        });
+
+        // Poll 0 emits immediately; poll 1 then blocks on `resume_rx`, keeping
+        // the watcher thread alive so any drain must come from a per-poll pool
+        // rather than thread exit.
+        let active = tokio::time::timeout(RECV_TIMEOUT, rx.recv())
+            .await
+            .expect("timed out waiting for initial active camera event");
+        assert_eq!(active, Some(true));
+        assert_eq!(
+            dropped.load(Ordering::Acquire),
+            1,
+            "autoreleased object from poll 0 must drain before the next poll"
+        );
+
+        // Release poll 1 (Err) followed by polls 2 and 3 (two consecutive false
+        // samples so the debouncer emits false); poll 4 blocks on `exit_rx`.
+        resume_tx.send(()).expect("watcher thread exited early");
+        let inactive = tokio::time::timeout(RECV_TIMEOUT, rx.recv())
+            .await
+            .expect("timed out waiting for debounced inactive camera event");
+        assert_eq!(inactive, Some(false));
+        assert_eq!(
+            dropped.load(Ordering::Acquire),
+            4,
+            "autoreleased objects from Ok and Err polls must all drain"
+        );
+
+        drop(rx);
+        let _ = exit_tx.send(());
     }
 }

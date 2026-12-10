@@ -6048,6 +6048,7 @@ dependencies = [
  "futures-lite",
  "gethostname",
  "image",
+ "objc2 0.6.4",
  "openlogi-core",
  "openlogi-device",
  "openlogi-device-registry",
