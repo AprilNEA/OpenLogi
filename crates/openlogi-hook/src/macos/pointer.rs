@@ -1,8 +1,7 @@
 //! Off-tap WindowServer hit testing and read-only AX focused-window validation.
 
 use std::ptr::NonNull;
-use std::sync::LazyLock;
-use std::sync::mpsc;
+use std::sync::{LazyLock, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 use dispatch2::DispatchQueue;
@@ -40,13 +39,19 @@ fn number(info: &Dictionary, key: &CFString) -> Option<CFRetained<CFNumber>> {
 /// Dock and WindowManager draw Mission Control, App Exposé and Stage Manager.
 const SYSTEM_OVERLAY_OWNERS: [&str; 2] = ["com.apple.dock", "com.apple.WindowManager"];
 
-fn target(info: &Dictionary, owner: Option<&ForegroundApp>) -> Option<PointerTarget> {
-    // SAFETY: immutable Core Graphics string constant.
-    let layer = number(info, unsafe { kCGWindowLayer })?.as_i32()?;
-    // SAFETY: immutable Core Graphics string constant.
-    let window_id = number(info, unsafe { kCGWindowNumber }).and_then(|n| n.as_i64());
-    classify(layer, owner, owner_pid(info), window_id)
+/// The previous lookup's window, keyed with its layer and owning PID so a
+/// recycled window number or layer change cannot inherit stale metadata.
+struct Resolved {
+    window_id: u32,
+    layer: i32,
+    process_id: Option<i32>,
+    context: PointerContext,
 }
+
+/// Pointer motion within one window repeats the same lookup; this skips
+/// `NSRunningApplication` and ObjC string copies until the hovered window
+/// changes.
+static LAST_RESOLVED: Mutex<Option<Resolved>> = Mutex::new(None);
 
 fn classify(
     layer: i32,
@@ -113,13 +118,35 @@ pub(crate) fn pointer_context() -> Option<PointerContext> {
     // SAFETY: CGWindowListCopyWindowInfo returns an array of CF dictionaries.
     let windows = unsafe { CFRetained::cast_unchecked::<CFArray<CFType>>(windows) };
     let info = dictionary(windows.into_iter().next()?)?;
-    let owner = owner_pid(&info).and_then(owner_app);
-    let target = target(&info, owner.as_ref())?;
+    // SAFETY: immutable Core Graphics string constant.
+    let layer = number(&info, unsafe { kCGWindowLayer })?.as_i32()?;
+    // SAFETY: immutable Core Graphics string constant.
+    let reported_window_id = number(&info, unsafe { kCGWindowNumber }).and_then(|n| n.as_i64());
+    let process_id = owner_pid(&info);
+    if let Some(last) = LAST_RESOLVED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        && last.window_id == window_id
+        && last.layer == layer
+        && last.process_id == process_id
+    {
+        return Some(last.context.clone());
+    }
+    let owner = process_id.and_then(owner_app);
+    let target = classify(layer, owner.as_ref(), process_id, reported_window_id)?;
     let app = match target {
         PointerTarget::Window { .. } => Some(owner?),
         _ => None,
     };
-    Some(PointerContext { app, target })
+    let context = PointerContext { app, target };
+    *LAST_RESOLVED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Resolved {
+        window_id,
+        layer,
+        process_id,
+        context: context.clone(),
+    });
+    Some(context)
 }
 
 // No public API joins AXUIElement and CGWindowID. This long-lived private SPI

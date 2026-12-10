@@ -1,26 +1,23 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind, LockKey};
 use openlogi_ipc::testing::in_memory_agent;
 use openlogi_ipc::{
-    AgentRequest, AgentResponse, LockKeyChange, Notice, NoticeKind, RingObservation,
+    AgentRequest, AgentResponse, BacklightObservation, LockKeyChange, Notice, NoticeKind,
+    RingObservation,
 };
 
 use super::*;
 
-/// A client nobody serves: all a phase transition needs to stand for "an agent
-/// answered", because an observe call is only sent once it is polled.
-fn unserved_client() -> AgentClient {
-    let (transport, _server) = tarpc::transport::channel::unbounded();
-    AgentClient::new(tarpc::client::Config::default(), transport).spawn()
-}
-
 #[test]
 fn the_first_failed_attempt_only_arms_the_give_up_clock() {
-    let mut link = ObservationLink::<RingObservation>::default();
+    let mut phase = ConnectionPhase::default();
     let now = Instant::now();
-    assert!(!link.connect_failed(now));
+    assert!(!phase.connect_failed(now));
     assert!(matches!(
-        link,
-        ObservationLink::Reconnecting {
+        phase,
+        ConnectionPhase::Reconnecting {
             unreachable_since: Some(armed)
         } if armed == now
     ));
@@ -29,16 +26,16 @@ fn the_first_failed_attempt_only_arms_the_give_up_clock() {
 #[test]
 fn an_agent_that_stays_away_past_the_deadline_ends_the_overlay() {
     let start = Instant::now();
-    let mut link = ObservationLink::<RingObservation>::default();
-    assert!(!link.connect_failed(start));
-    assert!(!link.connect_failed(start + GIVE_UP_AFTER / 2));
-    assert!(link.connect_failed(start + GIVE_UP_AFTER));
+    let mut phase = ConnectionPhase::default();
+    assert!(!phase.connect_failed(start));
+    assert!(!phase.connect_failed(start + GIVE_UP_AFTER / 2));
+    assert!(phase.connect_failed(start + GIVE_UP_AFTER));
 }
 
-#[tokio::test]
-async fn an_agent_that_keeps_coming_back_never_accumulates_its_way_to_an_exit() {
+#[test]
+fn an_agent_that_keeps_coming_back_never_accumulates_its_way_to_an_exit() {
     let start = Instant::now();
-    let mut link = ObservationLink::<RingObservation>::default();
+    let mut phase = ConnectionPhase::default();
     // Each round the agent is gone for half the deadline, then answers —
     // which moves the clock out of the reconnecting phase. Five rounds is
     // two and a half deadlines in total, so a version that kept the clock
@@ -46,11 +43,11 @@ async fn an_agent_that_keeps_coming_back_never_accumulates_its_way_to_an_exit() 
     for round in 1..=5 {
         let gone = start + (GIVE_UP_AFTER / 2) * round;
         assert!(
-            !link.connect_failed(gone),
+            !phase.connect_failed(gone),
             "a reachable agent must not inherit the previous outage's clock"
         );
-        link.connected(Observer::action_ring(unserved_client()));
-        link.disconnected();
+        phase.connected(u64::from(round));
+        phase.disconnected();
     }
 }
 
@@ -133,7 +130,8 @@ async fn newer_activation_supersedes_a_stalled_terminal_request() {
         async move {
             send_commands_with(
                 &mut rx,
-                || Box::pin(async { Some(()) }),
+                |_| Box::pin(async { Some((1, ())) }),
+                |_| {},
                 move |(), command| {
                     let stale_started = std::sync::Arc::clone(&stale_started);
                     let replacement_sent = std::sync::Arc::clone(&replacement_sent);
@@ -180,7 +178,8 @@ async fn stalled_hover_stops_when_the_command_channel_closes() {
         async move {
             send_commands_with(
                 &mut rx,
-                || Box::pin(async { Some(()) }),
+                |_| Box::pin(async { Some((1, ())) }),
+                |_| {},
                 move |(), _| {
                     let request_started = std::sync::Arc::clone(&request_started);
                     Box::pin(async move {
@@ -293,16 +292,24 @@ async fn losing_the_agent_clears_the_notices_it_was_showing() {
     };
     let mut hang_up = Some(hang_up);
     let mut shown = Vec::new();
-    let observing = observe(connect, NOTICES, |observed: NoticeObservation| {
-        shown.push(observed.notices.len());
-        // The agent goes away once its notice is on screen.
-        if let Some(hang_up) = hang_up.take() {
-            let _ = hang_up.send(());
-        }
-        !observed.notices.is_empty()
-    });
+    let (link_tx, disconnect_rx, link) = shared_link();
+    let running = async {
+        tokio::join!(
+            drive_connection(connect, link_tx, disconnect_rx, |because| {
+                panic!("unexpected give-up: {because}")
+            }),
+            observe(link, NOTICES, |observed: NoticeObservation| {
+                shown.push(observed.notices.len());
+                // The agent goes away once its notice is on screen.
+                if let Some(hang_up) = hang_up.take() {
+                    let _ = hang_up.send(());
+                }
+                !observed.notices.is_empty()
+            }),
+        );
+    };
 
-    tokio::time::timeout(Duration::from_secs(5), observing)
+    tokio::time::timeout(Duration::from_secs(5), running)
         .await
         .expect("a lost agent's notices are cleared");
     assert_eq!(shown, [1, 0]);
@@ -351,17 +358,272 @@ async fn losing_the_agent_hides_the_lock_key_indicator() {
     };
     let mut hang_up = Some(hang_up);
     let mut shown = Vec::new();
-    let observing = observe(connect, LOCK_KEYS, |observed: LockKeyObservation| {
-        shown.push(observed.shown);
-        // The agent goes away once its indicator is on screen.
-        if let Some(hang_up) = hang_up.take() {
-            let _ = hang_up.send(());
-        }
-        observed.shown.is_some()
-    });
+    let (link_tx, disconnect_rx, link) = shared_link();
+    let running = async {
+        tokio::join!(
+            drive_connection(connect, link_tx, disconnect_rx, |because| {
+                panic!("unexpected give-up: {because}")
+            }),
+            observe(link, LOCK_KEYS, |observed: LockKeyObservation| {
+                shown.push(observed.shown);
+                // The agent goes away once its indicator is on screen.
+                if let Some(hang_up) = hang_up.take() {
+                    let _ = hang_up.send(());
+                }
+                observed.shown.is_some()
+            }),
+        );
+    };
 
-    tokio::time::timeout(Duration::from_secs(5), observing)
+    tokio::time::timeout(Duration::from_secs(5), running)
         .await
         .expect("a lost agent's indicator is hidden");
     assert_eq!(shown, [Some(caps_lock_on), None]);
+}
+
+fn multiplexed_test_agent(
+    disconnect: tokio::sync::oneshot::Receiver<()>,
+    activations: Arc<AtomicUsize>,
+) -> AgentClient {
+    in_memory_agent(
+        move |request| {
+            let activations = Arc::clone(&activations);
+            Box::pin(async move {
+                match request {
+                    AgentRequest::ObserveActionRing { since: 0 } => {
+                        Ok(AgentResponse::ObserveActionRing(RingObservation {
+                            generation: 1,
+                            invocation: None,
+                        }))
+                    }
+                    AgentRequest::ObserveBacklight { since: 0 } => {
+                        Ok(AgentResponse::ObserveBacklight(BacklightObservation {
+                            generation: 1,
+                            current_level: 3,
+                            levels: 7,
+                            visible: true,
+                        }))
+                    }
+                    AgentRequest::ObserveNotices { since: 0 } => {
+                        Ok(AgentResponse::ObserveNotices(low_battery_notice()))
+                    }
+                    AgentRequest::ObserveLockKeys { since: 0 } => {
+                        Ok(AgentResponse::ObserveLockKeys(LockKeyObservation {
+                            generation: 1,
+                            shown: Some(LockKeyChange {
+                                key: LockKey::CapsLock,
+                                engaged: true,
+                            }),
+                            language: None,
+                        }))
+                    }
+                    AgentRequest::ObserveActionRing { .. }
+                    | AgentRequest::ObserveBacklight { .. }
+                    | AgentRequest::ObserveNotices { .. }
+                    | AgentRequest::ObserveLockKeys { .. } => std::future::pending().await,
+                    AgentRequest::ActionRingActivate { .. } => {
+                        activations.fetch_add(1, Ordering::AcqRel);
+                        Ok(AgentResponse::ActionRingActivate(Ok(())))
+                    }
+                    other => panic!("unexpected overlay IPC request: {other:?}"),
+                }
+            })
+        },
+        async move {
+            let _ = disconnect.await;
+        },
+    )
+}
+
+async fn recv_with_timeout<T>(rx: &mut mpsc::UnboundedReceiver<T>, what: &str) -> T {
+    tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap_or_else(|_| panic!("{what} timed out"))
+        .unwrap_or_else(|| panic!("{what} channel closed"))
+}
+
+async fn wait_for_activations(activations: &AtomicUsize, target: usize) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while activations.load(Ordering::Acquire) < target {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("activation should reach the agent");
+}
+
+async fn assert_all_observers_delivered(
+    ring_rx: &mut mpsc::UnboundedReceiver<RingObservation>,
+    backlight_rx: &mut mpsc::UnboundedReceiver<BacklightObservation>,
+    notice_rx: &mut mpsc::UnboundedReceiver<NoticeObservation>,
+    lock_rx: &mut mpsc::UnboundedReceiver<LockKeyObservation>,
+    stage: &str,
+) {
+    let _ = recv_with_timeout(ring_rx, &format!("ring {stage}")).await;
+    assert!(
+        recv_with_timeout(backlight_rx, &format!("backlight {stage}"))
+            .await
+            .visible
+    );
+    assert_eq!(
+        recv_with_timeout(notice_rx, &format!("notice {stage}"))
+            .await
+            .notices
+            .len(),
+        1
+    );
+    assert!(
+        recv_with_timeout(lock_rx, &format!("lock-key {stage}"))
+            .await
+            .shown
+            .is_some()
+    );
+}
+
+async fn assert_timed_overlays_cleared(
+    backlight_rx: &mut mpsc::UnboundedReceiver<BacklightObservation>,
+    notice_rx: &mut mpsc::UnboundedReceiver<NoticeObservation>,
+    lock_rx: &mut mpsc::UnboundedReceiver<LockKeyObservation>,
+) {
+    assert!(
+        !recv_with_timeout(backlight_rx, "backlight lost")
+            .await
+            .visible
+    );
+    assert!(
+        recv_with_timeout(notice_rx, "notice lost")
+            .await
+            .notices
+            .is_empty()
+    );
+    assert!(
+        recv_with_timeout(lock_rx, "lock-key lost")
+            .await
+            .shown
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn all_observers_and_commands_share_a_single_agent_connection() {
+    let connect_calls = Arc::new(AtomicUsize::new(0));
+    let activations = Arc::new(AtomicUsize::new(0));
+    let (hang_up_first, first_gone) = tokio::sync::oneshot::channel();
+    let (hang_up_second, second_gone) = tokio::sync::oneshot::channel();
+    let mut queued_agents = std::collections::VecDeque::from([
+        multiplexed_test_agent(first_gone, Arc::clone(&activations)),
+        multiplexed_test_agent(second_gone, Arc::clone(&activations)),
+    ]);
+    let connect = {
+        let connect_calls = Arc::clone(&connect_calls);
+        move || {
+            let next = queued_agents.pop_front();
+            let connect_calls = Arc::clone(&connect_calls);
+            async move {
+                if let Some(client) = next {
+                    connect_calls.fetch_add(1, Ordering::AcqRel);
+                    Some(client)
+                } else {
+                    std::future::pending().await
+                }
+            }
+        }
+    };
+
+    let (link_tx, disconnect_rx, link) = shared_link();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let (ring_tx, mut ring_rx) = mpsc::unbounded_channel();
+    let (backlight_tx, mut backlight_rx) = mpsc::unbounded_channel();
+    let (notice_tx, mut notice_rx) = mpsc::unbounded_channel();
+    let (lock_tx, mut lock_rx) = mpsc::unbounded_channel();
+
+    let driver = tokio::spawn({
+        let ring_link = link.clone();
+        let backlight_link = link.clone();
+        let notice_link = link.clone();
+        let lock_link = link.clone();
+        async move {
+            tokio::join!(
+                drive_connection(connect, link_tx, disconnect_rx, |because| {
+                    panic!("unexpected give-up: {because}")
+                }),
+                observe(ring_link, RING, |r| ring_tx.send(r).is_ok()),
+                observe(backlight_link, BACKLIGHT, |b| backlight_tx.send(b).is_ok()),
+                observe(notice_link, NOTICES, |n| notice_tx.send(n).is_ok()),
+                observe(lock_link, LOCK_KEYS, |l| lock_tx.send(l).is_ok()),
+                send_commands(link, &mut cmd_rx),
+            );
+        }
+    });
+
+    // All four cells receive initial observations over ONE shared connection.
+    assert_all_observers_delivered(
+        &mut ring_rx,
+        &mut backlight_rx,
+        &mut notice_rx,
+        &mut lock_rx,
+        "initial",
+    )
+    .await;
+
+    // Sending a command reuses that already-connected channel with zero extra connect.
+    cmd_tx
+        .send(OverlayCommand::Activate {
+            session_id: 1,
+            slot: ActionRingSlot::Top,
+        })
+        .unwrap();
+    wait_for_activations(&activations, 1).await;
+    assert_eq!(
+        connect_calls.load(Ordering::Acquire),
+        1,
+        "all 4 observers and the command sender must share 1 connection"
+    );
+
+    // Disconnecting the first agent clears timed overlays and reconnects ONCE.
+    let _ = hang_up_first.send(());
+    assert_timed_overlays_cleared(&mut backlight_rx, &mut notice_rx, &mut lock_rx).await;
+
+    // Second connection delivers fresh observations to all observers and handles commands.
+    assert_all_observers_delivered(
+        &mut ring_rx,
+        &mut backlight_rx,
+        &mut notice_rx,
+        &mut lock_rx,
+        "reconnect",
+    )
+    .await;
+
+    cmd_tx
+        .send(OverlayCommand::Activate {
+            session_id: 2,
+            slot: ActionRingSlot::Right,
+        })
+        .unwrap();
+    wait_for_activations(&activations, 2).await;
+    assert_eq!(
+        connect_calls.load(Ordering::Acquire),
+        2,
+        "reconnect must open exactly 1 replacement connection for all 5 consumers"
+    );
+
+    driver.abort();
+    let _ = hang_up_second.send(());
+}
+
+#[tokio::test]
+async fn shared_connection_driver_exits_once_all_consumers_drop() {
+    let (link_tx, disconnect_rx, link) = shared_link();
+    let driver = tokio::spawn(drive_connection(
+        std::future::pending::<Option<AgentClient>>,
+        link_tx,
+        disconnect_rx,
+        |because| panic!("unexpected give-up: {because}"),
+    ));
+
+    drop(link);
+    tokio::time::timeout(Duration::from_secs(1), driver)
+        .await
+        .expect("driver should stop once all SharedLink handles drop")
+        .expect("driver must not panic");
 }

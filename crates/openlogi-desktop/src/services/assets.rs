@@ -272,7 +272,6 @@ impl AssetResolver {
 
     /// A resolver with no loaded index or cache roots, modelling the window
     /// before the asset catalog answers regardless of what is cached on disk.
-    #[cfg(test)]
     #[must_use]
     pub(crate) fn empty() -> Self {
         Self {
