@@ -748,11 +748,16 @@ async fn probe_extra_capabilities(
     // Older MX mice (notably MX Master 2S) expose the horizontal wheel as
     // Gestures2 gesture id 46 instead of the newer dedicated 0x2150
     // Thumbwheel feature. Inspect the descriptor table so a generic 0x6501
-    // touch device does not become a false-positive thumbwheel device.
+    // touch device does not become a false-positive thumbwheel device. Every
+    // thumb wheel setting needs the wheel diverted, so a gesture 46 the
+    // firmware does not let software divert is no thumb wheel to OpenLogi.
     if !caps.thumbwheel
         && let Some(feature) = device.get_feature::<Gestures2Feature>()
     {
-        caps.thumbwheel = feature.has_thumbwheel().await.unwrap_or(false);
+        caps.thumbwheel = feature
+            .thumbwheel()
+            .await
+            .is_ok_and(|gesture| gesture.is_some_and(|g| g.diversion_index.is_some()));
     }
     // Logi Options+ writes a keyboard's platform only when `0x4531` lets
     // software set it, so a keyboard that does not is offered no setting.
@@ -844,6 +849,7 @@ fn force_sensing_error_answer(error: Hidpp20Error) -> Result<bool, ()> {
 mod tests {
     use std::time::Duration;
 
+    use hidpp::feature::gestures2::THUMBWHEEL_GESTURE_ID;
     use hidpp::feature::{
         CreatableFeature as _, FeatureType, adc_measurement::AdcMeasurementFeature,
         battery_status::BatteryStatusFeature, battery_voltage::BatteryVoltageFeature,
@@ -1161,6 +1167,36 @@ mod tests {
             assert_eq!(caps.haptic_panel, fail_at.is_none());
             assert_eq!(caps.dpi_gestures, fail_at.is_none());
             assert_eq!(caps.virtual_thumbwheel, fail_at.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn gestures2_thumb_wheel_counts_only_when_it_can_be_diverted() {
+        // MX Master (b01e) lists gesture 46 without the divertable bit (0x02).
+        for (flags, supported) in [(0x83_u8, true), (0x81, false)] {
+            let (raw, _) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+                let mut response = vec![0; 20];
+                response[..4].copy_from_slice(&request[..4]);
+                response[0] = 0x11;
+                let features = [0x0001_u16, 0x6501];
+                match (request[2], request[3] >> 4) {
+                    (0, 1) => response[4] = 4,
+                    (0, 0) => response[4] = 1,
+                    (1, 0) => response[4] = 2,
+                    (1, 1) => response[4..6]
+                        .copy_from_slice(&features[usize::from(request[4]) - 1].to_be_bytes()),
+                    (2, 0) => {
+                        response[4..6].copy_from_slice(&[flags, THUMBWHEEL_GESTURE_ID]);
+                        response[6] = 0x01;
+                    }
+                    _ => panic!("unexpected capability request: {request:02x?}"),
+                }
+                Some(response)
+            });
+            let channel = scripted_channel(raw).await;
+            let probe = probe_features(&channel, 0xff, None, None).await.0;
+            let caps = probe.capabilities().unwrap();
+            assert_eq!(caps.thumbwheel, supported, "flags {flags:02x}");
         }
     }
 
