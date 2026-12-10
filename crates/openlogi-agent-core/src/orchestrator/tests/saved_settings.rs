@@ -17,7 +17,8 @@ use tokio::sync::Mutex;
 use super::*;
 use crate::orchestrator::{ConfigReload, DeviceSettings, RoutedDevice, SettingError};
 use crate::receiver_access::ExclusiveAccessReason;
-use crate::test_support::{UNIT, publish_dpi_mouse, reporting_unit};
+use crate::test_support::{UNIT, publish_dpi_mouse, publish_smartshift_wheel, reporting_unit};
+use openlogi_core::config::DeviceEditError;
 
 const KEY: &str = "unit:12345678";
 
@@ -28,6 +29,8 @@ struct Reload {
     orchestrator: Arc<Mutex<Orchestrator>>,
     path: PathBuf,
     count: Arc<AtomicUsize>,
+    /// How many of those reloads left the presses in flight be.
+    narrow: Arc<AtomicUsize>,
 }
 
 impl ConfigReload for Reload {
@@ -39,12 +42,18 @@ impl ConfigReload for Reload {
         self.count.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
+
+    async fn reload_device_config_file(&self) -> Result<(), ConfigReloadError> {
+        self.narrow.fetch_add(1, Ordering::SeqCst);
+        self.reload_config_file().await
+    }
 }
 
 struct Agent {
     orchestrator: Arc<Mutex<Orchestrator>>,
     settings: DeviceSettings<Reload>,
     reloads: Arc<AtomicUsize>,
+    narrow: Arc<AtomicUsize>,
     route: DeviceRoute,
     /// The mouse, as a menu lists it.
     device: RoutedDevice,
@@ -75,10 +84,12 @@ impl Agent {
         let shared = orchestrator.shared();
         let orchestrator = Arc::new(Mutex::new(orchestrator));
         let reloads = Arc::new(AtomicUsize::new(0));
+        let narrow = Arc::new(AtomicUsize::new(0));
         let reload = Reload {
             orchestrator: Arc::clone(&orchestrator),
             path: path.to_path_buf(),
             count: Arc::clone(&reloads),
+            narrow: Arc::clone(&narrow),
         };
         let settings =
             DeviceSettings::new(Arc::clone(&orchestrator), shared, reload).saving_to(path.into());
@@ -86,6 +97,7 @@ impl Agent {
             orchestrator,
             settings,
             reloads,
+            narrow,
             device: RoutedDevice {
                 route: route.clone(),
                 unit: UNIT,
@@ -198,6 +210,277 @@ async fn a_file_changed_after_it_was_read_is_not_overwritten() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
     assert_eq!(agent.reloads.load(Ordering::SeqCst), 0);
     assert_eq!(agent.device_dpi().await, Dpi::new(1600));
+}
+
+/// Press the ToggleSmartShift action as the capture runtimes dispatch it and
+/// take the request the agent receives, as `Armed` does.
+async fn toggled_by_action(
+    agent: &Agent,
+    requests: &mut tokio::sync::mpsc::UnboundedReceiver<crate::runtime::ActionRequest>,
+    tx: &tokio::sync::mpsc::UnboundedSender<crate::runtime::ActionRequest>,
+) -> (crate::ToggleTarget, SmartShiftStatus) {
+    let shared = agent.shared().await;
+    crate::runtime::dispatch_for_test(
+        shared.device_access(),
+        Arc::clone(&shared.dpi_cycle),
+        tx.clone(),
+        &openlogi_core::binding::Action::ToggleSmartShift,
+        Some(KEY),
+    );
+    match tokio::time::timeout(std::time::Duration::from_secs(10), requests.recv()).await {
+        Ok(Some(crate::runtime::ActionRequest::SmartShiftToggled { target, status })) => {
+            (target, status)
+        }
+        other => panic!("the toggle sent no SmartShiftToggled request: {other:?}"),
+    }
+}
+
+/// The whole chain, in both directions: the action toggles the wheel, the
+/// request it sends saves the mode it set, and the reload that follows puts
+/// the orchestrator's view where a reconnect reapply reads it (#2738). The
+/// saved threshold is the wheel's, since none was saved, and the save reads
+/// nothing from the wheel.
+#[tokio::test]
+async fn a_toggle_action_saves_the_mode_it_set() {
+    for (wheel_mode, toggled) in [(1, SmartShiftMode::Ratchet), (2, SmartShiftMode::Free)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+        let agent = Agent::new(&path, true);
+        let wheel = publish_smartshift_wheel(
+            &agent.shared().await.channel_registry,
+            agent.route.clone(),
+            wheel_mode,
+        )
+        .await;
+        let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+
+        let (target, status) = toggled_by_action(&agent, &mut requests, &tx).await;
+        assert_eq!(status.mode, toggled);
+        assert_eq!((target.key.as_str(), target.unit), (KEY, UNIT));
+        agent
+            .settings
+            .save_toggled_smartshift(&target, status)
+            .await
+            .unwrap();
+
+        let saved: SmartShift = Config::load_from_path(&path)
+            .unwrap()
+            .smartshift(KEY)
+            .unwrap();
+        assert_eq!(saved.mode, WheelMode::from(toggled));
+        assert_eq!(u8::from(saved.auto_disengage), 20);
+        assert_eq!(*wheel.lock().unwrap(), toggled_wire(toggled));
+        assert_eq!(
+            agent
+                .orchestrator
+                .lock()
+                .await
+                .config
+                .smartshift(KEY)
+                .map(|w| w.mode),
+            Some(WheelMode::from(toggled))
+        );
+        assert_eq!(agent.reloads.load(Ordering::SeqCst), 1);
+        assert_eq!(agent.narrow.load(Ordering::SeqCst), 1);
+    }
+}
+
+/// The wheel's own encoding of a mode in the scripted device.
+fn toggled_wire(mode: SmartShiftMode) -> u8 {
+    match mode {
+        SmartShiftMode::Free => 1,
+        SmartShiftMode::Ratchet => 2,
+    }
+}
+
+/// Rapid presses settle in the order they were made, and saving each as the
+/// loop does leaves the last one.
+#[tokio::test]
+async fn rapid_toggles_save_in_order_and_the_last_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    let agent = Agent::new(&path, true);
+    let wheel = publish_smartshift_wheel(
+        &agent.shared().await.channel_registry,
+        agent.route.clone(),
+        1,
+    )
+    .await;
+    let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let shared = agent.shared().await;
+    for _ in 0..5 {
+        crate::runtime::dispatch_for_test(
+            shared.device_access(),
+            Arc::clone(&shared.dpi_cycle),
+            tx.clone(),
+            &openlogi_core::binding::Action::ToggleSmartShift,
+            Some(KEY),
+        );
+    }
+
+    let mut modes = Vec::new();
+    for _ in 0..5 {
+        let Ok(Some(crate::runtime::ActionRequest::SmartShiftToggled { target, status })) =
+            tokio::time::timeout(std::time::Duration::from_secs(10), requests.recv()).await
+        else {
+            panic!("a toggle sent no request");
+        };
+        modes.push(status.mode);
+        agent
+            .settings
+            .save_toggled_smartshift(&target, status)
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(
+        modes,
+        [
+            SmartShiftMode::Ratchet,
+            SmartShiftMode::Free,
+            SmartShiftMode::Ratchet,
+            SmartShiftMode::Free,
+            SmartShiftMode::Ratchet,
+        ]
+    );
+    assert_eq!(*wheel.lock().unwrap(), 2);
+    let saved: SmartShift = Config::load_from_path(&path)
+        .unwrap()
+        .smartshift(KEY)
+        .unwrap();
+    assert_eq!(saved.mode, WheelMode::Ratchet);
+}
+
+/// The threshold and torque the user saved stay: a toggle changes the mode.
+#[tokio::test]
+async fn a_toggle_keeps_the_saved_threshold_and_torque() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    let agent = Agent::new(&path, true);
+    let mut config = Config::load_from_path(&path).unwrap();
+    let kept = SmartShift {
+        mode: WheelMode::Free,
+        auto_disengage: SmartShiftAutoDisengage::try_from(40).unwrap(),
+        tunable_torque: None,
+    };
+    config.set_smartshift(KEY, kept);
+    config.save_to_path(&path).unwrap();
+    agent
+        .orchestrator
+        .lock()
+        .await
+        .reload_config(Config::load_from_path(&path).unwrap());
+    let target = crate::ToggleTarget {
+        key: KEY.to_string(),
+        route: agent.route.clone(),
+        unit: UNIT,
+    };
+    let status = SmartShiftStatus {
+        mode: SmartShiftMode::Ratchet,
+        auto_disengage: SmartShiftAutoDisengage::try_from(20).unwrap(),
+        tunable_torque: None,
+    };
+
+    agent
+        .settings
+        .save_toggled_smartshift(&target, status)
+        .await
+        .unwrap();
+
+    let saved: SmartShift = Config::load_from_path(&path)
+        .unwrap()
+        .smartshift(KEY)
+        .unwrap();
+    assert_eq!(
+        saved,
+        SmartShift {
+            mode: WheelMode::Ratchet,
+            ..kept
+        }
+    );
+}
+
+/// What a toggle wrote is saved for the device it was dispatched to. Another
+/// device that took its place on the route before the save — by unit ID, or
+/// by the config key the agent resolves — takes nothing.
+#[tokio::test]
+async fn a_toggle_is_not_saved_for_the_device_that_replaced_it() {
+    for replace in [
+        (|device: &mut AgentDevice| device.unit_id = [9, 9, 9, 9]) as fn(&mut AgentDevice),
+        |device| device.config_key = "unit:99999999".to_string(),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+        let agent = Agent::new(&path, true);
+        publish_smartshift_wheel(
+            &agent.shared().await.channel_registry,
+            agent.route.clone(),
+            1,
+        )
+        .await;
+        let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let (target, status) = toggled_by_action(&agent, &mut requests, &tx).await;
+        replace(&mut agent.orchestrator.lock().await.devices[0]);
+        let before = std::fs::read(&path).unwrap();
+
+        let result = agent
+            .settings
+            .save_toggled_smartshift(&target, status)
+            .await;
+
+        assert!(matches!(result, Err(SettingError::UnknownDevice(_))));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(agent.reloads.load(Ordering::SeqCst), 0);
+    }
+}
+
+/// A SmartShift override for the device's link replaces the device-wide wheel
+/// at every reconnect, so no mode is saved under it. In the order production
+/// runs them — the toggle takes effect first, then the save is refused — the
+/// wheel stays toggled and the file and the reload are untouched.
+#[tokio::test]
+async fn a_link_override_takes_no_saved_wheel_mode_after_a_toggle() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    let agent = Agent::new(&path, true);
+    let wheel = publish_smartshift_wheel(
+        &agent.shared().await.channel_registry,
+        agent.route.clone(),
+        1,
+    )
+    .await;
+    let mut config = Config::load_from_path(&path).unwrap();
+    let link = stable_id(&agent.orchestrator.lock().await.devices[0]).route_key();
+    config
+        .devices
+        .get_mut(KEY)
+        .unwrap()
+        .links
+        .get_mut(&link)
+        .unwrap()
+        .overrides
+        .smartshift = Some(SmartShift {
+        mode: WheelMode::Free,
+        auto_disengage: SmartShiftAutoDisengage::try_from(20).unwrap(),
+        tunable_torque: None,
+    });
+    config.save_to_path(&path).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+
+    let (target, status) = toggled_by_action(&agent, &mut requests, &tx).await;
+    let result = agent
+        .settings
+        .save_toggled_smartshift(&target, status)
+        .await;
+
+    assert_eq!(*wheel.lock().unwrap(), 2);
+    assert!(matches!(
+        result,
+        Err(SettingError::Refused(DeviceEditError::LinkOverride))
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(agent.reloads.load(Ordering::SeqCst), 0);
 }
 
 /// No channel serves the offline mouse, so any write to it would fail the

@@ -1492,6 +1492,7 @@ impl Orchestrator {
                     capabilities: same_presets.and_then(|state| state.capabilities.clone()),
                     presets,
                     target: Some(route),
+                    unit: dev.unit_id,
                     current,
                     committed,
                     before_shift,

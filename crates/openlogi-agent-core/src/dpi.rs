@@ -77,14 +77,32 @@ impl DpiCycles {
         }
     }
 
-    /// The write target for `key` (same fallback as [`Self::state_for`])
-    /// without a mutable borrow — for dispatch that only needs the route, like
-    /// the SmartShift toggle.
+    /// The mouse the SmartShift toggle acts on for `key` (same fallback as
+    /// [`Self::state_for`]) — only an online device OpenLogi manages has one —
+    /// as published now: the toggle saves what it wrote under this identity,
+    /// not under whichever device holds the route when it settles.
     #[must_use]
-    pub fn target_for(&self, key: Option<&str>) -> Option<DeviceRoute> {
+    pub fn toggle_target_for(&self, key: Option<&str>) -> Option<ToggleTarget> {
         let key = key.or(self.selected.as_deref())?;
-        self.by_key.get(key).and_then(|state| state.target.clone())
+        let (key, state) = self.by_key.get_key_value(key)?;
+        Some(ToggleTarget {
+            key: key.clone(),
+            route: state.target.clone()?,
+            unit: state.unit,
+        })
     }
+}
+
+/// The mouse a SmartShift toggle was dispatched to, as the agent knew it
+/// then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToggleTarget {
+    /// Its config key.
+    pub key: String,
+    /// Where the toggle is written.
+    pub route: DeviceRoute,
+    /// Its `0x0003` unit ID, all zero when it never probed one.
+    pub unit: [u8; 4],
 }
 
 /// The DPI a mouse had before a held DPI shift, read from its sensor when
@@ -119,6 +137,9 @@ pub struct DpiCycleState {
     pub presets: Vec<Dpi>,
     pub index: usize,
     pub target: Option<DeviceRoute>,
+    /// The `0x0003` unit ID of the device at `target`, all zero when it never
+    /// probed one.
+    pub unit: [u8; 4],
     pub capabilities: Option<DpiCapabilities>,
     /// The sensor DPI last set through config or an action, when known.
     pub current: Option<Dpi>,
@@ -322,17 +343,19 @@ mod tests {
     }
 
     #[test]
-    fn target_for_resolves_explicit_key_and_selection_fallback() {
+    fn toggle_target_for_resolves_explicit_key_and_selection_fallback() {
         let mut cycles = cycles_with("a", 1);
-        assert!(cycles.target_for(Some("a")).is_some());
-        assert!(cycles.target_for(Some("missing")).is_none());
+        cycles.by_key.get_mut("a").unwrap().unit = [1, 2, 3, 4];
+        let target = cycles.toggle_target_for(Some("a")).unwrap();
+        assert_eq!((target.key.as_str(), target.unit), ("a", [1, 2, 3, 4]));
+        assert!(cycles.toggle_target_for(Some("missing")).is_none());
         // No key and no selection → nothing to target.
-        assert!(cycles.target_for(None).is_none());
+        assert!(cycles.toggle_target_for(None).is_none());
         // The OS-hook path (no key) follows the selection.
         cycles.selected = Some("a".to_string());
-        assert!(cycles.target_for(None).is_some());
+        assert_eq!(cycles.toggle_target_for(None), Some(target));
         assert_eq!(
-            cycles.target_for(None),
+            cycles.toggle_target_for(None).map(|t| t.route),
             cycles.state_for(None).and_then(|s| s.target.clone())
         );
     }

@@ -23,6 +23,7 @@ use tokio::sync::Mutex;
 
 use super::devices::stable_id;
 use super::{Orchestrator, SharedHandles, write_light, write_manual_light_power};
+use crate::dpi::ToggleTarget;
 use crate::hardware::known_unit;
 
 /// The agent's reload of `config.toml`, which every saved edit is followed
@@ -31,6 +32,13 @@ use crate::hardware::known_unit;
 pub trait ConfigReload: Send + Sync {
     /// Load `config.toml` into the running agent.
     fn reload_config_file(&self) -> impl Future<Output = Result<(), ConfigReloadError>> + Send;
+
+    /// [`Self::reload_config_file`] for a save that changed only one device's
+    /// saved settings, no binding: the presses in flight, which belong to
+    /// the bindings in force, carry on.
+    fn reload_device_config_file(
+        &self,
+    ) -> impl Future<Output = Result<(), ConfigReloadError>> + Send;
 }
 
 /// Why a setting was not changed and saved.
@@ -127,6 +135,42 @@ impl<R: ConfigReload> DeviceSettings<R> {
                 .await?;
         }
         self.save(edit).await
+    }
+
+    /// Save the wheel a SmartShift toggle left the mouse `target` in, which
+    /// it already wrote (#2738), so a reconnect puts back the mode of the
+    /// last toggle rather than an older saved one.
+    ///
+    /// Config work only: no read or write reaches the device, and the saved
+    /// threshold and torque stay the user's — the toggle's `status` supplies
+    /// them only when nothing is saved. `target` is the mouse as the toggle
+    /// was dispatched to it, so a mouse paired into its receiver slot since
+    /// is [`SettingError::UnknownDevice`], never saved under. A device whose
+    /// link overrides SmartShift is [`DeviceEditError::LinkOverride`]. The
+    /// reload leaves the presses in flight be.
+    pub async fn save_toggled_smartshift(
+        &self,
+        target: &ToggleTarget,
+        status: SmartShiftStatus,
+    ) -> Result<(), SettingError> {
+        let device = RoutedDevice {
+            route: target.route.clone(),
+            unit: target.unit,
+        };
+        let mode = status.mode.into();
+        let wheel = status.into();
+        let (edit, _) = self
+            .stage_with(&device, Some(&target.key), move |edit| {
+                edit.set_smartshift_mode(mode, wheel)
+            })
+            .await?;
+        on_disk(move || edit.commit())
+            .await
+            .map_err(SettingError::NotSaved)?;
+        self.reload
+            .reload_device_config_file()
+            .await
+            .map_err(SettingError::NotReloaded)
     }
 
     /// Set whether OpenLogi manages `device` and save it. The reload puts it
@@ -242,6 +286,19 @@ impl<R: ConfigReload> DeviceSettings<R> {
         device: &RoutedDevice,
         setting: DeviceSetting,
     ) -> Result<(DeviceEdit, bool), SettingError> {
+        self.stage_with(device, None, move |edit| edit.set(setting))
+            .await
+    }
+
+    /// [`Self::stage`] with `change` applied to the edit, and, when the
+    /// caller names the config key it resolved the device by, refusing a
+    /// device the agent now keys otherwise.
+    async fn stage_with(
+        &self,
+        device: &RoutedDevice,
+        config_key: Option<&str>,
+        change: impl FnOnce(&mut DeviceEdit) -> Result<(), DeviceEditError> + Send + 'static,
+    ) -> Result<(DeviceEdit, bool), SettingError> {
         let route = &device.route;
         let (stable, identity, online) = {
             let orchestrator = self.orchestrator.lock().await;
@@ -254,6 +311,7 @@ impl<R: ConfigReload> DeviceSettings<R> {
             if known_unit(device.unit)
                 .zip(known_unit(known.unit_id))
                 .is_some_and(|(asked, found)| asked != found)
+                || config_key.is_some_and(|key| key != known.config_key)
             {
                 return Err(unknown());
             }
@@ -271,7 +329,7 @@ impl<R: ConfigReload> DeviceSettings<R> {
             };
             // An offline probe reads no identity, as for the reapply.
             let mut edit = DeviceEdit::load(&path, &stable, online.then_some(&identity))?;
-            edit.set(setting)?;
+            change(&mut edit)?;
             Ok::<_, DeviceEditError>(edit)
         })
         .await?;

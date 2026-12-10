@@ -68,6 +68,15 @@ pub struct AgentServer {
     pub demand: tokio::sync::mpsc::UnboundedSender<ClientKind>,
 }
 
+/// What a config reload does to the presses in flight.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Presses {
+    /// End them all: the reload may have changed the bindings they follow.
+    Cancel,
+    /// Leave them: the reload changed no binding.
+    Keep,
+}
+
 impl AgentServer {
     /// Build a server and start the coalescing Actions Ring haptic worker.
     /// The second return is the demand channel the dormancy gate drains.
@@ -112,6 +121,16 @@ impl AgentServer {
         &self,
         saved: Option<&SavedConfig>,
     ) -> Result<ConfigRevision, ConfigReloadError> {
+        self.reload_keeping(saved, Presses::Cancel).await
+    }
+
+    /// [`Self::reload`], with `presses` deciding what becomes of the presses
+    /// in flight.
+    async fn reload_keeping(
+        &self,
+        saved: Option<&SavedConfig>,
+        presses: Presses,
+    ) -> Result<ConfigRevision, ConfigReloadError> {
         match ConfigFile::load_or_default() {
             Ok((config, file)) => {
                 let revision = file.revision();
@@ -134,7 +153,11 @@ impl AgentServer {
                         .reload_saved_config(config, revision, saved),
                 }
                 self.observable.set_config_revision(revision);
-                self.dispatcher.cancel_all_buttons();
+                // Bindings may have changed, which the presses in flight
+                // belong to. A save of one device's settings changes none.
+                if presses == Presses::Cancel {
+                    self.dispatcher.cancel_all_buttons();
+                }
                 // The GUI's launch-at-login toggle reaches us through this
                 // reload, so re-reconcile the autostart from the new config.
                 crate::autostart::reconcile(launch_at_login);

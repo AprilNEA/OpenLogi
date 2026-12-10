@@ -29,8 +29,8 @@ use crate::hardware::{
     toggle_smartshift_in_background, write_pointer_speed_in_background,
 };
 use crate::pointer_speed::{PrecisionPress, Restore, ShiftRestore, SpeedPlace, SpeedWrite};
-use crate::{DpiCycleState, DpiCycles, PointerSpeeds};
-use openlogi_hid::{DeviceRoute, Dpi};
+use crate::{DpiCycleState, DpiCycles, PointerSpeeds, ToggleTarget};
+use openlogi_hid::{DeviceRoute, Dpi, SmartShiftStatus};
 
 /// Wait for a runtime worker's next command, or until its earliest deadline.
 ///
@@ -89,6 +89,15 @@ pub enum ActionRequest {
         device_key: Option<String>,
         /// The zero-based channel.
         slot: u8,
+    },
+    /// An action's SmartShift toggle left the wheel of `target` as `status`.
+    /// The agent saves that mode, in the order the toggles settled, so a
+    /// reconnect does not put back an older saved one (#2738).
+    SmartShiftToggled {
+        /// The mouse toggled, as it was when the toggle was dispatched.
+        target: ToggleTarget,
+        /// Its wheel as the toggle left it.
+        status: SmartShiftStatus,
     },
     /// A DPI or pointer-speed write an action made to the mouse at `route`
     /// settled. The mouse broadcasts nothing for a host write, so the agent
@@ -246,6 +255,25 @@ struct ActionExecutor {
     pointer_speeds: Arc<PointerSpeeds>,
     access: DeviceAccess,
     requests: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
+}
+
+/// Run `action`, pressed on `device_key`, as the executor the capture runtimes
+/// own does, with the requests it makes for the agent sent to `requests`.
+#[cfg(test)]
+pub(crate) fn dispatch_for_test(
+    access: DeviceAccess,
+    dpi_cycle: Arc<RwLock<DpiCycles>>,
+    requests: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
+    action: &Action,
+    device_key: Option<&str>,
+) {
+    ActionExecutor {
+        dpi_cycle,
+        pointer_speeds: Arc::default(),
+        access,
+        requests,
+    }
+    .dispatch(action, device_key);
 }
 
 /// The request the agent handles itself for `action` pressed on
@@ -524,10 +552,19 @@ impl ActionExecutor {
                     .dpi_cycle
                     .read()
                     .ok()
-                    .and_then(|cycles| cycles.target_for(device_key));
+                    .and_then(|cycles| cycles.toggle_target_for(device_key));
                 if let Some(target) = target {
                     info!("SmartShift toggle → flipping wheel mode");
-                    toggle_smartshift_in_background(self.access.op(&target));
+                    let requests = self.requests.clone();
+                    let op = self.access.op(&target.route);
+                    toggle_smartshift_in_background(op, move |status| {
+                        if requests
+                            .send(ActionRequest::SmartShiftToggled { target, status })
+                            .is_err()
+                        {
+                            debug!("agent runtime unavailable — SmartShift mode not saved");
+                        }
+                    });
                 } else {
                     debug!("no target device — SmartShift toggle skipped");
                 }

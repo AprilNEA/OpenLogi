@@ -38,8 +38,8 @@ pub(crate) struct Core {
     pub(crate) inputs: InputServices,
     pub(crate) backlight_overlay: BacklightOverlayManager,
     pub(crate) ring_haptics: server::RingHapticPlayer,
-    /// The IPC server, whose device settings the menu-bar item changes too.
-    #[cfg(target_os = "macos")]
+    /// The IPC server, whose device settings the menu-bar item and the
+    /// SmartShift toggle action change.
     pub(crate) server: AgentServer,
     /// Client declarations forwarded by the IPC server — the dormancy gate's
     /// demand channel. It buffers, so a declaration that lands before the
@@ -94,7 +94,6 @@ pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
         inputs,
         backlight_overlay,
         ring_haptics: server.ring_haptics.clone(),
-        #[cfg(target_os = "macos")]
         server,
         demand,
     })
