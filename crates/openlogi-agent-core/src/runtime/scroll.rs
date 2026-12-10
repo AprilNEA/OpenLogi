@@ -492,6 +492,9 @@ struct WheelState {
     /// Spins chained onto the glide, like repeated trackpad flicks: each
     /// one speeds it up ([`glide::chain_boost`]).
     chain: u32,
+    /// Report-driven output's whole-tick bookkeeping
+    /// ([`ScrollEngine::emit_whole_ticks`]).
+    ticks: TickCarry,
 }
 
 impl WheelState {
@@ -502,6 +505,7 @@ impl WheelState {
             detector: FreeSpinDetector::default(),
             glide: GlideState::default(),
             chain: 0,
+            ticks: TickCarry::new(),
         }
     }
 
@@ -524,6 +528,74 @@ impl WheelState {
             speed: glide.speed(at),
         };
         self.glide = GlideState::Idle { last: Some(last) };
+    }
+}
+
+/// Quiet time after which a ratchet wheel is resting in a detent.
+const DETENT_REST: Duration = Duration::from_millis(150);
+
+/// Report-driven output's whole wheel ticks: the fraction of a notch owed
+/// but not yet posted, and whether it counts from a detent.
+///
+/// A ratchet wheel's reports add up to exactly one notch per detent, so a
+/// count that starts in a detent posts each tick as its detent clicks. A
+/// free spin's scaled output, or a reset part-way through a notch, leaves
+/// the count at an arbitrary fraction, and every later tick would post that
+/// far ahead of or behind its click. The next report after the wheel has
+/// rested in a detent ([`DETENT_REST`]) starts the count afresh.
+struct TickCarry {
+    /// Ticks owed but not yet posted, signed.
+    owed: f64,
+    /// Whether `owed` counts from a detent.
+    synced: bool,
+    last_report: Option<Instant>,
+}
+
+impl TickCarry {
+    /// A wheel at rest in a detent, nothing owed.
+    const fn new() -> Self {
+        Self {
+            owed: 0.0,
+            synced: true,
+            last_report: None,
+        }
+    }
+
+    /// Add one report's `y` ticks, `scaled` when a free spin's gain made
+    /// them more than the wheel turned, and take the whole ticks now due.
+    fn post(&mut self, y: f64, scaled: bool, at: Instant) -> f64 {
+        /// Slack for floating-point sums of fractional notches.
+        const EPSILON: f64 = 1e-6;
+        let rested = self
+            .last_report
+            .is_none_or(|last| at.saturating_duration_since(last) >= DETENT_REST);
+        self.last_report = Some(at);
+        if !self.synced && !scaled && rested {
+            self.owed = 0.0;
+            self.synced = true;
+        }
+        if self.owed * y < 0.0 {
+            // Reversed part-way through a notch: the fraction left over the
+            // other way is not owed, and the count no longer starts in a
+            // detent.
+            self.owed = 0.0;
+            self.synced = false;
+        }
+        self.owed += y;
+        if scaled {
+            self.synced = false;
+        }
+        let whole = (self.owed + EPSILON.copysign(self.owed)).trunc();
+        self.owed -= whole;
+        whole
+    }
+
+    /// A report that must not scroll, such as a stopped wheel settling:
+    /// nothing is owed, and the count no longer starts in a detent.
+    fn discard(&mut self, at: Instant) {
+        self.owed = 0.0;
+        self.synced = false;
+        self.last_report = Some(at);
     }
 }
 
@@ -769,8 +841,9 @@ impl ScrollEngine {
         }
     }
 
-    /// One admitted main-wheel report. Windows eases each report and uses
-    /// the glide as an acceleration envelope over the measured wheel speed.
+    /// One admitted main-wheel report. Windows posts each report as whole
+    /// wheel ticks and uses the glide as an acceleration envelope over the
+    /// measured wheel speed.
     fn wheel_tick(
         &mut self,
         source: &ScrollSource,
@@ -782,17 +855,18 @@ impl ScrollEngine {
         let WheelTick { impulse, notches } = tick;
         self.update_glide(source, tick, at, momentum, emit);
         if self.report_driven_momentum {
+            // The gain, and whether a free spin scaled the report by it.
             let gain = self.wheels.get(source).and_then(|state| {
                 match state.detector.phase() {
                     WheelPhase::Stopped(_) => return None,
-                    WheelPhase::Ratchet => return Some(1.0),
+                    WheelPhase::Ratchet => return Some((1.0, false)),
                     WheelPhase::FreeSpin => {}
                 }
                 let speed = state.detector.speed(at);
                 let sensitivity = (impulse.y / notches).abs();
                 let pace = glide::pace(speed, sensitivity, &momentum);
                 if pace <= 0.0 {
-                    return Some(1.0);
+                    return Some((1.0, true));
                 }
                 let sustained = glide::launch_speed(speed, sensitivity, &momentum);
                 let (desired, repeat) = state.gliding().map_or((sustained, 1.0), |glide| {
@@ -800,11 +874,44 @@ impl ScrollEngine {
                 });
                 // A decelerating wheel can report much less motion than the
                 // curve predicts. Bound the boost by the current spin speed.
-                Some((desired / pace).clamp(1.0, glide::flick_response(speed) * repeat))
+                let gain = (desired / pace).clamp(1.0, glide::flick_response(speed) * repeat);
+                Some((gain * glide::report_turbo(speed), true))
             });
-            if let Some(gain) = gain {
-                self.impulse(source.clone(), impulse.scale(gain), at, emit);
+            match gain {
+                Some((gain, scaled)) => {
+                    self.emit_whole_ticks(source, impulse.scale(gain), scaled, at, emit);
+                }
+                None => {
+                    if let Some(state) = self.wheels.get_mut(source) {
+                        state.ticks.discard(at);
+                    }
+                }
             }
+        }
+    }
+
+    /// Post `impulse` as whole wheel ticks only, carrying the fraction to the
+    /// next report ([`TickCarry`]). A high-resolution wheel reports fractions
+    /// of a notch; a site that pages on any wheel event (a reel feed) or a
+    /// remote-control tool that rounds sub-notch events to nothing must see
+    /// one tick per physical notch, not a stream of fractions.
+    fn emit_whole_ticks(
+        &mut self,
+        source: &ScrollSource,
+        impulse: WheelDelta,
+        scaled: bool,
+        at: Instant,
+        emit: &mut impl FnMut(ScrollFrame),
+    ) {
+        let Some(state) = self.wheels.get_mut(source) else {
+            return;
+        };
+        let out = WheelDelta {
+            x: impulse.x,
+            y: state.ticks.post(impulse.y, scaled, at),
+        };
+        if !out.is_zero() {
+            emit(ScrollFrame::new(out, SmoothScrollPhase::Changed, false));
         }
     }
 

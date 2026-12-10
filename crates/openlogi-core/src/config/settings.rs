@@ -645,7 +645,7 @@ impl MomentumScrolling {
     /// Selectable max glide speeds, px/s.
     pub const MAX_GLIDE_SPEED_MIN: u16 = 2000;
     /// See [`Self::MAX_GLIDE_SPEED_MIN`].
-    pub const MAX_GLIDE_SPEED_MAX: u16 = 15000;
+    pub const MAX_GLIDE_SPEED_MAX: u16 = 40000;
     /// Selectable glide lengths, ms.
     pub const GLIDE_MS_MIN: u16 = 150;
     /// See [`Self::GLIDE_MS_MIN`].
@@ -1180,7 +1180,7 @@ mod tests {
         .expect("on");
         assert!((high.pixels_per_notch() - 60.0).abs() < 1e-9);
         assert_eq!(high.glide_shape(), GlideShape::Sharp);
-        assert!((high.max_glide_speed() - 15000.0).abs() < 1e-9);
+        assert!((high.max_glide_speed() - 40000.0).abs() < 1e-9);
         assert_eq!(high.glide_length(), Duration::from_millis(1200));
         assert!((high.repeat_boost() - 2.0).abs() < 1e-9);
     }
