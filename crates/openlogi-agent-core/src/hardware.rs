@@ -13,14 +13,15 @@
 //! unavailable, never a fallback to re-enumerating and opening a competing
 //! connection.
 //!
-//! `detach` spawns a one-shot tokio runtime on a dedicated OS thread — cheap
-//! at the cadence these fire at (≤ once per slider release / button press)
-//! and avoids holding a long-lived async runtime alongside GPUI's executor.
+//! `detach` runs background writes on one lazily-started shared worker thread
+//! (`openlogi-hw-write`) owning a single Tokio runtime, avoiding per-write OS
+//! thread and reactor creation while keeping device I/O off the agent's main
+//! runtime.
 
 use std::collections::HashSet;
 use std::fmt;
 use std::future::Future;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use openlogi_core::config::Lighting;
@@ -36,6 +37,7 @@ use tokio::time::error::Elapsed;
 use tracing::{debug, info, warn};
 
 use crate::capture_plan::SharedCapturePlans;
+use crate::dpi::DpiBeforeShift;
 use crate::pointer_speed::SpeedTarget;
 use crate::receiver_access::ReceiverAccess;
 
@@ -53,7 +55,7 @@ pub(crate) use write_order::{WriteOrder, WriteTicket};
 /// own, so without this an asleep / unresponsive device would hang (and leak)
 /// this background thread forever; a write to a live device completes in well
 /// under a second.
-const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Physical transport behind a route. Slots on one receiver share a HID writer,
 /// so they share one turnstile even though their device indices differ.
@@ -257,8 +259,16 @@ impl DeviceAccess {
         DeviceOp {
             access: self.clone(),
             route: route.clone(),
+            unit: None,
         }
     }
+}
+
+/// `unit` as a unit ID that tells a device from another one on its route:
+/// `None` for the all-zero ID of a device whose HID++ `0x0003` was never
+/// read, which names no device.
+pub(crate) fn known_unit(unit: [u8; 4]) -> Option<[u8; 4]> {
+    (unit != [0; 4]).then_some(unit)
 }
 
 /// One device's HID++ write or read, bound to the agent's capture and
@@ -270,6 +280,10 @@ impl DeviceAccess {
 pub struct DeviceOp {
     access: DeviceAccess,
     route: DeviceRoute,
+    /// The `0x0003` unit ID the device on the route must report for the op
+    /// to reach it (see [`Self::confirming`]); `None` reaches whichever
+    /// device is there.
+    unit: Option<[u8; 4]>,
 }
 
 /// Why a device operation has no channel to write through right now.
@@ -279,6 +293,9 @@ enum Unresolved {
     IoSuspended,
     /// Inventory publishes no channel for the route.
     NoChannel,
+    /// The op is bound to one device, which only a write's own preflight
+    /// confirms (see [`DeviceOp::confirming`]).
+    Unconfirmed,
 }
 
 impl fmt::Display for Unresolved {
@@ -286,6 +303,7 @@ impl fmt::Display for Unresolved {
         f.write_str(match self {
             Self::IoSuspended => "host device I/O suspended",
             Self::NoChannel => "no inventory channel",
+            Self::Unconfirmed => "the device on the route is not confirmed",
         })
     }
 }
@@ -298,11 +316,33 @@ impl From<Unresolved> for WriteError {
 }
 
 impl DeviceOp {
+    /// Reach only the device on the route that reports `unit` through HID++
+    /// `0x0003`, as `None` reaches any. [`Self::run`], [`Self::run_in_turn`],
+    /// [`Self::run_in_order`] and the manual Disable Keys write read the unit
+    /// ID on the channel they write through, after they hold the receiver
+    /// lease, and refuse another device with [`WriteError::DeviceNotFound`]:
+    /// a device paired into a receiver slot after a change was asked for
+    /// the one that left it never takes that change. Every other write
+    /// cannot confirm the device and refuses a bound op the same way.
+    pub(crate) fn confirming(self, unit: Option<[u8; 4]>) -> Self {
+        Self { unit, ..self }
+    }
+
     /// Resolve the authoritative channel without acquiring the receiver
     /// lease. Callers that manage their own lease/thread lifecycle across
     /// more than one write (the volatile-settings reapply sequence) resolve
     /// once up front through this instead of [`Self::run`]/[`Self::detach`].
+    /// An op bound to one device does not resolve: only [`Self::reach`]
+    /// confirms that device.
     fn resolve(&self) -> Result<SharedChannel, Unresolved> {
+        if self.unit.is_some() {
+            return Err(Unresolved::Unconfirmed);
+        }
+        self.route_channel()
+    }
+
+    /// [`Self::resolve`] for any device on the route.
+    fn route_channel(&self) -> Result<SharedChannel, Unresolved> {
         if !self.access.device_io.allows_io() {
             return Err(Unresolved::IoSuspended);
         }
@@ -312,6 +352,21 @@ impl DeviceOp {
             &self.route,
         )
         .map_err(|_| Unresolved::NoChannel)
+    }
+
+    /// Resolve the channel for `operation`, held under the receiver lease,
+    /// and for an op bound to one device confirm that device is the one on
+    /// it.
+    async fn reach(&self, operation: HidppOperation) -> Result<SharedChannel, WriteError> {
+        let shared = self.route_channel()?;
+        if let Some(unit) = self.unit {
+            let found = openlogi_hid::get_unit_id_on(&shared, operation).await?;
+            if found != Some(unit) {
+                debug!(route = %self.route, ?operation, "another device answers on the route; not writing");
+                return Err(WriteError::DeviceNotFound);
+            }
+        }
+        Ok(shared)
     }
 
     /// Lease the receiver, wait for this transport's HID turn, resolve the
@@ -341,8 +396,7 @@ impl DeviceOp {
         let turn = self.access.transport_turns.turn_for(&self.route);
         let _lease = self.access.receiver_access.acquire_for_io().await;
         after_transport_turn(&turn, async {
-            let shared = self.resolve()?;
-            timed(op, f(shared)).await
+            timed(op, async { f(self.reach(op).await?).await }).await
         })
         .await
     }
@@ -377,8 +431,8 @@ impl DeviceOp {
         within_turn(
             ticket,
             &turn,
-            || async { write(self.resolve()?).await },
-            || async { superseded(self.resolve()?).await },
+            || async { write(self.reach(op).await?).await },
+            || async { superseded(self.reach(op).await?).await },
         )
         .await
         .map_err(|_| WriteError::RequestTimedOut { operation: op })?
@@ -411,8 +465,7 @@ impl DeviceOp {
             .in_order(|| async {
                 let _lease = self.access.receiver_access.acquire_for_io().await;
                 after_transport_turn(&turn, async {
-                    let shared = self.resolve()?;
-                    timed(op, write(shared)).await
+                    timed(op, async { write(self.reach(op).await?).await }).await
                 })
                 .await
             })
@@ -602,7 +655,7 @@ impl DeviceOp {
         ticket: Option<WriteTicket>,
         f: F,
         log: impl FnOnce(Result<Result<T, WriteError>, Elapsed>) + Send + 'static,
-    ) -> Option<std::thread::JoinHandle<()>>
+    ) -> bool
     where
         F: FnOnce(DeviceOp) -> Fut + Send + 'static,
         Fut: Future<Output = Result<Result<T, WriteError>, Elapsed>>,
@@ -611,23 +664,22 @@ impl DeviceOp {
             Ok(shared) => drop(shared),
             Err(reason) => {
                 debug!(route = %self.route, label, %reason, "background write skipped");
-                return None;
+                return false;
             }
         }
-        Some(std::thread::spawn(move || {
-            let Some(rt) = one_shot_runtime(label) else {
-                return;
-            };
-            let result = rt.block_on(leased_after_turn(self, ticket, f));
-            if let Some(result) = result {
-                log(result);
-            } else {
-                debug!(
-                    label,
-                    "host device I/O suspended — background write skipped"
-                );
-            }
-        }))
+        submit_background_write(label, move || {
+            tokio::task::spawn_local(async move {
+                let result = leased_after_turn(self, ticket, f).await;
+                if let Some(result) = result {
+                    log(result);
+                } else {
+                    debug!(
+                        label,
+                        "host device I/O suspended — background write skipped"
+                    );
+                }
+            });
+        })
     }
 }
 
@@ -646,6 +698,12 @@ fn log_outcome<T>(
         Ok(Err(error)) => warn!(index, ?error, "{what} failed"),
         Err(_) => warn!(index, "{what} timed out (device asleep/unresponsive)"),
     }
+}
+
+/// Whether a bounded background write was rejected or timed out, so its
+/// device may not hold what it asked for.
+fn write_failed<T>(result: &Result<Result<T, WriteError>, Elapsed>) -> bool {
+    matches!(result, Ok(Err(_)) | Err(_))
 }
 
 /// Wait for `ticket`'s turn, then for `transport`, then give whichever of
@@ -673,21 +731,49 @@ where
         .await
 }
 
-/// Build the one-shot current-thread runtime every background write spawns
-/// its OS thread onto. Logs and returns `None` on the rare case that
-/// initialization itself fails (e.g. OS resource exhaustion).
-fn one_shot_runtime(label: &str) -> Option<tokio::runtime::Runtime> {
-    match openlogi_core::worker::runtime() {
-        Ok(rt) => Some(rt),
-        Err(e) => {
-            warn!(error = %e, label, "tokio runtime init failed; write skipped");
-            None
+type BackgroundWriteJob = Box<dyn FnOnce() + Send + 'static>;
+
+/// Submit a local-task spawner to the lazily-started shared background write
+/// worker (`openlogi-hw-write`).
+///
+/// Reusing one worker thread and Tokio `LocalSet` eliminates per-write OS
+/// thread and reactor creation for button-triggered DPI/SmartShift writes and
+/// wake-time volatile re-applies, while keeping device I/O off the agent's
+/// main runtime and avoiding `Send` bounds on local HID++ write futures.
+fn submit_background_write(label: &str, job: impl FnOnce() + Send + 'static) -> bool {
+    static TX: OnceLock<tokio::sync::mpsc::UnboundedSender<BackgroundWriteJob>> = OnceLock::new();
+    let tx = if let Some(tx) = TX.get() {
+        tx
+    } else {
+        static INIT: Mutex<()> = Mutex::new(());
+        let _guard = INIT.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(tx) = TX.get() {
+            tx
+        } else {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundWriteJob>();
+            if let Err(error) = openlogi_core::worker::spawn("openlogi-hw-write", move |rt| {
+                let local = tokio::task::LocalSet::new();
+                rt.block_on(local.run_until(async move {
+                    while let Some(job) = rx.recv().await {
+                        job();
+                    }
+                }));
+            }) {
+                warn!(error = %error, label, "tokio runtime init failed; write skipped");
+                return false;
+            }
+            TX.get_or_init(|| tx)
         }
+    };
+    if tx.send(Box::new(job)).is_err() {
+        warn!(label, "background write worker stopped; write skipped");
+        return false;
     }
+    true
 }
 
-/// Spawn an OS thread that toggles SmartShift (free ↔ ratchet) on `op`'s
-/// device via its current shared channel. Returns immediately; failures
+/// Schedule a background write that toggles SmartShift (free ↔ ratchet) on
+/// `op`'s device via its current shared channel. Returns immediately; failures
 /// (incl. devices that expose neither `0x2111` nor the older `0x2110`
 /// SmartShift feature) are logged.
 pub fn toggle_smartshift_in_background(op: DeviceOp) {
@@ -698,6 +784,48 @@ pub fn toggle_smartshift_in_background(op: DeviceOp) {
         move |result| {
             log_outcome(index, "SmartShift toggle", result, |mode| {
                 debug!(index, ?mode, "SmartShift toggled");
+            });
+        },
+    );
+}
+
+/// Move `op`'s device to Easy-Switch `slot` in the background via
+/// [`openlogi_hid::switch_host_on_unit`], in the order of `ticket` and
+/// skipping none: a device that leaves this computer on the first switch must
+/// not have a later request land before it. Returns immediately.
+///
+/// The write is refused when the route's device no longer reports `unit_id`,
+/// so a receiver slot re-paired while the request waited is not switched. A
+/// device without `0x1814`, an empty slot, or another device is logged and
+/// left where it is.
+pub(crate) fn switch_host_in_background(
+    op: DeviceOp,
+    ticket: WriteTicket,
+    slot: u8,
+    unit_id: [u8; 4],
+) {
+    let index = op.route.device_index();
+    let turn = op.access.transport_turns.turn_for(&op.route);
+    op.spawn_timed_write_in_order(
+        "Easy-Switch host switch",
+        ticket,
+        move |op| async move {
+            after_transport_turn(&turn, async {
+                tokio::time::timeout(WRITE_TIMEOUT, async {
+                    let shared = op.resolve()?;
+                    Ok(openlogi_hid::switch_host_on_unit(&shared, slot, unit_id).await?)
+                })
+                .await
+            })
+            .await
+        },
+        move |result| {
+            log_outcome(index, "Easy-Switch host switch", result, |sent| {
+                if sent {
+                    info!(index, slot, "Easy-Switch host switch sent");
+                } else {
+                    debug!(index, slot, "device already on the channel — nothing sent");
+                }
             });
         },
     );
@@ -795,12 +923,17 @@ pub(crate) fn write_force_sensing_in_background(op: DeviceOp, ticket: WriteTicke
 /// When `led` is set, the same turn then lights (`true`) or darkens the DPI
 /// LED with [`show_precision_led`]. The LED never fails the speed write: it
 /// gives up before the turn's timeout would.
+///
+/// `on_failed` runs when the mouse rejected the write or it timed out, so the
+/// mouse may not have the target; not when a newer write superseded it.
 pub(crate) fn write_pointer_speed_in_background(
     op: DeviceOp,
     ticket: WriteTicket,
     target: SpeedTarget,
     led: Option<bool>,
+    before: Option<DpiBeforeShift>,
     on_applied: impl FnOnce() + Send + 'static,
+    on_failed: impl FnOnce() + Send + 'static,
 ) {
     let index = op.route.device_index();
     let turn = op.access.transport_turns.turn_for(&op.route);
@@ -813,6 +946,11 @@ pub(crate) fn write_pointer_speed_in_background(
                 || async {
                     let started = tokio::time::Instant::now();
                     let shared = op.resolve()?;
+                    if let Some(before) = before
+                        && before.get().is_none()
+                    {
+                        before.set(openlogi_hid::get_dpi_info_on(&shared).await?.current);
+                    }
                     let landed = match target {
                         SpeedTarget::Scaled(speed) => openlogi_hid::set_pointer_speed_on(&shared, speed)
                             .await
@@ -831,6 +969,7 @@ pub(crate) fn write_pointer_speed_in_background(
             .await
         },
         move |result| {
+            let failed = write_failed(&result);
             log_outcome(index, "pointer-speed write", result, |landed| match landed {
                 Some(Landed::Speed(applied)) => {
                     debug!(index, ?target, %applied, "pointer speed written");
@@ -851,6 +990,9 @@ pub(crate) fn write_pointer_speed_in_background(
                 }
                 None => debug!(index, ?target, "pointer-speed write superseded by a newer one"),
             });
+            if failed {
+                on_failed();
+            }
         },
     );
 }
@@ -1204,11 +1346,8 @@ pub(crate) fn reapply_mouse_volatile_in_background(
     let route = op.route.clone();
     let index = route.device_index();
     let capture_plans = capture_plans.clone();
-    std::thread::spawn(move || {
-        let Some(rt) = one_shot_runtime("volatile reapply") else {
-            return;
-        };
-        rt.block_on(async move {
+    let _ = submit_background_write("volatile reapply", move || {
+        tokio::task::spawn_local(async move {
             let _lease = access.receiver_access.acquire_for_io().await;
             if !access.device_io.allows_io() {
                 debug!(
@@ -1217,12 +1356,15 @@ pub(crate) fn reapply_mouse_volatile_in_background(
                 );
                 return;
             }
-            let op = DeviceOp { access, route };
+            let op = DeviceOp {
+                access,
+                route,
+                unit: None,
+            };
             let turn = op.access.transport_turns.turn_for(&op.route);
             if let Some(change) = wheel {
-                let (plans, route) = (&capture_plans, &op.route);
-                let result = timed_on_current_channel(&op, &turn, |shared| async move {
-                    write_native_wheel_mode(change, &shared, plans, route).await
+                let result = timed_on_current_channel(&op, &turn, |shared| {
+                    reapply_native_wheel(change, shared, &capture_plans, &op.access)
                 })
                 .await;
                 log_wheel_result(index, change, result);
@@ -1358,6 +1500,130 @@ fn log_wheel_result(
     });
 }
 
+/// Write the DPI `restore` yields once this write's turn comes, if any, and
+/// forget `before` once it is written. As a pointer-speed write does, it then
+/// sets the DPI LED when `led` says, runs `on_restored` once it landed, and
+/// `on_failed` when the mouse rejected it or the write timed out.
+pub(crate) fn restore_dpi_in_background(
+    op: DeviceOp,
+    ticket: WriteTicket,
+    before: DpiBeforeShift,
+    led: Option<bool>,
+    restore: impl FnOnce() -> Option<Dpi> + Send + 'static,
+    on_restored: impl FnOnce() + Send + 'static,
+    on_failed: impl FnOnce() + Send + 'static,
+) {
+    let index = op.route.device_index();
+    let turn = op.access.transport_turns.turn_for(&op.route);
+    op.spawn_timed_write(
+        "DPI restore",
+        move |op| async move {
+            within_turn(
+                &ticket,
+                &turn,
+                || async move {
+                    let Some(dpi) = restore() else {
+                        return Ok(Some(None));
+                    };
+                    let started = tokio::time::Instant::now();
+                    let shared = op.resolve()?;
+                    openlogi_hid::set_dpi_on(&shared, dpi).await?;
+                    if let Some(on) = led {
+                        show_precision_led(&shared, on, started).await;
+                    }
+                    before.clear();
+                    Ok(Some(Some(dpi)))
+                },
+                || async { Ok(None) },
+            )
+            .await
+        },
+        move |result| {
+            let failed = write_failed(&result);
+            log_outcome(index, "DPI restore", result, |restored| match restored {
+                Some(Some(dpi)) => {
+                    debug!(index, %dpi, "DPI restored");
+                    on_restored();
+                }
+                Some(None) => debug!(index, "no DPI to restore"),
+                None => debug!(index, "DPI restore superseded by a newer write"),
+            });
+            if failed {
+                on_failed();
+            }
+        },
+    );
+}
+
+/// Read the DPI of `op`'s mouse once this write's turn comes, and write the
+/// DPI `step` picks from that reading, unless a newer pointer-speed write was
+/// requested after `ticket`, before or during the read. For a preset step on
+/// a mouse whose DPI OpenLogi never set. As a pointer-speed write does, it
+/// then sets the DPI LED when `led` says, and runs `on_applied` once it
+/// landed. `on_failed` gets the DPI `step` picked when the mouse rejected it
+/// or the write timed out.
+pub(crate) fn step_dpi_in_background(
+    op: DeviceOp,
+    ticket: WriteTicket,
+    led: Option<bool>,
+    step: impl FnOnce(Dpi) -> Option<Dpi> + Send + 'static,
+    on_applied: impl FnOnce() + Send + 'static,
+    on_failed: impl FnOnce(Dpi) + Send + 'static,
+) {
+    let index = op.route.device_index();
+    let turn = op.access.transport_turns.turn_for(&op.route);
+    let picked = Arc::new(Mutex::new(None));
+    let picked_by_step = Arc::clone(&picked);
+    op.spawn_timed_write(
+        "DPI step",
+        move |op| async move {
+            let recheck = ticket.clone();
+            within_turn(
+                &ticket,
+                &turn,
+                || async move {
+                    let started = tokio::time::Instant::now();
+                    let shared = op.resolve()?;
+                    let reading = openlogi_hid::get_dpi_info_on(&shared).await?.current;
+                    // A write requested during the read holds the newer DPI;
+                    // `step` must not overwrite what it cached.
+                    if !recheck.is_current() {
+                        return Ok(None);
+                    }
+                    let Some(dpi) = step(reading) else {
+                        return Ok(Some(None));
+                    };
+                    *picked_by_step
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(dpi);
+                    openlogi_hid::set_dpi_on(&shared, dpi).await?;
+                    if let Some(on) = led {
+                        show_precision_led(&shared, on, started).await;
+                    }
+                    Ok(Some(Some((reading, dpi))))
+                },
+                || async { Ok(None) },
+            )
+            .await
+        },
+        move |result| {
+            let failed = write_failed(&result);
+            log_outcome(index, "DPI step", result, |stepped| match stepped {
+                Some(Some((reading, dpi))) => {
+                    debug!(index, %reading, %dpi, "DPI stepped from the mouse's reading");
+                    on_applied();
+                }
+                Some(None) => debug!(index, "no DPI preset to step to"),
+                None => debug!(index, "DPI step superseded by a newer write"),
+            });
+            let picked = *picked.lock().unwrap_or_else(PoisonError::into_inner);
+            if failed && let Some(dpi) = picked {
+                on_failed(dpi);
+            }
+        },
+    );
+}
+
 /// Spawn an OS thread that reconciles the configured native HiResWheel mode
 /// for `op`'s device. Unsupported devices are expected and only logged at
 /// debug level. The write stands down if, by its turn, `capture_plans` hands
@@ -1385,6 +1651,43 @@ pub(crate) enum NativeWheelWrite {
     Written,
     /// A capture session now owns the wheel, so nothing was written.
     StoodDown,
+}
+
+/// A mouse can accept ordinary wheel input while its first HID++ transaction
+/// is still unanswered. Recover within the original transport turn and its
+/// five-second budget. Each attempt reads the device mode before writing, so
+/// an applied write whose reply was lost is verified without repeating it.
+async fn reapply_native_wheel(
+    change: WheelModeChange,
+    shared: SharedChannel,
+    plans: &SharedCapturePlans,
+    access: &DeviceAccess,
+) -> Result<NativeWheelWrite, WriteError> {
+    let apply = || write_native_wheel_mode(change, &shared, plans, shared.route());
+    let result = tokio::time::timeout(Duration::from_secs(1), apply())
+        .await
+        .unwrap_or(Err(WriteError::RequestTimedOut {
+            operation: HidppOperation::WriteWheelMode,
+        }));
+    if matches!(
+        result,
+        Err(WriteError::RequestTimedOut { .. }
+            | WriteError::DeviceUnreachable { .. }
+            | WriteError::HidppFeature {
+                kind: openlogi_hid::HidppFeatureErrorKind::Busy,
+                ..
+            })
+    ) && access.device_io.allows_io()
+        && !access.receiver_access.exclusive_requested()
+        && access.registry.is_current(&shared)
+    {
+        debug!(
+            index = shared.route().device_index(),
+            "checking wheel mode again after an unanswered reconnect operation"
+        );
+        return apply().await;
+    }
+    result
 }
 
 /// Write `change` through `shared` unless the latest capture publication
@@ -2045,10 +2348,15 @@ mod tests {
     fn wheel_publication(route: &DeviceRoute, divert: bool) -> Arc<CapturePublication> {
         let mut plan = crate::capture_plan::plan_for_device(
             &openlogi_core::config::Config::default(),
-            openlogi_core::device_order::PhysicalDeviceKey::parse("unit:00000001")
+            crate::capture_plan::PlanDevice {
+                physical_key: openlogi_core::device_order::PhysicalDeviceKey::parse(
+                    "unit:00000001",
+                )
                 .expect("fixture is a physical key"),
-            "mouse",
-            route.clone(),
+                config_key: "mouse",
+                route: route.clone(),
+                layout: None,
+            },
             None,
             0,
             true,
@@ -2146,6 +2454,69 @@ mod tests {
                 "{path:?}: a native wheel still gets the configured mode"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn wheel_reapply_verifies_an_applied_write_whose_reply_was_lost() {
+        use std::sync::atomic::{AtomicU8, Ordering};
+
+        let registry = ChannelRegistry::default();
+        let route = DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb035,
+        };
+        let mode = AtomicU8::new(0);
+        let (shared, handle) = openlogi_device::test_support::publish_scripted_channel(
+            &registry,
+            "wheel-ack-loss",
+            route,
+            move |r| {
+                let data = match (r[2], r[3] >> 4) {
+                    (0, 1) => [4, 0, 0],
+                    (0, 0) if r[4..6] == [0x21, 0x21] => [7, 0, 0],
+                    (7, 0) => [8, 0b1100, 24],
+                    (7, 1) => [mode.load(Ordering::SeqCst), 0, 0],
+                    (7, 2) => {
+                        mode.store(r[4], Ordering::SeqCst);
+                        return None;
+                    }
+                    _ => return None,
+                };
+                let mut reply = r[..4].to_vec();
+                reply.extend(data);
+                Some(reply)
+            },
+        )
+        .await;
+        let (_io, gate) = openlogi_hid::device_io_channel();
+        let access = DeviceAccess {
+            channel: Arc::new(RwLock::new(None)),
+            registry,
+            receiver_access: ReceiverAccess::default(),
+            device_io: gate,
+            transport_turns: TransportTurns::default(),
+        };
+        let result = tokio::time::timeout(
+            WRITE_TIMEOUT,
+            reapply_native_wheel(
+                WheelModeChange::Inversion(true),
+                shared,
+                &no_capture_plans(),
+                &access,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(result, NativeWheelWrite::Written);
+        assert_eq!(
+            handle
+                .written_reports()
+                .iter()
+                .filter(|report| report[2] == 7 && report[3] >> 4 == 2)
+                .count(),
+            1
+        );
     }
 
     struct PublishedMouse {
@@ -2387,5 +2758,58 @@ mod tests {
         let started = tokio::time::Instant::now();
 
         assert_eq!(within_led_budget(started, async { 7 }).await, Some(7));
+    }
+
+    #[tokio::test]
+    async fn background_writes_reuse_one_worker_thread_and_run_concurrently() {
+        let (first_started_tx, first_started_rx) = tokio::sync::oneshot::channel();
+        let (release_first_tx, release_first_rx) = tokio::sync::oneshot::channel::<()>();
+        let (first_id_tx, first_id_rx) = tokio::sync::oneshot::channel();
+        let (second_id_tx, second_id_rx) = tokio::sync::oneshot::channel();
+
+        assert!(submit_background_write("test first", move || {
+            tokio::task::spawn_local(async move {
+                let id = (
+                    std::thread::current().id(),
+                    std::thread::current().name().map(str::to_owned),
+                );
+                let _ = first_started_tx.send(());
+                let _ = release_first_rx.await;
+                let _ = first_id_tx.send(id);
+            });
+        }));
+
+        tokio::time::timeout(Duration::from_secs(2), first_started_rx)
+            .await
+            .expect("first task should start promptly")
+            .expect("first task should signal start");
+
+        // While the first task is awaiting on the shared LocalSet, a second
+        // write must still start and complete on the exact same worker thread.
+        assert!(submit_background_write("test second", move || {
+            tokio::task::spawn_local(async move {
+                let _ = second_id_tx.send((
+                    std::thread::current().id(),
+                    std::thread::current().name().map(str::to_owned),
+                ));
+            });
+        }));
+
+        let second = tokio::time::timeout(Duration::from_secs(2), second_id_rx)
+            .await
+            .expect("second task should not block behind the first")
+            .expect("second task should report its thread");
+        let _ = release_first_tx.send(());
+        let first = tokio::time::timeout(Duration::from_secs(2), first_id_rx)
+            .await
+            .expect("first task should finish once released")
+            .expect("first task should report its thread");
+
+        assert_eq!(
+            first.0, second.0,
+            "both writes must share one worker thread"
+        );
+        assert_eq!(first.1.as_deref(), Some("openlogi-hw-write"));
+        assert_eq!(second.1.as_deref(), Some("openlogi-hw-write"));
     }
 }

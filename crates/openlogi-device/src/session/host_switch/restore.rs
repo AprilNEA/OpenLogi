@@ -203,17 +203,17 @@ mod tests {
             (0x04, 0) => response[4..6].copy_from_slice(&[3, 0]),
             (0x22, 0) => response[4] = if fail_second_control { 2 } else { 1 },
             (0x22, 1) => {
-                if request[4] == 1 {
-                    return Some(feature_error(request, 0x08));
-                }
-                // Host key 1, divertable. Unrelated task/group fields are zero.
-                response[4..9].copy_from_slice(&[0, 0xd1, 0, 0, 0x20]);
+                // Host key 1, then host key 2, divertable. Unrelated task/group
+                // fields are zero.
+                response[4..9].copy_from_slice(&[0, 0xd1 + request[4], 0, 0, 0x20]);
             }
             (0x22, 2) => {
                 response[4..6].copy_from_slice(&request[4..6]);
                 // Original raw XY, persistent diversion, and force raw XY set.
                 response[6] = 0x54;
             }
+            // The second host key fails to arm after the first one armed.
+            (0x22, 3) if request[5] == 0xd2 => return Some(feature_error(request, 0x08)),
             (0x22, 3) => return Some(request.to_vec()),
             _ => return None,
         }
@@ -279,18 +279,23 @@ mod tests {
                     panic!("a graceful stop is not a departure")
                 }
             };
+            // The key whose arm failed is owed too: it may have applied.
+            let owed: &[u8] = if partial_arm { &[0xd1, 0xd2] } else { &[0xd1] };
             let reporting: Vec<_> = writes
                 .written_reports()
                 .into_iter()
                 .filter(|request| request[2] == 0x22 && request[3] >> 4 == 3)
                 .collect();
+            let (arms, restores) = reporting.split_at(owed.len());
+            for (arm, &cid) in arms.iter().zip(owed) {
+                assert_eq!(&arm[4..7], &[0, cid, 0x23]);
+            }
             assert_eq!(
-                reporting.len(),
-                3,
-                "one arm, then two failed bounded restores"
+                restores.len(),
+                2 * owed.len(),
+                "two failed bounded restores for each owed key"
             );
-            assert_eq!(&reporting[0][4..7], &[0, 0xd1, 0x23]);
-            assert_eq!(&reporting[1][4..7], &[0, 0xd1, 0x32]);
+            assert_eq!(&restores[0][4..7], &[0, 0xd1, 0x32]);
 
             registry.remove_node(&node);
             assert!(
@@ -309,8 +314,97 @@ mod tests {
                 HostSwitchRestoreOutcome::Restored
             ));
             let reporting = fresh.written_reports();
-            assert_eq!(reporting.len(), 1);
-            assert_eq!(&reporting[0][4..10], &[0, 0xd1, 0x32, 0, 0, 0]);
+            assert_eq!(reporting.len(), owed.len());
+            for (restore, &cid) in reporting.iter().zip(owed) {
+                assert_eq!(&restore[4..10], &[0, cid, 0x32, 0, 0, 0]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn offline_receiver_host_controls_restore_on_the_same_channel_before_rearm() {
+        for route in [
+            DeviceRoute::Bolt {
+                receiver_uid: "host-receiver".into(),
+                slot: 2,
+            },
+            DeviceRoute::Unifying {
+                receiver_uid: "host-receiver".into(),
+                slot: 2,
+            },
+        ] {
+            let armed = Arc::new(tokio::sync::Notify::new());
+            let armed_signal = armed.clone();
+            let (raw, writes) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+                if request[2] == 0x22 && request[3] >> 4 == 3 && request[6] & 1 != 0 {
+                    armed_signal.notify_one();
+                }
+                capture_keyboard(request, false)
+            });
+            let channel = scripted_channel(raw).await;
+            let registry = ChannelRegistry::default();
+            let node = NodeId::from("host-receiver".to_owned());
+            registry.replace_node(node.clone(), [route.clone()], channel.clone());
+            let (_stop, stopped) = tokio::sync::oneshot::channel();
+            let (_signal, gate) = crate::device_io_channel();
+            let pool = empty_pool();
+            let withdraw = async {
+                armed.notified().await;
+                registry.replace_node(node.clone(), [], channel.clone());
+            };
+            let (outcome, ()) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                tokio::join!(
+                    run_host_switch_session(route.clone(), &[], stopped, &registry, &pool, gate),
+                    withdraw,
+                )
+            })
+            .await
+            .expect("withdrawing the slot must stop the armed host-switch session");
+            let (requested, pending) = outcome
+                .expect("the session armed successfully")
+                .into_parts();
+            assert_eq!(requested, super::HostSwitchFollowUp::Rearm);
+            let pending = pending.expect("the offline keyboard still owes reporting restoration");
+            let pending = match pending.retry(&registry).await {
+                HostSwitchRestoreOutcome::RestorePending(pending) => pending,
+                HostSwitchRestoreOutcome::Restored => panic!("an offline slot cannot restore"),
+            };
+            let reporting = || {
+                writes
+                    .written_reports()
+                    .into_iter()
+                    .filter(|request| request[2] == 0x22 && request[3] >> 4 == 3)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                reporting().len(),
+                1,
+                "no restore writes while the slot is offline"
+            );
+            registry.replace_node(node, [route.clone()], channel);
+            assert!(
+                matches!(
+                    pending.retry(&registry).await,
+                    HostSwitchRestoreOutcome::Restored
+                ),
+                "returning to the unchanged receiver must release host-switch cleanup"
+            );
+            assert_eq!(&reporting()[1][4..10], &[0, 0xd1, 0x32, 0, 0, 0]);
+
+            let (stop, stopped) = tokio::sync::oneshot::channel();
+            stop.send(HostSwitchStopReason::Graceful).unwrap();
+            let (_signal, gate) = crate::device_io_channel();
+            assert!(matches!(
+                run_host_switch_session(route, &[], stopped, &registry, &empty_pool(), gate).await,
+                Ok(HostSwitchSessionOutcome::Restored {
+                    requested_host: None
+                })
+            ));
+            assert_eq!(
+                reporting().len(),
+                4,
+                "the successor arms and restores after cleanup"
+            );
         }
     }
 
@@ -404,6 +498,7 @@ mod tests {
         let (_stop, stopped) = tokio::sync::oneshot::channel();
         let (press, presses) = tokio::sync::mpsc::unbounded_channel();
         press.send(HostTrigger::Pressed(2)).unwrap();
+        press.send(HostTrigger::Released).unwrap();
         assert_eq!(
             monitored(stopped, presses).await,
             HostSwitchStop::Pressed(2)

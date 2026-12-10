@@ -15,16 +15,17 @@
 //! snapshot shows what the device actually did.
 
 use std::future::Future;
+use std::pin::Pin;
 
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, PointerSpeed, ReceiverSelector,
-    ReportRate, ReportRateInfo, SmartShiftStatus, WriteError,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PointerSpeed,
+    ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::{
-    AgentClient, ChosenLight, ConfigReloadError, PairingCommandError, PairingFailure, SavedConfig,
-    SavedConfigVerdict,
+    AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
+    PairingCommandError, PairingFailure, SavedConfig, SavedConfigVerdict,
 };
 use tarpc::client::RpcError;
 use tarpc::context;
@@ -34,7 +35,7 @@ use tracing::{debug, warn};
 use super::{
     ConfigReloadContext, DisableKeysRequestContext, GuiUpdate, UnpairFailure, UnpairIntent,
 };
-use crate::state::DeviceKey;
+use crate::state::{DeviceKey, FlowPairingRefusal};
 
 /// The GPUI-bound update stream a request may deliver through.
 pub(super) type UpdateSender = mpsc::UnboundedSender<GuiUpdate>;
@@ -44,7 +45,73 @@ pub(super) type UpdateSender = mpsc::UnboundedSender<GuiUpdate>;
 pub(super) struct Unavailable;
 
 /// The connection dropped while a request was in flight; the loop reconnects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct LinkLost;
+
+/// How a completed [`PendingDelivery`] publishes to the GUI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeliveryMode {
+    /// Publish the RPC's actual verdict (`Ok(answer)` or `Err(Unavailable)`).
+    Normal,
+    /// The originating connection was retired before the reply was accepted:
+    /// discard any RPC success and settle the caller as [`Unavailable`] so
+    /// pending GUI writes never stall.
+    Retired,
+}
+
+/// Settles an in-flight request as [`Unavailable`] if its task is aborted
+/// before the RPC finishes, preserving the contract that every command handed
+/// to the IPC client is answered exactly once.
+struct AbortGuard<R: Request> {
+    request: Option<R>,
+    updates: UpdateSender,
+}
+
+impl<R: Request> Drop for AbortGuard<R> {
+    fn drop(&mut self) {
+        if let Some(request) = self.request.take() {
+            request.deliver(Err(Unavailable), &self.updates);
+        }
+    }
+}
+
+type DeliveryPublisher = Box<dyn FnOnce(DeliveryMode, &UpdateSender) + Send>;
+
+/// A completed RPC outcome held until the owning connection generation accepts
+/// it for delivery, so replies from a retired connection can never publish to
+/// the GUI update stream.
+pub(super) struct PendingDelivery {
+    publish: DeliveryPublisher,
+    transport: Result<(), LinkLost>,
+}
+
+impl PendingDelivery {
+    /// Publish this request's outcome onto `updates`.
+    pub(super) fn deliver(self, updates: &UpdateSender) {
+        (self.publish)(DeliveryMode::Normal, updates);
+    }
+
+    /// Settle a reply from a retired connection as [`Unavailable`] without
+    /// publishing any stale success onto `updates`.
+    pub(super) fn settle_retired(self, updates: &UpdateSender) {
+        (self.publish)(DeliveryMode::Retired, updates);
+    }
+
+    pub(super) const fn transport(&self) -> Result<(), LinkLost> {
+        self.transport
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(
+        transport: Result<(), LinkLost>,
+        publish: impl FnOnce(&UpdateSender) + Send + 'static,
+    ) -> Self {
+        Self {
+            publish: Box::new(move |_mode, updates| publish(updates)),
+            transport,
+        }
+    }
+}
 
 /// One request the GUI makes of the agent.
 pub(super) trait Request: Send + 'static {
@@ -75,15 +142,54 @@ pub(super) async fn run<R: Request>(
         request.deliver(Err(Unavailable), updates);
         return Ok(());
     };
-    match request.call(client).await {
-        Ok(answer) => {
-            request.deliver(Ok(answer), updates);
-            Ok(())
-        }
-        Err(error) => {
-            debug!(%error, "request lost in transit — reconnecting");
-            request.deliver(Err(Unavailable), updates);
-            Err(LinkLost)
+    let pending = execute(request, client.clone(), updates.clone()).await;
+    let transport = pending.transport();
+    pending.deliver(updates);
+    transport
+}
+
+/// Execute one request over a live `client` without publishing yet. The
+/// connection owner checks that the originating generation is still current
+/// before calling [`PendingDelivery::deliver`].
+///
+/// Builds the [`AbortGuard`] synchronously before returning the future so even
+/// a task aborted before its first poll settles as [`Unavailable`].
+pub(super) fn execute<R: Request>(
+    request: R,
+    client: AgentClient,
+    updates: UpdateSender,
+) -> impl Future<Output = PendingDelivery> + Send {
+    let mut guard = AbortGuard {
+        request: Some(request),
+        updates,
+    };
+    async move {
+        let result = {
+            let Some(request) = guard.request.as_ref() else {
+                unreachable!("AbortGuard keeps request until completion");
+            };
+            request.call(&client).await
+        };
+        let Some(request) = guard.request.take() else {
+            unreachable!("AbortGuard keeps request until completion");
+        };
+        match result {
+            Ok(answer) => PendingDelivery {
+                publish: Box::new(move |mode, updates| match mode {
+                    DeliveryMode::Normal => request.deliver(Ok(answer), updates),
+                    DeliveryMode::Retired => request.deliver(Err(Unavailable), updates),
+                }),
+                transport: Ok(()),
+            },
+            Err(error) => {
+                debug!(%error, "request lost in transit — reconnecting");
+                PendingDelivery {
+                    publish: Box::new(move |_mode, updates| {
+                        request.deliver(Err(Unavailable), updates);
+                    }),
+                    transport: Err(LinkLost),
+                }
+            }
         }
     }
 }
@@ -228,6 +334,31 @@ impl Request for SetPointerSpeed {
 
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::PointerSpeedWritten {
+            key: self.key,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Write a headset's sidetone level now, answered as
+/// [`GuiUpdate::SidetoneWritten`] with the level the headset confirms.
+pub struct SetSidetone {
+    pub route: DeviceRoute,
+    pub level: SidetoneLevel,
+    pub key: DeviceKey,
+}
+
+impl Request for SetSidetone {
+    type Answer = Result<SidetoneLevel, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_sidetone(context::current(), self.route.clone(), self.level)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::SidetoneWritten {
             key: self.key,
             result: or_unavailable(outcome),
         });
@@ -545,6 +676,26 @@ impl Request for ReadPointerSpeed {
     }
 }
 
+/// Read a headset's sidetone level; the answer goes back over `reply`.
+pub struct ReadSidetone {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<SidetoneLevel, WriteError>>,
+}
+
+impl Request for ReadSidetone {
+    type Answer = Result<SidetoneLevel, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_sidetone(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
 /// Read the press force of a force-sensing button, with the range the device
 /// accepts; the answer goes back over `reply`.
 pub struct ReadForceSensing {
@@ -619,6 +770,25 @@ impl Request for ReadFnLock {
     async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
         client
             .read_fn_lock(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+pub struct ReadOnboard {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<OnboardState, WriteError>>,
+}
+
+impl Request for ReadOnboard {
+    type Answer = Result<OnboardState, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_onboard(context::current(), self.route.clone())
             .await
     }
 
@@ -804,6 +974,23 @@ impl Request for RequestAccessibilityPrompt {
     fn deliver(self, _: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
 }
 
+/// Try the agent again now, at the user's request, instead of at the loop's
+/// own pace: connect at once and, if nothing answers, launch it without
+/// waiting out the spawn reflex. The observe loop handles it before dispatch
+/// (it starts a fresh outage); over a live connection there is nothing to
+/// retry, so running it asks the agent nothing.
+pub struct RetryConnection;
+
+impl Request for RetryConnection {
+    type Answer = ();
+
+    fn call(&self, _: &AgentClient) -> impl Future<Output = Result<Self::Answer, RpcError>> + Send {
+        std::future::ready(Ok(()))
+    }
+
+    fn deliver(self, _: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
+}
+
 /// An accepted pairing command needs no reply — its progress shows up in the
 /// observed state. A *rejected* one never becomes a session, and neither does
 /// one the agent never received, so the refusal is reported here or the
@@ -874,6 +1061,100 @@ impl Request for CancelPairing {
             other => report_pairing_refusal(updates, other),
         }
     }
+}
+
+/// Report a Flow pairing command the agent did not take. Progress after an
+/// accepted command shows in the snapshot's `FlowStatus::pairing`, so an
+/// accepted one reports nothing.
+fn report_flow_pairing_refusal(
+    updates: &UpdateSender,
+    outcome: Result<Result<(), FlowPairingCommandError>, Unavailable>,
+) {
+    let refusal = match outcome {
+        Ok(Ok(())) => return,
+        Ok(Err(refused)) => FlowPairingRefusal::Refused(refused),
+        Err(Unavailable) => FlowPairingRefusal::AgentUnreachable,
+    };
+    let _ = updates.send(GuiUpdate::FlowPairingRefused(refusal));
+}
+
+/// Open Flow pairing, so this computer and the others with pairing open find
+/// each other.
+pub struct StartFlowPairing;
+
+impl Request for StartFlowPairing {
+    type Answer = Result<(), FlowPairingCommandError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client.start_flow_pairing(context::current()).await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        report_flow_pairing_refusal(updates, outcome);
+    }
+}
+
+/// Pair with a nearby computer or one at an address.
+pub struct PairFlowPeer {
+    pub target: FlowPairTarget,
+}
+
+impl Request for PairFlowPeer {
+    type Answer = Result<(), FlowPairingCommandError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .pair_flow_peer(context::current(), self.target.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        report_flow_pairing_refusal(updates, outcome);
+    }
+}
+
+/// The user saw the same code on both computers.
+pub struct ConfirmFlowPairing;
+
+impl Request for ConfirmFlowPairing {
+    type Answer = Result<(), FlowPairingCommandError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client.confirm_flow_pairing(context::current()).await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        report_flow_pairing_refusal(updates, outcome);
+    }
+}
+
+/// End the current Flow pairing attempt, or dismiss its result; pairing
+/// stays open.
+pub struct CancelFlowPairing;
+
+impl Request for CancelFlowPairing {
+    type Answer = Result<(), FlowPairingCommandError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client.cancel_flow_pairing(context::current()).await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        report_flow_pairing_refusal(updates, outcome);
+    }
+}
+
+/// Close Flow pairing. An unreachable agent has nothing open to close.
+pub struct StopFlowPairing;
+
+impl Request for StopFlowPairing {
+    type Answer = ();
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client.stop_flow_pairing(context::current()).await
+    }
+
+    fn deliver(self, _: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
 }
 
 /// Remove one pairing from its receiver, answered as
@@ -961,6 +1242,19 @@ macro_rules! commands {
                     $($(#[$cfg])* Self::$variant(request) => run(request, client, updates).await,)*
                 }
             }
+
+            /// Execute this request over a live `client` and defer publishing
+            /// its outcome until the owning connection accepts it. Builds the
+            /// cancellation guard eagerly before returning the future.
+            pub(super) fn execute(
+                self,
+                client: AgentClient,
+                updates: UpdateSender,
+            ) -> Pin<Box<dyn Future<Output = PendingDelivery> + Send>> {
+                match self {
+                    $($(#[$cfg])* Self::$variant(request) => Box::pin(execute(request, client, updates)),)*
+                }
+            }
         }
     };
 }
@@ -974,6 +1268,7 @@ commands! {
     SetFnLock,
     SetReportRate,
     SetPointerSpeed,
+    SetSidetone,
     SetForceSensing,
     SetBacklight,
     RenameEasySwitchHost,
@@ -982,18 +1277,26 @@ commands! {
     ReadFnLock,
     ReadReportRate,
     ReadPointerSpeed,
+    ReadSidetone,
     ReadForceSensing,
     ReadBacklight,
     ReadEasySwitchHosts,
     LoadConfig,
     ReadDisableKeys,
     SetDisableKeys,
+    ReadOnboard,
     ReloadConfig,
     RequestAccessibilityPrompt,
+    RetryConnection,
     StartPairing,
     PairDevice,
     CancelPairing,
     UnpairDevice,
+    StartFlowPairing,
+    PairFlowPeer,
+    ConfirmFlowPairing,
+    CancelFlowPairing,
+    StopFlowPairing,
     #[cfg(all(target_os = "macos", debug_assertions))]
     PollEventMonitor,
 }

@@ -27,11 +27,33 @@ pub(super) fn configured_wheel_mode(
     config: &Config,
     dev: &AgentDevice,
     os_mouse_hook_available: bool,
+    selected_key: Option<&str>,
 ) -> Option<WheelModeChange> {
     if main_wheel_divert(config, dev, os_mouse_hook_available).is_some() {
         return None;
     }
-    let (resolution, inverted) = wheel_settings(config, dev)?;
+    let (resolution, wanted_inversion) = wheel_settings(config, dev)?;
+    // On the selected device, when the hook can reverse the wheel in software,
+    // leave the firmware invert bit clear: it would reverse the same signal
+    // macOS turns into Accessibility Zoom. The hook reverses scrolling instead
+    // (`Orchestrator::publish_scroll_inversion`) and can leave a zooming wheel
+    // alone. Every other native wheel keeps firmware inversion — unselected
+    // mice, Windows, and macOS without Accessibility — so direction does not
+    // depend on which device is selected.
+    let inverted = dev
+        .capabilities
+        .is_some_and(|capabilities| capabilities.scroll_inversion)
+        .then(|| {
+            let software_can_replace =
+                openlogi_hook::SOFTWARE_SCROLL_INVERSION && os_mouse_hook_available;
+            let is_selected = selected_key == Some(dev.config_key.as_str());
+            if software_can_replace && is_selected {
+                Some(false)
+            } else {
+                wanted_inversion
+            }
+        })
+        .flatten();
     WheelModeChange::new(resolution, inverted)
 }
 
@@ -60,6 +82,9 @@ pub(super) fn main_wheel_divert(
     Some(MainWheelDivert {
         resolution,
         inverted,
+        // Momentum scrolling measures the wheel's speed: fractions of a notch
+        // make its glide smooth and let a finger stop show sooner.
+        high_resolution: config.momentum_scrolling(&dev.config_key).enabled,
     })
 }
 
@@ -321,24 +346,30 @@ pub(super) fn published_inventories<'a>(
     )
 }
 
+/// When one saved device still occupies more than one Bolt slot, pick the route
+/// host-switch and cookie writes should use: the online slot, or the lowest slot
+/// when every copy is asleep.
+fn preferred_device<'a>(devices: &'a [AgentDevice], key: &str) -> Option<&'a AgentDevice> {
+    devices
+        .iter()
+        .filter(|device| device.config_key == key)
+        .min_by(|a, b| b.online.cmp(&a.online).then_with(|| a.slot.cmp(&b.slot)))
+}
+
 pub(super) fn host_switch_links(config: &Config, devices: &[AgentDevice]) -> Vec<HostSwitchLink> {
     config
         .devices
         .iter()
         .filter_map(|(keyboard_key, settings)| {
-            let keyboard = devices
-                .iter()
-                .find(|device| device.config_key == *keyboard_key && device.online)?
+            let keyboard = preferred_device(devices, keyboard_key)
+                .filter(|device| device.online)?
                 .route
                 .clone()?;
             let targets = settings
                 .host_switch_targets
                 .iter()
                 .filter_map(|target_key| {
-                    devices
-                        .iter()
-                        .find(|device| device.config_key == *target_key)
-                        .and_then(|device| device.route.clone())
+                    preferred_device(devices, target_key).and_then(|device| device.route.clone())
                 })
                 .collect::<Vec<_>>();
             (!targets.is_empty()).then_some(HostSwitchLink { keyboard, targets })
@@ -528,10 +559,7 @@ fn host_switch_pairs(config: &Config) -> BTreeSet<(&str, &str)> {
 /// The byte that names `keyboard`, when `devices` holds its unit ID. A
 /// keyboard that is asleep reports no unit ID.
 fn lead_cookie(devices: &[AgentDevice], keyboard: &str) -> Option<LeadCookie> {
-    devices
-        .iter()
-        .find(|device| device.config_key == keyboard)
-        .and_then(|device| LeadCookie::for_unit_id(device.unit_id))
+    preferred_device(devices, keyboard).and_then(|device| LeadCookie::for_unit_id(device.unit_id))
 }
 
 /// The route of `follower` when OpenLogi can write to it now: it is enabled,
@@ -544,11 +572,9 @@ fn writable_follower(
     if !config.device_enabled(follower) {
         return None;
     }
-    devices
-        .iter()
-        .find(|device| device.config_key == follower && device.online)?
-        .route
-        .clone()
+    preferred_device(devices, follower)
+        .filter(|device| device.online)
+        .and_then(|device| device.route.clone())
 }
 
 /// The cookie writes that a config change asks for: clear each pair that
@@ -780,17 +806,6 @@ pub(super) fn newly_kept_os_layouts<'a>(
     devices
         .iter()
         .filter(|dev| keeps_os_layout(config, dev) && !keeps_os_layout(previous, dev))
-}
-
-/// Whether this refresh invalidated any online device's volatile control
-/// diversion. Receiver routes stay connected while a paired mouse sleeps, so
-/// route equality alone cannot tell capture sessions to re-arm on wake.
-pub(super) fn any_device_needs_capture_rearm(
-    prev: &[AgentDevice],
-    next: &[AgentDevice],
-    reapply_all: bool,
-) -> bool {
-    !reapply_targets(prev, next, reapply_all).is_empty()
 }
 
 /// How many explicit confirmation passes a first-sighted or wake-targeted

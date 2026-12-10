@@ -15,24 +15,33 @@
 //! Unifying just opens a lock and waits for the next device to link, so it
 //! jumps straight from *searching* to *paired*.
 
+use std::mem::Discriminant;
+
+use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
-    App, Context, FocusHandle, FontWeight, Global, InteractiveElement, IntoElement,
-    ParentElement as _, Render, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px, svg,
+    App, Context, ElementId, FocusHandle, FontWeight, Global, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement as _, Render, ScrollHandle, SharedString, Size,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px, svg,
 };
-use gpui_base::Button as BaseButton;
-use gpui_component::{
+use gpui_kit::base::Button as BaseButton;
+use gpui_kit::component::{
+    Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
-    h_flex, v_flex,
+    h_flex,
+    scroll::ScrollableElement as _,
+    spinner::Spinner,
+    v_flex,
 };
 use openlogi_core::device::ReceiverInfo;
 use openlogi_core::hid::{Click, PasskeyMethod, ReceiverSelector, find_receiver};
 use openlogi_ipc::{FoundDevice, PairingFailure, PairingPhase};
 
-use crate::app::menu::{CloseWindow, Minimize, Zoom};
+use crate::app::menu::{DIALOG_KEY_CONTEXT, Dismiss};
 use crate::services::ipc::{CancelPairing, Command, PairDevice, StartPairing};
 use crate::state::{AppState, StateEvent};
-use crate::ui::theme::{self, Palette, Typography as _};
+use crate::ui::components::control_button;
+use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
 use crate::windows::{self, AuxWindow};
 
 /// The pairing flow as the window renders it: the agent's [`PairingPhase`]
@@ -76,7 +85,7 @@ pub fn open(cx: &mut App) {
     windows::open_or_focus(
         |reg| &mut reg.add_device,
         window_title(),
-        Size::new(px(520.), px(460.)),
+        Size::new(px(520.), px(400.)),
         AddDeviceView::new,
         cx,
     );
@@ -167,6 +176,7 @@ pub(crate) fn pairing_failure_text(failure: &PairingFailure) -> String {
             tr!("pairing.pairing_device_no_longer_available").to_string()
         }
         PairingFailure::NoActiveSession => tr!("pairing.no_pairing_session_is_active").to_string(),
+        PairingFailure::ReceiverFull => tr!("pairing.receiver_full").to_string(),
     }
 }
 
@@ -198,6 +208,13 @@ fn cancel_search(cx: &mut App) {
 /// Standalone Add Device window root view.
 pub struct AddDeviceView {
     focus_handle: FocusHandle,
+    /// The step last shown, to tell a new step from an update within one.
+    step: Discriminant<PairingUi>,
+    rows: Rows,
+    scroll: ScrollHandle,
+    /// The row last scrolled into view, so a frame without a focus change
+    /// leaves the scroll position to the user.
+    revealed: Option<FocusHandle>,
     appearance_obs: Option<Subscription>,
     #[expect(dead_code, reason = "held to keep the PairingUi observer alive")]
     state_obs: Subscription,
@@ -206,28 +223,124 @@ pub struct AddDeviceView {
         reason = "held to repaint when the receiver inventory changes"
     )]
     inventory_obs: Subscription,
+    #[expect(dead_code, reason = "held to take focus back from a row that is gone")]
+    focus_lost_obs: Subscription,
+}
+
+/// The current step's [`choice_row`]s in the order they are shown.
+#[derive(Default)]
+struct Rows(Vec<Row>);
+
+struct Row {
+    id: ElementId,
+    /// The row's place among the children of the scrolled body.
+    child: usize,
+    focus: FocusHandle,
+}
+
+impl Rows {
+    /// Append a row, keeping the focus handle it had in the last frame: the
+    /// list may grow or shrink around the row the user is on.
+    fn push(&mut self, id: ElementId, child: usize, last: &Rows, cx: &App) -> FocusHandle {
+        let focus = last
+            .0
+            .iter()
+            .find(|row| row.id == id)
+            .map_or_else(|| cx.focus_handle(), |row| row.focus.clone());
+        self.0.push(Row {
+            id,
+            child,
+            focus: focus.clone(),
+        });
+        focus
+    }
+
+    fn focused(&self, window: &Window) -> Option<usize> {
+        self.0.iter().position(|row| row.focus.is_focused(window))
+    }
+
+    /// The row `key` moves to. Without a focused row, it enters the list from
+    /// the end it points away from; past either end there is nothing to move to.
+    fn target(&self, key: &str, window: &Window) -> Option<&Row> {
+        let last = self.0.len().checked_sub(1)?;
+        let focused = self.focused(window);
+        let index = match key {
+            "down" => focused.map_or(0, |index| index + 1),
+            "up" => focused.map_or(Some(last), |index| index.checked_sub(1))?,
+            "home" => 0,
+            "end" => last,
+            _ => return None,
+        };
+        self.0.get(index)
+    }
 }
 
 impl AddDeviceView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        let state_obs = cx.observe_global::<PairingUi>(|_, cx| cx.notify());
+        // A new step replaces the controls, usually including the one just
+        // clicked. Focus left on a control that is gone strands Tab, so the
+        // window takes focus back and Tab starts from the new step's first
+        // control.
+        let state_obs = cx.observe_global_in::<PairingUi>(window, |this, window, cx| {
+            let step = current_step(cx);
+            if step != this.step {
+                this.step = step;
+                this.focus_handle.focus(window, cx);
+            }
+            cx.notify();
+        });
         let inventory_obs = AppState::repaint_on(cx, |event| {
             matches!(
                 event,
                 StateEvent::InventoryChanged | StateEvent::AgentChanged
             )
         });
+        // A row can also go without a new step, with the receiver it names.
+        let focus_lost_obs = cx.on_focus_lost(window, |this, window, cx| {
+            this.focus_handle.focus(window, cx);
+        });
         Self {
             focus_handle,
+            step: current_step(cx),
+            rows: Rows::default(),
+            scroll: ScrollHandle::new(),
+            revealed: None,
             appearance_obs: None,
             state_obs,
             inventory_obs,
+            focus_lost_obs,
         }
     }
 
-    fn receiver_picker(pal: Palette, cx: &mut Context<Self>) -> gpui::Div {
+    fn move_focus(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.modified() {
+            return;
+        }
+        if let Some(row) = self.rows.target(&keystroke.key, window) {
+            row.focus.focus(window, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// Scroll to a row the keyboard just moved to. A pointer is already on the
+    /// row it presses, and moving that row away would lose the click.
+    fn reveal_focused_row(&mut self, window: &Window) {
+        let row = self.rows.focused(window).map(|index| &self.rows.0[index]);
+        let focus = row.map(|row| row.focus.clone());
+        if self.revealed == focus {
+            return;
+        }
+        if let Some(row) = row.filter(|_| window.last_input_was_keyboard()) {
+            self.scroll.scroll_to_item(row.child);
+        }
+        self.revealed = focus;
+    }
+
+    /// Step one's body: the receivers that can pair, or why there are none.
+    fn receiver_picker(rows: &mut Rows, last: &Rows, pal: Palette, cx: &App) -> gpui::Div {
         let receivers: Vec<_> = AppState::try_read(cx)
             .filter(|state| state.agent_status().is_some())
             .into_iter()
@@ -236,15 +349,11 @@ impl AddDeviceView {
             .filter(|receiver| find_receiver(receiver.vendor_id, receiver.product_id).is_some())
             .cloned()
             .collect();
-        let mut col = v_flex()
-            .w_full()
-            .gap_3()
-            .child(status_line(tr!("pairing.choose_receiver")))
-            .child(hint(tr!("pairing.choose_receiver_hint"), pal));
+        let mut col = v_flex().w_full().gap_3();
         if receivers.is_empty() {
             return col.child(hint(tr!("pairing.connect_receiver"), pal));
         }
-        for receiver in receivers {
+        for (child, receiver) in receivers.into_iter().enumerate() {
             let Some(selector) = receiver_selector(&receiver) else {
                 col = col.child(hint(
                     tr!("pairing.receiver_unavailable", name => receiver.name.clone()),
@@ -253,24 +362,11 @@ impl AddDeviceView {
                 continue;
             };
             let id = receiver_element_id(&receiver);
-            let label = receiver_label(&receiver);
+            let element_id = ElementId::from(SharedString::from(id.clone()));
+            let focus = rows.push(element_id.clone(), child, last, cx);
             col = col.child(
-                BaseButton::new(SharedString::from(id.clone()))
+                choice_row(element_id, &focus, receiver_label(&receiver), pal)
                     .debug_selector(move || id.clone())
-                    .accessibility_label(label.clone())
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_start()
-                    .px_4()
-                    .py_3()
-                    .rounded(pal.control_radius)
-                    .border_1()
-                    .border_color(pal.border)
-                    .bg(pal.control)
-                    .hover(|s| s.bg(pal.control_hover))
-                    .focus_visible(|s| s.bg(pal.control_hover))
-                    .child(div().text_body().child(label))
                     .on_click(move |_, _, cx| {
                         cx.set_global(PairingSelection(Some(receiver.clone())));
                         start_search(cx, selector.clone());
@@ -279,6 +375,10 @@ impl AddDeviceView {
         }
         col
     }
+}
+
+fn current_step(cx: &App) -> Discriminant<PairingUi> {
+    std::mem::discriminant(cx.try_global::<PairingUi>().unwrap_or(&PairingUi::Idle))
 }
 
 fn receiver_element_id(receiver: &ReceiverInfo) -> String {
@@ -317,28 +417,37 @@ impl Render for AddDeviceView {
         theme::apply_ui_scale(window, cx);
         let pal = theme::palette(cx);
         let state = cx.try_global::<PairingUi>().cloned().unwrap_or_default();
-        let body = if state == PairingUi::Idle {
-            Self::receiver_picker(pal, cx)
+        let selected = cx
+            .try_global::<PairingSelection>()
+            .and_then(|s| s.0.clone());
+        let last = std::mem::take(&mut self.rows);
+        let rows = &mut self.rows;
+        // The window is already titled "Add Device", so the page heading names
+        // the step instead, with the step's context muted beneath it.
+        let (title, subtitle, body) = if state == PairingUi::Idle {
+            (
+                tr!("pairing.choose_receiver"),
+                Some(tr!("pairing.choose_receiver_hint")),
+                Self::receiver_picker(rows, &last, pal, cx),
+            )
         } else {
-            let selected = cx
-                .try_global::<PairingSelection>()
-                .and_then(|s| s.0.as_ref());
-            let target = selected.and_then(receiver_selector);
-            let mut body = v_flex().w_full().gap_3();
-            if let Some(receiver) = selected {
-                body = body.child(hint(receiver_label(receiver), pal));
-            }
-            body.child(pairing_body(state, pal, target))
+            (
+                tr!("pairing.pair_a_device"),
+                selected.as_ref().map(receiver_label),
+                pairing_body(&state, rows, &last, pal, cx),
+            )
         };
+        let target = selected.as_ref().and_then(receiver_selector);
+        self.reveal_focused_row(window);
 
         v_flex()
             .size_full()
             .bg(pal.page)
             .text_color(pal.text_primary)
+            .key_context(DIALOG_KEY_CONTEXT)
             .track_focus(&self.focus_handle)
-            .on_action(|_: &CloseWindow, window, _| window.remove_window())
-            .on_action(|_: &Minimize, window, _| window.minimize_window())
-            .on_action(|_: &Zoom, window, _| window.zoom_window())
+            .on_action(|_: &Dismiss, window, cx| dismiss(window, cx))
+            .on_key_down(cx.listener(Self::move_focus))
             // Only where the compositor left the chrome to us; the padded
             // content sits in the flex-column below it.
             .when(windows::needs_client_titlebar(window), |this| {
@@ -347,133 +456,207 @@ impl Render for AddDeviceView {
             .child(
                 v_flex()
                     .flex_1()
+                    .min_h_0()
                     .w_full()
-                    .p_6()
+                    .pt_6()
                     .gap_5()
                     .child(
-                        div()
-                            .text_heading()
-                            .child(tr!("pairing.add_device")),
+                        v_flex()
+                            .px_6()
+                            .gap_1()
+                            .child(div().text_heading().child(title))
+                            .when_some(subtitle, |this, subtitle| this.child(hint(subtitle, pal))),
                     )
-                    .min_h_0()
-                    .child(div().id("pairing-content").overflow_y_scroll().child(body)),
+                    // The scroll owner spans the window, so its scrollbar sits
+                    // on the window edge; the page inset lives inside it.
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(
+                                body.id("pairing-content")
+                                    .size_full()
+                                    .px_6()
+                                    .track_scroll(&self.scroll)
+                                    .overflow_y_scroll(),
+                            )
+                            .vertical_scrollbar(&self.scroll),
+                    ),
             )
+            // Outside the scroller, so long copy or a larger interface scale
+            // cannot push the step's actions out of reach.
+            .child(action_bar(&state, target))
     }
 }
 
+/// Step two's body for the agent's current phase; its actions are in
+/// [`action_bar`].
 fn pairing_body(
-    state: PairingUi,
+    state: &PairingUi,
+    rows: &mut Rows,
+    last: &Rows,
     pal: Palette,
-    target: Option<ReceiverSelector>,
-) -> impl IntoElement {
-    let mut col = v_flex().w_full().flex_1().gap_4();
+    cx: &App,
+) -> gpui::Div {
+    let col = v_flex().w_full().gap_4();
     match state {
-        PairingUi::Idle => {}
-        PairingUi::Cancelling => {
-            col = col.child(status_line(tr!("pairing.cancelling")));
-        }
-        PairingUi::Searching => {
-            col = col
-                .child(status_line(tr!("pairing.searching_for_devices")))
-                .child(hint(tr!("pairing.pairing_search_hint"), pal))
-                .child(cancel_button());
-        }
+        PairingUi::Idle => col,
+        PairingUi::Cancelling => col.child(busy_line(tr!("pairing.cancelling"), pal)),
+        PairingUi::Searching => col
+            .child(busy_line(tr!("pairing.searching_for_devices"), pal))
+            .child(hint(tr!("pairing.pairing_search_hint"), pal)),
         PairingUi::Found(devices) => {
-            col = col.child(status_line(tr!("pairing.searching_for_devices")));
+            let col = col.child(busy_line(tr!("pairing.searching_for_devices"), pal));
             if devices.is_empty() {
-                col = col.child(hint(tr!("pairing.no_devices_found_yet"), pal));
+                col.child(hint(tr!("pairing.no_devices_found_yet"), pal))
             } else {
-                col = col.child(hint(tr!("pairing.select_a_device_to_pair"), pal));
-                for device in &devices {
-                    col = col.child(device_row(device, pal));
-                }
+                let col = col.child(hint(tr!("pairing.select_a_device_to_pair"), pal));
+                // The rows follow the busy line and the hint.
+                col.children(devices.iter().enumerate().map(|(index, device)| {
+                    let focus = rows.push(device_element_id(device), 2 + index, last, cx);
+                    device_row(device, &focus, pal)
+                }))
             }
-            col = col.child(cancel_button());
         }
-        PairingUi::Pairing => {
-            col = col
-                .child(status_line(tr!("pairing.pairing")))
-                .child(hint(
-                    tr!("pairing.follow_the_instructions_on_your_device"),
-                    pal,
-                ))
-                .child(cancel_button());
-        }
-        PairingUi::Passkey(method) => {
-            col = col.child(passkey_panel(&method, pal));
-            col = col.child(cancel_button());
-        }
+        PairingUi::Pairing => col
+            .child(busy_line(tr!("pairing.pairing"), pal))
+            .child(hint(
+                tr!("pairing.follow_the_instructions_on_your_device"),
+                pal,
+            )),
+        PairingUi::Passkey(method) => col.child(passkey_panel(method, pal)),
         PairingUi::Paired { slot } => {
-            col = col
-                .child(
-                    div()
-                        .text_color(pal.text_primary)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(tr!("pairing.device_paired")),
-                )
+            col.child(status_line(tr!("pairing.device_paired")))
                 .child(hint(
                     tr!("pairing.paired_receiver_slot", slot => slot.to_string()),
                     pal,
                 ))
-                .child(
-                    action_button("ad-done", tr!("common.done"), false)
-                        .on_click(|_, _, cx| cancel_search(cx)),
-                );
         }
-        PairingUi::Failed(failure) | PairingUi::CommandFailed(failure) => {
-            col = col
-                .child(
-                    div()
-                        .text_color(pal.text_primary)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(tr!("pairing.pairing_failed")),
-                )
-                .child(hint(pairing_failure_text(&failure), pal))
-                .when(
-                    matches!(failure, PairingFailure::ReceiverNotFound),
-                    |this| this.child(hint(tr!("device.device_connection_help"), pal)),
-                )
-                .when_some(target, |this, selector| {
-                    this.child(
-                        action_button("ad-retry", tr!("common.try_again"), true)
-                            .debug_selector(|| "pairing-retry".to_string())
-                            .on_click(move |_, _, cx| start_search(cx, selector.clone())),
-                    )
-                })
-                .child(
-                    action_button("ad-change-receiver", tr!("pairing.change_receiver"), false)
-                        .debug_selector(|| "pairing-change-receiver".to_string())
-                        .on_click(|_, _, cx| cancel_search(cx)),
-                );
-        }
+        PairingUi::Failed(failure) | PairingUi::CommandFailed(failure) => col
+            .child(status_line(tr!("pairing.pairing_failed")))
+            .child(hint(pairing_failure_text(failure), pal))
+            .when(
+                matches!(failure, PairingFailure::ReceiverNotFound),
+                |this| this.child(hint(tr!("device.device_connection_help"), pal)),
+            ),
     }
-    col
 }
 
-/// A discovered-device row; clicking it pairs with that device.
-fn device_row(device: &FoundDevice, pal: Palette) -> impl IntoElement {
-    let address = device.address;
-    let address_id = u64::from_be_bytes([
-        0, 0, address[0], address[1], address[2], address[3], address[4], address[5],
-    ]);
-    let name = SharedString::from(device.name.clone());
-    BaseButton::new(("found-device", address_id))
-        .accessibility_label(name.clone())
+/// Escape: what the step's leading button does — close the window before a
+/// receiver is chosen, otherwise end the search and return to the picker.
+fn dismiss(window: &mut Window, cx: &mut App) {
+    match cx.try_global::<PairingUi>().cloned().unwrap_or_default() {
+        PairingUi::Idle => window.remove_window(),
+        PairingUi::Cancelling => {}
+        _ => cancel_search(cx),
+    }
+}
+
+/// The step's buttons, right-aligned along the window's bottom edge with the
+/// primary action last. Before a receiver is chosen, Cancel closes the window;
+/// once a search runs, it ends the agent's session and returns to the picker.
+fn action_bar(state: &PairingUi, target: Option<ReceiverSelector>) -> impl IntoElement {
+    let bar = h_flex()
+        .flex_shrink_0()
         .w_full()
+        .justify_end()
+        .gap_2()
+        .px_6()
+        .pt_4()
+        .pb_6();
+    match state {
+        PairingUi::Idle => {
+            bar.child(cancel_button().on_click(|_, window, _| window.remove_window()))
+        }
+        PairingUi::Cancelling => bar,
+        PairingUi::Searching | PairingUi::Found(_) | PairingUi::Pairing | PairingUi::Passkey(_) => {
+            bar.child(cancel_button().on_click(|_, _, cx| cancel_search(cx)))
+        }
+        PairingUi::Paired { .. } => bar.child(
+            control_button("ad-done")
+                .primary()
+                .label(tr!("common.done"))
+                .on_click(|_, _, cx| cancel_search(cx)),
+        ),
+        PairingUi::Failed(_) | PairingUi::CommandFailed(_) => bar
+            .child(
+                control_button("ad-change-receiver")
+                    .label(tr!("pairing.change_receiver"))
+                    .debug_selector(|| "pairing-change-receiver".to_string())
+                    .on_click(|_, _, cx| cancel_search(cx)),
+            )
+            .when_some(target, |this, selector| {
+                this.child(
+                    control_button("ad-retry")
+                        .primary()
+                        .label(tr!("common.try_again"))
+                        .debug_selector(|| "pairing-retry".to_string())
+                        .on_click(move |_, _, cx| start_search(cx, selector.clone())),
+                )
+            }),
+    }
+}
+
+fn cancel_button() -> Button {
+    control_button("ad-cancel")
+        .label(tr!("common.cancel"))
+        .debug_selector(|| "pairing-cancel".to_string())
+}
+
+/// A full-width row that advances the flow: a receiver to search on, or a
+/// discovered device to pair. The chevron and hover fill say it is clickable.
+fn choice_row(id: ElementId, focus: &FocusHandle, label: SharedString, pal: Palette) -> BaseButton {
+    BaseButton::new(id)
+        .track_focus(focus)
+        .accessibility_label(label.clone())
+        .w_full()
+        .flex_none()
         .flex()
         .items_center()
-        .justify_start()
+        .justify_between()
+        .gap_3()
         .px_4()
         .py_3()
         .rounded(pal.control_radius)
         .border_1()
         .border_color(pal.border)
-        .cursor_pointer()
         .bg(pal.control)
-        .hover(|s| s.bg(pal.control_hover))
-        .focus_visible(|s| s.bg(pal.control_hover))
-        .child(div().text_body().child(name))
-        .on_click(move |_, _, cx| send(cx, PairDevice { address }))
+        .cursor_pointer()
+        .pressable_fill(false, pal)
+        .focus_visible(move |s| s.focus_ring(pal))
+        .child(div().flex_1().min_w_0().truncate().text_body().child(label))
+        .child(
+            Icon::new(IconName::ChevronRight)
+                .size_4()
+                .flex_none()
+                .text_color(pal.text_muted),
+        )
+}
+
+fn device_address_id(device: &FoundDevice) -> u64 {
+    let address = device.address;
+    u64::from_be_bytes([
+        0, 0, address[0], address[1], address[2], address[3], address[4], address[5],
+    ])
+}
+
+fn device_element_id(device: &FoundDevice) -> ElementId {
+    ("found-device", device_address_id(device)).into()
+}
+
+/// A discovered-device row; clicking it pairs with that device.
+fn device_row(device: &FoundDevice, focus: &FocusHandle, pal: Palette) -> BaseButton {
+    let address = device.address;
+    let address_id = device_address_id(device);
+    choice_row(
+        device_element_id(device),
+        focus,
+        SharedString::from(device.name.clone()),
+        pal,
+    )
+    .debug_selector(move || format!("pairing-device-{address_id:012x}"))
+    .on_click(move |_, _, cx| send(cx, PairDevice { address }))
 }
 
 /// The passkey-entry instructions panel.
@@ -559,22 +742,22 @@ fn status_line(text: impl Into<SharedString>) -> impl IntoElement {
         .child(text.into())
 }
 
+/// A status line for a phase that waits on the receiver or the agent, with a
+/// spinner so a long wait does not read as a hang. The spinner repaints every
+/// frame while mounted; the agent bounds each such phase with a session
+/// timeout.
+fn busy_line(text: impl Into<SharedString>, pal: Palette) -> impl IntoElement {
+    h_flex()
+        .gap_2()
+        .child(Spinner::new().small().color(pal.text_muted))
+        .child(status_line(text))
+}
+
 fn hint(text: impl Into<SharedString>, pal: Palette) -> impl IntoElement {
     div()
         .text_caption()
         .text_color(pal.text_muted)
         .child(text.into())
-}
-
-/// A styled button. `primary` paints it accent-filled; otherwise it's the
-/// neutral default. The caller attaches `.on_click`.
-fn action_button(id: &'static str, label: impl Into<SharedString>, primary: bool) -> Button {
-    let button = Button::new(id).label(label);
-    if primary { button.primary() } else { button }
-}
-
-fn cancel_button() -> impl IntoElement {
-    action_button("ad-cancel", tr!("common.cancel"), false).on_click(|_, _, cx| cancel_search(cx))
 }
 
 #[cfg(test)]

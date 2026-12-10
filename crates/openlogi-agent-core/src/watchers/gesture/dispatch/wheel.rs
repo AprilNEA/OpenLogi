@@ -13,12 +13,17 @@ use openlogi_core::config::ThumbwheelSensitivity;
 use openlogi_core::scroll::ScrollDelta;
 use openlogi_hid::thumbwheel::WheelResolution;
 
-/// Idle gap after which a partly accumulated discrete action is forgotten, so
-/// slow intermittent nudges do not eventually cross the threshold.
+/// Idle gap after which a partly accumulated discrete action or scroll dead
+/// zone is forgotten, so slow intermittent nudges do not eventually cross it.
 const ACTION_DECAY: Duration = Duration::from_millis(300);
 
-/// Minimum gap between two fires of the same discrete action, so one deliberate
-/// flick triggers once instead of repeating across a fast spin.
+/// Increments a scroll roll must reach before it moves anything. Resting a
+/// thumb on the wheel reports a stray increment or two (MX Master 4, 120 per
+/// revolution), which must not scroll.
+const SCROLL_DEAD_ZONE: i32 = 3;
+
+/// Pause the wheel must make after a discrete action fires before it can fire
+/// again, so one flick triggers once however long it spins.
 const ACTION_COOLDOWN: Duration = Duration::from_millis(200);
 
 /// Bound synchronous action dispatch for one captured event.
@@ -108,25 +113,50 @@ impl WheelDirection {
             return WheelOutput::Idle;
         }
         if let Some(binding) = ScrollBinding::from_action(action) {
-            return self.advance_scroll(binding, magnitude, scale);
+            return self.advance_scroll(binding, magnitude, scale, now);
         }
         self.advance_action(action, magnitude, scale.sensitivity, now)
     }
 
-    /// Emit continuous scroll immediately as a typed fractional delta. The
-    /// smooth-scroll runtime owns interpolation; this state only records the
-    /// mutually exclusive mode so returning to a discrete action starts fresh.
+    /// Emit continuous scroll as a typed fractional delta once the roll clears
+    /// [`SCROLL_DEAD_ZONE`]. The smooth-scroll runtime owns interpolation.
     fn advance_scroll(
         &mut self,
         binding: ScrollBinding,
         magnitude: i32,
         scale: ScrollScale,
+        now: Instant,
     ) -> WheelOutput {
         let context = ScrollContext { binding, scale };
-        if !matches!(&self.state, WheelState::Scroll(previous) if *previous == context) {
-            self.state = WheelState::Scroll(context);
+        let held = match &self.state {
+            WheelState::Scroll {
+                context: previous,
+                held,
+                last_event,
+            } if *previous == context
+                && now.saturating_duration_since(*last_event) <= ACTION_DECAY =>
+            {
+                *held
+            }
+            _ => 0,
+        };
+        let rolled = held.saturating_add(magnitude);
+        self.state = WheelState::Scroll {
+            context,
+            held: rolled.min(SCROLL_DEAD_ZONE),
+            last_event: now,
+        };
+        if rolled < SCROLL_DEAD_ZONE {
+            return WheelOutput::Idle;
         }
-        let distance = f64::from(magnitude) * scale.per_increment();
+        // The crossing report also releases what the dead zone held back, so
+        // a real roll scrolls its full distance.
+        let increments = if held < SCROLL_DEAD_ZONE {
+            rolled
+        } else {
+            magnitude
+        };
+        let distance = f64::from(increments) * scale.per_increment();
         if distance == 0.0 {
             WheelOutput::Idle
         } else {
@@ -147,55 +177,109 @@ impl WheelDirection {
             action: action.clone(),
             sensitivity,
         };
-        let (mut increments, last_event, last_fired) = match std::mem::take(&mut self.state) {
-            WheelState::Action {
-                binding,
-                increments,
-                last_event,
-                last_fired,
-            } if binding == next_binding => (increments, Some(last_event), last_fired),
-            _ => (0, None, None),
-        };
-
-        if last_event.is_some_and(|time| now.saturating_duration_since(time) > ACTION_DECAY) {
-            increments = 0;
-        }
-
         let threshold = next_binding.sensitivity.action_threshold();
-        let (output, last_fired) = if is_repeatable(action) {
-            // Volume actions track accumulated distance without the discrete-action cooldown.
+        let (output, progress) = if is_repeatable(action) {
+            let (mut increments, last_event) = match std::mem::take(&mut self.state) {
+                WheelState::Action {
+                    binding,
+                    progress:
+                        DiscreteProgress::Repeatable {
+                            increments,
+                            last_event,
+                        },
+                } if binding == next_binding => (increments, last_event),
+                _ => (0, now),
+            };
+            if now.saturating_duration_since(last_event) > ACTION_DECAY {
+                increments = 0;
+            }
             increments += magnitude;
-            // Bound synchronous work even when one report spans many thresholds.
             let repeats = (increments / threshold).min(MAX_REPEATS_PER_EVENT);
-            // Discard whole thresholds above the cap; retain sub-threshold progress.
             increments %= threshold;
-            if repeats > 0 {
-                (WheelOutput::FireAction(repeats.cast_unsigned()), Some(now))
+            let output = if repeats > 0 {
+                WheelOutput::FireAction(repeats.cast_unsigned())
             } else {
-                (WheelOutput::Idle, last_fired)
-            }
+                WheelOutput::Idle
+            };
+            (
+                output,
+                DiscreteProgress::Repeatable {
+                    increments,
+                    last_event: now,
+                },
+            )
         } else {
-            let cooling_down = last_fired
-                .is_some_and(|time| now.saturating_duration_since(time) < ACTION_COOLDOWN);
-            if cooling_down {
-                (WheelOutput::Idle, last_fired)
-            } else {
-                increments += magnitude;
-                if increments >= threshold {
-                    increments = 0;
-                    (WheelOutput::FireAction(1), Some(now))
-                } else {
-                    (WheelOutput::Idle, last_fired)
-                }
-            }
+            let phase = match std::mem::take(&mut self.state) {
+                WheelState::Action {
+                    binding,
+                    progress: DiscreteProgress::NonRepeatable(phase),
+                } if binding == next_binding => phase,
+                _ => NonRepeatablePhase::Accumulating {
+                    increments: 0,
+                    last_event: now,
+                },
+            };
+            let (output, phase) = advance_non_repeatable(phase, magnitude, threshold, now);
+            (output, DiscreteProgress::NonRepeatable(phase))
         };
         self.state = WheelState::Action {
             binding: next_binding,
-            increments,
-            last_event: now,
-            last_fired,
+            progress,
         };
         output
+    }
+}
+
+/// Advance one non-repeatable discrete action phase and return the fire decision.
+fn advance_non_repeatable(
+    phase: NonRepeatablePhase,
+    magnitude: i32,
+    threshold: i32,
+    now: Instant,
+) -> (WheelOutput, NonRepeatablePhase) {
+    let phase = match phase {
+        NonRepeatablePhase::CoolingDown { last_event } => {
+            if now.saturating_duration_since(last_event) < ACTION_COOLDOWN {
+                return (
+                    WheelOutput::Idle,
+                    NonRepeatablePhase::CoolingDown { last_event: now },
+                );
+            }
+            NonRepeatablePhase::Accumulating {
+                increments: 0,
+                last_event,
+            }
+        }
+        accumulating @ NonRepeatablePhase::Accumulating { .. } => accumulating,
+    };
+
+    let NonRepeatablePhase::Accumulating {
+        increments,
+        last_event,
+    } = phase
+    else {
+        unreachable!("cooldown either holds or re-arms into accumulation");
+    };
+
+    let mut increments = if now.saturating_duration_since(last_event) > ACTION_DECAY {
+        0
+    } else {
+        increments
+    };
+    increments += magnitude;
+    if increments >= threshold {
+        (
+            WheelOutput::FireAction(1),
+            NonRepeatablePhase::CoolingDown { last_event: now },
+        )
+    } else {
+        (
+            WheelOutput::Idle,
+            NonRepeatablePhase::Accumulating {
+                increments,
+                last_event: now,
+            },
+        )
     }
 }
 
@@ -211,13 +295,36 @@ enum WheelState {
     #[default]
     Idle,
     /// Continuous scrolling under one exact axis, resolution, and sensitivity.
-    Scroll(ScrollContext),
+    /// `held` counts the current roll up to [`SCROLL_DEAD_ZONE`].
+    Scroll {
+        context: ScrollContext,
+        held: i32,
+        last_event: Instant,
+    },
     /// Increment progress and timing retained for one exact discrete binding.
     Action {
         binding: DiscreteBinding,
+        progress: DiscreteProgress,
+    },
+}
+
+/// Distance tracking for repeatable actions; phase machine for everything else.
+enum DiscreteProgress {
+    Repeatable {
         increments: i32,
         last_event: Instant,
-        last_fired: Option<Instant>,
+    },
+    NonRepeatable(NonRepeatablePhase),
+}
+
+/// Explicit phases for one non-repeatable discrete action under a binding.
+enum NonRepeatablePhase {
+    Accumulating {
+        increments: i32,
+        last_event: Instant,
+    },
+    CoolingDown {
+        last_event: Instant,
     },
 }
 

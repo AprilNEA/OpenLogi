@@ -25,8 +25,7 @@
 //!       "origin": { "width": 687, "height": 1024 },
 //!       "assignments": [
 //!         { "slotId": "...", "slotName": "SLOT_NAME_MIDDLE_BUTTON",
-//!           "marker": { "x": 73, "y": 18 },
-//!           "label":  { "x": 1,  "y": 0  } }
+//!           "marker": { "x": 73, "y": 18 } }
 //!       ]
 //!     }
 //!   ]
@@ -34,9 +33,9 @@
 //! ```
 //!
 //! `marker.{x,y}` is a percentage 0..100 of the device image's origin
-//! dimensions. `label.{x,y}` is a direction code (-1 = left, 0 = centre,
-//! +1 = right; same for y) hinting where the annotation card should sit
-//! relative to the marker.
+//! dimensions (G-series depots: pixels). Assignments also carry a `label`,
+//! which is not read: Options+ depots put a −1/0/+1 direction code there,
+//! G HUB depots a pixel position that can be fractional.
 
 use std::path::Path;
 
@@ -81,8 +80,6 @@ pub struct Assignment {
     /// missing marker defaults to the origin rather than failing the file.
     #[serde(default)]
     pub marker: Point,
-    #[serde(default)]
-    pub label: Direction,
 }
 
 impl Assignment {
@@ -95,18 +92,34 @@ impl Assignment {
         let (_, cid) = self.slot_id.rsplit_once("_c")?;
         cid.parse().ok()
     }
+
+    /// The G-number in a G-series slot id (`g502wireless_g7_m1` → 7). These
+    /// depots place markers in pixels, not percent.
+    #[must_use]
+    pub fn g_number(&self) -> Option<u8> {
+        let (rest, mode) = self.slot_id.rsplit_once('_')?;
+        mode.strip_prefix('m')?.parse::<u8>().ok()?;
+        rest.rsplit_once("_g")?.1.parse().ok()
+    }
+
+    /// The keypad grid key Logi's slot identifier encodes: the row-major
+    /// wire index after the trailing `_g`, as in `mx-keys-c354_g5` for the
+    /// middle key of the 3×3 grid (1 = top-left). Grid keys report through
+    /// the vendor report, not `0x1b04` controls, so no Logitech depot
+    /// carries this suffix — only OpenLogi-authored depots do. Which
+    /// indices exist is the keypad model's decision, so the decode returns
+    /// the raw number and the consumer validates it.
+    #[must_use]
+    pub fn grid_index(&self) -> Option<u8> {
+        let (_, index) = self.slot_id.rsplit_once("_g")?;
+        index.parse().ok()
+    }
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq)]
 pub struct Point {
     pub x: f32,
     pub y: f32,
-}
-
-#[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Direction {
-    pub x: i32,
-    pub y: i32,
 }
 
 impl Metadata {
@@ -120,6 +133,12 @@ impl Metadata {
     #[must_use]
     pub fn origin(&self) -> Option<Origin> {
         self.images.first().map(|i| i.origin)
+    }
+
+    /// The image entry for `key`.
+    #[must_use]
+    pub fn image(&self, key: &str) -> Option<&ImageEntry> {
+        self.images.iter().find(|i| i.key == key)
     }
 
     /// Raw assignment iterator over the `device_buttons_image` entry.
@@ -142,6 +161,20 @@ mod tests {
     /// no `slotName` — and add fields like `assignmentOffset`. Parsing must
     /// not fail wholesale: the renderer still needs `origin`, and unknown
     /// slot names already degrade to "no hotspot" in the consumer.
+    #[test]
+    fn gaming_slot_ids_decode_their_g_number() {
+        let slot = |id: &str| super::Assignment {
+            slot_id: id.into(),
+            slot_name: String::new(),
+            marker: super::Point::default(),
+        };
+        assert_eq!(slot("g502wireless_g7_m1").g_number(), Some(7));
+        assert_eq!(slot("g502wireless_g11_m1").g_number(), Some(11));
+        assert_eq!(slot("g513_g1_m1").g_number(), Some(1));
+        assert_eq!(slot("mx-keys-mini-2b369_c266").g_number(), None);
+        assert_eq!(slot("g502wireless_g7").g_number(), None);
+    }
+
     #[test]
     fn slot_ids_decode_their_control_id() {
         let json = r#"{
@@ -168,6 +201,34 @@ mod tests {
         assert_eq!(cids, vec![Some(0x010a), None, None]);
     }
 
+    /// The `_g<index>` suffix OpenLogi-authored depots use for keypad grid
+    /// keys. The legacy G513 macro slot name also contains `_g` but never
+    /// decodes: the suffix must end the slot ID, not sit in its middle.
+    #[test]
+    fn slot_ids_decode_their_grid_index() {
+        let json = r#"{
+          "images": [
+            {
+              "key": "device_keys_image",
+              "origin": { "width": 935, "height": 1105 },
+              "assignments": [
+                { "slotId": "mx-creative-keypad-c354_g1", "marker": { "x": 24.87, "y": 20.77 } },
+                { "slotId": "mx-creative-keypad-c354_g9", "marker": { "x": 75.73, "y": 63.84 } },
+                { "slotId": "mx-creative-keypad-c354_c417", "marker": { "x": 25.2, "y": 82.0 } },
+                { "slotId": "g513_g1_m1", "marker": { "x": 370, "y": 300 } }
+              ]
+            }
+          ]
+        }"#;
+        let meta: Metadata = serde_json::from_str(json).expect("parses");
+        let indices: Vec<Option<u8>> = meta.images[0]
+            .assignments
+            .iter()
+            .map(super::Assignment::grid_index)
+            .collect();
+        assert_eq!(indices, vec![Some(1), Some(9), None, None]);
+    }
+
     #[test]
     fn old_slot_id_only_metadata_parses() {
         let json = r#"{
@@ -188,6 +249,30 @@ mod tests {
         let origin = meta.origin().expect("origin survives");
         assert_eq!((origin.width, origin.height), (3598, 1315));
         assert_eq!(meta.images[0].assignments[0].slot_name, "");
+    }
+
+    /// G HUB depots put a pixel position in `label`, not a direction code,
+    /// and the G203 LIGHTSYNC's is fractional. A field nothing reads must not
+    /// fail the whole file and drop every marker with it.
+    #[test]
+    fn fractional_label_positions_parse() {
+        let json = r#"{
+          "images": [
+            {
+              "key": "device_image",
+              "origin": { "width": 1440, "height": 2791 },
+              "assignments": [
+                { "slotId": "g102g203_g1_m1",
+                  "marker": { "x": 374, "y": 816.5 },
+                  "label":  { "x": -1400, "y": 816.5 } }
+              ]
+            }
+          ]
+        }"#;
+        let meta: Metadata = serde_json::from_str(json).expect("G HUB label positions must parse");
+        let slot = &meta.images[0].assignments[0];
+        assert_eq!(slot.g_number(), Some(1));
+        assert_eq!(slot.marker, super::Point { x: 374.0, y: 816.5 });
     }
 
     /// Camera depots (StreamCam) list settings-slot assignments with no

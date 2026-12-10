@@ -14,7 +14,7 @@ use super::cache::{
     is_stale, keep_known_capabilities,
 };
 use super::events::EventFeatureIndices;
-use super::features::ProbedFeatures;
+use super::features::{ProbedFeatures, ProbedProtocol};
 use super::ledger;
 use super::probe::{
     NodeProbe, PassContext, ProbeVerdict, assemble_bolt_probe, assemble_unifying_device,
@@ -37,6 +37,7 @@ mod backfill;
 mod bolt;
 mod cache;
 mod deferral;
+mod eviction_backoff;
 mod publication;
 mod retry;
 mod unifying;
@@ -71,6 +72,7 @@ fn inventory(slots: &[u8]) -> Vec<DeviceInventory> {
                 model_info: None,
                 capabilities: None,
                 settings_revision: 0,
+                hidpp10: false,
             })
             .collect(),
     }]
@@ -108,6 +110,7 @@ fn bolt_slot_with_identity(
             model_info: None,
             capabilities: None,
             settings_revision: 0,
+            hidpp10: false,
         },
         CacheOutcome::Seen(CacheKey::Bolt { unit_id }),
     )

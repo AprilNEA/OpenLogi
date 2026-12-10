@@ -3,16 +3,16 @@
 //! answers its pairing count but not the arrival trigger is alive, not failed.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap, HashSet},
     fmt::Debug,
     future::Future,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use futures_concurrency::future::Join as _;
 use hidpp::{
-    channel::HidppChannel,
+    channel::{HidppChannel, SEND_RESPONSE_TIMEOUT},
     receiver::unifying::{
         DeviceConnection as UnifyingDeviceConnection, Event as UnifyingEvent,
         Receiver as UnifyingReceiver,
@@ -25,13 +25,35 @@ use tracing::debug;
 use super::{
     NodeProbe, PassContext, ProbeTimeouts, ProbeVerdict, RECEIVER_OPERATION_TIMEOUT,
     RECEIVER_UID_TIMEOUT, UNIFYING_TRIGGER_ATTEMPT_TIMEOUT, UNIFYING_TRIGGER_RETRY_DELAY,
+    arrival_wait,
 };
 use crate::backend::NodeInfo;
 use crate::host_lock::ReceiverRegisterPhase;
-use crate::inventory::cache::{CacheKey, CacheOutcome, Cached, is_stale, probe_or_reuse};
+use crate::inventory::cache::{
+    CacheKey, CacheOutcome, Cached, ProbeTarget, is_stale, probe_or_reuse,
+};
 use crate::inventory::events::EventSubscriptionHandle;
 use crate::inventory::features::ProbedFeatures;
 use crate::inventory::mappings::{map_unifying_kind, resolve_device_kind};
+
+/// Receivers already warned about a missing UID. One that never answers it
+/// (the C534 Nano) would otherwise repeat the warning on every probe pass.
+static UID_WARNED: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+
+/// Whether this is the first missing-UID report for `product_id`.
+fn first_missing_uid(product_id: u16) -> bool {
+    UID_WARNED
+        .lock()
+        .is_ok_and(|mut warned| warned.insert(product_id))
+}
+
+fn log_missing_receiver_uid(product_id: u16) {
+    if first_missing_uid(product_id) {
+        tracing::warn!("Unifying receiver UID unavailable; cache isolation may be degraded");
+    } else {
+        debug!("Unifying receiver UID unavailable");
+    }
+}
 
 /// Probe a Unifying receiver under its register phase, held to the end: a
 /// slot whose feature walk exposes no marketing name reads its codename from
@@ -124,13 +146,13 @@ pub(super) async fn probe_unifying_receiver(
         // UID fetch failed — use the product ID as a weaker discriminant so
         // two receivers with the same PID still collide, but a receiver and a
         // direct device never share a cache entry.
-        tracing::warn!("Unifying receiver UID unavailable; cache isolation may be degraded");
+        log_missing_receiver_uid(info.product_id);
         receiver_uid_fallback = format!("pid:{:04x}", info.product_id);
         &receiver_uid_fallback
     };
     let slot_results = connections
         .iter()
-        .map(|conn| probe_unifying_slot(&channel, conn, receiver_uid, pass))
+        .map(|conn| probe_unifying_slot(&channel, conn, receiver_uid, &registers, pass))
         .collect::<Vec<_>>()
         .join()
         .await;
@@ -202,9 +224,14 @@ async fn drain_device_arrival(
     )
     .await?;
     let mut out = Vec::new();
+    let mut seen_slots = HashSet::with_capacity(usize::from(pairing_count));
     loop {
-        match timeout(idle_timeout, rx.recv()).await {
-            Ok(Ok(UnifyingEvent::DeviceConnection(connection))) => out.push(connection),
+        let wait = arrival_wait(seen_slots.len(), pairing_count, idle_timeout);
+        match timeout(wait, rx.recv()).await {
+            Ok(Ok(UnifyingEvent::DeviceConnection(connection))) => {
+                seen_slots.insert(connection.index);
+                out.push(connection);
+            }
             Ok(Ok(_)) => {}
             Ok(Err(_)) | Err(_) => break,
         }
@@ -246,9 +273,14 @@ async fn drain_device_arrival(
     )
     .await?;
     out.clear();
+    seen_slots.clear();
     loop {
-        match timeout(idle_timeout, rx.recv()).await {
-            Ok(Ok(UnifyingEvent::DeviceConnection(connection))) => out.push(connection),
+        let wait = arrival_wait(seen_slots.len(), pairing_count, idle_timeout);
+        match timeout(wait, rx.recv()).await {
+            Ok(Ok(UnifyingEvent::DeviceConnection(connection))) => {
+                seen_slots.insert(connection.index);
+                out.push(connection);
+            }
             Ok(Ok(_)) => {}
             Ok(Err(_)) | Err(_) => return Some(out),
         }
@@ -303,10 +335,15 @@ where
 /// working `get_device_pairing_information` call; we derive a stable cache key
 /// from the receiver UID + slot so the feature-table walk is amortised at ~30s
 /// and two receivers sharing a slot number don't collide in the cache.
+///
+/// `registers` is the receiver's register phase, held by the caller to the
+/// end of the walk: a HID++ 1.0 slot is probed through its registers, and a
+/// codename read is register I/O too.
 pub(in crate::inventory) async fn probe_unifying_slot(
     channel: &Arc<HidppChannel>,
     event: &UnifyingDeviceConnection,
     receiver_uid: &str,
+    registers: &ReceiverRegisterPhase,
     pass: PassContext<'_>,
 ) -> Option<(PairedDevice, CacheOutcome)> {
     let slot = event.index;
@@ -331,7 +368,10 @@ pub(in crate::inventory) async fn probe_unifying_slot(
         probe_budget,
         probe_or_reuse(
             channel,
-            slot,
+            ProbeTarget {
+                index: slot,
+                registers: Some(registers),
+            },
             Some(id.clone()),
             cached,
             event.online,
@@ -350,14 +390,20 @@ pub(in crate::inventory) async fn probe_unifying_slot(
     };
 
     // HID++ 2.0's marketing name is the same identity we need for display and
-    // avoids another receiver-register round trip. Keep the legacy codename
-    // read only for a completed feature walk that did not expose a name; never
-    // put it in front of the feature probe, where one missing receiver ACK can
-    // otherwise starve a healthy Lightspeed mouse forever.
+    // avoids another receiver-register round trip. An offline slot reads the
+    // name the receiver stores for it: the read goes to the receiver, not over
+    // the link it just reported as down, and without it a stale pairing shows
+    // as a bare "Slot N" (#447). An online slot keeps the legacy codename read
+    // only for a completed probe that did not expose a name — a HID++ 1.0
+    // device never does; never put it in front of the feature probe, where one
+    // missing receiver ACK can otherwise starve a healthy Lightspeed mouse
+    // forever.
     let codename = if let Some(name) = probe.marketing_name.clone() {
         Some(name)
-    } else if probe.capabilities.is_some() {
-        read_codename(channel, slot).await
+    } else if !event.online {
+        read_codename(channel, slot, RECEIVER_OPERATION_TIMEOUT).await
+    } else if probe.completed() {
+        read_codename(channel, slot, SEND_RESPONSE_TIMEOUT).await
     } else {
         None
     };
@@ -405,6 +451,8 @@ pub(in crate::inventory) fn assemble_unifying_device(
     online: bool,
     settings_revision: u64,
 ) -> PairedDevice {
+    let capabilities = probe.capabilities();
+    let hidpp10 = probe.is_hidpp10();
     PairedDevice {
         slot,
         codename,
@@ -413,8 +461,9 @@ pub(in crate::inventory) fn assemble_unifying_device(
         online,
         battery: probe.battery,
         model_info: probe.model_info,
-        capabilities: probe.capabilities,
+        capabilities,
         settings_revision,
+        hidpp10,
     }
 }
 
@@ -423,9 +472,24 @@ pub(in crate::inventory) fn assemble_unifying_device(
 /// from Bolt's `0x60`: the long-register response is `[sub, len, data..]` with
 /// no chunk byte — wire-verified `40 0c "MX Master 2S"`. The name lives on the
 /// receiver, so it reads even while the device is offline (e.g. moved to BT).
-async fn read_codename(channel: &HidppChannel, slot: u8) -> Option<String> {
+///
+/// `reply_timeout` bounds the wait for the reply. An offline slot's name is
+/// read on every reconciliation, so it gets the receiver's short budget: a
+/// receiver that drops the reply then costs that budget, not a full request
+/// timeout under the register phase.
+async fn read_codename(
+    channel: &HidppChannel,
+    slot: u8,
+    reply_timeout: Duration,
+) -> Option<String> {
     let response = channel
-        .read_long_sub_register(0xFF, 0xB5, 0x40 + slot - 1, [0x00, 0x00])
+        .read_long_sub_register_with_timeout(
+            0xFF,
+            0xB5,
+            0x40 + slot - 1,
+            [0x00, 0x00],
+            reply_timeout,
+        )
         .await
         .ok()?;
     parse_codename(&response)
@@ -439,4 +503,66 @@ pub(in crate::inventory) fn parse_codename(response: &[u8]) -> Option<String> {
     core::str::from_utf8(response.get(2..2 + len)?)
         .ok()
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::{first_missing_uid, log_missing_receiver_uid};
+    use tracing::{Level, Subscriber};
+
+    struct LogLevelCapture(Arc<Mutex<Vec<Level>>>);
+
+    impl Subscriber for LogLevelCapture {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata.level() <= &Level::DEBUG
+        }
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            self.0.lock().unwrap().push(*event.metadata().level());
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    #[test]
+    fn missing_uid_is_reported_once_per_receiver() {
+        assert!(first_missing_uid(0xfff1));
+        assert!(!first_missing_uid(0xfff1));
+        assert!(first_missing_uid(0xfff2));
+    }
+
+    /// Counter-proof: restoring unconditional `tracing::warn!` in
+    /// `log_missing_receiver_uid` makes the second identical product ID emit WARN
+    /// instead of DEBUG and this test fails on `levels[1]`.
+    #[test]
+    fn missing_uid_log_levels() {
+        let levels = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = LogLevelCapture(levels.clone());
+        let dispatch = tracing::Dispatch::new(subscriber);
+
+        tracing::dispatcher::with_default(&dispatch, || {
+            log_missing_receiver_uid(0xc534);
+            log_missing_receiver_uid(0xc534);
+            log_missing_receiver_uid(0xc53a);
+        });
+
+        let levels = levels.lock().unwrap();
+        assert_eq!(
+            levels.as_slice(),
+            &[Level::WARN, Level::DEBUG, Level::WARN],
+            "first miss warns, repeats debug, new receiver warns again"
+        );
+    }
 }
