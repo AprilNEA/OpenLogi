@@ -16,7 +16,7 @@ use gpui_kit::component::{
     tooltip::Tooltip,
     v_flex,
 };
-use openlogi_core::config::{OnboardMemory, ScrollResolution};
+use openlogi_core::config::{OnboardMemory, ScrollResolution, WheelZoom, ZoomModifier};
 use openlogi_core::device::DeviceKind;
 
 use super::widgets::{
@@ -43,7 +43,7 @@ use crate::features::profiles::{
 };
 use crate::state::{AppState, BindingLayer, DeviceRecord, Load, StateEvents};
 use crate::ui::battery::BatteryIndicator;
-use crate::ui::components::{PanelCard, Toggle, toggle_row};
+use crate::ui::components::{PanelCard, Toggle, stacked_row, toggle_row};
 use crate::ui::section::section_label;
 use crate::ui::theme::{
     self, ContentWidth, DETAIL_RAIL_W, Palette, PressableStyle as _, SCREEN_PAD,
@@ -644,7 +644,8 @@ fn inversion_description(supported: bool, is_software: bool) -> gpui::SharedStri
     }
 }
 
-/// Scrolling card: per-device inversion, wheel-resolution and smooth-wheel controls.
+/// Scrolling card: per-device inversion, wheel-resolution, smooth-wheel and
+/// (macOS) wheel-zoom controls.
 /// Pure config — no hardware read — so it is a plain settings block rather than
 /// an `Entity` panel like DPI / SmartShift.
 fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
@@ -668,6 +669,7 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
         },
     });
     let smooth_wheel = AppState::try_read(cx).is_some_and(AppState::current_smooth_wheel);
+    let wheel_zoom = cfg!(target_os = "macos").then(|| wheel_zoom_rows(pal, cx));
     let inversion_description = inversion_description(inversion_supported, inversion_is_software);
     let inversion_row = h_flex()
         .justify_between()
@@ -742,7 +744,91 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
             .gap_4()
             .child(inversion_row)
             .child(resolution_row)
-            .child(smooth_wheel_row(pal, smooth_wheel, hires)),
+            .child(smooth_wheel_row(pal, smooth_wheel, hires))
+            .children(wheel_zoom),
+    )
+}
+
+/// The scrolling card's wheel-zoom switch and, while it is on, the modifier
+/// that engages it and the zoom direction.
+fn wheel_zoom_rows(pal: Palette, cx: &gpui::App) -> impl IntoElement + use<> {
+    let zoom = AppState::try_read(cx).map_or_else(WheelZoom::default, AppState::current_wheel_zoom);
+    v_flex()
+        .gap_4()
+        .child(toggle_row(
+            "wheel-zoom-row",
+            pal,
+            tr!("pointer.wheel_zoom"),
+            tr!("pointer.wheel_zoom_description"),
+            Toggle::new("wheel-zoom-toggle")
+                .selected(zoom.enabled)
+                .on_change(|enabled, _window, cx| {
+                    commit_wheel_zoom(cx, |zoom| zoom.enabled = *enabled);
+                }),
+        ))
+        .when(zoom.enabled, |rows| {
+            rows.child(stacked_row(
+                "wheel-zoom-modifier-row",
+                pal,
+                tr!("pointer.wheel_zoom_modifier"),
+                tr!("pointer.wheel_zoom_modifier_description"),
+                wheel_zoom_modifier_control(zoom.modifier, cx),
+            ))
+            .child(toggle_row(
+                "wheel-zoom-invert-row",
+                pal,
+                tr!("pointer.wheel_zoom_invert"),
+                tr!("pointer.wheel_zoom_invert_description"),
+                Toggle::new("wheel-zoom-invert-toggle")
+                    .selected(zoom.invert)
+                    .on_change(|invert, _window, cx| {
+                        commit_wheel_zoom(cx, |zoom| zoom.invert = *invert);
+                    }),
+            ))
+        })
+}
+
+/// Change one field of the active device's current wheel-zoom settings.
+fn commit_wheel_zoom(cx: &mut gpui::App, change: impl FnOnce(&mut WheelZoom)) {
+    AppState::apply(cx, |state| {
+        let mut zoom = state.current_wheel_zoom();
+        change(&mut zoom);
+        state.commit_wheel_zoom(zoom)
+    });
+}
+
+fn wheel_zoom_modifier_control(selected: ZoomModifier, cx: &gpui::App) -> impl IntoElement {
+    ZoomModifier::ALL.into_iter().fold(
+        ButtonGroup::new("wheel-zoom-modifier")
+            .w_full()
+            .outline()
+            .on_click(|indices, _window, cx| {
+                let Some(&modifier) = indices
+                    .first()
+                    .and_then(|index| ZoomModifier::ALL.get(*index))
+                else {
+                    return;
+                };
+                commit_wheel_zoom(cx, |zoom| zoom.modifier = modifier);
+            }),
+        |group, modifier| {
+            let (id, label) = match modifier {
+                ZoomModifier::Command => {
+                    ("wheel-zoom-command", tr!("pointer.zoom_modifier_command"))
+                }
+                ZoomModifier::Control => {
+                    ("wheel-zoom-control", tr!("pointer.zoom_modifier_control"))
+                }
+                ZoomModifier::Option => ("wheel-zoom-option", tr!("pointer.zoom_modifier_option")),
+            };
+            group.child(
+                Button::new(id)
+                    .flex_1()
+                    .label(label)
+                    .selected(selected == modifier)
+                    .selected_segment(selected == modifier, cx),
+            )
+        },
     )
 }
 
@@ -1305,10 +1391,11 @@ mod tests {
 
     use gpui::{AppContext as _, Modifiers, VisualTestContext};
     use gpui_kit::component::WindowExt;
-    use openlogi_core::config::{Config, MomentumScrolling};
+    use openlogi_core::config::{Config, MomentumScrolling, WheelZoom, ZoomModifier};
 
     use super::{
         HiresWheel, device_enabled_row, elided_key, smooth_wheel_caption, smooth_wheel_row,
+        wheel_zoom_rows,
     };
     use crate::services::assets::AssetResolver;
     use crate::services::i18n::LOCALE_LOCK;
@@ -1411,7 +1498,7 @@ mod tests {
             before.bottom() > MIN_WINDOW.height,
             "the last control starts on screen, so scrolling proves nothing: {before:?} body {body_before:?}"
         );
-        scroll_camera_page(cx);
+        scroll_tab_body_down(cx);
         let after = cx
             .debug_bounds(last)
             .expect("the last control stays rendered");
@@ -1444,11 +1531,11 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
     }
 
-    fn scroll_camera_page(cx: &mut VisualTestContext) {
+    fn scroll_tab_body_down(cx: &mut VisualTestContext) {
         for _ in 0..2 {
             let body = cx
                 .debug_bounds("detail-tab-body")
-                .expect("the camera page scrolls");
+                .expect("the tab body scrolls");
             // A point inside the window, on the scrolling body. The body's
             // center can sit past the window once the columns have wrapped.
             cx.simulate_event(ScrollEvent {
@@ -1541,6 +1628,130 @@ mod tests {
         );
     }
 
+    /// Hosts the wheel-zoom rows at a card-like width.
+    struct WheelZoomRowsHost;
+
+    impl Render for WheelZoomRowsHost {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(360.))
+                .child(wheel_zoom_rows(theme::palette(cx), cx))
+        }
+    }
+
+    /// Installs the known mouse and opens its wheel-zoom rows. Callers hold
+    /// `LOCALE_LOCK`.
+    fn wheel_zoom_rows_view(cx: &mut TestAppContext) -> &mut VisualTestContext {
+        known_mouse_view(cx, Config::ephemeral(), true, |_, cx| {
+            cx.new(|_| WheelZoomRowsHost).into()
+        })
+    }
+
+    fn wheel_zoom(cx: &mut VisualTestContext) -> WheelZoom {
+        cx.update(|_, cx| {
+            AppState::try_read(cx)
+                .expect("state is installed")
+                .current_wheel_zoom()
+        })
+    }
+
+    /// Click `selector`'s bounds `fraction` of the way across, mid-height.
+    fn click_across(cx: &mut VisualTestContext, selector: &'static str, fraction: f32) {
+        let bounds = cx.debug_bounds(selector).expect("the control renders");
+        let at = point(
+            bounds.left() + bounds.size.width * fraction,
+            bounds.center().y,
+        );
+        cx.simulate_click(at, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[gpui::test]
+    fn the_wheel_zoom_rows_set_the_switch_the_modifier_and_the_direction(cx: &mut TestAppContext) {
+        // Greek carries the longest captions; they must wrap inside the card.
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("el");
+        let cx = wheel_zoom_rows_view(cx);
+        assert!(
+            cx.debug_bounds("wheel-zoom-modifier-row").is_none(),
+            "the modifier stays hidden while wheel zoom is off"
+        );
+
+        click_across(cx, "wheel-zoom-row-control", 0.5);
+        assert!(wheel_zoom(cx).enabled);
+        let row = cx
+            .debug_bounds("wheel-zoom-modifier-row")
+            .expect("the modifier shows once wheel zoom is on");
+        assert!(row.size.width <= px(360.), "row {row:?} must fit its host");
+
+        // Option is the last of the three segments.
+        click_across(cx, "wheel-zoom-modifier-row-control", 5. / 6.);
+        assert_eq!(wheel_zoom(cx).modifier, ZoomModifier::Option);
+        click_across(cx, "wheel-zoom-invert-row-control", 0.5);
+        assert!(wheel_zoom(cx).invert);
+
+        // Off keeps the choices for the next time.
+        click_across(cx, "wheel-zoom-row-control", 0.5);
+        assert_eq!(
+            wheel_zoom(cx),
+            WheelZoom {
+                enabled: false,
+                modifier: ZoomModifier::Option,
+                invert: true,
+            }
+        );
+        assert!(cx.debug_bounds("wheel-zoom-invert-row").is_none());
+    }
+
+    /// At 125% in the minimum window the Pointer tab runs past the fold; the
+    /// wheel-zoom rows' last control must scroll into view and still work.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn the_wheel_zoom_rows_reach_their_last_control_in_the_minimum_window(cx: &mut TestAppContext) {
+        use openlogi_core::config::UiScale;
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let mut config = Config::ephemeral();
+        config.app_settings.ui_scale = UiScale::ExtraLarge;
+        config.set_wheel_zoom(
+            KNOWN_MOUSE_KEY,
+            WheelZoom {
+                enabled: true,
+                ..WheelZoom::default()
+            },
+        );
+        let (app_view, cx) = crate::app::tests::open_device_detail(
+            cx,
+            direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
+            config,
+        );
+        cx.simulate_resize(MIN_WINDOW);
+        cx.update(|window, cx| {
+            app_view.update(cx, |view, cx| {
+                view.active_tab = super::DetailTab::Pointer;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        let last = "wheel-zoom-invert-row-control";
+        let before = cx
+            .debug_bounds(last)
+            .expect("the Scrolling card shows the zoom direction");
+        assert!(
+            before.bottom() > MIN_WINDOW.height,
+            "the control starts on screen, so scrolling proves nothing: {before:?}"
+        );
+        scroll_tab_body_down(cx);
+        let after = cx.debug_bounds(last).expect("the control stays rendered");
+        assert!(
+            after.top() >= px(0.) && after.bottom() <= MIN_WINDOW.height + px(1.),
+            "scrolling the Pointer tab did not reach the control: {after:?} from {before:?}"
+        );
+        click_across(cx, last, 0.5);
+        assert!(wheel_zoom(cx).invert);
+    }
+
     /// Hosts the smooth-wheel row at a card-like width for a device whose
     /// hi-res wheel sits where `hires` says.
     struct SmoothWheelRowHost {
@@ -1568,6 +1779,21 @@ mod tests {
         link_hires: bool,
         config: Config,
     ) -> &mut VisualTestContext {
+        known_mouse_view(cx, config, link_hires, move |_, cx| {
+            cx.new(|_| SmoothWheelRowHost { hires }).into()
+        })
+    }
+
+    /// Installs the known mouse over `config`, its link measuring `0x2121`
+    /// when `link_hires` says so, and opens the view `host` builds. Rooted,
+    /// so a row's dialog or popover has somewhere to open.
+    fn known_mouse_view(
+        cx: &mut TestAppContext,
+        config: Config,
+        link_hires: bool,
+        host: impl FnOnce(&mut Window, &mut Context<gpui_kit::component::Root>) -> gpui::AnyView
+        + 'static,
+    ) -> &mut VisualTestContext {
         cx.update(gpui_kit::init);
         cx.update(|cx| {
             let resolver = AssetResolver::new();
@@ -1586,9 +1812,8 @@ mod tests {
             });
             AppState::set_global(state, cx);
         });
-        // Rooted, so the row's confirmation dialog has somewhere to open.
         let (_view, cx) = cx.add_window_view(move |window, cx| {
-            let host = cx.new(|_| SmoothWheelRowHost { hires });
+            let host = host(window, cx);
             gpui_kit::component::Root::new(host, window, cx)
         });
         cx.simulate_resize(size(px(800.), px(600.)));

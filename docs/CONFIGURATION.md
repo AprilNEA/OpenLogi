@@ -59,7 +59,7 @@ parsing its fields. A v10 file without the section loads with Flow disabled.
 
 ## Shape
 
-`schema_version` is required and currently `11`. `selected_device` is an
+`schema_version` is required and currently `12`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
@@ -72,7 +72,10 @@ optional physical device key.
   off, a diverted horizontal thumb wheel still scrolls as a phased gesture (ended after
   120 ms idle) so apps that reveal content on horizontal swipes, like Messages, react;
   vertical wheel output stays a plain wheel. A mouse whose `smooth_wheel` is on
-  eases its main wheel either way
+  eases its main wheel either way. While Command, Control, or Option is held,
+  a wheel tick passes through unanimated: apps that zoom or step per tick under
+  a modifier would count one animated tick as several. Accessibility Zoom's
+  scroll gesture keeps its animated zoom
 - `vertical_scroll_sensitivity`, from `1` through `100` (`14` is 1×);
   continuous trackpad input remains native
 - `thumbwheel_sensitivity`, from `1` through `100` (`14` is 1×)
@@ -191,6 +194,21 @@ Common device fields are:
   `[app_settings.momentum_scrolling]`. Absent, the mouse follows the app-wide
   table. The desktop's Pointer tab writes it, and removes it when the mouse is
   set back to the Settings › General value
+- `wheel_zoom` (macOS): zoom with this mouse's main wheel while a modifier is
+  held alone, as Windows and Linux apps zoom with Ctrl + wheel. Each notch
+  sends the app's Zoom In (`Cmd+=`) or Zoom Out (`Cmd+-`) shortcut instead of
+  scrolling, whatever `smooth_wheel`, `smooth_scroll`, or the scroll
+  sensitivity say; a free-spinning wheel zooms at most one step every 30 ms.
+  Another modifier held on top scrolls as usual. Keys:
+  - `enabled` (default `false`)
+  - `modifier`: `command` (default), `control`, or `option`. When macOS
+    Accessibility Zoom's scroll gesture uses the same modifier, Accessibility
+    Zoom keeps the wheel
+  - `invert` (default `false`): a notch that would scroll towards the top of
+    the page zooms in; `true` swaps the two
+
+  The desktop's Scrolling card writes it; a table left at the defaults is
+  removed
 - `bindings`: a button maps to one action, an independent short/long action
   pair, or a gesture-direction map.
   `Thumbwheel` is the thumb wheel's capacitive tap, bindable from the wheel's

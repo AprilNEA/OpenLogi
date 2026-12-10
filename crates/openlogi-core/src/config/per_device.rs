@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{
     CameraControls, CameraStreamMode, Config, DeviceIdentity, DisableKey, GKeyOwner, GamingKeyMode,
     LightSettings, Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift,
-    ThumbwheelSensitivity,
+    ThumbwheelSensitivity, WheelZoom,
 };
 use crate::binding::{
     Action, ActionRingConfig, ActionRingIcon, ActionRingSize, ActionRingSlot, Binding, ButtonId,
@@ -746,6 +746,26 @@ impl Config {
     #[must_use]
     pub fn smooth_wheel(&self, device_key: &str) -> bool {
         self.devices.get(device_key).is_some_and(|d| d.smooth_wheel)
+    }
+
+    /// `device_key`'s wheel-zoom settings
+    /// ([`DeviceConfig::wheel_zoom`](super::DeviceConfig::wheel_zoom)); an
+    /// unconfigured device has them off.
+    #[must_use]
+    pub fn wheel_zoom(&self, device_key: &str) -> WheelZoom {
+        self.devices
+            .get(device_key)
+            .and_then(|d| d.wheel_zoom)
+            .unwrap_or_default()
+    }
+
+    /// Store `device_key`'s wheel-zoom settings. The defaults clear the
+    /// entry, so a device that never zooms keeps no table in `config.toml`.
+    pub fn set_wheel_zoom(&mut self, device_key: &str, zoom: WheelZoom) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .wheel_zoom = (zoom != WheelZoom::default()).then_some(zoom);
     }
 
     /// Turn `device_key`'s diverted smooth wheel on or off.

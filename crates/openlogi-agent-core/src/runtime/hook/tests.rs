@@ -426,7 +426,7 @@ fn queued_key_action_retains_its_press_time_target() {
     );
     assert_eq!(
         queued.recv().expect("action should be queued"),
-        (Action::BrowserBack, target, PressControl::Key(keycode))
+        QueuedAction::Bound(Action::BrowserBack, target, PressControl::Key(keycode))
     );
     assert!(owner.shutdown());
 }
@@ -1334,4 +1334,98 @@ fn a_re_press_ends_a_lost_hold_before_its_motion_commits_a_phantom_swipe() {
     );
     assert_eq!(back(false), EventDisposition::Suppress);
     assert!(owner.shutdown());
+}
+
+/// Wheel zoom takes its modifier held alone. Otherwise Command, Control or
+/// Option keeps a tick native, so apps that act once per notch see one tick,
+/// unless Accessibility Zoom claims the keys and zooms with the smoothed
+/// stream.
+#[test]
+fn the_keys_held_decide_whether_a_wheel_tick_zooms_smooths_or_stays_native() {
+    use openlogi_core::config::{Config, WheelZoom};
+
+    let mut config = Config::default();
+    config.set_wheel_zoom(
+        "mouse",
+        WheelZoom {
+            enabled: true,
+            ..WheelZoom::default()
+        },
+    );
+    let zoom = config.wheel_zoom_for("mouse");
+    let keys = |shift, control, command, accessibility_zoom| WheelKeys {
+        held: KeyModifiers {
+            shift,
+            control,
+            option: false,
+            command,
+        },
+        accessibility_zoom,
+    };
+    let up = ScrollDelta::wheel_ticks(0.0, 1.0);
+    let tick = |zoom, keys| wheel_tick(zoom, keys, up);
+
+    assert_eq!(
+        tick(zoom, keys(false, false, true, false)),
+        WheelTick::Zoom(ZoomStep::In)
+    );
+    assert_eq!(
+        wheel_tick(
+            zoom,
+            keys(false, false, true, false),
+            ScrollDelta::wheel_ticks(0.0, -1.0)
+        ),
+        WheelTick::Zoom(ZoomStep::Out)
+    );
+    assert_eq!(
+        tick(None, keys(false, false, true, false)),
+        WheelTick::Native
+    );
+    assert_eq!(
+        tick(zoom, keys(false, true, false, false)),
+        WheelTick::Native
+    );
+    assert_eq!(
+        tick(zoom, keys(true, false, true, false)),
+        WheelTick::Native
+    );
+    assert_eq!(
+        tick(zoom, keys(false, false, false, false)),
+        WheelTick::Smooth
+    );
+    assert_eq!(
+        tick(zoom, keys(true, false, false, false)),
+        WheelTick::Smooth
+    );
+    assert_eq!(
+        tick(zoom, keys(false, false, true, true)),
+        WheelTick::Smooth
+    );
+    assert_eq!(
+        tick(None, keys(false, true, false, true)),
+        WheelTick::Smooth
+    );
+}
+
+/// Each notch is paced at its arrival, so spaced notches all zoom even while
+/// the worker is too busy to read them; one closer than the interval is
+/// swallowed without a step.
+#[test]
+fn spaced_zoom_notches_queue_while_the_worker_is_busy() {
+    let (tx, rx) = mpsc::sync_channel(64);
+    let mut pace = StepPace::default();
+    let start = Instant::now();
+    for at in [0, 40, 80, 90] {
+        assert_eq!(
+            queue_zoom_step(
+                &tx,
+                &mut pace,
+                ZoomStep::In,
+                start + Duration::from_millis(at)
+            ),
+            EventDisposition::Suppress,
+            "notch at {at} ms"
+        );
+    }
+    assert_eq!(rx.try_iter().count(), 3);
 }

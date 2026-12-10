@@ -80,6 +80,14 @@ impl Probe {
     }
 }
 
+/// The modifier keys held right now, from the HID system state. A plain
+/// read: safe to call from the tap callback.
+pub(crate) fn held_modifiers() -> KeyModifiers {
+    modifiers(CGEventSource::flags_state(
+        CGEventSourceStateID::HIDSystemState,
+    ))
+}
+
 fn modifiers(flags: CGEventFlags) -> KeyModifiers {
     KeyModifiers {
         shift: flags.contains(CGEventFlags::MaskShift),

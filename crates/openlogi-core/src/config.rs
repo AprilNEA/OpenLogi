@@ -28,6 +28,7 @@ mod per_device;
 mod revision;
 mod settings;
 mod wheel_hold;
+mod wheel_zoom;
 
 // Stacked, not `all(test, …)`: clippy reads the combined form as a test
 // outside a test module and withdraws the `unwrap`/`expect` exemption.
@@ -60,6 +61,7 @@ pub use settings::{
     SMARTSHIFT_MIN_AUTO_DISENGAGE, ScrollResolution, SmartShift, ThumbwheelSensitivity, UiScale,
     VerticalScrollSensitivity, WheelMode,
 };
+pub use wheel_zoom::{WheelZoom, WheelZoomParams, ZoomModifier};
 
 use crate::app::AppAliases;
 use crate::binding::Action;
@@ -68,6 +70,11 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// The schema version the current build produces. Bumped whenever the
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file.
+///
+/// v12 adds the per-device [`DeviceConfig::wheel_zoom`] table. Older files
+/// omit it and keep the wheel scrolling under every modifier. The bump makes
+/// a v11 build refuse a file that may hold it at the version check, instead
+/// of failing on the unknown device field.
 ///
 /// v11 adds the `[flow]` section for cross-machine device handoff. Nothing
 /// older needs migrating, and a file without it loads as disabled Flow. The
@@ -132,7 +139,7 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// next save; [`Config::load_from_path`] accepts supported versions `1` through
 /// [`SCHEMA_VERSION`] so an invalid or forward file fails loudly instead of
 /// silently losing bindings.
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]
