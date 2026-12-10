@@ -949,6 +949,16 @@ fn releasing_a_stale_epoch_keeps_its_successors_diversion() {
     assert!(!diverted.owns(&m650_bluetooth(), ButtonId::Back));
 }
 
+#[test]
+fn unrecord_hands_one_button_back_without_dropping_its_neighbors() {
+    let mut diverted = DivertedButtons::default();
+    diverted.record(&m650_session(7), &m650_route(), ButtonId::Back);
+    diverted.record(&m650_session(7), &m650_route(), ButtonId::Forward);
+    diverted.unrecord(&m650_session(7), &m650_route(), ButtonId::Back);
+    assert!(!diverted.owns(&m650_bluetooth(), ButtonId::Back));
+    assert!(diverted.owns(&m650_bluetooth(), ButtonId::Forward));
+}
+
 /// #2158: Linux 7.3 re-reports a Back the M650's capture session diverted as
 /// an evdev press. The session dispatches it, so the hook must drop both
 /// edges instead of running the binding a second time.
