@@ -32,7 +32,7 @@ use openlogi_agent_core::action_ring::ActionRingRelease;
 use openlogi_agent_core::backlight_overlay::BacklightOverlayManager;
 use openlogi_agent_core::event_monitor::EventMonitor;
 use openlogi_agent_core::observable::ObservableState;
-use openlogi_agent_core::orchestrator::{Orchestrator, SettingError, SharedHandles};
+use openlogi_agent_core::orchestrator::{Orchestrator, SettingError, SharedHandles, ToggleSave};
 use openlogi_agent_core::runtime::{ActionRequest, hook};
 use openlogi_agent_core::watchers::foreground_app::ForegroundUpdate;
 use openlogi_agent_core::watchers::input_monitoring::InputMonitoring;
@@ -377,8 +377,14 @@ impl Armed {
                     }
                     // Saved here, one toggle at a time, so rapid presses
                     // save their modes in order and the last one stays.
-                    ActionRequest::SmartShiftToggled { target, status } => {
-                        running.save_toggled_smartshift(&target, status).await;
+                    ActionRequest::SmartShiftToggled {
+                        target,
+                        status,
+                        stamp,
+                    } => {
+                        running
+                            .save_toggled_smartshift(&target, status, stamp)
+                            .await;
                     }
                     ActionRequest::SettingsWritten { route } => {
                         running
@@ -418,7 +424,12 @@ impl Running {
     /// though the file says otherwise, until the next toggle or reconnect. The
     /// window is the time between a toggle settling and this request being
     /// reached, and the device must have left and come back within it.
-    async fn save_toggled_smartshift(&self, target: &ToggleTarget, status: SmartShiftStatus) {
+    async fn save_toggled_smartshift(
+        &self,
+        target: &ToggleTarget,
+        status: SmartShiftStatus,
+        stamp: u64,
+    ) {
         let route = &target.route;
         // The wheel changed whatever becomes of the save, so clients read it.
         self.orchestrator
@@ -428,10 +439,13 @@ impl Running {
         match self
             .server
             .device_settings()
-            .save_toggled_smartshift(target, status)
+            .save_toggled_smartshift(target, status, stamp)
             .await
         {
-            Ok(()) => debug!(mode = ?status.mode, "SmartShift toggle saved"),
+            Ok(ToggleSave::Saved) => debug!(mode = ?status.mode, "SmartShift toggle saved"),
+            Ok(ToggleSave::Superseded) => {
+                debug!("a SmartShift mode was chosen after the toggle — toggle not saved");
+            }
             Err(SettingError::Refused(DeviceEditError::LinkOverride)) => {
                 debug!("SmartShift is overridden for this link — toggle not saved");
             }

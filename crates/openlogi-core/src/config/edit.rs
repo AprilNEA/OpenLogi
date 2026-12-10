@@ -15,11 +15,11 @@ use std::time::Duration;
 use thiserror::Error;
 
 use super::{
-    Config, ConfigError, ConfigFile, ConfigRevision, DisableKey, LinkOverrides, SmartShift,
-    WheelMode,
+    Config, ConfigError, ConfigFile, ConfigRevision, DisableKey, LinkOverrides,
+    SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift, WheelMode,
 };
 use crate::device_order::{DeviceIdentity, DeviceStableId};
-use crate::hid::{DisableKeysMask, Dpi, LightCommand, ReportRate};
+use crate::hid::{DisableKeysMask, Dpi, LightCommand, ReportRate, SmartShiftAutoDisengage};
 
 /// How many times a save waits for another writer to release the lock.
 const LOCK_WAITS: u32 = 5;
@@ -213,19 +213,29 @@ impl DeviceEdit {
 
     /// Change only the wheel `mode` the device-wide SmartShift saves, keeping
     /// the threshold and torque already saved. `unsaved` is the whole wheel
-    /// to save when the device has none yet. Refused like
-    /// [`Self::set`] with [`DeviceSetting::SmartShift`] when the device's
-    /// current link overrides it.
+    /// to save when the device has none yet; a threshold of it that no config
+    /// can hold — an MX Master 3 reports `4` (#2079) — becomes the default,
+    /// as the settings app does for the wheel it writes, so the first toggle
+    /// is saved too. Refused like [`Self::set`] with
+    /// [`DeviceSetting::SmartShift`] when the device's current link overrides
+    /// it.
     pub fn set_smartshift_mode(
         &mut self,
         mode: WheelMode,
         unsaved: SmartShift,
     ) -> Result<(), DeviceEditError> {
-        let wheel = self
-            .edit
-            .config
-            .smartshift(&self.key)
-            .map_or(unsaved, |saved| SmartShift { mode, ..saved });
+        let wheel = self.edit.config.smartshift(&self.key).map_or_else(
+            || SmartShift {
+                auto_disengage: if SmartShift::accepts_auto_disengage(unsaved.auto_disengage) {
+                    unsaved.auto_disengage
+                } else {
+                    SmartShiftAutoDisengage::Threshold(SMARTSHIFT_AUTO_DISENGAGE_DEFAULT)
+                },
+                mode,
+                ..unsaved
+            },
+            |saved| SmartShift { mode, ..saved },
+        );
         self.set(DeviceSetting::SmartShift(wheel))
     }
 

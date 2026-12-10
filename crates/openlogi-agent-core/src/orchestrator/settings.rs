@@ -41,6 +41,25 @@ pub trait ConfigReload: Send + Sync {
     ) -> impl Future<Output = Result<(), ConfigReloadError>> + Send;
 }
 
+/// Marks a toggle's save finished when dropped.
+struct ToggleSettling<'a>(&'a crate::SmartShiftOrder, &'a DeviceRoute);
+
+impl Drop for ToggleSettling<'_> {
+    fn drop(&mut self) {
+        self.0.toggle_settled(self.1);
+    }
+}
+
+/// What became of the save of a SmartShift toggle that settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToggleSave {
+    /// The mode was saved and reloaded.
+    Saved,
+    /// A mode was chosen for the wheel after the toggle settled, which the
+    /// toggle does not overwrite. Nothing was saved.
+    Superseded,
+}
+
 /// Why a setting was not changed and saved.
 #[derive(Debug, Error)]
 pub enum SettingError {
@@ -126,20 +145,34 @@ impl<R: ConfigReload> DeviceSettings<R> {
         device: &RoutedDevice,
         status: SmartShiftStatus,
     ) -> Result<(), SettingError> {
+        // Held from reading the file to saving it, so a toggle's save cannot
+        // fall between the two.
+        let order = self.shared.smartshift_order();
+        let _saving = order.lock_saves(&device.route).await;
         let (edit, online) = self
             .stage(device, DeviceSetting::SmartShift(status.into()))
             .await?;
         if online {
+            // The write stamps the choice.
             self.reaching(device)
-                .set_smartshift(&device.route, status)
+                .write_smartshift(&device.route, status)
                 .await?;
+        } else {
+            // An offline wheel took no write, which marks the choice itself.
+            order.chosen(&device.route);
         }
         self.save(edit).await
     }
 
     /// Save the wheel a SmartShift toggle left the mouse `target` in, which
     /// it already wrote (#2738), so a reconnect puts back the mode of the
-    /// last toggle rather than an older saved one.
+    /// last toggle rather than an older saved one. `stamp` is the toggle's
+    /// place among the wheel's writes, taken while it held the transport
+    /// turn: a mode chosen after it, from the menu, the CLI or the settings
+    /// app, is on the wheel and in the file, and stays, which is
+    /// [`ToggleSave::Superseded`]. The check and the save happen under the
+    /// device's save lock, which a choice made here holds from reading the
+    /// file to saving it, so none falls between them.
     ///
     /// Config work only: no read or write reaches the device, and the saved
     /// threshold and torque stay the user's — the toggle's `status` supplies
@@ -152,7 +185,16 @@ impl<R: ConfigReload> DeviceSettings<R> {
         &self,
         target: &ToggleTarget,
         status: SmartShiftStatus,
-    ) -> Result<(), SettingError> {
+        stamp: u64,
+    ) -> Result<ToggleSave, SettingError> {
+        let order = self.shared.smartshift_order();
+        // Dropped after the save lock is released: the toggle stays pending
+        // through its save, and however it ends.
+        let _settling = ToggleSettling(&order, &target.route);
+        let _saving = order.lock_saves(&target.route).await;
+        if order.chosen_since(&target.route, stamp) {
+            return Ok(ToggleSave::Superseded);
+        }
         let device = RoutedDevice {
             route: target.route.clone(),
             unit: target.unit,
@@ -170,7 +212,8 @@ impl<R: ConfigReload> DeviceSettings<R> {
         self.reload
             .reload_device_config_file()
             .await
-            .map_err(SettingError::NotReloaded)
+            .map_err(SettingError::NotReloaded)?;
+        Ok(ToggleSave::Saved)
     }
 
     /// Set whether OpenLogi manages `device` and save it. The reload puts it

@@ -72,7 +72,7 @@ mod settings;
 pub use lights::{
     ConfigSource, LightWriteClaim, TakenLightChange, write_light, write_manual_light_power,
 };
-pub use settings::{ConfigReload, DeviceSettings, RoutedDevice, SettingError};
+pub use settings::{ConfigReload, DeviceSettings, RoutedDevice, SettingError, ToggleSave};
 
 use devices::reapply_targets;
 use devices::{
@@ -519,17 +519,47 @@ impl SharedHandles {
         result
     }
 
-    /// Write `status` to the SmartShift wheel of the mouse at `route`.
+    /// Write `status` to the SmartShift wheel of the mouse at `route` for a
+    /// caller outside the settings: the IPC `set_smartshift`. The write is a
+    /// choice, so it waits for the device's save lock, which a toggle's check
+    /// and save hold: a toggle either saves before the write, and a
+    /// `--save` edit staged before that save then conflicts, or checks after
+    /// it and is superseded.
     pub async fn set_smartshift(
         &self,
         route: &DeviceRoute,
         status: SmartShiftStatus,
     ) -> Result<(), WriteError> {
+        let _saving = self.smartshift_order().lock_saves(route).await;
+        self.write_smartshift(route, status).await
+    }
+
+    /// [`Self::set_smartshift`] for a caller that already holds the save
+    /// lock. The write is stamped as a choice while it holds the transport
+    /// turn, so a toggle written after it is the newer one, and one written
+    /// before it is not saved over it.
+    pub(crate) async fn write_smartshift(
+        &self,
+        route: &DeviceRoute,
+        status: SmartShiftStatus,
+    ) -> Result<(), WriteError> {
+        let order = self.smartshift_order();
         self.device(route)
             .run(HidppOperation::WriteSmartShift, |c| async move {
-                openlogi_hid::set_smartshift_on(&c, status).await
+                openlogi_hid::set_smartshift_on(&c, status).await?;
+                order.chosen(route);
+                Ok(())
             })
             .await
+    }
+
+    /// The order of the SmartShift changes.
+    pub(crate) fn smartshift_order(&self) -> crate::SmartShiftOrder {
+        self.dpi_cycle
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .smartshift_order
+            .clone()
     }
 
     /// Apply `change` to the backlight of the keyboard at `route` and return
@@ -2368,6 +2398,17 @@ impl Orchestrator {
         self.reload_from(config, ConfigSource::Loaded);
     }
 
+    /// [`Self::reload_config`] for a reload that follows the save of a
+    /// SmartShift wheel. Returns whether `config` differs from the one it
+    /// replaces in nothing else — no binding, so the presses in flight still
+    /// belong to the bindings in force. A file edited by hand before the save
+    /// may differ in more, which then reads as `false`.
+    pub fn reload_smartshift_config(&mut self, config: Config) -> bool {
+        let only_smartshift = self.config.same_apart_from_smartshift(&config);
+        self.reload_config(config);
+        only_smartshift
+    }
+
     /// [`Self::reload_config`] after the GUI saved `saved`, with `config`
     /// read from a file at revision `read`. A file still at the revision the
     /// GUI wrote is its save; another was edited since, and loads as
@@ -2378,7 +2419,30 @@ impl Orchestrator {
         read: ConfigRevision,
         saved: &SavedConfig,
     ) {
-        self.reload_from(config, ConfigSource::of_saved(read, saved));
+        let source = ConfigSource::of_saved(read, saved);
+        if matches!(source, ConfigSource::Saved { .. }) {
+            // The settings app saves the file before it writes the wheel, so
+            // the choice is known here first: a toggle written before it is
+            // not saved over it. The wheel the save carries is the user's
+            // choice when it differs from the one held, and also when it
+            // equals it while a toggle of the mouse is still saving: the
+            // toggle would otherwise put its mode over a wheel set back.
+            let order = self.shared.smartshift_order();
+            let wheel = |config: &Config, dev: &AgentDevice| {
+                dev.resolve_config_key(config)
+                    .and_then(|key| config.smartshift(key.as_str()))
+            };
+            for dev in &self.devices {
+                if let Some(route) = &dev.route
+                    && let new = wheel(&config, dev)
+                    && (new != wheel(&self.config, dev)
+                        || (new.is_some() && order.toggle_pending(route)))
+                {
+                    order.chosen(route);
+                }
+            }
+        }
+        self.reload_from(config, source);
     }
 
     /// Replace the config from `source` and write each light it changed.

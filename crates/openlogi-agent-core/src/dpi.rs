@@ -16,6 +16,9 @@ pub struct DpiCycles {
     pub selected: Option<String>,
     /// One cycle state per online device, keyed by config key.
     pub by_key: HashMap<String, DpiCycleState>,
+    /// The order of the wheel-mode changes made to each device, which outlives
+    /// the rebuilds of `by_key`.
+    pub smartshift_order: SmartShiftOrder,
 }
 
 impl DpiCycles {
@@ -90,6 +93,95 @@ impl DpiCycles {
             route: state.target.clone()?,
             unit: state.unit,
         })
+    }
+}
+
+/// The order of the SmartShift changes made to each device: a toggle and a
+/// choice from the menu, the CLI or the settings app (#2738).
+///
+/// Two things are ordered here, at the boundaries that serialize them:
+///
+/// - The wheel's writes, by a stamp each one takes while it holds the
+///   device's transport turn. A change with the later stamp is what the wheel
+///   holds, whatever order their tasks continue in afterwards.
+/// - The saves of `config.toml`, by a lock per device that a save of a
+///   choice holds from reading the file to saving it, and the save of a
+///   toggle holds from checking the stamps to saving. A choice therefore
+///   either finishes before the toggle checks, and is seen, or starts after
+///   the toggle saved, and reads what it saved.
+#[derive(Debug, Clone, Default)]
+pub struct SmartShiftOrder(Arc<Mutex<OrderState>>);
+
+#[derive(Debug, Default)]
+struct OrderState {
+    clock: u64,
+    /// The stamp of the last choice made to the device at each route.
+    chosen: HashMap<DeviceRoute, u64>,
+    /// The toggles of the device at each route that wrote the wheel and have
+    /// not finished saving it.
+    toggling: HashMap<DeviceRoute, u32>,
+    /// The save lock of the device at each route.
+    saves: HashMap<DeviceRoute, Arc<tokio::sync::Mutex<()>>>,
+}
+
+impl SmartShiftOrder {
+    fn state(&self) -> std::sync::MutexGuard<'_, OrderState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The wheel of the device at `route` was set by a choice, which is
+    /// newer than every toggle stamped before.
+    pub fn chosen(&self, route: &DeviceRoute) {
+        // One acquisition, so a later stamp is never published before an
+        // earlier one overwrites it.
+        let mut state = self.state();
+        state.clock += 1;
+        let stamp = state.clock;
+        state.chosen.insert(route.clone(), stamp);
+    }
+
+    /// A toggle wrote the wheel of the device at `route`: its stamp, later
+    /// than every one before it. Taken while the transport turn of the write
+    /// is held. The toggle is pending until [`Self::toggle_settled`].
+    #[must_use]
+    pub fn toggled(&self, route: &DeviceRoute) -> u64 {
+        let mut state = self.state();
+        state.clock += 1;
+        *state.toggling.entry(route.clone()).or_default() += 1;
+        state.clock
+    }
+
+    /// A toggle of the device at `route` finished saving, or never will.
+    pub fn toggle_settled(&self, route: &DeviceRoute) {
+        let mut state = self.state();
+        if let Some(pending) = state.toggling.get_mut(route) {
+            *pending -= 1;
+            if *pending == 0 {
+                state.toggling.remove(route);
+            }
+        }
+    }
+
+    /// Whether a toggle of the device at `route` wrote the wheel and has not
+    /// finished saving it.
+    #[must_use]
+    pub fn toggle_pending(&self, route: &DeviceRoute) -> bool {
+        self.state().toggling.contains_key(route)
+    }
+
+    /// Whether a choice was made to the device at `route` after `stamp`.
+    #[must_use]
+    pub fn chosen_since(&self, route: &DeviceRoute, stamp: u64) -> bool {
+        self.state()
+            .chosen
+            .get(route)
+            .is_some_and(|chosen| *chosen > stamp)
+    }
+
+    /// Hold the save lock of the device at `route`.
+    pub async fn lock_saves(&self, route: &DeviceRoute) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = Arc::clone(self.state().saves.entry(route.clone()).or_default());
+        lock.lock_owned().await
     }
 }
 

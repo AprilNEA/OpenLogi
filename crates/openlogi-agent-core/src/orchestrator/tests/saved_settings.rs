@@ -5,19 +5,24 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
-use openlogi_core::config::{ConfigError, DisableKey, SmartShift, WheelMode};
+use openlogi_core::config::{
+    ConfigError, DisableKey, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift, WheelMode,
+};
 use openlogi_core::hid::{
-    DisableKeysMask, SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus,
+    DisableKeysMask, SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus, TunableTorque,
 };
 use openlogi_hid::{HidppOperation, WriteError};
 use openlogi_ipc::ConfigReloadError;
 use tokio::sync::Mutex;
 
 use super::*;
-use crate::orchestrator::{ConfigReload, DeviceSettings, RoutedDevice, SettingError};
+use crate::orchestrator::{ConfigReload, DeviceSettings, RoutedDevice, SettingError, ToggleSave};
 use crate::receiver_access::ExclusiveAccessReason;
-use crate::test_support::{UNIT, publish_dpi_mouse, publish_smartshift_wheel, reporting_unit};
+use crate::test_support::{
+    UNIT, WHEEL_TORQUE, publish_dpi_mouse, publish_smartshift_wheel, reporting_unit,
+};
 use openlogi_core::config::DeviceEditError;
 
 const KEY: &str = "unit:12345678";
@@ -31,6 +36,17 @@ struct Reload {
     count: Arc<AtomicUsize>,
     /// How many of those reloads left the presses in flight be.
     narrow: Arc<AtomicUsize>,
+    /// Holds a device reload, which a toggle's save makes while it still
+    /// holds the device's save lock.
+    gate: Arc<Gate>,
+}
+
+/// A point a test stops a save at, to make a choice meet it there.
+#[derive(Default)]
+struct Gate {
+    closed: std::sync::atomic::AtomicBool,
+    entered: tokio::sync::Notify,
+    open: tokio::sync::Notify,
 }
 
 impl ConfigReload for Reload {
@@ -44,6 +60,10 @@ impl ConfigReload for Reload {
     }
 
     async fn reload_device_config_file(&self) -> Result<(), ConfigReloadError> {
+        if self.gate.closed.load(Ordering::SeqCst) {
+            self.gate.entered.notify_one();
+            self.gate.open.notified().await;
+        }
         self.narrow.fetch_add(1, Ordering::SeqCst);
         self.reload_config_file().await
     }
@@ -54,6 +74,7 @@ struct Agent {
     settings: DeviceSettings<Reload>,
     reloads: Arc<AtomicUsize>,
     narrow: Arc<AtomicUsize>,
+    gate: Arc<Gate>,
     route: DeviceRoute,
     /// The mouse, as a menu lists it.
     device: RoutedDevice,
@@ -85,7 +106,9 @@ impl Agent {
         let orchestrator = Arc::new(Mutex::new(orchestrator));
         let reloads = Arc::new(AtomicUsize::new(0));
         let narrow = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(Gate::default());
         let reload = Reload {
+            gate: Arc::clone(&gate),
             orchestrator: Arc::clone(&orchestrator),
             path: path.to_path_buf(),
             count: Arc::clone(&reloads),
@@ -98,6 +121,7 @@ impl Agent {
             settings,
             reloads,
             narrow,
+            gate,
             device: RoutedDevice {
                 route: route.clone(),
                 unit: UNIT,
@@ -212,13 +236,50 @@ async fn a_file_changed_after_it_was_read_is_not_overwritten() {
     assert_eq!(agent.device_dpi().await, Dpi::new(1600));
 }
 
-/// Press the ToggleSmartShift action as the capture runtimes dispatch it and
-/// take the request the agent receives, as `Armed` does.
-async fn toggled_by_action(
+/// Await `what`, ending the test with its name rather than hanging when it
+/// does not finish: a stuck lock, reload or device turn would otherwise stall
+/// the whole suite.
+async fn within<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
+    // A dynamic message, which `expect` would format on every success.
+    tokio::time::timeout(Duration::from_secs(10), future)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not finish within 10 s"))
+}
+
+/// A wheel as a mouse reports it.
+fn wheel(mode: SmartShiftMode, threshold: u8, torque: Option<u8>) -> SmartShiftStatus {
+    SmartShiftStatus {
+        mode,
+        auto_disengage: SmartShiftAutoDisengage::try_from(threshold).unwrap(),
+        tunable_torque: torque.map(|torque| TunableTorque::try_new(torque).unwrap()),
+    }
+}
+
+/// The mouse a toggle is dispatched to, as the agent knows it.
+fn toggle_target(agent: &Agent) -> crate::ToggleTarget {
+    crate::ToggleTarget {
+        key: KEY.to_string(),
+        route: agent.route.clone(),
+        unit: UNIT,
+    }
+}
+
+/// The wheel saved for the mouse.
+fn saved_wheel(path: &Path) -> SmartShift {
+    Config::load_from_path(path)
+        .unwrap()
+        .smartshift(KEY)
+        .unwrap()
+}
+
+type Requests = tokio::sync::mpsc::UnboundedReceiver<crate::runtime::ActionRequest>;
+type Toggled = (crate::ToggleTarget, SmartShiftStatus, u64);
+
+/// Press the ToggleSmartShift action as the capture runtimes dispatch it.
+async fn press_toggle(
     agent: &Agent,
-    requests: &mut tokio::sync::mpsc::UnboundedReceiver<crate::runtime::ActionRequest>,
     tx: &tokio::sync::mpsc::UnboundedSender<crate::runtime::ActionRequest>,
-) -> (crate::ToggleTarget, SmartShiftStatus) {
+) {
     let shared = agent.shared().await;
     crate::runtime::dispatch_for_test(
         shared.device_access(),
@@ -227,62 +288,83 @@ async fn toggled_by_action(
         &openlogi_core::binding::Action::ToggleSmartShift,
         Some(KEY),
     );
-    match tokio::time::timeout(std::time::Duration::from_secs(10), requests.recv()).await {
-        Ok(Some(crate::runtime::ActionRequest::SmartShiftToggled { target, status })) => {
-            (target, status)
-        }
+}
+
+/// Take the request a settled toggle sends the agent, as `Armed` does.
+async fn next_toggled(requests: &mut Requests) -> Toggled {
+    match requests.recv().await {
+        Some(crate::runtime::ActionRequest::SmartShiftToggled {
+            target,
+            status,
+            stamp,
+        }) => (target, status, stamp),
         other => panic!("the toggle sent no SmartShiftToggled request: {other:?}"),
     }
+}
+
+/// Press the action and take its request.
+async fn toggled_by_action(
+    agent: &Agent,
+    requests: &mut Requests,
+    tx: &tokio::sync::mpsc::UnboundedSender<crate::runtime::ActionRequest>,
+) -> Toggled {
+    press_toggle(agent, tx).await;
+    next_toggled(requests).await
 }
 
 /// The whole chain, in both directions: the action toggles the wheel, the
 /// request it sends saves the mode it set, and the reload that follows puts
 /// the orchestrator's view where a reconnect reapply reads it (#2738). The
-/// saved threshold is the wheel's, since none was saved, and the save reads
-/// nothing from the wheel.
+/// saved threshold and torque are the wheel's, since none was saved, and the
+/// save reads nothing from the wheel.
 #[tokio::test]
 async fn a_toggle_action_saves_the_mode_it_set() {
-    for (wheel_mode, toggled) in [(1, SmartShiftMode::Ratchet), (2, SmartShiftMode::Free)] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
-        let agent = Agent::new(&path, true);
-        let wheel = publish_smartshift_wheel(
-            &agent.shared().await.channel_registry,
-            agent.route.clone(),
-            wheel_mode,
-        )
-        .await;
-        let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    within("the toggle action and its save", async {
+        for (wheel_mode, toggled) in [(1, SmartShiftMode::Ratchet), (2, SmartShiftMode::Free)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+            let agent = Agent::new(&path, true);
+            let device = publish_smartshift_wheel(
+                &agent.shared().await.channel_registry,
+                agent.route.clone(),
+                wheel_mode,
+            )
+            .await;
+            let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
 
-        let (target, status) = toggled_by_action(&agent, &mut requests, &tx).await;
-        assert_eq!(status.mode, toggled);
-        assert_eq!((target.key.as_str(), target.unit), (KEY, UNIT));
-        agent
-            .settings
-            .save_toggled_smartshift(&target, status)
-            .await
-            .unwrap();
-
-        let saved: SmartShift = Config::load_from_path(&path)
-            .unwrap()
-            .smartshift(KEY)
-            .unwrap();
-        assert_eq!(saved.mode, WheelMode::from(toggled));
-        assert_eq!(u8::from(saved.auto_disengage), 20);
-        assert_eq!(*wheel.lock().unwrap(), toggled_wire(toggled));
-        assert_eq!(
-            agent
-                .orchestrator
-                .lock()
+            let (target, status, stamp) = toggled_by_action(&agent, &mut requests, &tx).await;
+            assert_eq!(status.mode, toggled);
+            assert_eq!((target.key.as_str(), target.unit), (KEY, UNIT));
+            let saved = agent
+                .settings
+                .save_toggled_smartshift(&target, status, stamp)
                 .await
-                .config
-                .smartshift(KEY)
-                .map(|w| w.mode),
-            Some(WheelMode::from(toggled))
-        );
-        assert_eq!(agent.reloads.load(Ordering::SeqCst), 1);
-        assert_eq!(agent.narrow.load(Ordering::SeqCst), 1);
-    }
+                .unwrap();
+
+            assert_eq!(saved, ToggleSave::Saved);
+            let wheel = saved_wheel(&path);
+            assert_eq!(wheel.mode, WheelMode::from(toggled));
+            assert_eq!(u8::from(wheel.auto_disengage), 20);
+            assert_eq!(
+                wheel.tunable_torque.map(TunableTorque::into_inner),
+                Some(WHEEL_TORQUE)
+            );
+            assert_eq!(*device.lock().unwrap(), toggled_wire(toggled));
+            assert_eq!(
+                agent
+                    .orchestrator
+                    .lock()
+                    .await
+                    .config
+                    .smartshift(KEY)
+                    .map(|w| w.mode),
+                Some(WheelMode::from(toggled))
+            );
+            assert_eq!(agent.reloads.load(Ordering::SeqCst), 1);
+            assert_eq!(agent.narrow.load(Ordering::SeqCst), 1);
+        }
+    })
+    .await;
 }
 
 /// The wheel's own encoding of a mode in the scripted device.
@@ -297,118 +379,160 @@ fn toggled_wire(mode: SmartShiftMode) -> u8 {
 /// loop does leaves the last one.
 #[tokio::test]
 async fn rapid_toggles_save_in_order_and_the_last_stays() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
-    let agent = Agent::new(&path, true);
-    let wheel = publish_smartshift_wheel(
-        &agent.shared().await.channel_registry,
-        agent.route.clone(),
-        1,
-    )
-    .await;
-    let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
-    let shared = agent.shared().await;
-    for _ in 0..5 {
-        crate::runtime::dispatch_for_test(
-            shared.device_access(),
-            Arc::clone(&shared.dpi_cycle),
-            tx.clone(),
-            &openlogi_core::binding::Action::ToggleSmartShift,
-            Some(KEY),
-        );
-    }
+    within("five rapid toggles and their saves", async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+        let agent = Agent::new(&path, true);
+        let device = publish_smartshift_wheel(
+            &agent.shared().await.channel_registry,
+            agent.route.clone(),
+            1,
+        )
+        .await;
+        let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        for _ in 0..5 {
+            press_toggle(&agent, &tx).await;
+        }
 
-    let mut modes = Vec::new();
-    for _ in 0..5 {
-        let Ok(Some(crate::runtime::ActionRequest::SmartShiftToggled { target, status })) =
-            tokio::time::timeout(std::time::Duration::from_secs(10), requests.recv()).await
-        else {
-            panic!("a toggle sent no request");
-        };
-        modes.push(status.mode);
+        let mut modes = Vec::new();
+        for _ in 0..5 {
+            let (target, status, stamp) = next_toggled(&mut requests).await;
+            modes.push(status.mode);
+            agent
+                .settings
+                .save_toggled_smartshift(&target, status, stamp)
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(
+            modes,
+            [
+                SmartShiftMode::Ratchet,
+                SmartShiftMode::Free,
+                SmartShiftMode::Ratchet,
+                SmartShiftMode::Free,
+                SmartShiftMode::Ratchet,
+            ]
+        );
+        assert_eq!(*device.lock().unwrap(), 2);
+        assert_eq!(saved_wheel(&path).mode, WheelMode::Ratchet);
+    })
+    .await;
+}
+
+/// A toggle's save waits behind the loop, so a mode chosen meanwhile — from
+/// the menu, the settings app or the CLI — is saved first. The toggle that
+/// settled before it must not put its older mode over the choice, or the next
+/// reconnect restores the older mode. A toggle after the choice is newer and
+/// saves.
+#[tokio::test]
+async fn delayed_toggle_after_manual_save() {
+    within("a delayed toggle and a manual choice", async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+        let agent = Agent::new(&path, true);
+        let device = publish_smartshift_wheel(
+            &agent.shared().await.channel_registry,
+            agent.route.clone(),
+            1,
+        )
+        .await;
+        let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        // The wheel was free; the toggle makes it ratchet, and its request
+        // waits in the loop's queue.
+        let (target, status, stamp) = toggled_by_action(&agent, &mut requests, &tx).await;
+        assert_eq!(status.mode, SmartShiftMode::Ratchet);
+
+        // Meanwhile the user picks free spin again.
         agent
             .settings
-            .save_toggled_smartshift(&target, status)
+            .set_smartshift(
+                &agent.device,
+                wheel(SmartShiftMode::Free, 20, Some(WHEEL_TORQUE)),
+            )
             .await
             .unwrap();
-    }
+        let reloads = agent.reloads.load(Ordering::SeqCst);
+        let late = agent
+            .settings
+            .save_toggled_smartshift(&target, status, stamp)
+            .await
+            .unwrap();
 
-    assert_eq!(
-        modes,
-        [
-            SmartShiftMode::Ratchet,
-            SmartShiftMode::Free,
-            SmartShiftMode::Ratchet,
-            SmartShiftMode::Free,
-            SmartShiftMode::Ratchet,
-        ]
-    );
-    assert_eq!(*wheel.lock().unwrap(), 2);
-    let saved: SmartShift = Config::load_from_path(&path)
-        .unwrap()
-        .smartshift(KEY)
-        .unwrap();
-    assert_eq!(saved.mode, WheelMode::Ratchet);
+        assert_eq!(late, ToggleSave::Superseded);
+        assert_eq!(saved_wheel(&path).mode, WheelMode::Free);
+        assert_eq!(*device.lock().unwrap(), 1, "the choice is on the wheel");
+        assert_eq!(agent.reloads.load(Ordering::SeqCst), reloads, "no reload");
+        assert_eq!(agent.narrow.load(Ordering::SeqCst), 0);
+
+        // A press after the choice is the newer change.
+        let (target, status, stamp) = toggled_by_action(&agent, &mut requests, &tx).await;
+        let next = agent
+            .settings
+            .save_toggled_smartshift(&target, status, stamp)
+            .await
+            .unwrap();
+        assert_eq!(next, ToggleSave::Saved);
+        assert_eq!(saved_wheel(&path).mode, WheelMode::Ratchet);
+    })
+    .await;
 }
 
-/// The threshold and torque the user saved stay: a toggle changes the mode.
+/// A choice made while a toggle's save is under way waits for the save, and
+/// then wins: the wheel and the file end on the choice. The save is stopped
+/// after it wrote the file, holding the device's save lock; a choice that did
+/// not wait for it would write the wheel and read the file under it.
 #[tokio::test]
-async fn a_toggle_keeps_the_saved_threshold_and_torque() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
-    let agent = Agent::new(&path, true);
-    let mut config = Config::load_from_path(&path).unwrap();
-    let kept = SmartShift {
-        mode: WheelMode::Free,
-        auto_disengage: SmartShiftAutoDisengage::try_from(40).unwrap(),
-        tunable_torque: None,
-    };
-    config.set_smartshift(KEY, kept);
-    config.save_to_path(&path).unwrap();
-    agent
-        .orchestrator
-        .lock()
-        .await
-        .reload_config(Config::load_from_path(&path).unwrap());
-    let target = crate::ToggleTarget {
-        key: KEY.to_string(),
-        route: agent.route.clone(),
-        unit: UNIT,
-    };
-    let status = SmartShiftStatus {
-        mode: SmartShiftMode::Ratchet,
-        auto_disengage: SmartShiftAutoDisengage::try_from(20).unwrap(),
-        tunable_torque: None,
-    };
+async fn a_choice_waits_for_the_save_of_a_toggle_under_way() {
+    within("a toggle's save and a choice made during it", async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+        let agent = Agent::new(&path, true);
+        let device = publish_smartshift_wheel(
+            &agent.shared().await.channel_registry,
+            agent.route.clone(),
+            1,
+        )
+        .await;
+        let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let (target, status, stamp) = toggled_by_action(&agent, &mut requests, &tx).await;
+        assert_eq!(status.mode, SmartShiftMode::Ratchet);
 
-    agent
-        .settings
-        .save_toggled_smartshift(&target, status)
-        .await
-        .unwrap();
-
-    let saved: SmartShift = Config::load_from_path(&path)
-        .unwrap()
-        .smartshift(KEY)
-        .unwrap();
-    assert_eq!(
-        saved,
-        SmartShift {
-            mode: WheelMode::Ratchet,
-            ..kept
+        agent.gate.closed.store(true, Ordering::SeqCst);
+        let mut toggle = Box::pin(
+            agent
+                .settings
+                .save_toggled_smartshift(&target, status, stamp),
+        );
+        tokio::select! {
+            saved = &mut toggle => panic!("the save finished at the gate: {saved:?}"),
+            () = agent.gate.entered.notified() => {}
         }
-    );
+        let mut choice = Box::pin(agent.settings.set_smartshift(
+            &agent.device,
+            wheel(SmartShiftMode::Free, 20, Some(WHEEL_TORQUE)),
+        ));
+        let early = tokio::time::timeout(Duration::from_millis(200), &mut choice).await;
+        assert!(early.is_err(), "the choice did not wait for the save");
+        assert_eq!(*device.lock().unwrap(), 2, "the choice reached the wheel");
+
+        agent.gate.closed.store(false, Ordering::SeqCst);
+        agent.gate.open.notify_one();
+        assert_eq!(toggle.await.unwrap(), ToggleSave::Saved);
+        choice.await.unwrap();
+        assert_eq!(saved_wheel(&path).mode, WheelMode::Free);
+        assert_eq!(*device.lock().unwrap(), 1);
+    })
+    .await;
 }
 
-/// What a toggle wrote is saved for the device it was dispatched to. Another
-/// device that took its place on the route before the save — by unit ID, or
-/// by the config key the agent resolves — takes nothing.
+/// The settings app saves the file before it writes the wheel. A toggle
+/// written before that save must not put its mode over it, even when it is
+/// saved before the app's write reaches the agent.
 #[tokio::test]
-async fn a_toggle_is_not_saved_for_the_device_that_replaced_it() {
-    for replace in [
-        (|device: &mut AgentDevice| device.unit_id = [9, 9, 9, 9]) as fn(&mut AgentDevice),
-        |device| device.config_key = "unit:99999999".to_string(),
-    ] {
+async fn a_toggle_does_not_overwrite_a_settings_app_save() {
+    within("a toggle and a settings app save of the wheel", async {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
         let agent = Agent::new(&path, true);
@@ -419,19 +543,326 @@ async fn a_toggle_is_not_saved_for_the_device_that_replaced_it() {
         )
         .await;
         let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
-        let (target, status) = toggled_by_action(&agent, &mut requests, &tx).await;
-        replace(&mut agent.orchestrator.lock().await.devices[0]);
-        let before = std::fs::read(&path).unwrap();
+        let (target, status, stamp) = toggled_by_action(&agent, &mut requests, &tx).await;
 
-        let result = agent
+        // The app saves free spin, and asks the agent to reload it.
+        let mut saved = Config::load_from_path(&path).unwrap();
+        saved.set_smartshift(
+            KEY,
+            SmartShift {
+                mode: WheelMode::Free,
+                auto_disengage: SmartShiftAutoDisengage::try_from(20).unwrap(),
+                tunable_torque: None,
+            },
+        );
+        saved.save_to_path(&path).unwrap();
+        let (config, file) = openlogi_core::config::ConfigFile::load_from_path(&path).unwrap();
+        let saved_config = openlogi_ipc::SavedConfig {
+            revision: file.revision(),
+            chosen: Vec::new(),
+        };
+        agent
+            .orchestrator
+            .lock()
+            .await
+            .reload_saved_config(config, file.revision(), &saved_config);
+
+        // Its write has not reached the agent when the toggle is saved.
+        let late = agent
             .settings
-            .save_toggled_smartshift(&target, status)
-            .await;
+            .save_toggled_smartshift(&target, status, stamp)
+            .await
+            .unwrap();
+        assert_eq!(late, ToggleSave::Superseded);
+        assert_eq!(saved_wheel(&path).mode, WheelMode::Free);
+    })
+    .await;
+}
 
-        assert!(matches!(result, Err(SettingError::UnknownDevice(_))));
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        assert_eq!(agent.reloads.load(Ordering::SeqCst), 0);
+/// The settings app saves `mode` for the mouse and the agent reloads it as
+/// the app's save when `confirmed`, as another revision's file when not.
+async fn app_saves_wheel(agent: &Agent, path: &Path, mode: WheelMode, confirmed: bool) {
+    let mut saved = Config::load_from_path(path).unwrap();
+    saved.set_smartshift(
+        KEY,
+        SmartShift {
+            mode,
+            auto_disengage: SmartShiftAutoDisengage::try_from(20).unwrap(),
+            tunable_torque: None,
+        },
+    );
+    saved.save_to_path(path).unwrap();
+    let (config, file) = openlogi_core::config::ConfigFile::load_from_path(path).unwrap();
+    let revision = if confirmed {
+        file.revision()
+    } else {
+        openlogi_core::config::ConfigRevision::default()
+    };
+    let saved_config = openlogi_ipc::SavedConfig {
+        revision,
+        chosen: Vec::new(),
+    };
+    agent
+        .orchestrator
+        .lock()
+        .await
+        .reload_saved_config(config, file.revision(), &saved_config);
+}
+
+/// The wheel the settings app saves equals the one the agent holds, while a
+/// toggle that set the wheel the other way is still to be saved. The app's
+/// choice is no less a choice for equalling the stored wheel: the toggle must
+/// not save over it. A reload of a file that is not the app's save is never one.
+#[tokio::test]
+async fn an_unchanged_wheel_in_a_settings_app_save_still_beats_a_pending_toggle() {
+    within(
+        "a toggle pending while the app saves the stored wheel",
+        async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+            let agent = Agent::new(&path, true);
+            publish_smartshift_wheel(
+                &agent.shared().await.channel_registry,
+                agent.route.clone(),
+                1,
+            )
+            .await;
+            let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+            // The agent holds free spin.
+            app_saves_wheel(&agent, &path, WheelMode::Free, true).await;
+
+            let (target, status, stamp) = toggled_by_action(&agent, &mut requests, &tx).await;
+            assert_eq!(status.mode, SmartShiftMode::Ratchet);
+            app_saves_wheel(&agent, &path, WheelMode::Free, true).await;
+            let late = agent
+                .settings
+                .save_toggled_smartshift(&target, status, stamp)
+                .await
+                .unwrap();
+            assert_eq!(late, ToggleSave::Superseded);
+            assert_eq!(saved_wheel(&path).mode, WheelMode::Free);
+
+            // A file that is not the app's save is no choice, whatever wheel it
+            // carries: the toggle after it is saved.
+            let (target, status, stamp) = toggled_by_action(&agent, &mut requests, &tx).await;
+            app_saves_wheel(&agent, &path, WheelMode::Ratchet, false).await;
+            let next = agent
+                .settings
+                .save_toggled_smartshift(&target, status, stamp)
+                .await
+                .unwrap();
+            assert_eq!(next, ToggleSave::Saved);
+        },
+    )
+    .await;
+}
+
+/// The choice stamps are published in the order they are taken, however the
+/// tasks that take them interleave.
+#[test]
+fn choice_stamps_are_published_in_order() {
+    let order = crate::SmartShiftOrder::default();
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "AA00".to_string(),
+        slot: 1,
+    };
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            let (order, route) = (order.clone(), route.clone());
+            std::thread::spawn(move || {
+                for _ in 0..2_000 {
+                    order.chosen(&route);
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
     }
+    let toggle = order.toggled(&route);
+    assert!(
+        !order.chosen_since(&route, toggle),
+        "a choice made before the toggle reads as after it"
+    );
+    order.chosen(&route);
+    assert!(order.chosen_since(&route, toggle));
+}
+
+/// The IPC write of the CLI waits for the save of a toggle under way, as a
+/// choice of the settings does, and is stamped after it.
+#[tokio::test]
+async fn an_ipc_write_waits_for_the_save_of_a_toggle_under_way() {
+    within("a toggle's save and an IPC write made during it", async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+        let agent = Agent::new(&path, true);
+        let device = publish_smartshift_wheel(
+            &agent.shared().await.channel_registry,
+            agent.route.clone(),
+            1,
+        )
+        .await;
+        let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let (target, status, stamp) = toggled_by_action(&agent, &mut requests, &tx).await;
+
+        agent.gate.closed.store(true, Ordering::SeqCst);
+        let mut toggle = Box::pin(
+            agent
+                .settings
+                .save_toggled_smartshift(&target, status, stamp),
+        );
+        tokio::select! {
+            saved = &mut toggle => panic!("the save finished at the gate: {saved:?}"),
+            () = agent.gate.entered.notified() => {}
+        }
+        let shared = agent.shared().await;
+        let mut write = Box::pin(shared.set_smartshift(
+            &agent.route,
+            wheel(SmartShiftMode::Free, 20, Some(WHEEL_TORQUE)),
+        ));
+        let early = tokio::time::timeout(Duration::from_millis(200), &mut write).await;
+        assert!(early.is_err(), "the IPC write did not wait for the save");
+        assert_eq!(
+            *device.lock().unwrap(),
+            2,
+            "the write reached the wheel early"
+        );
+
+        agent.gate.closed.store(false, Ordering::SeqCst);
+        agent.gate.open.notify_one();
+        assert_eq!(toggle.await.unwrap(), ToggleSave::Saved);
+        write.await.unwrap();
+        assert_eq!(*device.lock().unwrap(), 1);
+    })
+    .await;
+}
+
+/// The threshold and torque the user saved stay: a toggle changes the mode.
+/// The wheel reports another threshold and torque than the saved ones, so a
+/// save that took them from the status would show.
+#[tokio::test]
+async fn a_toggle_keeps_the_saved_threshold_and_torque() {
+    within("the save of a toggle over a saved wheel", async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+        let agent = Agent::new(&path, true);
+        let mut config = Config::load_from_path(&path).unwrap();
+        let kept = SmartShift::from(wheel(SmartShiftMode::Free, 40, Some(70)));
+        config.set_smartshift(KEY, kept);
+        config.save_to_path(&path).unwrap();
+        agent
+            .orchestrator
+            .lock()
+            .await
+            .reload_config(Config::load_from_path(&path).unwrap());
+        let reported = wheel(SmartShiftMode::Ratchet, 20, Some(WHEEL_TORQUE));
+
+        agent
+            .settings
+            .save_toggled_smartshift(&toggle_target(&agent), reported, 0)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            saved_wheel(&path),
+            SmartShift {
+                mode: WheelMode::Ratchet,
+                ..kept
+            }
+        );
+    })
+    .await;
+}
+
+/// With nothing saved, the first toggle saves the wheel as the toggle read
+/// it, torque included, so the save takes none from the mouse itself.
+#[tokio::test]
+async fn first_toggle_saves_reported_torque() {
+    within("the first save of a toggle", async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+        let agent = Agent::new(&path, true);
+        let reported = wheel(SmartShiftMode::Ratchet, 20, Some(35));
+
+        agent
+            .settings
+            .save_toggled_smartshift(&toggle_target(&agent), reported, 0)
+            .await
+            .unwrap();
+
+        let saved = saved_wheel(&path);
+        assert_eq!(saved.mode, WheelMode::Ratchet);
+        assert_eq!(u8::from(saved.auto_disengage), 20);
+        assert_eq!(saved.tunable_torque, reported.tunable_torque);
+    })
+    .await;
+}
+
+/// A mouse can report a threshold below the floor a config holds — an MX
+/// Master 3 reports `4` (#2079). Its first toggle is saved with the default
+/// threshold instead of being refused, and the file loads again.
+#[tokio::test]
+async fn first_toggle_below_config_floor() {
+    within("the first save of a toggle below the config floor", async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+        let agent = Agent::new(&path, true);
+        let reported = wheel(SmartShiftMode::Ratchet, 4, Some(35));
+
+        let saved = agent
+            .settings
+            .save_toggled_smartshift(&toggle_target(&agent), reported, 0)
+            .await
+            .unwrap();
+
+        assert_eq!(saved, ToggleSave::Saved);
+        let wheel = saved_wheel(&path);
+        assert_eq!(wheel.mode, WheelMode::Ratchet);
+        assert_eq!(
+            wheel.auto_disengage,
+            SmartShiftAutoDisengage::Threshold(SMARTSHIFT_AUTO_DISENGAGE_DEFAULT)
+        );
+        assert_eq!(wheel.tunable_torque, reported.tunable_torque);
+        assert_eq!(agent.reloads.load(Ordering::SeqCst), 1);
+    })
+    .await;
+}
+
+/// What a toggle wrote is saved for the device it was dispatched to. Another
+/// device that took its place on the route before the save — by unit ID, or
+/// by the config key the agent resolves — takes nothing.
+#[tokio::test]
+async fn a_toggle_is_not_saved_for_the_device_that_replaced_it() {
+    within("the save of a toggle for a replaced device", async {
+        for replace in [
+            (|device: &mut AgentDevice| device.unit_id = [9, 9, 9, 9]) as fn(&mut AgentDevice),
+            |device| device.config_key = "unit:99999999".to_string(),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+            let agent = Agent::new(&path, true);
+            publish_smartshift_wheel(
+                &agent.shared().await.channel_registry,
+                agent.route.clone(),
+                1,
+            )
+            .await;
+            let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+            let (target, status, stamp) = toggled_by_action(&agent, &mut requests, &tx).await;
+            replace(&mut agent.orchestrator.lock().await.devices[0]);
+            let before = std::fs::read(&path).unwrap();
+
+            let result = agent
+                .settings
+                .save_toggled_smartshift(&target, status, stamp)
+                .await;
+
+            assert!(matches!(result, Err(SettingError::UnknownDevice(_))));
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert_eq!(agent.reloads.load(Ordering::SeqCst), 0);
+        }
+    })
+    .await;
 }
 
 /// A SmartShift override for the device's link replaces the device-wide wheel
@@ -440,47 +871,49 @@ async fn a_toggle_is_not_saved_for_the_device_that_replaced_it() {
 /// wheel stays toggled and the file and the reload are untouched.
 #[tokio::test]
 async fn a_link_override_takes_no_saved_wheel_mode_after_a_toggle() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
-    let agent = Agent::new(&path, true);
-    let wheel = publish_smartshift_wheel(
-        &agent.shared().await.channel_registry,
-        agent.route.clone(),
-        1,
+    within(
+        "the refused save of a toggle under a link override",
+        async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+            let agent = Agent::new(&path, true);
+            let device = publish_smartshift_wheel(
+                &agent.shared().await.channel_registry,
+                agent.route.clone(),
+                1,
+            )
+            .await;
+            let mut config = Config::load_from_path(&path).unwrap();
+            let link = stable_id(&agent.orchestrator.lock().await.devices[0]).route_key();
+            config
+                .devices
+                .get_mut(KEY)
+                .unwrap()
+                .links
+                .get_mut(&link)
+                .unwrap()
+                .overrides
+                .smartshift = Some(SmartShift::from(wheel(SmartShiftMode::Free, 20, None)));
+            config.save_to_path(&path).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+
+            let (target, status, stamp) = toggled_by_action(&agent, &mut requests, &tx).await;
+            let result = agent
+                .settings
+                .save_toggled_smartshift(&target, status, stamp)
+                .await;
+
+            assert_eq!(*device.lock().unwrap(), 2);
+            assert!(matches!(
+                result,
+                Err(SettingError::Refused(DeviceEditError::LinkOverride))
+            ));
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert_eq!(agent.reloads.load(Ordering::SeqCst), 0);
+        },
     )
     .await;
-    let mut config = Config::load_from_path(&path).unwrap();
-    let link = stable_id(&agent.orchestrator.lock().await.devices[0]).route_key();
-    config
-        .devices
-        .get_mut(KEY)
-        .unwrap()
-        .links
-        .get_mut(&link)
-        .unwrap()
-        .overrides
-        .smartshift = Some(SmartShift {
-        mode: WheelMode::Free,
-        auto_disengage: SmartShiftAutoDisengage::try_from(20).unwrap(),
-        tunable_torque: None,
-    });
-    config.save_to_path(&path).unwrap();
-    let before = std::fs::read(&path).unwrap();
-    let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
-
-    let (target, status) = toggled_by_action(&agent, &mut requests, &tx).await;
-    let result = agent
-        .settings
-        .save_toggled_smartshift(&target, status)
-        .await;
-
-    assert_eq!(*wheel.lock().unwrap(), 2);
-    assert!(matches!(
-        result,
-        Err(SettingError::Refused(DeviceEditError::LinkOverride))
-    ));
-    assert_eq!(std::fs::read(&path).unwrap(), before);
-    assert_eq!(agent.reloads.load(Ordering::SeqCst), 0);
 }
 
 /// No channel serves the offline mouse, so any write to it would fail the

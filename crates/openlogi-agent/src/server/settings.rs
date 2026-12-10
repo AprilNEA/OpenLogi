@@ -15,7 +15,9 @@ impl ConfigReload for AgentServer {
     }
 
     async fn reload_device_config_file(&self) -> Result<(), ConfigReloadError> {
-        self.reload_keeping(None, Presses::Keep).await.map(|_| ())
+        self.reload_keeping(None, Presses::KeepIfOnlySmartShiftChanged)
+            .await
+            .map(|_| ())
     }
 }
 

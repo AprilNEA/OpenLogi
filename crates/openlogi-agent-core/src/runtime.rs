@@ -98,6 +98,9 @@ pub enum ActionRequest {
         target: ToggleTarget,
         /// Its wheel as the toggle left it.
         status: SmartShiftStatus,
+        /// The toggle's place among the wheel's writes, on the clock of the
+        /// [`SmartShiftOrder`](crate::SmartShiftOrder).
+        stamp: u64,
     },
     /// A DPI or pointer-speed write an action made to the mouse at `route`
     /// settled. The mouse broadcasts nothing for a host write, so the agent
@@ -548,20 +551,25 @@ impl ActionExecutor {
                 }
             },
             Action::ToggleSmartShift => {
-                let target = self
-                    .dpi_cycle
-                    .read()
-                    .ok()
-                    .and_then(|cycles| cycles.toggle_target_for(device_key));
-                if let Some(target) = target {
+                let target = self.dpi_cycle.read().ok().and_then(|cycles| {
+                    let target = cycles.toggle_target_for(device_key)?;
+                    Some((target, cycles.smartshift_order.clone()))
+                });
+                if let Some((target, order)) = target {
                     info!("SmartShift toggle → flipping wheel mode");
                     let requests = self.requests.clone();
                     let op = self.access.op(&target.route);
-                    toggle_smartshift_in_background(op, move |status| {
+                    let unsaved = (order.clone(), target.route.clone());
+                    toggle_smartshift_in_background(op, order, move |status, stamp| {
                         if requests
-                            .send(ActionRequest::SmartShiftToggled { target, status })
+                            .send(ActionRequest::SmartShiftToggled {
+                                target,
+                                status,
+                                stamp,
+                            })
                             .is_err()
                         {
+                            unsaved.0.toggle_settled(&unsaved.1);
                             debug!("agent runtime unavailable — SmartShift mode not saved");
                         }
                     });
@@ -904,6 +912,31 @@ impl ActionRuntime {
     /// Reject new button input, emit terminal cancellation, and join the worker.
     pub fn shutdown(&mut self) {
         let _ = self.buttons.shutdown();
+    }
+}
+
+/// Presses a test drives without an OS hook.
+#[cfg(feature = "test-support")]
+impl ActionDispatcher {
+    /// Press `button` as the OS hook does, bound to the Actions Ring: the
+    /// agent is asked to show the ring, and asked to report the release.
+    /// Returns whether the press was accepted.
+    #[must_use]
+    pub fn press_ring_trigger_for_test(&self, button: ButtonId) -> bool {
+        self.buttons
+            .try_hook_down_with_target(
+                None,
+                button,
+                Some(&Binding::Single(Action::ShowActionsRing)),
+                ActionDispatchTarget::capture(),
+            )
+            .is_some()
+    }
+
+    /// Release `button`. Returns whether the release was accepted.
+    #[must_use]
+    pub fn release_ring_trigger_for_test(&self, button: ButtonId) -> bool {
+        self.buttons.try_hook_up(None, button)
     }
 }
 
