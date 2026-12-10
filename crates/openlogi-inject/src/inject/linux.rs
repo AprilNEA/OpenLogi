@@ -522,16 +522,53 @@ pub(super) fn run_shell_command(cmd: &str) {
 /// reader never sees events written before it opens the device. Emitting the
 /// very first action right after creation races that pickup and is silently
 /// dropped, with every later action working once the display server has
-/// caught up (#1800).
-const UINPUT_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
+/// caught up (#1800). GNOME Shell needs close to a second (#2694), so the agent
+/// creates the device at startup with [`prepare_device`] and no press pays
+/// this wait.
+const UINPUT_SETTLE: std::time::Duration = std::time::Duration::from_millis(1200);
 
-static VIRTUAL_INPUT: LazyLock<Option<Mutex<VirtualDevice>>> = LazyLock::new(|| {
-    let device = build()
-        .map_err(|e| tracing::warn!("failed to create uinput action device: {e}"))
-        .ok()?;
-    std::thread::sleep(UINPUT_SETTLE);
-    Some(Mutex::new(device))
-});
+/// Lazily created device held behind one lock. A failed creation leaves the
+/// slot empty, so a later caller retries once `/dev/uinput` access is granted,
+/// and a caller that arrives during creation waits for it instead of skipping.
+struct ActionDevice<T> {
+    slot: Mutex<Option<T>>,
+}
+
+impl<T> ActionDevice<T> {
+    /// An empty slot; nothing is created until first use.
+    const fn new() -> Self {
+        Self {
+            slot: Mutex::new(None),
+        }
+    }
+
+    /// Run `f` on the device, creating it with `create` first if needed.
+    fn with<R>(
+        &self,
+        create: impl FnOnce() -> Option<T>,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> Option<R> {
+        let mut slot = self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = create();
+        }
+        slot.as_mut().map(f)
+    }
+
+    /// Whether the device has been created.
+    #[cfg(test)]
+    fn is_ready(&self) -> bool {
+        self.slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+}
+
+static VIRTUAL_INPUT: ActionDevice<VirtualDevice> = ActionDevice::new();
 
 #[rustfmt::skip]
 const KEY_CAPABILITIES: &[KeyCode] = &[
@@ -582,6 +619,15 @@ const KEY_CAPABILITIES: &[KeyCode] = &[
     KeyCode::BTN_SIDE, KeyCode::BTN_EXTRA,
 ];
 
+/// Build the action device and wait for the display server to open it.
+fn create_settled_device() -> Option<VirtualDevice> {
+    let device = build()
+        .map_err(|e| tracing::warn!("failed to create uinput action device: {e}"))
+        .ok()?;
+    std::thread::sleep(UINPUT_SETTLE);
+    Some(device)
+}
+
 fn build() -> io::Result<VirtualDevice> {
     let mut keys = AttributeSet::<KeyCode>::default();
     for &k in KEY_CAPABILITIES {
@@ -608,18 +654,32 @@ fn build() -> io::Result<VirtualDevice> {
         .build()
 }
 
+/// Create the action device on a background thread, so the display server has
+/// picked it up before the first action. A press that lands first waits for
+/// the settle instead of being dropped.
+pub(super) fn prepare_device() {
+    if let Err(e) = spawn_on_uinput_worker(|| {
+        let _ = VIRTUAL_INPUT.with(create_settled_device, |_| ());
+    }) {
+        tracing::warn!("could not create the uinput action device early: {e}");
+    }
+}
+
+/// Run `work` on a named `openlogi-uinput` thread.
+fn spawn_on_uinput_worker(
+    work: impl FnOnce() + Send + 'static,
+) -> io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("openlogi-uinput".into())
+        .spawn(work)
+}
+
+/// Write `events` to the action device, creating it first if needed.
 fn emit(events: &[InputEvent]) {
-    if let Some(m) = &*VIRTUAL_INPUT {
-        if let Ok(mut guard) = m.lock() {
-            if let Err(e) = guard.emit(events) {
-                tracing::warn!("uinput action emit failed: {e}");
-            }
-        } else {
-            tracing::warn!("uinput action device mutex poisoned");
-        }
-    } else {
-        // Device creation failed at init; already logged once in LazyLock.
-        tracing::debug!("uinput action device unavailable — action skipped");
+    match VIRTUAL_INPUT.with(create_settled_device, |device| device.emit(events)) {
+        Some(Ok(())) => {}
+        Some(Err(e)) => tracing::warn!("uinput action emit failed: {e}"),
+        None => tracing::debug!("uinput action device unavailable — action skipped"),
     }
 }
 
@@ -765,16 +825,14 @@ fn push_scroll_axes(
 /// be created or if the node hasn't appeared yet (udev typically creates it
 /// within a few milliseconds of the `ioctl`).
 pub(super) fn device_node() -> Option<std::path::PathBuf> {
-    // Touch the LazyLock to force initialisation.
-    let _ = &*VIRTUAL_INPUT;
+    VIRTUAL_INPUT.with(create_settled_device, |_| ())?;
     // Give udev a moment to create the /dev node.
     std::thread::sleep(std::time::Duration::from_millis(150));
-    if let Some(m) = &*VIRTUAL_INPUT
-        && let Ok(mut guard) = m.lock()
-    {
-        return guard.enumerate_dev_nodes_blocking().ok()?.flatten().next();
-    }
-    None
+    VIRTUAL_INPUT
+        .with(create_settled_device, |device| {
+            device.enumerate_dev_nodes_blocking().ok()?.flatten().next()
+        })
+        .flatten()
 }
 
 /// Convert a [`KeyCombo`] modifier bitmask
@@ -2573,5 +2631,104 @@ printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
                 "XDG_CURRENT_DESKTOP={desktop:?}"
             );
         }
+    }
+    #[test]
+    fn the_action_device_is_created_off_the_caller_thread() {
+        use super::{ActionDevice, spawn_on_uinput_worker};
+        use std::sync::{Arc, Barrier, mpsc};
+
+        let device = Arc::new(ActionDevice::<String>::new());
+        let started = Arc::new(Barrier::new(2));
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let worker = spawn_on_uinput_worker({
+            let device = Arc::clone(&device);
+            let started = Arc::clone(&started);
+            move || {
+                let _ = device.with(
+                    || {
+                        started.wait();
+                        release_rx.recv().ok()?;
+                        std::thread::current().name().map(str::to_owned)
+                    },
+                    |_| (),
+                );
+            }
+        })
+        .expect("spawn uinput worker");
+
+        started.wait();
+        release_tx.send(()).expect("release worker");
+        worker.join().expect("worker panicked");
+
+        let name = device.with(|| None, |name| name.clone());
+        assert_eq!(name.as_deref(), Some("openlogi-uinput"));
+    }
+
+    #[test]
+    fn a_press_during_creation_waits_for_the_device() {
+        use super::{ActionDevice, spawn_on_uinput_worker};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier, mpsc};
+
+        let device = Arc::new(ActionDevice::<u32>::new());
+        let builds = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(Barrier::new(2));
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let worker = spawn_on_uinput_worker({
+            let device = Arc::clone(&device);
+            let builds = Arc::clone(&builds);
+            let started = Arc::clone(&started);
+            move || {
+                let _ = device.with(
+                    || {
+                        builds.fetch_add(1, Ordering::SeqCst);
+                        started.wait();
+                        release_rx.recv().ok()?;
+                        Some(7)
+                    },
+                    |_| (),
+                );
+            }
+        })
+        .expect("spawn uinput worker");
+
+        started.wait();
+
+        let (press_done_tx, press_done_rx) = mpsc::channel();
+        let press_device = Arc::clone(&device);
+        let press_builds = Arc::clone(&builds);
+        let press = std::thread::spawn(move || {
+            let emitted = press_device.with(
+                || {
+                    press_builds.fetch_add(1, Ordering::SeqCst);
+                    None
+                },
+                |value| *value,
+            );
+            let _ = press_done_tx.send(emitted);
+        });
+
+        assert!(
+            press_done_rx.try_recv().is_err(),
+            "press must block on creation while the worker holds the slot lock"
+        );
+        release_tx.send(()).expect("release worker creation");
+        press.join().expect("press thread panicked");
+        worker.join().expect("worker panicked");
+        let emitted = press_done_rx.recv().expect("press result");
+        assert_eq!(emitted, Some(7));
+        assert_eq!(builds.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn failed_device_preparation_is_retried_after_access() {
+        use super::ActionDevice;
+
+        let device = ActionDevice::<u32>::new();
+        assert_eq!(device.with(|| None, |value| *value), None);
+        assert!(!device.is_ready());
+        assert_eq!(device.with(|| Some(3), |value| *value), Some(3));
+        assert!(device.is_ready());
+        assert_eq!(device.with(|| Some(9), |value| *value), Some(3));
     }
 }
