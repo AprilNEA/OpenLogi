@@ -9,6 +9,8 @@ pub mod backlight;
 pub mod camera;
 pub mod diag;
 pub mod fixture;
+#[cfg(target_os = "linux")]
+pub mod gnome_extension;
 #[cfg(target_os = "macos")]
 mod input_monitoring;
 pub mod light;
@@ -39,6 +41,10 @@ pub enum Command {
     /// Inspect and control standalone Logitech lights.
     #[command(subcommand)]
     Light(light::LightCmd),
+    /// Check or enable the GNOME Shell extension that per-app profiles need on Wayland.
+    #[cfg(target_os = "linux")]
+    #[command(subcommand)]
+    GnomeExtension(gnome_extension::GnomeExtensionCmd),
 }
 
 impl Command {
@@ -60,6 +66,9 @@ impl Command {
             Self::Diag(cmd) => cmd.run().await?,
             Self::Fixture(cmd) => cmd.run().await?,
             Self::Light(cmd) => cmd.run().await?,
+            // Blocking gsettings and D-Bus calls — no async runtime needed.
+            #[cfg(target_os = "linux")]
+            Self::GnomeExtension(cmd) => cmd.run()?,
         }
         Ok(ExitCode::SUCCESS)
     }
