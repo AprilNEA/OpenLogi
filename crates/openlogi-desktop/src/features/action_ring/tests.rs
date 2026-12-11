@@ -44,18 +44,31 @@ fn preview_names_an_unlabelled_slot_by_its_action() {
 /// by side, as the Actions Ring tab is at the main window's minimum width.
 struct NarrowHost {
     panel: Entity<ActionRingPanel>,
+    preview: Option<ActionRingLayout>,
 }
 
 impl Render for NarrowHost {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().w(px(NARROW_W)).child(self.panel.clone())
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let column = div().w(px(NARROW_W));
+        match &self.preview {
+            Some(layout) => column.child(ring_preview(
+                layout,
+                ActionRingSlot::Top,
+                &self.panel,
+                theme::palette(cx),
+            )),
+            None => column.child(self.panel.clone()),
+        }
     }
 }
 
 const NARROW_W: f32 = 500.;
 
 /// Draw the panel in the narrow column with an ephemeral config.
-fn draw_narrow_panel(cx: &mut TestAppContext) -> &mut VisualTestContext {
+fn draw_narrow_panel(
+    cx: &mut TestAppContext,
+    preview: Option<ActionRingLayout>,
+) -> &mut VisualTestContext {
     cx.update(gpui_kit::init);
     cx.update(|cx| {
         let (commands, _) = tokio::sync::mpsc::unbounded_channel();
@@ -64,7 +77,8 @@ fn draw_narrow_panel(cx: &mut TestAppContext) -> &mut VisualTestContext {
             cx.new(|_| AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands)));
         AppState::set_global(state, cx);
     });
-    let (_, cx) = cx.add_window_view(|_, cx| NarrowHost {
+    let (_, cx) = cx.add_window_view(move |_, cx| NarrowHost {
+        preview,
         panel: cx.new(ActionRingPanel::new),
     });
     cx.simulate_resize(size(px(800.), px(1200.)));
@@ -73,8 +87,21 @@ fn draw_narrow_panel(cx: &mut TestAppContext) -> &mut VisualTestContext {
 }
 
 #[gpui::test]
+fn configured_glyph_matches_ring_preview(cx: &mut TestAppContext) {
+    let entry = serde_json::from_value(serde_json::json!({
+        "action": "Cut", "icon": "Keyboard", "glyph": "🧠"
+    }))
+    .unwrap();
+    let layout = ActionRingLayout {
+        slots: BTreeMap::from([(ActionRingSlot::Top, entry)]),
+    };
+    let cx = draw_narrow_panel(cx, Some(layout));
+    assert!(cx.debug_bounds("ring-slot-glyph-🧠").is_some());
+}
+
+#[gpui::test]
 fn the_slot_editor_wraps_below_the_ring_in_a_narrow_column(cx: &mut TestAppContext) {
-    let cx = draw_narrow_panel(cx);
+    let cx = draw_narrow_panel(cx, None);
 
     let editor = cx
         .debug_bounds("ring-slot-editor")
@@ -94,7 +121,7 @@ fn the_slot_editor_wraps_below_the_ring_in_a_narrow_column(cx: &mut TestAppConte
 /// the caption a few words per line.
 #[gpui::test]
 fn the_ring_size_segment_sits_under_its_caption(cx: &mut TestAppContext) {
-    let cx = draw_narrow_panel(cx);
+    let cx = draw_narrow_panel(cx, None);
 
     let row = cx
         .debug_bounds("ring-size-row")

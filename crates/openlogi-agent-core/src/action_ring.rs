@@ -182,11 +182,12 @@ impl ActionRingManager {
         let mut actions = BTreeMap::new();
         let mut slots = BTreeMap::new();
         for (slot, entry) in spec.layout.slots {
-            let (action, custom_icon, custom_label) = entry.into_parts();
+            let (action, custom_icon, custom_label, glyph) = entry.into_parts();
             let literal = custom_label.is_some();
             slots.insert(
                 slot,
                 ActionRingPresentation {
+                    glyph,
                     label: custom_label.unwrap_or_else(|| action.label()),
                     literal,
                     icon: custom_icon.unwrap_or_else(|| ActionRingIcon::for_action(&action)),
@@ -430,6 +431,7 @@ mod tests {
                 label: "Cut".to_string(),
                 literal: false,
                 icon: ActionRingIcon::Keyboard,
+                glyph: None,
             }
         );
         assert_eq!(invocation.language.as_deref(), Some("fr"));
