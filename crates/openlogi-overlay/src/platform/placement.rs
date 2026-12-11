@@ -11,6 +11,8 @@ use crate::ring::{Placement, clamp_window_origin, ring_window_options};
 /// Captured placement for one invocation, before its windows are opened.
 pub(crate) struct RingPlacement {
     alternatives: Vec<Vec<(WindowOptions, Placement)>>,
+    #[cfg(target_os = "macos")]
+    cocoa_frame: Option<CocoaRect>,
 }
 
 impl RingPlacement {
@@ -45,21 +47,43 @@ impl RingPlacement {
                         .into_iter()
                         .filter(|windows: &Vec<_>| !windows.is_empty())
                         .collect(),
+                    #[cfg(target_os = "macos")]
+                    cocoa_frame: None,
                 });
             }
             warn!("no displays reported; falling back to a positioned Actions Ring window");
         }
+        let positioned = positioned_window(cx, edge);
         Ok(Self {
-            alternatives: vec![vec![positioned_window(cx, edge)]],
+            alternatives: vec![vec![(positioned.options, Placement::Window)]],
+            #[cfg(target_os = "macos")]
+            cocoa_frame: positioned.cocoa_frame,
         })
     }
 
     /// Sets of windows to try in order, each window's options paired with how
     /// its view places the panel. The first set that opens a window is the ring.
+    #[cfg(not(target_os = "macos"))]
     pub(crate) fn openings(&mut self) -> Vec<Vec<(WindowOptions, Placement)>> {
         std::mem::take(&mut self.alternatives)
     }
 
+    /// Initial hidden `WindowOptions` for opening the reusable macOS ring
+    /// window on demand if startup warm-up has not created one yet.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn hidden_options(&mut self) -> Option<WindowOptions> {
+        let mut options = self.alternatives.pop()?.pop()?.0;
+        options.show = false;
+        Some(options)
+    }
+
+    /// Target AppKit frame for repositioning the reused macOS ring window.
+    #[cfg(target_os = "macos")]
+    pub(crate) const fn cocoa_frame(&self) -> Option<CocoaRect> {
+        self.cocoa_frame
+    }
+
+    #[cfg(not(target_os = "macos"))]
     #[expect(
         clippy::unnecessary_wraps,
         clippy::unused_self,
@@ -109,6 +133,9 @@ impl NoticePlacement {
 /// The display under the cursor, in the space GPUI positions its windows in.
 struct CursorScreen {
     display_id: Option<DisplayId>,
+    /// CoreGraphics global top-left origin of the display (macOS).
+    #[cfg(target_os = "macos")]
+    display_origin: (f64, f64),
     /// The cursor, when it could be read.
     cursor: Option<Point<Pixels>>,
     /// The whole display.
@@ -132,6 +159,8 @@ fn cursor_screen(cx: &gpui::App) -> CursorScreen {
     if let (Some(cursor), Some(display)) = (&cursor, native_display) {
         return CursorScreen {
             display_id: Some(DisplayId::from(display.id)),
+            #[cfg(target_os = "macos")]
+            display_origin: display.origin,
             cursor: Some(point(
                 px((cursor.x - display.origin.0) as f32),
                 px((cursor.y - display.origin.1) as f32),
@@ -156,13 +185,21 @@ fn cursor_screen(cx: &gpui::App) -> CursorScreen {
         .or_else(|| cx.primary_display());
     CursorScreen {
         display_id: display.as_ref().map(|display| display.id()),
+        #[cfg(target_os = "macos")]
+        display_origin: (0.0, 0.0),
         cursor: cursor_point,
         bounds: display.map(|display| display.bounds()),
         usable: None,
     }
 }
 
-fn positioned_window(cx: &gpui::App, edge: Pixels) -> (WindowOptions, Placement) {
+struct PositionedRing {
+    options: WindowOptions,
+    #[cfg(target_os = "macos")]
+    cocoa_frame: Option<CocoaRect>,
+}
+
+fn positioned_window(cx: &gpui::App, edge: Pixels) -> PositionedRing {
     let size = Size::new(edge, edge);
     let screen = cursor_screen(cx);
     let center = screen
@@ -173,12 +210,21 @@ fn positioned_window(cx: &gpui::App, edge: Pixels) -> (WindowOptions, Placement)
     let origin = screen.bounds.map_or(desired_origin, |display_bounds| {
         clamp_window_origin(desired_origin, size, display_bounds)
     });
+    let local_bounds = Bounds::new(origin, size);
+    #[cfg(target_os = "macos")]
+    let cocoa_frame = super::primary_screen_height().map(|primary_height| {
+        cocoa_frame_from_cg(screen.display_origin, local_bounds, primary_height)
+    });
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size))),
+        window_bounds: Some(WindowBounds::Windowed(local_bounds)),
         display_id: screen.display_id,
         ..ring_window_options()
     };
-    (options, Placement::Window)
+    PositionedRing {
+        options,
+        #[cfg(target_os = "macos")]
+        cocoa_frame,
+    }
 }
 
 /// The notice at the bottom centre of the cursor's display, above the Dock
@@ -339,6 +385,31 @@ pub(crate) fn usable_in_display(
     })
 }
 
+/// Convert display-relative top-left `local_bounds` on a macOS display whose
+/// CoreGraphics top-left origin is `display_origin` into an AppKit global
+/// bottom-left [`CocoaRect`].
+///
+/// Matches GPUI's `MacWindow::open` placement algebraically while targeting
+/// `NSWindow::setFrame:display:` directly so a reused borderless panel moves
+/// cleanly across displays and sizes.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn cocoa_frame_from_cg(
+    display_origin: (f64, f64),
+    local_bounds: Bounds<Pixels>,
+    primary_height: f64,
+) -> CocoaRect {
+    let x = display_origin.0 + f64::from(local_bounds.origin.x.as_f32());
+    let top = display_origin.1 + f64::from(local_bounds.origin.y.as_f32());
+    let width = f64::from(local_bounds.size.width.as_f32());
+    let height = f64::from(local_bounds.size.height.as_f32());
+    CocoaRect {
+        x,
+        y: primary_height - (top + height),
+        width,
+        height,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,6 +497,44 @@ mod tests {
                 point(px(64.0), px(25.0)),
                 Size::new(px(1376.0), px(875.0)),
             ))
+        );
+    }
+
+    #[test]
+    fn cocoa_frame_matches_primary_and_secondary_displays() {
+        // 1512×982 primary: a 360×360 ring placed at top-left (100, 37) lands
+        // at AppKit bottom-left (100, 982 - (37 + 360) = 585).
+        assert_eq!(
+            cocoa_frame_from_cg(
+                (0.0, 0.0),
+                Bounds::new(point(px(100.0), px(37.0)), Size::new(px(360.0), px(360.0))),
+                982.0,
+            ),
+            rect(100.0, 585.0, 360.0, 360.0)
+        );
+
+        // 1920×1080 display above-right of primary: CG origin (1512, -1080),
+        // AppKit span y in [982, 2062]. Local (200, 100) with a 400×400 ring
+        // sits 100pt below the secondary top -> top = 1962, bottom = 1562.
+        assert_eq!(
+            cocoa_frame_from_cg(
+                (1512.0, -1080.0),
+                Bounds::new(point(px(200.0), px(100.0)), Size::new(px(400.0), px(400.0)),),
+                982.0,
+            ),
+            rect(1712.0, 1562.0, 400.0, 400.0)
+        );
+
+        // 1440×900 display left-below primary: CG origin (-1440, 982),
+        // AppKit span y in [-900, 0]. Local (0, 0) with a 330×330 ring sits
+        // flush with the secondary top (y = 0) -> bottom = -330.
+        assert_eq!(
+            cocoa_frame_from_cg(
+                (-1440.0, 982.0),
+                Bounds::new(point(px(0.0), px(0.0)), Size::new(px(330.0), px(330.0))),
+                982.0,
+            ),
+            rect(-1440.0, -330.0, 330.0, 330.0)
         );
     }
 }

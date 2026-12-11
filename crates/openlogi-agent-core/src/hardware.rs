@@ -13,14 +13,15 @@
 //! unavailable, never a fallback to re-enumerating and opening a competing
 //! connection.
 //!
-//! `detach` spawns a one-shot tokio runtime on a dedicated OS thread — cheap
-//! at the cadence these fire at (≤ once per slider release / button press)
-//! and avoids holding a long-lived async runtime alongside GPUI's executor.
+//! `detach` runs background writes on one lazily-started shared worker thread
+//! (`openlogi-hw-write`) owning a single Tokio runtime, avoiding per-write OS
+//! thread and reactor creation while keeping device I/O off the agent's main
+//! runtime.
 
 use std::collections::HashSet;
 use std::fmt;
 use std::future::Future;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use openlogi_core::config::Lighting;
@@ -654,7 +655,7 @@ impl DeviceOp {
         ticket: Option<WriteTicket>,
         f: F,
         log: impl FnOnce(Result<Result<T, WriteError>, Elapsed>) + Send + 'static,
-    ) -> Option<std::thread::JoinHandle<()>>
+    ) -> bool
     where
         F: FnOnce(DeviceOp) -> Fut + Send + 'static,
         Fut: Future<Output = Result<Result<T, WriteError>, Elapsed>>,
@@ -663,23 +664,22 @@ impl DeviceOp {
             Ok(shared) => drop(shared),
             Err(reason) => {
                 debug!(route = %self.route, label, %reason, "background write skipped");
-                return None;
+                return false;
             }
         }
-        Some(std::thread::spawn(move || {
-            let Some(rt) = one_shot_runtime(label) else {
-                return;
-            };
-            let result = rt.block_on(leased_after_turn(self, ticket, f));
-            if let Some(result) = result {
-                log(result);
-            } else {
-                debug!(
-                    label,
-                    "host device I/O suspended — background write skipped"
-                );
-            }
-        }))
+        submit_background_write(label, move || {
+            tokio::task::spawn_local(async move {
+                let result = leased_after_turn(self, ticket, f).await;
+                if let Some(result) = result {
+                    log(result);
+                } else {
+                    debug!(
+                        label,
+                        "host device I/O suspended — background write skipped"
+                    );
+                }
+            });
+        })
     }
 }
 
@@ -731,21 +731,49 @@ where
         .await
 }
 
-/// Build the one-shot current-thread runtime every background write spawns
-/// its OS thread onto. Logs and returns `None` on the rare case that
-/// initialization itself fails (e.g. OS resource exhaustion).
-fn one_shot_runtime(label: &str) -> Option<tokio::runtime::Runtime> {
-    match openlogi_core::worker::runtime() {
-        Ok(rt) => Some(rt),
-        Err(e) => {
-            warn!(error = %e, label, "tokio runtime init failed; write skipped");
-            None
+type BackgroundWriteJob = Box<dyn FnOnce() + Send + 'static>;
+
+/// Submit a local-task spawner to the lazily-started shared background write
+/// worker (`openlogi-hw-write`).
+///
+/// Reusing one worker thread and Tokio `LocalSet` eliminates per-write OS
+/// thread and reactor creation for button-triggered DPI/SmartShift writes and
+/// wake-time volatile re-applies, while keeping device I/O off the agent's
+/// main runtime and avoiding `Send` bounds on local HID++ write futures.
+fn submit_background_write(label: &str, job: impl FnOnce() + Send + 'static) -> bool {
+    static TX: OnceLock<tokio::sync::mpsc::UnboundedSender<BackgroundWriteJob>> = OnceLock::new();
+    let tx = if let Some(tx) = TX.get() {
+        tx
+    } else {
+        static INIT: Mutex<()> = Mutex::new(());
+        let _guard = INIT.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(tx) = TX.get() {
+            tx
+        } else {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundWriteJob>();
+            if let Err(error) = openlogi_core::worker::spawn("openlogi-hw-write", move |rt| {
+                let local = tokio::task::LocalSet::new();
+                rt.block_on(local.run_until(async move {
+                    while let Some(job) = rx.recv().await {
+                        job();
+                    }
+                }));
+            }) {
+                warn!(error = %error, label, "tokio runtime init failed; write skipped");
+                return false;
+            }
+            TX.get_or_init(|| tx)
         }
+    };
+    if tx.send(Box::new(job)).is_err() {
+        warn!(label, "background write worker stopped; write skipped");
+        return false;
     }
+    true
 }
 
-/// Spawn an OS thread that toggles SmartShift (free ↔ ratchet) on `op`'s
-/// device via its current shared channel. Returns immediately; failures
+/// Schedule a background write that toggles SmartShift (free ↔ ratchet) on
+/// `op`'s device via its current shared channel. Returns immediately; failures
 /// (incl. devices that expose neither `0x2111` nor the older `0x2110`
 /// SmartShift feature) are logged.
 pub fn toggle_smartshift_in_background(op: DeviceOp) {
@@ -1318,11 +1346,8 @@ pub(crate) fn reapply_mouse_volatile_in_background(
     let route = op.route.clone();
     let index = route.device_index();
     let capture_plans = capture_plans.clone();
-    std::thread::spawn(move || {
-        let Some(rt) = one_shot_runtime("volatile reapply") else {
-            return;
-        };
-        rt.block_on(async move {
+    let _ = submit_background_write("volatile reapply", move || {
+        tokio::task::spawn_local(async move {
             let _lease = access.receiver_access.acquire_for_io().await;
             if !access.device_io.allows_io() {
                 debug!(
@@ -2772,5 +2797,58 @@ mod tests {
         let started = tokio::time::Instant::now();
 
         assert_eq!(within_led_budget(started, async { 7 }).await, Some(7));
+    }
+
+    #[tokio::test]
+    async fn background_writes_reuse_one_worker_thread_and_run_concurrently() {
+        let (first_started_tx, first_started_rx) = tokio::sync::oneshot::channel();
+        let (release_first_tx, release_first_rx) = tokio::sync::oneshot::channel::<()>();
+        let (first_id_tx, first_id_rx) = tokio::sync::oneshot::channel();
+        let (second_id_tx, second_id_rx) = tokio::sync::oneshot::channel();
+
+        assert!(submit_background_write("test first", move || {
+            tokio::task::spawn_local(async move {
+                let id = (
+                    std::thread::current().id(),
+                    std::thread::current().name().map(str::to_owned),
+                );
+                let _ = first_started_tx.send(());
+                let _ = release_first_rx.await;
+                let _ = first_id_tx.send(id);
+            });
+        }));
+
+        tokio::time::timeout(Duration::from_secs(2), first_started_rx)
+            .await
+            .expect("first task should start promptly")
+            .expect("first task should signal start");
+
+        // While the first task is awaiting on the shared LocalSet, a second
+        // write must still start and complete on the exact same worker thread.
+        assert!(submit_background_write("test second", move || {
+            tokio::task::spawn_local(async move {
+                let _ = second_id_tx.send((
+                    std::thread::current().id(),
+                    std::thread::current().name().map(str::to_owned),
+                ));
+            });
+        }));
+
+        let second = tokio::time::timeout(Duration::from_secs(2), second_id_rx)
+            .await
+            .expect("second task should not block behind the first")
+            .expect("second task should report its thread");
+        let _ = release_first_tx.send(());
+        let first = tokio::time::timeout(Duration::from_secs(2), first_id_rx)
+            .await
+            .expect("first task should finish once released")
+            .expect("first task should report its thread");
+
+        assert_eq!(
+            first.0, second.0,
+            "both writes must share one worker thread"
+        );
+        assert_eq!(first.1.as_deref(), Some("openlogi-hw-write"));
+        assert_eq!(second.1.as_deref(), Some("openlogi-hw-write"));
     }
 }
