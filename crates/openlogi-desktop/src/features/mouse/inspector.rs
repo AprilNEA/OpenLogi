@@ -689,6 +689,7 @@ fn thumbwheel_inspector(
             tr!("common.preset"),
             current_icon,
             current_label,
+            None,
             picker,
             pal,
         ))
@@ -943,6 +944,10 @@ fn current_action_card(
         tr!("actions.current_action"),
         action_icon_path(action),
         localized_action_label(action),
+        match action {
+            Action::CustomShortcut(shortcut) => Some(shortcut.clone()),
+            _ => None,
+        },
         picker,
         pal,
     )
@@ -954,6 +959,7 @@ fn gesture_summary_card(picker: ActionPickerContext<'_>, pal: Palette) -> impl I
         tr!("actions.current_action"),
         GESTURE_BUTTON_ICON,
         tr!("actions.five_directions"),
+        None,
         picker,
         pal,
     )
@@ -964,6 +970,7 @@ fn selection_card(
     caption: gpui::SharedString,
     icon: &'static str,
     value: gpui::SharedString,
+    seed: Option<CustomShortcut>,
     picker: ActionPickerContext<'_>,
     pal: Palette,
 ) -> impl IntoElement {
@@ -1027,6 +1034,11 @@ fn selection_card(
         .on_click(move |_, window, cx| {
             view.update(cx, |model, cx| {
                 toggle(model, window, cx, opening);
+                // Reopening a named shortcut starts from what it already is,
+                // so renaming it doesn't mean retyping the chord.
+                if let Some(shortcut) = seed.as_ref().filter(|_| opening) {
+                    model.seed_custom_shortcut(shortcut, window, cx);
+                }
                 cx.notify();
             });
         })

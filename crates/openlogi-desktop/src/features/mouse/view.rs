@@ -15,7 +15,7 @@ use gpui_kit::component::{
     input::{InputEvent, InputState},
     v_flex,
 };
-use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection};
+use openlogi_core::binding::{Action, ButtonId, CustomShortcut, GamingLayout, GestureDirection};
 
 use super::editor_mode::{EditorMode, PickerDrafts};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
@@ -314,6 +314,24 @@ impl MouseModelView {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
         self.mode = mem::take(&mut self.mode).open_picker();
+    }
+
+    /// Fill the custom-shortcut drafts with `shortcut`'s chord and name, so
+    /// the picker opened on it edits it rather than starting blank.
+    pub(super) fn seed_custom_shortcut(
+        &mut self,
+        shortcut: &CustomShortcut,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let chord = shortcut.combo().rendered_label();
+        let name = shortcut
+            .label()
+            .map_or_else(String::new, |label| label.as_ref().to_owned());
+        self.custom_shortcut_input
+            .update(cx, |input, cx| input.set_value(chord, window, cx));
+        self.custom_shortcut_label_input
+            .update(cx, |input, cx| input.set_value(name, window, cx));
     }
 
     /// Close the action picker, ending any recording. Callers must

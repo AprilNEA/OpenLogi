@@ -851,6 +851,46 @@ fn reopening_the_picker_clears_every_custom_action_draft(cx: &mut TestAppContext
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn seeding_a_shortcut_fills_its_chord_and_name(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.run_until_parked();
+    let combo: openlogi_core::binding::KeyCombo = "Alt+Shift+F".parse().expect("valid chord");
+    let named = openlogi_core::binding::CustomShortcut::new(combo.clone()).with_label(Some(
+        openlogi_core::binding::ShortcutLabel::try_new("Voice input").expect("valid name"),
+    ));
+    let unnamed = openlogi_core::binding::CustomShortcut::new(combo.clone());
+
+    view.update_in(cx, |view, window, cx| {
+        view.select(MouseControlId::Button(ButtonId::Forward));
+        view.open_action_picker(window, cx);
+        view.seed_custom_shortcut(&named, window, cx);
+    });
+    view.update(cx, |view, cx| {
+        assert_eq!(
+            view.custom_shortcut_input.read(cx).value(),
+            combo.rendered_label()
+        );
+        assert_eq!(
+            view.custom_shortcut_label_input.read(cx).value(),
+            "Voice input"
+        );
+    });
+
+    // A shortcut without a name clears a name left from another seed.
+    view.update_in(cx, |view, window, cx| {
+        view.seed_custom_shortcut(&unnamed, window, cx);
+    });
+    view.update(cx, |view, cx| {
+        assert_eq!(view.custom_shortcut_label_input.read(cx).value(), "");
+    });
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
 #[test]
 fn active_thumbwheel_directions_highlight_the_paired_control() {
     assert_eq!(
