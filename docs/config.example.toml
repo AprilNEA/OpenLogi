@@ -106,6 +106,12 @@ Top = { action = "Copy", icon = "Keyboard" }
 Right = { action = { OpenApplication = { path = "/Applications/Safari.app", display_name = "Safari" } }, icon = "Applications" }
 Bottom = { action = "ShowDesktop", label = "Desktop" }
 
+Left = { action = { OpenRing = "editing" } }
+
+[devices."receiver:aabbccdd:slot:1".action_ring.rings.editing.slots]
+Top = { action = "Undo" }
+Bottom = { action = "Redo" }
+
 [devices."receiver:aabbccdd:slot:1".lighting]
 enabled = true
 color = "ff0000"

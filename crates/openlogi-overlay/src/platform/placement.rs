@@ -12,7 +12,7 @@ use crate::ring::{Placement, clamp_window_origin, ring_window_options};
 pub(crate) struct RingPlacement {
     alternatives: Vec<Vec<(WindowOptions, Placement)>>,
     #[cfg(target_os = "macos")]
-    cocoa_frame: Option<CocoaRect>,
+    cocoa_placement: Option<(CocoaRect, Point<Pixels>)>,
 }
 
 impl RingPlacement {
@@ -48,7 +48,7 @@ impl RingPlacement {
                         .filter(|windows: &Vec<_>| !windows.is_empty())
                         .collect(),
                     #[cfg(target_os = "macos")]
-                    cocoa_frame: None,
+                    cocoa_placement: None,
                 });
             }
             warn!("no displays reported; falling back to a positioned Actions Ring window");
@@ -57,7 +57,7 @@ impl RingPlacement {
         Ok(Self {
             alternatives: vec![vec![(positioned.options, Placement::Window)]],
             #[cfg(target_os = "macos")]
-            cocoa_frame: positioned.cocoa_frame,
+            cocoa_placement: positioned.cocoa_placement,
         })
     }
 
@@ -77,10 +77,10 @@ impl RingPlacement {
         Some(options)
     }
 
-    /// Target AppKit frame for repositioning the reused macOS ring window.
+    /// Target AppKit frame and cursor position relative to the resized ring.
     #[cfg(target_os = "macos")]
-    pub(crate) const fn cocoa_frame(&self) -> Option<CocoaRect> {
-        self.cocoa_frame
+    pub(crate) const fn cocoa_placement(&self) -> Option<(CocoaRect, Point<Pixels>)> {
+        self.cocoa_placement
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -196,7 +196,7 @@ fn cursor_screen(cx: &gpui::App) -> CursorScreen {
 struct PositionedRing {
     options: WindowOptions,
     #[cfg(target_os = "macos")]
-    cocoa_frame: Option<CocoaRect>,
+    cocoa_placement: Option<(CocoaRect, Point<Pixels>)>,
 }
 
 fn positioned_window(cx: &gpui::App, edge: Pixels) -> PositionedRing {
@@ -212,8 +212,10 @@ fn positioned_window(cx: &gpui::App, edge: Pixels) -> PositionedRing {
     });
     let local_bounds = Bounds::new(origin, size);
     #[cfg(target_os = "macos")]
-    let cocoa_frame = super::primary_screen_height().map(|primary_height| {
-        cocoa_frame_from_cg(screen.display_origin, local_bounds, primary_height)
+    let cocoa_placement = super::primary_screen_height().map(|primary_height| {
+        let frame = cocoa_frame_from_cg(screen.display_origin, local_bounds, primary_height);
+        // The reused panel is still at its old frame when its view is updated.
+        (frame, center - origin)
     });
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(local_bounds)),
@@ -223,7 +225,7 @@ fn positioned_window(cx: &gpui::App, edge: Pixels) -> PositionedRing {
     PositionedRing {
         options,
         #[cfg(target_os = "macos")]
-        cocoa_frame,
+        cocoa_placement,
     }
 }
 
