@@ -3,8 +3,25 @@
 //! The pairing session itself (discovery, notification decoding, the
 //! register writes) lives in `openlogi_hid::pairing`.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+/// Seconds a receiver keeps a search open once asked: Bolt discovery, or the
+/// Unifying pairing lock. The receiver ends the search by itself afterwards.
+pub const SEARCH_WINDOW_SECS: u8 = 30;
+
+/// How long a Bolt receiver waits for the passkey after it asks for one. The
+/// receiver enforces this by itself and fails the pairing when it runs out;
+/// the pairing request carries no parameter for it.
+pub const PASSKEY_WINDOW: Duration = Duration::from_secs(30);
+
+/// [`SEARCH_WINDOW_SECS`] as a duration.
+#[must_use]
+pub fn search_window() -> Duration {
+    Duration::from_secs(u64::from(SEARCH_WINDOW_SECS))
+}
 
 /// Selects which receiver a pairing operation targets.
 ///

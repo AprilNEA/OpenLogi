@@ -1026,3 +1026,211 @@ fn the_wheel_still_scrolls_away_from_the_focused_row(cx: &mut TestAppContext) {
     let after = cx.debug_bounds(selector).expect("the row is listed");
     assert_eq!(after.top(), before.top() - px(200.));
 }
+
+fn keyboard_passkey() -> PairingUi {
+    PairingUi::Passkey(PasskeyMethod::Keyboard("123456".into()))
+}
+
+fn found(count: usize) -> PairingUi {
+    PairingUi::Found(long_device_list()[..count].to_vec())
+}
+
+#[test]
+fn a_search_keeps_its_start_while_devices_are_found() {
+    let start = Instant::now();
+    let later = start + Duration::from_secs(12);
+    let clock = StageClock::default()
+        .advance(&PairingUi::Searching, start)
+        .advance(&found(1), later)
+        .advance(&found(2), later);
+    assert_eq!(clock.running, Some((TimedStage::Search, start)));
+    assert_eq!(clock.seconds_left(later), Some(18));
+}
+
+#[test]
+fn the_passkey_gets_a_clock_of_its_own() {
+    let start = Instant::now();
+    let picked = start + Duration::from_secs(25);
+    let asked = picked + Duration::from_secs(1);
+    let clock = StageClock::default()
+        .advance(&PairingUi::Searching, start)
+        .advance(&PairingUi::Pairing, picked);
+    assert_eq!(clock.running, None, "waiting on the receiver is not timed");
+    let clock = clock.advance(&keyboard_passkey(), asked);
+    assert_eq!(clock.running, Some((TimedStage::Passkey, asked)));
+    assert_eq!(clock.seconds_left(asked), Some(30));
+}
+
+#[test]
+fn seconds_left_round_up_and_stop_at_zero() {
+    let start = Instant::now();
+    let clock = StageClock::default().advance(&PairingUi::Searching, start);
+    assert_eq!(clock.seconds_left(start), Some(30));
+    assert_eq!(
+        clock.seconds_left(start + Duration::from_millis(100)),
+        Some(30)
+    );
+    assert_eq!(
+        clock.seconds_left(start + Duration::from_millis(29_100)),
+        Some(1)
+    );
+    assert_eq!(clock.seconds_left(start + Duration::from_secs(30)), Some(0));
+    assert_eq!(clock.seconds_left(start + Duration::from_secs(45)), Some(0));
+    assert_eq!(StageClock::default().seconds_left(start), None);
+}
+
+#[test]
+fn only_a_failure_at_the_end_of_a_step_counts_as_run_out() {
+    let start = Instant::now();
+    let failure = PairingUi::Failed(PairingFailure::Device { code: 0x02 });
+    for (step, stage) in [
+        (PairingUi::Searching, TimedStage::Search),
+        (keyboard_passkey(), TimedStage::Passkey),
+    ] {
+        let clock = StageClock::default().advance(&step, start);
+        let early = clock.advance(&failure, start + Duration::from_secs(10));
+        assert_eq!(
+            early.ran_out, None,
+            "a wrong passkey fails before the time is up"
+        );
+        assert_eq!(early.running, None);
+        // The receiver reports a moment before this window's own clock ends.
+        let late = clock.advance(&failure, start + Duration::from_millis(29_500));
+        assert_eq!(late.ran_out, Some(stage));
+        assert_eq!(late.running, None);
+        assert_eq!(
+            late.advance(&PairingUi::Searching, start).ran_out,
+            None,
+            "a retry starts clean"
+        );
+    }
+    let untimed = StageClock::default()
+        .advance(&PairingUi::Pairing, start)
+        .advance(&failure, start + Duration::from_secs(60));
+    assert_eq!(untimed.ran_out, None);
+}
+
+#[gpui::test]
+fn the_timed_steps_show_the_time_left(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (mut cx, _commands) = opened_window(cx, Some(PairingPhase::Searching));
+    assert!(cx.debug_bounds("pairing-time-left").is_some());
+    show_phase(
+        &mut cx,
+        PairingPhase::Found(long_device_list()[..2].to_vec()),
+    );
+    assert!(cx.debug_bounds("pairing-time-left").is_some());
+    show_phase(&mut cx, PairingPhase::Pairing);
+    assert!(
+        cx.debug_bounds("pairing-time-left").is_none(),
+        "the receiver sets no deadline of its own between the pick and the passkey"
+    );
+    show_phase(
+        &mut cx,
+        PairingPhase::Passkey(PasskeyMethod::Keyboard("123456".into())),
+    );
+    assert!(cx.debug_bounds("pairing-time-left").is_some());
+}
+
+#[gpui::test]
+fn a_step_that_ran_out_says_so_beside_the_receiver_error(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let passkey = PairingPhase::Passkey(PasskeyMethod::Keyboard("123456".into()));
+    let failed = PairingPhase::Failed(PairingFailure::Device { code: 0x02 });
+    let (mut cx, _commands) = opened_window(cx, Some(passkey.clone()));
+
+    show_phase(&mut cx, failed.clone());
+    assert!(
+        cx.debug_bounds("pairing-ran-out").is_none(),
+        "a failure while there was time left is not a timeout"
+    );
+
+    // The clock a failure at the end of the passkey step leaves behind; how it
+    // gets there is `only_a_failure_at_the_end_of_a_step_counts_as_run_out`.
+    cx.update(|_, cx| {
+        cx.set_global(StageClock {
+            running: None,
+            ran_out: Some(TimedStage::Passkey),
+        });
+    });
+    redraw(&mut cx);
+    assert!(cx.debug_bounds("pairing-ran-out").is_some());
+}
+
+#[test]
+fn a_step_counts_as_run_out_from_the_slack_before_its_end() {
+    let start = Instant::now();
+    let failure = PairingUi::Failed(PairingFailure::Device { code: 0x01 });
+    let clock = StageClock::default().advance(&PairingUi::Searching, start);
+    let edge = pairing::search_window().saturating_sub(RAN_OUT_SLACK);
+    let just_before = edge.saturating_sub(Duration::from_millis(1));
+    assert_eq!(clock.advance(&failure, start + just_before).ran_out, None);
+    assert_eq!(
+        clock.advance(&failure, start + edge).ran_out,
+        Some(TimedStage::Search)
+    );
+}
+
+#[test]
+fn a_second_failure_keeps_what_the_first_one_found() {
+    let start = Instant::now();
+    let end = start + pairing::PASSKEY_WINDOW;
+    let clock = StageClock::default()
+        .advance(&keyboard_passkey(), start)
+        .advance(
+            &PairingUi::Failed(PairingFailure::Device { code: 0x02 }),
+            end,
+        )
+        .advance(&PairingUi::Failed(PairingFailure::Timeout), end);
+    assert_eq!(clock.ran_out, Some(TimedStage::Passkey));
+}
+
+#[test]
+fn every_untimed_step_stops_the_clock() {
+    let start = Instant::now();
+    for next in [
+        PairingUi::Idle,
+        PairingUi::Pairing,
+        PairingUi::Paired { slot: 1 },
+        PairingUi::CommandFailed(PairingFailure::ReceiverBusy),
+        PairingUi::Cancelling,
+    ] {
+        let running = StageClock::default().advance(&PairingUi::Searching, start);
+        assert_eq!(running.advance(&next, start), StageClock::default());
+        let ran_out = StageClock {
+            running: None,
+            ran_out: Some(TimedStage::Search),
+        };
+        assert_eq!(ran_out.advance(&next, start), StageClock::default());
+    }
+}
+
+#[test]
+fn a_passkey_asked_for_straight_from_the_list_restarts_the_clock() {
+    let start = Instant::now();
+    let asked = start + Duration::from_secs(20);
+    let clock = StageClock::default()
+        .advance(&found(1), start)
+        .advance(&PairingUi::Searching, start + Duration::from_secs(5))
+        .advance(&keyboard_passkey(), asked);
+    assert_eq!(clock.running, Some((TimedStage::Passkey, asked)));
+}
+
+#[test]
+fn only_a_receiver_error_or_a_timeout_is_explained_by_the_clock() {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let clock = StageClock {
+        running: None,
+        ran_out: Some(TimedStage::Search),
+    };
+    assert!(ran_out_text(clock, &PairingFailure::Device { code: 0x01 }).is_some());
+    assert!(ran_out_text(clock, &PairingFailure::Timeout).is_some());
+    assert!(ran_out_text(clock, &PairingFailure::ReceiverNotFound).is_none());
+    assert!(
+        ran_out_text(
+            StageClock::default(),
+            &PairingFailure::Device { code: 0x01 }
+        )
+        .is_none()
+    );
+}
