@@ -30,7 +30,7 @@ use super::inspector::{
 use super::leader_lines::{Geometry as LeaderGeometry, Label, paint as paint_leader_lines};
 use super::thumbwheel::ThumbwheelDirection;
 use crate::app::{glow_canvas, keyboard_glow};
-use crate::features::binding_editor::{Recording, RecordsShortcut, ShortcutRecorder};
+use crate::features::binding_editor::{MacroEditor, Recording, RecordsShortcut, ShortcutRecorder};
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::features::profiles::{profile_canvas_status, profile_name};
 use crate::services::assets::{GlowGeometry, ResolvedAsset};
@@ -194,6 +194,8 @@ pub struct MouseModelView {
     pub(super) custom_shortcut_input: Entity<InputState>,
     pub(super) custom_application_input: Entity<InputState>,
     pub(super) custom_command_input: Entity<InputState>,
+    /// The picker's timed-macro editor, which owns its own draft text.
+    macro_editor: Entity<MacroEditor>,
     /// The Record button's area; a recording lasts while focus stays in it.
     shortcut_record_focus: FocusHandle,
     /// The canvas area as last laid out, which the model and its cards fit
@@ -249,6 +251,9 @@ impl MouseModelView {
             }
         })
         .detach();
+        let macro_editor = cx.new(|cx| MacroEditor::new(window, cx));
+        // Add is enabled only while the text parses, so follow the draft.
+        cx.observe(&macro_editor, |_, _, cx| cx.notify()).detach();
         let state_obs = AppState::repaint_on(cx, |event| {
             matches!(
                 event,
@@ -267,6 +272,7 @@ impl MouseModelView {
             custom_shortcut_input,
             custom_application_input,
             custom_command_input,
+            macro_editor,
             shortcut_record_focus: cx.focus_handle(),
             canvas_room: None,
             _state_obs: state_obs,
@@ -297,7 +303,30 @@ impl MouseModelView {
         ] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
+        let bound_macro = self.bound_macro_text(cx);
+        self.macro_editor.update(cx, |editor, cx| {
+            editor.reset(bound_macro.as_deref().unwrap_or(""), window, cx);
+        });
         self.mode = mem::take(&mut self.mode).open_picker();
+    }
+
+    /// The text of the macro bound to what the picker will write to, so
+    /// reopening the picker edits that macro instead of starting from
+    /// nothing. The scope is the inspector's own (`button_inspector`): in
+    /// the default profile a button in gesture mode writes the selected
+    /// direction; in an application profile, and for any other button, the
+    /// picker writes the button's one action for that profile.
+    fn bound_macro_text(&self, cx: &App) -> Option<String> {
+        let (button, direction) = self.mode.selection()?.button()?;
+        let data = MouseWorkspaceData::read(cx)?;
+        let action = match data.gesture_maps.get(&button) {
+            Some(directions) if data.editing_app.is_none() => directions.get(&direction)?,
+            Some(_) | None => data.bindings.get(&button)?,
+        };
+        match action {
+            Action::Macro(key_macro) => Some(key_macro.source().to_string()),
+            _ => None,
+        }
     }
 
     /// Close the action picker, ending any recording. Callers must
@@ -326,11 +355,16 @@ impl MouseModelView {
     /// ignore it.
     pub(super) fn toggle_thumbwheel_preset_picker(
         &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
         opening: bool,
     ) {
         self.mode = mem::take(&mut self.mode).set_thumbwheel_presets(opening);
+        if opening {
+            // A macro drafted for a button must not reappear for the wheel.
+            self.macro_editor
+                .update(cx, |editor, cx| editor.reset("", window, cx));
+        }
     }
 
     pub(super) fn set_thumbwheel_custom_direction(&mut self, direction: ThumbwheelDirection) {
@@ -382,6 +416,7 @@ impl MouseModelView {
             shortcut_input: &self.custom_shortcut_input,
             application_input: &self.custom_application_input,
             command_input: &self.custom_command_input,
+            macro_editor: Some(&self.macro_editor),
             shortcut_mode,
             wheel_direction,
             shortcut_recording: self.mode.is_recording(),

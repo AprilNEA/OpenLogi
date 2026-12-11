@@ -4,8 +4,8 @@ use crate::ui::theme::FocusRingStyle as _;
 use std::sync::Arc;
 
 use gpui::{
-    Anchor, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement as _, Styled, UniformListScrollHandle, WeakEntity, div,
+    Anchor, AnyWeakEntity, App, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Role, StatefulInteractiveElement as _, Styled, UniformListScrollHandle, WeakEntity, div,
     prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_kit::base::Button as BaseButton;
@@ -20,6 +20,7 @@ use super::catalog::{AppCatalogPicker, ApplicationIconState, ProfileIconCache};
 use super::shell::application_mark;
 use super::{AddAppChoices, CatalogPresentation, ProfileChoice, ProfileScopeActions};
 use crate::features::binding_editor::{compact_panel, divider, title};
+use crate::state::{AppState, DeviceKey};
 use crate::ui::components::{MenuRow, control_button, control_input};
 use crate::ui::theme::{Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
 
@@ -169,6 +170,122 @@ fn add_app_content(
         .when(show_applications && no_matches, |card| {
             card.child(catalog_message(tr!("profiles.no_applications_found"), pal))
         })
+        // An application is identified by its executable path on Windows
+        // only; elsewhere a file on disk does not name one.
+        .when(cfg!(target_os = "windows"), |card| {
+            card.child(div().pt_1().w_full().child(divider(pal)))
+                .child(browse_row(id_base, actions.clone(), pal, popover))
+        })
+}
+
+/// The row that opens the system file dialog, for an application the lists
+/// above do not hold: a portable tool, a game, a build of one's own.
+fn browse_row(
+    id_base: &'static str,
+    actions: ProfileScopeActions,
+    pal: Palette,
+    popover: WeakEntity<PopoverState>,
+) -> impl IntoElement {
+    MenuRow::new(format!("{id_base}:browse-application"))
+        .debug_selector(|| "browse-application".into())
+        .role(Role::MenuItem)
+        .child(
+            h_flex()
+                .min_w_0()
+                .items_center()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .w(px(ROW_ICON_EDGE))
+                        .flex_none()
+                        .justify_center()
+                        .child(Icon::new(IconName::FolderOpen).size_4()),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_body()
+                        .text_color(pal.text_primary)
+                        .child(tr!("profiles.browse_for_application")),
+                ),
+        )
+        .on_click(move |_event, window, cx| {
+            if let Some(popover) = popover.upgrade() {
+                popover.update(cx, |state, cx| state.dismiss(window, cx));
+            }
+            let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(tr!("profiles.browse_for_application_prompt")),
+            });
+            // The dialog can stay open for any length of time; its answer is
+            // for the device and editor it was opened from, and for nothing
+            // else.
+            let scope = BrowseScope {
+                device: actions.device().clone(),
+                editor: popover.clone().into(),
+            };
+            let actions = actions.clone();
+            cx.spawn(async move |cx| {
+                // Cancelling the dialog, or a failure to open it, adds nothing.
+                let Ok(Ok(Some(paths))) = chosen.await else {
+                    return;
+                };
+                cx.update(|cx| finish_browse(&scope, &paths, &actions, cx));
+            })
+            .detach();
+        })
+}
+
+/// What an application-file dialog was opened for: the device whose profiles
+/// it adds to, and the editor that showed the Add app popover.
+struct BrowseScope {
+    device: DeviceKey,
+    editor: AnyWeakEntity,
+}
+
+impl BrowseScope {
+    /// Whether the dialog's answer can still be applied: the editor it was
+    /// opened from is still on screen, showing the same device.
+    fn is_current(&self, cx: &App) -> bool {
+        self.editor.upgrade().is_some()
+            && AppState::try_read(cx)
+                .and_then(AppState::current_record)
+                .is_some_and(|record| record.device_key() == self.device)
+    }
+}
+
+/// Open the profile of the executable the dialog returned, unless the dialog
+/// has outlived what it was opened for. Returns whether a profile was opened.
+fn finish_browse(
+    scope: &BrowseScope,
+    paths: &[std::path::PathBuf],
+    actions: &ProfileScopeActions,
+    cx: &mut App,
+) -> bool {
+    if !scope.is_current(cx) {
+        return false;
+    }
+    let Some(app) = paths.first().and_then(|path| executable_identifier(path)) else {
+        return false;
+    };
+    actions.select(Some(app), cx);
+    true
+}
+
+/// The application identifier of the executable at `path`: the form Windows
+/// reports for a foreground application, its full path in lower case. `None`
+/// for a file that is not an `.exe`, which can never be in the foreground.
+fn executable_identifier(path: &std::path::Path) -> Option<String> {
+    let is_executable = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+    let path = path.to_str()?;
+    // The dialog can return an extended-length path; the foreground lookup
+    // never does.
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    is_executable.then(|| path.replace('/', r"\").to_lowercase())
 }
 
 /// The scrollable catalog body: a `uniform_list` capped at six rows, with a
@@ -349,7 +466,7 @@ mod tests {
     use gpui_kit::component::button::Button;
     use gpui_kit::component::popover::Popover;
 
-    use super::APP_ROW_H;
+    use super::{APP_ROW_H, executable_identifier};
     use crate::features::binding_editor::compact_panel;
     use crate::ui::components::MenuRow;
     use crate::ui::theme;
@@ -443,5 +560,103 @@ mod tests {
             Some(0),
             "after scrolling a different row sits under the cursor"
         );
+    }
+
+    #[test]
+    fn a_chosen_executable_is_keyed_like_a_foreground_application() {
+        use std::path::Path;
+        assert_eq!(
+            executable_identifier(Path::new(r"D:\Games\Tool\My Tool.EXE")).as_deref(),
+            Some(r"d:\games\tool\my tool.exe")
+        );
+        assert_eq!(
+            executable_identifier(Path::new(r"\\?\C:\Apps\Run.exe")).as_deref(),
+            Some(r"c:\apps\run.exe")
+        );
+        assert_eq!(
+            executable_identifier(Path::new("C:/Apps/run.exe")).as_deref(),
+            Some(r"c:\apps\run.exe")
+        );
+        assert_eq!(executable_identifier(Path::new(r"C:\Apps\notes.txt")), None);
+        assert_eq!(executable_identifier(Path::new(r"C:\Apps\run")), None);
+    }
+
+    /// The file dialog's answer is applied only to what it was opened for:
+    /// not after the selected device changed, and not after the editor that
+    /// opened it went away.
+    #[gpui::test]
+    fn application_browse_discards_changed_scope(cx: &mut TestAppContext) {
+        use gpui::AppContext as _;
+
+        use super::{BrowseScope, finish_browse};
+        use crate::features::profiles::ProfileScopeActions;
+        use crate::services::assets::AssetResolver;
+        use crate::state::tests::direct_inventory;
+        use crate::state::{AppState, Sources};
+
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        cx.update(|cx| {
+            let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+            let resolver = AssetResolver::new();
+            let inventories = [
+                direct_inventory([0xa3, 0x93, 0xca, 1]),
+                direct_inventory([0xa3, 0x93, 0xca, 2]),
+            ];
+            let state = cx.new(|_| {
+                AppState::new(Sources {
+                    inventories: &inventories,
+                    ..Sources::in_memory(
+                        openlogi_core::config::Config::ephemeral(),
+                        &resolver,
+                        commands,
+                    )
+                })
+            });
+            AppState::set_global(state, cx);
+        });
+        let select = |index: usize, cx: &mut TestAppContext| {
+            cx.update(|cx| AppState::apply(cx, |state| state.select_device(index)));
+        };
+        select(0, cx);
+        let device = cx.update(|cx| {
+            AppState::try_read(cx)
+                .and_then(AppState::current_record)
+                .expect("a device is selected")
+                .device_key()
+        });
+        let opened: Rc<RefCell<Vec<Option<String>>>> = Rc::default();
+        let actions = ProfileScopeActions::new(
+            device.clone(),
+            {
+                let opened = opened.clone();
+                move |app, _| opened.borrow_mut().push(app)
+            },
+            |_, _, _| {},
+            |_, _, _| {},
+            |_, _, _| {},
+        );
+        let editor = cx.update(|cx| cx.new(|_| ()));
+        let scope = BrowseScope {
+            device,
+            editor: editor.downgrade().into(),
+        };
+        let paths = [std::path::PathBuf::from(r"C:\Games\Tool.exe")];
+
+        // Unchanged scope: the profile opens.
+        assert!(cx.update(|cx| finish_browse(&scope, &paths, &actions, cx)));
+        assert_eq!(*opened.borrow(), [Some(r"c:\games\tool.exe".to_string())]);
+
+        // Another device was selected while the dialog was open.
+        select(1, cx);
+        assert!(!cx.update(|cx| finish_browse(&scope, &paths, &actions, cx)));
+        assert_eq!(opened.borrow().len(), 1);
+
+        // Back on the device, but the editor that opened the dialog is gone.
+        select(0, cx);
+        assert!(cx.update(|cx| finish_browse(&scope, &paths, &actions, cx)));
+        drop(editor);
+        cx.run_until_parked();
+        assert!(!cx.update(|cx| finish_browse(&scope, &paths, &actions, cx)));
+        assert_eq!(opened.borrow().len(), 2);
     }
 }

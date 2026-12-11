@@ -1515,3 +1515,26 @@ fn disable_keys_requests_are_appended() {
         "2d000846303044434146450101",
     );
 }
+
+/// `Action::Macro` is appended after the Easy-Switch channel actions and
+/// travels as its source text, so the agent parses what the user wrote. The
+/// main wheel's two directions are named like every other button.
+#[test]
+fn timed_macro_action_and_wheel_buttons() {
+    use openlogi_core::binding::{Action, ButtonId, KeyMacro};
+    let key_macro: KeyMacro = "tap A".parse().expect("valid macro");
+    assert_wire(&Action::Macro(key_macro), "41057461702041");
+    assert_wire(&ButtonId::WheelScrollUp, "0d576865656c5363726f6c6c5570");
+    assert_wire(
+        &ButtonId::WheelScrollDown,
+        "0f576865656c5363726f6c6c446f776e",
+    );
+}
+
+/// `Action::SavedMacro` is appended after `Action::Macro` and carries only the
+/// library name; the agent finds the text in its own copy of the config.
+#[test]
+fn saved_macro_action() {
+    use openlogi_core::binding::Action;
+    assert_wire(&Action::SavedMacro("Greet".into()), "42054772656574");
+}

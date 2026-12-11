@@ -7,12 +7,12 @@
 //! on macOS, uinput/D-Bus on Linux, SendInput on Windows.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::sync::{LazyLock, Mutex, PoisonError};
 
-use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, MouseButton};
+use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, KeyMacro, MouseButton};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use openlogi_core::binding::{KeyboardUsage, Modifiers};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -32,6 +32,9 @@ mod linux;
 
 #[cfg(target_os = "windows")]
 mod windows;
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod key_macro;
 
 #[cfg(target_os = "linux")]
 use linux as platform;
@@ -340,8 +343,8 @@ fn parse_shortcut(text: &str) -> KeyCombo {
         .unwrap_or_else(|error| unreachable!("hardcoded shortcut table entry {text:?}: {error}"))
 }
 
-/// Run a script off the caller's thread: a shell command, an AppleScript or a
-/// workflow can take seconds, and the caller is the input hook.
+/// Run a script off the caller's thread: a shell command, an AppleScript, a
+/// workflow or a macro can take seconds, and the caller is the input hook.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn dispatch_script(script: Script<'_>) {
     match script {
@@ -357,6 +360,8 @@ fn dispatch_script(script: Script<'_>) {
             let steps = steps.to_vec();
             std::thread::spawn(move || run_workflow(&steps));
         }
+        Script::Macro(key_macro) => key_macro::play(key_macro),
+        Script::SavedMacro(name) => key_macro::play_saved(name),
     }
 }
 
@@ -506,6 +511,13 @@ pub enum DesktopSwitch {
     /// Space shortcut for the Dock's own slide, or posts swipe frames when
     /// that shortcut is off. Elsewhere this switches like [`Self::Instant`].
     Animated,
+}
+
+/// Replace the saved macros that later [`Action::SavedMacro`] actions play.
+/// The library is empty until a host calls this; a macro already playing
+/// finishes as it started.
+pub fn set_macro_library(library: BTreeMap<String, KeyMacro>) {
+    key_macro::set_library(library);
 }
 
 /// Choose how later [`Action::PreviousDesktop`] and [`Action::NextDesktop`]

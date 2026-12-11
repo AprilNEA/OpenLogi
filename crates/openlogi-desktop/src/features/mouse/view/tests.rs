@@ -585,6 +585,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 shortcut_input: &view.custom_shortcut_input,
                 application_input: &view.custom_application_input,
                 command_input: &view.custom_command_input,
+                macro_editor: None,
                 shortcut_mode: ShortcutMode::Tap,
                 wheel_direction: ThumbwheelDirection::Up,
                 shortcut_recording: false,
@@ -1588,6 +1589,523 @@ fn thumbwheel_picker_reaches_its_last_action_in_a_scaled_minimum_window(cx: &mut
         row.top() >= px(0.) && row.bottom() <= window_h,
         "the last action {selector} at {row:?} must scroll into the {window_h:?} window"
     );
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+fn macro_text(view: &Entity<MouseModelView>, cx: &mut VisualTestContext) -> Option<String> {
+    view.read_with(cx, |view, cx| {
+        view.macro_editor
+            .read(cx)
+            .key_macro()
+            .map(|key_macro| key_macro.source().to_string())
+    })
+}
+
+fn set_macro_text(view: &Entity<MouseModelView>, cx: &mut VisualTestContext, text: &str) {
+    cx.update(|window, cx| {
+        let editor = view.read(cx).macro_editor.clone();
+        editor.update(cx, |editor, cx| editor.reset(text, window, cx));
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+/// The macro editor binds only text that parses: Add does nothing for an
+/// invalid macro, binds a valid one, and reopening the picker loads the bound
+/// macro for editing.
+#[gpui::test]
+fn macro_editor_binds_only_a_valid_macro(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1400.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "label-card-Button(Forward)");
+    click_picker_control(cx, "inspector-current-action");
+    assert!(cx.debug_bounds("macro-editor-input").is_some());
+    assert!(cx.debug_bounds("macro-editor-status").is_none());
+
+    set_macro_text(&view, cx, "tap 4\ntap Rihgt");
+    assert_eq!(macro_text(&view, cx), None);
+    assert!(cx.debug_bounds("macro-editor-status").is_some());
+    click_picker_control(cx, "inspector-action-macro-add");
+    view.read_with(cx, |view, _| assert!(picker_open(view)));
+    assert_forward_binding(cx, &default_binding(ButtonId::Forward));
+
+    let source = "# Slot four\ntap 4\nwait 100\ntap Right x4 delay=50";
+    set_macro_text(&view, cx, source);
+    click_picker_control(cx, "inspector-action-macro-add");
+    view.read_with(cx, |view, _| assert!(!picker_open(view)));
+    assert_forward_binding(cx, &Action::Macro(source.parse().unwrap()));
+
+    click_picker_control(cx, "inspector-current-action");
+    assert_eq!(macro_text(&view, cx).as_deref(), Some(source));
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// Typing in the macro editor re-checks the text on every change.
+#[gpui::test]
+fn typing_in_the_macro_editor_revalidates(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1400.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "label-card-Button(Forward)");
+    click_picker_control(cx, "inspector-current-action");
+
+    click_picker_control(cx, "macro-editor-input");
+    cx.simulate_input("tap");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(macro_text(&view, cx), None);
+    cx.simulate_input(" 4");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(macro_text(&view, cx).as_deref(), Some("tap 4"));
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// Record captures key presses and releases and writes them as macro text.
+#[gpui::test]
+fn recording_writes_pressed_keys_as_macro_text(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1400.)));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "label-card-Button(Forward)");
+    click_picker_control(cx, "inspector-current-action");
+
+    click_picker_control(cx, "macro-editor-record");
+    for key in ["4", "right"] {
+        let keystroke = Keystroke {
+            modifiers: Modifiers::default(),
+            key: key.into(),
+            key_char: None,
+        };
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        // Each line shows as its key is pressed, before Stop.
+        let shown = view.read_with(cx, |view, cx| view.macro_editor.read(cx).text(cx));
+        let expected = if key == "4" { "tap 4" } else { "tap Right" };
+        assert!(shown.contains(expected), "{shown}");
+    }
+    click_picker_control(cx, "macro-editor-record");
+
+    let text = macro_text(&view, cx).expect("the recording is a valid macro");
+    let recorded: openlogi_core::binding::KeyMacro = text.parse().unwrap();
+    assert_eq!(recorded.timeline().edges().len(), 4, "{text}");
+    assert!(
+        text.contains("tap 4") && text.contains("tap Right"),
+        "{text}"
+    );
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// The main wheel's directions are reached from the middle button and bind
+/// like a button.
+#[gpui::test]
+fn a_macro_binds_to_a_main_wheel_direction(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1400.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "label-card-Button(MiddleClick)");
+    click_picker_control(cx, "inspector-wheel-up");
+    assert!(cx.debug_bounds("inspector-use-gestures").is_none());
+    click_picker_control(cx, "inspector-current-action");
+    assert!(
+        cx.debug_bounds("inspector-action-shortcut-hold").is_none(),
+        "a wheel notch has no release, so Hold is not offered"
+    );
+
+    set_macro_text(&view, cx, "tap PageUp");
+    click_picker_control(cx, "inspector-action-macro-add");
+    cx.update(|_, cx| {
+        assert_eq!(
+            AppState::try_read(cx)
+                .unwrap()
+                .button_bindings()
+                .get(&ButtonId::WheelScrollUp),
+            Some(&Action::Macro("tap PageUp".parse().unwrap()))
+        );
+    });
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// An application profile's picker opens on that profile's macro for the
+/// button, even when the default profile has the button in gesture mode with
+/// a macro of its own, and Add writes back to the application profile.
+#[gpui::test]
+fn app_macro_prefill_ignores_default_gestures(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let key = crate::state::tests::KNOWN_MOUSE_KEY;
+    let app = r"c:\tools\editor.exe";
+    let default_click = Action::Macro("tap D".parse().unwrap());
+    let in_app = Action::Macro("tap A\ntap P".parse().unwrap());
+    let mut config = Config::ephemeral();
+    config.set_gesture_mode(key, ButtonId::Back, true);
+    config.set_gesture_direction(
+        key,
+        ButtonId::Back,
+        GestureDirection::Click,
+        default_click.clone(),
+    );
+    config.set_per_app_binding(key, app, ButtonId::Back, Some(in_app.clone()));
+    let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| state.set_editing_app(Some(app.to_string())));
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    click_picker_control(cx, "inspector-current-action");
+    assert_eq!(macro_text(&view, cx).as_deref(), Some("tap A\ntap P"));
+
+    click_picker_control(cx, "inspector-action-macro-add");
+    cx.update(|_, cx| {
+        let state = AppState::try_read(cx).unwrap();
+        assert_eq!(state.button_bindings().get(&ButtonId::Back), Some(&in_app));
+        assert_eq!(
+            state.gesture_bindings()[&ButtonId::Back].get(&GestureDirection::Click),
+            Some(&default_click)
+        );
+    });
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// A wheel direction's picker leaves out the actions that need to know which
+/// device fired them: the hook that sees a turn cannot tell, so they would be
+/// saved and never run. A button's picker still offers them.
+#[gpui::test]
+fn main_wheel_picker_excludes_device_required_actions(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, cx) = wheel_hold_view(cx, true, Config::ephemeral(), ButtonId::Back);
+    cx.simulate_resize(size(px(1200.), px(6000.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "inspector-current-action");
+    assert!(
+        cx.debug_bounds("inspector-action-EasySwitchChannel1")
+            .is_some(),
+        "a button can switch its own device's channel"
+    );
+    assert!(cx.debug_bounds("inspector-action-Copy").is_some());
+
+    click_picker_control(cx, "label-card-Button(MiddleClick)");
+    click_picker_control(cx, "inspector-wheel-up");
+    click_picker_control(cx, "inspector-current-action");
+    assert!(cx.debug_bounds("inspector-action-Copy").is_some());
+    for hidden in [
+        "inspector-action-EasySwitchChannel1",
+        "inspector-action-EasySwitchChannel2",
+        "inspector-action-EasySwitchChannel3",
+    ] {
+        assert!(cx.debug_bounds(hidden).is_none(), "{hidden}");
+    }
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// A middle button in gesture mode still offers Wheel Up and Wheel Down: the
+/// wheel's bindings are separate from the button's gestures.
+#[gpui::test]
+fn wheel_choices_remain_available_with_middle_gestures(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let mut config = Config::ephemeral();
+    config.set_gesture_mode(
+        crate::state::tests::KNOWN_MOUSE_KEY,
+        ButtonId::MiddleClick,
+        true,
+    );
+    let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::MiddleClick);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(in_gesture_mode(cx, ButtonId::MiddleClick));
+    assert!(
+        cx.debug_bounds("inspector-use-gestures").is_none(),
+        "the gesture inspector is showing, not the single-action one"
+    );
+    assert!(cx.debug_bounds("inspector-wheel-click").is_some());
+    assert!(cx.debug_bounds("inspector-wheel-down").is_some());
+
+    click_picker_control(cx, "inspector-wheel-up");
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.mode.selection().and_then(Selection::button),
+            Some((ButtonId::WheelScrollUp, GestureDirection::Click))
+        );
+    });
+    // And back to the button, whose gestures are untouched.
+    click_picker_control(cx, "inspector-wheel-click");
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.mode
+                .selection()
+                .and_then(Selection::button)
+                .map(|(button, _)| button),
+            Some(ButtonId::MiddleClick)
+        );
+    });
+    assert!(in_gesture_mode(cx, ButtonId::MiddleClick));
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// A gesture direction's picker opens on that direction's macro, and Add
+/// writes it back to the same direction: Click's macro is neither shown nor
+/// overwritten.
+#[gpui::test]
+fn gesture_macro_prefill_matches_commit_target(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let key = crate::state::tests::KNOWN_MOUSE_KEY;
+    let on_click = Action::Macro("tap C".parse().unwrap());
+    let on_up = Action::Macro("tap U\ntap P".parse().unwrap());
+    let mut config = Config::ephemeral();
+    config.set_gesture_mode(key, ButtonId::Back, true);
+    config.set_gesture_direction(
+        key,
+        ButtonId::Back,
+        GestureDirection::Click,
+        on_click.clone(),
+    );
+    config.set_gesture_direction(key, ButtonId::Back, GestureDirection::Up, on_up.clone());
+    let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
+    view.update(cx, |view, _| {
+        view.select_gesture_direction(GestureDirection::Up);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    click_picker_control(cx, "inspector-current-action");
+    assert_eq!(macro_text(&view, cx).as_deref(), Some("tap U\ntap P"));
+
+    click_picker_control(cx, "inspector-gesture-action-macro-add");
+    cx.update(|_, cx| {
+        let state = AppState::try_read(cx).unwrap();
+        let directions = &state.gesture_bindings()[&ButtonId::Back];
+        assert_eq!(directions.get(&GestureDirection::Up), Some(&on_up));
+        assert_eq!(directions.get(&GestureDirection::Click), Some(&on_click));
+    });
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// While a recording runs the editor offers no macro, so Add cannot bind
+/// the text that was there before; stopping publishes what was recorded.
+#[gpui::test]
+fn a_recording_cannot_be_added_until_it_stops(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1400.)));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "label-card-Button(Forward)");
+    click_picker_control(cx, "inspector-current-action");
+    set_macro_text(&view, cx, "tap Z");
+    assert_eq!(macro_text(&view, cx).as_deref(), Some("tap Z"));
+
+    click_picker_control(cx, "macro-editor-record");
+    let keystroke = Keystroke {
+        modifiers: Modifiers::default(),
+        key: "4".into(),
+        key_char: None,
+    };
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(macro_text(&view, cx), None, "no draft while recording");
+    let bound_before = cx.update(|_, cx| {
+        AppState::try_read(cx)
+            .unwrap()
+            .button_bindings()
+            .get(&ButtonId::Forward)
+            .cloned()
+    });
+    // Add is disabled; a click on it must not bind the old `tap Z`.
+    click_picker_control(cx, "inspector-action-macro-add");
+    let bound_after = cx.update(|_, cx| {
+        AppState::try_read(cx)
+            .unwrap()
+            .button_bindings()
+            .get(&ButtonId::Forward)
+            .cloned()
+    });
+    assert_eq!(bound_after, bound_before);
+    assert_ne!(bound_after, Some(Action::Macro("tap Z".parse().unwrap())));
+
+    // A click on the disabled button may or may not have moved focus off
+    // the recorder; stop the recording if it is still running.
+    if view.read_with(cx, |view, cx| view.macro_editor.read(cx).is_recording()) {
+        click_picker_control(cx, "macro-editor-record");
+    }
+    let recorded = macro_text(&view, cx).expect("stopping publishes the recording");
+    assert!(recorded.contains("tap 4"), "{recorded}");
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// A saved macro is listed in the picker and binds by name, so the binding
+/// follows later edits to the library.
+#[gpui::test]
+fn a_saved_macro_binds_by_name(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            let (_, saved) = state.commit_macro_save(None, "Greet", "tap H".parse().unwrap());
+            saved.unwrap();
+        });
+    });
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1400.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "label-card-Button(Forward)");
+    click_picker_control(cx, "inspector-current-action");
+    assert!(cx.debug_bounds("inspector-action-macro-library").is_some());
+
+    click_picker_control(cx, "inspector-action-SavedMacro(\"Greet\")");
+    cx.update(|_, cx| {
+        assert_eq!(
+            AppState::try_read(cx)
+                .unwrap()
+                .button_bindings()
+                .get(&ButtonId::Forward),
+            Some(&Action::SavedMacro("Greet".into()))
+        );
+    });
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// A modifier held around a key records as `down` / `up` lines around the
+/// key's tap.
+#[gpui::test]
+fn recording_keeps_a_modifier_held_across_a_key(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1400.)));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "label-card-Button(Forward)");
+    click_picker_control(cx, "inspector-current-action");
+
+    click_picker_control(cx, "macro-editor-record");
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    cx.simulate_modifiers_change(shift);
+    let keystroke = Keystroke {
+        modifiers: shift,
+        key: "a".into(),
+        key_char: None,
+    };
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.simulate_modifiers_change(Modifiers::default());
+    click_picker_control(cx, "macro-editor-record");
+
+    let text = macro_text(&view, cx).expect("the recording is a valid macro");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert!(lines[0].starts_with("down Shift"), "{text}");
+    assert!(lines[1].starts_with("tap A"), "{text}");
+    assert!(lines[2].starts_with("up Shift"), "{text}");
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// A bound wheel direction offers its way back to scrolling, and taking it
+/// stores the direction's own scroll, which the agent leaves to the system.
+#[gpui::test]
+fn a_bound_wheel_direction_can_go_back_to_scrolling(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1400.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "label-card-Button(MiddleClick)");
+    click_picker_control(cx, "inspector-wheel-down");
+    assert!(cx.debug_bounds("inspector-wheel-use-scrolling").is_none());
+
+    click_picker_control(cx, "inspector-current-action");
+    set_macro_text(&view, cx, "tap PageDown");
+    click_picker_control(cx, "inspector-action-macro-add");
+    click_picker_control(cx, "inspector-wheel-use-scrolling");
+    cx.update(|_, cx| {
+        assert_eq!(
+            AppState::try_read(cx)
+                .unwrap()
+                .button_bindings()
+                .get(&ButtonId::WheelScrollDown),
+            Some(&Action::ScrollDown)
+        );
+    });
+    assert!(cx.debug_bounds("inspector-wheel-use-scrolling").is_none());
 
     drop(view);
     cx.update(|window, _| window.remove_window());

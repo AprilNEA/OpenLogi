@@ -167,6 +167,7 @@ impl Render for ActionRingPanel {
                         &shortcut_input,
                         &power_user,
                         &self.library_scroll,
+                        &crate::features::binding_editor::saved_macro_names(cx),
                         pal,
                     )),
             )

@@ -1335,3 +1335,180 @@ fn a_re_press_ends_a_lost_hold_before_its_motion_commits_a_phantom_swipe() {
     assert_eq!(back(false), EventDisposition::Suppress);
     assert!(owner.shutdown());
 }
+
+fn wheel_maps(bindings: impl IntoIterator<Item = (ButtonId, Binding)>) -> SharedHookMaps {
+    Arc::new(RwLock::new(HookMaps {
+        bindings: bindings.into_iter().collect(),
+        ..HookMaps::default()
+    }))
+}
+
+/// A wheel direction bound to a macro fires it once per notch and swallows
+/// the turn; the unbound direction is left to the ordinary scroll path.
+#[test]
+fn a_bound_wheel_direction_fires_once_per_notch_and_swallows_the_turn() {
+    let key_macro = Action::Macro("tap 4\nwait 100\ntap Up x4".parse().expect("valid macro"));
+    let hooks = wheel_maps([(ButtonId::WheelScrollUp, Binding::Single(key_macro.clone()))]);
+    let (actions, queued) = mpsc::sync_channel(8);
+    let target = ActionDispatchTarget::SafariProcess(417);
+    let now = Instant::now();
+    WHEEL_NOTCHES.with_borrow_mut(wheel::WheelNotches::clear);
+    let turn = |ticks: f64, after_ms: u64| {
+        handle_wheel_turn(
+            ScrollDelta::wheel_ticks(0.0, ticks),
+            &hooks,
+            &actions,
+            || Some(417),
+            now + Duration::from_millis(after_ms),
+        )
+    };
+
+    assert_eq!(turn(1.0, 0), Some(EventDisposition::Suppress));
+    assert_eq!(
+        queued.try_recv().expect("the notch queues the macro"),
+        (
+            key_macro.clone(),
+            target,
+            PressControl::Button(ButtonId::WheelScrollUp)
+        )
+    );
+    queued.try_recv().expect_err("one notch, one action");
+
+    // Part of a notch is swallowed without firing, and completes later.
+    assert_eq!(turn(0.5, 10), Some(EventDisposition::Suppress));
+    queued.try_recv().expect_err("nothing else queued");
+    assert_eq!(turn(0.5, 20), Some(EventDisposition::Suppress));
+    assert_eq!(queued.try_iter().count(), 1);
+
+    assert_eq!(
+        turn(-1.0, 30),
+        None,
+        "the unbound direction scrolls natively"
+    );
+    queued.try_recv().expect_err("nothing else queued");
+}
+
+/// With one direction bound, turning the other way scrolls natively and
+/// also forgets the part-notch already turned: coming back needs a whole
+/// notch again, not just what was missing before the reversal.
+#[test]
+fn wheel_reversal_with_one_bound_direction() {
+    let key_macro = Action::Macro("tap A".parse().expect("valid macro"));
+    let hooks = wheel_maps([(ButtonId::WheelScrollUp, Binding::Single(key_macro))]);
+    let (actions, queued) = mpsc::sync_channel(8);
+    let now = Instant::now();
+    WHEEL_NOTCHES.with_borrow_mut(wheel::WheelNotches::clear);
+    let turn = |ticks: f64, after_ms: u64| {
+        handle_wheel_turn(
+            ScrollDelta::wheel_ticks(0.0, ticks),
+            &hooks,
+            &actions,
+            || None,
+            now + Duration::from_millis(after_ms),
+        )
+    };
+
+    assert_eq!(turn(0.75, 0), Some(EventDisposition::Suppress));
+    assert_eq!(turn(-0.75, 10), None, "the unbound direction scrolls");
+    assert_eq!(turn(0.25, 20), Some(EventDisposition::Suppress));
+    queued
+        .try_recv()
+        .expect_err("the carry from before the reversal is gone");
+    assert_eq!(turn(0.75, 30), Some(EventDisposition::Suppress));
+    assert_eq!(
+        queued.try_iter().count(),
+        1,
+        "a whole notch since the reversal"
+    );
+}
+
+#[test]
+fn a_wheel_bound_to_its_own_scroll_or_to_a_held_action_scrolls_natively() {
+    let (actions, queued) = mpsc::sync_channel(8);
+    let now = Instant::now();
+    WHEEL_NOTCHES.with_borrow_mut(wheel::WheelNotches::clear);
+    for binding in [
+        Binding::Single(Action::ScrollUp),
+        Binding::Single(Action::HoldModifier(
+            "Ctrl".parse().expect("valid modifier"),
+        )),
+        Binding::Single(Action::EasySwitchChannel1),
+    ] {
+        let hooks = wheel_maps([(ButtonId::WheelScrollUp, binding)]);
+        assert_eq!(
+            handle_wheel_turn(
+                ScrollDelta::wheel_ticks(0.0, 1.0),
+                &hooks,
+                &actions,
+                || None,
+                now,
+            ),
+            None
+        );
+    }
+    let hooks = wheel_maps([(ButtonId::WheelScrollUp, Binding::Single(Action::VolumeUp))]);
+    for delta in [
+        ScrollDelta::wheel_ticks(1.0, 0.0),
+        ScrollDelta::pixels(0.0, 30.0),
+    ] {
+        assert_eq!(
+            handle_wheel_turn(delta, &hooks, &actions, || None, now),
+            None,
+            "{delta:?} is not a turn of the main wheel"
+        );
+    }
+    queued.try_recv().expect_err("nothing else queued");
+}
+
+/// With the action queue already full, a bound turn queues nothing, so it
+/// is passed through as a scroll instead of vanishing.
+#[test]
+fn wheel_queue_failure_passes_through() {
+    let hooks = wheel_maps([(
+        ButtonId::WheelScrollDown,
+        Binding::Single(Action::VolumeDown),
+    )]);
+    let (actions, queued) = mpsc::sync_channel(1);
+    WHEEL_NOTCHES.with_borrow_mut(wheel::WheelNotches::clear);
+    let turn = |ticks: f64| {
+        handle_wheel_turn(
+            ScrollDelta::wheel_ticks(0.0, ticks),
+            &hooks,
+            &actions,
+            || None,
+            Instant::now(),
+        )
+    };
+
+    assert_eq!(turn(-1.0), Some(EventDisposition::Suppress));
+    // The queue now holds that action and has no room for another.
+    assert_eq!(turn(-1.0), None, "nothing queued: the turn scrolls");
+    assert_eq!(turn(-3.0), None);
+    assert_eq!(queued.try_iter().count(), 1);
+    // Room again: the next notch fires and is swallowed.
+    assert_eq!(turn(-1.0), Some(EventDisposition::Suppress));
+    assert_eq!(queued.try_iter().count(), 1);
+}
+
+/// A burst that fills the action queue drops the notches that do not fit
+/// instead of blocking the hook; the turn fired, so it stays swallowed.
+#[test]
+fn a_wheel_burst_never_blocks_on_a_full_action_queue() {
+    let hooks = wheel_maps([(
+        ButtonId::WheelScrollDown,
+        Binding::Single(Action::VolumeDown),
+    )]);
+    let (actions, queued) = mpsc::sync_channel(2);
+    WHEEL_NOTCHES.with_borrow_mut(wheel::WheelNotches::clear);
+    assert_eq!(
+        handle_wheel_turn(
+            ScrollDelta::wheel_ticks(0.0, -30.0),
+            &hooks,
+            &actions,
+            || None,
+            Instant::now(),
+        ),
+        Some(EventDisposition::Suppress)
+    );
+    assert_eq!(queued.try_iter().count(), 2);
+}

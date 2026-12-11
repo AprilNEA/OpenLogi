@@ -53,6 +53,13 @@ derive_more = { version = "2.1.1", default-features = false, features = ["displa
 # call is inert off macOS, which is the only OS that can change an installed
 # app's icon after the fact.
 appicon = { git = "https://github.com/AprilNEA/appicon", tag = "v0.1.1" }
+# Reads the Smart Action library of an installed Logi Options+ for import
+# (see docs/DECISIONS.md). `bundled` compiles SQLite in, so no system library
+# is needed on any platform.
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+# The import reads a private copy of that library, never the live file.
+tempfile = "3.27.0"
+thiserror = { workspace = true }
 
 [build-dependencies]
 embed-resource = "3.0.9"
@@ -80,7 +87,6 @@ openlogi-ipc = { path = "../openlogi-ipc", features = ["test-support"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
 openlogi-device = { path = "../openlogi-device" }
 openlogi-fixture = { workspace = true, features = ["fs"] }
-tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
 
 [package.metadata.bundle]
