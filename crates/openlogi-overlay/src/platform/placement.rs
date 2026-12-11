@@ -6,7 +6,9 @@ use gpui::{
 use tracing::warn;
 
 use crate::notice::{bottom_centre, notice_window_options};
-use crate::ring::{Placement, clamp_window_origin, ring_window_options};
+use crate::ring::{
+    Geometry, Placement, clamp_window_origin, label_margin_bounds, ring_window_options,
+};
 
 /// Captured placement for one invocation, before its windows are opened.
 pub(crate) struct RingPlacement {
@@ -20,8 +22,8 @@ impl RingPlacement {
         clippy::unnecessary_wraps,
         reason = "the Windows placement capture is fallible"
     )]
-    /// Where to open a ring whose window is `edge` across.
-    pub(crate) fn capture(cx: &mut gpui::App, edge: Pixels) -> anyhow::Result<Self> {
+    /// Where to open a ring drawn at `geometry`.
+    pub(crate) fn capture(cx: &mut gpui::App, geometry: Geometry) -> anyhow::Result<Self> {
         if on_wayland() {
             let displays = cx.displays();
             if !displays.is_empty() {
@@ -53,7 +55,7 @@ impl RingPlacement {
             }
             warn!("no displays reported; falling back to a positioned Actions Ring window");
         }
-        let positioned = positioned_window(cx, edge);
+        let positioned = positioned_window(cx, geometry);
         Ok(Self {
             alternatives: vec![vec![(positioned.options, Placement::Window)]],
             #[cfg(target_os = "macos")]
@@ -199,8 +201,8 @@ struct PositionedRing {
     cocoa_frame: Option<CocoaRect>,
 }
 
-fn positioned_window(cx: &gpui::App, edge: Pixels) -> PositionedRing {
-    let size = Size::new(edge, edge);
+fn positioned_window(cx: &gpui::App, geometry: Geometry) -> PositionedRing {
+    let size = Size::new(px(geometry.window), px(geometry.window));
     let screen = cursor_screen(cx);
     let center = screen
         .cursor
@@ -208,7 +210,11 @@ fn positioned_window(cx: &gpui::App, edge: Pixels) -> PositionedRing {
         .unwrap_or_default();
     let desired_origin = point(center.x - size.width / 2.0, center.y - size.height / 2.0);
     let origin = screen.bounds.map_or(desired_origin, |display_bounds| {
-        clamp_window_origin(desired_origin, size, display_bounds)
+        clamp_window_origin(
+            desired_origin,
+            size,
+            label_margin_bounds(display_bounds, geometry.label_margin()),
+        )
     });
     let local_bounds = Bounds::new(origin, size);
     #[cfg(target_os = "macos")]
