@@ -319,10 +319,20 @@ const fn layer_shell_ring(_display: &dyn PlatformDisplay) -> Option<WindowOption
     None
 }
 
-/// Transparent maximized window covering `display`; fullscreen would composite it against black.
+/// Transparent window at the size of `display`, placed by the compositor;
+/// fullscreen would composite it against black.
+///
+/// Windowed, not maximized: `gpui` applies a maximized window's state with
+/// `PlatformWindow::zoom()` *after* the window is opened, so a maximized
+/// covering window is first mapped wherever the compositor puts it and moved
+/// only afterwards — and the pointer-enter the ring records as its centre
+/// would belong to the pre-move geometry. (On Zorin OS, which sets
+/// `center-new-windows`, that opened the ring half a screen from the cursor.)
+/// A windowed window at the display's size never moves after mapping, so the
+/// recorded position stays valid wherever the compositor puts it.
 fn covering_window_options(display: &dyn PlatformDisplay) -> WindowOptions {
     WindowOptions {
-        window_bounds: Some(WindowBounds::Maximized(display.bounds())),
+        window_bounds: Some(WindowBounds::Windowed(display.bounds())),
         display_id: Some(display.id()),
         window_decorations: Some(gpui::WindowDecorations::Client),
         ..ring_window_options()
