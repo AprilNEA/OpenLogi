@@ -74,7 +74,7 @@ Things OpenLogi does that Options+ won't:
 - **Stay light.** Native Rust + GPUI.
 - **Run on Linux.** Linux is a first-class platform in OpenLogi.
 - **Gestures on supported buttons.** Assign gesture actions to supported controls — or turn gestures off entirely.
-- **Plain-text config.** Everything is one TOML file you can sync between machines however you like.
+- **Plain-text config.** Everything is one TOML file you can sync between machines however you like, and [`openlogi config check`](docs/USAGE.md#configuration-check) validates a hand edit offline.
 - **Script it.** A real CLI alongside the GUI: a JSON [automation API](docs/USAGE.md#automation-api) for DPI, SmartShift, Fn-lock, and report rate, plus hardware diagnostics.
 
 ## Features
