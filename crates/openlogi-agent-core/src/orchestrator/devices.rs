@@ -32,7 +32,8 @@ pub(super) fn configured_wheel_mode(
     if main_wheel_divert(config, dev, os_mouse_hook_available).is_some() {
         return None;
     }
-    let (resolution, wanted_inversion) = wheel_settings(config, dev)?;
+    let (configured, wanted_inversion) = wheel_settings(config, dev)?;
+    let resolution = configured.map(native_resolution);
     // On the selected device, when the hook can reverse the wheel in software,
     // leave the firmware invert bit clear: it would reverse the same signal
     // macOS turns into Accessibility Zoom. The hook reverses scrolling instead
@@ -71,21 +72,36 @@ pub(super) fn main_wheel_divert(
     os_mouse_hook_available: bool,
 ) -> Option<MainWheelDivert> {
     let wanted = os_mouse_hook_available
-        && config.app_settings.capture_mouse_events
         && config.device_enabled(&dev.config_key)
-        && config.smooth_wheel(&dev.config_key)
+        && config.smooth_wheel_captured(&dev.config_key)
         && dev.capabilities.is_some_and(|caps| caps.hires_wheel);
     if !wanted {
         return None;
     }
-    let (resolution, inverted) = wheel_settings(config, dev)?;
+    let (configured, inverted) = wheel_settings(config, dev)?;
+    let resolution = configured.map(native_resolution);
+    // A high resolution this host cannot leave native still reaches the
+    // agent: diverted reports are divided by the multiplier here, not by the
+    // OS, and the wheel is handed back at `resolution`.
+    let high_only_diverted = configured.is_some() && configured != resolution;
     Some(MainWheelDivert {
         resolution,
         inverted,
         // Momentum scrolling measures the wheel's speed: fractions of a notch
         // make its glide smooth and let a finger stop show sooner.
-        high_resolution: config.momentum_scrolling(&dev.config_key).enabled,
+        high_resolution: config.momentum_scrolling(&dev.config_key).enabled || high_only_diverted,
     })
+}
+
+/// The resolution native reporting is written for a `configured` one: high
+/// only where the OS reads it as fractions of a notch
+/// ([`openlogi_hook::NATIVE_HIGH_RESOLUTION_WHEEL`]), else standard.
+fn native_resolution(configured: ScrollResolution) -> ScrollResolution {
+    if openlogi_hook::NATIVE_HIGH_RESOLUTION_WHEEL {
+        configured
+    } else {
+        ScrollResolution::Low
+    }
 }
 
 /// The configured wheel resolution and native inversion for `dev`, each

@@ -700,19 +700,10 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
                     AppState::apply(cx, |state| state.commit_invert_scroll(*inverted));
                 }),
         );
-    let resolution_description = match hires {
-        HiresWheel::Here => match resolution {
-            None => tr!("pointer.wheel_resolution_device_default_description"),
-            Some(ScrollResolution::Low) => tr!("pointer.scrolls_once_per_physical_ratchet_step"),
-            Some(ScrollResolution::High) => {
-                tr!("pointer.high_resolution_scrolling_description")
-            }
-        },
-        HiresWheel::Elsewhere => {
-            tr!("pointer.wheel_resolution_other_connection")
-        }
-        HiresWheel::Nowhere => tr!("pointer.wheel_resolution_unsupported"),
-    };
+    let smooth_wheel_captured =
+        AppState::try_read(cx).is_some_and(AppState::current_smooth_wheel_captured);
+    let resolution_description =
+        wheel_resolution_description(hires, resolution, smooth_wheel_captured);
     let resolution_row = v_flex()
         .gap_2()
         .child(
@@ -744,6 +735,34 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
             .child(resolution_row)
             .child(smooth_wheel_row(pal, smooth_wheel, hires)),
     )
+}
+
+/// The wheel-resolution control's caption. High resolution is written to the
+/// wheel only where the OS reads it as fractions of a notch
+/// ([`openlogi_hook::NATIVE_HIGH_RESOLUTION_WHEEL`]); elsewhere the agent
+/// writes standard, and only a smooth (diverted) wheel reports finer steps.
+/// `smooth_wheel_captured` is the smooth wheel switched on with mouse capture
+/// on ([`AppState::current_smooth_wheel_captured`]): the switch alone does not
+/// divert the wheel.
+fn wheel_resolution_description(
+    hires: HiresWheel,
+    resolution: Option<ScrollResolution>,
+    smooth_wheel_captured: bool,
+) -> gpui::SharedString {
+    match hires {
+        HiresWheel::Here => match resolution {
+            None => tr!("pointer.wheel_resolution_device_default_description"),
+            Some(ScrollResolution::Low) => tr!("pointer.scrolls_once_per_physical_ratchet_step"),
+            Some(ScrollResolution::High)
+                if !openlogi_hook::NATIVE_HIGH_RESOLUTION_WHEEL && !smooth_wheel_captured =>
+            {
+                tr!("pointer.high_resolution_needs_smooth_wheel")
+            }
+            Some(ScrollResolution::High) => tr!("pointer.high_resolution_scrolling_description"),
+        },
+        HiresWheel::Elsewhere => tr!("pointer.wheel_resolution_other_connection"),
+        HiresWheel::Nowhere => tr!("pointer.wheel_resolution_unsupported"),
+    }
 }
 
 /// The scrolling card's smooth-wheel switch. It follows the wheel-resolution
@@ -1305,10 +1324,11 @@ mod tests {
 
     use gpui::{AppContext as _, Modifiers, VisualTestContext};
     use gpui_kit::component::WindowExt;
-    use openlogi_core::config::{Config, MomentumScrolling};
+    use openlogi_core::config::{Config, MomentumScrolling, ScrollResolution};
 
     use super::{
         HiresWheel, device_enabled_row, elided_key, smooth_wheel_caption, smooth_wheel_row,
+        wheel_resolution_description,
     };
     use crate::services::assets::AssetResolver;
     use crate::services::i18n::LOCALE_LOCK;
@@ -1716,6 +1736,33 @@ mod tests {
         assert_eq!(
             smooth_wheel_caption(HiresWheel::Nowhere),
             tr!("pointer.smooth_wheel_unsupported")
+        );
+    }
+
+    /// High resolution says it needs Smooth wheel only where the agent
+    /// writes the native wheel standard instead, and only while the wheel is
+    /// not diverted, which is how finer steps reach the agent there.
+    #[test]
+    fn the_high_resolution_caption_follows_what_the_wheel_is_written() {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        let high = Some(ScrollResolution::High);
+        let native = if openlogi_hook::NATIVE_HIGH_RESOLUTION_WHEEL {
+            tr!("pointer.high_resolution_scrolling_description")
+        } else {
+            tr!("pointer.high_resolution_needs_smooth_wheel")
+        };
+        assert_eq!(
+            wheel_resolution_description(HiresWheel::Here, high, false),
+            native
+        );
+        assert_eq!(
+            wheel_resolution_description(HiresWheel::Here, high, true),
+            tr!("pointer.high_resolution_scrolling_description")
+        );
+        assert_eq!(
+            wheel_resolution_description(HiresWheel::Here, Some(ScrollResolution::Low), false),
+            tr!("pointer.scrolls_once_per_physical_ratchet_step")
         );
     }
 
