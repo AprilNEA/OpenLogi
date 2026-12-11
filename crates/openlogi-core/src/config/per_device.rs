@@ -748,6 +748,16 @@ impl Config {
         self.devices.get(device_key).is_some_and(|d| d.smooth_wheel)
     }
 
+    /// Whether the configuration lets `device_key`'s smooth wheel divert:
+    /// it is switched on and mouse capture
+    /// ([`AppSettings::capture_mouse_events`](super::AppSettings::capture_mouse_events))
+    /// is not off. The agent still needs its mouse hook running and the
+    /// wheel's `0x2121` feature on the current link.
+    #[must_use]
+    pub fn smooth_wheel_captured(&self, device_key: &str) -> bool {
+        self.app_settings.capture_mouse_events && self.smooth_wheel(device_key)
+    }
+
     /// Turn `device_key`'s diverted smooth wheel on or off.
     pub fn set_smooth_wheel(&mut self, device_key: &str, enabled: bool) {
         self.devices

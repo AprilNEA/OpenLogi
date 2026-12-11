@@ -72,9 +72,8 @@ pub(super) fn main_wheel_divert(
     os_mouse_hook_available: bool,
 ) -> Option<MainWheelDivert> {
     let wanted = os_mouse_hook_available
-        && config.app_settings.capture_mouse_events
         && config.device_enabled(&dev.config_key)
-        && config.smooth_wheel(&dev.config_key)
+        && config.smooth_wheel_captured(&dev.config_key)
         && dev.capabilities.is_some_and(|caps| caps.hires_wheel);
     if !wanted {
         return None;

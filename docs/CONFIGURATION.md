@@ -170,6 +170,15 @@ Common device fields are:
 
 - `custom_name`, `enabled`, `dpi`, `dpi_presets`, thumb-wheel sensitivity,
   scroll inversion, and scroll resolution
+- `scroll_resolution` for mice with a HID++ `0x2121` wheel: `"high"` reports
+  fractions of a ratchet step, `"low"` one report per step; absent leaves the
+  wheel's own default. On Windows a native (not smoothed) wheel is always
+  written `"low"`, whatever `scroll_resolution` says: Windows reads every
+  high-resolution report as a full notch, so one step would reach Raw Input
+  and games as several. `"high"` takes effect there only through
+  `smooth_wheel`, which needs `capture_mouse_events` on; the agent divides the
+  diverted reports back into notches and hands the wheel back as `"low"`.
+  macOS and Linux write the configured resolution as before
 - `smooth_wheel` for mice with a HID++ `0x2121` wheel: `true` smooths that
   mouse's main wheel in software, as Logi Options+ "Smooth scrolling" does,
   whatever `smooth_scroll` says. The agent switches the wheel to diverted

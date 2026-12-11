@@ -700,7 +700,10 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
                     AppState::apply(cx, |state| state.commit_invert_scroll(*inverted));
                 }),
         );
-    let resolution_description = wheel_resolution_description(hires, resolution, smooth_wheel);
+    let smooth_wheel_captured =
+        AppState::try_read(cx).is_some_and(AppState::current_smooth_wheel_captured);
+    let resolution_description =
+        wheel_resolution_description(hires, resolution, smooth_wheel_captured);
     let resolution_row = v_flex()
         .gap_2()
         .child(
@@ -738,17 +741,20 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
 /// wheel only where the OS reads it as fractions of a notch
 /// ([`openlogi_hook::NATIVE_HIGH_RESOLUTION_WHEEL`]); elsewhere the agent
 /// writes standard, and only a smooth (diverted) wheel reports finer steps.
+/// `smooth_wheel_captured` is the smooth wheel switched on with mouse capture
+/// on ([`AppState::current_smooth_wheel_captured`]): the switch alone does not
+/// divert the wheel.
 fn wheel_resolution_description(
     hires: HiresWheel,
     resolution: Option<ScrollResolution>,
-    smooth_wheel: bool,
+    smooth_wheel_captured: bool,
 ) -> gpui::SharedString {
     match hires {
         HiresWheel::Here => match resolution {
             None => tr!("pointer.wheel_resolution_device_default_description"),
             Some(ScrollResolution::Low) => tr!("pointer.scrolls_once_per_physical_ratchet_step"),
             Some(ScrollResolution::High)
-                if !openlogi_hook::NATIVE_HIGH_RESOLUTION_WHEEL && !smooth_wheel =>
+                if !openlogi_hook::NATIVE_HIGH_RESOLUTION_WHEEL && !smooth_wheel_captured =>
             {
                 tr!("pointer.high_resolution_needs_smooth_wheel")
             }
