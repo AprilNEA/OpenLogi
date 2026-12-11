@@ -35,9 +35,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use openlogi_core::config::FunctionKey;
 
 use super::cursor::{MonitorDpi, PhysicalCursorPosition};
-use super::pointer::{MotionTracking, note_activity};
 use super::scroll_direction::ScrollDirection;
 use super::worker::{WorkerEvent, WorkerPhase, WorkerStatus};
+use crate::pointer::{MotionTracking, note_activity};
 use crate::{
     ButtonId, CursorPosition, EventDisposition, ForegroundApp, HookBackend, HookError, HookEvent,
     KeyEvent, KeyModifiers, MouseEvent, ScrollDelta,
@@ -503,6 +503,7 @@ fn translate_event(wparam: WPARAM, data: MSLLHOOKSTRUCT) -> Option<MouseEvent> {
             id,
             pressed,
             device: None,
+            invalidated_sources: Vec::new(),
         });
     }
 

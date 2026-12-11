@@ -15,7 +15,7 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
-use openlogi_core::binding::{Action, Binding, ButtonId};
+use openlogi_core::binding::{Action, Binding, ButtonId, Effect};
 use tracing::{debug, info, warn};
 
 use self::button::{
@@ -155,7 +155,49 @@ impl ActionDispatchTarget {
 /// RAII path.
 #[derive(Default)]
 struct HeldShortcuts {
-    by_press: HashMap<PressToken, openlogi_inject::HeldChord>,
+    by_press: HashMap<PressToken, HeldOutput>,
+}
+
+/// The synthetic output one accepted press keeps down.
+enum HeldOutput {
+    Chord(openlogi_inject::HeldChord),
+    /// A button remapped to a mouse click holds that click for as long as it
+    /// is pressed, so dragging with it works like the native button.
+    Mouse(
+        #[expect(dead_code, reason = "owned only so dropping it releases the button")]
+        openlogi_inject::HeldMouseButton,
+    ),
+}
+
+/// Whether `action` keeps output down for the length of its press.
+fn holds_output(action: &Action) -> bool {
+    action.held_chord().is_some()
+        || action.held_modifier().is_some()
+        || matches!(action.effect(), Effect::Click(_))
+}
+
+impl HeldOutput {
+    fn replace(
+        &mut self,
+        combo: &openlogi_core::binding::KeyCombo,
+        keys: openlogi_core::binding::HeldKeys,
+    ) {
+        match self {
+            Self::Chord(chord) => chord.replace(combo, keys),
+            held @ Self::Mouse(_) => {
+                *held = Self::Chord(openlogi_inject::press_hold(combo, keys));
+            }
+        }
+    }
+
+    fn replace_modifier(&mut self, mods: openlogi_core::binding::BareModifiers) {
+        match self {
+            Self::Chord(chord) => chord.replace_modifier(mods),
+            held @ Self::Mouse(_) => {
+                *held = Self::Chord(openlogi_inject::press_hold_modifier(mods));
+            }
+        }
+    }
 }
 
 impl HeldShortcuts {
@@ -166,23 +208,31 @@ impl HeldShortcuts {
                     held.get_mut().replace_modifier(mods);
                 }
                 std::collections::hash_map::Entry::Vacant(slot) => {
-                    slot.insert(openlogi_inject::press_hold_modifier(mods));
+                    slot.insert(HeldOutput::Chord(openlogi_inject::press_hold_modifier(
+                        mods,
+                    )));
                 }
             }
             return true;
         }
-        let Some((combo, keys)) = action.held_chord() else {
-            return false;
-        };
-        match self.by_press.entry(press.clone()) {
-            std::collections::hash_map::Entry::Occupied(mut held) => {
-                held.get_mut().replace(combo, keys);
+        if let Some((combo, keys)) = action.held_chord() {
+            match self.by_press.entry(press.clone()) {
+                std::collections::hash_map::Entry::Occupied(mut held) => {
+                    held.get_mut().replace(combo, keys);
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(HeldOutput::Chord(openlogi_inject::press_hold(combo, keys)));
+                }
             }
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert(openlogi_inject::press_hold(combo, keys));
-            }
+            return true;
         }
-        true
+        if let Effect::Click(button) = action.effect()
+            && let Some(held) = openlogi_inject::press_mouse_hold(button)
+        {
+            self.by_press.insert(press.clone(), HeldOutput::Mouse(held));
+            return true;
+        }
+        false
     }
 
     fn end(&mut self, press: &PressToken) {
@@ -761,9 +811,7 @@ impl ButtonEventHandler {
         device_key: Option<&str>,
         target: ActionDispatchTarget,
     ) {
-        if (action.held_chord().is_some() || action.held_modifier().is_some())
-            && target.resolve(action).is_none()
-        {
+        if holds_output(action) && target.resolve(action).is_none() {
             return;
         }
         if matches!(action, Action::DpiShift) {
@@ -856,21 +904,26 @@ impl ActionDispatcher {
         );
     }
 
-    /// Queue one OS-hook down edge without blocking the callback. The returned
-    /// token uniquely identifies this accepted press.
+    /// Queue one OS-hook down edge from `device` without blocking the
+    /// callback. The returned token uniquely identifies this accepted press.
     pub(crate) fn try_hook_button_down(
         &self,
+        device: Option<&openlogi_hook::EventDevice>,
         button: ButtonId,
         binding: Option<&Binding>,
         target: ActionDispatchTarget,
     ) -> Option<PressToken> {
         self.buttons
-            .try_hook_down_with_target(button, binding, target)
+            .try_hook_down_with_target(device, button, binding, target)
     }
 
-    /// Queue one OS-hook up edge without blocking the callback.
-    pub(crate) fn try_hook_button_up(&self, button: ButtonId) -> bool {
-        self.buttons.try_hook_up(button)
+    /// Queue one OS-hook up edge from `device` without blocking the callback.
+    pub(crate) fn try_hook_button_up(
+        &self,
+        device: Option<&openlogi_hook::EventDevice>,
+        button: ButtonId,
+    ) -> bool {
+        self.buttons.try_hook_up(device, button)
     }
 
     /// Queue one function-key down edge without blocking the hook callback.
@@ -1073,6 +1126,8 @@ fn dispatch_browser_navigation(
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use openlogi_core::binding::MouseButton;
 
     use super::*;
 
@@ -1278,7 +1333,7 @@ mod tests {
         buttons
             .try_hook_down(ButtonId::MiddleClick, Some(&ring))
             .expect("the press must be accepted");
-        assert!(buttons.try_hook_up(ButtonId::MiddleClick));
+        assert!(buttons.try_hook_up(None, ButtonId::MiddleClick));
         assert_eq!(received.blocking_recv(), Some(opened.clone()));
         assert_eq!(
             received.blocking_recv(),
@@ -1344,6 +1399,102 @@ mod tests {
         let mut held = HeldShortcuts::default();
 
         assert!(!held.start(&press, &Action::Copy));
+        held.end(&press);
+    }
+
+    #[test]
+    fn overlapping_mouse_holds_release_with_their_last_owner() {
+        let recorder = openlogi_inject::record_mouse_edges();
+        let mut held = HeldShortcuts::default();
+        let forward = PressToken::hook_for_test(1, ButtonId::Forward);
+        let wheel = PressToken::hook_for_test(2, ButtonId::MiddleClick);
+
+        assert!(held.start(&forward, &Action::MiddleClick));
+        assert!(held.start(&wheel, &Action::MiddleClick));
+        assert_eq!(
+            recorder.edges(),
+            vec![openlogi_inject::MouseEdge::Down(MouseButton::Middle)]
+        );
+
+        held.end(&forward);
+        assert_eq!(
+            recorder.edges(),
+            vec![openlogi_inject::MouseEdge::Down(MouseButton::Middle)]
+        );
+        held.end(&wheel);
+        assert_eq!(
+            recorder.edges(),
+            vec![
+                openlogi_inject::MouseEdge::Down(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Up(MouseButton::Middle),
+            ]
+        );
+    }
+
+    #[test]
+    fn replacing_a_held_mouse_click_releases_the_button_it_replaces() {
+        let recorder = openlogi_inject::record_mouse_edges();
+        let mut held = HeldShortcuts::default();
+        let press = PressToken::hook_for_test(1, ButtonId::Forward);
+
+        assert!(held.start(&press, &Action::MiddleClick));
+        assert!(held.start(&press, &Action::LeftClick));
+
+        assert_eq!(
+            recorder.edges(),
+            vec![
+                openlogi_inject::MouseEdge::Down(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Down(MouseButton::Left),
+                openlogi_inject::MouseEdge::Up(MouseButton::Middle),
+            ]
+        );
+        held.end(&press);
+        assert_eq!(
+            recorder.edges(),
+            vec![
+                openlogi_inject::MouseEdge::Down(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Down(MouseButton::Left),
+                openlogi_inject::MouseEdge::Up(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Up(MouseButton::Left),
+            ]
+        );
+    }
+
+    /// Release and cancellation both drop the owner. Dropping the map does
+    /// too, which is the path shutdown and unwinding take.
+    #[test]
+    fn releasing_or_dropping_a_held_mouse_click_posts_the_up_edge() {
+        let recorder = openlogi_inject::record_mouse_edges();
+        let press = PressToken::hook_for_test(1, ButtonId::Forward);
+        let mut held = HeldShortcuts::default();
+
+        assert!(held.start(&press, &Action::MiddleClick));
+        held.end(&press);
+        {
+            let mut canceled = HeldShortcuts::default();
+            assert!(canceled.start(&press, &Action::MiddleClick));
+        }
+
+        assert_eq!(
+            recorder.edges(),
+            vec![
+                openlogi_inject::MouseEdge::Down(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Up(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Down(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Up(MouseButton::Middle),
+            ]
+        );
+    }
+
+    /// Hosts without held mouse output keep the one-shot click: the press
+    /// does not take an owner.
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn mouse_clicks_stay_one_shot_where_held_output_is_absent() {
+        let press = PressToken::hook_for_test(1, ButtonId::Forward);
+        let mut held = HeldShortcuts::default();
+
+        assert!(!held.start(&press, &Action::MiddleClick));
         held.end(&press);
     }
 
