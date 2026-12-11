@@ -225,23 +225,29 @@ fn present_ring_invocation(
                 return None;
             }
         };
-        let (Some(cocoa_frame), Some(hidden_options)) =
-            (placement.cocoa_frame(), placement.hidden_options())
+        let (Some((cocoa_frame, cursor_in_window)), Some(hidden_options)) =
+            (placement.cocoa_placement(), placement.hidden_options())
         else {
             close_all_ring_windows(cx);
             warn!("could not resolve macOS screen geometry for Actions Ring placement");
             let _ = commands.send(OverlayCommand::Cancel { session_id });
             return None;
         };
-        let handle =
-            match ring::present_reusable(cx, hidden_options, invocation, commands, live_session) {
-                Ok(handle) => handle,
-                Err(error) => {
-                    warn!(%error, "could not open reusable Actions Ring window");
-                    let _ = commands.send(OverlayCommand::Cancel { session_id });
-                    return None;
-                }
-            };
+        let handle = match ring::present_reusable(
+            cx,
+            hidden_options,
+            invocation,
+            cursor_in_window,
+            commands,
+            live_session,
+        ) {
+            Ok(handle) => handle,
+            Err(error) => {
+                warn!(%error, "could not open reusable Actions Ring window");
+                let _ = commands.send(OverlayCommand::Cancel { session_id });
+                return None;
+            }
+        };
         let mac_window = handle
             .update(cx, |_, window, _| platform::mac_ring_window(window))
             .ok()
