@@ -714,6 +714,36 @@ impl PresentationState {
     }
 }
 
+/// OpenLogi patch (#1989): the `wp_viewport` destination for a logical
+/// `size`, or `None` while either side is still zero, since
+/// `set_destination(0, 0)` is a protocol error.
+fn viewport_destination(size: Size<Pixels>) -> Option<(i32, i32)> {
+    let width = f32::from(size.width) as i32;
+    let height = f32::from(size.height) as i32;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+#[cfg(test)]
+mod viewport_destination_tests {
+    use super::viewport_destination;
+    use gpui::{px, size};
+
+    #[test]
+    fn an_unconfigured_surface_gets_no_destination() {
+        assert_eq!(viewport_destination(size(px(0.), px(0.))), None);
+        assert_eq!(viewport_destination(size(px(0.), px(300.))), None);
+        assert_eq!(viewport_destination(size(px(300.), px(0.))), None);
+    }
+
+    #[test]
+    fn a_configured_surface_keeps_its_logical_size() {
+        assert_eq!(
+            viewport_destination(size(px(1920.), px(1080.))),
+            Some((1920, 1080))
+        );
+    }
+}
+
 #[cfg(test)]
 mod presentation_state_tests {
     use super::PresentationState;
@@ -1533,9 +1563,17 @@ impl WaylandWindowStatePtr {
 
         {
             let state = self.state.borrow();
-            if let Some(viewport) = &state.viewport {
-                viewport
-                    .set_destination(f32::from(size.width) as i32, f32::from(size.height) as i32);
+            // OpenLogi patch (#1989): a layer surface whose size the
+            // compositor has not configured yet still has 0x0 bounds when a
+            // fractional-scale event arrives, and `set_destination(0, 0)` is
+            // a protocol error that kills the whole Wayland connection. Skip
+            // it until the compositor assigns a real size; the configure that
+            // follows calls back in here with it. Upstream:
+            // https://github.com/zed-industries/zed/pull/61368
+            if let Some(viewport) = &state.viewport
+                && let Some((width, height)) = viewport_destination(size)
+            {
+                viewport.set_destination(width, height);
             }
         }
     }
