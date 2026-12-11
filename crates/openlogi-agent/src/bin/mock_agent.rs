@@ -55,6 +55,7 @@ use futures::StreamExt as _;
 use interprocess::local_socket::traits::tokio::Listener as _;
 use openlogi_agent_core::action_feedback::ActionFeedbackIndicator;
 use openlogi_agent_core::backlight_overlay::BacklightOverlayManager;
+use openlogi_agent_core::gesture_hint::{GestureHintIndicator, GestureHoldId};
 use openlogi_agent_core::lock_keys::LockKeyIndicator;
 use openlogi_agent_core::notices::{LowBatteryWatch, NoticeBoard};
 use openlogi_core::app::ForegroundApp;
@@ -76,10 +77,10 @@ use openlogi_ipc::transport;
 use openlogi_ipc::{
     ActionFeedbackObservation, ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot,
     AgentStatus, BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
-    FlowPairingCommandError, ForegroundApps, FoundDevice, Generation, Identity, InventoryHealth,
-    LockKeyChange, LockKeyObservation, MonitorEvent, NoticeKind, NoticeObservation, OBSERVE_HOLD,
-    Observation, PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingPhase,
-    PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
+    FlowPairingCommandError, ForegroundApps, FoundDevice, Generation, GestureHintObservation,
+    Identity, InventoryHealth, LockKeyChange, LockKeyObservation, MonitorEvent, NoticeKind,
+    NoticeObservation, OBSERVE_HOLD, Observation, PROTOCOL_VERSION, PairingCommandError,
+    PairingFailure, PairingPhase, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
 };
 use succession::Compat;
 use tarpc::context::Context;
@@ -927,6 +928,7 @@ struct MockAgent {
     /// The lock-key indicator the overlay shows, ended as the agent ends it.
     lock_keys: LockKeyIndicator,
     action_feedback: ActionFeedbackIndicator,
+    gesture_hint: GestureHintIndicator,
     /// The backlight indicator the overlay shows, ended as the agent ends it.
     backlight: BacklightOverlayManager,
     /// Signalled by the console to close every open client connection. Each
@@ -950,6 +952,7 @@ impl MockAgent {
             notices: Arc::new(NoticeBoard::default()),
             lock_keys: LockKeyIndicator::default(),
             action_feedback: ActionFeedbackIndicator::default(),
+            gesture_hint: GestureHintIndicator::default(),
             backlight: BacklightOverlayManager::default(),
             disconnects: Arc::new(disconnects),
             settings: app_settings,
@@ -1399,6 +1402,44 @@ impl Agent for MockAgent {
             info!(shown, "demo action indicator for the overlay's first look");
         }
         self.action_feedback.observe(since).await
+    }
+
+    async fn observe_gesture_hint(self, _: Context, since: Generation) -> GestureHintObservation {
+        // A demo holds a gesture button for the overlay's first look: a
+        // named shortcut, a bare chord and catalog actions, with one
+        // direction left empty. The hold is never released, so the hint
+        // shows until the agent's own limit for a lost release.
+        if since == 0 && self.state.lock().await.clock.is_demo() {
+            use openlogi_core::binding::{Action, CustomShortcut, GestureDirection, ShortcutLabel};
+            let shortcut = |chord: &str| {
+                CustomShortcut::new(
+                    chord
+                        .parse()
+                        .unwrap_or_else(|_| unreachable!("a valid chord")),
+                )
+            };
+            let gestures = std::collections::BTreeMap::from([
+                (GestureDirection::Click, Action::MissionControl),
+                (
+                    GestureDirection::Up,
+                    Action::CustomShortcut(
+                        shortcut("Alt+Shift+F")
+                            .with_label(ShortcutLabel::try_new("Voice input").ok()),
+                    ),
+                ),
+                (GestureDirection::Down, Action::ShowDesktop),
+                (GestureDirection::Left, Action::PreviousDesktop),
+                (
+                    GestureDirection::Right,
+                    Action::CustomShortcut(shortcut("Ctrl+Shift+Space")),
+                ),
+            ]);
+            let shown =
+                self.gesture_hint
+                    .begin(GestureHoldId::next(), &gestures, &(self.settings)());
+            info!(shown, "demo gesture hint for the overlay's first look");
+        }
+        self.gesture_hint.observe(since).await
     }
 
     async fn read_disable_keys(

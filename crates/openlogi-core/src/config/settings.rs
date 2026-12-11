@@ -325,6 +325,65 @@ pub struct AppSettings {
     /// How long that indicator shows, in milliseconds.
     #[serde(default)]
     pub action_feedback_duration: ActionFeedbackDuration,
+    /// Whether the overlay shows, while a gesture button is held, every
+    /// gesture that button has: each direction's action around the pointer
+    /// and the action a plain click runs. **On by default**, so a map of
+    /// gestures can be used without remembering it.
+    #[serde(default = "default_true")]
+    pub gesture_hint: bool,
+    /// How long a gesture button must be held before that hint shows, in
+    /// milliseconds, so a quick click or swipe does not flash it.
+    #[serde(default)]
+    pub gesture_hint_delay: GestureHintDelay,
+}
+
+/// Shortest wait, in milliseconds, before the gesture hint shows: none.
+pub const GESTURE_HINT_MIN_DELAY_MS: u16 = 0;
+/// Longest wait, in milliseconds, before the gesture hint shows.
+pub const GESTURE_HINT_MAX_DELAY_MS: u16 = 2000;
+const GESTURE_HINT_DEFAULT_DELAY_MS: u16 = 200;
+
+/// How long a gesture button is held before the overlay shows its gestures,
+/// in milliseconds up to [`GESTURE_HINT_MAX_DELAY_MS`].
+#[nutype(
+    const_fn,
+    validate(less_or_equal = GESTURE_HINT_MAX_DELAY_MS),
+    derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        TryFrom,
+        Into,
+        Display,
+        Serialize,
+        Deserialize
+    )
+)]
+pub struct GestureHintDelay(u16);
+
+impl GestureHintDelay {
+    /// Out-of-the-box delay: a fifth of a second, a little longer than a
+    /// deliberate click takes.
+    pub const DEFAULT: Self = match Self::try_new(GESTURE_HINT_DEFAULT_DELAY_MS) {
+        Ok(value) => value,
+        Err(_) => panic!("valid default gesture hint delay"),
+    };
+
+    /// The delay as a [`Duration`].
+    #[must_use]
+    pub fn duration(self) -> Duration {
+        Duration::from_millis(u64::from(self.into_inner()))
+    }
+}
+
+impl Default for GestureHintDelay {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 /// Fewest milliseconds the action indicator may show: shorter is a flicker.
@@ -586,6 +645,8 @@ impl Default for AppSettings {
             animate_desktop_switch: true,
             action_feedback: true,
             action_feedback_duration: ActionFeedbackDuration::DEFAULT,
+            gesture_hint: true,
+            gesture_hint_delay: GestureHintDelay::DEFAULT,
         }
     }
 }
@@ -1141,6 +1202,25 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gesture_hint_is_on_with_a_short_delay_unless_the_config_says_otherwise() {
+        let settings: AppSettings = toml::from_str("").expect("an empty table parses");
+        assert!(settings.gesture_hint);
+        assert_eq!(settings.gesture_hint_delay, GestureHintDelay::DEFAULT);
+        assert_eq!(
+            settings.gesture_hint_delay.duration(),
+            Duration::from_millis(200)
+        );
+
+        let settings: AppSettings =
+            toml::from_str("gesture_hint = false\ngesture_hint_delay = 0").expect("parse");
+        assert!(!settings.gesture_hint);
+        assert_eq!(settings.gesture_hint_delay.into_inner(), 0);
+
+        toml::from_str::<AppSettings>("gesture_hint_delay = 2001")
+            .expect_err("a delay over the maximum is out of contract");
+    }
 
     #[test]
     fn smartshift_rejects_values_outside_the_persisted_contract() {

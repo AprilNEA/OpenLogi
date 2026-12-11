@@ -67,6 +67,7 @@ impl PointerPlacement {
     pub(crate) fn capture(
         _cx: &mut App,
         size: Size<Pixels>,
+        anchor: crate::platform::PointerAnchor,
         base: gpui::WindowOptions,
     ) -> Result<Self> {
         let sample = sample_monitor()?;
@@ -76,6 +77,7 @@ impl PointerPlacement {
             display: sample.display,
             dpi: sample.dpi,
             size,
+            anchor,
             base: Some(base),
         })
     }

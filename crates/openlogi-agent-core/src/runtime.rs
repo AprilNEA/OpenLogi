@@ -10,12 +10,12 @@ pub mod hook;
 mod pointer;
 pub mod scroll;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
-use openlogi_core::binding::{Action, Binding, ButtonId, Effect};
+use openlogi_core::binding::{Action, Binding, ButtonId, Effect, GestureDirection};
 use tracing::{debug, info, warn};
 
 use self::button::{
@@ -24,6 +24,7 @@ use self::button::{
 pub(crate) use self::button::{HidppSessionId, PressToken};
 pub(crate) use self::pointer::{FocusBinding, PointerPress, PointerSelection};
 use crate::dpi::DpiBeforeShift;
+use crate::gesture_hint::GestureHoldId;
 use crate::hardware::{
     DeviceAccess, restore_dpi_in_background, step_dpi_in_background,
     toggle_smartshift_in_background, write_pointer_speed_in_background,
@@ -107,6 +108,40 @@ pub enum ActionRequest {
         /// The pressing device, or `None` for the OS input hook's mouse.
         device_key: Option<String>,
     },
+    /// A gesture button with `gestures` began `hold`, for the gesture hint
+    /// ([`crate::gesture_hint`]). Sent only for a button with a swipe to
+    /// show; the agent decides whether and when the hint shows.
+    GestureHoldStarted {
+        /// The hold, which [`Self::GestureHoldEnded`] names again.
+        hold: GestureHoldId,
+        /// What each of the button's gestures runs.
+        gestures: BTreeMap<GestureDirection, Action>,
+    },
+    /// `hold` ended: the button was released, a swipe ran, or the press
+    /// was canceled.
+    GestureHoldEnded {
+        /// The hold [`Self::GestureHoldStarted`] began.
+        hold: GestureHoldId,
+    },
+}
+
+/// A held gesture button's claim on the gesture hint. Dropping it ends the
+/// hold, so every way a hold ends (release, a swipe that runs, a canceled or
+/// replaced press) takes its hint down without a path of its own.
+#[derive(Debug)]
+pub(crate) struct GestureHintLease {
+    hold: GestureHoldId,
+    requests: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
+}
+
+impl Drop for GestureHintLease {
+    fn drop(&mut self) {
+        // Non-blocking, so safe on the input-hook thread. An agent that is
+        // gone has no hint to end.
+        let _ = self
+            .requests
+            .send(ActionRequest::GestureHoldEnded { hold: self.hold });
+    }
 }
 
 /// Application identity captured with a physical press and retained through
@@ -947,6 +982,28 @@ impl ActionDispatcher {
     /// Queue one function-key up edge without blocking the hook callback.
     pub(crate) fn try_hook_key_up(&self, keycode: u16) -> bool {
         self.buttons.try_hook_key_up(keycode)
+    }
+
+    /// Tell the agent a gesture button with `gestures` is held, so it can show
+    /// the gesture hint. Answers the hint's lease, which ends the hold when
+    /// dropped, or `None` when the button has no swipe to show. Never blocks
+    /// the input callback.
+    pub(crate) fn start_gesture_hold(
+        &self,
+        gestures: &BTreeMap<GestureDirection, Action>,
+    ) -> Option<GestureHintLease> {
+        if !crate::gesture_hint::has_swipes(gestures) {
+            return None;
+        }
+        let hold = GestureHoldId::next();
+        let requests = self.executor.requests.clone();
+        requests
+            .send(ActionRequest::GestureHoldStarted {
+                hold,
+                gestures: gestures.clone(),
+            })
+            .ok()
+            .map(|()| GestureHintLease { hold, requests })
     }
 
     /// Execute a semantic gesture action only if its exact press is still live.

@@ -35,7 +35,7 @@ use bincode::Options;
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{
     Action, ActionRingIcon, ActionRingSize, ActionRingSlot, ButtonId, GKey, GKeyProfile, GKeySlot,
-    GridKey, GridSlot, KeyCombo, KeypadPage, ModeKey,
+    GestureDirection, GridKey, GridSlot, KeyCombo, KeypadPage, ModeKey,
 };
 use openlogi_core::config::{
     ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, ScrollResolution,
@@ -59,11 +59,11 @@ use openlogi_ipc::{
     ActionRingPresentation, AgentRequest, AgentResponse, AgentSnapshot, AgentStatus,
     BacklightObservation, ChosenLight, ClientKind, ConfigReloadError, FlowIdentity, FlowLinkState,
     FlowPairTarget, FlowPairingCommandError, FlowPairingFailure, FlowPairingPeer, FlowPairingPhase,
-    FlowPeerStatus, FlowPlatform, FlowStatus, ForegroundApps, FoundDevice, Identity,
-    InventoryHealth, LockKeyChange, LockKeyObservation, MonitorEvent, Notice, NoticeKind,
-    NoticeObservation, Observation, ObservedLight, PROTOCOL_VERSION, PairingCommandError,
-    PairingFailure, PairingPhase, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
-    SecureInput, VirtualKeyboardStatus,
+    FlowPeerStatus, FlowPlatform, FlowStatus, ForegroundApps, FoundDevice, GestureHint,
+    GestureHintObservation, Identity, InventoryHealth, LockKeyChange, LockKeyObservation,
+    MonitorEvent, Notice, NoticeKind, NoticeObservation, Observation, ObservedLight,
+    PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingPhase, PairingUpdate,
+    RingObservation, SavedConfig, SavedConfigVerdict, SecureInput, VirtualKeyboardStatus,
 };
 use succession::{Compat, Run};
 
@@ -495,6 +495,48 @@ fn action_feedback() {
     );
     assert_wire(
         &ActionFeedbackObservation {
+            generation: 3,
+            shown: None,
+            language: None,
+        },
+        "030000",
+    );
+}
+
+/// The overlay long-polls the gesture hint by generation; it carries each
+/// gesture's action as the Actions Ring presents a slot, and the locale.
+#[test]
+fn gesture_hint() {
+    assert_wire(&AgentRequest::ObserveGestureHint { since: 4 }, "3b04");
+    assert_wire(
+        &GestureHintObservation {
+            generation: 2,
+            shown: Some(GestureHint {
+                gestures: BTreeMap::from([
+                    (
+                        GestureDirection::Click,
+                        ActionRingPresentation {
+                            label: "Copy".into(),
+                            literal: false,
+                            icon: ActionRingIcon::Copy,
+                        },
+                    ),
+                    (
+                        GestureDirection::Up,
+                        ActionRingPresentation {
+                            label: "Voice input".into(),
+                            literal: true,
+                            icon: ActionRingIcon::Keyboard,
+                        },
+                    ),
+                ]),
+            }),
+            language: Some("uk".into()),
+        },
+        "020102000b566f69636520696e70757401070404436f707900020102756b",
+    );
+    assert_wire(
+        &GestureHintObservation {
             generation: 3,
             shown: None,
             language: None,

@@ -18,6 +18,7 @@ rust_i18n::i18n!("../openlogi-ui/locales", fallback = "en");
 
 mod action_feedback;
 mod backlight;
+mod gesture_hint;
 mod ipc;
 mod lock_key;
 mod notice;
@@ -58,6 +59,7 @@ fn main() -> Result<()> {
         mut notices,
         mut lock_keys,
         action_feedback,
+        gesture_hint,
         commands,
     } = ipc::spawn();
 
@@ -121,6 +123,7 @@ fn main() -> Result<()> {
         })
         .detach();
         action_feedback::follow(cx, action_feedback);
+        gesture_hint::follow(cx, gesture_hint);
         cx.spawn(async move |cx| {
             while let Some(observed) = invocations.recv().await {
                 // No ring is what a dismissal looks like: close whatever is

@@ -140,6 +140,8 @@ pub(crate) struct PointerPlacement {
     dpi: u32,
     /// The window's size in logical pixels.
     size: Size<Pixels>,
+    /// Where the window sits relative to the cursor.
+    anchor: crate::platform::PointerAnchor,
     /// The window's own options, before placement fills its bounds.
     base: Option<WindowOptions>,
 }
@@ -161,8 +163,9 @@ impl PointerPlacement {
         }]
     }
 
-    /// Centred above the cursor, or below it when there is no room above,
-    /// and kept on the cursor's monitor.
+    /// Placed at the cursor as its anchor says (above it, or below it when
+    /// there is no room above; or centred on it), and kept on the cursor's
+    /// monitor.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "indicator dimensions scaled by a native display DPI fit in screen-sized i32 pixels"
@@ -175,10 +178,10 @@ impl PointerPlacement {
         let height = scaled(self.size.height.as_f32());
         let gap = scaled(POINTER_GAP);
         let above = self.cursor.y - gap - height;
-        let top = if above >= self.display.top() {
-            above
-        } else {
-            self.cursor.y + gap
+        let top = match self.anchor {
+            crate::platform::PointerAnchor::Centred => self.cursor.y - DevicePixels(height.0 / 2),
+            crate::platform::PointerAnchor::Above if above >= self.display.top() => above,
+            crate::platform::PointerAnchor::Above => self.cursor.y + gap,
         };
         let desired = point(self.cursor.x - DevicePixels(width.0 / 2), top);
         let max = point(
@@ -365,6 +368,35 @@ mod tests {
             // One card: 344×88 logical pixels.
             size: stack_size(1),
         }
+    }
+
+    fn at_pointer(cursor: (i32, i32), anchor: crate::platform::PointerAnchor) -> PointerPlacement {
+        PointerPlacement {
+            display_id: DisplayId::from(7),
+            cursor: point(DevicePixels(cursor.0), DevicePixels(cursor.1)),
+            display: rect_bounds((0, 0, 1920, 1080)),
+            dpi: 96,
+            size: Size::new(gpui::px(600.0), gpui::px(200.0)),
+            anchor,
+            base: None,
+        }
+    }
+
+    #[test]
+    fn a_centred_window_puts_its_middle_on_the_pointer_and_stays_on_screen() {
+        use crate::platform::PointerAnchor::{Above, Centred};
+        let centred = at_pointer((960, 540), Centred).bounds(96);
+        assert_eq!(centred.origin, point(DevicePixels(660), DevicePixels(440)));
+        // Above: clear of the cursor by the gap.
+        let above = at_pointer((960, 540), Above).bounds(96);
+        assert_eq!(above.origin, point(DevicePixels(660), DevicePixels(316)));
+        // Near the top-left corner the centred window is kept on screen.
+        let cornered = at_pointer((20, 20), Centred).bounds(96);
+        assert_eq!(cornered.origin, point(DevicePixels(0), DevicePixels(0)));
+        // At 200% it doubles and stays centred.
+        let scaled = at_pointer((960, 540), Centred).bounds(192);
+        assert_eq!(scaled.size, size(DevicePixels(1200), DevicePixels(400)));
+        assert_eq!(scaled.origin, point(DevicePixels(360), DevicePixels(340)));
     }
 
     #[test]

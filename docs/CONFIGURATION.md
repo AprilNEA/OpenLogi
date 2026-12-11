@@ -149,6 +149,17 @@ optional physical device key.
   own window there.
 - `action_feedback_duration` (default `500`): how long that pill shows, in
   milliseconds, from `100` to `5000`.
+- `gesture_hint` (default `true`): while a gesture button is held, the
+  overlay shows around the pointer what each of its gestures does: Up above
+  it, Down below, Left and Right to either side, and the action a plain
+  release (click) runs just under it. A custom shortcut shows its `label`,
+  else its keys; any other action shows its name. A direction bound to
+  nothing is left out, and a button with no swipe bound shows no hint. The
+  hint ends on release or as soon as a swipe runs. On Wayland it sits at the
+  bottom of the screen, because a client cannot place its own window there.
+- `gesture_hint_delay` (default `200`): how long the button must be held
+  before the hint shows, in milliseconds, from `0` to `2000`, so a quick
+  click or swipe does not flash it.
 - `animate_desktop_switch` (default `true`, macOS only): Previous Desktop and
   Next Desktop slide to the neighbouring Space. The agent types the "Move left
   a space" or "Move right a space" shortcut from System Settings → Keyboard →

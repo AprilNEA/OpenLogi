@@ -17,6 +17,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tracing::{debug, warn};
 
+/// Where a window placed at the pointer sits relative to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PointerAnchor {
+    /// Centred just above the cursor, or below it when there is no room
+    /// above: a label that names the pointer's last action.
+    Above,
+    /// Centred on the cursor: a window whose middle is the pointer, such as
+    /// the gesture hint's directions around it.
+    Centred,
+}
+
 /// The window-system choice captured before opening a transient indicator.
 #[derive(Clone, Copy)]
 pub(crate) enum IndicatorBackend {

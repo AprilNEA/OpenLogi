@@ -30,17 +30,20 @@ pub fn presentation(action: &Action) -> Option<ActionRingPresentation> {
             | Action::HorizontalScrollRight
             | Action::ShowActionsRing
     ) || action.is_held();
-    if silent {
-        return None;
-    }
-    // A user-chosen name renders verbatim; anything else goes through the
-    // overlay's catalog lookup, where a chord matches no key and stays as is.
+    (!silent).then(|| describe(action))
+}
+
+/// How the overlay presents `action` wherever it names one: a custom
+/// shortcut's name verbatim, else the action's label, which the overlay
+/// translates, a chord matching no catalog key and staying as is.
+#[must_use]
+pub fn describe(action: &Action) -> ActionRingPresentation {
     let literal = matches!(action, Action::CustomShortcut(shortcut) if shortcut.label().is_some());
-    Some(ActionRingPresentation {
+    ActionRingPresentation {
         label: action.label(),
         literal,
         icon: ActionRingIcon::for_action(action),
-    })
+    }
 }
 
 /// The action indicator's cell.

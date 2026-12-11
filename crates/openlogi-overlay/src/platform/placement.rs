@@ -147,6 +147,7 @@ impl PointerPlacement {
     pub(crate) fn capture(
         cx: &mut gpui::App,
         size: Size<Pixels>,
+        anchor: super::PointerAnchor,
         base: WindowOptions,
     ) -> anyhow::Result<Self> {
         let attempts = if on_wayland() {
@@ -158,7 +159,7 @@ impl PointerPlacement {
             };
             super::IndicatorBackend::current().windows(plain)
         } else {
-            vec![positioned_at_pointer(cx, size, base)]
+            vec![positioned_at_pointer(cx, size, anchor, base)]
         };
         Ok(Self { attempts })
     }
@@ -179,9 +180,14 @@ impl PointerPlacement {
     }
 }
 
-/// `size` centred above the cursor, or below it when there is no room above,
-/// kept on the cursor's display.
-fn positioned_at_pointer(cx: &gpui::App, size: Size<Pixels>, base: WindowOptions) -> WindowOptions {
+/// `size` placed at the cursor as `anchor` says, kept on the cursor's
+/// display.
+fn positioned_at_pointer(
+    cx: &gpui::App,
+    size: Size<Pixels>,
+    anchor: super::PointerAnchor,
+    base: WindowOptions,
+) -> WindowOptions {
     let screen = cursor_screen(cx);
     let area = screen.usable.or(screen.bounds);
     let origin = screen.cursor.map_or_else(
@@ -189,9 +195,12 @@ fn positioned_at_pointer(cx: &gpui::App, size: Size<Pixels>, base: WindowOptions
         |cursor| {
             let gap = px(POINTER_GAP);
             let above = cursor.y - gap - size.height;
-            let top = match area {
-                Some(area) if above < area.origin.y => cursor.y + gap,
-                _ => above,
+            let top = match (anchor, area) {
+                (super::PointerAnchor::Centred, _) => cursor.y - size.height / 2.0,
+                (super::PointerAnchor::Above, Some(area)) if above < area.origin.y => {
+                    cursor.y + gap
+                }
+                (super::PointerAnchor::Above, _) => above,
             };
             let desired = point(cursor.x - size.width / 2.0, top);
             area.map_or(desired, |area| clamp_window_origin(desired, size, area))

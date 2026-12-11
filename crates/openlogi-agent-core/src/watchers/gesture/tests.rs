@@ -1032,3 +1032,91 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
     scroll.shutdown();
     actions.shutdown();
 }
+
+/// A held gesture source asks for its hint and ends it on the first swipe or
+/// on release; a source with no swipe never asks.
+#[tokio::test]
+async fn a_held_gesture_button_asks_for_its_hint_until_a_swipe_or_release() {
+    use crate::runtime::ActionRequest;
+    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (requests, mut received) = mpsc::unbounded_channel();
+    let device_access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let mut actions =
+        crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), device_access, requests)
+            .unwrap();
+    let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
+        false,
+        VerticalScrollSensitivity::default(),
+    )))
+    .unwrap();
+    let mut dispatcher = InputDispatcher::new(GestureOutputs::new(
+        actions.dispatcher(),
+        scroll.input(),
+        Arc::default(),
+    ));
+    let gestures: std::collections::BTreeMap<_, _> = [
+        (GestureDirection::Click, Action::Copy),
+        (GestureDirection::Left, Action::PreviousDesktop),
+    ]
+    .into();
+    let mut held = plan();
+    held.dispatch
+        .gesture_bindings
+        .insert(ButtonId::GestureButton, gestures.clone());
+    let session = live_session_from_plan(7, held);
+    let id = session.id().clone();
+    let mut next_hint = async || loop {
+        let request = tokio::time::timeout(Duration::from_secs(5), received.recv())
+            .await
+            .expect("a request arrives")
+            .expect("the dispatcher still holds its sender");
+        if matches!(
+            request,
+            ActionRequest::GestureHoldStarted { .. } | ActionRequest::GestureHoldEnded { .. }
+        ) {
+            return request;
+        }
+    };
+
+    let down = CapturedInput::ButtonDown(ButtonId::GestureButton);
+    dispatcher.dispatch(&id, session.dispatch(), down);
+    let ActionRequest::GestureHoldStarted {
+        hold,
+        gestures: asked,
+    } = next_hint().await
+    else {
+        panic!("the press asks for its hint first");
+    };
+    assert_eq!(asked, gestures);
+    let swipe = CapturedInput::Gesture(ButtonId::GestureButton, GestureDirection::Left);
+    dispatcher.dispatch(&id, session.dispatch(), swipe);
+    assert_eq!(
+        next_hint().await,
+        ActionRequest::GestureHoldEnded { hold },
+        "the swipe ends the hint"
+    );
+    let up = CapturedInput::ButtonUp(ButtonId::GestureButton);
+    dispatcher.dispatch(&id, session.dispatch(), up);
+
+    dispatcher.dispatch(&id, session.dispatch(), down);
+    let ActionRequest::GestureHoldStarted { hold, .. } = next_hint().await else {
+        panic!("a new press asks again");
+    };
+    dispatcher.dispatch(&id, session.dispatch(), up);
+    assert_eq!(
+        next_hint().await,
+        ActionRequest::GestureHoldEnded { hold },
+        "the release ends the hint"
+    );
+
+    scroll.shutdown();
+    actions.shutdown();
+}

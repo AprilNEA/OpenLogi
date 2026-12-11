@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use openlogi_core::app::ForegroundApp;
-use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot};
+use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot, GestureDirection};
 use openlogi_core::config::{ConfigRevision, FlowPeerName, FlowPublicKey, Lighting};
 use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
@@ -198,7 +198,9 @@ pub use succession::Identity;
 ///      an optional user-chosen name) instead of a bare `KeyCombo`.
 ///      `Agent::observe_action_feedback` and [`ActionFeedbackObservation`]
 ///      appended — the transient indicator of the action a button or gesture
-///      just ran.
+///      just ran. `Agent::observe_gesture_hint`, [`GestureHintObservation`]
+///      and [`GestureHint`] appended after them — the gestures of a held
+///      gesture button, shown around the pointer.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -905,6 +907,32 @@ pub struct ActionFeedbackObservation {
     pub language: Option<String>,
 }
 
+/// What a held gesture button can do: each gesture's action, as the Actions
+/// Ring presents a slot. A direction with no action is left out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GestureHint {
+    /// The action each gesture runs. [`GestureDirection::Click`] is the
+    /// action a release without a swipe runs.
+    pub gestures: BTreeMap<GestureDirection, ActionRingPresentation>,
+}
+
+/// The gesture hint: the gestures of the gesture button being held, or none
+/// once it is released, a swipe ran, or the hint is off.
+///
+/// Its own cell, as [`ActionFeedbackObservation`] is. The agent owns when the
+/// hint shows: only after the button has been held for the user's delay.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GestureHintObservation {
+    /// See [`Generation`]. Pass it back to the next
+    /// [`Agent::observe_gesture_hint`].
+    pub generation: Generation,
+    /// The hint to show, or `None` for none, which is also how it ends.
+    pub shown: Option<GestureHint>,
+    /// Configured UI locale, or `None` to follow the overlay host's system
+    /// locale.
+    pub language: Option<String>,
+}
+
 /// A lock key that a keyboard reported turning on or off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockKeyChange {
@@ -1290,4 +1318,7 @@ pub trait Agent {
     /// differs from generation `since`, or with the unchanged indicator after
     /// [`OBSERVE_HOLD`].
     async fn observe_action_feedback(since: Generation) -> ActionFeedbackObservation;
+    /// Long-poll the gesture hint: answers as soon as it differs from
+    /// generation `since`, or with the unchanged hint after [`OBSERVE_HOLD`].
+    async fn observe_gesture_hint(since: Generation) -> GestureHintObservation;
 }

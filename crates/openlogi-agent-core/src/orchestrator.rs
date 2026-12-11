@@ -1848,6 +1848,31 @@ impl Orchestrator {
         }
     }
 
+    /// A gesture button with `gestures` began `hold`: show its gestures
+    /// once the user's delay has passed, unless the hint is off or the hold
+    /// ends first.
+    pub fn start_gesture_hint(
+        &self,
+        hold: crate::gesture_hint::GestureHoldId,
+        gestures: &std::collections::BTreeMap<
+            openlogi_core::binding::GestureDirection,
+            openlogi_core::binding::Action,
+        >,
+    ) {
+        if self
+            .observable
+            .gesture_hint()
+            .begin(hold, gestures, &self.config.app_settings)
+        {
+            debug!(?hold, "gesture hint pending");
+        }
+    }
+
+    /// `hold` ended: take its gesture hint off screen.
+    pub fn end_gesture_hint(&self, hold: crate::gesture_hint::GestureHoldId) {
+        self.observable.gesture_hint().end(hold);
+    }
+
     /// Post a low-battery notice for each online device whose battery has just
     /// come to need attention, as [`LowBatteryWatch::take_reading`] decides
     /// under the user's settings. An offline device's reading is only its last

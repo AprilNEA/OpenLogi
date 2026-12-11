@@ -21,10 +21,10 @@ use openlogi_ipc::client::ProtocolSkew;
 use openlogi_ipc::{
     ActionFeedbackObservation, ActionRingCommandError, ActionRingInvocation, Agent, AgentStatus,
     BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
-    FlowPairingCommandError, FlowStatus, ForegroundApps, Generation, Identity, InventoryHealth,
-    LockKeyObservation, MonitorEvent, NoticeObservation, Observation, PROTOCOL_VERSION,
-    PairingCommandError, PairingFailure, PairingPhase, PairingUpdate, RingObservation, SavedConfig,
-    SavedConfigVerdict,
+    FlowPairingCommandError, FlowStatus, ForegroundApps, Generation, GestureHintObservation,
+    Identity, InventoryHealth, LockKeyObservation, MonitorEvent, NoticeObservation, Observation,
+    PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingPhase, PairingUpdate,
+    RingObservation, SavedConfig, SavedConfigVerdict,
 };
 use tarpc::client::RpcError;
 use tarpc::context::Context as TarpcContext;
@@ -490,6 +490,14 @@ impl Agent for TestAgent {
         _since: Generation,
     ) -> ActionFeedbackObservation {
         unreachable!("profile capture must not inspect the overlay's action feedback")
+    }
+
+    async fn observe_gesture_hint(
+        self,
+        _: TarpcContext,
+        _since: Generation,
+    ) -> GestureHintObservation {
+        unreachable!("profile capture must not inspect the overlay's gesture hint")
     }
 
     async fn read_force_sensing(

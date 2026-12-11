@@ -34,8 +34,8 @@ use tarpc::context::{self, Context};
 
 use crate::{
     ActionFeedbackObservation, AgentClient, BacklightObservation, ClientKind, Generation,
-    LockKeyObservation, NoticeObservation, OBSERVE_HOLD, Observation, PROTOCOL_VERSION,
-    RingObservation, transport,
+    GestureHintObservation, LockKeyObservation, NoticeObservation, OBSERVE_HOLD, Observation,
+    PROTOCOL_VERSION, RingObservation, transport,
 };
 
 /// Why a client could not be established.
@@ -228,6 +228,12 @@ impl Stamped for NoticeObservation {
     }
 }
 
+impl Stamped for GestureHintObservation {
+    fn generation(&self) -> Generation {
+        self.generation
+    }
+}
+
 impl Stamped for ActionFeedbackObservation {
     fn generation(&self) -> Generation {
         self.generation
@@ -379,6 +385,17 @@ impl Observer<ActionFeedbackObservation> {
                     .observe_action_feedback(observe_context(), since)
                     .await
             })
+        })
+    }
+}
+
+impl Observer<GestureHintObservation> {
+    /// Observe the gesture hint over `client`.
+    #[must_use]
+    pub fn gesture_hint(client: AgentClient) -> Self {
+        Self::new(client, |client, since| {
+            let client = client.clone();
+            Box::pin(async move { client.observe_gesture_hint(observe_context(), since).await })
         })
     }
 }

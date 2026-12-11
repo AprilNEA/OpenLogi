@@ -18,7 +18,7 @@ use openlogi_ui::color::{self, neutral};
 use tokio::sync::mpsc;
 use tracing::warn;
 
-use crate::platform::PointerPlacement;
+use crate::platform::{PointerAnchor, PointerPlacement};
 use crate::windowing;
 
 /// Wide enough for a 64-character name to read before it truncates.
@@ -151,13 +151,14 @@ pub(crate) fn present(cx: &mut App, shown: Option<ActionRingPresentation>) {
         return;
     }
     let size = Size::new(px(WIDTH), px(HEIGHT));
-    let mut placement = match PointerPlacement::capture(cx, size, window_options()) {
-        Ok(placement) => placement,
-        Err(error) => {
-            warn!(%error, "could not locate the pointer for the action indicator");
-            return;
-        }
-    };
+    let mut placement =
+        match PointerPlacement::capture(cx, size, PointerAnchor::Above, window_options()) {
+            Ok(placement) => placement,
+            Err(error) => {
+                warn!(%error, "could not locate the pointer for the action indicator");
+                return;
+            }
+        };
     let mut opened = None;
     for options in placement.openings() {
         let shown = shown.clone();

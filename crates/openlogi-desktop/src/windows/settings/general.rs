@@ -15,7 +15,8 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::setting::NumberFieldOptions;
 use openlogi_core::config::{
-    ACTION_FEEDBACK_MAX_MS, ACTION_FEEDBACK_MIN_MS, ActionFeedbackDuration, MouseProfileTarget,
+    ACTION_FEEDBACK_MAX_MS, ACTION_FEEDBACK_MIN_MS, ActionFeedbackDuration,
+    GESTURE_HINT_MAX_DELAY_MS, GESTURE_HINT_MIN_DELAY_MS, GestureHintDelay, MouseProfileTarget,
 };
 
 use crate::features::pointer::momentum::MomentumPanel;
@@ -101,7 +102,9 @@ pub(super) fn general_page(
         .item(low_battery_notifications_item())
         .item(lock_key_notifications_item())
         .item(action_feedback_item())
-        .item(action_feedback_duration_item());
+        .item(action_feedback_duration_item())
+        .item(gesture_hint_item())
+        .item(gesture_hint_delay_item());
 
     // Momentum scrolling's app-wide default. A mouse can set its own on its
     // Pointer tab; the card counts those.
@@ -277,6 +280,70 @@ fn feedback_duration(millis: f64) -> ActionFeedbackDuration {
     ActionFeedbackDuration::try_new(clamped as u16).unwrap_or_default()
 }
 
+/// The switch for the overlay's gesture hint.
+fn gesture_hint_item() -> SettingItem {
+    SettingItem::new(
+        tr!("app.gesture_hint"),
+        SettingField::switch(
+            |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().gesture_hint),
+            |enabled, cx| {
+                AppState::apply(cx, |state| state.commit_gesture_hint(enabled));
+            },
+        ),
+    )
+    .description(tr!("app.gesture_hint_description"))
+}
+
+/// How long a gesture button is held before its hint shows, typed in
+/// milliseconds.
+fn gesture_hint_delay_item() -> SettingItem {
+    SettingItem::new(
+        tr!("app.gesture_hint_delay"),
+        SettingField::number_input(
+            NumberFieldOptions {
+                min: f64::from(GESTURE_HINT_MIN_DELAY_MS),
+                max: f64::from(GESTURE_HINT_MAX_DELAY_MS),
+                step: 50.0,
+            },
+            |cx| {
+                f64::from(
+                    AppState::try_read(cx)
+                        .map_or(GestureHintDelay::DEFAULT, |s| {
+                            s.app_settings().gesture_hint_delay
+                        })
+                        .into_inner(),
+                )
+            },
+            |millis, cx| {
+                let delay = gesture_hint_delay(millis);
+                AppState::apply(cx, |state| state.commit_gesture_hint_delay(delay));
+            },
+        ),
+    )
+    .description(tr!(
+        "app.gesture_hint_delay_description",
+        max => GESTURE_HINT_MAX_DELAY_MS.to_string()
+    ))
+}
+
+/// The delay typed into the field, rounded to whole milliseconds and kept
+/// within what the hint allows.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped into the u16 delay range before the cast"
+)]
+fn gesture_hint_delay(millis: f64) -> GestureHintDelay {
+    if millis.is_nan() {
+        return GestureHintDelay::DEFAULT;
+    }
+    let clamped = millis.round().clamp(
+        f64::from(GESTURE_HINT_MIN_DELAY_MS),
+        f64::from(GESTURE_HINT_MAX_DELAY_MS),
+    );
+    GestureHintDelay::try_new(clamped as u16).unwrap_or_default()
+}
+
 /// A sensitivity slider laid out as the device pages lay theirs out — label
 /// and value on one line, the slider across the row — with "Default" beside
 /// the value while it rests there, in the kit items' type step so it matches
@@ -362,6 +429,17 @@ mod tests {
         AppContext as _, Bounds, Modifiers, TestAppContext, VisualTestContext, point, px, size,
     };
     use openlogi_core::config::{Config, UiScale};
+
+    #[test]
+    fn a_typed_gesture_hint_delay_is_rounded_and_kept_in_range() {
+        assert_eq!(gesture_hint_delay(149.6).into_inner(), 150);
+        assert_eq!(gesture_hint_delay(-5.0).into_inner(), 0);
+        assert_eq!(
+            gesture_hint_delay(1e9).into_inner(),
+            GESTURE_HINT_MAX_DELAY_MS
+        );
+        assert_eq!(gesture_hint_delay(f64::NAN), GestureHintDelay::DEFAULT);
+    }
 
     #[test]
     fn a_typed_duration_is_rounded_and_kept_in_range() {

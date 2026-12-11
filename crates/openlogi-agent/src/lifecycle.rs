@@ -383,6 +383,16 @@ impl Armed {
                             .await
                             .announce_action(&action, device_key.as_deref());
                     }
+                    ActionRequest::GestureHoldStarted { hold, gestures } => {
+                        running
+                            .orchestrator
+                            .lock()
+                            .await
+                            .start_gesture_hint(hold, &gestures);
+                    }
+                    ActionRequest::GestureHoldEnded { hold } => {
+                        running.orchestrator.lock().await.end_gesture_hint(hold);
+                    }
                 },
                 Ok(()) = ring.changed() => {
                     running.apply_held_pointer().await;

@@ -2,11 +2,13 @@
 
 mod wheel;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU8;
 use std::time::Instant;
 
-use openlogi_core::binding::{Action, Binding, ButtonId, HeldWheel, default_binding};
+use openlogi_core::binding::{
+    Action, Binding, ButtonId, GestureDirection, HeldWheel, default_binding,
+};
 use openlogi_core::config::ThumbwheelSensitivity;
 use openlogi_core::scroll::ScrollDelta;
 use openlogi_hid::CapturedInput;
@@ -17,7 +19,7 @@ use self::wheel::{ScrollScale, WheelAccumulators, WheelOutput, WheelRotation};
 use super::GestureOutputs;
 use crate::capture_plan::DispatchPlan;
 use crate::runtime::hook::SharedHookMaps;
-use crate::runtime::{HidppSessionId, PointerPress, PressToken};
+use crate::runtime::{GestureHintLease, HidppSessionId, PointerPress, PressToken};
 
 /// Effective thumb-wheel configuration whose continuity is tied to one
 /// dispatch plan. A binding or sensitivity update clears accumulated state
@@ -80,6 +82,25 @@ impl HeldPresses {
     }
 }
 
+/// The gesture hint of each held gesture source. Removing a lease ends its
+/// hint: with the hold, on the first swipe that commits, or with the session.
+#[derive(Default)]
+struct HintedHolds(HashMap<(HidppSessionId, ButtonId), GestureHintLease>);
+
+impl HintedHolds {
+    fn start(&mut self, session: &HidppSessionId, button: ButtonId, lease: GestureHintLease) {
+        self.0.insert((session.clone(), button), lease);
+    }
+
+    fn end(&mut self, session: &HidppSessionId, button: ButtonId) {
+        self.0.remove(&(session.clone(), button));
+    }
+
+    fn cancel_session(&mut self, session: &HidppSessionId) {
+        self.0.retain(|(candidate, _), _| candidate != session);
+    }
+}
+
 /// Wheel state scoped to exact capture-session incarnations. Keying by session
 /// rather than device prevents a replacement epoch from inheriting progress or
 /// having its state removed by a stale completion from the previous epoch.
@@ -103,6 +124,7 @@ pub(super) struct InputDispatcher {
     outputs: GestureOutputs,
     wheels: SessionWheels,
     held_presses: HeldPresses,
+    hinted: HintedHolds,
     shift_held: HeldShift,
 }
 
@@ -114,6 +136,7 @@ impl InputDispatcher {
             outputs,
             wheels: SessionWheels::default(),
             held_presses: HeldPresses::default(),
+            hinted: HintedHolds::default(),
             shift_held: HeldShift::default(),
         }
     }
@@ -129,6 +152,7 @@ impl InputDispatcher {
         self.outputs.cancel_session(session);
         self.wheels.cancel_session(session);
         self.held_presses.cancel_session(session);
+        self.hinted.cancel_session(session);
         self.shift_held.0.remove(session);
         self.publish_shift(session);
     }
@@ -206,15 +230,14 @@ impl InputDispatcher {
         let key = session.device_key();
         match input {
             CapturedInput::Gesture(button, direction) => {
+                // A swipe that runs ends the hint: what it ran is what shows
+                // next.
+                self.hinted.end(session, button);
                 let Some(press) = self.held_presses.get(session, button) else {
                     debug!(key, %button, ?direction, "gesture from a canceled button lifecycle — ignored");
                     return;
                 };
-                if let Some(action) = plan
-                    .gesture_bindings
-                    .get(&button)
-                    .or_else(|| plan.side_gesture_bindings.get(&button))
-                    .and_then(|map| map.get(&direction))
+                if let Some(action) = gesture_map(plan, button).and_then(|map| map.get(&direction))
                 {
                     debug!(key, %button, ?direction, action = %action.label(), "gesture → action");
                     if !self
@@ -248,12 +271,21 @@ impl InputDispatcher {
                     .outputs
                     .actions
                     .try_hidpp_button_down(session, button, binding, pointer);
+                let admitted = press.is_some();
                 if tracks_hold {
                     if let Some(press) = press {
                         self.held_presses.start(session, button, press);
                     } else {
                         self.held_presses.end(session, button);
                     }
+                }
+                self.hinted.end(session, button);
+                if is_gesture
+                    && admitted
+                    && let Some(lease) = gesture_map(plan, button)
+                        .and_then(|gestures| self.outputs.actions.start_gesture_hold(gestures))
+                {
+                    self.hinted.start(session, button, lease);
                 }
             }
             CapturedInput::ButtonUp(button) => {
@@ -262,6 +294,7 @@ impl InputDispatcher {
                 }
                 self.outputs.actions.try_hidpp_button_up(session, button);
                 self.held_presses.end(session, button);
+                self.hinted.end(session, button);
             }
             CapturedInput::ButtonPulse(button) => self.dispatch_button_pulse(session, plan, button),
             CapturedInput::Scroll {
@@ -415,6 +448,17 @@ fn main_wheel_scroll(
         -notches
     };
     ScrollDelta::wheel_ticks(0.0, upward)
+}
+
+/// The gesture map `button` dispatches through on `plan`: a HID++ gesture
+/// source's own, else a side button's in gesture mode.
+fn gesture_map(
+    plan: &DispatchPlan,
+    button: ButtonId,
+) -> Option<&BTreeMap<GestureDirection, Action>> {
+    plan.gesture_bindings
+        .get(&button)
+        .or_else(|| plan.side_gesture_bindings.get(&button))
 }
 
 /// G-Shift buttons held per session; the layer stays on until all are released.
