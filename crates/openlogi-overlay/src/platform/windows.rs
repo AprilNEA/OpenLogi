@@ -22,6 +22,9 @@ pub(crate) struct RingPlacement {
     dpi: u32,
     /// The ring window's side, in logical pixels.
     edge: Pixels,
+    /// From the ring's outer edge to the window's edge: room for a hovered
+    /// slot's label, which may leave the monitor.
+    margin: Pixels,
 }
 
 impl RingPlacement {
@@ -59,17 +62,23 @@ impl RingPlacement {
         reason = "a ring window of a few hundred DIP scaled by a native display DPI fits in screen-sized i32 pixels"
     )]
     fn bounds(&self, dpi: u32) -> Bounds<DevicePixels> {
-        let edge =
-            DevicePixels((f64::from(self.edge.as_f32()) * f64::from(dpi) / 96.0).round() as i32);
+        let scaled = |logical: Pixels| {
+            DevicePixels((f64::from(logical.as_f32()) * f64::from(dpi) / 96.0).round() as i32)
+        };
+        let edge = scaled(self.edge);
+        let margin = scaled(self.margin);
         let half = DevicePixels(edge.0 / 2);
         let desired = self.cursor - point(half, half);
-        // If the display is smaller than the ring, anchor to its top-left
-        // rather than inverting the clamp range or changing the ring's scale.
+        // The ring itself stays on the monitor; only a hovered slot's label may
+        // leave it. If the display is smaller than the ring, anchor to its
+        // top-left rather than inverting the clamp range or changing the ring's
+        // scale.
+        let origin = self.display.origin - point(margin, margin);
         let max = point(
-            (self.display.right() - edge).max(self.display.left()),
-            (self.display.bottom() - edge).max(self.display.top()),
+            (self.display.right() - edge + margin).max(origin.x),
+            (self.display.bottom() - edge + margin).max(origin.y),
         );
-        Bounds::new(desired.clamp(&self.display.origin, &max), size(edge, edge))
+        Bounds::new(desired.clamp(&origin, &max), size(edge, edge))
     }
 }
 
@@ -161,6 +170,8 @@ mod tests {
             ),
             dpi: 96,
             edge: gpui::px(360.0),
+            // The medium ring's label margin: (360 - 2 * (76 + 25)) / 2.
+            margin: gpui::px(79.0),
         }
     }
 
@@ -207,7 +218,9 @@ mod tests {
         );
         assert_bootstrap_on_display(&placement);
         let bounds = placement.bounds(192);
-        assert_eq!(bounds.origin, point(DevicePixels(1920), DevicePixels(440)));
+        // The ring itself lands on the 200% monitor; its label margin may
+        // leave it: 1920 - 158 = 1762.
+        assert_eq!(bounds.origin, point(DevicePixels(1762), DevicePixels(440)));
         assert_eq!(bounds.size, size(DevicePixels(720), DevicePixels(720)));
     }
 
@@ -254,15 +267,17 @@ mod tests {
 
     #[test]
     fn monitor_seams_and_outer_edges_clamp_on_the_selected_side() {
+        // The ring's outer edge clamps at the seam; its label margin (79
+        // logical px, scaled by the monitor) may cross it.
         for (cursor, rect, dpi, origin) in [
-            ((1919, 600), (0, 0, 1920, 1080), 96, (1560, 420)),
-            ((1920, 600), (1920, 0, 4480, 1440), 192, (1920, 240)),
-            ((4479, 1439), (1920, 0, 4480, 1440), 192, (3760, 720)),
-            ((-1, 600), (-2560, -200, 0, 1240), 144, (-540, 330)),
-            ((0, 600), (0, 0, 1920, 1080), 96, (0, 420)),
-            ((600, -1), (-640, -1440, 1920, 0), 120, (375, -450)),
-            ((600, 0), (0, 0, 1920, 1080), 96, (420, 0)),
-            ((-640, -1440), (-640, -1440, 1920, 0), 120, (-640, -1440)),
+            ((1919, 600), (0, 0, 1920, 1080), 96, (1639, 420)),
+            ((1920, 600), (1920, 0, 4480, 1440), 192, (1762, 240)),
+            ((4479, 1439), (1920, 0, 4480, 1440), 192, (3918, 878)),
+            ((-1, 600), (-2560, -200, 0, 1240), 144, (-421, 330)),
+            ((0, 600), (0, 0, 1920, 1080), 96, (-79, 420)),
+            ((600, -1), (-640, -1440, 1920, 0), 120, (375, -351)),
+            ((600, 0), (0, 0, 1920, 1080), 96, (420, -79)),
+            ((-640, -1440), (-640, -1440, 1920, 0), 120, (-739, -1539)),
         ] {
             let bounds = placement(cursor, rect).bounds(dpi);
             assert_eq!(
@@ -275,7 +290,9 @@ mod tests {
     #[test]
     fn undersized_display_keeps_a_valid_clamp_range() {
         let bounds = placement((-100, -50), (-200, -100, 0, 0)).bounds(192);
-        assert_eq!(bounds.origin, point(DevicePixels(-200), DevicePixels(-100)));
+        // The ring is larger than the display; the widened range still clamps
+        // to its top-left corner rather than inverting.
+        assert_eq!(bounds.origin, point(DevicePixels(-358), DevicePixels(-258)));
         assert_eq!(bounds.size, size(DevicePixels(720), DevicePixels(720)));
     }
 
