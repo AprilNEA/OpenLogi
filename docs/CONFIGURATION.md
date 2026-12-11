@@ -56,10 +56,13 @@ v10 adds the per-device `disabled_keys` policy. Older readers reject a v10
 header before parsing its fields. A v9 file without the policy still loads.
 v11 adds the `[flow]` section. Older readers reject a v11 header before
 parsing its fields. A v10 file without the section loads with Flow disabled.
+v12 lets a `CustomShortcut` carry a name (see [Actions](#actions)). Older
+readers reject a v12 header before parsing its fields. A v11 file loads
+unchanged, since an unnamed shortcut keeps the bare chord string.
 
 ## Shape
 
-`schema_version` is required and currently `11`. `selected_device` is an
+`schema_version` is required and currently `12`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
@@ -635,6 +638,22 @@ single-key) chord syntax below — such as `Cmd+Shift+P`, `Ctrl+Alt+T`,
 for bare modifiers (such as `Ctrl+Shift`) or unrecognised key names and keeps
 the draft open. The Actions Ring editor uses **Add** and leaves invalid input
 unchanged without showing an error.
+
+A custom shortcut may carry a name, shown in place of its chord wherever the
+binding is listed. Write it as a `{ keys, label }` table; a shortcut without a
+name stays a bare chord string:
+
+```toml
+[devices."<physical-key>".bindings.GestureButton]
+Click = { CustomShortcut = { keys = "Alt+Shift+F", label = "Voice input" } }
+Up = { CustomShortcut = "Ctrl+Shift+Space" }
+```
+
+The name is trimmed and must be one line of at most 64 characters; a table
+without `label`, or with any other field, stops the config from loading. In
+the desktop app, the mouse button's **Custom shortcut** editor takes an
+optional **Name** beside the chord when the shortcut is tapped. Held chords
+(`HoldShortcut`, `TapKeyHoldingModifiers`) have no name.
 
 On Linux, `OpenApplication` decides how to run `path` in this order:
 

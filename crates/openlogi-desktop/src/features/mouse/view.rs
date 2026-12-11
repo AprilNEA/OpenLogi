@@ -192,6 +192,7 @@ pub struct MouseModelView {
     mode: EditorMode,
     action_search: Entity<InputState>,
     pub(super) custom_shortcut_input: Entity<InputState>,
+    pub(super) custom_shortcut_label_input: Entity<InputState>,
     pub(super) custom_application_input: Entity<InputState>,
     pub(super) custom_command_input: Entity<InputState>,
     /// The Record button's area; a recording lasts while focus stays in it.
@@ -223,6 +224,19 @@ impl MouseModelView {
                 cx.notify();
             }
         })
+        .detach();
+        let custom_shortcut_label_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr!("action_ring.shortcut_name_optional"))
+        });
+        cx.subscribe(
+            &custom_shortcut_label_input,
+            |view, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    view.edit_picker_drafts(|drafts| drafts.invalid.shortcut = None);
+                    cx.notify();
+                }
+            },
+        )
         .detach();
         let custom_application_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -265,6 +279,7 @@ impl MouseModelView {
             mode: EditorMode::Idle,
             action_search,
             custom_shortcut_input,
+            custom_shortcut_label_input,
             custom_application_input,
             custom_command_input,
             shortcut_record_focus: cx.focus_handle(),
@@ -292,6 +307,7 @@ impl MouseModelView {
         for input in [
             &self.action_search,
             &self.custom_shortcut_input,
+            &self.custom_shortcut_label_input,
             &self.custom_application_input,
             &self.custom_command_input,
         ] {
@@ -380,6 +396,7 @@ impl MouseModelView {
             open: self.mode.tap_disclosed(),
             search: &self.action_search,
             shortcut_input: &self.custom_shortcut_input,
+            shortcut_label_input: &self.custom_shortcut_label_input,
             application_input: &self.custom_application_input,
             command_input: &self.custom_command_input,
             shortcut_mode,
@@ -480,6 +497,12 @@ impl MouseModelView {
         crate::ui::components::localize_placeholder(
             &self.custom_shortcut_input,
             tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"),
+            window,
+            cx,
+        );
+        crate::ui::components::localize_placeholder(
+            &self.custom_shortcut_label_input,
+            tr!("action_ring.shortcut_name_optional"),
             window,
             cx,
         );

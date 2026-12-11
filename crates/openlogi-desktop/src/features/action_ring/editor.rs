@@ -269,7 +269,7 @@ fn shortcut_editor(
                         .on_click(move |_, _, cx| {
                             let shortcut = submit_input.read(cx).value().to_string();
                             if let Ok(combo) = shortcut.parse::<KeyCombo>() {
-                                commit_action(slot, Action::CustomShortcut(combo), cx);
+                                commit_action(slot, Action::CustomShortcut(combo.into()), cx);
                             }
                         }),
                 ),

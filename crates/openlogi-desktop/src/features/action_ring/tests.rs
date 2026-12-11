@@ -11,7 +11,8 @@ use crate::state::Sources;
 /// A ring whose top slot sends `Super+K`, optionally named by the user.
 fn shortcut_layout(label: Option<&str>) -> ActionRingLayout {
     let combo: KeyCombo = "Super+K".parse().expect("a valid chord");
-    let action = RingAction::new(Action::CustomShortcut(combo)).expect("a valid ring action");
+    let action =
+        RingAction::new(Action::CustomShortcut(combo.into())).expect("a valid ring action");
     let mut layout = ActionRingLayout {
         slots: BTreeMap::new(),
     };

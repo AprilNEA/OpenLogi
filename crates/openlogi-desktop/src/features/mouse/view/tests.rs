@@ -583,6 +583,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 open: true,
                 search: &view.action_search,
                 shortcut_input: &view.custom_shortcut_input,
+                shortcut_label_input: &view.custom_shortcut_label_input,
                 application_input: &view.custom_application_input,
                 command_input: &view.custom_command_input,
                 shortcut_mode: ShortcutMode::Tap,

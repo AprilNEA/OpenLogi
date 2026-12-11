@@ -76,8 +76,8 @@ pub(crate) fn text_editor_placeholder(kind: PowerUserKind) -> gpui::SharedString
 
 pub(crate) fn text_editor_seed(action: Option<&Action>, kind: PowerUserKind) -> String {
     match (action, kind) {
-        (Some(Action::CustomShortcut(combo)), PowerUserKind::CustomShortcut) => {
-            combo.rendered_label()
+        (Some(Action::CustomShortcut(shortcut)), PowerUserKind::CustomShortcut) => {
+            shortcut.combo().rendered_label()
         }
         (Some(Action::TypeText(text)), PowerUserKind::TypeText)
         | (Some(Action::RunAppleScript(text)), PowerUserKind::RunAppleScript)
@@ -528,7 +528,7 @@ mod tests {
     fn custom_shortcut_seed_parses_back_to_the_bound_chord() {
         let combo: KeyCombo = "Win+Shift+S".parse().expect("a valid chord");
         let seed = text_editor_seed(
-            Some(&Action::CustomShortcut(combo.clone())),
+            Some(&Action::CustomShortcut(combo.clone().into())),
             PowerUserKind::CustomShortcut,
         );
         assert_eq!(seed.parse::<KeyCombo>(), Ok(combo));

@@ -119,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 46);
+    assert_eq!(PROTOCOL_VERSION, 47);
 }
 
 #[test]
@@ -498,6 +498,21 @@ fn key_combo_modifier_bits() {
     assert_wire(&combo("Super+L"), "100f");
     assert_wire(&combo("Insert"), "0049");
     assert_wire(&combo("PrintScreen"), "0046");
+}
+
+/// A custom shortcut crosses the wire as its variant index, the chord's
+/// modifier bits and key, then its optional name. The name is part of the
+/// payload in both forms, so an unnamed shortcut still carries the `None` tag.
+#[test]
+fn custom_shortcut_payload() {
+    use openlogi_core::binding::{Action, CustomShortcut, ShortcutLabel};
+    let shortcut = |text: &str| text.parse::<CustomShortcut>().expect("valid chord");
+    assert_wire(&Action::CustomShortcut(shortcut("Cmd+L")), "2c010f00");
+    let label = ShortcutLabel::try_new("Lock").expect("valid label");
+    assert_wire(
+        &Action::CustomShortcut(shortcut("Cmd+L").with_label(Some(label))),
+        "2c010f01044c6f636b",
+    );
 }
 
 /// A bare-modifier hold crosses the wire as its variant index and one byte of

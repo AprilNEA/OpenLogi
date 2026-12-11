@@ -417,10 +417,14 @@ mod tests {
         use openlogi_core::binding::ApplicationTarget;
         use openlogi_ui::action_icons::ActionIcons;
 
-        let combo = || "Ctrl+A".parse().expect("Ctrl+A is a valid combo");
+        let combo = || {
+            "Ctrl+A"
+                .parse::<openlogi_core::binding::KeyCombo>()
+                .expect("Ctrl+A is a valid combo")
+        };
         let uncataloged = [
             Action::SetDpiPreset(0),
-            Action::CustomShortcut(combo()),
+            Action::CustomShortcut(combo().into()),
             Action::HoldShortcut(combo()),
             Action::TapKeyHoldingModifiers(combo()),
             Action::HoldModifier("Ctrl".parse().expect("Ctrl is a valid modifier")),

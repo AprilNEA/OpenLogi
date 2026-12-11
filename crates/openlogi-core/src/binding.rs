@@ -15,6 +15,7 @@ mod application_target;
 mod button;
 mod category;
 mod control;
+mod custom_shortcut;
 mod defaults;
 mod effect;
 mod g_keys;
@@ -37,6 +38,9 @@ pub use application_target::{ApplicationTarget, ApplicationTargetError};
 pub use button::{ButtonId, GridKey, GridSlot, KeypadPage, ParseButtonIdError};
 pub use category::Category;
 pub use control::{Cid, KNOWN_CONTROLS, KnownControl, UNKNOWN_CONTROL_TRANSLATION_KEY};
+pub use custom_shortcut::{
+    CustomShortcut, SHORTCUT_LABEL_MAX_CHARS, ShortcutLabel, ShortcutLabelError,
+};
 pub use defaults::{
     default_binding, default_binding_for, default_binding_on, default_gesture_binding,
 };
