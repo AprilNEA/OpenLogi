@@ -47,6 +47,7 @@ impl AppState {
             return events;
         };
         let key = record.persistent_config_key().map(str::to_string);
+        let device_key = record.device_key();
         let target = record.route.clone();
         if let Some(key) = key {
             self.config
@@ -61,7 +62,11 @@ impl AppState {
             debug!("transient device lighting applied without persistence");
         }
         if let Some(route) = target {
-            self.send_ipc(crate::services::ipc::SetLighting { route, lighting });
+            self.send_ipc(crate::services::ipc::SetLighting {
+                route,
+                lighting,
+                key: device_key,
+            });
         }
         events
     }
