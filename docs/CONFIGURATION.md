@@ -139,6 +139,16 @@ optional physical device key.
   one on screen. The state a keyboard reports when it connects is not
   announced. With the setting off the agent shows nothing, and an indicator
   already on screen still closes on its own. Fn Lock is not shown.
+- `action_feedback` (default `true`): when a mouse button or gesture runs an
+  action, the overlay shows what ran in a small pill just above the pointer
+  (below it near the top of the screen). A custom shortcut shows its `label`,
+  else its keys; any other action shows its name. Plain clicks, scrolling,
+  held actions, the Actions Ring and doing nothing show nothing, and neither
+  do keyboard keys. A newer action replaces the one on screen. On Wayland the
+  pill sits at the bottom of the screen, because a client cannot place its
+  own window there.
+- `action_feedback_duration` (default `500`): how long that pill shows, in
+  milliseconds, from `100` to `5000`.
 - `animate_desktop_switch` (default `true`, macOS only): Previous Desktop and
   Next Desktop slide to the neighbouring Space. The agent types the "Move left
   a space" or "Move right a space" shortcut from System Settings → Keyboard →

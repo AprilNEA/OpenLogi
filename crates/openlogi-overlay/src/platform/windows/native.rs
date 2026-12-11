@@ -23,7 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_POPUP, WS_THICKFRAME,
 };
 
-use super::{NoticePlacement, RingPlacement};
+use super::{NoticePlacement, PointerPlacement, RingPlacement};
 
 impl RingPlacement {
     pub(crate) fn capture(_cx: &mut App, edge: Pixels) -> Result<Self> {
@@ -53,6 +53,30 @@ impl NoticePlacement {
             work: sample.work,
             dpi: sample.dpi,
             size,
+        })
+    }
+
+    pub(crate) fn show(self, window: &mut Window) -> Result<()> {
+        place(window, self.display_id, self.display, |dpi| {
+            self.bounds(dpi)
+        })
+    }
+}
+
+impl PointerPlacement {
+    pub(crate) fn capture(
+        _cx: &mut App,
+        size: Size<Pixels>,
+        base: gpui::WindowOptions,
+    ) -> Result<Self> {
+        let sample = sample_monitor()?;
+        Ok(Self {
+            display_id: sample.display_id,
+            cursor: sample.cursor,
+            display: sample.display,
+            dpi: sample.dpi,
+            size,
+            base: Some(base),
         })
     }
 

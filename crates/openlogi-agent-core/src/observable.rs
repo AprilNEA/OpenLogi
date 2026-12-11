@@ -31,6 +31,7 @@ use openlogi_ipc::{
 };
 use tokio::sync::watch;
 
+use crate::action_feedback::ActionFeedbackIndicator;
 use crate::lock_keys::LockKeyIndicator;
 use crate::notices::NoticeBoard;
 
@@ -39,6 +40,7 @@ pub struct ObservableState {
     tx: watch::Sender<Observation>,
     notices: NoticeBoard,
     lock_keys: LockKeyIndicator,
+    action_feedback: ActionFeedbackIndicator,
 }
 
 impl ObservableState {
@@ -88,6 +90,7 @@ impl ObservableState {
             tx,
             notices: NoticeBoard::default(),
             lock_keys: LockKeyIndicator::default(),
+            action_feedback: ActionFeedbackIndicator::default(),
         }
     }
 
@@ -101,6 +104,12 @@ impl ObservableState {
     #[must_use]
     pub fn lock_keys(&self) -> &LockKeyIndicator {
         &self.lock_keys
+    }
+
+    /// The action indicator the overlay shows.
+    #[must_use]
+    pub fn action_feedback(&self) -> &ActionFeedbackIndicator {
+        &self.action_feedback
     }
 
     /// Clone the whole current state.

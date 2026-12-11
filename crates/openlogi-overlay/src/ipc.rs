@@ -18,8 +18,8 @@ use openlogi_core::action_ring::DISPLAY_LIFETIME;
 use openlogi_core::binding::ActionRingSlot;
 use openlogi_ipc::client::{self, ConnectError, Observer, Stamped};
 use openlogi_ipc::{
-    ActionRingInvocation, AgentClient, BacklightObservation, ClientKind, LockKeyObservation,
-    NoticeObservation, RingObservation,
+    ActionFeedbackObservation, ActionRingInvocation, AgentClient, BacklightObservation, ClientKind,
+    LockKeyObservation, NoticeObservation, RingObservation,
 };
 use succession::Standing;
 use tarpc::context;
@@ -64,6 +64,9 @@ pub(crate) struct Handle {
     /// The lock-key change the agent says should be showing, each time that
     /// changes. `None` is no indicator, which is also how one ends.
     pub(crate) lock_keys: mpsc::UnboundedReceiver<LockKeyObservation>,
+    /// The action the agent says should be showing at the pointer, each time
+    /// that changes. `None` is no indicator, which is also how one ends.
+    pub(crate) action_feedback: mpsc::UnboundedReceiver<ActionFeedbackObservation>,
     /// Where the view reports hover, activation, and cancellation.
     pub(crate) commands: mpsc::UnboundedSender<OverlayCommand>,
 }
@@ -75,6 +78,7 @@ pub(crate) fn spawn() -> Handle {
     let (backlight_tx, backlights) = mpsc::unbounded_channel();
     let (notice_tx, notices) = mpsc::unbounded_channel();
     let (lock_key_tx, lock_keys) = mpsc::unbounded_channel();
+    let (action_feedback_tx, action_feedback) = mpsc::unbounded_channel();
     let (commands, mut command_rx) = mpsc::unbounded_channel();
     let started = openlogi_core::worker::spawn("openlogi-overlay-ipc", move |runtime| {
         runtime.block_on(async {
@@ -83,6 +87,7 @@ pub(crate) fn spawn() -> Handle {
             let backlight_link = link.clone();
             let notice_link = link.clone();
             let lock_key_link = link.clone();
+            let action_feedback_link = link.clone();
             tokio::join!(
                 drive_connection(connect, link_tx, disconnect_rx, |because| stand_down(
                     because
@@ -99,6 +104,9 @@ pub(crate) fn spawn() -> Handle {
                 observe(lock_key_link, LOCK_KEYS, |observed| lock_key_tx
                     .send(observed)
                     .is_ok()),
+                observe(action_feedback_link, ACTION_FEEDBACK, |observed| {
+                    action_feedback_tx.send(observed).is_ok()
+                }),
                 send_commands(link, &mut command_rx),
             );
         });
@@ -111,6 +119,7 @@ pub(crate) fn spawn() -> Handle {
         backlights,
         notices,
         lock_keys,
+        action_feedback,
         commands,
     }
 }
@@ -156,6 +165,23 @@ const LOCK_KEYS: Cell<LockKeyObservation> = Cell {
     what: "lock-key",
     lost: Some(no_lock_key),
 };
+
+/// The action indicator, which the agent hides when its time is up.
+const ACTION_FEEDBACK: Cell<ActionFeedbackObservation> = Cell {
+    open: Observer::action_feedback,
+    what: "action indicator",
+    lost: Some(no_action_feedback),
+};
+
+/// The observation that closes the action indicator of an agent that is gone.
+/// The window reads only `shown`.
+const fn no_action_feedback() -> ActionFeedbackObservation {
+    ActionFeedbackObservation {
+        generation: 0,
+        shown: None,
+        language: None,
+    }
+}
 
 /// The observation that closes the indicator when the agent that was driving
 /// it is gone. The generation is meaningless to the window, which only reads

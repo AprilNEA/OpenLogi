@@ -376,6 +376,13 @@ impl Armed {
                             .await
                             .announce_settings_changed(&route);
                     }
+                    ActionRequest::ActionPerformed { action, device_key } => {
+                        running
+                            .orchestrator
+                            .lock()
+                            .await
+                            .announce_action(&action, device_key.as_deref());
+                    }
                 },
                 Ok(()) = ring.changed() => {
                     running.apply_held_pointer().await;

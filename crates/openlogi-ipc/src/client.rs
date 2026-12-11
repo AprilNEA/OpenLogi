@@ -33,8 +33,9 @@ use tarpc::client::{self, RpcError};
 use tarpc::context::{self, Context};
 
 use crate::{
-    AgentClient, BacklightObservation, ClientKind, Generation, LockKeyObservation,
-    NoticeObservation, OBSERVE_HOLD, Observation, PROTOCOL_VERSION, RingObservation, transport,
+    ActionFeedbackObservation, AgentClient, BacklightObservation, ClientKind, Generation,
+    LockKeyObservation, NoticeObservation, OBSERVE_HOLD, Observation, PROTOCOL_VERSION,
+    RingObservation, transport,
 };
 
 /// Why a client could not be established.
@@ -227,6 +228,12 @@ impl Stamped for NoticeObservation {
     }
 }
 
+impl Stamped for ActionFeedbackObservation {
+    fn generation(&self) -> Generation {
+        self.generation
+    }
+}
+
 impl Stamped for LockKeyObservation {
     fn generation(&self) -> Generation {
         self.generation
@@ -357,6 +364,21 @@ impl Observer<LockKeyObservation> {
         Self::new(client, |client, since| {
             let client = client.clone();
             Box::pin(async move { client.observe_lock_keys(observe_context(), since).await })
+        })
+    }
+}
+
+impl Observer<ActionFeedbackObservation> {
+    /// Observe the transient action indicator over `client`.
+    #[must_use]
+    pub fn action_feedback(client: AgentClient) -> Self {
+        Self::new(client, |client, since| {
+            let client = client.clone();
+            Box::pin(async move {
+                client
+                    .observe_action_feedback(observe_context(), since)
+                    .await
+            })
         })
     }
 }

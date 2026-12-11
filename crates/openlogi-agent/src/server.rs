@@ -30,8 +30,8 @@ use openlogi_hid::{
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
-    ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot, AgentStatus,
-    BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
+    ActionFeedbackObservation, ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot,
+    AgentStatus, BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
     FlowPairingCommandError, Generation, Identity, LockKeyObservation, MonitorEvent,
     NoticeObservation, Observation, PROTOCOL_VERSION, PairingCommandError, PairingFailure,
     PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
@@ -470,6 +470,14 @@ impl Agent for AgentServer {
 
     async fn observe_lock_keys(self, _: Context, since: Generation) -> LockKeyObservation {
         self.observable.lock_keys().observe(since).await
+    }
+
+    async fn observe_action_feedback(
+        self,
+        _: Context,
+        since: Generation,
+    ) -> ActionFeedbackObservation {
+        self.observable.action_feedback().observe(since).await
     }
 
     async fn next_pairing(self, _: Context) -> Option<PairingUpdate> {

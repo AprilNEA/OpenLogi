@@ -98,6 +98,15 @@ pub enum ActionRequest {
         /// The mouse written.
         route: DeviceRoute,
     },
+    /// A press ran `action`, for the transient action indicator
+    /// ([`crate::action_feedback`]). Sent only for an action that indicator
+    /// would show; the agent decides whether it does.
+    ActionPerformed {
+        /// What ran.
+        action: Action,
+        /// The pressing device, or `None` for the OS input hook's mouse.
+        device_key: Option<String>,
+    },
 }
 
 /// Application identity captured with a physical press and retained through
@@ -482,6 +491,12 @@ impl ActionExecutor {
         let Some(target) = target.resolve(action) else {
             return;
         };
+        if crate::action_feedback::presentation(action).is_some() {
+            let _ = self.requests.send(ActionRequest::ActionPerformed {
+                action: action.clone(),
+                device_key: device_key.map(str::to_owned),
+            });
+        }
 
         let next = match action {
             Action::CycleDpiPresets => {
@@ -1533,14 +1548,38 @@ mod tests {
     }
 
     /// The next request the executor hands the agent, once a background
-    /// write settled.
+    /// write settled. The action indicator's [`ActionRequest::ActionPerformed`]
+    /// goes out at dispatch, before any write, and is not what these wait for.
     async fn next_request(
         received: &mut tokio::sync::mpsc::UnboundedReceiver<ActionRequest>,
     ) -> ActionRequest {
-        tokio::time::timeout(std::time::Duration::from_secs(5), received.recv())
-            .await
-            .expect("the write settles")
-            .expect("the executor still holds its sender")
+        loop {
+            let request = tokio::time::timeout(std::time::Duration::from_secs(5), received.recv())
+                .await
+                .expect("the write settles")
+                .expect("the executor still holds its sender");
+            if !matches!(request, ActionRequest::ActionPerformed { .. }) {
+                return request;
+            }
+        }
+    }
+
+    /// An action worth showing tells the agent it ran, with the pressing
+    /// device, before anything it writes settles.
+    #[tokio::test]
+    async fn a_dispatched_action_is_announced_for_the_indicator() {
+        let (executor, mut received, _route) =
+            answered_dpi_executor(Some(Dpi::new(400)), || true).await;
+
+        executor.dispatch(&Action::CycleDpiPresets, Some("mouse"));
+
+        assert_eq!(
+            received.recv().await,
+            Some(ActionRequest::ActionPerformed {
+                action: Action::CycleDpiPresets,
+                device_key: Some("mouse".to_owned()),
+            })
+        );
     }
 
     /// The mouse broadcasts nothing for a DPI a preset action writes, so

@@ -8,9 +8,9 @@ mod placement;
 mod windows;
 
 #[cfg(not(target_os = "windows"))]
-pub(crate) use placement::{NoticePlacement, RingPlacement};
+pub(crate) use placement::{NoticePlacement, PointerPlacement, RingPlacement};
 #[cfg(target_os = "windows")]
-pub(crate) use windows::{NoticePlacement, RingPlacement};
+pub(crate) use windows::{NoticePlacement, PointerPlacement, RingPlacement};
 
 #[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};

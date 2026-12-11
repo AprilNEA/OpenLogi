@@ -16,6 +16,7 @@
 // crate this one already depends on for locale negotiation.
 rust_i18n::i18n!("../openlogi-ui/locales", fallback = "en");
 
+mod action_feedback;
 mod backlight;
 mod ipc;
 mod lock_key;
@@ -56,6 +57,7 @@ fn main() -> Result<()> {
         mut backlights,
         mut notices,
         mut lock_keys,
+        action_feedback,
         commands,
     } = ipc::spawn();
 
@@ -118,6 +120,7 @@ fn main() -> Result<()> {
             }
         })
         .detach();
+        action_feedback::follow(cx, action_feedback);
         cx.spawn(async move |cx| {
             while let Some(observed) = invocations.recv().await {
                 // No ring is what a dismissal looks like: close whatever is

@@ -316,6 +316,67 @@ pub struct AppSettings {
     /// Logi Options+; off switches instantly. Only macOS reads it.
     #[serde(default = "default_true")]
     pub animate_desktop_switch: bool,
+    /// Whether the overlay briefly shows, beside the pointer, the action a
+    /// mouse button or gesture just ran: a custom shortcut's name, else its
+    /// chord, else the action's own label. **On by default**, so a map full
+    /// of gestures says what each one did.
+    #[serde(default = "default_true")]
+    pub action_feedback: bool,
+    /// How long that indicator shows, in milliseconds.
+    #[serde(default)]
+    pub action_feedback_duration: ActionFeedbackDuration,
+}
+
+/// Fewest milliseconds the action indicator may show: shorter is a flicker.
+pub const ACTION_FEEDBACK_MIN_MS: u16 = 100;
+/// Most milliseconds the action indicator may show.
+pub const ACTION_FEEDBACK_MAX_MS: u16 = 5000;
+const ACTION_FEEDBACK_DEFAULT_MS: u16 = 500;
+
+/// How long the overlay shows the action a button or gesture ran, in
+/// milliseconds between [`ACTION_FEEDBACK_MIN_MS`] and
+/// [`ACTION_FEEDBACK_MAX_MS`].
+#[nutype(
+    const_fn,
+    validate(
+        greater_or_equal = ACTION_FEEDBACK_MIN_MS,
+        less_or_equal = ACTION_FEEDBACK_MAX_MS
+    ),
+    derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        TryFrom,
+        Into,
+        Display,
+        Serialize,
+        Deserialize
+    )
+)]
+pub struct ActionFeedbackDuration(u16);
+
+impl ActionFeedbackDuration {
+    /// Out-of-the-box duration: half a second.
+    pub const DEFAULT: Self = match Self::try_new(ACTION_FEEDBACK_DEFAULT_MS) {
+        Ok(value) => value,
+        Err(_) => panic!("valid default action feedback duration"),
+    };
+
+    /// The duration as a [`Duration`].
+    #[must_use]
+    pub fn duration(self) -> Duration {
+        Duration::from_millis(u64::from(self.into_inner()))
+    }
+}
+
+impl Default for ActionFeedbackDuration {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 const SENSITIVITY_MIN: u8 = 1;
@@ -523,6 +584,8 @@ impl Default for AppSettings {
             low_battery_notifications: true,
             lock_key_notifications: true,
             animate_desktop_switch: true,
+            action_feedback: true,
+            action_feedback_duration: ActionFeedbackDuration::DEFAULT,
         }
     }
 }

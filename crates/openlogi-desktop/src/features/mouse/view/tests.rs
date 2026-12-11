@@ -226,7 +226,9 @@ fn action_picker_renders_after_opening_through_the_inspector(cx: &mut TestAppCon
 
     click_picker_control(cx, "inspector-current-action");
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.custom_shortcut_input.read(cx).value(), "");
+        // Reopened on the shortcut it just bound, the editor starts from it.
+        let bound = Action::CustomShortcut("Cmd+K".parse().unwrap()).label();
+        assert_eq!(view.custom_shortcut_input.read(cx).value(), bound);
         assert_eq!(view.custom_application_input.read(cx).value(), "");
         assert!(!picker_drafts(view).invalid.application);
     });

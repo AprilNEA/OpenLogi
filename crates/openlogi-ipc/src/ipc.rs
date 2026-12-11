@@ -196,6 +196,9 @@ pub use succession::Identity;
 ///      button or an Actions Ring slot.
 /// v47: `Action::CustomShortcut` carries a `CustomShortcut` (the chord plus
 ///      an optional user-chosen name) instead of a bare `KeyCombo`.
+///      `Agent::observe_action_feedback` and [`ActionFeedbackObservation`]
+///      appended — the transient indicator of the action a button or gesture
+///      just ran.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -884,6 +887,24 @@ pub struct LockKeyObservation {
     pub language: Option<String>,
 }
 
+/// The transient action indicator: what a mouse button or gesture just ran,
+/// or none once the indicator's time is up.
+///
+/// Its own cell, as [`LockKeyObservation`] is. The agent owns how long the
+/// indicator shows, which the user sets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionFeedbackObservation {
+    /// See [`Generation`]. Pass it back to the next
+    /// [`Agent::observe_action_feedback`].
+    pub generation: Generation,
+    /// The action to show, as the Actions Ring presents a slot, or `None` for
+    /// none — which is also how the indicator ends.
+    pub shown: Option<ActionRingPresentation>,
+    /// Configured UI locale, or `None` to follow the overlay host's system
+    /// locale.
+    pub language: Option<String>,
+}
+
 /// A lock key that a keyboard reported turning on or off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockKeyChange {
@@ -1265,4 +1286,8 @@ pub trait Agent {
     /// held trigger cancels instead of choosing the slot last reported by
     /// [`Agent::action_ring_hover`].
     async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
+    /// Long-poll the transient action indicator: answers as soon as it
+    /// differs from generation `since`, or with the unchanged indicator after
+    /// [`OBSERVE_HOLD`].
+    async fn observe_action_feedback(since: Generation) -> ActionFeedbackObservation;
 }

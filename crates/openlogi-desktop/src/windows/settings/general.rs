@@ -13,7 +13,10 @@ use crate::ui::theme::Typography as _;
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::radio::{Radio, RadioGroup};
-use openlogi_core::config::MouseProfileTarget;
+use gpui_kit::component::setting::NumberFieldOptions;
+use openlogi_core::config::{
+    ACTION_FEEDBACK_MAX_MS, ACTION_FEEDBACK_MIN_MS, ActionFeedbackDuration, MouseProfileTarget,
+};
 
 use crate::features::pointer::momentum::MomentumPanel;
 use crate::platform::registration::ServiceStatus;
@@ -96,7 +99,9 @@ pub(super) fn general_page(
 
     let group = group
         .item(low_battery_notifications_item())
-        .item(lock_key_notifications_item());
+        .item(lock_key_notifications_item())
+        .item(action_feedback_item())
+        .item(action_feedback_duration_item());
 
     // Momentum scrolling's app-wide default. A mouse can set its own on its
     // Pointer tab; the card counts those.
@@ -211,6 +216,67 @@ fn lock_key_notifications_item() -> SettingItem {
     })
 }
 
+/// The switch for the overlay's action indicator.
+fn action_feedback_item() -> SettingItem {
+    SettingItem::new(
+        tr!("app.action_feedback"),
+        SettingField::switch(
+            |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().action_feedback),
+            |enabled, cx| {
+                AppState::apply(cx, |state| state.commit_action_feedback(enabled));
+            },
+        ),
+    )
+    .description(tr!("app.action_feedback_description"))
+}
+
+/// How long the action indicator shows, typed in milliseconds.
+fn action_feedback_duration_item() -> SettingItem {
+    SettingItem::new(
+        tr!("app.action_feedback_duration"),
+        SettingField::number_input(
+            NumberFieldOptions {
+                min: f64::from(ACTION_FEEDBACK_MIN_MS),
+                max: f64::from(ACTION_FEEDBACK_MAX_MS),
+                step: 50.0,
+            },
+            |cx| {
+                f64::from(
+                    AppState::try_read(cx)
+                        .map_or(ActionFeedbackDuration::DEFAULT, |s| {
+                            s.app_settings().action_feedback_duration
+                        })
+                        .into_inner(),
+                )
+            },
+            |millis, cx| {
+                let duration = feedback_duration(millis);
+                AppState::apply(cx, |state| state.commit_action_feedback_duration(duration));
+            },
+        ),
+    )
+    .description(tr!(
+        "app.action_feedback_duration_description",
+        min => ACTION_FEEDBACK_MIN_MS.to_string(),
+        max => ACTION_FEEDBACK_MAX_MS.to_string()
+    ))
+}
+
+/// The duration typed into the field, rounded to whole milliseconds and kept
+/// within what the indicator allows.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped into the u16 duration range before the cast"
+)]
+fn feedback_duration(millis: f64) -> ActionFeedbackDuration {
+    let clamped = millis.round().clamp(
+        f64::from(ACTION_FEEDBACK_MIN_MS),
+        f64::from(ACTION_FEEDBACK_MAX_MS),
+    );
+    ActionFeedbackDuration::try_new(clamped as u16).unwrap_or_default()
+}
+
 /// A sensitivity slider laid out as the device pages lay theirs out — label
 /// and value on one line, the slider across the row — with "Default" beside
 /// the value while it rests there, in the kit items' type step so it matches
@@ -296,6 +362,14 @@ mod tests {
         AppContext as _, Bounds, Modifiers, TestAppContext, VisualTestContext, point, px, size,
     };
     use openlogi_core::config::{Config, UiScale};
+
+    #[test]
+    fn a_typed_duration_is_rounded_and_kept_in_range() {
+        assert_eq!(feedback_duration(300.4).into_inner(), 300);
+        assert_eq!(feedback_duration(12.0).into_inner(), ACTION_FEEDBACK_MIN_MS);
+        assert_eq!(feedback_duration(1e9).into_inner(), ACTION_FEEDBACK_MAX_MS);
+        assert_eq!(feedback_duration(f64::NAN), ActionFeedbackDuration::DEFAULT);
+    }
 
     #[gpui::test]
     fn mouse_profile_target_choices_update_state_and_respect_failed_saves(cx: &mut TestAppContext) {

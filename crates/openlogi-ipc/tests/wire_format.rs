@@ -55,15 +55,15 @@ use openlogi_core::hid::{
     SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
 };
 use openlogi_ipc::{
-    ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
-    AgentResponse, AgentSnapshot, AgentStatus, BacklightObservation, ChosenLight, ClientKind,
-    ConfigReloadError, FlowIdentity, FlowLinkState, FlowPairTarget, FlowPairingCommandError,
-    FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus, FlowPlatform,
-    FlowStatus, ForegroundApps, FoundDevice, Identity, InventoryHealth, LockKeyChange,
-    LockKeyObservation, MonitorEvent, Notice, NoticeKind, NoticeObservation, Observation,
-    ObservedLight, PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingPhase,
-    PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, SecureInput,
-    VirtualKeyboardStatus,
+    ActionFeedbackObservation, ActionRingCommandError, ActionRingInvocation,
+    ActionRingPresentation, AgentRequest, AgentResponse, AgentSnapshot, AgentStatus,
+    BacklightObservation, ChosenLight, ClientKind, ConfigReloadError, FlowIdentity, FlowLinkState,
+    FlowPairTarget, FlowPairingCommandError, FlowPairingFailure, FlowPairingPeer, FlowPairingPhase,
+    FlowPeerStatus, FlowPlatform, FlowStatus, ForegroundApps, FoundDevice, Identity,
+    InventoryHealth, LockKeyChange, LockKeyObservation, MonitorEvent, Notice, NoticeKind,
+    NoticeObservation, Observation, ObservedLight, PROTOCOL_VERSION, PairingCommandError,
+    PairingFailure, PairingPhase, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
+    SecureInput, VirtualKeyboardStatus,
 };
 use succession::{Compat, Run};
 
@@ -473,6 +473,33 @@ fn lock_keys() {
             language: None,
         },
         "0301020000",
+    );
+}
+
+/// The overlay long-polls the action indicator by generation; it carries the
+/// action as the Actions Ring presents a slot, and the configured locale.
+#[test]
+fn action_feedback() {
+    assert_wire(&AgentRequest::ObserveActionFeedback { since: 4 }, "3a04");
+    assert_wire(
+        &ActionFeedbackObservation {
+            generation: 2,
+            shown: Some(ActionRingPresentation {
+                label: "Voice input".into(),
+                literal: true,
+                icon: ActionRingIcon::Keyboard,
+            }),
+            language: Some("uk".into()),
+        },
+        "02010b566f69636520696e70757401070102756b",
+    );
+    assert_wire(
+        &ActionFeedbackObservation {
+            generation: 3,
+            shown: None,
+            language: None,
+        },
+        "030000",
     );
 }
 

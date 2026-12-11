@@ -126,6 +126,72 @@ impl NoticePlacement {
     }
 }
 
+/// How far a window placed at the pointer sits from the cursor's hotspot, in
+/// logical pixels: clear of the cursor glyph, close enough to read as its.
+pub(crate) const POINTER_GAP: f32 = 24.0;
+
+/// One native cursor/monitor snapshot for a small window that sits at the
+/// pointer, kept through bootstrap-window creation.
+pub(crate) struct PointerPlacement {
+    display_id: DisplayId,
+    cursor: Point<DevicePixels>,
+    display: Bounds<DevicePixels>,
+    /// The selected monitor's effective DPI, as for the ring.
+    dpi: u32,
+    /// The window's size in logical pixels.
+    size: Size<Pixels>,
+    /// The window's own options, before placement fills its bounds.
+    base: Option<WindowOptions>,
+}
+
+impl PointerPlacement {
+    /// The window, opened as the same 1px bootstrap as the ring.
+    pub(crate) fn openings(&mut self) -> Vec<WindowOptions> {
+        let Some(base) = self.base.take() else {
+            return Vec::new();
+        };
+        vec![WindowOptions {
+            display_id: Some(self.display_id),
+            window_bounds: Some(WindowBounds::Windowed(bootstrap_bounds(
+                self.display,
+                self.dpi,
+            ))),
+            show: true,
+            ..base
+        }]
+    }
+
+    /// Centred above the cursor, or below it when there is no room above,
+    /// and kept on the cursor's monitor.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "indicator dimensions scaled by a native display DPI fit in screen-sized i32 pixels"
+    )]
+    fn bounds(&self, dpi: u32) -> Bounds<DevicePixels> {
+        let scaled = |logical: f32| {
+            DevicePixels((f64::from(logical) * f64::from(dpi) / 96.0).round() as i32)
+        };
+        let width = scaled(self.size.width.as_f32());
+        let height = scaled(self.size.height.as_f32());
+        let gap = scaled(POINTER_GAP);
+        let above = self.cursor.y - gap - height;
+        let top = if above >= self.display.top() {
+            above
+        } else {
+            self.cursor.y + gap
+        };
+        let desired = point(self.cursor.x - DevicePixels(width.0 / 2), top);
+        let max = point(
+            (self.display.right() - width).max(self.display.left()),
+            (self.display.bottom() - height).max(self.display.top()),
+        );
+        Bounds::new(
+            desired.clamp(&self.display.origin, &max),
+            size(width, height),
+        )
+    }
+}
+
 /// The 1px bootstrap at the monitor's centre, in its logical pixels.
 ///
 /// GPUI validates requested bounds by scaling their centre with the requested

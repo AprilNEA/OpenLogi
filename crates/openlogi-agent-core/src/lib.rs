@@ -10,6 +10,7 @@
 //! shared with the GUI live in `openlogi-core` — splitting those out of this
 //! crate is what keeps the GUI from linking `openlogi-hid`/`hidpp`/`async-hid`.
 
+pub mod action_feedback;
 pub mod action_ring;
 pub mod backlight_overlay;
 pub mod capture_plan;

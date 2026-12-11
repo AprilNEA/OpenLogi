@@ -130,6 +130,80 @@ impl NoticePlacement {
     }
 }
 
+/// How far a window placed at the pointer sits from the cursor's hotspot.
+const POINTER_GAP: f32 = 24.0;
+
+/// Captured placement for a small window that sits at the pointer, before it
+/// opens.
+pub(crate) struct PointerPlacement {
+    attempts: Vec<WindowOptions>,
+}
+
+impl PointerPlacement {
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the Windows placement capture is fallible"
+    )]
+    pub(crate) fn capture(
+        cx: &mut gpui::App,
+        size: Size<Pixels>,
+        base: WindowOptions,
+    ) -> anyhow::Result<Self> {
+        let attempts = if on_wayland() {
+            // Wayland lets no client place its own window: the indicator
+            // takes the same screen-edge surface as the other indicators.
+            let plain = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(Point::default(), size))),
+                ..base
+            };
+            super::IndicatorBackend::current().windows(plain)
+        } else {
+            vec![positioned_at_pointer(cx, size, base)]
+        };
+        Ok(Self { attempts })
+    }
+
+    /// Window options to try in order; the first that opens is the window.
+    pub(crate) fn openings(&mut self) -> Vec<WindowOptions> {
+        std::mem::take(&mut self.attempts)
+    }
+
+    #[expect(
+        clippy::unnecessary_wraps,
+        clippy::unused_self,
+        reason = "the Windows implementation consumes the captured geometry and can fail"
+    )]
+    pub(crate) fn show(self, _window: &mut gpui::Window) -> anyhow::Result<()> {
+        super::configure_windows();
+        Ok(())
+    }
+}
+
+/// `size` centred above the cursor, or below it when there is no room above,
+/// kept on the cursor's display.
+fn positioned_at_pointer(cx: &gpui::App, size: Size<Pixels>, base: WindowOptions) -> WindowOptions {
+    let screen = cursor_screen(cx);
+    let area = screen.usable.or(screen.bounds);
+    let origin = screen.cursor.map_or_else(
+        || area.map_or_else(Point::default, |area| bottom_centre(area, size)),
+        |cursor| {
+            let gap = px(POINTER_GAP);
+            let above = cursor.y - gap - size.height;
+            let top = match area {
+                Some(area) if above < area.origin.y => cursor.y + gap,
+                _ => above,
+            };
+            let desired = point(cursor.x - size.width / 2.0, top);
+            area.map_or(desired, |area| clamp_window_origin(desired, size, area))
+        },
+    );
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size))),
+        display_id: screen.display_id,
+        ..base
+    }
+}
+
 /// The display under the cursor, in the space GPUI positions its windows in.
 struct CursorScreen {
     display_id: Option<DisplayId>,
