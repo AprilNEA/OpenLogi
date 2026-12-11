@@ -244,6 +244,7 @@ impl Request for SetDpi {
 pub struct SetLighting {
     pub route: DeviceRoute,
     pub lighting: Lighting,
+    pub key: DeviceKey,
 }
 
 impl Request for SetLighting {
@@ -466,6 +467,7 @@ impl Request for RenameEasySwitchHost {
 pub struct SetSmartShift {
     pub route: DeviceRoute,
     pub status: SmartShiftStatus,
+    pub key: DeviceKey,
 }
 
 impl Request for SetSmartShift {
@@ -1338,6 +1340,27 @@ commands! {
     StopFlowPairing,
     #[cfg(all(target_os = "macos", debug_assertions))]
     PollEventMonitor,
+}
+
+impl Command {
+    /// Settings writes on resettable devices share the reset's config key,
+    /// even if the device changes routes.
+    pub(super) fn device_write_key(&self) -> Option<&str> {
+        Some(match self {
+            Self::SetDpi(write) => write.key.as_str(),
+            Self::SetLighting(write) => write.key.as_str(),
+            Self::SetSmartShift(write) => write.key.as_str(),
+            Self::SetFnLock(write) => write.key.as_str(),
+            Self::SetReportRate(write) => write.key.as_str(),
+            Self::SetPointerSpeed(write) => write.key.as_str(),
+            Self::SetForceSensing(write) => write.key.as_str(),
+            Self::SetBacklight(write) => write.key.as_str(),
+            Self::RenameEasySwitchHost(write) => write.key.as_str(),
+            Self::SetDisableKeys(write) => write.context.key.as_str(),
+            Self::ApplyDeviceDefaults(reset) => reset.key.as_str(),
+            _ => return None,
+        })
+    }
 }
 
 #[cfg(test)]
