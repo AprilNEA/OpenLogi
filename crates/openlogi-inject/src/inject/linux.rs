@@ -230,24 +230,56 @@ fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
     }
 }
 
-fn dispatch_hyprland_native(action: &Action, native: NativeAction) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HyprlandDispatch {
+    Helper {
+        helper: HelperSpec,
+        fallback: Option<ChordSpec>,
+    },
+    LockScreen,
+    Screenshot,
+    Sleep,
+    Skip,
+}
+
+fn hyprland_dispatch_plan(native: NativeAction) -> HyprlandDispatch {
     match native {
-        NativeAction::MissionControl => {
-            let _ = run_fixed_argv(hyprland_overview_helper(), None);
-        }
-        NativeAction::AppExpose | NativeAction::ShowDesktop => {
-            skip_unsupported_native(action);
-        }
+        NativeAction::MissionControl => HyprlandDispatch::Helper {
+            helper: hyprland_overview_helper(),
+            fallback: None,
+        },
+        NativeAction::AppExpose | NativeAction::ShowDesktop => HyprlandDispatch::Skip,
         NativeAction::LaunchpadShow | NativeAction::PreviousDesktop | NativeAction::NextDesktop => {
-            if let Some((helper, fallback)) = hyprland_helper(native) {
-                run_helper_or_chord(helper, fallback);
+            match hyprland_helper(native) {
+                Some((helper, fallback)) => HyprlandDispatch::Helper {
+                    helper,
+                    fallback: Some(fallback),
+                },
+                None => HyprlandDispatch::Skip,
             }
         }
-        NativeAction::LockScreen => lock_screen_hyprland(),
-        NativeAction::Screenshot | NativeAction::CaptureRegion => {
-            press_key(&[], KeyCode::KEY_SYSRQ);
+        NativeAction::LockScreen => HyprlandDispatch::LockScreen,
+        NativeAction::Screenshot | NativeAction::CaptureRegion => HyprlandDispatch::Screenshot,
+        NativeAction::Sleep => HyprlandDispatch::Sleep,
+    }
+}
+
+fn dispatch_hyprland_native(action: &Action, native: NativeAction) {
+    match hyprland_dispatch_plan(native) {
+        HyprlandDispatch::Helper {
+            helper,
+            fallback: Some(fallback),
+        } => run_helper_or_chord(helper, fallback),
+        HyprlandDispatch::Helper {
+            helper,
+            fallback: None,
+        } => {
+            let _ = run_fixed_argv(helper, None);
         }
-        NativeAction::Sleep => sleep_system(),
+        HyprlandDispatch::LockScreen => lock_screen_hyprland(),
+        HyprlandDispatch::Screenshot => press_key(&[], KeyCode::KEY_SYSRQ),
+        HyprlandDispatch::Sleep => sleep_system(),
+        HyprlandDispatch::Skip => skip_unsupported_native(action),
     }
 }
 
@@ -370,6 +402,16 @@ fn run_helper_or_chord(helper: HelperSpec, fallback: ChordSpec) {
     press_key(fallback.modifiers, fallback.key);
 }
 
+fn maybe_press_fallback(
+    succeeded: bool,
+    fallback: Option<ChordSpec>,
+    press: impl FnOnce(ChordSpec),
+) {
+    if !succeeded && let Some(fallback) = fallback {
+        press(fallback);
+    }
+}
+
 /// Spawn one allowlisted absolute helper. Never searches `PATH` and never
 /// shells out through `/bin/sh -c` (that path is only for user
 /// `RunShellCommand`). A concurrent request falls back (or skips when no chord
@@ -392,11 +434,10 @@ fn run_fixed_argv(helper: HelperSpec, fallback: Option<ChordSpec>) -> bool {
     match Command::new(&path).args(helper.args).spawn() {
         Ok(child) => {
             std::thread::spawn(move || {
-                if !wait_with_retry(child, &path, helper.retry_args)
-                    && let Some(fallback) = fallback
-                {
-                    press_key(fallback.modifiers, fallback.key);
-                }
+                let succeeded = wait_with_retry(child, &path, helper.retry_args);
+                maybe_press_fallback(succeeded, fallback, |fb| {
+                    press_key(fb.modifiers, fb.key);
+                });
                 HELPER_IN_FLIGHT.store(false, Ordering::Release);
             });
             true
@@ -1735,12 +1776,13 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::{
-        HELPER_PREFIXES, KEY_CAPABILITIES, Launch, MediaQueue, MprisBus, ScrollOutput, Spawn,
-        action_scroll, capture_region_mods, classify, combo, desktop_switch_mods, find_entry_in,
-        generic_linux_lock_fallback_chord, hid_usage_to_linux, hyprland_helper,
-        hyprland_lock_fallback_chord, hyprland_lock_helper, hyprland_overview_helper,
-        hyprland_session_from_signature, is_executable, key_ev, key_phase_events,
-        launch_entry_with, launch_program, modifiers_to_keycodes, on_path, pick_player, rel_ev,
+        ChordSpec, HELPER_PREFIXES, HyprlandDispatch, KEY_CAPABILITIES, Launch, MediaQueue,
+        MprisBus, ScrollOutput, Spawn, action_scroll, capture_region_mods, classify, combo,
+        desktop_switch_mods, find_entry_in, generic_linux_lock_fallback_chord, hid_usage_to_linux,
+        hyprland_dispatch_plan, hyprland_helper, hyprland_lock_fallback_chord,
+        hyprland_lock_helper, hyprland_overview_helper, hyprland_session_from_signature,
+        is_executable, key_ev, key_phase_events, launch_entry_with, launch_program,
+        maybe_press_fallback, modifiers_to_keycodes, on_path, pick_player, rel_ev,
         resolve_allowlisted_under, scroll_events, spawn_first, syn, try_mpris_command,
         unheld_modifiers, wait_with_retry,
     };
@@ -2488,6 +2530,38 @@ printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
                 ][..]
             )
         );
+        assert_eq!(
+            hyprland_dispatch_plan(NativeAction::MissionControl),
+            HyprlandDispatch::Helper {
+                helper,
+                fallback: None,
+            }
+        );
+        assert_eq!(
+            hyprland_dispatch_plan(NativeAction::AppExpose),
+            HyprlandDispatch::Skip
+        );
+        assert_eq!(
+            hyprland_dispatch_plan(NativeAction::ShowDesktop),
+            HyprlandDispatch::Skip
+        );
+    }
+
+    #[test]
+    fn helper_fallback_chord_fires_only_on_failure_when_configured() {
+        let chord = ChordSpec {
+            modifiers: &[KeyCode::KEY_LEFTMETA],
+            key: KeyCode::KEY_TAB,
+        };
+        let mut emitted = Vec::new();
+        maybe_press_fallback(false, None, |fb| emitted.push(fb));
+        assert!(emitted.is_empty(), "None fallback must emit no keys");
+
+        maybe_press_fallback(true, Some(chord), |fb| emitted.push(fb));
+        assert!(emitted.is_empty(), "successful helper must emit no keys");
+
+        maybe_press_fallback(false, Some(chord), |fb| emitted.push(fb));
+        assert_eq!(emitted, vec![chord]);
     }
 
     #[test]
