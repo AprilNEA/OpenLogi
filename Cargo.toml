@@ -1,5 +1,8 @@
 [workspace]
 resolver = "3"
+# `vendor/` holds patched third-party crates (see `[patch.crates-io]`); they
+# are path dependencies, not members, so workspace lints never apply to them.
+exclude = ["vendor"]
 members = [
     "crates/openlogi",
     "crates/openlogi-core",
@@ -113,6 +116,21 @@ gpui-kit = { git = "https://github.com/longbridge/gpui-kit", tag = "v0.8.1" }
 
 swr-core = "0.1"
 swr-gpui = { package = "swr-gpui-pre", version = "0.1" }
+
+# gpui-pre-linux 0.3.10 with one guard in `set_size_and_scale`: it skips
+# `wp_viewport.set_destination(0, 0)`, a protocol error that a fractional
+# scale event sends to a layer surface the compositor has not sized yet, so
+# the Actions Ring never opened at a fractional scale (#1989, #2553).
+#
+# This path patch only matches the workspace's exact `=0.3.10` pins. On any
+# gpui-pre/gpui-pre-platform bump, re-vendor the new release and reapply the
+# guard, or hold the bump; a registry-only bump makes Cargo ignore this patch
+# (with only a warning) and silently restores the bug. Remove it entirely once
+# a release carries zed-industries/zed#61368. Latest checked 0.3.16 does not.
+# See vendor/gpui-pre-linux/README.openlogi.md for the removal checklist and
+# alternatives.
+[patch.crates-io]
+gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
 
 [workspace.lints.rust]
 # Denied workspace-wide, but `deny` (not `forbid`) so a crate that genuinely
