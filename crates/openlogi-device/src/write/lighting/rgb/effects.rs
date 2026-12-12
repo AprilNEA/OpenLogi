@@ -186,10 +186,12 @@ fn program_ids(program: LightingEffect) -> (u16, Option<u16>) {
     }
 }
 
-/// Discovered `0x8071` effects ready to draw under software control.
+/// Discovered `0x8071` effects and cluster layout ready to draw under software
+/// control.
 #[derive(Clone, Debug)]
 pub(super) struct EffectPlan {
     effects: Vec<Effect>,
+    clusters: Vec<DiscoveredCluster>,
 }
 
 impl EffectPlan {
@@ -298,7 +300,7 @@ impl EffectPlan {
                 );
             }
         }
-        Ok(Self { effects })
+        Ok(Self { effects, clusters })
     }
 
     /// Write every resolved effect volatilely at full power.
@@ -325,6 +327,24 @@ impl EffectPlan {
             }
         }
         scope.check()
+    }
+
+    /// Resolve the `Off` (`0x0000`) effect index for every discovered cluster.
+    pub(super) async fn resolve_off(
+        &self,
+        feature: &RgbEffectsFeature,
+        scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
+    ) -> Result<Vec<(u8, u8)>, WriteError> {
+        let mut off = Vec::with_capacity(self.clusters.len());
+        for &cluster in &self.clusters {
+            let index = find_effect(feature, cluster.index, cluster.effects_number, OFF, scope)
+                .await?
+                .ok_or_else(|| WriteError::LightUnsupported {
+                    control: format!("effect {OFF:#04x} on cluster {:#04x}", cluster.index),
+                })?;
+            off.push((cluster.index, index));
+        }
+        Ok(off)
     }
 }
 
