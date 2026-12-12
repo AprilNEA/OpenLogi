@@ -1,0 +1,11 @@
+id: switch-scan-owner
+language: rust
+severity: error
+message: SwitchScan::animation owns decoding of the switch-scan completion report.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-hidpp/src/feature/switch_swapability.rs
+rule:
+  kind: binary_expression
+  regex: '==\s*\[2,\s*0,\s*(0x80|128)\]'
