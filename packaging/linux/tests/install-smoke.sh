@@ -341,8 +341,8 @@ cp "${REPO_ROOT}/packaging/linux/udev/70-openlogi.rules" \
   "${SOURCE_REPO}/packaging/linux/udev/70-openlogi.rules"
 cp "${REPO_ROOT}/packaging/linux/systemd/openlogi-agent.service" \
   "${SOURCE_REPO}/packaging/linux/systemd/openlogi-agent.service"
-cp "${REPO_ROOT}/packaging/linux/desktop/openlogi.desktop" \
-  "${SOURCE_REPO}/packaging/linux/desktop/openlogi.desktop"
+cp "${REPO_ROOT}/packaging/linux/desktop/org.openlogi.openlogi.desktop" \
+  "${SOURCE_REPO}/packaging/linux/desktop/org.openlogi.openlogi.desktop"
 : >"${SOURCE_REPO}/design/icon/openlogi.png"
 for binary in openlogi openlogi-desktop openlogi-overlay openlogi-agent; do
   printf '#!/bin/sh\n' >"${SOURCE_REPO}/target/release/${binary}"
@@ -357,7 +357,7 @@ for binary in openlogi openlogi-desktop openlogi-overlay openlogi-agent; do
 done
 assert_contains "$MOCK_LOG" '/etc/udev/rules.d/70-openlogi.rules'
 assert_contains "$MOCK_LOG" '/usr/lib/systemd/user/openlogi-agent.service'
-assert_contains "$MOCK_LOG" '/usr/share/applications/openlogi.desktop'
+assert_contains "$MOCK_LOG" '/usr/share/applications/org.openlogi.openlogi.desktop'
 assert_contains "$MOCK_LOG" '/usr/share/icons/hicolor/1024x1024/apps/openlogi.png'
 assert_contains "$MOCK_SERVICE_CAPTURE" "ExecStart=${SOURCE_PREFIX}/bin/openlogi-agent"
 assert_contains "$MOCK_LOG" 'systemctl --user enable --now openlogi-agent.service'

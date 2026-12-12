@@ -401,7 +401,7 @@ install_source() {
   done
   [ -f "${SCRIPT_DIR}/udev/70-openlogi.rules" ] || die "repository udev rules are missing"
   [ -f "${SCRIPT_DIR}/systemd/openlogi-agent.service" ] || die "repository systemd unit is missing"
-  [ -f "${SCRIPT_DIR}/desktop/openlogi.desktop" ] || die "repository desktop entry is missing"
+  [ -f "${SCRIPT_DIR}/desktop/org.openlogi.openlogi.desktop" ] || die "repository desktop entry is missing"
   [ -f "${REPO_ROOT}/design/icon/openlogi.png" ] || die "repository app icon is missing"
 
   if [ "$PREFIX" = / ]; then
@@ -424,8 +424,13 @@ install_source() {
     /etc/udev/rules.d/70-openlogi.rules
   install_source_file 644 "${TEMP_DIR}/openlogi-agent.service" \
     /usr/lib/systemd/user/openlogi-agent.service
-  install_source_file 644 "${SCRIPT_DIR}/desktop/openlogi.desktop" \
-    /usr/share/applications/openlogi.desktop
+  install_source_file 644 "${SCRIPT_DIR}/desktop/org.openlogi.openlogi.desktop" \
+    /usr/share/applications/org.openlogi.openlogi.desktop
+  # Entries named after the app id (the window's Wayland app_id) replace the
+  # old openlogi.desktop, which would otherwise show a second launcher.
+  if [ -e /usr/share/applications/openlogi.desktop ]; then
+    run_source_privileged rm -f /usr/share/applications/openlogi.desktop
+  fi
   install_source_file 644 "${REPO_ROOT}/design/icon/openlogi.png" \
     /usr/share/icons/hicolor/1024x1024/apps/openlogi.png
   for size in 512 256 128 64 48 32 16; do
