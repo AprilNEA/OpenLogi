@@ -369,6 +369,15 @@ impl DeviceOp {
         Ok(shared)
     }
 
+    /// Whether an operation that ends within `worst_case` once it holds its
+    /// channel finishes inside [`Self::run`]'s deadline, so `run` never
+    /// cancels it midway. The lease and turn waits do not count: the deadline
+    /// starts after them.
+    #[must_use]
+    pub const fn fits_run(worst_case: Duration) -> bool {
+        worst_case.as_nanos() <= WRITE_TIMEOUT.as_nanos()
+    }
+
     /// Lease the receiver, wait for this transport's HID turn, resolve the
     /// authoritative channel, then run `f` against it under `WRITE_TIMEOUT`,
     /// mapping a timeout to [`WriteError::RequestTimedOut`].
