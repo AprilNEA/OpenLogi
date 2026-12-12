@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
     AppContext as _, AssetSource, Bounds, Modifiers, ScrollDelta, ScrollEvent, TestAppContext,
     point, size,
@@ -1233,4 +1236,155 @@ fn only_a_receiver_error_or_a_timeout_is_explained_by_the_clock() {
         )
         .is_none()
     );
+}
+
+/// Whether all of `bounds` is drawn inside the minimum window.
+fn fits_the_minimum_window(bounds: Bounds<gpui::Pixels>) -> bool {
+    let viewport = Bounds::new(point(px(0.), px(0.)), size(px(520.), px(400.)));
+    viewport.contains(&bounds.origin) && viewport.contains(&bounds.bottom_right())
+}
+
+/// At the window minimum and 125% scale, a timed step keeps its countdown and
+/// Cancel on screen, and a step that ran out keeps its hint and both actions.
+#[gpui::test]
+fn the_timed_steps_fit_the_minimum_window_at_extra_large_scale(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (mut cx, mut commands) = opened_window(cx, None);
+    let bolt = cx
+        .debug_bounds("pairing-receiver-c548-00000000AAAABBBB")
+        .expect("the Bolt receiver is listed");
+    cx.simulate_click(bolt.center(), Modifiers::default());
+    assert_eq!(searched_receiver(&mut commands), Some(0xc548));
+    enlarge(&mut cx);
+
+    let passkeys = [
+        PasskeyMethod::Keyboard("123456".into()),
+        PasskeyMethod::Pointer {
+            passkey: "1001101001".into(),
+            clicks: [Click::Left, Click::Right].repeat(5),
+        },
+    ];
+    for method in passkeys {
+        show_phase(&mut cx, PairingPhase::Passkey(method.clone()));
+        let left = cx
+            .debug_bounds("pairing-time-left")
+            .expect("the passkey step shows its time left");
+        let cancel = cx.debug_bounds("pairing-cancel").expect("Cancel is listed");
+        assert!(
+            fits_the_minimum_window(left) && fits_the_minimum_window(cancel),
+            "{method:?}: time left {left:?} and Cancel {cancel:?} stay in the window"
+        );
+        assert!(
+            left.bottom() <= cancel.top(),
+            "{method:?}: the time left ends above Cancel: {left:?}, {cancel:?}"
+        );
+    }
+
+    let timed_steps = [
+        (PairingPhase::Searching, pairing::search_window(), 0x01),
+        (
+            PairingPhase::Passkey(PasskeyMethod::Keyboard("123456".into())),
+            pairing::PASSKEY_WINDOW,
+            0x02,
+        ),
+    ];
+    for (step, window, code) in timed_steps {
+        show_phase(&mut cx, step);
+        cx.executor().advance_clock(window);
+        show_phase(
+            &mut cx,
+            PairingPhase::Failed(PairingFailure::Device { code }),
+        );
+        let hint = cx
+            .debug_bounds("pairing-ran-out")
+            .expect("a step that ran out says so");
+        let change = cx
+            .debug_bounds("pairing-change-receiver")
+            .expect("Change receiver is listed");
+        let retry = cx
+            .debug_bounds("pairing-retry")
+            .expect("Try again is listed");
+        for (name, bounds) in [
+            ("hint", hint),
+            ("Change receiver", change),
+            ("Try again", retry),
+        ] {
+            assert!(
+                fits_the_minimum_window(bounds),
+                "error {code:#04x}: the {name} stays in the window: {bounds:?}"
+            );
+        }
+        assert!(
+            hint.bottom() <= retry.top(),
+            "error {code:#04x}: the hint ends above the actions: {hint:?}, {retry:?}"
+        );
+    }
+}
+
+/// Let `seconds` go by on the app's clock, one at a time. Nothing here draws
+/// the window: a new frame can only come from the countdown's own repaint.
+fn let_pass(cx: &mut gpui::VisualTestContext, seconds: u64) {
+    for _ in 0..seconds {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+}
+
+/// The seconds the next frame shows.
+fn seconds_to_show(cx: &mut gpui::VisualTestContext) -> Option<u64> {
+    cx.update(|_, cx| stage_clock(cx).seconds_left(now(cx)))
+}
+
+/// A frozen countdown would pass every test of the clock alone: the view has
+/// to repaint once a second for as long as a timed step is shown, and stop
+/// when none is.
+#[gpui::test]
+fn the_countdown_repaints_every_second_while_a_step_is_timed(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    cx.update(gpui_kit::init);
+    cx.update(theme::register_builtin_themes);
+    let _commands = cx.update(install_state);
+    cx.update(|cx| apply_state(cx, Some(PairingPhase::Searching)));
+    let (view, cx) = cx.add_window_view(AddDeviceView::new);
+    redraw(cx);
+    let repaints = Rc::new(Cell::new(0_u64));
+    cx.update(|_, cx| {
+        let repaints = repaints.clone();
+        cx.observe(&view, move |_, _| repaints.set(repaints.get() + 1))
+            .detach();
+    });
+    let caption_width = |cx: &mut gpui::VisualTestContext| {
+        cx.debug_bounds("pairing-time-left")
+            .expect("the step shows its time left")
+            .size
+            .width
+    };
+
+    let two_digits = caption_width(cx);
+    let_pass(cx, 20);
+    assert_eq!(repaints.get(), 20, "a search repaints once a second");
+    assert_eq!(seconds_to_show(cx), Some(10));
+    assert_eq!(caption_width(cx), two_digits);
+    let_pass(cx, 1);
+    assert_eq!(seconds_to_show(cx), Some(9));
+    assert!(
+        caption_width(cx) < two_digits,
+        "the frame on screen is the one with a single digit"
+    );
+
+    // The passkey step has no spinner that could repaint it instead.
+    show_phase(
+        cx,
+        PairingPhase::Passkey(PasskeyMethod::Keyboard("123456".into())),
+    );
+    assert_eq!(seconds_to_show(cx), Some(30), "the passkey starts afresh");
+    repaints.set(0);
+    let_pass(cx, 12);
+    assert_eq!(repaints.get(), 12, "the passkey repaints once a second");
+    assert_eq!(seconds_to_show(cx), Some(18));
+
+    show_phase(cx, PairingPhase::Pairing);
+    repaints.set(0);
+    let_pass(cx, 3);
+    assert_eq!(repaints.get(), 0, "nothing repaints an untimed step");
 }

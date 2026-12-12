@@ -162,7 +162,7 @@ impl StageClock {
 /// The one place the pairing step changes, so the receiver's deadline for it
 /// moves with it.
 fn set_ui(cx: &mut App, next: PairingUi) {
-    cx.set_global(stage_clock(cx).advance(&next, Instant::now()));
+    cx.set_global(stage_clock(cx).advance(&next, now(cx)));
     cx.set_global(next);
 }
 
@@ -509,6 +509,12 @@ fn stage_clock(cx: &App) -> StageClock {
     cx.try_global::<StageClock>().copied().unwrap_or_default()
 }
 
+/// The time on the clock that also runs the repaint task, so the seconds
+/// shown and the tick that redraws them cannot drift apart.
+fn now(cx: &App) -> Instant {
+    cx.background_executor().now()
+}
+
 fn current_step(cx: &App) -> Discriminant<PairingUi> {
     std::mem::discriminant(cx.try_global::<PairingUi>().unwrap_or(&PairingUi::Idle))
 }
@@ -633,7 +639,7 @@ fn pairing_body(
 ) -> gpui::Div {
     let col = v_flex().w_full().gap_4();
     let clock = stage_clock(cx);
-    let left = clock.seconds_left(Instant::now());
+    let left = clock.seconds_left(now(cx));
     match state {
         PairingUi::Idle => col,
         PairingUi::Cancelling => col.child(busy_line(tr!("pairing.cancelling"), None, pal)),
