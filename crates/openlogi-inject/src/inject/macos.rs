@@ -46,6 +46,11 @@ mod browser;
 mod dock;
 #[expect(
     unsafe_code,
+    reason = "IOHIDUserDevice creation and report delivery are unsafe IOKit calls"
+)]
+mod hid_user_device;
+#[expect(
+    unsafe_code,
     reason = "Text Input Source Services and UCKeyTranslate have no objc2 bindings"
 )]
 mod keyboard_layout;
@@ -84,6 +89,7 @@ mod virtual_keyboard;
 use app_services::symbol as app_services_symbol;
 pub(super) use browser::ax_browser_navigate;
 use dock::{app_expose, launchpad, mission_control, show_desktop};
+pub(super) use hid_user_device::{HidUserDevice, PRODUCT_ID, VENDOR_ID};
 use keyboard_layout::layout_key;
 use keycode::hid_usage_to_macos;
 pub(super) use keycode::pressed_usage;
