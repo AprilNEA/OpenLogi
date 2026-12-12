@@ -28,6 +28,7 @@ openlogi-device = { path = "../openlogi-device" }
 openlogi-fixture = { workspace = true }
 openlogi-hid = { path = "../openlogi-hid" }
 openlogi-hook = { path = "../openlogi-hook" }
+openlogi-inject = { path = "../openlogi-inject" }
 openlogi-ipc = { path = "../openlogi-ipc" }
 serde_json.workspace = true
 tarpc = { workspace = true }
@@ -59,7 +60,6 @@ objc2-foundation = { workspace = true, features = ["NSString", "NSData", "NSArra
 objc2-io-kit = { workspace = true }
 objc2-security = { workspace = true, features = ["AuthSession"] }
 openlogi-camera = { path = "../openlogi-camera" }
-openlogi-inject = { path = "../openlogi-inject" }
 openlogi-permissions = { path = "../openlogi-permissions" }
 
 [target.'cfg(target_os = "linux")'.dependencies]

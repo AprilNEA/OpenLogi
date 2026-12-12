@@ -46,6 +46,7 @@ use tracing::{debug, info, warn};
 use openlogi_ipc::ClientKind;
 
 use self::transition::{Replacement, WatcherFleet};
+use crate::gamepad::Gamepads;
 use crate::shutdown::{self, ShutdownRequest, ShutdownRequests, ShutdownSignals};
 use crate::startup::{self, Core, InputServices};
 use crate::virtual_keyboard::VirtualKeyboard;
@@ -253,6 +254,8 @@ impl Wanted {
             demand,
         } = core;
         observable.set_virtual_keyboard(virtual_keyboard.status());
+        let mut gamepads = Gamepads::new(ring_haptics.clone());
+        gamepads.sync(&shared.gamepads.borrow());
         // Closing the channel turns post-arming declarations into no-ops in
         // the server's `declare_client` handler.
         drop(demand);
@@ -272,6 +275,7 @@ impl Wanted {
                 capture_mouse_events,
                 held_pointer: None,
                 virtual_keyboard,
+                gamepads,
             },
         }
     }
@@ -309,6 +313,9 @@ struct Running {
     /// `CGEvent`s. The exit path releases it only after the action workers
     /// that press keys stopped.
     virtual_keyboard: VirtualKeyboard,
+    /// The mice's virtual gamepads, present while the config switches them
+    /// on.
+    gamepads: Gamepads,
 }
 
 impl Armed {
@@ -328,6 +335,7 @@ impl Armed {
         running.shared.flow.arm();
         let (mut watchers, inventory_refresh) = startup::spawn_state_watchers(&running.shared);
         let mut ring = running.inputs.ring.subscribe();
+        let mut gamepad_plans = running.shared.gamepads.clone();
 
         info!("openlogi-agent started");
         loop {
@@ -379,6 +387,10 @@ impl Armed {
                 },
                 Ok(()) = ring.changed() => {
                     running.apply_held_pointer().await;
+                }
+                Ok(()) = gamepad_plans.changed() => {
+                    let plans = gamepad_plans.borrow_and_update().clone();
+                    running.gamepads.sync(&plans);
                 }
                 () = running.virtual_keyboard.lost() => {
                     info!("virtual HID keyboard is gone — reporting it unavailable");

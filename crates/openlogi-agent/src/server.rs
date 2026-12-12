@@ -1103,8 +1103,10 @@ impl RingHapticPlayer {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Queue `waveform`, replacing any not-yet-played request.
-    fn play(
+    /// Queue `waveform`, replacing any not-yet-played request. Gamepad
+    /// rumble shares this queue, so a ring buzz and a rumble pulse never
+    /// pile up on one device.
+    pub(crate) fn play(
         &self,
         route: Option<DeviceRoute>,
         waveform: HapticWaveform,
