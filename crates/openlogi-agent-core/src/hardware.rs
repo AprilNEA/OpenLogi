@@ -495,11 +495,7 @@ impl DeviceOp {
             ..
         } = self.access;
         let route = self.route.clone();
-        let (r, g, b) = lighting_rgb(lighting);
-        let write = openlogi_hid::write::LightingWrite {
-            method: openlogi_hid::LightingMethod::Auto,
-            color: openlogi_core::color::Rgb::new(r, g, b),
-        };
+        let lighting = lighting.clone();
         openlogi_hid::lighting::LightingJob::spawn(&self.route, move |cancel| async move {
             let _lease = tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
                 .await
@@ -510,13 +506,13 @@ impl DeviceOp {
                 return Err(WriteError::DeviceNotFound);
             }
             let channel = authoritative_channel(Some(&capture), &registry, &route)?;
-            let lease = write
-                .apply_on(
-                    &channel,
-                    || cancel.is_cancelled(),
-                    || device_io.allows_io() && registry.is_current(&channel),
-                )
-                .await?;
+            let lease = openlogi_hid::write::apply_lighting_on(
+                &channel,
+                &lighting,
+                || cancel.is_cancelled(),
+                || device_io.allows_io() && registry.is_current(&channel),
+            )
+            .await?;
             if let Some(lease) = lease {
                 ticket.record(&route, channel.downgrade(), lease);
             }
@@ -1741,10 +1737,10 @@ pub fn lighting_rgb(lighting: &Lighting) -> (u8, u8, u8) {
     if !lighting.enabled {
         return (0, 0, 0);
     }
-    let (r, g, b) = lighting.color.components();
-    let scale =
-        |c: u8| u8::try_from(u16::from(c) * u16::from(lighting.brightness) / 100).unwrap_or(c);
-    (scale(r), scale(g), scale(b))
+    lighting
+        .color
+        .at_brightness(lighting.brightness)
+        .components()
 }
 
 /// Bound any single HID++ call by [`WRITE_TIMEOUT`] so an asleep / unresponsive
@@ -2811,5 +2807,226 @@ mod tests {
         );
         assert_eq!(first.1.as_deref(), Some("openlogi-hw-write"));
         assert_eq!(second.1.as_deref(), Some("openlogi-hw-write"));
+    }
+
+    /// Extract the `(feature_id -> feature_index)` map recorded in a fixture's
+    /// `feature-table` cassette (replies to `0x0001` `getFeatureID`).
+    fn fixture_feature_indices(
+        cassette: &openlogi_fixture::HidCassette,
+    ) -> std::collections::HashMap<u16, u8> {
+        let mut features = std::collections::HashMap::new();
+        for exchange in &cassette.exchanges {
+            let req = &exchange.request;
+            if let Some(resp) = &exchange.response
+                && req.len() >= 7
+                && resp.len() >= 7
+                && req[2] == 1
+                && (req[3] >> 4) == 1
+            {
+                let index = req[4];
+                let id = u16::from_be_bytes([resp[4], resp[5]]);
+                features.insert(id, index);
+            }
+        }
+        features
+    }
+
+    fn fixture_lighting_responder(
+        features: std::collections::HashMap<u16, u8>,
+        unit: [u8; 4],
+    ) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
+        move |req| {
+            let mut reply = vec![0; 20];
+            reply[..4].copy_from_slice(&req[..4]);
+            reply[0] = 0x11;
+            let idx_0003 = features.get(&0x0003).copied();
+            let idx_8070 = features.get(&0x8070).copied();
+            let idx_8071 = features.get(&0x8071).copied();
+            match (req[2], req[3] >> 4) {
+                (0, 1) => reply[4] = 4,
+                (0, 0) => {
+                    let id = u16::from_be_bytes([req[4], req[5]]);
+                    reply[4] = features.get(&id).copied().unwrap_or(0);
+                }
+                (f, 0) if Some(f) == idx_0003 => {
+                    reply[4] = 1;
+                    reply[5..9].copy_from_slice(&unit);
+                }
+                (f, 0) if Some(f) == idx_8070 => reply[4] = 1,
+                (f, 1) if Some(f) == idx_8070 => {
+                    reply[4] = 0;
+                    reply[5..7].copy_from_slice(&1u16.to_be_bytes());
+                    reply[7] = 2;
+                }
+                (f, 2) if Some(f) == idx_8070 => {
+                    reply[4] = req[4];
+                    reply[5] = req[5];
+                    let id = u16::from(req[5] == 1);
+                    reply[6..8].copy_from_slice(&id.to_be_bytes());
+                }
+                (f, 3) if Some(f) == idx_8070 => {}
+                (f, 0) if Some(f) == idx_8071 => {
+                    reply[4..7].copy_from_slice(&req[4..7]);
+                    match (req[4], req[5]) {
+                        (0xff, 0xff) => reply[6] = 1,
+                        (0, 0xff) => {
+                            reply[6..8].copy_from_slice(&1u16.to_be_bytes());
+                            reply[8] = 2;
+                        }
+                        (0, 0) => reply[6..8].copy_from_slice(&1u16.to_be_bytes()),
+                        (0, 1) => reply[6..8].copy_from_slice(&0x0au16.to_be_bytes()),
+                        _ => return None,
+                    }
+                }
+                (f, 5) if Some(f) == idx_8071 => {
+                    if req[4] == 0 {
+                        reply[4..7].copy_from_slice(&[0, 0x00, 0x00]);
+                    } else {
+                        reply[4..7].copy_from_slice(&req[4..7]);
+                    }
+                }
+                (f, 1) if Some(f) == idx_8071 => {}
+                _ => return None,
+            }
+            Some(reply)
+        }
+    }
+
+    async fn assert_corpus_keyboard_lighting(
+        fixture_id: &str,
+        route: &DeviceRoute,
+        features: &std::collections::HashMap<u16, u8>,
+        unit: [u8; 4],
+        has_8071: bool,
+    ) {
+        use openlogi_core::color::Rgb;
+        use openlogi_core::config::lighting::{LightingEffect, Signature};
+        use openlogi_device::test_support::scripted_shared_channel;
+        use std::num::NonZeroU16;
+
+        let solid = Lighting {
+            enabled: true,
+            color: Rgb::new(0x22, 0x66, 0xaa),
+            brightness: 75,
+            ..Lighting::default()
+        };
+        let (r, g, b) = lighting_rgb(&solid);
+        let (shared_a, handle_a) = scripted_shared_channel(
+            route.clone(),
+            fixture_lighting_responder(features.clone(), unit),
+        )
+        .await;
+        openlogi_hid::write::LightingWrite {
+            method: openlogi_hid::LightingMethod::Auto,
+            color: Rgb::new(r, g, b),
+        }
+        .apply_on(&shared_a, || false, || true)
+        .await
+        .unwrap();
+
+        let (shared_b, handle_b) = scripted_shared_channel(
+            route.clone(),
+            fixture_lighting_responder(features.clone(), unit),
+        )
+        .await;
+        openlogi_hid::write::apply_lighting_on(&shared_b, &solid, || false, || true)
+            .await
+            .unwrap();
+        assert_eq!(
+            handle_b.written_reports(),
+            handle_a.written_reports(),
+            "{fixture_id} default fixed-colour reports must stay byte-identical"
+        );
+
+        let breathing = Lighting {
+            effect: LightingEffect::Breathing {
+                period_ms: NonZeroU16::new(2000).unwrap(),
+            },
+            ..Lighting::default()
+        };
+        let (shared_c, handle_c) = scripted_shared_channel(
+            route.clone(),
+            fixture_lighting_responder(features.clone(), unit),
+        )
+        .await;
+        let res =
+            openlogi_hid::write::apply_lighting_on(&shared_c, &breathing, || false, || true).await;
+        if has_8071 {
+            assert!(res.expect("0x8071 accepts advertised Breathing").is_some());
+            let signature = Lighting {
+                effect: LightingEffect::Signature {
+                    preset: Signature::Pulsar,
+                    color1: None,
+                    color2: None,
+                    period_ms: NonZeroU16::new(3000).unwrap(),
+                },
+                ..Lighting::default()
+            };
+            let (shared_d, handle_d) = scripted_shared_channel(
+                route.clone(),
+                fixture_lighting_responder(features.clone(), unit),
+            )
+            .await;
+            let idx_8071 = features[&0x8071];
+            assert!(matches!(
+                openlogi_hid::write::apply_lighting_on(&shared_d, &signature, || false, || true)
+                    .await,
+                Err(WriteError::LightUnsupported { .. })
+            ));
+            assert!(
+                handle_d
+                    .written_reports()
+                    .iter()
+                    .all(|rep| !(rep[2] == idx_8071 && (rep[3] >> 4) == 5 && rep[4] == 1)),
+                "{fixture_id} must not claim 0x8071 control for an unadvertised effect"
+            );
+        } else {
+            assert_eq!(
+                res,
+                Err(WriteError::FeatureUnsupported {
+                    feature_hex: 0x8071
+                })
+            );
+            assert!(handle_c.written_reports().iter().all(|rep| rep[2] == 0));
+        }
+    }
+
+    #[tokio::test]
+    async fn corpus_gaming_keyboards_keep_byte_identical_fixed_path_and_gate_effects() {
+        let Some(corpus) = openlogi_fixture::fs::repository_corpus().expect("valid corpus") else {
+            return;
+        };
+        let expected_ids = [
+            ("g915-001", true),
+            ("g915-tkl-001", true),
+            ("g815-001", true),
+            ("g512-001", false),
+            ("pro-gaming-keyboard-001", false),
+        ];
+        let mut checked = 0usize;
+        for (fixture_id, has_8071) in expected_ids {
+            let Some(fixture) = corpus.iter().find(|f| f.manifest().id == fixture_id) else {
+                continue;
+            };
+            checked += 1;
+            let inventory = &fixture.profile().inventories[0];
+            let paired = &inventory.paired[0];
+            let route = DeviceRoute::for_slot(inventory, paired.slot).expect("fixture route");
+            assert!(!route.is_g512_x_75(), "{fixture_id} is not a G512 X 75");
+            let table_case = fixture
+                .cassettes()
+                .iter()
+                .find(|case| case.name == "feature-table")
+                .expect("feature-table cassette");
+            let features = fixture_feature_indices(table_case);
+            assert_eq!(features.contains_key(&0x8071), has_8071, "{fixture_id}");
+            let unit = paired.model_info.as_ref().expect("model info").unit_id;
+            assert_corpus_keyboard_lighting(fixture_id, &route, &features, unit, has_8071).await;
+        }
+        assert_eq!(
+            checked,
+            expected_ids.len(),
+            "all five gaming keyboard fixtures checked"
+        );
     }
 }
