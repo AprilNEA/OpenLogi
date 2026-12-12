@@ -297,6 +297,18 @@ impl ActivePress {
         self.behavior.start_action()
     }
 
+    /// Whether `action` is this press's HID++ control's own native click
+    /// ([`ButtonId::is_native_click`]). The OS hook lets such a press through
+    /// untouched, so only a diverted control has the click to reproduce.
+    pub(crate) fn is_native_click(&self, action: &Action) -> bool {
+        match (&self.token.key.source, self.control()) {
+            (ButtonSource::Hidpp(_), PressControl::Button(button)) => {
+                button.is_native_click(action)
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn target(&self) -> ActionDispatchTarget {
         self.target
     }

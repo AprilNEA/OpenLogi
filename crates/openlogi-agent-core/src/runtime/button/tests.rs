@@ -1505,3 +1505,51 @@ fn a_press_says_whether_the_os_hook_captured_it() {
     assert!(!hidpp.captured_by_os_hook());
     assert!(owner.shutdown());
 }
+
+#[test]
+fn a_diverted_press_bound_to_its_own_click_holds_that_button() {
+    let (sent, received) = mpsc::channel();
+    let mut owner = ButtonRuntimeOwner::spawn(move |event| {
+        sent.send(event)
+            .expect("test receiver should stay connected");
+    })
+    .expect("button worker should start");
+    let input = owner.input();
+    let session = HidppSessionId::with_epoch("mouse", 1);
+    for (binding, held) in [
+        (Action::MouseForward, true),
+        (Action::MouseBack, false),
+        (Action::Copy, false),
+    ] {
+        let binding = Binding::Single(binding);
+        input
+            .try_hidpp_down(
+                &session,
+                ButtonId::Forward,
+                Some(&binding),
+                ActionDispatchTarget::Keyboard,
+            )
+            .expect("down should be queued");
+        let ButtonRuntimeEvent::Started(press) = recv_event(&received) else {
+            panic!("the press must start");
+        };
+        let action = press
+            .start_action()
+            .expect("a single binding starts at once");
+        assert_eq!(press.is_native_click(action), held, "{binding:?}");
+        assert!(input.try_hidpp_up(&session, ButtonId::Forward));
+        assert!(matches!(
+            recv_event(&received),
+            ButtonRuntimeEvent::Ended {
+                reason: EndReason::Released,
+                ..
+            }
+        ));
+    }
+    assert!(owner.shutdown());
+
+    assert!(
+        !hook_press(1, ButtonId::Forward).is_native_click(&Action::MouseForward),
+        "the OS hook lets a native click through itself"
+    );
+}
