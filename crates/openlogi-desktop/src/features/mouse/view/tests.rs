@@ -6,7 +6,7 @@ use gpui::{
     actions, size,
 };
 use openlogi_core::binding::default_binding;
-use openlogi_core::config::Config;
+use openlogi_core::config::{Config, ConfigEdit};
 
 use super::ShortcutError::{ShiftedSymbol, Unrecognized};
 use super::*;
@@ -17,6 +17,7 @@ use crate::features::mouse::thumbwheel::ThumbwheelDirection;
 use crate::services::assets::AssetResolver;
 use crate::services::i18n::LOCALE_LOCK;
 use crate::state::Sources;
+use crate::state::tests::reload::{agent_loaded, file_backed_mouse};
 use crate::ui::action::localized_action_label;
 
 fn install_app_state(cx: &mut TestAppContext) {
@@ -1776,6 +1777,63 @@ fn another_profile_closes_the_hold_picker(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     view.read_with(cx, |view, _| assert!(!picker_open(view)));
     assert_eq!(hold_action(cx, ButtonId::Back), Some(Action::Paste));
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_hold_removed_by_another_writer_closes_its_picker(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    let save_hold = |hold| {
+        let mut edit = ConfigEdit::load(&path).unwrap();
+        edit.config_mut().set_long_press(
+            crate::state::tests::KNOWN_MOUSE_KEY,
+            ButtonId::Back,
+            hold,
+        );
+        edit.commit().unwrap()
+    };
+    save_hold(Some(Action::Paste));
+    cx.update(gpui_kit::init);
+    let _receiver = cx.update(|cx| {
+        let (state, receiver) = file_backed_mouse(&path, &AssetResolver::new());
+        let state = cx.new(|_| state);
+        AppState::set_global(state, cx);
+        receiver
+    });
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1000.)));
+    view.update(cx, |view, _| {
+        view.select(MouseControlId::Button(ButtonId::Back));
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "inspector-hold-action");
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.mode.target(), Some(PickerTarget::Hold));
+    });
+
+    let elsewhere = save_hold(None);
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            state
+                .apply_agent_snapshot(&agent_loaded(elsewhere), &AssetResolver::new(), &[])
+                .events
+        });
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert_eq!(hold_action(cx, ButtonId::Back), None);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.mode.target(), None, "no hold is left to pick for");
+    });
+    assert!(
+        cx.debug_bounds("inspector-action-Copy").is_none(),
+        "the action library closes with it"
+    );
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();

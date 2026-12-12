@@ -17,7 +17,7 @@ use gpui_kit::component::{
 };
 use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection};
 
-use super::editor_mode::{EditorMode, PickerDrafts, PickerTarget};
+use super::editor_mode::{EditorMode, PickerDrafts, PickerTarget, Selection};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
 use super::geometry::{
     LABEL_H, LabelDistribution, asset_dimensions_for_png, asset_has_button_labels,
@@ -339,9 +339,7 @@ impl MouseModelView {
     ) {
         if opening {
             let mode = mem::take(&mut self.mode).open_hold_picker(|button| {
-                AppState::try_read(cx).is_some_and(|state| {
-                    state.edits_long_press() && state.long_press_actions().contains_key(&button)
-                })
+                AppState::try_read(cx).is_some_and(|state| state.edits_hold_of(button))
             });
             if mode.target() == Some(PickerTarget::Hold) {
                 self.clear_picker_inputs(window, cx);
@@ -467,6 +465,24 @@ impl MouseModelView {
         }
     }
 
+    /// Close a hold picker whose button no longer has a hold to bind, as when
+    /// another writer's save removed it: a pick would bring the hold back.
+    fn follow_hold(&mut self, cx: &App) {
+        if self.mode.target() != Some(PickerTarget::Hold) {
+            return;
+        }
+        let has_hold = self
+            .mode
+            .selection()
+            .and_then(Selection::button)
+            .is_some_and(|(button, _)| {
+                AppState::try_read(cx).is_some_and(|state| state.edits_hold_of(button))
+            });
+        if !has_hold {
+            self.close_action_picker();
+        }
+    }
+
     /// Keep the canvas area measured in the last frame, and lay the model out
     /// again when it changed.
     fn set_canvas_room(&mut self, room: Size<Pixels>, cx: &mut Context<Self>) {
@@ -574,6 +590,7 @@ impl MouseModelView {
         self.follow_profile(
             AppState::try_read(cx).map_or_else(EditedProfile::default, EditedProfile::of),
         );
+        self.follow_hold(cx);
         let press_force = self.mode.press_force_mut()?;
         let facts = ForceSensingFacts::current(cx);
         ForceSensingSlider::sync(press_force, facts.as_ref(), window, cx);

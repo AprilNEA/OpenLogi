@@ -313,6 +313,12 @@ impl AppState {
         self.editing_app().is_none() && self.binding_layer() == BindingLayer::Normal
     }
 
+    /// Whether the mouse editor has a hold action of `button` to edit.
+    #[must_use]
+    pub fn edits_hold_of(&self, button: ButtonId) -> bool {
+        self.edits_long_press() && self.long_press_actions().contains_key(&button)
+    }
+
     /// Global keyboard F-key bindings.
     #[must_use]
     pub fn keyboard_bindings(&self) -> &BTreeMap<KeyTrigger, Action> {
