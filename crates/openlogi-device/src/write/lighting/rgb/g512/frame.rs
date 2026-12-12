@@ -4,8 +4,8 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use hidpp::feature::per_key_lighting::{
-    CONSECUTIVE_ZONES, FramePersistence, MAX_INDIVIDUAL_ZONES, MAX_SINGLE_VALUE_ZONES,
-    PerKeyLightingFeature, Rgb, RgbZone, RgbZoneRange,
+    CONSECUTIVE_ZONES, FramePersistence, IndividualZoneEcho, MAX_INDIVIDUAL_ZONES,
+    MAX_SINGLE_VALUE_ZONES, PerKeyLightingFeature, Rgb, RgbZone, RgbZoneRange,
 };
 use openlogi_core::{
     color,
@@ -119,8 +119,11 @@ impl Frame {
         }
         for chunk in singles.chunks(MAX_INDIVIDUAL_ZONES) {
             scope.check()?;
+            // The G512 X 75 echoes these zones back to back.
             retry_busy(scope, async || {
-                feature.set_individual_rgb_zones(chunk).await
+                feature
+                    .set_individual_rgb_zones_echoed(chunk, IndividualZoneEcho::Compact)
+                    .await
             })
             .await?;
         }
