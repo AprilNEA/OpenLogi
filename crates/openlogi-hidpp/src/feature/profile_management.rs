@@ -221,15 +221,7 @@ mod tests {
             .into_iter()
             .enumerate()
             {
-                futures::future::poll_fn(|cx| {
-                    assert!(work.as_mut().poll(cx).is_pending());
-                    if handle.written_reports().len() > i {
-                        Poll::Ready(())
-                    } else {
-                        Poll::Pending
-                    }
-                })
-                .await;
+                await_report(work.as_mut(), &handle, i).await;
                 let reports = handle.written_reports();
                 let sent = &reports[i];
                 assert_eq!(sent[3] >> 4, function);
@@ -241,7 +233,7 @@ mod tests {
                 }
                 handle.send_incoming(HidppMessage::Long(reply)).await;
             }
-            work.await;
+            finish(work.as_mut()).await;
         });
     }
 
