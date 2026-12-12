@@ -249,11 +249,11 @@ impl LightingWrite {
             green: g,
             blue: b,
         };
+        // `paint` checks the deadline between requests. An outer timeout would
+        // drop a write-through zone write or frameEnd mid-flight and release
+        // the owner's lighting lock while the native write still runs.
         match engine {
-            None => scope
-                .read(target.paint(index, color, scope))
-                .await
-                .map(|()| None),
+            None => target.paint(index, color, scope).await.map(|()| None),
             Some(engine) => engine
                 .apply_per_key(index, self.color, scope, async || {
                     target.paint(index, color, scope).await
