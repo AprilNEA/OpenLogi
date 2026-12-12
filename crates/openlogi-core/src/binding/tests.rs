@@ -430,6 +430,7 @@ fn persisted_action_variant_names_are_stable() {
                 .unwrap_or_else(|error| panic!("valid shortcut failed: {error}")),
         ),
         Action::HoldModifier("Ctrl".parse().expect("valid modifier")),
+        Action::GamepadButton(GamepadButton::A),
     ]);
     let mut actual: Vec<String> = actions.into_iter().map(persisted_name).collect();
     actual.sort();
@@ -448,6 +449,7 @@ fn persisted_action_variant_names_are_stable() {
         "EasySwitchChannel2",
         "EasySwitchChannel3",
         "Find",
+        "GamepadButton",
         "HorizontalScrollLeft",
         "HorizontalScrollRight",
         "HoldModifier",
@@ -536,6 +538,48 @@ fn hold_modifier_round_trips_and_labels_and_categorises() {
     assert!(chord.held_modifier().is_none());
     assert!(chord.is_held());
     assert!(!Action::Copy.is_held());
+}
+
+/// The config spells each button by its variant name, and the variant order
+/// is both [`GamepadButton::ALL`] and the W3C standard-mapping index.
+#[test]
+fn gamepad_button_round_trips_and_lasts_as_long_as_its_press() {
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct Wrapper {
+        binding: Action,
+    }
+
+    let wrapper = Wrapper {
+        binding: Action::GamepadButton(GamepadButton::RightBumper),
+    };
+    let encoded = toml::to_string(&wrapper).expect("action serializes");
+    assert!(
+        encoded.contains("GamepadButton = \"RightBumper\""),
+        "unexpected encoding: {encoded}"
+    );
+    assert_eq!(toml::from_str::<Wrapper>(&encoded), Ok(wrapper));
+
+    let action = Action::GamepadButton(GamepadButton::A);
+    assert_eq!(action.label(), "Gamepad A");
+    assert_eq!(action.category(), Category::Gamepad);
+    assert!(action.translation_key().is_none());
+    assert_eq!(action.effect(), Effect::AgentSide);
+    assert_eq!(action.gamepad_button(), Some(GamepadButton::A));
+    assert!(action.is_held());
+    assert!(Action::Copy.gamepad_button().is_none());
+}
+
+#[test]
+fn gamepad_buttons_follow_the_standard_mapping_order() {
+    assert_eq!(
+        GamepadButton::ALL.as_slice(),
+        <GamepadButton as strum::VariantArray>::VARIANTS
+    );
+    for (index, button) in GamepadButton::ALL.into_iter().enumerate() {
+        assert_eq!(button.index(), index);
+        assert_eq!(GamepadButton::ACTIONS[index], Action::GamepadButton(button));
+    }
+    assert_eq!(GamepadButton::DpadRight.index(), 15);
 }
 
 #[test]

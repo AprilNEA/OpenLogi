@@ -36,12 +36,14 @@ pub enum Device {
     /// The device that synthesizes the keys, clicks, and scrolls of bound
     /// actions.
     ActionInjector,
+    /// The virtual gamepad that gamepad-button actions press.
+    Gamepad,
 }
 
 impl Device {
     /// Every variant, so the naming tests cannot miss a new device.
     #[cfg(test)]
-    const ALL: [Self; 2] = [Self::PassThroughMouse, Self::ActionInjector];
+    const ALL: [Self; 3] = [Self::PassThroughMouse, Self::ActionInjector, Self::Gamepad];
 
     /// The name the device registers with the kernel, and that libinput, the
     /// display server, and `xinput` show.
@@ -50,6 +52,7 @@ impl Device {
         match self {
             Self::PassThroughMouse => "OL virtual mouse",
             Self::ActionInjector => "OL action injector",
+            Self::Gamepad => "OL virtual gamepad",
         }
     }
 }

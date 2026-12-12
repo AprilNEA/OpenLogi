@@ -19,6 +19,7 @@ mod edit;
 mod file;
 mod flow;
 mod function_key;
+mod gamepad;
 mod gestures;
 mod identity;
 mod key_trigger;
@@ -49,6 +50,7 @@ pub use flow::{
     FlowPeer, FlowPeerName, FlowPublicKey, SELF_CHANNEL,
 };
 pub use function_key::FunctionKey;
+pub use gamepad::GamepadConfig;
 pub use identity::canonical_device_key;
 pub use key_trigger::{KeyModifiers, KeyTrigger, KeyboardConfig, ParseTriggerError};
 pub use revision::ConfigRevision;

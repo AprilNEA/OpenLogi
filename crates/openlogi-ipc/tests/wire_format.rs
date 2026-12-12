@@ -119,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 46);
+    assert_eq!(PROTOCOL_VERSION, 47);
 }
 
 #[test]
@@ -518,6 +518,16 @@ fn easy_switch_channel_actions() {
     assert_wire(&Action::EasySwitchChannel1, "3e");
     assert_wire(&Action::EasySwitchChannel2, "3f");
     assert_wire(&Action::EasySwitchChannel3, "40");
+}
+
+/// `Action::GamepadButton` is appended after the Easy-Switch channels, and
+/// its button is the declaration index of `GamepadButton`, in W3C standard
+/// mapping order.
+#[test]
+fn gamepad_button_action() {
+    use openlogi_core::binding::{Action, GamepadButton};
+    assert_wire(&Action::GamepadButton(GamepadButton::A), "4100");
+    assert_wire(&Action::GamepadButton(GamepadButton::DpadRight), "410f");
 }
 
 /// The Easy-Switch channel icons are unit variants appended after `Ban`, so
