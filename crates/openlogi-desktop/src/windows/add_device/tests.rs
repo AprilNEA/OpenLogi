@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
     AppContext as _, AssetSource, Bounds, Modifiers, ScrollDelta, ScrollEvent, TestAppContext,
     point, size,
@@ -1025,4 +1028,363 @@ fn the_wheel_still_scrolls_away_from_the_focused_row(cx: &mut TestAppContext) {
     );
     let after = cx.debug_bounds(selector).expect("the row is listed");
     assert_eq!(after.top(), before.top() - px(200.));
+}
+
+fn keyboard_passkey() -> PairingUi {
+    PairingUi::Passkey(PasskeyMethod::Keyboard("123456".into()))
+}
+
+fn found(count: usize) -> PairingUi {
+    PairingUi::Found(long_device_list()[..count].to_vec())
+}
+
+#[test]
+fn a_search_keeps_its_start_while_devices_are_found() {
+    let start = Instant::now();
+    let later = start + Duration::from_secs(12);
+    let clock = StageClock::default()
+        .advance(&PairingUi::Searching, start)
+        .advance(&found(1), later)
+        .advance(&found(2), later);
+    assert_eq!(clock.running, Some((TimedStage::Search, start)));
+    assert_eq!(clock.seconds_left(later), Some(18));
+}
+
+#[test]
+fn the_passkey_gets_a_clock_of_its_own() {
+    let start = Instant::now();
+    let picked = start + Duration::from_secs(25);
+    let asked = picked + Duration::from_secs(1);
+    let clock = StageClock::default()
+        .advance(&PairingUi::Searching, start)
+        .advance(&PairingUi::Pairing, picked);
+    assert_eq!(clock.running, None, "waiting on the receiver is not timed");
+    let clock = clock.advance(&keyboard_passkey(), asked);
+    assert_eq!(clock.running, Some((TimedStage::Passkey, asked)));
+    assert_eq!(clock.seconds_left(asked), Some(30));
+}
+
+#[test]
+fn seconds_left_round_up_and_stop_at_zero() {
+    let start = Instant::now();
+    let clock = StageClock::default().advance(&PairingUi::Searching, start);
+    assert_eq!(clock.seconds_left(start), Some(30));
+    assert_eq!(
+        clock.seconds_left(start + Duration::from_millis(100)),
+        Some(30)
+    );
+    assert_eq!(
+        clock.seconds_left(start + Duration::from_millis(29_100)),
+        Some(1)
+    );
+    assert_eq!(clock.seconds_left(start + Duration::from_secs(30)), Some(0));
+    assert_eq!(clock.seconds_left(start + Duration::from_secs(45)), Some(0));
+    assert_eq!(StageClock::default().seconds_left(start), None);
+}
+
+#[test]
+fn only_a_failure_at_the_end_of_a_step_counts_as_run_out() {
+    let start = Instant::now();
+    let failure = PairingUi::Failed(PairingFailure::Device { code: 0x02 });
+    for (step, stage) in [
+        (PairingUi::Searching, TimedStage::Search),
+        (keyboard_passkey(), TimedStage::Passkey),
+    ] {
+        let clock = StageClock::default().advance(&step, start);
+        let early = clock.advance(&failure, start + Duration::from_secs(10));
+        assert_eq!(
+            early.ran_out, None,
+            "a wrong passkey fails before the time is up"
+        );
+        assert_eq!(early.running, None);
+        // The receiver reports a moment before this window's own clock ends.
+        let late = clock.advance(&failure, start + Duration::from_millis(29_500));
+        assert_eq!(late.ran_out, Some(stage));
+        assert_eq!(late.running, None);
+        assert_eq!(
+            late.advance(&PairingUi::Searching, start).ran_out,
+            None,
+            "a retry starts clean"
+        );
+    }
+    let untimed = StageClock::default()
+        .advance(&PairingUi::Pairing, start)
+        .advance(&failure, start + Duration::from_secs(60));
+    assert_eq!(untimed.ran_out, None);
+}
+
+#[gpui::test]
+fn the_timed_steps_show_the_time_left(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (mut cx, _commands) = opened_window(cx, Some(PairingPhase::Searching));
+    assert!(cx.debug_bounds("pairing-time-left").is_some());
+    show_phase(
+        &mut cx,
+        PairingPhase::Found(long_device_list()[..2].to_vec()),
+    );
+    assert!(cx.debug_bounds("pairing-time-left").is_some());
+    show_phase(&mut cx, PairingPhase::Pairing);
+    assert!(
+        cx.debug_bounds("pairing-time-left").is_none(),
+        "the receiver sets no deadline of its own between the pick and the passkey"
+    );
+    show_phase(
+        &mut cx,
+        PairingPhase::Passkey(PasskeyMethod::Keyboard("123456".into())),
+    );
+    assert!(cx.debug_bounds("pairing-time-left").is_some());
+}
+
+#[gpui::test]
+fn a_step_that_ran_out_says_so_beside_the_receiver_error(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let passkey = PairingPhase::Passkey(PasskeyMethod::Keyboard("123456".into()));
+    let failed = PairingPhase::Failed(PairingFailure::Device { code: 0x02 });
+    let (mut cx, _commands) = opened_window(cx, Some(passkey.clone()));
+
+    show_phase(&mut cx, failed.clone());
+    assert!(
+        cx.debug_bounds("pairing-ran-out").is_none(),
+        "a failure while there was time left is not a timeout"
+    );
+
+    // The clock a failure at the end of the passkey step leaves behind; how it
+    // gets there is `only_a_failure_at_the_end_of_a_step_counts_as_run_out`.
+    cx.update(|_, cx| {
+        cx.set_global(StageClock {
+            running: None,
+            ran_out: Some(TimedStage::Passkey),
+        });
+    });
+    redraw(&mut cx);
+    assert!(cx.debug_bounds("pairing-ran-out").is_some());
+}
+
+#[test]
+fn a_step_counts_as_run_out_from_the_slack_before_its_end() {
+    let start = Instant::now();
+    let failure = PairingUi::Failed(PairingFailure::Device { code: 0x01 });
+    let clock = StageClock::default().advance(&PairingUi::Searching, start);
+    let edge = pairing::search_window().saturating_sub(RAN_OUT_SLACK);
+    let just_before = edge.saturating_sub(Duration::from_millis(1));
+    assert_eq!(clock.advance(&failure, start + just_before).ran_out, None);
+    assert_eq!(
+        clock.advance(&failure, start + edge).ran_out,
+        Some(TimedStage::Search)
+    );
+}
+
+#[test]
+fn a_second_failure_keeps_what_the_first_one_found() {
+    let start = Instant::now();
+    let end = start + pairing::PASSKEY_WINDOW;
+    let clock = StageClock::default()
+        .advance(&keyboard_passkey(), start)
+        .advance(
+            &PairingUi::Failed(PairingFailure::Device { code: 0x02 }),
+            end,
+        )
+        .advance(&PairingUi::Failed(PairingFailure::Timeout), end);
+    assert_eq!(clock.ran_out, Some(TimedStage::Passkey));
+}
+
+#[test]
+fn every_untimed_step_stops_the_clock() {
+    let start = Instant::now();
+    for next in [
+        PairingUi::Idle,
+        PairingUi::Pairing,
+        PairingUi::Paired { slot: 1 },
+        PairingUi::CommandFailed(PairingFailure::ReceiverBusy),
+        PairingUi::Cancelling,
+    ] {
+        let running = StageClock::default().advance(&PairingUi::Searching, start);
+        assert_eq!(running.advance(&next, start), StageClock::default());
+        let ran_out = StageClock {
+            running: None,
+            ran_out: Some(TimedStage::Search),
+        };
+        assert_eq!(ran_out.advance(&next, start), StageClock::default());
+    }
+}
+
+#[test]
+fn a_passkey_asked_for_straight_from_the_list_restarts_the_clock() {
+    let start = Instant::now();
+    let asked = start + Duration::from_secs(20);
+    let clock = StageClock::default()
+        .advance(&found(1), start)
+        .advance(&PairingUi::Searching, start + Duration::from_secs(5))
+        .advance(&keyboard_passkey(), asked);
+    assert_eq!(clock.running, Some((TimedStage::Passkey, asked)));
+}
+
+#[test]
+fn only_a_receiver_error_or_a_timeout_is_explained_by_the_clock() {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let clock = StageClock {
+        running: None,
+        ran_out: Some(TimedStage::Search),
+    };
+    assert!(ran_out_text(clock, &PairingFailure::Device { code: 0x01 }).is_some());
+    assert!(ran_out_text(clock, &PairingFailure::Timeout).is_some());
+    assert!(ran_out_text(clock, &PairingFailure::ReceiverNotFound).is_none());
+    assert!(
+        ran_out_text(
+            StageClock::default(),
+            &PairingFailure::Device { code: 0x01 }
+        )
+        .is_none()
+    );
+}
+
+/// Whether all of `bounds` is drawn inside the minimum window.
+fn fits_the_minimum_window(bounds: Bounds<gpui::Pixels>) -> bool {
+    let viewport = Bounds::new(point(px(0.), px(0.)), size(px(520.), px(400.)));
+    viewport.contains(&bounds.origin) && viewport.contains(&bounds.bottom_right())
+}
+
+/// At the window minimum and 125% scale, a timed step keeps its countdown and
+/// Cancel on screen, and a step that ran out keeps its hint and both actions.
+#[gpui::test]
+fn the_timed_steps_fit_the_minimum_window_at_extra_large_scale(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (mut cx, mut commands) = opened_window(cx, None);
+    let bolt = cx
+        .debug_bounds("pairing-receiver-c548-00000000AAAABBBB")
+        .expect("the Bolt receiver is listed");
+    cx.simulate_click(bolt.center(), Modifiers::default());
+    assert_eq!(searched_receiver(&mut commands), Some(0xc548));
+    enlarge(&mut cx);
+
+    let passkeys = [
+        PasskeyMethod::Keyboard("123456".into()),
+        PasskeyMethod::Pointer {
+            passkey: "1001101001".into(),
+            clicks: [Click::Left, Click::Right].repeat(5),
+        },
+    ];
+    for method in passkeys {
+        show_phase(&mut cx, PairingPhase::Passkey(method.clone()));
+        let left = cx
+            .debug_bounds("pairing-time-left")
+            .expect("the passkey step shows its time left");
+        let cancel = cx.debug_bounds("pairing-cancel").expect("Cancel is listed");
+        assert!(
+            fits_the_minimum_window(left) && fits_the_minimum_window(cancel),
+            "{method:?}: time left {left:?} and Cancel {cancel:?} stay in the window"
+        );
+        assert!(
+            left.bottom() <= cancel.top(),
+            "{method:?}: the time left ends above Cancel: {left:?}, {cancel:?}"
+        );
+    }
+
+    let timed_steps = [
+        (PairingPhase::Searching, pairing::search_window(), 0x01),
+        (
+            PairingPhase::Passkey(PasskeyMethod::Keyboard("123456".into())),
+            pairing::PASSKEY_WINDOW,
+            0x02,
+        ),
+    ];
+    for (step, window, code) in timed_steps {
+        show_phase(&mut cx, step);
+        cx.executor().advance_clock(window);
+        show_phase(
+            &mut cx,
+            PairingPhase::Failed(PairingFailure::Device { code }),
+        );
+        let hint = cx
+            .debug_bounds("pairing-ran-out")
+            .expect("a step that ran out says so");
+        let change = cx
+            .debug_bounds("pairing-change-receiver")
+            .expect("Change receiver is listed");
+        let retry = cx
+            .debug_bounds("pairing-retry")
+            .expect("Try again is listed");
+        for (name, bounds) in [
+            ("hint", hint),
+            ("Change receiver", change),
+            ("Try again", retry),
+        ] {
+            assert!(
+                fits_the_minimum_window(bounds),
+                "error {code:#04x}: the {name} stays in the window: {bounds:?}"
+            );
+        }
+        assert!(
+            hint.bottom() <= retry.top(),
+            "error {code:#04x}: the hint ends above the actions: {hint:?}, {retry:?}"
+        );
+    }
+}
+
+/// Let `seconds` go by on the app's clock, one at a time. Nothing here draws
+/// the window: a new frame can only come from the countdown's own repaint.
+fn let_pass(cx: &mut gpui::VisualTestContext, seconds: u64) {
+    for _ in 0..seconds {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+}
+
+/// The seconds the next frame shows.
+fn seconds_to_show(cx: &mut gpui::VisualTestContext) -> Option<u64> {
+    cx.update(|_, cx| stage_clock(cx).seconds_left(now(cx)))
+}
+
+/// A frozen countdown would pass every test of the clock alone: the view has
+/// to repaint once a second for as long as a timed step is shown, and stop
+/// when none is.
+#[gpui::test]
+fn the_countdown_repaints_every_second_while_a_step_is_timed(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    cx.update(gpui_kit::init);
+    cx.update(theme::register_builtin_themes);
+    let _commands = cx.update(install_state);
+    cx.update(|cx| apply_state(cx, Some(PairingPhase::Searching)));
+    let (view, cx) = cx.add_window_view(AddDeviceView::new);
+    redraw(cx);
+    let repaints = Rc::new(Cell::new(0_u64));
+    cx.update(|_, cx| {
+        let repaints = repaints.clone();
+        cx.observe(&view, move |_, _| repaints.set(repaints.get() + 1))
+            .detach();
+    });
+    let caption_width = |cx: &mut gpui::VisualTestContext| {
+        cx.debug_bounds("pairing-time-left")
+            .expect("the step shows its time left")
+            .size
+            .width
+    };
+
+    let two_digits = caption_width(cx);
+    let_pass(cx, 20);
+    assert_eq!(repaints.get(), 20, "a search repaints once a second");
+    assert_eq!(seconds_to_show(cx), Some(10));
+    assert_eq!(caption_width(cx), two_digits);
+    let_pass(cx, 1);
+    assert_eq!(seconds_to_show(cx), Some(9));
+    assert!(
+        caption_width(cx) < two_digits,
+        "the frame on screen is the one with a single digit"
+    );
+
+    // The passkey step has no spinner that could repaint it instead.
+    show_phase(
+        cx,
+        PairingPhase::Passkey(PasskeyMethod::Keyboard("123456".into())),
+    );
+    assert_eq!(seconds_to_show(cx), Some(30), "the passkey starts afresh");
+    repaints.set(0);
+    let_pass(cx, 12);
+    assert_eq!(repaints.get(), 12, "the passkey repaints once a second");
+    assert_eq!(seconds_to_show(cx), Some(18));
+
+    show_phase(cx, PairingPhase::Pairing);
+    repaints.set(0);
+    let_pass(cx, 3);
+    assert_eq!(repaints.get(), 0, "nothing repaints an untimed step");
 }
