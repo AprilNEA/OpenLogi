@@ -25,6 +25,10 @@ use crate::ui::components::{Toggle, toggle_row};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::theme::{self, Palette};
 
+mod effects;
+
+use effects::FirmwareEffectsPanel;
+
 /// The coloured face of a swatch.
 const SWATCH: f32 = 24.;
 /// The selection ring around a swatch, and the clear gap between the two.
@@ -165,6 +169,9 @@ pub struct LightingPanel {
     picker: Entity<ColorPickerState>,
     /// The edit in that picker. Only [`Self::picker_reported`] moves it.
     edit: PickerEdit,
+    /// Capability-driven firmware effects panel shown when
+    /// [`AppState::lighting_effects_capabilities`] returns `Some(_)`.
+    effects: Entity<FirmwareEffectsPanel>,
     _state_obs: Subscription,
     _picker_subscriptions: Vec<Subscription>,
 }
@@ -187,8 +194,15 @@ impl LightingPanel {
                 });
             },
         );
-        let state_obs =
-            AppState::repaint_on(cx, |event| matches!(event, StateEvent::LightingChanged(_)));
+        let state_obs = AppState::repaint_on(cx, |event| {
+            matches!(
+                event,
+                StateEvent::LightingChanged(_)
+                    | StateEvent::DeviceSelected(_)
+                    | StateEvent::LanguageChanged
+            )
+        });
+        let effects = cx.new(|cx| FirmwareEffectsPanel::new(window, cx));
         let picker = cx.new(|cx| ColorPickerState::new(window, cx));
         let (hex_input, sliders) = {
             let picker = picker.read(cx);
@@ -238,6 +252,7 @@ impl LightingPanel {
             brightness,
             picker,
             edit: PickerEdit::Closed,
+            effects,
             _state_obs: state_obs,
             _picker_subscriptions: subscriptions,
         }
@@ -310,6 +325,12 @@ impl LightingPanel {
 
 impl Render for LightingPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if AppState::try_read(cx)
+            .and_then(AppState::lighting_effects_capabilities)
+            .is_some()
+        {
+            return self.effects.clone().into_any_element();
+        }
         let pal = theme::palette(cx);
         let lighting = AppState::try_read(cx).map_or_else(Default::default, AppState::lighting);
 
@@ -372,6 +393,7 @@ impl Render for LightingPanel {
                     ["100%"],
                 ),
             )
+            .into_any_element()
     }
 }
 
