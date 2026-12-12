@@ -8,9 +8,11 @@
 use std::future::Future;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
+use openlogi_core::single_instance::{self, InstanceGuard, Role};
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{AgentClient, AgentSnapshot, ClientKind};
+use std::io;
 use tarpc::client::RpcError;
 use tarpc::context;
 
@@ -60,4 +62,42 @@ pub(crate) async fn snapshot(client: &AgentClient) -> Result<AgentSnapshot> {
                 anyhow!("the running Agent disconnected while providing its device snapshot")
             }
         })
+}
+
+/// Exclude the agent for the entire direct diagnostic, including enumeration.
+pub(crate) async fn direct_access() -> Result<InstanceGuard> {
+    // An endpoint probe alone misses startup and relaunch after the probe.
+    let guard = single_instance::acquire(Role::Agent)
+        .context("quit the OpenLogi agent and any direct diagnostics before retrying")?;
+    match client::probe_version().await {
+        Err(ConnectError::Endpoint(error)) if endpoint_is_unreachable(&error) => Ok(guard),
+        Ok(_) | Err(_) => bail!("cannot confirm that the OpenLogi agent has stopped"),
+    }
+}
+
+fn endpoint_is_unreachable(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_definitively_unreachable_agent_endpoints_permit_capture() {
+        assert!(endpoint_is_unreachable(&io::Error::from(
+            io::ErrorKind::NotFound
+        )));
+        assert!(endpoint_is_unreachable(&io::Error::from(
+            io::ErrorKind::ConnectionRefused
+        )));
+        assert!(!endpoint_is_unreachable(&io::Error::from(
+            io::ErrorKind::PermissionDenied
+        )));
+        assert!(!endpoint_is_unreachable(&io::Error::other(
+            "endpoint resolution failed"
+        )));
+    }
 }
