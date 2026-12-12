@@ -467,3 +467,27 @@ fn cluster_info_refuses_a_short_reply() {
     let reply = cluster_info_reply(1, Message::Short(cluster_info_header(), [1, 0x00, 0x00]));
     assert!(matches!(reply, Err(Hidpp20Error::UnsupportedResponse)));
 }
+
+#[test]
+fn identical_claim_retry_does_not_wait_for_quarantine() {
+    use super::{EventsNotificationFlags, RgbEffectsFeature, SwControlFlags};
+    use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
+    use crate::feature::CreatableFeature;
+    use std::{sync::Arc, time::Duration};
+
+    futures::executor::block_on(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let feature = RgbEffectsFeature::new(Arc::new(channel_with_reader(raw).await), 3, 8);
+        let claim = || {
+            feature.set_sw_control_with_timeout(
+                SwControlFlags::all(),
+                EventsNotificationFlags::all(),
+                Duration::from_millis(5),
+            )
+        };
+        claim().await.unwrap_err();
+        let mut retry = Box::pin(claim());
+        assert!(futures::poll!(retry.as_mut()).is_pending());
+        assert_eq!(handle.written_reports().len(), 2);
+    });
+}

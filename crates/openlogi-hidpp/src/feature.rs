@@ -312,11 +312,16 @@ impl FeatureEndpoint {
         &self,
         function: u8,
         args: [u8; 3],
+        timeout: std::time::Duration,
     ) -> Result<v20::Message, Hidpp20Error> {
         self.chan
-            .send_v20_write_through(
+            .send_v20_write_through_with_timeout(
                 v20::Message::Short(self.header(function), args),
                 move |response| response.extend_payload()[..3] == args,
+                timeout,
+                // A retry sends the identical idempotent claim. A restore
+                // with different flags remains quarantined.
+                AbandonedReply::AdoptIdentical,
             )
             .await
     }

@@ -25,11 +25,11 @@ pub const DELTA_PACKED_LEN: usize = 15;
 /// `typeOfInfo` value selecting the zone-presence query.
 const TYPE_RGB_ZONE_PRESENCE: u8 = 0x00;
 /// Maximum zones per `setIndividualRgbZones` request.
-const MAX_INDIVIDUAL_ZONES: usize = 4;
+pub const MAX_INDIVIDUAL_ZONES: usize = 4;
 /// Number of zones per `setConsecutiveRgbZones` request.
-const CONSECUTIVE_ZONES: usize = 5;
+pub const CONSECUTIVE_ZONES: usize = 5;
 /// Maximum ranges per `setRangeRgbZones` request.
-const MAX_RANGES: usize = 3;
+pub const MAX_RANGES: usize = 3;
 /// Maximum zones per `setRgbZonesSingleValue` request.
 ///
 /// Public because [`PerKeyLightingFeature::set_rgb_zones_single_value`] ignores
@@ -130,8 +130,22 @@ impl PerKeyLightingFeature {
     pub async fn set_individual_rgb_zones(&self, zones: &[RgbZone]) -> Result<(), Hidpp20Error> {
         validate_individual_zones(zones)?;
         let sent = zones.len().min(MAX_INDIVIDUAL_ZONES);
-        self.write_echoed(1, individual_zones_args(zones), &[0, 4, 8, 12][..sent])
-            .await
+        let args = individual_zones_args(zones);
+        let reply = self.endpoint.call_long_write_through(1, args).await?;
+        // Most keyboards repeat each zone where the request carried it. The
+        // G512 X 75 lists the applied zones back to back instead
+        // (`17 01 00 …` for W and A). Either form must name every zone.
+        let strided = [0, 4, 8, 12];
+        check_echo(&reply, &args, &strided[..sent]).or_else(|_| {
+            let v20::Message::Long(_, payload) = &reply else {
+                return Err(Hidpp20Error::UnsupportedResponse);
+            };
+            if (0..sent).all(|i| payload[i] == args[strided[i]]) {
+                Ok(())
+            } else {
+                Err(Hidpp20Error::UnsupportedResponse)
+            }
+        })
     }
 
     /// Sets five consecutive zones starting at `first_zone_id`.
@@ -206,7 +220,7 @@ impl PerKeyLightingFeature {
         frames_till_next_change: u16,
     ) -> Result<(), Hidpp20Error> {
         let args = frame_end_args(persistence, current_frame, frames_till_next_change);
-        self.endpoint.call_long(7, args).await?;
+        self.endpoint.call_long_write_through(7, args).await?;
         Ok(())
     }
 
@@ -242,7 +256,10 @@ impl PerKeyLightingFeature {
         args: [u8; 16],
         echoed: &[usize],
     ) -> Result<(), Hidpp20Error> {
-        let reply = self.endpoint.call_long(function, args).await?;
+        let reply = self
+            .endpoint
+            .call_long_write_through(function, args)
+            .await?;
         check_echo(&reply, &args, echoed)
     }
 }

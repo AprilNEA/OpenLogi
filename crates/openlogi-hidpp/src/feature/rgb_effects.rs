@@ -100,11 +100,15 @@ impl RgbEffectsFeature {
         cluster_index: u8,
         cluster_effect_index: u8,
     ) -> Result<RgbEffectInfo, Hidpp20Error> {
-        let payload = self
+        // The low byte of the effect ID is beyond a short report. Padding
+        // it with zero could falsely advertise the Off effect.
+        let v20::Message::Long(_, payload) = self
             .endpoint
             .call(0, [cluster_index, cluster_effect_index, TYPE_GENERAL_INFO])
             .await?
-            .extend_payload();
+        else {
+            return Err(Hidpp20Error::UnsupportedResponse);
+        };
         Ok(RgbEffectInfo::from_payload(&payload))
     }
 
@@ -128,7 +132,9 @@ impl RgbEffectsFeature {
             slot,
             slot_info_type.into(),
         ]);
-        let payload = self.endpoint.call_long(0, args).await?.extend_payload();
+        let v20::Message::Long(_, payload) = self.endpoint.call_long(0, args).await? else {
+            return Err(Hidpp20Error::UnsupportedResponse);
+        };
         let mut params = [0; ONBOARD_INFO_PARAM_COUNT];
         params.copy_from_slice(&payload[3..3 + ONBOARD_INFO_PARAM_COUNT]);
         Ok(params)
@@ -206,7 +212,7 @@ impl RgbEffectsFeature {
         let mut args = [0; 16];
         args[..4].copy_from_slice(&[GetOrSet::Set.into(), cap_hi, cap_lo, config.state]);
         args[4..10].copy_from_slice(&config.params);
-        self.endpoint.call_long(3, args).await?;
+        self.endpoint.call_long_write_through(3, args).await?;
         Ok(())
     }
 
@@ -274,8 +280,25 @@ impl RgbEffectsFeature {
         control: SwControlFlags,
         events: EventsNotificationFlags,
     ) -> Result<(), Hidpp20Error> {
+        self.set_sw_control_with_timeout(control, events, crate::channel::SEND_RESPONSE_TIMEOUT)
+            .await
+    }
+
+    /// As [`Self::set_sw_control`], with a shorter response budget for
+    /// keyboards that discard the first request after wake. Native writes
+    /// still drain before the response clock starts.
+    pub async fn set_sw_control_with_timeout(
+        &self,
+        control: SwControlFlags,
+        events: EventsNotificationFlags,
+        timeout: std::time::Duration,
+    ) -> Result<(), Hidpp20Error> {
         self.endpoint
-            .call_echoed_write_through(5, [GetOrSet::Set.into(), control.bits(), events.bits()])
+            .call_echoed_write_through(
+                5,
+                [GetOrSet::Set.into(), control.bits(), events.bits()],
+                timeout,
+            )
             .await?;
         Ok(())
     }
@@ -323,7 +346,7 @@ impl RgbEffectsFeature {
             off_hi,
             off_lo,
         ]);
-        self.endpoint.call_long(7, args).await?;
+        self.endpoint.call_long_write_through(7, args).await?;
         Ok(())
     }
 

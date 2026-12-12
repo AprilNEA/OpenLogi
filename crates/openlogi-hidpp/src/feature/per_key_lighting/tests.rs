@@ -257,6 +257,21 @@ fn zone_writes_succeed_only_on_an_echo_of_their_zones() {
     // Only the slots that were sent are compared.
     answered(1, set_individual, echo(individual, |p| p[8] = 0x33)).unwrap();
     unsupported(answered(1, set_individual, echo(individual, |p| p[4] = 10)));
+    // The G512 X 75 lists the applied zones back to back (`17 01 00 …`).
+    let compact = |p: &mut [u8; 16]| {
+        let zones: Vec<u8> = (0..ZONES.len()).map(|i| individual[i * 4]).collect();
+        p.fill(0);
+        p[..zones.len()].copy_from_slice(&zones);
+    };
+    answered(1, set_individual, echo(individual, compact)).unwrap();
+    unsupported(answered(
+        1,
+        set_individual,
+        echo(individual, |p| {
+            compact(p);
+            p[ZONES.len() - 1] ^= 0x40;
+        }),
+    ));
 
     let consecutive = consecutive_zones_args(5, [RED; 5]);
     let set_consecutive = |f: super::PerKeyLightingFeature| async move {
@@ -334,4 +349,63 @@ fn frame_end_takes_any_reply() {
         f.frame_end(FramePersistence::Volatile, 0, 0).await
     };
     answered(7, end, |header| Message::Long(header, [0xee; 16])).unwrap();
+}
+
+#[test]
+fn rollback_waits_for_native_zone_write_even_past_response_deadline() {
+    use crate::{
+        channel::{
+            SEND_RESPONSE_TIMEOUT,
+            mock::{MockRawHidChannel, channel_with_reader},
+        },
+        feature::CreatableFeature,
+        nibble::U4,
+        protocol::v20::{Message, MessageHeader},
+    };
+    futures::executor::block_on(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let feature = super::PerKeyLightingFeature::new(
+            std::sync::Arc::new(channel_with_reader(raw).await),
+            3,
+            7,
+        );
+        let reply = |function| {
+            Message::Long(
+                MessageHeader {
+                    device_index: 3,
+                    feature_index: 7,
+                    function_id: U4::from_lo(function),
+                    software_id: U4::from_lo(1),
+                },
+                [0; 16],
+            )
+            .into()
+        };
+        handle.park_writes();
+        handle.queue_response(reply(1)); // bad echo forces a rollback
+        handle.queue_response(reply(7));
+        let mut transaction = Box::pin(async {
+            let error = feature.set_individual_rgb_zones(&ZONES).await.unwrap_err();
+            feature
+                .frame_end(FramePersistence::Volatile, 0, 0)
+                .await
+                .unwrap();
+            error
+        });
+        assert!(futures::poll!(&mut transaction).is_pending());
+        futures_timer::Delay::new(SEND_RESPONSE_TIMEOUT + std::time::Duration::from_millis(50))
+            .await;
+        assert!(futures::poll!(&mut transaction).is_pending());
+        assert_eq!(handle.written_reports().len(), 1);
+        handle.release_writes();
+        assert_matches!(transaction.await, Hidpp20Error::UnsupportedResponse);
+        assert_eq!(
+            handle
+                .written_reports()
+                .iter()
+                .map(|r| r[3] >> 4)
+                .collect::<Vec<_>>(),
+            [1, 7]
+        );
+    });
 }
