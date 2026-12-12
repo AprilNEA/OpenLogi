@@ -97,6 +97,21 @@ pub enum FramePersistence {
     VolatileAndNonVolatile = 1,
 }
 
+/// How a device echoes a `setIndividualRgbZones` request.
+///
+/// The layouts cannot be told apart from the reply alone: a strided reply
+/// that names only its first zone can read as a complete compact one. The
+/// device contract therefore picks the layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IndividualZoneEcho {
+    /// Each zone id repeated where the request carried it, every four bytes.
+    /// Most keyboards answer this way.
+    Strided,
+    /// The applied zone ids back to back from the first byte. The G512 X 75
+    /// answers this way (`17 01 00 …` for W and A).
+    Compact,
+}
+
 /// Implements the `PerKeyLighting` / `0x8081` feature.
 #[derive(Clone, Feature)]
 #[creatable(id = 0x8081, version = 0)]
@@ -124,28 +139,43 @@ impl PerKeyLightingFeature {
         Ok(bitfield)
     }
 
-    /// Sets up to four individually addressed zones.
+    /// Sets up to four individually addressed zones on a device that echoes
+    /// them [`IndividualZoneEcho::Strided`].
     ///
     /// At most four zones are sent; extra entries are ignored.
     pub async fn set_individual_rgb_zones(&self, zones: &[RgbZone]) -> Result<(), Hidpp20Error> {
+        self.set_individual_rgb_zones_echoed(zones, IndividualZoneEcho::Strided)
+            .await
+    }
+
+    /// Sets up to four individually addressed zones, accepting only a reply
+    /// in the `echo` layout the device is known to use. Either way the reply
+    /// must name every zone sent.
+    ///
+    /// At most four zones are sent; extra entries are ignored.
+    pub async fn set_individual_rgb_zones_echoed(
+        &self,
+        zones: &[RgbZone],
+        echo: IndividualZoneEcho,
+    ) -> Result<(), Hidpp20Error> {
         validate_individual_zones(zones)?;
         let sent = zones.len().min(MAX_INDIVIDUAL_ZONES);
         let args = individual_zones_args(zones);
         let reply = self.endpoint.call_long_write_through(1, args).await?;
-        // Most keyboards repeat each zone where the request carried it. The
-        // G512 X 75 lists the applied zones back to back instead
-        // (`17 01 00 …` for W and A). Either form must name every zone.
         let strided = [0, 4, 8, 12];
-        check_echo(&reply, &args, &strided[..sent]).or_else(|_| {
-            let v20::Message::Long(_, payload) = &reply else {
-                return Err(Hidpp20Error::UnsupportedResponse);
-            };
-            if (0..sent).all(|i| payload[i] == args[strided[i]]) {
-                Ok(())
-            } else {
-                Err(Hidpp20Error::UnsupportedResponse)
+        match echo {
+            IndividualZoneEcho::Strided => check_echo(&reply, &args, &strided[..sent]),
+            IndividualZoneEcho::Compact => {
+                let v20::Message::Long(_, payload) = &reply else {
+                    return Err(Hidpp20Error::UnsupportedResponse);
+                };
+                if (0..sent).all(|i| payload[i] == args[strided[i]]) {
+                    Ok(())
+                } else {
+                    Err(Hidpp20Error::UnsupportedResponse)
+                }
             }
-        })
+        }
     }
 
     /// Sets five consecutive zones starting at `first_zone_id`.

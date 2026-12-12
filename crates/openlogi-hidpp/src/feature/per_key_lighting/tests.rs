@@ -3,9 +3,10 @@
 use std::assert_matches;
 
 use super::{
-    FramePersistence, Rgb, RgbZone, RgbZoneRange, ZonePresencePage, consecutive_zones_args,
-    delta_args, frame_end_args, individual_zones_args, range_zones_args, single_value_args,
-    validate_individual_zones, validate_ranges, validate_single_value_zones, validate_zone_id,
+    FramePersistence, IndividualZoneEcho, Rgb, RgbZone, RgbZoneRange, ZonePresencePage,
+    consecutive_zones_args, delta_args, frame_end_args, individual_zones_args, range_zones_args,
+    single_value_args, validate_individual_zones, validate_ranges, validate_single_value_zones,
+    validate_zone_id,
 };
 use crate::protocol::v20::{ErrorType, Hidpp20Error};
 
@@ -263,10 +264,14 @@ fn zone_writes_succeed_only_on_an_echo_of_their_zones() {
         p.fill(0);
         p[..zones.len()].copy_from_slice(&zones);
     };
-    answered(1, set_individual, echo(individual, compact)).unwrap();
+    let set_compact = |f: super::PerKeyLightingFeature| async move {
+        f.set_individual_rgb_zones_echoed(&ZONES, IndividualZoneEcho::Compact)
+            .await
+    };
+    answered(1, set_compact, echo(individual, compact)).unwrap();
     unsupported(answered(
         1,
-        set_individual,
+        set_compact,
         echo(individual, |p| {
             compact(p);
             p[ZONES.len() - 1] ^= 0x40;
@@ -349,6 +354,56 @@ fn frame_end_takes_any_reply() {
         f.frame_end(FramePersistence::Volatile, 0, 0).await
     };
     answered(7, end, |header| Message::Long(header, [0xee; 16])).unwrap();
+}
+
+#[test]
+fn individual_zone_echo_layouts_do_not_cross_match() {
+    let unsupported = |result| assert_matches!(result, Err(Hidpp20Error::UnsupportedResponse));
+    let set = |zones: [RgbZone; 2], layout| {
+        move |f: super::PerKeyLightingFeature| async move {
+            f.set_individual_rgb_zones_echoed(&zones, layout).await
+        }
+    };
+    let zone = |zone_id, red| RgbZone {
+        zone_id,
+        color: Rgb {
+            red,
+            green: 0,
+            blue: 0,
+        },
+    };
+
+    // Zone 5 in (9, 0, 0) and zone 9: a strided reply that names only zone
+    // 5 starts `5 9 0 0`, which is also the complete compact echo.
+    let zones = [zone(5, 9), zone(9, 1)];
+    let args = individual_zones_args(&zones);
+    let first_only = |p: &mut [u8; 16]| p[4..].fill(0);
+    unsupported(answered(
+        1,
+        set(zones, IndividualZoneEcho::Strided),
+        echo(args, first_only),
+    ));
+    answered(
+        1,
+        set(zones, IndividualZoneEcho::Compact),
+        echo(args, first_only),
+    )
+    .unwrap();
+    answered(
+        1,
+        set(zones, IndividualZoneEcho::Strided),
+        echo(args, |_| {}),
+    )
+    .unwrap();
+
+    // A full strided echo does not pass as a compact one.
+    let zones = [zone(5, 1), zone(9, 1)];
+    let args = individual_zones_args(&zones);
+    unsupported(answered(
+        1,
+        set(zones, IndividualZoneEcho::Compact),
+        echo(args, |_| {}),
+    ));
 }
 
 #[test]
