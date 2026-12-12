@@ -96,9 +96,16 @@ impl LightingJob {
             .spawn(move || {
                 let result = match openlogi_core::worker::runtime() {
                     Ok(runtime) => runtime.block_on(async {
-                        let _guard = tokio::time::timeout(WAIT_TIMEOUT, lock.lock_owned())
-                            .await
-                            .map_err(|_| cancellation.deadline_error())?;
+                        // A G512 lighting worker can be queued behind a full
+                        // analog upload. Never expire a pending hand-back or
+                        // configuration while that transaction drains.
+                        let _guard = if route.is_g512_x_75() {
+                            lock.lock_owned().await
+                        } else {
+                            tokio::time::timeout(WAIT_TIMEOUT, lock.lock_owned())
+                                .await
+                                .map_err(|_| cancellation.deadline_error())?
+                        };
                         if cancellation.is_cancelled() {
                             return Err(superseded());
                         }

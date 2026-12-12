@@ -18,13 +18,13 @@
 //! thread and reactor creation while keeping device I/O off the agent's main
 //! runtime.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
-use openlogi_core::config::Lighting;
+use openlogi_core::config::{Lighting, analog::AnalogSettings};
 #[cfg(test)]
 use openlogi_hid::DisableKeysMask;
 use openlogi_hid::{
@@ -46,16 +46,15 @@ mod disable_keys;
 mod light;
 mod lighting;
 mod rgb_control;
+mod rgb_repaint;
 mod write_order;
 
 pub use context::HardwareContext;
 pub(crate) use disable_keys::{write_disabled_keys_in_background, write_manual_disable_keys};
 pub(crate) use write_order::{WriteOrder, WriteTicket};
 
-/// Upper bound on a single HID++ write. `hidpp` has no request timeout of its
-/// own, so without this an asleep / unresponsive device would hang (and leak)
-/// this background thread forever; a write to a live device completes in well
-/// under a second.
+/// Budget for ordinary short hardware operations. Multi-block transfers
+/// use the channel's per-request deadlines instead.
 pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Physical transport behind a route. Slots on one receiver share a HID writer,
@@ -110,10 +109,17 @@ struct TransportEntry {
 #[derive(Clone, Default)]
 pub(crate) struct TransportTurns {
     inner: Arc<Mutex<Vec<TransportEntry>>>,
+    // Admission and claims belong to the same agent lifetime as the turns.
+    rgb: rgb_control::Session,
     pub(crate) lighting: Arc<lighting::Attempts>,
 }
 
 impl TransportTurns {
+    pub(crate) fn retire_lighting(&self, route: &DeviceRoute) {
+        self.lighting.reset(route);
+        self.rgb.stop_repaints(route);
+    }
+
     fn turn_for(&self, route: &DeviceRoute) -> Arc<TransportTurn> {
         let key = TransportKey::from(route);
         let mut entries = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -192,26 +198,28 @@ fn authoritative_channel(
 /// Hand every `0x8071` lease this session's lighting writes took back to the
 /// firmware, as G HUB and Solaar do on exit, so the device returns to its
 /// onboard effect and another host can take it. New lighting writes are
-/// refused first, and the ones already running get [`RGB_SETTLE_BUDGET`] to
+/// refused first. Analog drains through the active tag, and lighting writes get [`RGB_SETTLE_BUDGET`] to
 /// record their leases, so a write that claims during the exit is still
 /// handed back. Releases then run in parallel within [`RGB_RELEASE_BUDGET`];
 /// an absent device or failed release is logged, never allowed to hold up
 /// the exit.
 pub(crate) async fn release_session_rgb_control(access: &DeviceAccess) {
     let settle = tokio::time::Instant::now() + RGB_SETTLE_BUDGET;
-    let jobs: Vec<_> = rgb_control::SESSION
+    let jobs: Vec<_> = access
+        .transport_turns
+        .rgb
         .close(settle)
         .await
         .into_iter()
-        .filter_map(|(route, connection, lease)| {
-            match access.op(&route).release_rgb_control(connection, lease) {
+        .filter_map(
+            |(route, ..)| match access.op(&route).release_rgb_control(RgbRelease::Exit) {
                 Ok(job) => Some((route, job)),
                 Err(error) => {
                     warn!(%route, ?error, "could not start the RGB control release");
                     None
                 }
-            }
-        })
+            },
+        )
         .collect();
     let deadline = tokio::time::Instant::now() + RGB_RELEASE_BUDGET;
     for (route, job) in jobs {
@@ -317,15 +325,20 @@ impl From<Unresolved> for WriteError {
     }
 }
 
+enum RgbRelease {
+    Exit,
+    Unmanaged {
+        intent: WriteTicket,
+        _admission:
+            rgb_control::WriteTicket<WeakSharedChannel, openlogi_hid::write::RgbControlLease>,
+    },
+}
+
 impl DeviceOp {
-    /// Reach only the device on the route that reports `unit` through HID++
-    /// `0x0003`, as `None` reaches any. [`Self::run`], [`Self::run_in_turn`],
-    /// [`Self::run_in_order`] and the manual Disable Keys write read the unit
-    /// ID on the channel they write through, after they hold the receiver
-    /// lease, and refuse another device with [`WriteError::DeviceNotFound`]:
-    /// a device paired into a receiver slot after a change was asked for
-    /// the one that left it never takes that change. Every other write
-    /// cannot confirm the device and refuses a bound op the same way.
+    /// Bind writes to the unit reported by HID++ `0x0003`. Writers that
+    /// can confirm identity do so under the receiver lease. Others refuse
+    /// bound operations. With no known unit, lighting and analog writes
+    /// still require the same channel publication that received the intent.
     pub(crate) fn confirming(self, unit: Option<[u8; 4]>) -> Self {
         Self { unit, ..self }
     }
@@ -334,8 +347,8 @@ impl DeviceOp {
     /// lease. Callers that manage their own lease/thread lifecycle across
     /// more than one write (the volatile-settings reapply sequence) resolve
     /// once up front through this instead of [`Self::run`]/[`Self::detach`].
-    /// An op bound to one device does not resolve: only [`Self::reach`]
-    /// confirms that device.
+    /// An op bound to one device does not resolve: use [`Self::reach`] or
+    /// [`Self::bound_channel`] to confirm its identity.
     fn resolve(&self) -> Result<SharedChannel, Unresolved> {
         if self.unit.is_some() {
             return Err(Unresolved::Unconfirmed);
@@ -360,7 +373,14 @@ impl DeviceOp {
     /// and for an op bound to one device confirm that device is the one on
     /// it.
     async fn reach(&self, operation: HidppOperation) -> Result<SharedChannel, WriteError> {
-        let shared = self.route_channel()?;
+        self.confirm_unit(self.route_channel()?, operation).await
+    }
+
+    async fn confirm_unit(
+        &self,
+        shared: SharedChannel,
+        operation: HidppOperation,
+    ) -> Result<SharedChannel, WriteError> {
         if let Some(unit) = self.unit {
             let found = openlogi_hid::get_unit_id_on(&shared, operation).await?;
             if found != Some(unit) {
@@ -369,6 +389,20 @@ impl DeviceOp {
             }
         }
         Ok(shared)
+    }
+
+    /// Revalidate the weak publication captured at submission before even
+    /// reading identity. Never pin a retired channel while waiting in line.
+    async fn bound_channel(
+        &self,
+        binding: &WeakSharedChannel,
+        operation: HidppOperation,
+    ) -> Result<SharedChannel, WriteError> {
+        let shared = self.route_channel()?;
+        if shared.downgrade() != *binding {
+            return Err(WriteError::DeviceNotFound);
+        }
+        self.confirm_unit(shared, operation).await
     }
 
     /// Lease the receiver, wait for this transport's HID turn, resolve the
@@ -486,21 +520,28 @@ impl DeviceOp {
         self,
         lighting: &Lighting,
     ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
-        let ticket = rgb_control::SESSION
+        let ticket = self
+            .access
+            .transport_turns
+            .rgb
             .admit()
             .ok_or(WriteError::DeviceNotFound)?;
         let binding = self.route_channel()?.downgrade();
+        let route = self.route.clone();
         let attempt =
             self.access
                 .transport_turns
                 .lighting
-                .begin(&self.route, binding.clone(), lighting)?;
-        let queued = Arc::clone(&attempt);
-        let route = self.route.clone();
+                .begin(&route, binding.clone(), lighting)?;
+        let queued_attempt = Arc::clone(&attempt);
+        let intent = self.access.transport_turns.rgb.configure(&route);
+        let latest = intent.clone();
+        let session = self.access.transport_turns.rgb.clone();
         openlogi_hid::lighting::LightingJob::spawn_while_current(
             &route,
-            move || queued.pending(),
+            move || latest.is_current() && !session.closed() && queued_attempt.pending(),
             move |cancel| async move {
+                let route = &self.route;
                 let access = &self.access;
                 let _lease =
                     tokio::time::timeout(WRITE_TIMEOUT, access.receiver_access.acquire_for_io())
@@ -508,20 +549,75 @@ impl DeviceOp {
                         .map_err(|_| WriteError::RequestTimedOut {
                             operation: HidppOperation::Lighting,
                         })?;
-                let channel = self.route_channel()?;
-                if channel.downgrade() != binding {
-                    return Err(WriteError::DeviceNotFound);
+                let queued = tokio::time::Instant::now();
+                let _turn = access.transport_turns.turn_for(route).lock_owned().await;
+                debug!(
+                    %route, ?binding, generation = intent.generation(),
+                    wait_ms = queued.elapsed().as_millis(), "lighting acquired transport"
+                );
+                let cancelled = || cancel.is_cancelled();
+                if cancelled() {
+                    return Err(WriteError::WriteSuperseded {
+                        operation: HidppOperation::Lighting,
+                    });
+                }
+                let channel = self
+                    .bound_channel(&binding, HidppOperation::Lighting)
+                    .await?;
+                let available =
+                    || access.device_io.allows_io() && access.registry.is_current(&channel);
+                if route.is_g512_x_75() {
+                    let (lease, (listener, paint)) = match openlogi_hid::write::g512::configure(
+                        &channel,
+                        &attempt.settings,
+                        cancelled,
+                        available,
+                    )
+                    .await
+                    {
+                        Ok(configured) => configured,
+                        Err(failed) => {
+                            // A failed hand-back leaves the keyboard owed a
+                            // release: record the claim without a painter.
+                            // A completed hand-back removed the earlier
+                            // paint, so its painter must not redraw it.
+                            if let Some(lease) = failed.retained {
+                                drop(ticket.record(route, channel.downgrade(), lease, &intent));
+                                access
+                                    .transport_turns
+                                    .rgb
+                                    .retire_painter(route, &channel.downgrade());
+                            } else if failed.handed_back {
+                                access
+                                    .transport_turns
+                                    .rgb
+                                    .retire_painter(route, &channel.downgrade());
+                            }
+                            attempt.record(&failed.error);
+                            return Err(failed.error);
+                        }
+                    };
+                    let current = ticket.record(route, channel.downgrade(), lease, &intent);
+                    rgb_repaint::start(
+                        access.clone(),
+                        channel,
+                        listener,
+                        paint,
+                        attempt.settings.power_saving,
+                        current,
+                    );
+                    return Ok(());
                 }
                 let lease = openlogi_hid::write::apply_lighting_on(
                     &channel,
                     &attempt.settings,
-                    || cancel.is_cancelled(),
-                    || access.device_io.allows_io() && access.registry.is_current(&channel),
+                    cancelled,
+                    available,
                 )
                 .await
                 .inspect_err(|error| attempt.record(error))?;
                 if let Some(lease) = lease {
-                    ticket.record(&self.route, channel.downgrade(), lease);
+                    ticket.record(route, channel.downgrade(), lease, &intent);
                 }
                 Ok(())
             },
@@ -537,33 +633,71 @@ impl DeviceOp {
     /// the release checks the unit ID its claim recorded.
     fn release_rgb_control(
         self,
-        connection: WeakSharedChannel,
-        lease: openlogi_hid::write::RgbControlLease,
+        release: RgbRelease,
     ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
-        let DeviceAccess {
-            registry,
-            receiver_access,
-            device_io,
-            ..
-        } = self.access;
-        openlogi_hid::lighting::LightingJob::spawn(&self.route, move |_| async move {
-            let _lease = tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
-                .await
-                .map_err(|_| WriteError::RequestTimedOut {
-                    operation: HidppOperation::Lighting,
-                })?;
-            if !device_io.allows_io() {
-                return Err(WriteError::DeviceNotFound);
+        let route = self.route.clone();
+        openlogi_hid::lighting::LightingJob::spawn(&route, move |cancel| async move {
+            let intent = match &release {
+                RgbRelease::Exit => None,
+                RgbRelease::Unmanaged { intent, .. } => Some(intent),
+            };
+            for delay in [100, 200] {
+                match self.try_release(intent).await {
+                    Err(error) if !cancel.is_cancelled() => {
+                        debug!(route=%self.route,delay,?error,"retrying RGB hand-back");
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                    }
+                    result => return result,
+                }
             }
-            let channel = connection
-                .upgrade()
-                .filter(|channel| registry.is_current(channel))
-                .ok_or(WriteError::DeviceNotFound)?;
-            openlogi_hid::write::release_rgb_control(&channel, lease, || {
-                device_io.allows_io() && registry.is_current(&channel)
-            })
-            .await
+            self.try_release(intent).await
         })
+    }
+
+    async fn try_release(&self, intent: Option<&WriteTicket>) -> Result<(), WriteError> {
+        let access = &self.access;
+        let session = &access.transport_turns.rgb;
+        let _lease = tokio::time::timeout(WRITE_TIMEOUT, access.receiver_access.acquire_for_io())
+            .await
+            .map_err(|_| WriteError::RequestTimedOut {
+                operation: HidppOperation::Lighting,
+            })?;
+        let _turn = access
+            .transport_turns
+            .turn_for(&self.route)
+            .lock_owned()
+            .await;
+        let Some((binding, lease)) = session.pending(&self.route, intent) else {
+            return Ok(());
+        };
+        let channel = match binding.upgrade() {
+            Some(channel) if access.registry.is_current(&channel) => channel,
+            // A reopened publication can still be the same keyboard, left in
+            // host mode. Release through the route's current publication:
+            // the unit check below leaves any other device alone. Only a
+            // route with no publication at all drops the debt.
+            stale => {
+                if stale
+                    .as_ref()
+                    .is_some_and(|channel| !access.registry.is_retired(channel))
+                {
+                    return Ok(());
+                }
+                let Some(current) = access.registry.lookup(&self.route) else {
+                    session.released(&self.route, &binding, &lease);
+                    return Ok(());
+                };
+                current
+            }
+        };
+        openlogi_hid::write::release_rgb_control(&channel, lease, || {
+            intent.is_none_or(WriteTicket::is_current)
+                && access.device_io.allows_io()
+                && access.registry.is_current(&channel)
+        })
+        .await?;
+        session.released(&self.route, &binding, &lease);
+        Ok(())
     }
 
     /// Fire-and-forget `f` on its own OS thread and one-shot runtime, with the
@@ -833,6 +967,207 @@ pub(crate) fn switch_host_in_background(
             });
         },
     );
+}
+
+/// Latest settings and capability cache for each live analog keyboard.
+#[derive(Default)]
+pub(crate) struct AnalogWrites {
+    order: WriteOrder,
+    sessions: Mutex<HashMap<String, AnalogSession>>,
+}
+
+struct AnalogSession {
+    generation: u64,
+    connection: Arc<openlogi_hid::write::analog::Connection>,
+    settings: AnalogSettings,
+    unit: Option<[u8; 4]>,
+    // A generation owns its whole recovery budget. A closed sender with
+    // no confirmation means exhausted, even during inventory confirmation.
+    confirmed: tokio::sync::watch::Receiver<bool>,
+}
+
+impl AnalogWrites {
+    pub(crate) fn retire(&self, route: &DeviceRoute) {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&route.to_string());
+        self.order.retire(route);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn requested(&self, route: &DeviceRoute) -> u64 {
+        self.order.requested(route)
+    }
+
+    /// The inventory watcher owns scan completion, including lost-end
+    /// recovery. Follow any settings generation that supersedes the restore,
+    /// then repaint even if all analog retries failed.
+    pub(crate) fn after_scan(
+        self: &Arc<Self>,
+        op: DeviceOp,
+        settings: Option<&AnalogSettings>,
+        update: &openlogi_hid::inventory::events::SwitchScanUpdate,
+    ) {
+        let Ok(channel) = op.route_channel() else {
+            return;
+        };
+        if !update.matches(&channel) {
+            return;
+        }
+        let binding = channel.downgrade();
+        let route = op.route.clone();
+        let session = op.access.transport_turns.rgb.clone();
+        if let Some(settings) = settings {
+            self.write_analog_in_background(op, settings, Some(update));
+        }
+        let writer = Arc::clone(self);
+        submit_background_write("switch scan restore", move || {
+            tokio::task::spawn_local(async move {
+                while let Some(mut pending) = writer.pending_on(&route, &binding) {
+                    let _ = pending.wait_for(|confirmed| *confirmed).await;
+                }
+                session.scan_complete(&route, &binding);
+            });
+        });
+    }
+
+    fn pending_on(
+        &self,
+        route: &DeviceRoute,
+        binding: &WeakSharedChannel,
+    ) -> Option<tokio::sync::watch::Receiver<bool>> {
+        let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = sessions.get(&route.to_string())?;
+        (session.connection.matches(&binding.upgrade()?)
+            && session.confirmed.has_changed().is_ok()
+            && !*session.confirmed.borrow())
+        .then(|| session.confirmed.clone())
+    }
+
+    pub(crate) fn write_analog_in_background(
+        &self,
+        op: DeviceOp,
+        settings: &AnalogSettings,
+        scan: Option<&openlogi_hid::inventory::events::SwitchScanUpdate>,
+    ) {
+        if op.access.transport_turns.rgb.closed() {
+            return;
+        }
+        let Ok(channel) = op.route_channel() else {
+            return;
+        };
+        if scan.is_some_and(|update| !update.matches(&channel)) {
+            return;
+        }
+        let route = &op.route;
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let previous = sessions
+            .get(&route.to_string())
+            .filter(|s| s.unit == op.unit && s.connection.matches(&channel));
+        if scan.is_none()
+            && let Some(s) = previous.filter(|s| s.settings == *settings)
+        {
+            debug!(
+                %route, binding = ?channel.downgrade(), generation = s.generation,
+                pending = s.confirmed.has_changed().is_ok(), confirmed = *s.confirmed.borrow(),
+                "skipping duplicate analog confirmation"
+            );
+            return;
+        }
+        let connection = previous.map_or_else(
+            || Arc::new(openlogi_hid::write::analog::Connection::new(&channel)),
+            |s| Arc::clone(&s.connection),
+        );
+        let (done, confirmed) = tokio::sync::watch::channel(false);
+        let ticket = self.order.latest_request(route);
+        sessions.insert(
+            route.to_string(),
+            AnalogSession {
+                generation: ticket.generation(),
+                connection: Arc::clone(&connection),
+                settings: settings.clone(),
+                unit: op.unit,
+                confirmed,
+            },
+        );
+        drop(sessions);
+        let upload = AnalogUpload {
+            binding: channel.downgrade(),
+            settings: settings.clone(),
+            ticket,
+            connection,
+            op,
+        };
+        submit_background_write("analog settings", move || {
+            tokio::task::spawn_local(async move {
+                if upload.run().await {
+                    done.send_replace(true);
+                }
+            });
+        });
+    }
+}
+
+/// One generation, including its initial attempt and two complete retries.
+/// A failure never resumes a partially advanced profile transfer cursor.
+struct AnalogUpload {
+    op: DeviceOp,
+    binding: WeakSharedChannel,
+    ticket: WriteTicket,
+    settings: AnalogSettings,
+    connection: Arc<openlogi_hid::write::analog::Connection>,
+}
+
+impl AnalogUpload {
+    async fn run(&self) -> bool {
+        let route = &self.op.route;
+        let generation = self.ticket.generation();
+        for (attempt, delay) in [0, 150, 500].into_iter().enumerate() {
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+            if !self.ticket.is_current() || self.op.access.transport_turns.rgb.closed() {
+                break;
+            }
+            match self.attempt().await {
+                Ok(applied) => return applied,
+                Err(WriteError::DeviceNotFound) => break,
+                Err(error) => debug!(%route,generation,attempt,?error,"analog upload failed"),
+            }
+        }
+        false
+    }
+
+    async fn attempt(&self) -> Result<bool, WriteError> {
+        let op = &self.op;
+        let access = &op.access;
+        let turn = access.transport_turns.turn_for(&op.route);
+        let _lease = access.receiver_access.acquire_for_io().await;
+        let queued = tokio::time::Instant::now();
+        let (_writer, _turn) = self.ticket.acquire(turn.lock()).await;
+        let Some(_transfer) = access.transport_turns.rgb.admit_transfer() else {
+            return Ok(false);
+        };
+        if !self.ticket.is_current() {
+            return Ok(false);
+        }
+        debug!(
+            route = %op.route, binding = ?self.binding, generation = self.ticket.generation(),
+            wait_ms = queued.elapsed().as_millis(), "starting analog upload"
+        );
+        let shared = op
+            .bound_channel(&self.binding, HidppOperation::Analog)
+            .await?;
+        let current = || {
+            self.ticket.is_current()
+                && !access.transport_turns.rgb.closed()
+                && access.device_io.allows_io()
+                && access.registry.is_current(&shared)
+        };
+        openlogi_hid::write::analog::apply_on(&shared, &self.settings, &self.connection, current)
+            .await
+    }
 }
 
 /// Spawn an OS thread that writes the keyboard Fn-lock state to `op`'s device
@@ -1725,6 +2060,21 @@ async fn write_native_wheel_mode(
     Ok(NativeWheelWrite::Written)
 }
 
+/// Stop the listener now and return the lease in the route's next turn.
+pub(crate) fn release_lighting_in_background(op: DeviceOp) {
+    let Some(admission) = op.access.transport_turns.rgb.admit() else {
+        return;
+    };
+    let intent = op.access.transport_turns.rgb.stop_repaints(&op.route);
+    match op.release_rgb_control(RgbRelease::Unmanaged {
+        intent,
+        _admission: admission,
+    }) {
+        Ok(job) => job.detach(),
+        Err(error) => warn!(?error, "could not start background RGB release"),
+    }
+}
+
 /// Apply `lighting` to the keyboard at `op`'s device on a background thread.
 ///
 /// The worker reports a refusal once. Subsequent confirmations return the
@@ -1762,7 +2112,8 @@ async fn timed<T>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    pub(crate) mod g512;
     use std::cell::Cell;
     use std::sync::RwLock;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -2925,7 +3276,7 @@ mod tests {
             publish_scripted_channel(&registry, "rgb", route.clone(), move |r| {
                 if r[2] == 8 && busy.swap(false, Ordering::Relaxed) {
                     // HID++ Busy on the first getInfo only.
-                    return Some(vec![0x10, r[1], 0xff, r[2], r[3], 8, 0]);
+                    return Some(openlogi_device::test_support::feature_error(r, 8));
                 }
                 reply(r)
             })
