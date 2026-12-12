@@ -428,9 +428,7 @@ install_source() {
     /usr/share/applications/org.openlogi.openlogi.desktop
   # Entries named after the app id (the window's Wayland app_id) replace the
   # old openlogi.desktop, which would otherwise show a second launcher.
-  if [ -e /usr/share/applications/openlogi.desktop ]; then
-    run_source_privileged rm -f /usr/share/applications/openlogi.desktop
-  fi
+  run_source_privileged rm -f /usr/share/applications/openlogi.desktop
   install_source_file 644 "${REPO_ROOT}/design/icon/openlogi.png" \
     /usr/share/icons/hicolor/1024x1024/apps/openlogi.png
   for size in 512 256 128 64 48 32 16; do

@@ -58,6 +58,8 @@ EOF
 cat >"${MOCK_BIN}/sudo" <<'EOF'
 #!/bin/sh
 printf 'sudo %s\n' "$*" >>"$MOCK_LOG"
+# Privileged removals target host paths; log them, never run them.
+[ "$1" = rm ] && exit 0
 "$@"
 EOF
 
@@ -358,6 +360,7 @@ done
 assert_contains "$MOCK_LOG" '/etc/udev/rules.d/70-openlogi.rules'
 assert_contains "$MOCK_LOG" '/usr/lib/systemd/user/openlogi-agent.service'
 assert_contains "$MOCK_LOG" '/usr/share/applications/org.openlogi.openlogi.desktop'
+assert_contains "$MOCK_LOG" 'sudo rm -f /usr/share/applications/openlogi.desktop'
 assert_contains "$MOCK_LOG" '/usr/share/icons/hicolor/1024x1024/apps/openlogi.png'
 assert_contains "$MOCK_SERVICE_CAPTURE" "ExecStart=${SOURCE_PREFIX}/bin/openlogi-agent"
 assert_contains "$MOCK_LOG" 'systemctl --user enable --now openlogi-agent.service'
