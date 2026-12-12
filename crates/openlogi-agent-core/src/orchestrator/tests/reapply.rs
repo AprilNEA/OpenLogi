@@ -736,3 +736,211 @@ fn forced_reapply_holds_coalesced_requests_until_a_refresh_drains_them() {
         );
     }
 }
+
+#[tokio::test]
+async fn analog_replays_on_connect_replug_scan_and_changed_config_only() {
+    use openlogi_core::config::analog::AnalogSettings;
+    use openlogi_device::{
+        inventory::events::{SwitchScan, SwitchScanUpdate},
+        test_support::publish_scripted_channel,
+    };
+    use tokio::sync::mpsc;
+
+    let mut inv = direct_inventory(None, [1, 2, 3, 4]);
+    inv.receiver.product_id = 0xc35f;
+    inv.paired[0].kind = DeviceKind::Keyboard;
+    inv.paired[0].capabilities = Some(Capabilities::default());
+    let route = DeviceRoute::for_slot(&inv, DIRECT_DEVICE_INDEX).unwrap();
+    let mut config = Config::default();
+    let key = "unit:01020304";
+    config.devices.entry(key.into()).or_default().analog = Some(AnalogSettings::default());
+    let mut orch = orchestrator(config.clone());
+    let (tx, mut applied) = mpsc::unbounded_channel();
+    let (channel, _) = publish_scripted_channel(
+        &orch.shared.channel_registry,
+        "keyboard",
+        route.clone(),
+        move |r| {
+            if (r[2], r[3] >> 4) == (12, 5) {
+                let _ = tx.send(());
+            }
+            crate::hardware::tests::g512::reply(r)
+        },
+    )
+    .await;
+    let wait = async |rx: &mut mpsc::UnboundedReceiver<()>| {
+        tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+    };
+    orch.refresh_inventory(&[inv.clone()], &[], false);
+    wait(&mut applied).await;
+    inv.paired[0].settings_revision += 1;
+    orch.refresh_inventory(&[inv.clone()], &[], false);
+    for _ in 0..4 {
+        orch.refresh_inventory_for_settings_confirmation(std::slice::from_ref(&inv), &[], false);
+    }
+    assert_eq!(orch.shared.analog_order.requested(&route), 1);
+    orch.refresh_inventory(&[], &[], false);
+    orch.refresh_inventory(&[inv], &[], false);
+    wait(&mut applied).await;
+    let scan = SwitchScanUpdate::scripted(&channel, SwitchScan::Finished);
+    orch.after_switch_scan(&scan);
+    wait(&mut applied).await;
+    config
+        .devices
+        .get_mut(key)
+        .unwrap()
+        .analog
+        .as_mut()
+        .unwrap()
+        .rapid_trigger = true;
+    orch.reload_config(config.clone());
+    wait(&mut applied).await;
+    let before = orch.shared.analog_order.requested(&route);
+    orch.reload_config(config.clone());
+    let (replacement, _) = publish_scripted_channel(
+        &orch.shared.channel_registry,
+        "keyboard",
+        route.clone(),
+        |_| None,
+    )
+    .await;
+    orch.after_switch_scan(&scan);
+    assert_eq!(orch.shared.analog_order.requested(&route), before);
+    config.set_device_enabled(key, false);
+    orch.reload_config(config);
+    let retired = orch.shared.analog_order.requested(&route);
+    orch.after_switch_scan(&SwitchScanUpdate::scripted(
+        &replacement,
+        SwitchScan::Finished,
+    ));
+    assert_eq!(orch.shared.analog_order.requested(&route), retired);
+}
+
+fn g512_lighting_config(key: &str, link: &str, with_override: bool) -> Config {
+    use openlogi_core::config::Lighting;
+    let mut config = Config::default();
+    config.set_lighting(key, Lighting::default());
+    if with_override {
+        config
+            .devices
+            .get_mut(key)
+            .unwrap()
+            .links
+            .entry(link.into())
+            .or_default()
+            .overrides
+            .lighting = Some(Lighting {
+            brightness: 30,
+            ..Lighting::default()
+        });
+    }
+    config
+}
+
+#[tokio::test]
+async fn g512_disable_and_lighting_removal_release_the_live_claim() {
+    use openlogi_core::config::{Lighting, analog::AnalogSettings};
+    use openlogi_device::inventory::events::{SwitchScan, SwitchScanUpdate};
+    use openlogi_device::test_support::publish_scripted_channel;
+
+    let _route = crate::hardware::tests::g512::ROUTE_TEST.read().await;
+
+    let mut inv = direct_inventory(None, [1, 2, 3, 4]);
+    inv.receiver.product_id = 0xc35f;
+    inv.paired[0].kind = DeviceKind::Keyboard;
+    let route = DeviceRoute::for_slot(&inv, DIRECT_DEVICE_INDEX).unwrap();
+    let key = "unit:01020304";
+    let mut orch = orchestrator(Config::default());
+    orch.refresh_inventory(&[inv], &[], false);
+    let (tx, mut modes) = tokio::sync::mpsc::unbounded_channel();
+    let (shared, handle) = publish_scripted_channel(
+        &orch.shared.channel_registry,
+        "rgb",
+        route.clone(),
+        move |r| {
+            if (r[2], r[3] >> 4) == (9, 6) {
+                let _ = tx.send(r[4]);
+            }
+            crate::hardware::tests::g512::reply(r)
+        },
+    )
+    .await;
+    let next = async |rx: &mut tokio::sync::mpsc::UnboundedReceiver<u8>| {
+        tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let settle = async || {
+        openlogi_hid::lighting::LightingJob::spawn(&route, |_| async { Ok(()) })
+            .unwrap()
+            .finish()
+            .await
+            .unwrap();
+    };
+    for disable in [true, false] {
+        let link = "direct:046d:c35f";
+        let mut config = g512_lighting_config(key, link, disable);
+        orch.reload_config(config.clone());
+        assert_eq!(next(&mut modes).await, 5);
+        // Wait for the worker to publish the lease before changing config.
+        settle().await;
+        if disable {
+            config.set_effective_lighting(
+                key,
+                link,
+                Lighting {
+                    brightness: 71,
+                    ..Lighting::default()
+                },
+            );
+            orch.reload_config(config.clone());
+            assert_eq!(next(&mut modes).await, 5);
+            settle().await;
+            assert_eq!(config.lighting(key), Some(Lighting::default()));
+            // The watcher emits completion with the original Changed
+            // update when the final animation report never arrives.
+            let fallback = SwitchScanUpdate::scripted(&shared, SwitchScan::Changed);
+            orch.after_switch_scan(&fallback);
+            assert_eq!(next(&mut modes).await, 5);
+            config.devices.get_mut(key).unwrap().analog = Some(AnalogSettings::default());
+            orch.reload_config(config.clone());
+            let toggle = handle.hold_next_response(
+                openlogi_fixture::RequestMatch::Hidpp20,
+                &[
+                    0x11, 255, 12, 0x50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                ],
+            );
+            // Serialize the scan restore behind any config upload.
+            orch.after_switch_scan(&SwitchScanUpdate::scripted(&shared, SwitchScan::Finished));
+            tokio::time::timeout(std::time::Duration::from_secs(3), toggle.request_written())
+                .await
+                .unwrap();
+            assert_eq!(
+                modes.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            );
+            toggle.release();
+            assert_eq!(next(&mut modes).await, 5);
+            let reports = handle.written_reports();
+            let sequence = reports
+                .iter()
+                .map(|r| (r[2], r[3] >> 4))
+                .filter(|op| matches!(op, (9, 6) | (12, 5)))
+                .collect::<Vec<_>>();
+            assert!(sequence.ends_with(&[(12, 5), (9, 6)]));
+            settle().await;
+
+            config.set_device_enabled(key, false);
+        } else {
+            config.devices.get_mut(key).unwrap().lighting = None;
+        }
+        orch.reload_config(config);
+        assert_eq!(next(&mut modes).await, 0);
+        let reports = handle.written_reports();
+        assert_eq!(reports[reports.len() - 2][4..7], [1, 0, 0]);
+    }
+}
