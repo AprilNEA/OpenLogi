@@ -6,6 +6,14 @@ files:
   - crates/**/*.rs
 ignores:
   - crates/openlogi-hidpp/src/feature/switch_swapability.rs
+# Structural, so a string or comment that spells the comparison is not matched.
 rule:
-  kind: binary_expression
-  regex: '==\s*\[2,\s*0,\s*(0x80|128)\]'
+  any:
+    - pattern: $REPORT == [2, 0, 0x80]
+    - pattern: $REPORT == [2, 0, 128]
+    - pattern: $REPORT != [2, 0, 0x80]
+    - pattern: $REPORT != [2, 0, 128]
+    - pattern: '[2, 0, 0x80] == $REPORT'
+    - pattern: '[2, 0, 128] == $REPORT'
+    - pattern: '[2, 0, 0x80] != $REPORT'
+    - pattern: '[2, 0, 128] != $REPORT'
