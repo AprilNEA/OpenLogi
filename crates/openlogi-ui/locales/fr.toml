@@ -512,6 +512,7 @@ open_named_target = "Ouvrir %{name}"
 easy_switch_channel_1 = "Easy-Switch canal 1"
 easy_switch_channel_2 = "Easy-Switch canal 2"
 easy_switch_channel_3 = "Easy-Switch canal 3"
+gamepad_button = "Manette %{button}"
 
 [pairing]
 choose_receiver = "Choose a receiver"
@@ -1028,6 +1029,18 @@ reading_sidetone = "Lecture de l'effet local…"
 couldnt_read_sidetone_click_to_retry = "Impossible de lire l'effet local. Cliquez pour réessayer."
 device_offline_sidetone_is_unavailable = "L'effet local est indisponible tant que le casque est hors ligne."
 sidetone_unsupported = "Ce casque n'indique pas prendre en charge le réglage de l'effet local."
+
+[gamepad]
+virtual_gamepad = "Manette virtuelle"
+create = "Créer une manette virtuelle"
+create_description = "Ajoute une manette qui représente cette souris, pour que les jeux et les navigateurs puissent faire vibrer son moteur haptique."
+unsupported_windows = "Windows ne peut pas créer de manette virtuelle sans installer de pilote."
+rumble = "Vibration"
+rumble_description = "Jouer la vibration d'un jeu sur le moteur haptique de %{mouse}."
+rumble_unsupported = "macOS n'envoie la vibration qu'aux manettes qu'il reconnaît : elle ne peut pas encore atteindre celle-ci."
+buttons = "Boutons"
+buttons_description = "Boutons de la souris qui appuient sur un bouton de la manette au lieu d'exécuter leur propre action."
+not_mapped = "Non attribué"
 
 [tray]
 accessibility_needed = "Autorisation Accessibilité requise"

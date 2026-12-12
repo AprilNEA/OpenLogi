@@ -512,6 +512,7 @@ open_named_target = "Abrir %{name}"
 easy_switch_channel_1 = "Easy-Switch canal 1"
 easy_switch_channel_2 = "Easy-Switch canal 2"
 easy_switch_channel_3 = "Easy-Switch canal 3"
+gamepad_button = "Gamepad %{button}"
 
 [pairing]
 choose_receiver = "Choose a receiver"
@@ -1028,6 +1029,18 @@ reading_sidetone = "Lendo o tom lateral…"
 couldnt_read_sidetone_click_to_retry = "Não foi possível ler o tom lateral. Clique para tentar novamente."
 device_offline_sidetone_is_unavailable = "O tom lateral fica indisponível enquanto o headset está off-line."
 sidetone_unsupported = "O headset não informa suporte a tom lateral ajustável."
+
+[gamepad]
+virtual_gamepad = "Gamepad virtual"
+create = "Criar gamepad virtual"
+create_description = "Adiciona um controle que representa este mouse, para que jogos e navegadores possam vibrar o motor háptico dele."
+unsupported_windows = "O Windows não consegue criar um controle virtual sem instalar um driver."
+rumble = "Vibração"
+rumble_description = "Reproduzir a vibração de um jogo no motor háptico de %{mouse}."
+rumble_unsupported = "O macOS só envia vibração para controles que reconhece, então ela ainda não chega a este."
+buttons = "Botões"
+buttons_description = "Botões do mouse que pressionam um botão do controle em vez de executar a própria ação."
+not_mapped = "Não atribuído"
 
 [tray]
 accessibility_needed = "Permissão de Acessibilidade necessária"

@@ -626,17 +626,19 @@ fn device_image(
     }
     // Cameras carry no depot asset, so give them a recognisable glyph on their
     // gallery card instead of the generic chip fallback.
-    let icon = if matches!(record.kind, DeviceKind::Camera) {
-        IconName::Eye
+    let icon = if record.virtual_gamepad_of().is_some() {
+        Icon::empty().path(crate::features::gamepad::GAMEPAD_ICON)
+    } else if matches!(record.kind, DeviceKind::Camera) {
+        Icon::new(IconName::Eye)
     } else {
-        IconName::Cpu
+        Icon::new(IconName::Cpu)
     };
     div()
         .size_full()
         .flex()
         .items_center()
         .justify_center()
-        .child(Icon::new(icon).size_8().text_color(pal.text_muted))
+        .child(icon.size_8().text_color(pal.text_muted))
         .into_any_element()
 }
 

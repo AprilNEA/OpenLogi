@@ -512,6 +512,7 @@ open_named_target = "Άνοιγμα %{name}"
 easy_switch_channel_1 = "Easy-Switch κανάλι 1"
 easy_switch_channel_2 = "Easy-Switch κανάλι 2"
 easy_switch_channel_3 = "Easy-Switch κανάλι 3"
+gamepad_button = "Χειριστήριο %{button}"
 
 [pairing]
 choose_receiver = "Choose a receiver"
@@ -1028,6 +1029,18 @@ reading_sidetone = "Ανάγνωση sidetone…"
 couldnt_read_sidetone_click_to_retry = "Δεν ήταν δυνατή η ανάγνωση του sidetone. Πατήστε για νέα προσπάθεια."
 device_offline_sidetone_is_unavailable = "Τα ακουστικά είναι εκτός σύνδεσης. Το sidetone δεν είναι διαθέσιμο."
 sidetone_unsupported = "Τα ακουστικά δεν ανέφεραν υποστήριξη ρυθμιζόμενου sidetone."
+
+[gamepad]
+virtual_gamepad = "Εικονικό χειριστήριο"
+create = "Δημιουργία εικονικού χειριστηρίου"
+create_description = "Προσθέτει ένα χειριστήριο που αντιπροσωπεύει αυτό το ποντίκι, ώστε παιχνίδια και προγράμματα περιήγησης να δονούν τον απτικό του κινητήρα."
+unsupported_windows = "Τα Windows δεν μπορούν να δημιουργήσουν εικονικό χειριστήριο χωρίς εγκατάσταση προγράμματος οδήγησης."
+rumble = "Δόνηση"
+rumble_description = "Αναπαραγωγή της δόνησης ενός παιχνιδιού στον απτικό κινητήρα του %{mouse}."
+rumble_unsupported = "Το macOS στέλνει δόνηση μόνο σε χειριστήρια που αναγνωρίζει, οπότε δεν φτάνει ακόμη σε αυτό."
+buttons = "Κουμπιά"
+buttons_description = "Κουμπιά του ποντικιού που πατούν ένα κουμπί χειριστηρίου αντί για τη δική τους ενέργεια."
+not_mapped = "Χωρίς αντιστοίχιση"
 
 [tray]
 accessibility_needed = "Απαιτείται η άδεια «Προσβασιμότητα»"

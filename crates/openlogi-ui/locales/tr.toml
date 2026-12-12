@@ -512,6 +512,7 @@ open_named_target = "%{name} öğesini aç"
 easy_switch_channel_1 = "Easy-Switch kanal 1"
 easy_switch_channel_2 = "Easy-Switch kanal 2"
 easy_switch_channel_3 = "Easy-Switch kanal 3"
+gamepad_button = "Oyun kumandası %{button}"
 
 [pairing]
 choose_receiver = "Choose a receiver"
@@ -1028,6 +1029,18 @@ reading_sidetone = "Yan ton okunuyor…"
 couldnt_read_sidetone_click_to_retry = "Yan ton okunamadı. Yeniden denemek için tıklayın."
 device_offline_sidetone_is_unavailable = "Kulaklık çevrimdışı olduğundan yan ton kullanılamıyor."
 sidetone_unsupported = "Bu kulaklık ayarlanabilir yan ton desteği bildirmiyor."
+
+[gamepad]
+virtual_gamepad = "Sanal oyun kumandası"
+create = "Sanal oyun kumandası oluştur"
+create_description = "Bu fareyi temsil eden bir kumanda ekler; böylece oyunlar ve tarayıcılar farenin dokunsal motorunu titreştirebilir."
+unsupported_windows = "Windows, sürücü yüklemeden sanal kumanda oluşturamaz."
+rumble = "Titreşim"
+rumble_description = "Bir oyunun titreşimini %{mouse} dokunsal motorunda oynat."
+rumble_unsupported = "macOS titreşimi yalnızca tanıdığı kumandalara gönderir, bu yüzden henüz bu kumandaya ulaşmıyor."
+buttons = "Düğmeler"
+buttons_description = "Kendi eylemleri yerine bir kumanda düğmesine basan fare düğmeleri."
+not_mapped = "Atanmadı"
 
 [tray]
 accessibility_needed = "Erişilebilirlik izni gerekli"

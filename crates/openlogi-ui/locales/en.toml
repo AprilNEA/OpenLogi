@@ -512,6 +512,7 @@ open_named_target = "Open %{name}"
 easy_switch_channel_1 = "Easy-Switch Channel 1"
 easy_switch_channel_2 = "Easy-Switch Channel 2"
 easy_switch_channel_3 = "Easy-Switch Channel 3"
+gamepad_button = "Gamepad %{button}"
 
 [pairing]
 choose_receiver = "Choose a receiver"
@@ -1028,6 +1029,18 @@ reading_sidetone = "Reading sidetone…"
 couldnt_read_sidetone_click_to_retry = "Couldn't read the sidetone. Click to retry."
 device_offline_sidetone_is_unavailable = "Sidetone is unavailable while the headset is offline."
 sidetone_unsupported = "This headset does not report an adjustable sidetone."
+
+[gamepad]
+virtual_gamepad = "Virtual gamepad"
+create = "Create virtual gamepad"
+create_description = "Adds a controller that stands for this mouse, so games and browsers can rumble its haptic motor."
+unsupported_windows = "Windows can't create a virtual controller without installing a driver."
+rumble = "Rumble"
+rumble_description = "Play a game's rumble on %{mouse}'s haptic motor."
+rumble_unsupported = "macOS sends rumble only to controllers it recognizes, so it can't reach this one yet."
+buttons = "Buttons"
+buttons_description = "Mouse buttons that press a controller button instead of running their own action."
+not_mapped = "Not mapped"
 
 [tray]
 accessibility_needed = "Accessibility permission needed"

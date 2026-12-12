@@ -29,6 +29,7 @@ use crate::features::action_ring::ActionRingPanel;
 use crate::features::audio::{AUDIO_ICON, AudioPanel};
 use crate::features::camera::controls::{CameraControlsPanel, CameraPanelPart};
 use crate::features::camera::preview::{CameraPreview, PREVIEW_W};
+use crate::features::gamepad;
 use crate::features::keyboard::disable_keys::DisableKeysPanel;
 use crate::features::keyboard::function_row::FunctionRowView;
 use crate::features::lighting::keyboard_rgb::LightingPanel;
@@ -164,6 +165,12 @@ pub(super) fn detail_content(
         DetailTab::Light => light_tab(panels.light_panel, cx).into_any_element(),
         DetailTab::Audio => audio_tab(panels.audio_panel).into_any_element(),
         DetailTab::Device => device_tab(panels.disable_keys_panel, cx).into_any_element(),
+        DetailTab::Gamepad => tab_body(
+            DetailTab::Gamepad,
+            ContentWidth::Small,
+            gamepad::gamepad_page(pal, cx),
+        )
+        .into_any_element(),
     };
     let navigation = detail_navigation(tabs, active, cx);
     v_flex()
@@ -279,6 +286,7 @@ fn detail_tab_icon(tab: DetailTab) -> &'static str {
         DetailTab::Camera => "action-icons/camera.svg",
         DetailTab::Audio => AUDIO_ICON,
         DetailTab::Device => "action-icons/settings.svg",
+        DetailTab::Gamepad => gamepad::GAMEPAD_ICON,
     }
 }
 
@@ -977,6 +985,7 @@ fn device_tab(
         .and_then(AppState::current_record)
         .and_then(|record| record.capabilities)
         .is_some_and(|capabilities| capabilities.disable_keys);
+    let virtual_gamepad = AppState::try_read(cx).and_then(AppState::current_virtual_gamepad_option);
     tab_body(
         DetailTab::Device,
         ContentWidth::Small,
@@ -1000,6 +1009,7 @@ fn device_tab(
                     crate::features::keyboard::host_switch::target_table(cx),
                 ))
             })
+            .children(virtual_gamepad.map(|enabled| gamepad::gamepad_option_card(enabled, pal)))
             .child(configuration_card(pal, cx))
             .children(show_disable_keys.then(|| disable_keys_panel.clone())),
     )

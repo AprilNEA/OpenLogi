@@ -512,6 +512,7 @@ open_named_target = "Apri %{name}"
 easy_switch_channel_1 = "Easy-Switch canale 1"
 easy_switch_channel_2 = "Easy-Switch canale 2"
 easy_switch_channel_3 = "Easy-Switch canale 3"
+gamepad_button = "Gamepad %{button}"
 
 [pairing]
 choose_receiver = "Choose a receiver"
@@ -1028,6 +1029,18 @@ reading_sidetone = "Lettura effetto locale…"
 couldnt_read_sidetone_click_to_retry = "Impossibile leggere l'effetto locale. Clicca per riprovare."
 device_offline_sidetone_is_unavailable = "L'effetto locale non è disponibile mentre le cuffie sono offline."
 sidetone_unsupported = "Le cuffie non segnalano il supporto dell'effetto locale regolabile."
+
+[gamepad]
+virtual_gamepad = "Gamepad virtuale"
+create = "Crea gamepad virtuale"
+create_description = "Aggiunge un controller che rappresenta questo mouse, così giochi e browser possono far vibrare il suo motore aptico."
+unsupported_windows = "Windows non può creare un controller virtuale senza installare un driver."
+rumble = "Vibrazione"
+rumble_description = "Riproduci la vibrazione di un gioco sul motore aptico di %{mouse}."
+rumble_unsupported = "macOS invia la vibrazione solo ai controller che riconosce, quindi per ora non arriva a questo."
+buttons = "Pulsanti"
+buttons_description = "Pulsanti del mouse che premono un pulsante del controller invece di eseguire la propria azione."
+not_mapped = "Non assegnato"
 
 [tray]
 accessibility_needed = "Serve il permesso Accessibilità"

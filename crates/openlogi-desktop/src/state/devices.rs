@@ -427,8 +427,77 @@ pub(super) fn build_device_list(
         list.push(camera_record(camera, resolver));
     }
     apply_custom_names(&mut list, config);
+    append_virtual_gamepads(&mut list, config);
     sort_device_list(&mut list);
     list
+}
+
+/// The [`DeviceRecord::model_key`] of a record that stands for a mouse's
+/// virtual gamepad. No hardware model has it.
+const VIRTUAL_GAMEPAD_MODEL_KEY: &str = "openlogi:virtual-gamepad";
+
+/// Prefixed to a mouse's config key, the key of its virtual gamepad's
+/// record. Never a config entry of its own: the pad's settings live in the
+/// mouse's.
+const VIRTUAL_GAMEPAD_KEY_PREFIX: &str = "gamepad:";
+
+impl DeviceRecord {
+    /// The config key of the mouse this record's virtual gamepad stands for,
+    /// or `None` for a record of hardware.
+    pub(crate) fn virtual_gamepad_of(&self) -> Option<&str> {
+        if self.model_key != VIRTUAL_GAMEPAD_MODEL_KEY {
+            return None;
+        }
+        self.config_key.strip_prefix(VIRTUAL_GAMEPAD_KEY_PREFIX)
+    }
+}
+
+/// Add a card for every listed mouse whose virtual gamepad is on
+/// ([`Config::virtual_gamepad`]), named as the mouse is. The pad exists for
+/// as long as the agent runs, so it is online even while the mouse sleeps.
+fn append_virtual_gamepads(list: &mut Vec<DeviceRecord>, config: &Config) {
+    let pads: Vec<DeviceRecord> = list
+        .iter()
+        .filter(|mouse| {
+            mouse.is_persistent() && config.virtual_gamepad(&mouse.config_key).is_some()
+        })
+        .map(virtual_gamepad_record)
+        .collect();
+    list.extend(pads);
+}
+
+fn virtual_gamepad_record(mouse: &DeviceRecord) -> DeviceRecord {
+    DeviceRecord {
+        model_key: VIRTUAL_GAMEPAD_MODEL_KEY.to_owned(),
+        config_key: format!("{VIRTUAL_GAMEPAD_KEY_PREFIX}{}", mouse.config_key),
+        canonical_key: None,
+        // Not persistent: selecting it must not make it the agent's selected
+        // device, and it has no identity or name of its own to save.
+        persistent: false,
+        route_key: format!("{VIRTUAL_GAMEPAD_KEY_PREFIX}{}", mouse.config_key),
+        model_name: mouse.model_name.clone(),
+        display_name: mouse.display_name.clone(),
+        asset: None,
+        model_info: None,
+        codename: None,
+        wpid: None,
+        serial_number: None,
+        unit_id: [0; 4],
+        driver_id: None,
+        registry_model_id: None,
+        route: None,
+        receiver_brand: None,
+        capture_id: None,
+        kind: DeviceKind::Gamepad,
+        capabilities: None,
+        hidpp10: false,
+        light_capabilities: None,
+        slot: 0,
+        presence: Presence::Listed(Link::Online),
+        battery: None,
+        settings_revision: 0,
+        stale_pairings: Vec::new(),
+    }
 }
 
 /// Fold the offline slots that pair one physical device to the same receiver

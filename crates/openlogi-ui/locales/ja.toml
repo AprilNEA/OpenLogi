@@ -512,6 +512,7 @@ open_named_target = "%{name} を開く"
 easy_switch_channel_1 = "Easy-Switch チャンネル 1"
 easy_switch_channel_2 = "Easy-Switch チャンネル 2"
 easy_switch_channel_3 = "Easy-Switch チャンネル 3"
+gamepad_button = "ゲームパッド %{button}"
 
 [pairing]
 choose_receiver = "Choose a receiver"
@@ -1028,6 +1029,18 @@ reading_sidetone = "サイドトーンを読み取り中…"
 couldnt_read_sidetone_click_to_retry = "サイドトーンを読み取れませんでした。クリックして再試行してください。"
 device_offline_sidetone_is_unavailable = "ヘッドセットがオフラインのため、サイドトーンを利用できません。"
 sidetone_unsupported = "このヘッドセットはサイドトーン調整への対応を報告していません。"
+
+[gamepad]
+virtual_gamepad = "仮想ゲームパッド"
+create = "仮想ゲームパッドを作成"
+create_description = "このマウスを表すコントローラーを追加し、ゲームやブラウザーがハプティックモーターを振動させられるようにします。"
+unsupported_windows = "Windows ではドライバーをインストールしないと仮想コントローラーを作成できません。"
+rumble = "振動"
+rumble_description = "ゲームの振動を %{mouse} のハプティックモーターで再生します。"
+rumble_unsupported = "macOS は認識したコントローラーにしか振動を送らないため、まだこのコントローラーには届きません。"
+buttons = "ボタン"
+buttons_description = "自身のアクションの代わりにコントローラーのボタンを押すマウスボタン。"
+not_mapped = "未割り当て"
 
 [tray]
 accessibility_needed = "「アクセシビリティ」の許可が必要です"

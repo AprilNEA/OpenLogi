@@ -512,6 +512,7 @@ open_named_target = "Відкрити %{name}"
 easy_switch_channel_1 = "Easy-Switch: канал 1"
 easy_switch_channel_2 = "Easy-Switch: канал 2"
 easy_switch_channel_3 = "Easy-Switch: канал 3"
+gamepad_button = "Геймпад %{button}"
 
 [pairing]
 choose_receiver = "Choose a receiver"
@@ -1028,6 +1029,18 @@ reading_sidetone = "Читання самопрослуховування…"
 couldnt_read_sidetone_click_to_retry = "Не вдалося прочитати самопрослуховування. Натисніть, щоб повторити."
 device_offline_sidetone_is_unavailable = "Самопрослуховування недоступне, поки гарнітура не в мережі."
 sidetone_unsupported = "Ця гарнітура не повідомила про підтримку регульованого самопрослуховування."
+
+[gamepad]
+virtual_gamepad = "Віртуальний геймпад"
+create = "Створити віртуальний геймпад"
+create_description = "Додає контролер, що представляє цю мишу, щоб ігри та браузери могли вібрувати її тактильним мотором."
+unsupported_windows = "Windows не може створити віртуальний контролер без встановлення драйвера."
+rumble = "Вібрація"
+rumble_description = "Відтворювати вібрацію гри на тактильному моторі %{mouse}."
+rumble_unsupported = "macOS надсилає вібрацію лише відомим контролерам, тому сюди вона поки не доходить."
+buttons = "Кнопки"
+buttons_description = "Кнопки миші, які натискають кнопку контролера замість власної дії."
+not_mapped = "Не призначено"
 
 [tray]
 accessibility_needed = "Потрібен дозвіл «Доступність»"

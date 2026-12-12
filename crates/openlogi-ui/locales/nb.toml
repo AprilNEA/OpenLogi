@@ -512,6 +512,7 @@ open_named_target = "Åpne %{name}"
 easy_switch_channel_1 = "Easy-Switch kanal 1"
 easy_switch_channel_2 = "Easy-Switch kanal 2"
 easy_switch_channel_3 = "Easy-Switch kanal 3"
+gamepad_button = "Spillkontroller %{button}"
 
 [pairing]
 choose_receiver = "Choose a receiver"
@@ -1028,6 +1029,18 @@ reading_sidetone = "Leser sidetone…"
 couldnt_read_sidetone_click_to_retry = "Kunne ikke lese sidetone. Klikk for å prøve igjen."
 device_offline_sidetone_is_unavailable = "Sidetone er utilgjengelig mens headsettet er frakoblet."
 sidetone_unsupported = "Dette headsettet oppgir ikke støtte for justerbar sidetone."
+
+[gamepad]
+virtual_gamepad = "Virtuell spillkontroller"
+create = "Opprett virtuell spillkontroller"
+create_description = "Legger til en kontroller som representerer denne musen, slik at spill og nettlesere kan få den haptiske motoren til å vibrere."
+unsupported_windows = "Windows kan ikke opprette en virtuell kontroller uten å installere en driver."
+rumble = "Vibrasjon"
+rumble_description = "Spill av et spills vibrasjon på den haptiske motoren til %{mouse}."
+rumble_unsupported = "macOS sender bare vibrasjon til kontrollere det kjenner igjen, så den når ikke denne ennå."
+buttons = "Knapper"
+buttons_description = "Museknapper som trykker en kontrollerknapp i stedet for å utføre sin egen handling."
+not_mapped = "Ikke tilordnet"
 
 [tray]
 accessibility_needed = "Tillatelse for Tilgjengelighet kreves"
