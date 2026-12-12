@@ -370,3 +370,33 @@ pub async fn stored_rgb_effects(
 ) -> Result<Vec<device::StoredEffect>, WriteError> {
     device::stored_rgb_effects(&*native_backend(), route).await
 }
+
+/// Direct G512 X diagnostics. The caller must exclude competing agent I/O.
+pub mod g512 {
+    use super::{DeviceRoute, WriteError, device, native_backend};
+    pub use device::analog::{AnalogInfo, SwitchInfo};
+    use openlogi_core::config::analog::AnalogSettings;
+
+    /// Read installed switches.
+    pub async fn switches(route: &DeviceRoute) -> Result<SwitchInfo, WriteError> {
+        device::analog::switches(&*native_backend(), route).await
+    }
+
+    /// Read analog settings and switch information.
+    pub async fn show(route: &DeviceRoute) -> Result<AnalogInfo, WriteError> {
+        device::analog::show(&*native_backend(), route).await
+    }
+
+    /// Start a firmware switch scan.
+    pub async fn scan(route: &DeviceRoute) -> Result<(), WriteError> {
+        device::analog::scan(&*native_backend(), route).await
+    }
+
+    /// Replace the volatile analog tags.
+    pub async fn apply_analog(
+        route: &DeviceRoute,
+        settings: &AnalogSettings,
+    ) -> Result<(), WriteError> {
+        device::analog::apply(&*native_backend(), route, settings).await
+    }
+}
