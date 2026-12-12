@@ -19,6 +19,7 @@ use hidpp::{
 use crate::backend::HidBackend;
 use crate::channel::route::{DeviceRoute, open_route_channel};
 
+pub mod analog;
 mod backlight;
 mod button_spy;
 mod diagnostics;
