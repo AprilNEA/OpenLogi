@@ -362,6 +362,7 @@ fn control_slots_dedupe_repeats_and_skip_easy_switch() {
             height: 728,
         },
         assignments: vec![control_assignment(0x00d1, 8.65, 13.8)],
+        zones: Vec::new(),
     });
 
     let slots = key_slots(Some(&asset), None);
@@ -390,6 +391,7 @@ fn control_slots_dedupe_across_image_groups_keeping_the_keys_image_position() {
             control_assignment(0x010a, 5.0, 13.8),
             control_assignment(0x010a, 53.5, 40.0),
         ],
+        zones: Vec::new(),
     });
 
     let slots = key_slots(Some(&asset), None);
@@ -645,6 +647,7 @@ fn legacy_asset(
                     height: origin.1,
                 },
                 assignments,
+                zones: Vec::new(),
             }],
         },
         png_width: png.0,
@@ -682,6 +685,7 @@ fn asset_with_controls(controls: &[(u16, f32, f32)]) -> ResolvedAsset {
                     .iter()
                     .map(|&(cid, x, y)| control_assignment(cid, x, y))
                     .collect(),
+                zones: Vec::new(),
             }],
         },
         png_width: 1872,
@@ -729,6 +733,7 @@ fn keypad_marker_asset() -> ResolvedAsset {
                     height: 1105,
                 },
                 assignments,
+                zones: Vec::new(),
             }],
         },
         png_width: 935,
