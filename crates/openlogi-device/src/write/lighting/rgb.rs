@@ -23,6 +23,7 @@ use super::{
 use crate::write::unit_id::unit_id;
 
 pub(super) mod effects;
+pub mod g512;
 
 pub use effects::{StoredEffect, stored_effects};
 
@@ -357,6 +358,9 @@ pub(super) async fn release(
         .read(open_feature::<RgbEffectsFeature>(&mut device))
         .await?;
     scope.check()?;
+    if shared.route().is_g512_x_75() {
+        return g512::release_on(&mut device, &feature, scope).await;
+    }
     feature
         .set_sw_control(
             lease.control.difference(SwControlFlags::ALL_CLUSTERS),

@@ -31,7 +31,7 @@ use super::{
 
 mod rgb;
 
-pub use rgb::{RgbControlLease, StoredEffect, stored_effects as stored_rgb_effects};
+pub use rgb::{RgbControlLease, StoredEffect, g512, stored_effects as stored_rgb_effects};
 
 /// HID++ `PerKeyLighting` (`0x8080`) — streams each key's colour individually.
 /// Its feature *index* varies per device, so it's resolved at runtime.
@@ -163,7 +163,7 @@ impl LightingWrite {
     /// Returns the `0x8071` software control the write left held, if any. A
     /// long-lived host keeps the first lease per device and hands it back with
     /// [`release_rgb_control`] when it leaves; a standalone command leaves the
-    /// colour in place.
+    /// colour in place except on G512, which must return to onboard mode.
     pub async fn apply_on(
         self,
         shared: &SharedChannel,
@@ -171,6 +171,14 @@ impl LightingWrite {
         available: impl Fn() -> bool,
     ) -> Result<Option<RgbControlLease>, WriteError> {
         let scope = WriteScope::new(cancelled, available);
+        if self.method == LightingMethod::Auto && shared.route().is_g512_x_75() {
+            let lighting = openlogi_core::config::Lighting {
+                color: self.color,
+                ..Default::default()
+            };
+            g512::standalone(shared, &lighting, &scope).await?;
+            return Ok(None);
+        }
         let channel = shared.channel();
         let index = shared.device_index();
         let (r, g, b) = self.color.components();
@@ -281,12 +289,21 @@ fn is_plain_solid(lighting: &openlogi_core::config::Lighting) -> bool {
 /// effects, independent secondary clusters, and boot animations are driven
 /// generically over `0x8071` using only what each cluster advertises via
 /// `getInfo` (`fn0`).
+///
+/// Wired G512 X 75 keyboards run in standalone mode here and return
+/// to onboard mode; a long-lived agent uses [`g512::configure`] instead to
+/// retain host-mode control and the scan/power repaint listener.
 pub async fn apply_lighting_on(
     shared: &SharedChannel,
     lighting: &openlogi_core::config::Lighting,
     cancelled: impl Fn() -> bool,
     available: impl Fn() -> bool,
 ) -> Result<Option<RgbControlLease>, WriteError> {
+    if shared.route().is_g512_x_75() {
+        let scope = WriteScope::new(cancelled, available);
+        g512::standalone(shared, lighting, &scope).await?;
+        return Ok(None);
+    }
     if is_plain_solid(lighting) {
         let color = if lighting.enabled {
             lighting.color.at_brightness(lighting.brightness)
