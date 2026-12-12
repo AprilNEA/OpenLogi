@@ -17,7 +17,7 @@ use gpui_kit::component::{
 };
 use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection};
 
-use super::editor_mode::{EditorMode, PickerDrafts};
+use super::editor_mode::{EditorMode, PickerDrafts, PickerTarget, Selection};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
 use super::geometry::{
     LABEL_H, LabelDistribution, asset_dimensions_for_png, asset_has_button_labels,
@@ -103,6 +103,7 @@ struct MouseWorkspaceData<'a> {
     dpi_gestures: bool,
     virtual_thumbwheel: bool,
     wheel_hold: &'a BTreeSet<ButtonId>,
+    long_press: &'a BTreeMap<ButtonId, Action>,
     editing_app: Option<String>,
     overridden: Option<&'a BTreeMap<ButtonId, Action>>,
     /// Actions the picker offers beyond the catalog.
@@ -139,6 +140,7 @@ impl<'a> MouseWorkspaceData<'a> {
                 .and_then(|record| record.capabilities)
                 .is_some_and(|capabilities| capabilities.virtual_thumbwheel),
             wheel_hold: state.wheel_hold_buttons(),
+            long_press: state.long_press_actions(),
             editing_app: if state.binding_layer() == BindingLayer::GShift {
                 Some(tr!("actions.g_shift").to_string())
             } else {
@@ -165,6 +167,7 @@ impl<'a> MouseWorkspaceData<'a> {
         static NO_GESTURE_MAPS: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> =
             BTreeMap::new();
         static NO_WHEEL_HOLD: BTreeSet<ButtonId> = BTreeSet::new();
+        static NO_LONG_PRESS: BTreeMap<ButtonId, Action> = BTreeMap::new();
         Self {
             asset: None,
             layout: None,
@@ -176,6 +179,7 @@ impl<'a> MouseWorkspaceData<'a> {
             dpi_gestures: false,
             virtual_thumbwheel: false,
             wheel_hold: &NO_WHEEL_HOLD,
+            long_press: &NO_LONG_PRESS,
             editing_app: None,
             overridden: None,
             extra_actions: &[],
@@ -184,10 +188,29 @@ impl<'a> MouseWorkspaceData<'a> {
     }
 }
 
+/// The bindings the inspector edits: an app's profile or the global one, on
+/// the normal or the G-Shift layer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct EditedProfile {
+    app: Option<String>,
+    gshift: bool,
+}
+
+impl EditedProfile {
+    fn of(state: &AppState) -> Self {
+        Self {
+            app: state.editing_app().map(str::to_owned),
+            gshift: state.binding_layer() == BindingLayer::GShift,
+        }
+    }
+}
+
 /// Interactive mouse model with button hotspots.
 pub struct MouseModelView {
     focus_handle: FocusHandle,
     current_device_key: Option<DeviceKey>,
+    /// The profile and layer the inspector edits, as of the last frame.
+    edited_profile: EditedProfile,
     hovered: Option<MouseControlId>,
     mode: EditorMode,
     action_search: Entity<InputState>,
@@ -261,6 +284,7 @@ impl MouseModelView {
         Self {
             focus_handle: cx.focus_handle(),
             current_device_key: None,
+            edited_profile: EditedProfile::default(),
             hovered: None,
             mode: EditorMode::Idle,
             action_search,
@@ -289,6 +313,11 @@ impl MouseModelView {
     /// draft cleared, so a shortcut, application or command typed for one
     /// button doesn't reappear for another. Callers must `cx.notify()`.
     pub(super) fn open_action_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_picker_inputs(window, cx);
+        self.mode = mem::take(&mut self.mode).open_picker();
+    }
+
+    fn clear_picker_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
         for input in [
             &self.action_search,
             &self.custom_shortcut_input,
@@ -297,7 +326,28 @@ impl MouseModelView {
         ] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
-        self.mode = mem::take(&mut self.mode).open_picker();
+    }
+
+    /// Open or close the picker on the selected button's hold action, with
+    /// fresh drafts as [`Self::open_action_picker`] gives the press. Where
+    /// the edited profile gives the button no hold, nothing opens.
+    pub(super) fn toggle_hold_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        opening: bool,
+    ) {
+        if opening {
+            let mode = mem::take(&mut self.mode).open_hold_picker(|button| {
+                AppState::try_read(cx).is_some_and(|state| state.edits_hold_of(button))
+            });
+            if mode.target() == Some(PickerTarget::Hold) {
+                self.clear_picker_inputs(window, cx);
+            }
+            self.mode = mode;
+        } else {
+            self.close_action_picker();
+        }
     }
 
     /// Close the action picker, ending any recording. Callers must
@@ -377,7 +427,11 @@ impl MouseModelView {
             invalid,
         } = drafts.unwrap_or_default();
         ActionPickerContext {
-            open: self.mode.tap_disclosed(),
+            open: self
+                .mode
+                .target()
+                .is_some_and(PickerTarget::discloses_action),
+            target: self.mode.target(),
             search: &self.action_search,
             shortcut_input: &self.custom_shortcut_input,
             application_input: &self.custom_application_input,
@@ -399,6 +453,34 @@ impl MouseModelView {
         self.current_device_key = device_key;
         self.hovered = None;
         self.mode = EditorMode::Idle;
+    }
+
+    /// Close the picker when another profile or layer comes under edit: what
+    /// it holds was typed for the one it opened on, and the hold action it
+    /// may bind exists only in the global profile.
+    fn follow_profile(&mut self, profile: EditedProfile) {
+        if self.edited_profile != profile {
+            self.edited_profile = profile;
+            self.close_action_picker();
+        }
+    }
+
+    /// Close a hold picker whose button no longer has a hold to bind, as when
+    /// another writer's save removed it: a pick would bring the hold back.
+    fn follow_hold(&mut self, cx: &App) {
+        if self.mode.target() != Some(PickerTarget::Hold) {
+            return;
+        }
+        let has_hold = self
+            .mode
+            .selection()
+            .and_then(Selection::button)
+            .is_some_and(|(button, _)| {
+                AppState::try_read(cx).is_some_and(|state| state.edits_hold_of(button))
+            });
+        if !has_hold {
+            self.close_action_picker();
+        }
     }
 
     /// Keep the canvas area measured in the last frame, and lay the model out
@@ -505,6 +587,10 @@ impl MouseModelView {
                 .and_then(AppState::current_record)
                 .map(DeviceRecord::device_key),
         );
+        self.follow_profile(
+            AppState::try_read(cx).map_or_else(EditedProfile::default, EditedProfile::of),
+        );
+        self.follow_hold(cx);
         let press_force = self.mode.press_force_mut()?;
         let facts = ForceSensingFacts::current(cx);
         ForceSensingSlider::sync(press_force, facts.as_ref(), window, cx);
@@ -559,11 +645,13 @@ impl Render for MouseModelView {
             dpi_gestures,
             virtual_thumbwheel,
             wheel_hold,
+            long_press,
             editing_app,
             overridden,
             extra_actions,
             hidden_actions,
         } = MouseWorkspaceData::read(cx).unwrap_or_else(MouseWorkspaceData::empty);
+        let holds = applied_holds(long_press, overridden);
 
         let gesture_buttons: Vec<ButtonId> = gesture_maps
             .keys()
@@ -574,7 +662,8 @@ impl Render for MouseModelView {
             })
             .collect();
 
-        let value = |control| binding_label_for_control(control, bindings, &gesture_buttons).text;
+        let value =
+            |control| binding_label_for_control(control, bindings, &holds, &gesture_buttons).text;
         let ModelLayout {
             canvas_w,
             canvas_h,
@@ -609,7 +698,8 @@ impl Render for MouseModelView {
             .child(breathing_art)
             .child(leader_canvas)
             .children(labels_outer.iter().enumerate().map(|(idx, label)| {
-                let binding = binding_label_for_control(label.id, bindings, &gesture_buttons);
+                let binding =
+                    binding_label_for_control(label.id, bindings, &holds, &gesture_buttons);
                 label_control(
                     idx,
                     *label,
@@ -632,6 +722,7 @@ impl Render for MouseModelView {
                 dpi_gestures,
                 virtual_thumbwheel,
                 wheel_hold,
+                long_press,
                 editing_app: editing_app.as_deref(),
                 overridden,
                 press_force: PressForce::of(force_sensing.as_ref(), self.press_force()),
@@ -643,6 +734,19 @@ impl Render for MouseModelView {
         );
         workspace_layout(canvas, profile_status, inspector, &self.focus_handle, view)
     }
+}
+
+/// The hold action of each long-press button where the open profile uses
+/// it: an app profile that overrides a button replaces its hold too.
+fn applied_holds(
+    long_press: &BTreeMap<ButtonId, Action>,
+    overridden: Option<&BTreeMap<ButtonId, Action>>,
+) -> BTreeMap<ButtonId, Action> {
+    long_press
+        .iter()
+        .filter(|(button, _)| !overridden.is_some_and(|overrides| overrides.contains_key(*button)))
+        .map(|(button, hold)| (*button, hold.clone()))
+        .collect()
 }
 
 /// The canvas around `band`, which holds the model and its cards laid out

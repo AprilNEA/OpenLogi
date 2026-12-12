@@ -42,6 +42,15 @@ impl LongPressBinding {
     pub const fn long(&self) -> &Action {
         &self.long
     }
+
+    /// Whether `action` can be the press of a long press. The press runs on
+    /// release, so a mode that lasts only while the button is held (DPI
+    /// Shift, G-Shift) would end as it starts, and G-Shift starts only from
+    /// a plain [`Binding::Single`] press.
+    #[must_use]
+    pub const fn takes_press(action: &Action) -> bool {
+        !matches!(action, Action::DpiShift | Action::GShift)
+    }
 }
 
 /// What the main scroll wheel does while a [`WheelHoldBinding`] button is
