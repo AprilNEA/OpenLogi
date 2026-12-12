@@ -94,7 +94,9 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::ShowDesktop => "action-icons/monitor.svg",
         Action::LaunchpadShow | Action::OpenApplication(_) => "action-icons/grid-3x3.svg",
         Action::LockScreen => "action-icons/lock.svg",
-        Action::Screenshot | Action::CaptureRegion => "action-icons/camera.svg",
+        Action::Screenshot | Action::CaptureRegion | Action::PrintScreen => {
+            "action-icons/camera.svg"
+        }
         Action::Sleep => "action-icons/moon.svg",
         Action::PlayPause => "action-icons/play.svg",
         Action::NextTrack => "action-icons/skip-forward.svg",

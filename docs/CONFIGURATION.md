@@ -667,9 +667,10 @@ modifier): a letter, a digit, `` - = [ ] \ ; ' ` , . / ``, `F1` to `F20`,
 `Insert` presses the Help key and `PrintScreen` presses F13, the key macOS
 reads a PC keyboard's Print Screen as.
 
-`PrintScreen` presses the key itself, so a screenshot tool that listens for
-Print Screen, such as ShareX or Greenshot, receives it. On Windows and macOS,
-the `Screenshot` and `CaptureRegion` actions press the system's own screenshot
+`PrintScreen` (also available directly as the `PrintScreen` / **Print Screen**
+action) presses the key itself, so a screenshot tool that listens for Print
+Screen, such as ShareX or Greenshot, receives it. On Windows and macOS, the
+`Screenshot` and `CaptureRegion` actions press the system's own screenshot
 shortcuts instead.
 
 Keypad keys have their own names, since `+` separates chord tokens and a keypad

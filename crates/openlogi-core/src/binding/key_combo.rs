@@ -132,6 +132,15 @@ pub struct KeyCombo {
     key: KeyboardUsage,
 }
 
+/// The bare Print Screen key (`0x46`), shared with [`Action::PrintScreen`](super::Action::PrintScreen).
+pub(super) const PRINT_SCREEN: KeyCombo = match KeyboardUsage::try_new(0x46) {
+    Ok(key) => KeyCombo {
+        modifiers: Modifiers::empty(),
+        key,
+    },
+    Err(_) => panic!("0x46 is a valid USB HID Print Screen usage"),
+};
+
 #[derive(Serialize, Deserialize)]
 struct KeyComboWire {
     modifiers: u8,

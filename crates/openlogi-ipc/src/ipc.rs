@@ -194,7 +194,10 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// v47: `Action::PrintScreen` appended — presses the Print Screen key itself
+///      (`VK_SNAPSHOT` on Windows, `KEY_SYSRQ` on Linux, `F13` on macOS)
+///      without OS screenshot modifiers.
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
