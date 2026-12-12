@@ -483,6 +483,30 @@ game_mode_keys = [71]
   Windows. Use `[]` to unlock all keys or omit the field to leave the
   mask alone. Only the keyboard button toggles Game Mode.
 
+`openlogi diag g512 lighting` applies a complete lighting table without
+saving the file. Pass inline TOML or a file containing just the fields,
+without the table header. It uses a running agent when available. A direct
+diagnostic returns the keyboard to onboard mode before exiting. Either path can write `startup`
+to firmware.
+
+```sh
+openlogi diag g512 lighting 'effect = { signature = { preset = "neon" } }'
+openlogi diag g512 lighting --file lighting.toml
+```
+
+The following diagnostics require exclusive access with the agent stopped.
+`slots` lists slot numbers, UUIDs and names. A bare `game-mode` reads the
+active **stored profile**. Its mask can differ from live overrides made by
+`--lock`, `--clear` or `--reset`. `--watch` prints hardware button transitions.
+
+```sh
+openlogi diag g512 slots
+openlogi diag g512 game-mode
+openlogi diag g512 game-mode --lock 3,71
+openlogi diag g512 game-mode --reset
+openlogi diag g512 game-mode --watch
+```
+
 ### Disabled keys
 
 The Device tab shows a **Disabled keys** card only when the device advertises
