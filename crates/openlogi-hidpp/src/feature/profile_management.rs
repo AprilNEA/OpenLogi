@@ -92,8 +92,16 @@ impl ProfileManagementFeature {
     }
 
     /// Read exactly the requested file length, discarding final block padding.
+    ///
+    /// The file selection drains its native write before the response
+    /// deadline: a selection still on the wire after a timeout would redirect
+    /// the next transfer's offset reads to this file. Callers must drive this
+    /// future to completion, and finish the read before starting another
+    /// transfer on the device.
     pub async fn read_file(&self, file: u16, len: u16) -> Result<Vec<u8>, Hidpp20Error> {
-        self.endpoint.call_long(8, file_header(file, len)).await?;
+        self.endpoint
+            .call_long_write_through(8, file_header(file, len))
+            .await?;
         let mut data = Vec::with_capacity(len.into());
         for offset in (0..len).step_by(16) {
             let reply = self
@@ -145,7 +153,47 @@ mod tests {
         },
         feature::CreatableFeature,
     };
-    use std::sync::Arc;
+    use futures::future::{Either, select};
+    use std::{pin::Pin, sync::Arc, task::Poll, time::Duration};
+
+    /// Polls `work` until it has written report `i`, failing after a second.
+    async fn await_report<F: Future>(
+        mut work: Pin<&mut F>,
+        handle: &crate::channel::mock::MockRawHidHandle,
+        i: usize,
+    ) {
+        let written = futures::future::poll_fn(|cx| {
+            assert!(
+                work.as_mut().poll(cx).is_pending(),
+                "the transfer ended before writing report {i}"
+            );
+            if handle.written_reports().len() > i {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        });
+        let deadline = futures_timer::Delay::new(Duration::from_secs(1));
+        if let Either::Right(_) = select(std::pin::pin!(written), deadline).await {
+            panic!("report {i} was not written within a second");
+        }
+    }
+
+    /// Awaits `work`, failing after a second.
+    async fn finish<F: Future>(work: Pin<&mut F>) -> F::Output {
+        let deadline = futures_timer::Delay::new(Duration::from_secs(1));
+        match select(work, deadline).await {
+            Either::Left((output, _)) => output,
+            Either::Right(_) => panic!("the transfer did not finish within a second"),
+        }
+    }
+
+    /// Answers report `sent` with a long reply whose payload is all `fill`.
+    async fn answer(handle: &crate::channel::mock::MockRawHidHandle, sent: &[u8], fill: u8) {
+        let mut reply = [fill; 19];
+        reply[..3].copy_from_slice(&sent[1..4]);
+        handle.send_incoming(HidppMessage::Long(reply)).await;
+    }
 
     #[test]
     fn file_cursor_crc_and_modes() {
@@ -176,9 +224,9 @@ mod tests {
                 futures::future::poll_fn(|cx| {
                     assert!(work.as_mut().poll(cx).is_pending());
                     if handle.written_reports().len() > i {
-                        std::task::Poll::Ready(())
+                        Poll::Ready(())
                     } else {
-                        std::task::Poll::Pending
+                        Poll::Pending
                     }
                 })
                 .await;
@@ -194,6 +242,59 @@ mod tests {
                 handle.send_incoming(HidppMessage::Long(reply)).await;
             }
             work.await;
+        });
+    }
+
+    #[test]
+    fn file_selection_on_the_wire_keeps_the_next_file_waiting() {
+        use crate::channel::{SEND_RESPONSE_TIMEOUT, STALE_REPLY_GRACE};
+
+        const A: u16 = 0x108;
+        const B: u16 = 0x109;
+        futures::executor::block_on(async {
+            let (raw, handle) = MockRawHidChannel::new();
+            let feature =
+                ProfileManagementFeature::new(Arc::new(channel_with_reader(raw).await), 255, 9);
+            handle.park_writes();
+            // The caller serializes transfers: file B is read once file A's
+            // read has returned, successfully or not.
+            let mut work = Box::pin(async {
+                let a = feature.read_file(A, 16).await;
+                let b = feature.read_file(B, 16).await;
+                (a, b)
+            });
+            await_report(work.as_mut(), &handle, 0).await;
+
+            // Past A's response deadline and the stale-header grace, A's
+            // selection is still native. B's selection must not go out.
+            let overtaken = futures::future::poll_fn(|cx| {
+                if work.as_mut().poll(cx).is_ready() || handle.written_reports().len() > 1 {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            });
+            let waited = futures_timer::Delay::new(
+                STALE_REPLY_GRACE + Duration::from_millis(250) + SEND_RESPONSE_TIMEOUT,
+            );
+            if let Either::Left(_) = select(std::pin::pin!(overtaken), waited).await {
+                panic!("file B's transfer started while file A's selection was on the wire");
+            }
+
+            handle.release_writes();
+            for (i, fill) in [(0, 0), (1, 0xa), (2, 0), (3, 0xb)] {
+                await_report(work.as_mut(), &handle, i).await;
+                answer(&handle, &handle.written_reports()[i], fill).await;
+            }
+            let (a, b) = finish(work.as_mut()).await;
+            assert_eq!(a.unwrap(), vec![0xa; 16]);
+            assert_eq!(b.unwrap(), vec![0xb; 16]);
+            let sent: Vec<_> = handle
+                .written_reports()
+                .iter()
+                .map(|r| (r[3] >> 4, u16::from_be_bytes([r[4], r[5]])))
+                .collect();
+            assert_eq!(sent, [(8, A), (12, 0), (8, B), (12, 0)]);
         });
     }
 }
