@@ -31,7 +31,7 @@ use super::{
 
 mod rgb;
 
-pub use rgb::RgbControlLease;
+pub use rgb::{RgbControlLease, StoredEffect, stored_effects as stored_rgb_effects};
 
 /// HID++ `PerKeyLighting` (`0x8080`) — streams each key's colour individually.
 /// Its feature *index* varies per device, so it's resolved at runtime.
@@ -170,11 +170,7 @@ impl LightingWrite {
         cancelled: impl Fn() -> bool,
         available: impl Fn() -> bool,
     ) -> Result<Option<RgbControlLease>, WriteError> {
-        let scope = WriteScope {
-            deadline: tokio::time::Instant::now() + Duration::from_secs(5),
-            cancelled,
-            available,
-        };
+        let scope = WriteScope::new(cancelled, available);
         let channel = shared.channel();
         let index = shared.device_index();
         let (r, g, b) = self.color.components();
@@ -264,6 +260,67 @@ impl LightingWrite {
     }
 }
 
+/// Whether `lighting` describes only a plain solid colour (no non-fixed
+/// firmware effect, secondary cluster, per-key map, startup animation, power
+/// policy, or Game Mode mask).
+fn is_plain_solid(lighting: &openlogi_core::config::Lighting) -> bool {
+    lighting.effect == openlogi_core::config::lighting::LightingEffect::Fixed
+        && lighting.bar.is_none()
+        && lighting.keys.is_empty()
+        && lighting.startup.is_none()
+        && lighting.power_saving.is_none()
+        && lighting.game_mode_keys.is_none()
+}
+
+/// Apply a complete [`Lighting`](openlogi_core::config::Lighting) configuration
+/// on an existing channel.
+///
+/// Plain solid-colour settings (`Fixed` effect with no extended fields) use
+/// [`LightingWrite::apply_on`] unchanged (`0x8070` → `0x8071` → `0x8081` →
+/// `0x8080`), keeping existing keyboards byte-identical. Non-fixed firmware
+/// effects, independent secondary clusters, and boot animations are driven
+/// generically over `0x8071` using only what each cluster advertises via
+/// `getInfo` (`fn0`).
+pub async fn apply_lighting_on(
+    shared: &SharedChannel,
+    lighting: &openlogi_core::config::Lighting,
+    cancelled: impl Fn() -> bool,
+    available: impl Fn() -> bool,
+) -> Result<Option<RgbControlLease>, WriteError> {
+    if is_plain_solid(lighting) {
+        let color = if lighting.enabled {
+            lighting.color.at_brightness(lighting.brightness)
+        } else {
+            openlogi_core::color::Rgb::new(0, 0, 0)
+        };
+        return LightingWrite {
+            method: LightingMethod::Auto,
+            color,
+        }
+        .apply_on(shared, cancelled, available)
+        .await;
+    }
+    if lighting.uses_per_key_frame() {
+        return Err(WriteError::LightUnsupported {
+            control: "per-key zone map is not known for this device".into(),
+        });
+    }
+    if lighting.game_mode_keys.is_some() {
+        return Err(WriteError::LightUnsupported {
+            control: "hardware Game Mode mask is not supported on this device".into(),
+        });
+    }
+    if lighting.power_saving.is_some_and(|policy| policy.enabled()) {
+        return Err(WriteError::LightUnsupported {
+            control: "host-managed power saving timers are not supported on this device".into(),
+        });
+    }
+    let scope = WriteScope::new(cancelled, available);
+    rgb::apply_lighting(shared, lighting, &scope)
+        .await
+        .map(Some)
+}
+
 /// Hand `lease` back to the firmware on `shared`, as a long-lived host does
 /// when it leaves. `available` must reject retired publications and suspended
 /// host I/O. Bounded by the same five-second read deadline as a write.
@@ -275,12 +332,8 @@ pub async fn release_rgb_control(
     lease: RgbControlLease,
     available: impl Fn() -> bool,
 ) -> Result<(), WriteError> {
-    let scope = WriteScope {
-        deadline: tokio::time::Instant::now() + Duration::from_secs(5),
-        cancelled: || false,
-        available,
-    };
-    rgb::release(shared.channel(), shared.device_index(), lease, &scope).await
+    let scope = WriteScope::new(|| false, available);
+    rgb::release(shared, lease, &scope).await
 }
 
 /// What a zone walk does after the caller has looked at the lit zone.
@@ -372,6 +425,14 @@ struct WriteScope<C, A> {
 }
 
 impl<C: Fn() -> bool, A: Fn() -> bool> WriteScope<C, A> {
+    fn new(cancelled: C, available: A) -> Self {
+        Self {
+            deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+            cancelled,
+            available,
+        }
+    }
+
     fn check_available(&self) -> Result<(), WriteError> {
         if (self.available)() {
             Ok(())
@@ -382,7 +443,12 @@ impl<C: Fn() -> bool, A: Fn() -> bool> WriteScope<C, A> {
 
     fn check(&self) -> Result<(), WriteError> {
         self.check_available()?;
-        if (self.cancelled)() || tokio::time::Instant::now() >= self.deadline {
+        if (self.cancelled)() {
+            Err(WriteError::WriteSuperseded {
+                operation: HidppOperation::Lighting,
+            })
+        } else if tokio::time::Instant::now() >= self.deadline {
+            tracing::debug!("lighting transaction deadline elapsed");
             Err(WriteError::RequestTimedOut {
                 operation: HidppOperation::Lighting,
             })
@@ -396,13 +462,11 @@ impl<C: Fn() -> bool, A: Fn() -> bool> WriteScope<C, A> {
         future: impl std::future::Future<Output = Result<T, WriteError>>,
     ) -> Result<T, WriteError> {
         self.check()?;
-        let result = tokio::time::timeout_at(self.deadline, future)
-            .await
-            .map_err(|_| WriteError::RequestTimedOut {
-                operation: HidppOperation::Lighting,
-            })?;
+        let result = tokio::time::timeout_at(self.deadline, future).await;
         self.check()?;
-        result
+        result.map_err(|_| WriteError::RequestTimedOut {
+            operation: HidppOperation::Lighting,
+        })?
     }
 }
 
