@@ -41,13 +41,15 @@
 //!   returns `None` so backend selection falls through — the same contract as
 //!   every other backend.
 //!
-//! Both helpers use `poll(2)` via the `libc` crate (already a Linux dependency)
-//! with `Instant`-based remaining-time accounting and `EINTR` retry.
+//! Both wait through [`crate::linux::wayland`]: `poll(2)` via the `libc` crate
+//! (already a Linux dependency), `Instant`-based remaining-time accounting and
+//! `EINTR` retry.
 
 use std::collections::HashMap;
 use std::os::unix::io::AsRawFd;
 use std::time::{Duration, Instant};
 
+use crate::linux::wayland::poll_fd;
 use tracing::{debug, warn};
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::wl_callback;
@@ -248,54 +250,6 @@ fn is_activated(states: &[u8]) -> bool {
     })
 }
 
-/// Returns the milliseconds remaining until `deadline`, clamped to `[0, i32::MAX]`
-/// for use as a `libc::poll` timeout. Returns 0 when the deadline has passed.
-fn millis_until(deadline: Instant) -> i32 {
-    i32::try_from(
-        deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis()
-            .min(i32::MAX as u128),
-    )
-    .unwrap_or(i32::MAX)
-}
-
-/// Calls `poll(2)` on `fd` (waiting for `POLLIN | POLLERR`) with a deadline.
-/// Retries on `EINTR` with the remaining time. Returns `true` if the fd became
-/// readable, `false` on timeout or error.
-fn poll_fd(fd: libc::c_int, deadline: Instant) -> bool {
-    let mut pfd = libc::pollfd {
-        fd,
-        events: libc::POLLIN | libc::POLLERR,
-        revents: 0,
-    };
-    loop {
-        let timeout_ms = millis_until(deadline);
-        if timeout_ms == 0 {
-            return false;
-        }
-        // SAFETY: `pfd` is a live, correctly aligned single `pollfd` we own for
-        // the whole call and the length argument matches that one element;
-        // `poll` only writes `revents` back into it.
-        let r = unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) };
-        if r > 0 {
-            return true;
-        }
-        if r == 0 {
-            return false;
-        }
-        // r < 0 — check errno
-        // SAFETY: `__errno_location` always returns a valid, aligned pointer to
-        // this thread's own errno slot, live for the thread's lifetime, and it
-        // is read here on the same thread that made the failing `poll` call.
-        let e = unsafe { *libc::__errno_location() };
-        if e != libc::EINTR {
-            return false;
-        }
-        // EINTR: retry with remaining deadline
-    }
-}
-
 /// Sends `wl_display.sync` and spins `flush → poll → read → dispatch_pending`
 /// until the sync callback fires or `deadline` is reached. Returns `true` on
 /// success, `false` on timeout or connection error.
@@ -306,39 +260,7 @@ fn timed_roundtrip(
     deadline: Instant,
 ) -> bool {
     state.sync_done = false;
-    let qh = queue.handle();
-    conn.display().sync(&qh, ());
-
-    loop {
-        if queue.flush().is_err() {
-            return false;
-        }
-        if queue.dispatch_pending(state).is_err() {
-            return false;
-        }
-        if state.sync_done {
-            return true;
-        }
-        if millis_until(deadline) == 0 {
-            return false;
-        }
-
-        match queue.prepare_read() {
-            None => {
-                // Events are already buffered; loop back to dispatch.
-            }
-            Some(guard) => {
-                let fd = guard.connection_fd().as_raw_fd();
-                if !poll_fd(fd, deadline) {
-                    // Timed out or error — candidate falls through.
-                    return false;
-                }
-                if guard.read().is_err() {
-                    return false;
-                }
-            }
-        }
-    }
+    crate::linux::wayland::roundtrip(conn, queue, state, deadline, |state| state.sync_done)
 }
 
 /// Drains pending compositor events without blocking longer than `POLL_CAP_MS`
@@ -545,9 +467,8 @@ pub(super) fn candidate() -> Option<Box<dyn FrontmostSource>> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
 
-    use super::{Toplevel, millis_until};
+    use super::Toplevel;
 
     #[test]
     fn done_reuses_latest_values_for_omitted_properties() {
@@ -589,21 +510,5 @@ mod tests {
         );
         toplevel.commit_latest();
         assert!(!toplevel.activated);
-    }
-
-    #[test]
-    fn millis_until_elapsed_deadline_is_zero() {
-        // `deadline` is captured before the call; by the time `millis_until`
-        // reads `Instant::now()` the deadline is at or before now, so
-        // `saturating_duration_since` returns `Duration::ZERO` → 0 ms.
-        let deadline = Instant::now();
-        assert_eq!(millis_until(deadline), 0);
-    }
-
-    #[test]
-    fn millis_until_future_deadline_is_positive() {
-        let future = Instant::now() + Duration::from_secs(10);
-        let ms = millis_until(future);
-        assert!(ms > 0 && ms <= 10_000);
     }
 }
