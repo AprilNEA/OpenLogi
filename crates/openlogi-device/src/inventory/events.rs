@@ -44,8 +44,12 @@ use hidpp::feature::fn_inversion::{
 use hidpp::feature::hires_wheel::{self, HiResWheelEvent};
 use hidpp::feature::lock_key_state::{LockKeyStateFeature, LockKeys};
 use hidpp::feature::multi_platform::PlatformChange;
+pub use hidpp::feature::switch_swapability::SwitchScan;
 use hidpp::feature::unified_battery::BatteryEvent;
 use hidpp::feature::wireless_device_status::WirelessDeviceStatusEvent;
+use hidpp::feature::{
+    rgb_effects::RgbEffectsFeature, switch_swapability::SwitchSwapabilityFeature,
+};
 use hidpp::protocol::{v10, v20};
 use hidpp::receiver::{bolt, unifying};
 use openlogi_core::device::LockKey;
@@ -103,6 +107,8 @@ pub enum HidppEventSource {
     /// between ratchet and free-spin on the device. The wheel mode a client
     /// shows is the SmartShift one, which the client re-reads.
     HiResWheelRatchet,
+    /// Firmware switch scan, forwarded independently of reconciliation.
+    SwitchScan(SwitchScan),
 }
 
 impl HidppEventSource {
@@ -193,6 +199,41 @@ impl LockKeyUpdate {
 /// them, so only a stalled indicator fills it.
 const LOCK_KEY_QUEUE: usize = 8;
 
+/// Scan event bound to the exact connection that emitted it. A replug
+/// invalidates an outstanding animation timeout, even on the same USB route.
+#[derive(Clone, Debug)]
+pub struct SwitchScanUpdate {
+    channel: std::sync::Weak<HidppChannel>,
+    index: u8,
+    /// The firmware phase that triggered the update.
+    pub phase: SwitchScan,
+}
+
+impl SwitchScanUpdate {
+    /// Model a firmware event on a scripted connection.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn scripted(shared: &crate::SharedChannel, phase: SwitchScan) -> Self {
+        Self {
+            channel: Arc::downgrade(shared.channel()),
+            index: shared.device_index(),
+            phase,
+        }
+    }
+
+    /// Whether this event belongs to the device on this channel.
+    #[must_use]
+    pub fn matches(&self, shared: &crate::SharedChannel) -> bool {
+        self.index == shared.device_index()
+            && self.channel.ptr_eq(&Arc::downgrade(shared.channel()))
+    }
+    /// Whether both phases came from the same keyboard connection.
+    #[must_use]
+    pub fn same_device(&self, other: &Self) -> bool {
+        self.index == other.index && self.channel.ptr_eq(&other.channel)
+    }
+}
+
 /// The sending half of the HID++ notification channels.
 ///
 /// Clones are installed only on inventory-owned channels. Reconciliation
@@ -206,6 +247,7 @@ const LOCK_KEY_QUEUE: usize = 8;
 pub struct EventNotifier {
     sender: mpsc::Sender<HidppEventSource>,
     backlight: watch::Sender<Option<BacklightUpdate>>,
+    scans: mpsc::Sender<SwitchScanUpdate>,
     lock_keys: mpsc::Sender<LockKeyUpdate>,
     #[cfg(test)]
     observation: Option<Arc<EventObservation>>,
@@ -237,6 +279,7 @@ impl EventNotifier {
 pub struct EventReceiver {
     lifecycle: mpsc::Receiver<HidppEventSource>,
     backlight: watch::Receiver<Option<BacklightUpdate>>,
+    scans: Option<mpsc::Receiver<SwitchScanUpdate>>,
     lock_keys: Option<mpsc::Receiver<LockKeyUpdate>>,
 }
 
@@ -262,6 +305,11 @@ impl EventReceiver {
         self.backlight.clone()
     }
 
+    /// Take the switch scan stream independently of the coalesced lifecycle hints.
+    pub fn take_switch_scans(&mut self) -> Option<mpsc::Receiver<SwitchScanUpdate>> {
+        self.scans.take()
+    }
+
     /// Take the lock-key updates, independently of inventory. `None` once
     /// taken: the updates have a single reader.
     pub fn take_lock_keys(&mut self) -> Option<mpsc::Receiver<LockKeyUpdate>> {
@@ -275,11 +323,13 @@ impl EventReceiver {
 pub fn event_channel() -> (EventNotifier, EventReceiver) {
     let (sender, receiver) = mpsc::channel(1);
     let (backlight, backlight_receiver) = watch::channel(None);
+    let (scans, scan_receiver) = mpsc::channel(16);
     let (lock_keys, lock_key_receiver) = mpsc::channel(LOCK_KEY_QUEUE);
     (
         EventNotifier {
             sender,
             backlight,
+            scans,
             lock_keys,
             #[cfg(test)]
             observation: None,
@@ -287,6 +337,7 @@ pub fn event_channel() -> (EventNotifier, EventReceiver) {
         EventReceiver {
             lifecycle: receiver,
             backlight: backlight_receiver,
+            scans: Some(scan_receiver),
             lock_keys: Some(lock_key_receiver),
         },
     )
@@ -320,27 +371,13 @@ impl EventObserver {
 /// Build the production capacity-one event channel plus a decode observation barrier.
 #[cfg(test)]
 pub(crate) fn observed_event_channel() -> (EventNotifier, EventReceiver, EventObserver) {
-    let (sender, receiver) = mpsc::channel(1);
-    let (backlight, backlight_receiver) = watch::channel(None);
-    let (lock_keys, lock_key_receiver) = mpsc::channel(LOCK_KEY_QUEUE);
+    let (mut notifier, receiver) = event_channel();
     let observation = Arc::new(EventObservation {
         count: AtomicUsize::new(0),
         changed: Notify::new(),
     });
-    (
-        EventNotifier {
-            sender,
-            backlight,
-            lock_keys,
-            observation: Some(Arc::clone(&observation)),
-        },
-        EventReceiver {
-            lifecycle: receiver,
-            backlight: backlight_receiver,
-            lock_keys: Some(lock_key_receiver),
-        },
-        EventObserver { observation },
-    )
+    notifier.observation = Some(Arc::clone(&observation));
+    (notifier, receiver, EventObserver { observation })
 }
 
 /// Runtime feature indexes whose unsolicited events affect inventory.
@@ -370,6 +407,8 @@ pub(super) struct EventFeatureIndices {
     pub(super) backlight: Option<u8>,
     pub(super) lock_key_state: Option<u8>,
     pub(super) hires_wheel: Option<u8>,
+    pub(super) switch_swapability: Option<u8>,
+    pub(super) rgb_effects: Option<u8>,
 }
 
 impl EventFeatureIndices {
@@ -393,6 +432,8 @@ impl EventFeatureIndices {
                 0x8061 => indices.extended_report_rate = Some(index),
                 0x1982 => indices.backlight = Some(index),
                 0x4220 => indices.lock_key_state = Some(index),
+                SwitchSwapabilityFeature::ID => indices.switch_swapability = Some(index),
+                RgbEffectsFeature::ID => indices.rgb_effects = Some(index),
                 0x2121 => indices.hires_wheel = Some(index),
                 _ => {}
             }
@@ -407,6 +448,13 @@ impl EventFeatureIndices {
         }
         let function_id = header.function_id.to_lo();
         let payload = message.extend_payload();
+        if self.switch_swapability == Some(header.feature_index) {
+            return SwitchScan::configuration(function_id, &payload)
+                .map(HidppEventSource::SwitchScan);
+        }
+        if self.switch_swapability.is_some() && self.rgb_effects == Some(header.feature_index) {
+            return SwitchScan::animation(function_id, &payload).map(HidppEventSource::SwitchScan);
+        }
         if self.wireless_status == Some(header.feature_index)
             && WirelessDeviceStatusEvent::decode(function_id, &payload).is_some()
         {
@@ -783,10 +831,20 @@ impl ChannelEventSubscriptions {
         });
         let listener = channel.add_msg_listener_guarded({
             let state = Arc::clone(&state);
-            move |raw, matched| {
-                if let Some(source) = state.decode(raw, matched) {
-                    state.notifier.notify(source);
+            let channel = Arc::downgrade(channel);
+            move |raw, matched| match state.decode(raw, matched) {
+                Some(HidppEventSource::SwitchScan(phase)) => {
+                    let update = SwitchScanUpdate {
+                        channel: channel.clone(),
+                        index: v20::Message::from(raw).header().device_index,
+                        phase,
+                    };
+                    if state.notifier.scans.try_send(update).is_err() {
+                        debug!("switch scan receiver unavailable");
+                    }
                 }
+                Some(source) => state.notifier.notify(source),
+                None => {}
             }
         });
         Self {
@@ -831,6 +889,42 @@ mod tests {
     }
 
     #[test]
+    fn switch_scans_require_the_correct_features_phase_and_broadcast() {
+        let features = EventFeatureIndices::from_feature_ids(&[0x1b20, 0x8071]);
+        let report = |feature_index, function, sw, bytes: [u8; 3]| {
+            v20::Message::Short(
+                v20::MessageHeader {
+                    device_index: 255,
+                    feature_index,
+                    function_id: U4::from_lo(function),
+                    software_id: U4::from_lo(sw),
+                },
+                bytes,
+            )
+        };
+        let done = report(2, 3, 0, [2, 0, 128]);
+        assert_eq!(
+            features.recognizes(&report(1, 0, 0, [15, 0, 0])),
+            Some(HidppEventSource::SwitchScan(SwitchScan::Changed))
+        );
+        assert_eq!(
+            features.recognizes(&done),
+            Some(HidppEventSource::SwitchScan(SwitchScan::Finished))
+        );
+        assert_eq!(features.recognizes(&report(2, 3, 0, [0, 0, 128])), None);
+        assert_eq!(features.recognizes(&report(2, 3, 1, [2, 0, 128])), None);
+        // Any 0x1B20 fn0 broadcast starts a scan, whatever its status byte.
+        assert_eq!(
+            features.recognizes(&report(1, 0, 0, [14, 0, 0])),
+            Some(HidppEventSource::SwitchScan(SwitchScan::Changed))
+        );
+        assert_eq!(
+            EventFeatureIndices::from_feature_ids(&[1, 0x8071]).recognizes(&done),
+            None
+        );
+    }
+
+    #[test]
     fn feature_indices_are_runtime_table_positions() {
         assert_eq!(
             EventFeatureIndices::from_feature_ids(&[0x0001, 0x1d4b, 0x1004]),
@@ -849,6 +943,8 @@ mod tests {
                 backlight: None,
                 lock_key_state: None,
                 hires_wheel: None,
+                switch_swapability: None,
+                rgb_effects: None,
             }
         );
     }
@@ -895,6 +991,8 @@ mod tests {
                 backlight: None,
                 lock_key_state: None,
                 hires_wheel: None,
+                switch_swapability: None,
+                rgb_effects: None,
             },
         });
         state.receiver_snapshot_depth.store(1, Ordering::Release);
@@ -937,6 +1035,8 @@ mod tests {
                 backlight: None,
                 lock_key_state: None,
                 hires_wheel: None,
+                switch_swapability: None,
+                rgb_effects: None,
             },
         });
 
@@ -1008,6 +1108,8 @@ mod tests {
                 backlight: None,
                 lock_key_state: None,
                 hires_wheel: None,
+                switch_swapability: None,
+                rgb_effects: None,
             },
         });
         let event = |function_id: u8, software_id: u8, bytes: [u8; 3]| {
