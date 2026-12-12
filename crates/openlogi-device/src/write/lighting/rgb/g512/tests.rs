@@ -65,7 +65,14 @@ fn reply(req: &[u8]) -> Option<Vec<u8>> {
             }
         }
         (9, 6) if req[4] == 15 => r[6] = 2,
-        (8, 1 | 3 | 5 | 7) | (7, 1 | 2 | 5 | 6 | 7) | (13, 0) | (9, 6) => {}
+        // The G512 X 75 lists the applied zones of setIndividualRgbZones
+        // back to back rather than where the request carried them.
+        (7, 1) => {
+            let zones = [req[4], req[8], req[12], req[16]];
+            r[4..].fill(0);
+            r[4..8].copy_from_slice(&zones);
+        }
+        (8, 1 | 3 | 5 | 7) | (7, 2 | 5 | 6 | 7) | (13, 0) | (9, 6) => {}
         (9, 8) => assert_eq!(req[4..8], [0, 9, 0, 111]),
         (9, 12) => match req[5] {
             64 => r[16] = 8,
