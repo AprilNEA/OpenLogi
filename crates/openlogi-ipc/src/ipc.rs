@@ -40,6 +40,9 @@ pub use succession::Identity;
 ///
 /// v49: `Capabilities::drag_hold` appended — Back/Forward can play a trackpad
 ///      swipe while held and dragged.
+///      `Action::PrintScreen` appended — presses the Print Screen key itself
+///      (`VK_SNAPSHOT` on Windows, `KEY_SYSRQ` on Linux, `F13` on macOS)
+///      without OS screenshot modifiers.
 pub const PROTOCOL_VERSION: u32 = 49;
 
 /// The agent hands a supervised helper the run token it will serve, so the
