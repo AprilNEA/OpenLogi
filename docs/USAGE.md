@@ -5,6 +5,22 @@ The `openlogi` command-line tool. For install and configuration, see the
 
 For the desktop app's Add Device flow, see [wireless pairing](PAIRING.md).
 
+## Receiver slots in Settings
+
+Open **Settings → Receivers** to inspect every pairing slot on each connected
+receiver: which device sits in each slot, whether it is connected, which slots
+are empty, and which hold an **old pairing** of a device that already appears as
+one card in the device list. An old pairing is a leftover slot the app folded into
+that card; use **Unpair** on that row to drop only that slot.
+
+Bolt and Unifying receivers show all slots up to their fixed capacity (six on
+both families). When the receiver family does not publish a fixed slot count,
+the page lists only the occupied slots. A device on a direct USB or Bluetooth
+link does not appear here — it has no receiver behind it.
+
+`openlogi list` remains the CLI view of receiver slots; the Settings page is the
+same inventory in the GUI.
+
 ```sh
 openlogi list                 # paired devices: slot, codename, kind, online, battery
 openlogi assets sync          # pre-fetch device renders from the fastest available mirror
@@ -96,6 +112,7 @@ unchanged.
 ```sh
 openlogi api status
 openlogi api devices
+openlogi api reload
 # Copy an exact, non-null id from api devices; quote it as one argument.
 openlogi api lighting --device "$DEVICE_ID"
 openlogi api lighting --device "$DEVICE_ID" --set toggle --save
@@ -115,6 +132,10 @@ openlogi api report-rate --device "$DEVICE_ID" --set 1000 --save
 openlogi api easy-switch --device "$DEVICE_ID"
 openlogi api easy-switch --device "$DEVICE_ID" --channel 2 --name "Work laptop"
 ```
+
+Run `openlogi api reload` after editing `config.toml` outside OpenLogi to ask
+the running agent to load the file again. The command takes no device ID and
+does not write the file. Use it without `--save`.
 
 ### Output and compatibility
 
@@ -141,6 +162,7 @@ stdout cannot provide a JSON envelope.
 | --- | --- |
 | `status` | `agent_version`, `inventory`, `accessibility_granted`, `input_monitoring_granted`, `hook_installed`, `hid_open_failures`, `launch_at_login` |
 | `devices` | `inventory`, `devices`: array of `id`, `name`, `kind`, `online`, `battery`, `capabilities`, `light_capabilities` |
+| `reload` | `reloaded` (true when the agent acknowledges the reload) |
 | `lighting` | `device`, `persistence`, `source` (`configuration`), `configured` (boolean), `enabled` (boolean), `color` (six lowercase hex digits), `brightness` (0–100) |
 | `dpi` | `device`, `persistence`, `current` (integer), `supported` (array of integers) |
 | `smartshift` | `device`, `persistence`, `mode` (`free` or `ratchet`), `auto_disengage` (integer), `tunable_torque` (1–100, percent of the wheel's maximum force, or null) |
@@ -288,6 +310,10 @@ DPI and SmartShift are read back after writes; Fn lock returns the firmware
 echo. Reads and writes are not a transaction against simultaneous GUI changes.
 A timeout, disconnect, or readback error after a write means its outcome may
 be uncertain: read the setting again rather than blindly retrying the write.
+
+For `reload` itself, `config_reload_failed` means the agent rejected the
+reload, and `config_reload_unknown` means the acknowledgement was lost and
+the outcome is unknown.
 
 Stable error codes: `agent_unavailable`, `handshake_failed`, `version_mismatch`,
 `timeout`, `disconnected`, `inventory_not_ready`, `device_not_found`,

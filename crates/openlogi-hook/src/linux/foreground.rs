@@ -21,6 +21,7 @@ use tracing::{debug, error};
 use crate::ForegroundApp;
 
 mod gnome_shell;
+mod kwin_script;
 mod lifecycle;
 mod stop;
 mod wlr_foreign_toplevel;
@@ -135,12 +136,25 @@ fn x11_candidate() -> Option<Box<dyn FrontmostSource>> {
 }
 
 /// Wayland-native frontmost backends, in priority order: the wlroots
-/// foreign-toplevel protocol (sway, Hyprland, river, …) and the GNOME Shell
-/// D-Bus extension (Mutter). AT-SPI remains a future fallback. Compositors that
-/// support none of these fall through to the X11/XWayland path (which resolves
-/// XWayland windows, `None` for native Wayland apps).
+/// foreign-toplevel protocol (sway, Hyprland, river, …), the GNOME Shell
+/// D-Bus extension (Mutter), and the KWin script (Plasma). AT-SPI remains a
+/// future fallback. Compositors that support none of these fall through to the
+/// X11/XWayland path (which resolves XWayland windows, `None` for native
+/// Wayland apps).
 fn wayland_candidates() -> Vec<Candidate> {
-    vec![wlr_foreign_toplevel::candidate, gnome_shell::candidate]
+    // Order is "most specific first". The two shell-assisted backends only
+    // start where their companion is installed, and wlroots' protocol only
+    // binds where the compositor offers it, so whichever matches this session
+    // wins and the rest fall through to X11/XWayland.
+    //
+    // KWin comes last only because it is the most expensive probe: unlike the
+    // other two it loads its companion script as part of starting, so letting
+    // the cheap checks decline first avoids that work on non-KDE sessions.
+    vec![
+        wlr_foreign_toplevel::candidate,
+        gnome_shell::candidate,
+        kwin_script::candidate,
+    ]
 }
 
 /// Pick the frontmost backend for this session, trying each candidate in order
@@ -167,7 +181,8 @@ fn detect_frontmost_source() -> Box<dyn FrontmostSource> {
                 debug!(
                     "frontmost: on Wayland but using the X11/XWayland backend; \
                      native Wayland windows will report None. Install the OpenLogi \
-                     GNOME Shell extension (GNOME) or use a wlroots compositor."
+                     GNOME Shell extension (GNOME) or KWin script (Plasma), or use \
+                     a wlroots compositor."
                 );
             }
             return source;

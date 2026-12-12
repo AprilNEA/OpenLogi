@@ -4,7 +4,7 @@
 
 use gpui::{
     App, Context, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString,
-    Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
+    Styled, Window, WindowControlArea, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_kit::component::{
     Disableable as _, Icon, IconName, Sizable as _,
@@ -16,8 +16,34 @@ use openlogi_core::hid::{DeviceRoute, ReceiverBrand};
 
 use super::AppView;
 use crate::state::{AppState, DeviceRecord};
+use crate::ui::caption;
 use crate::ui::components::control_button;
-use crate::ui::theme::{self, Palette, Typography as _};
+use crate::ui::theme::{self, HEADER_H, Palette, Typography as _};
+use crate::windows::CAPTION_IN_HEADER;
+
+/// The row every screen hangs its title and actions on. Where the window has
+/// no native caption this row is the drag region, and it keeps clear of the
+/// window controls pinned over its corner.
+pub(super) fn top_bar(pal: Palette) -> gpui::Div {
+    h_flex()
+        .h(px(HEADER_H))
+        .flex_shrink_0()
+        .w_full()
+        .px_5()
+        .gap_3()
+        .items_center()
+        .border_b_1()
+        .border_color(pal.border)
+        .when(CAPTION_IN_HEADER, |this| {
+            this.window_control_area(WindowControlArea::Drag)
+                .pr(caption::CONTROLS_W + px(12.))
+        })
+}
+
+/// Keeps a control clickable inside the drag region of a [`top_bar`].
+pub(super) fn bar_action() -> gpui::Div {
+    div().flex_shrink_0().occlude()
+}
 
 /// "← Devices" affordance on the detail screen; returns to the gallery without
 /// changing the active-device selection.
@@ -34,7 +60,7 @@ pub(super) fn back_button(cx: &mut Context<AppView>) -> impl IntoElement {
 /// Settings button in the Home header: opens the Settings window. The visible
 /// label keeps the action discoverable without requiring hover.
 pub(super) fn settings_button() -> impl IntoElement {
-    Button::new("home-settings")
+    control_button("home-settings")
         .outline()
         .icon(IconName::Settings)
         .label(tr!("app.settings"))
@@ -58,8 +84,7 @@ impl RenderOnce for FlowButton {
         let readiness = AppState::try_read(cx).map(AppState::flow_readiness);
         let status = readiness
             .as_ref()
-            .map(crate::windows::flow::status_label)
-            .unwrap_or_default();
+            .map_or_else(Default::default, crate::windows::flow::status_label);
         let color = readiness
             .as_ref()
             .and_then(|readiness| crate::windows::flow::health_color(readiness.health));
@@ -178,13 +203,8 @@ impl RenderOnce for StatusBadge {
         let connectivity =
             Connectivity::new(online, AppState::try_read(cx).is_some_and(agent_live));
         h_flex()
-            .gap_1()
+            .gap_1p5()
             .items_center()
-            .rounded_full()
-            .border_1()
-            .border_color(pal.border)
-            .px_2()
-            .py_1()
             .text_caption()
             .text_color(pal.text_muted)
             .child(connectivity_dot(connectivity, pal))
