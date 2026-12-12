@@ -316,6 +316,43 @@ fn geometry_replacement_preserves_crossing_latch_until_rearm() {
     );
 }
 
+#[test]
+fn release_ends_the_latch_but_keeps_the_cooldown() {
+    let display = rect(0.0, 0.0, 100.0, 100.0);
+    let mut detector = EdgeDetector::new(
+        ExposedEdges::from_displays(&[display]),
+        ArmedSides::ALL,
+        dwell_params(),
+    );
+
+    assert!(detector.update(point(0.0, 50.0), Duration::ZERO).is_none());
+    assert!(
+        detector
+            .update(point(0.0, 50.0), Duration::from_millis(100))
+            .is_some()
+    );
+    assert!(
+        detector
+            .update(point(0.0, 50.0), Duration::from_millis(300))
+            .is_none(),
+        "the cursor never left the edge"
+    );
+
+    detector.release();
+    assert!(
+        detector
+            .update(point(0.0, 50.0), Duration::from_millis(350))
+            .is_none(),
+        "the cooldown still gates the approach"
+    );
+    assert!(
+        detector
+            .update(point(0.0, 50.0), Duration::from_millis(700))
+            .is_some(),
+        "the new contact crosses once it dwelt"
+    );
+}
+
 fn params_with(
     edge_tolerance: f64,
     arrival_velocity_threshold: f64,
