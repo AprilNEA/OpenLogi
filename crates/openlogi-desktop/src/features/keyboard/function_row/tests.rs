@@ -2,7 +2,7 @@ use super::callout_layout::{CalloutLayout, CardRect, callout_layout};
 use super::key_points::{KeyPoint, key_slots, photo_key_shape};
 use super::*;
 use crate::ui::callouts::routes_cross;
-use openlogi_assets::{Assignment, ImageEntry, Metadata, Origin, Point};
+use openlogi_assets::{Assignment, ImageEntry, Metadata, Origin, Point, Rect, Zone, ZoneComponent};
 use openlogi_core::binding::{ButtonId, Cid, GridKey};
 use openlogi_core::config::FunctionKey;
 use openlogi_core::device::DeviceKind;
@@ -451,6 +451,79 @@ fn pixel_markers_for_a_different_render_fall_back_to_even_spacing() {
     assert_approx_eq(points[19].x_frac, EVEN_SPACING_END);
 }
 
+/// The G512 X 75 depot has no key markers, only G HUB's per-key lighting
+/// map: it outlines Esc and F1–F12 (after the letters, Esc listed last) and
+/// no F13–F19, which a 75 % board does not have. The row lists exactly
+/// those keys, each pinned to the centre of its outline on the render.
+#[test]
+fn a_per_key_lighting_map_lists_and_places_the_keys_it_draws() {
+    let asset = per_key_zone_asset(&G512_X_75_F_ROW, (2400, 1314), (2400, 1314));
+
+    let slots = key_slots(Some(&asset), None);
+
+    let labels: Vec<&str> = slots.iter().map(|slot| slot.legend.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Esc", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"
+        ]
+    );
+    assert!(
+        slots
+            .iter()
+            .all(|slot| matches!(slot.target, KeyTarget::FunctionKey(_)))
+    );
+    // Esc's outline starts at x 59.2, F12's at 1835; both are 133 px wide.
+    assert_approx_eq(slots[0].point.x_frac, (59.2 + 66.5) / 2400.);
+    assert_approx_eq(slots[12].point.x_frac, (1835. + 66.5) / 2400.);
+    for slot in &slots {
+        assert_approx_eq(slot.point.y_frac, (325. + 66.5) / 1314.);
+    }
+    assert!(
+        slots
+            .windows(2)
+            .all(|pair| pair[0].point.x_frac < pair[1].point.x_frac),
+        "points stay in physical left-to-right order"
+    );
+}
+
+/// A map authored on another canvas than the cached render would misplace
+/// every pin, and a map that draws no F row (a 60 % board outlines Esc
+/// alone) says nothing about the F keys its Fn layer sends: both keep the
+/// generic row.
+#[test]
+fn a_per_key_map_for_another_render_or_without_an_f_row_keeps_the_generic_row() {
+    let other_render = per_key_zone_asset(&G512_X_75_F_ROW, (2400, 1314), (2048, 1039));
+    let esc_only = per_key_zone_asset(&G512_X_75_F_ROW[12..], (2400, 1314), (2400, 1314));
+
+    for asset in [other_render, esc_only] {
+        let points = key_points(Some(&asset));
+        assert_eq!(points.len(), FUNCTION_KEYS.len());
+        assert_approx_eq(points[0].x_frac, EVEN_SPACING_START);
+    }
+}
+
+/// G513-family depots carry both legacy pixel markers and a per-key map;
+/// the markers they were placed by keep placing them.
+#[test]
+fn legacy_pixel_markers_win_over_a_per_key_map() {
+    let marker_xs = [
+        285., 405., 525., 645., 840., 960., 1080., 1200., 1395., 1515., 1635., 1755.,
+    ];
+    let mut asset = legacy_asset(&marker_xs, 290., (2760, 1600), (2760, 1600));
+    asset.metadata.images[0].zones =
+        per_key_zone_asset(&G512_X_75_F_ROW, (2760, 1600), (2760, 1600))
+            .metadata
+            .images
+            .remove(0)
+            .zones;
+
+    let points = key_points(Some(&asset));
+
+    assert_eq!(points.len(), 13);
+    assert_approx_eq(points[1].x_frac, 285. / 2760.);
+}
+
 #[test]
 fn render_size_follows_the_png_aspect_up_to_the_width_cap() {
     // MX Keys-class render (1872x728): width-bound at a roomy viewport.
@@ -559,6 +632,43 @@ fn the_fallback_f_row_fits_its_callouts_without_overlap_or_crossing() {
     }
 }
 
+/// The G512 X 75's row, placed by its per-key map, gets a card per key
+/// whose leader ends on that key's cap, not in the bezel above the board.
+#[test]
+fn the_per_key_f_row_points_each_leader_at_its_key() {
+    let asset = per_key_zone_asset(&G512_X_75_F_ROW, (2400, 1314), (2400, 1314));
+    let (img_w, img_h) = (KEYBOARD_W, KEYBOARD_W * 1314. / 2400.);
+    let markers: Vec<(f32, f32)> = key_points(Some(&asset))
+        .into_iter()
+        .map(|point| (point.x_frac, point.y_frac))
+        .collect();
+    let layout = callout_layout(&markers, img_w, img_h);
+
+    assert_clean_callouts(&layout);
+    assert_eq!(layout.leaders.len(), 13);
+    // Every leader ends on its key: offset from the key's point on the
+    // render by where the render sits in the pane, the same for every key.
+    let offsets: Vec<(f32, f32)> = layout
+        .leaders
+        .iter()
+        .zip(&markers)
+        .map(|(leader, &(x, y))| {
+            let &(end_x, end_y) = leader.last().expect("a leader has corners");
+            (end_x - x * img_w, end_y - y * img_h)
+        })
+        .collect();
+    for &(dx, dy) in &offsets {
+        assert!(
+            (dx - layout.image_left).abs() < 0.5,
+            "leader misses its key by {dx}"
+        );
+        assert!(
+            (dy - offsets[0].1).abs() < 0.5,
+            "leader misses its key by {dy}"
+        );
+    }
+}
+
 /// The MX Mechanical Mini's depot marks twelve top-row keys and the four
 /// navigation keys down the right edge.
 #[test]
@@ -648,6 +758,79 @@ fn legacy_asset(
                 },
                 assignments,
                 zones: Vec::new(),
+            }],
+        },
+        png_width: png.0,
+        png_height: png.1,
+        side_view: None,
+    }
+}
+
+/// The G512 X 75 depot's per-key outlines of the top row, as
+/// `(HID usage, left x)`, in the depot's order: F1–F12, then Esc. Every
+/// outline is 133 px square at y 325.
+const G512_X_75_F_ROW: [(u16, f32); 13] = [
+    (0x3A, 230.),
+    (0x3B, 372.),
+    (0x3C, 511.),
+    (0x3D, 651.),
+    (0x3E, 828.),
+    (0x3F, 965.),
+    (0x40, 1106.2),
+    (0x41, 1245.),
+    (0x42, 1418.),
+    (0x43, 1559.),
+    (0x44, 1697.),
+    (0x45, 1835.),
+    (0x29, 59.2),
+];
+
+/// A G HUB depot whose `device_image` carries no markers, only a
+/// `PERKEY_KEYBOARD` zone outlining `keys` plus two letter keys (A, Q),
+/// authored on an `origin` canvas over a render of `png` dimensions.
+fn per_key_zone_asset(keys: &[(u16, f32)], origin: (u32, u32), png: (u32, u32)) -> ResolvedAsset {
+    let rect = |x, y| Rect {
+        x,
+        y,
+        width: 133.,
+        height: 133.,
+    };
+    let components = keys
+        .iter()
+        .map(|&(id, x)| ZoneComponent {
+            id,
+            rect: rect(x, 325.),
+        })
+        .chain([
+            ZoneComponent {
+                id: 0x04,
+                rect: rect(270., 820.),
+            },
+            ZoneComponent {
+                id: 0x14,
+                rect: rect(250., 680.),
+            },
+        ])
+        .collect();
+    ResolvedAsset {
+        depot: "g512_x_75".to_string(),
+        display_name: "G512 X 75".to_string(),
+        kind: Some(DeviceKind::Keyboard),
+        image_path: PathBuf::from("/tmp/g512_x_75.png"),
+        hero_image_path: None,
+        glow: None,
+        metadata: Metadata {
+            images: vec![ImageEntry {
+                key: "device_image".to_string(),
+                origin: Origin {
+                    width: origin.0,
+                    height: origin.1,
+                },
+                assignments: Vec::new(),
+                zones: vec![Zone {
+                    id: "PERKEY_KEYBOARD".to_string(),
+                    components,
+                }],
             }],
         },
         png_width: png.0,
