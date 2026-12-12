@@ -510,6 +510,13 @@ and devices here. Its fields are:
 - `enabled` and `require_modifier` (both default `false`). With
   `require_modifier` on, the cursor crosses a configured screen edge only while
   Control is held.
+- On Linux, a handoff to another machine starts on X11 and on Wayland
+  compositors that offer the wlroots layer shell and xdg-output (sway, Hyprland,
+  niri, river). There the cursor crosses only after resting on the edge for a
+  moment, `require_modifier` keeps every edge from crossing because no client
+  can read the held keys, the outermost pixel of a configured edge takes the
+  clicks and scrolling meant for what lies under it, and the cursor stays where
+  the other machine left it when the devices come back.
 - `[[flow.peers]]`: one trusted machine each, with a `name`, its
   `public_key` (`ed25519:` and 64 lower-case hex digits), and optional
   `addresses`. Each address is an IP, a hostname, or `host:port`, tried

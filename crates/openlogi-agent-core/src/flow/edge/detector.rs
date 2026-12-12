@@ -209,6 +209,15 @@ impl EdgeDetector {
         self.contact = None;
     }
 
+    /// The cursor left every armed edge, as a session that sees it only over
+    /// surfaces kept on the edges can tell. That ends a crossing's latch, as
+    /// a sample beyond `rearm_distance` would; the cooldown still applies.
+    pub fn release(&mut self) {
+        self.latched = false;
+        self.contact = None;
+        self.previous = None;
+    }
+
     /// When a sample at the cursor's current position could next report the
     /// contact in progress: the later of its dwell's end and the cooldown's.
     ///

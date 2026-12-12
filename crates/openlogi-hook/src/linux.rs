@@ -24,7 +24,7 @@
 //! [`crate::HookError::Linux`].
 #![expect(
     unsafe_code,
-    reason = "the wake pipes, the /dev/input watch, and the Wayland toplevel listener call libc directly"
+    reason = "the wake pipes, the /dev/input watch, and the Wayland listener and Flow probe call libc directly"
 )]
 
 mod button_debounce;
@@ -32,6 +32,7 @@ mod foreground;
 pub(crate) mod pointer;
 pub(crate) mod probe;
 mod supervisor;
+mod wayland;
 mod wheel;
 #[cfg(test)]
 mod xvfb;
