@@ -342,6 +342,13 @@ Common device fields are:
   forgets these settings, so the agent reapplies them at connection, on
   changes and after a switch scan. No flash writes are involved. See
   [config.example.toml](config.example.toml) for a complete example.
+  - Quit the agent before running direct analog commands. The CLI holds the
+    agent lock while it accesses the keyboard. `openlogi analog show --json` lists travel limits,
+    slots and key names. `openlogi analog scan` starts the firmware scan.
+    After the animation, `openlogi diag switches` marks installed TMR switches.
+    `openlogi analog set '{"global_actuation":1.5,"actuation":{"W":1.0}}'`
+    replaces the entire live configuration using the same fields as this
+    table. It leaves the file unchanged. Live tags have no known readback.
   - Use physical names such as `W`, `SHIFT_LEFT`, `SPACE` or `cid:312`.
     The keyboard supplies the slot order. All distances use 0.1 mm steps.
   - `global_actuation` (default 2.0) and per-key `actuation` range from

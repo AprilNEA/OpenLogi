@@ -3,6 +3,7 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::Subcommand;
 
+pub mod analog;
 pub mod api;
 pub mod assets;
 pub mod backlight;
@@ -17,6 +18,8 @@ pub mod snapshot;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Inspect, scan or configure volatile analog keys directly.
+    Analog(analog::AnalogArgs),
     /// Versioned JSON automation through the running agent (no hardware fallback).
     Api(api::ApiArgs),
     /// List connected Logitech HID++ devices.
@@ -48,6 +51,7 @@ impl Command {
     /// Other subcommands either succeed or fail outright.
     pub async fn run(self) -> Result<ExitCode> {
         match self {
+            Self::Analog(args) => diag::DiagCmd::Analog(args).run().await?,
             Self::Api(command) => return api::run(command).await,
             Self::List(args) => return list::run(args).await,
             Self::Backlight(args) => backlight::run(args).await?,
