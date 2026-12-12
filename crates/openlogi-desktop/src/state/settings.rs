@@ -2,12 +2,13 @@
 
 use super::device_key::DeviceKey;
 use super::events::StateEvents;
-use super::{AppState, StateEvent};
+use super::{AppState, DeviceRecord, StateEvent};
 use crate::platform::app_icon::AppIconExt as _;
 use gpui_kit::component::ThemeMode;
 use openlogi_core::config::{
-    AppIcon, AppSettings, Appearance, AssetSourcePreference, DeviceViewMode, MomentumScrolling,
-    MouseProfileTarget, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
+    AppIcon, AppSettings, Appearance, AssetSourcePreference, DeviceViewMode, DictationConflict,
+    DictationError, DictationToggle, MomentumScrolling, MouseProfileTarget, ThumbwheelSensitivity,
+    UiScale, VerticalScrollSensitivity,
 };
 use openlogi_core::update_feed::UpdateChannel;
 
@@ -426,6 +427,66 @@ impl AppState {
             .edit(|config| config.app_settings.animate_desktop_switch = enabled);
         self.persist_and_reload("desktop switch animation setting");
         StateEvent::SettingsChanged.into()
+    }
+    /// Switch the configured dictation toggle on or off and persist it. With
+    /// none configured there is nothing to switch. An already-set value writes
+    /// nothing and is still reported; disk failures restore the persisted
+    /// value.
+    pub fn commit_dictation_toggle(&mut self, enabled: bool) -> StateEvents {
+        let changes = self
+            .config
+            .app_settings
+            .dictation_toggle
+            .as_ref()
+            .is_some_and(|toggle| toggle.enabled != enabled);
+        if !changes {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config.edit(|config| {
+            if let Some(toggle) = &mut config.app_settings.dictation_toggle {
+                toggle.enabled = enabled;
+            }
+        });
+        self.persist_and_reload("dictation toggle setting");
+        StateEvent::SettingsChanged.into()
+    }
+    /// The bindings the user made that saving `next` from the active device
+    /// would replace, on every device it writes.
+    ///
+    /// # Errors
+    /// The rule `next` breaks; also when no device can be written.
+    pub fn dictation_conflicts(
+        &self,
+        next: &DictationToggle,
+    ) -> Result<Vec<DictationConflict>, DictationError> {
+        let key = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .unwrap_or_default();
+        self.config.dictation_conflicts(key, next)
+    }
+    /// Save the dictation toggle and the bindings it owns on the active
+    /// device. Without a persistent device nothing changes; disk failures
+    /// restore the persisted values.
+    pub fn commit_dictation(&mut self, next: DictationToggle) -> StateEvents {
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_owned)
+        else {
+            return StateEvent::SettingsChanged.into();
+        };
+        let saved = self
+            .config
+            .edit(|config| config.set_dictation_toggle(&key, next));
+        if let Err(error) = saved {
+            tracing::warn!(%error, "dictation toggle refused");
+            return StateEvent::SettingsChanged.into();
+        }
+        self.persist_and_reload("dictation toggle setting");
+        self.refresh_binding_projections();
+        self.for_current_device(StateEvent::BindingsChanged)
+            .and(StateEvent::SettingsChanged)
     }
     /// Set traditional vertical mouse-wheel sensitivity and persist it. The
     /// agent publishes the value to its scroll worker on config reload. An
