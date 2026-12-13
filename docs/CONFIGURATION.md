@@ -572,8 +572,8 @@ buttons = { Back = "A", Forward = "B", GestureButton = "RightBumper" }
   `DpadDown`, `DpadLeft` or `DpadRight`. While the controller is on, a mapped
   button presses its controller button for as long as it is held, in every
   application, instead of running its own binding; the mouse's **Buttons**
-  tab shows it as **Gamepad A** and so on. The page offers every button but
-  the left and right click, so the pointer stays usable.
+  tab shows it as **Gamepad A** and so on. The left and right click are
+  never mapped, even by a hand edit, so the pointer stays usable.
 - Browsers show a controller to a page only after one of its buttons is
   pressed, so map at least one.
 - The controller exists while its option is on and the agent runs, even while

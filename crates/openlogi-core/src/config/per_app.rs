@@ -42,10 +42,10 @@ impl Config {
         }
         // A button mapped to the virtual gamepad presses it in every app.
         if let Some(gamepad) = self.virtual_gamepad(device_key) {
-            for (button, gamepad_button) in &gamepad.buttons {
+            for (button, gamepad_button) in gamepad.mapped_buttons() {
                 out.insert(
-                    *button,
-                    Binding::Single(Action::GamepadButton(*gamepad_button)),
+                    button,
+                    Binding::Single(Action::GamepadButton(gamepad_button)),
                 );
             }
         }

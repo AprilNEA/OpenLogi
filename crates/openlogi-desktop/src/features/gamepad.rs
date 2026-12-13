@@ -92,7 +92,7 @@ fn buttons_card(
     let buttons = mouse.map_or_else(Vec::new, diagram_buttons);
     let rows = buttons
         .into_iter()
-        .filter(|button| !matches!(button, ButtonId::LeftClick | ButtonId::RightClick))
+        .filter(|button| GamepadConfig::can_map(*button))
         .map(|button| button_row(button, settings.buttons.get(&button).copied(), pal));
     PanelCard::new(
         tr!("gamepad.buttons"),

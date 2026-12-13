@@ -794,3 +794,38 @@ fn an_untouched_virtual_gamepad_stays_out_of_the_file() {
     let text = toml::to_string(&cfg).expect("the config serializes");
     assert!(!text.contains("gamepad"), "{text}");
 }
+
+#[test]
+fn a_virtual_gamepad_never_takes_a_main_click() {
+    use crate::binding::{GamepadButton, VIRTUAL_GAMEPAD_SUPPORTED};
+
+    let mut cfg = Config::default();
+    cfg.set_virtual_gamepad("mx4", true);
+    cfg.set_gamepad_button("mx4", ButtonId::LeftClick, Some(GamepadButton::A));
+    assert!(
+        cfg.gamepad_settings("mx4").buttons.is_empty(),
+        "mapping a main click is refused"
+    );
+
+    // As a hand edit of `config.toml` would leave it.
+    let mut edited = cfg.clone();
+    let buttons = &mut edited
+        .devices
+        .get_mut("mx4")
+        .expect("the pad's device entry")
+        .gamepad
+        .buttons;
+    buttons.insert(ButtonId::RightClick, GamepadButton::B);
+    buttons.insert(ButtonId::Back, GamepadButton::A);
+    let bindings = edited.effective_bindings("mx4", None);
+    assert!(
+        !bindings.contains_key(&ButtonId::RightClick),
+        "a hand-edited main click keeps its own binding"
+    );
+    if VIRTUAL_GAMEPAD_SUPPORTED {
+        assert_eq!(
+            bindings.get(&ButtonId::Back),
+            Some(&Binding::Single(Action::GamepadButton(GamepadButton::A)))
+        );
+    }
+}

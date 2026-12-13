@@ -44,6 +44,22 @@ impl Default for GamepadConfig {
 }
 
 impl GamepadConfig {
+    /// Whether a gamepad button may take `button` over. The main clicks never
+    /// do, so the pointer stays usable whatever the pad maps.
+    #[must_use]
+    pub const fn can_map(button: ButtonId) -> bool {
+        !matches!(button, ButtonId::LeftClick | ButtonId::RightClick)
+    }
+
+    /// The mouse buttons the pad takes over, and the gamepad button each
+    /// presses. A main click a hand-edited config maps is left out.
+    pub fn mapped_buttons(&self) -> impl Iterator<Item = (ButtonId, GamepadButton)> + '_ {
+        self.buttons
+            .iter()
+            .filter(|(button, _)| Self::can_map(**button))
+            .map(|(button, gamepad)| (*button, *gamepad))
+    }
+
     /// `skip_serializing_if` helper: an untouched pad stays out of
     /// `config.toml`.
     pub(super) fn is_default(&self) -> bool {
@@ -96,7 +112,8 @@ impl Config {
     }
 
     /// Map `button` on `device_key` to a gamepad button, or with `None` give
-    /// it back its own binding.
+    /// it back its own binding. A button [`GamepadConfig::can_map`] refuses
+    /// stays unmapped.
     pub fn set_gamepad_button(
         &mut self,
         device_key: &str,
@@ -110,7 +127,8 @@ impl Config {
             .gamepad
             .buttons;
         match gamepad {
-            Some(gamepad) => buttons.insert(button, gamepad),
+            Some(gamepad) if GamepadConfig::can_map(button) => buttons.insert(button, gamepad),
+            Some(_) => None,
             None => buttons.remove(&button),
         };
     }
