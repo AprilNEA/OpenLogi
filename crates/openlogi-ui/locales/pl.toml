@@ -1037,7 +1037,6 @@ create_description = "Dodaje kontroler reprezentujący tę mysz, aby gry i przeg
 unsupported_windows = "Windows nie może utworzyć wirtualnego kontrolera bez instalowania sterownika."
 rumble = "Wibracje"
 rumble_description = "Odtwarzaj wibracje gry na silniku haptycznym myszy %{mouse}."
-rumble_unsupported = "macOS wysyła wibracje tylko do rozpoznawanych kontrolerów, więc jeszcze tu nie docierają."
 buttons = "Przyciski"
 buttons_description = "Przyciski myszy, które zamiast własnej akcji naciskają przycisk kontrolera."
 not_mapped = "Nieprzypisany"

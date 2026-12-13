@@ -33,7 +33,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use core_graphics::event::CGEventFlags;
 
 use super::KeyPhase;
-use super::hid_user_device::{HidUserDevice as Device, PRODUCT_ID, VENDOR_ID};
+use super::hid_user_device::{HidUserDevice as Device, Identity, PRODUCT_ID, VENDOR_ID};
 use super::keycode::{hid_usage_to_macos, macos_to_hid_usage};
 
 #[cfg(test)]
@@ -75,6 +75,14 @@ static FAKE_VK_TEST_LOCK: Mutex<()> = Mutex::new(());
 /// The device's `Product` property. The hook reads it to recognise the
 /// device's keys as OpenLogi's own output.
 const PRODUCT: &str = "OpenLogi Virtual Keyboard";
+
+/// Who the device says it is: OpenLogi's own IDs, no transport.
+const IDENTITY: Identity = Identity {
+    product: PRODUCT,
+    vendor_id: VENDOR_ID,
+    product_id: PRODUCT_ID,
+    transport: None,
+};
 
 /// A boot-protocol keyboard input report without a report ID: the modifier
 /// bitmap, a reserved byte, then [`KEY_SLOTS`] key slots. It declares no
@@ -165,7 +173,7 @@ impl VirtualKeyboard {
             tracing::warn!("a virtual HID keyboard is already installed");
             return None;
         }
-        let Some(device) = Device::create(PRODUCT, VENDOR_ID, PRODUCT_ID, REPORT_DESCRIPTOR) else {
+        let Some(device) = Device::create(&IDENTITY, REPORT_DESCRIPTOR) else {
             tracing::info!(
                 "virtual HID keyboard unavailable (no com.apple.developer.hid.virtual.device \
                  entitlement?); synthesized keys use CGEventPost"

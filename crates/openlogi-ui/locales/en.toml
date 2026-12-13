@@ -1037,7 +1037,6 @@ create_description = "Adds a controller that stands for this mouse, so games and
 unsupported_windows = "Windows can't create a virtual controller without installing a driver."
 rumble = "Rumble"
 rumble_description = "Play a game's rumble on %{mouse}'s haptic motor."
-rumble_unsupported = "macOS sends rumble only to controllers it recognizes, so it can't reach this one yet."
 buttons = "Buttons"
 buttons_description = "Mouse buttons that press a controller button instead of running their own action."
 not_mapped = "Not mapped"

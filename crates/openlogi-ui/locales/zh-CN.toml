@@ -1037,7 +1037,6 @@ create_description = "添加一个代表此鼠标的手柄，让游戏和浏览�
 unsupported_windows = "Windows 必须安装驱动程序才能创建虚拟手柄。"
 rumble = "振动"
 rumble_description = "在 %{mouse} 的触觉马达上播放游戏的振动。"
-rumble_unsupported = "macOS 只向它识别的手柄发送振动，因此暂时无法传到这个手柄。"
 buttons = "按键"
 buttons_description = "按下手柄按键而不执行自身操作的鼠标按键。"
 not_mapped = "未映射"

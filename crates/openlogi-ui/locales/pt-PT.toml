@@ -1037,7 +1037,6 @@ create_description = "Adiciona um comando que representa este rato, para que jog
 unsupported_windows = "O Windows não consegue criar um comando virtual sem instalar um controlador."
 rumble = "Vibração"
 rumble_description = "Reproduzir a vibração de um jogo no motor háptico de %{mouse}."
-rumble_unsupported = "O macOS só envia vibração para comandos que reconhece, por isso ainda não chega a este."
 buttons = "Botões"
 buttons_description = "Botões do rato que premem um botão do comando em vez de executarem a própria ação."
 not_mapped = "Não atribuído"

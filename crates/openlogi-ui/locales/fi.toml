@@ -1037,7 +1037,6 @@ create_description = "Lisää ohjaimen, joka edustaa tätä hiirtä, jotta pelit
 unsupported_windows = "Windows ei voi luoda virtuaalista ohjainta ilman ajurin asentamista."
 rumble = "Värinä"
 rumble_description = "Toista pelin värinä hiiren %{mouse} haptisella moottorilla."
-rumble_unsupported = "macOS lähettää värinää vain tunnistamilleen ohjaimille, joten se ei vielä yllä tähän."
 buttons = "Painikkeet"
 buttons_description = "Hiiren painikkeet, jotka painavat ohjaimen painiketta oman toimintonsa sijaan."
 not_mapped = "Ei määritetty"

@@ -1037,7 +1037,6 @@ create_description = "Fügt einen Controller hinzu, der für diese Maus steht, d
 unsupported_windows = "Windows kann ohne Installation eines Treibers keinen virtuellen Controller erstellen."
 rumble = "Vibration"
 rumble_description = "Die Vibration eines Spiels auf dem haptischen Motor von %{mouse} wiedergeben."
-rumble_unsupported = "macOS sendet Vibration nur an Controller, die es erkennt, daher erreicht sie diesen noch nicht."
 buttons = "Tasten"
 buttons_description = "Maustasten, die statt ihrer eigenen Aktion eine Controller-Taste drücken."
 not_mapped = "Nicht zugewiesen"

@@ -1037,7 +1037,6 @@ create_description = "Voegt een controller toe die deze muis vertegenwoordigt, z
 unsupported_windows = "Windows kan geen virtuele controller maken zonder een stuurprogramma te installeren."
 rumble = "Trillen"
 rumble_description = "Speel het trillen van een game af op de haptische motor van %{mouse}."
-rumble_unsupported = "macOS stuurt trillingen alleen naar controllers die het herkent, dus deze bereikt het nog niet."
 buttons = "Knoppen"
 buttons_description = "Muisknoppen die een controllerknop indrukken in plaats van hun eigen actie uit te voeren."
 not_mapped = "Niet toegewezen"

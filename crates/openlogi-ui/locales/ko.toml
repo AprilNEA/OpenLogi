@@ -1037,7 +1037,6 @@ create_description = "이 마우스를 나타내는 컨트롤러를 추가하여
 unsupported_windows = "Windows에서는 드라이버를 설치하지 않으면 가상 컨트롤러를 만들 수 없습니다."
 rumble = "진동"
 rumble_description = "게임의 진동을 %{mouse}의 햅틱 모터로 재생합니다."
-rumble_unsupported = "macOS는 인식하는 컨트롤러에만 진동을 보내므로 아직 이 컨트롤러에는 전달되지 않습니다."
 buttons = "버튼"
 buttons_description = "자체 동작 대신 컨트롤러 버튼을 누르는 마우스 버튼입니다."
 not_mapped = "할당 안 됨"

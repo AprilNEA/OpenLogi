@@ -1037,7 +1037,6 @@ create_description = "Bu fareyi temsil eden bir kumanda ekler; böylece oyunlar 
 unsupported_windows = "Windows, sürücü yüklemeden sanal kumanda oluşturamaz."
 rumble = "Titreşim"
 rumble_description = "Bir oyunun titreşimini %{mouse} dokunsal motorunda oynat."
-rumble_unsupported = "macOS titreşimi yalnızca tanıdığı kumandalara gönderir, bu yüzden henüz bu kumandaya ulaşmıyor."
 buttons = "Düğmeler"
 buttons_description = "Kendi eylemleri yerine bir kumanda düğmesine basan fare düğmeleri."
 not_mapped = "Atanmadı"

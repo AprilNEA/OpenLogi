@@ -1037,7 +1037,6 @@ create_description = "Ajoute une manette qui représente cette souris, pour que 
 unsupported_windows = "Windows ne peut pas créer de manette virtuelle sans installer de pilote."
 rumble = "Vibration"
 rumble_description = "Jouer la vibration d'un jeu sur le moteur haptique de %{mouse}."
-rumble_unsupported = "macOS n'envoie la vibration qu'aux manettes qu'il reconnaît : elle ne peut pas encore atteindre celle-ci."
 buttons = "Boutons"
 buttons_description = "Boutons de la souris qui appuient sur un bouton de la manette au lieu d'exécuter leur propre action."
 not_mapped = "Non attribué"

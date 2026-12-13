@@ -1037,7 +1037,6 @@ create_description = "Adiciona um controle que representa este mouse, para que j
 unsupported_windows = "O Windows não consegue criar um controle virtual sem instalar um driver."
 rumble = "Vibração"
 rumble_description = "Reproduzir a vibração de um jogo no motor háptico de %{mouse}."
-rumble_unsupported = "O macOS só envia vibração para controles que reconhece, então ela ainda não chega a este."
 buttons = "Botões"
 buttons_description = "Botões do mouse que pressionam um botão do controle em vez de executar a própria ação."
 not_mapped = "Não atribuído"

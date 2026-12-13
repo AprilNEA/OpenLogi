@@ -19,10 +19,6 @@ use crate::ui::theme::{Palette, Typography as _};
 /// The icon of a virtual gamepad, on its card, its tab and the option.
 pub(crate) const GAMEPAD_ICON: &str = "action-icons/gamepad-2.svg";
 
-/// Whether this platform can send a game's rumble to the mouse. macOS games
-/// and browsers rumble only controllers they know by vendor and product ID.
-const RUMBLE_SUPPORTED: bool = cfg!(target_os = "linux");
-
 /// The Device-tab card of a mouse that can stand for a virtual gamepad:
 /// `enabled` is whether its gamepad is on. Shown switched off, with the
 /// reason, where the platform cannot create one.
@@ -69,11 +65,6 @@ pub(crate) fn gamepad_page(pal: Palette, cx: &App) -> impl IntoElement {
 }
 
 fn rumble_card(settings: &GamepadConfig, mouse: &str, pal: Palette) -> impl IntoElement {
-    let description = if RUMBLE_SUPPORTED {
-        tr!("gamepad.rumble_description", mouse => mouse)
-    } else {
-        tr!("gamepad.rumble_unsupported")
-    };
     PanelCard::new(
         tr!("gamepad.rumble"),
         Icon::empty().path("action-icons/bell.svg"),
@@ -81,11 +72,9 @@ fn rumble_card(settings: &GamepadConfig, mouse: &str, pal: Palette) -> impl Into
             "gamepad-rumble-row",
             pal,
             tr!("gamepad.rumble"),
-            description,
+            tr!("gamepad.rumble_description", mouse => mouse),
             Toggle::new("gamepad-rumble-toggle")
-                .selected(RUMBLE_SUPPORTED && settings.rumble)
-                .disabled(!RUMBLE_SUPPORTED)
-                .label((!RUMBLE_SUPPORTED).then(|| tr!("common.unavailable")))
+                .selected(settings.rumble)
                 .on_change(|rumble, _window, cx| {
                     AppState::apply(cx, |state| state.commit_gamepad_rumble(*rumble));
                 }),

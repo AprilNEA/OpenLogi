@@ -1037,7 +1037,6 @@ create_description = "Tilføjer en controller, der repræsenterer denne mus, så
 unsupported_windows = "Windows kan ikke oprette en virtuel controller uden at installere en driver."
 rumble = "Vibration"
 rumble_description = "Afspil et spils vibration på %{mouse}s haptiske motor."
-rumble_unsupported = "macOS sender kun vibration til controllere, det genkender, så den kan endnu ikke nå denne."
 buttons = "Knapper"
 buttons_description = "Museknapper, der trykker på en controllerknap i stedet for at udføre deres egen handling."
 not_mapped = "Ikke tildelt"

@@ -1037,7 +1037,6 @@ create_description = "Přidá ovladač zastupující tuto myš, aby hry a prohl�
 unsupported_windows = "Windows nedokáže vytvořit virtuální ovladač bez instalace ovladače zařízení."
 rumble = "Vibrace"
 rumble_description = "Přehrávat vibrace hry na haptickém motoru myši %{mouse}."
-rumble_unsupported = "macOS posílá vibrace jen ovladačům, které rozpozná, takže sem zatím nedorazí."
 buttons = "Tlačítka"
 buttons_description = "Tlačítka myši, která místo své akce stisknou tlačítko ovladače."
 not_mapped = "Nepřiřazeno"

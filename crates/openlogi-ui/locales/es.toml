@@ -1037,7 +1037,6 @@ create_description = "Añade un mando que representa a este ratón, para que jue
 unsupported_windows = "Windows no puede crear un mando virtual sin instalar un controlador."
 rumble = "Vibración"
 rumble_description = "Reproducir la vibración de un juego en el motor háptico de %{mouse}."
-rumble_unsupported = "macOS solo envía vibración a los mandos que reconoce, así que aún no llega a este."
 buttons = "Botones"
 buttons_description = "Botones del ratón que pulsan un botón del mando en lugar de ejecutar su propia acción."
 not_mapped = "Sin asignar"

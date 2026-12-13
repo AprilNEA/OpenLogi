@@ -588,8 +588,11 @@ buttons = { Back = "A", Forward = "B", GestureButton = "RightBumper" }
   `/dev/uinput`, as for its virtual keyboard.
 - **macOS**: each controller is an `IOHIDUserDevice`, created under the same
   entitlement as the virtual keyboard, so a build from source without it
-  creates none. Its buttons work, but macOS games and browsers send rumble
-  only to controllers they recognize, so the rumble option is unavailable.
+  creates none. macOS games and browsers send rumble only to controllers they
+  recognize, so it presents itself as a wired DualShock 4 (Sony's vendor and
+  product ID, under the name `OpenLogi Virtual Gamepad`): Chrome, SDL and
+  Steam read its buttons and send it rumble as they would a real one. A
+  trigger goes fully in or out.
 - **Windows** cannot create a virtual controller without installing a driver,
   so the option is shown switched off.
 

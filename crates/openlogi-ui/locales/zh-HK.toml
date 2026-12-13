@@ -1037,7 +1037,6 @@ create_description = "加入一個代表此滑鼠的手掣，讓遊戲和瀏覽�
 unsupported_windows = "Windows 必須安裝驅動程式才能建立虛擬手掣。"
 rumble = "震動"
 rumble_description = "在 %{mouse} 的觸覺摩打上播放遊戲的震動。"
-rumble_unsupported = "macOS 只會向它認得的手掣傳送震動，因此暫時無法傳到這個手掣。"
 buttons = "按鈕"
 buttons_description = "按下手掣按鈕而不執行自身動作的滑鼠按鈕。"
 not_mapped = "未對應"

@@ -1037,7 +1037,6 @@ create_description = "このマウスを表すコントローラーを追加し�
 unsupported_windows = "Windows ではドライバーをインストールしないと仮想コントローラーを作成できません。"
 rumble = "振動"
 rumble_description = "ゲームの振動を %{mouse} のハプティックモーターで再生します。"
-rumble_unsupported = "macOS は認識したコントローラーにしか振動を送らないため、まだこのコントローラーには届きません。"
 buttons = "ボタン"
 buttons_description = "自身のアクションの代わりにコントローラーのボタンを押すマウスボタン。"
 not_mapped = "未割り当て"

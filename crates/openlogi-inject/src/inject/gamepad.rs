@@ -7,8 +7,10 @@
 //! an Xbox controller so SDL, Steam and browsers map it without a database
 //! entry, and reports the force feedback games upload to it as [`Rumble`].
 //! macOS creates each as an `IOHIDUserDevice` with the agent's HID
-//! virtual-device entitlement. No macOS gamepad consumer sends rumble to a
-//! controller it does not know by vendor and product ID, so it reports none.
+//! virtual-device entitlement. macOS gamepad consumers send rumble only to
+//! controllers they know by vendor and product ID, so it presents itself as
+//! a wired DualShock 4 and reports the rumble hosts write to it as
+//! [`Rumble`].
 //! Windows cannot create a HID device without a driver; see
 //! [`VIRTUAL_GAMEPAD_SUPPORTED`](openlogi_core::binding::VIRTUAL_GAMEPAD_SUPPORTED).
 //!
@@ -89,16 +91,9 @@ impl Buttons {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     const fn contains(self, button: GamepadButton) -> bool {
         self.0 & Self::bit(button) != 0
-    }
-
-    /// The bitmap in [`GamepadButton::index`] order, the layout of a HID
-    /// report's button field.
-    #[cfg(target_os = "macos")]
-    const fn bits(self) -> u16 {
-        self.0
     }
 }
 
@@ -316,8 +311,8 @@ fn create(on_rumble: RumbleSink) -> Option<Box<dyn Sink>> {
 }
 
 #[cfg(target_os = "macos")]
-fn create(_on_rumble: RumbleSink) -> Option<Box<dyn Sink>> {
-    let pad = macos::Pad::create();
+fn create(on_rumble: RumbleSink) -> Option<Box<dyn Sink>> {
+    let pad = macos::Pad::create(on_rumble);
     if pad.is_none() {
         tracing::info!(
             "virtual gamepad unavailable (no com.apple.developer.hid.virtual.device \
