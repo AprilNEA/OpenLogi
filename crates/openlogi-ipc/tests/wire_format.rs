@@ -45,6 +45,7 @@ use openlogi_core::device::{
     DeviceKind, DeviceModelInfo, DeviceTransports, LightCapabilities, LightState, LightValueRange,
     LightValueUnit, LockKey, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
 };
+use openlogi_core::device_order::DeviceIdentity;
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
     BacklightStatus, Click, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiCapabilities,
@@ -119,7 +120,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 46);
+    assert_eq!(PROTOCOL_VERSION, 47);
 }
 
 #[test]
@@ -387,6 +388,7 @@ fn sidetone_calls() {
     let route = DeviceRoute::Direct {
         vendor_id: 0x046d,
         product_id: 0x0ac4,
+        identity: None,
     };
     let level = SidetoneLevel::try_new(40).expect("a level in range");
     assert_wire(&HidppOperation::ReadSidetone, "1f");
@@ -397,13 +399,38 @@ fn sidetone_calls() {
         &AgentRequest::ReadSidetone {
             route: route.clone(),
         },
-        "3102fb6d04fbc40a",
+        "3102fb6d04fbc40a00",
     );
     assert_wire(
         &AgentRequest::SetSidetone { route, level },
-        "3202fb6d04fbc40a28",
+        "3202fb6d04fbc40a0028",
     );
     assert_wire(&AgentResponse::SetSidetone(Ok(level)), "320028");
+}
+
+/// A direct route ends with the identity that tells two devices of one model
+/// apart: absent, a serial, or a unit id.
+#[test]
+fn direct_route_identity() {
+    let route = |identity| DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0xb031,
+        identity,
+    };
+    assert_wire(&DeviceIdentity::Serial("ab12".into()), "000461623132");
+    assert_wire(
+        &DeviceIdentity::Unit([0x11, 0x22, 0x33, 0x44]),
+        "0111223344",
+    );
+    assert_wire(&route(None), "02fb6d04fb31b000");
+    assert_wire(
+        &route(Some(DeviceIdentity::Serial("ab12".into()))),
+        "02fb6d04fb31b001000461623132",
+    );
+    assert_wire(
+        &route(Some(DeviceIdentity::Unit([0x11, 0x22, 0x33, 0x44]))),
+        "02fb6d04fb31b0010111223344",
+    );
 }
 
 /// The overlay long-polls the backlight indicator by generation, like

@@ -53,7 +53,7 @@ pub use protocol_identity::{
 pub use schema::{
     CassetteExchange, DeviceProfile, FIXTURE_SCHEMA_VERSION, FixtureError, HidCassette,
     ProfileDeviceSettings, ProfileSetting, ProfileSupport, ReportSupport, ReportValidationError,
-    RequestMatch, format_hex,
+    RequestMatch, format_hex, profile_route,
 };
 pub use verify::{FixtureVerificationError, FixtureVerificationStage};
 

@@ -29,6 +29,33 @@ fn a_new_route_does_not_rearm_an_existing_capture() {
     );
 }
 
+/// Two mice of one model are two capture targets. With one route between
+/// them there is one target, and the second mouse's controls are never
+/// diverted (#1308).
+#[test]
+fn two_units_of_one_model_each_get_a_capture_plan() {
+    let mut orch = orchestrator(Config::default());
+    let first = direct_inventory(Some("first"), [1, 2, 3, 4]);
+    let second = direct_inventory(Some("second"), [5, 6, 7, 8]);
+    orch.refresh_inventory(&[first.clone(), second.clone()], &[], false);
+
+    let plans = orch.shared.capture_plans.borrow();
+    let routes: Vec<_> = plans
+        .plans()
+        .iter()
+        .map(|plan| plan.target.route.clone())
+        .collect();
+    let expected: Vec<_> = [first, second]
+        .iter()
+        .map(|inventory| DeviceRoute::for_slot(inventory, DIRECT_DEVICE_INDEX).unwrap())
+        .collect();
+    assert_ne!(expected[0], expected[1]);
+    assert_eq!(routes.len(), 2, "one capture plan for each mouse");
+    for route in &expected {
+        assert!(routes.contains(route), "no capture plan for {route}");
+    }
+}
+
 #[test]
 fn settings_reapply_after_a_node_change_does_not_rearm_other_captures() {
     let mut orch = orchestrator(Config::default());
@@ -545,6 +572,7 @@ fn hook_maps_name_the_route_of_the_selected_entry_when_two_links_share_a_key() {
     let direct = DeviceRoute::Direct {
         vendor_id: 0x046d,
         product_id: 0xb034,
+        identity: None,
     };
     let mut orch = orchestrator(Config::default());
     orch.devices = vec![

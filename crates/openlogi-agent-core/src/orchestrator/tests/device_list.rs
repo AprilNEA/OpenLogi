@@ -122,6 +122,29 @@ fn build_devices_still_finds_settings_left_under_a_pre_upgrade_receiver_key() {
     );
 }
 
+/// Two mice of one model on direct Bluetooth: each has its own settings entry,
+/// and each must also have its own route, or both capture sessions and every
+/// write resolve to whichever mouse was found first (#1308).
+#[test]
+fn build_devices_gives_two_units_of_one_model_their_own_routes() {
+    let devices = build_devices(
+        &Config::default(),
+        &[
+            direct_inventory(Some("serial-a"), [1, 2, 3, 4]),
+            direct_inventory(Some("serial-b"), [5, 6, 7, 8]),
+        ],
+        &[],
+    );
+
+    let [first, second] = devices.as_slice() else {
+        panic!("expected both mice, got {} devices", devices.len());
+    };
+    assert_eq!(first.config_key, "serial:serial-a");
+    assert_eq!(second.config_key, "serial:serial-b");
+    assert!(first.route.is_some() && second.route.is_some());
+    assert_ne!(first.route, second.route);
+}
+
 #[test]
 fn build_devices_skips_transient_zero_unit_direct_identity() {
     assert!(build_devices(&Config::default(), &[direct_inventory(None, [0; 4])], &[]).is_empty());

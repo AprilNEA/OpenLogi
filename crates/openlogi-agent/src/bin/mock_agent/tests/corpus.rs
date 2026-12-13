@@ -11,7 +11,7 @@ async fn check_profile(client: &AgentClient, profile: &DeviceProfile) {
     assert_eq!(snapshot.inventory, profile.inventories, "{}", profile.id);
     assert_eq!(snapshot.standalone, profile.standalone, "{}", profile.id);
     for settings in &profile.settings {
-        let route = &settings.route;
+        let route = &super::client_route(&snapshot.inventory, &settings.route);
         let dpi = client
             .read_dpi(tarpc::context::current(), route.clone())
             .await

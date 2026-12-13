@@ -77,7 +77,49 @@ fn settled_direct_inventory_publishes_one_direct_route() {
         vec![DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xb35b,
+            identity: None,
         }]
+    );
+}
+
+/// One same-model direct device: the product id is shared, the unit id and
+/// the serial are its own.
+fn direct_lift(unit_id: [u8; 4], serial: &str) -> DeviceInventory {
+    DeviceInventory {
+        receiver: ReceiverInfo {
+            name: "LIFT".into(),
+            vendor_id: 0x046d,
+            product_id: 0xb031,
+            unique_id: None,
+        },
+        paired: vec![PairedDevice {
+            slot: DIRECT_DEVICE_INDEX,
+            codename: Some("LIFT".into()),
+            wpid: None,
+            kind: DeviceKind::Mouse,
+            online: true,
+            battery: None,
+            model_info: Some(model(unit_id, Some(serial))),
+            capabilities: None,
+            settings_revision: 0,
+            hidpp10: false,
+        }],
+    }
+}
+
+/// Two mice of one model on direct Bluetooth are two physical devices. A
+/// route they share resolves both capture sessions to one channel, so the
+/// second mouse never has its controls diverted (#1308).
+#[test]
+fn identical_direct_devices_publish_distinct_routes() {
+    let first = routes_for_inventories(&[direct_lift([0x11, 0x22, 0x33, 0x44], "serial-a")]);
+    let second = routes_for_inventories(&[direct_lift([0x55, 0x66, 0x77, 0x88], "serial-b")]);
+
+    assert_eq!(first.len(), 1, "the first mouse publishes one route");
+    assert_eq!(second.len(), 1, "the second mouse publishes one route");
+    assert_ne!(
+        first, second,
+        "a direct route must not address a second device of the same model"
     );
 }
 

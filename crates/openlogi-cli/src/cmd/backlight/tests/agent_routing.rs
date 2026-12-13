@@ -167,6 +167,7 @@ async fn bare_and_status_read_exact_agent_routes_without_writing_or_arming() {
             DeviceRoute::Direct {
                 vendor_id: 0x046d,
                 product_id: 0xb35b,
+                identity: None,
             },
         ),
     ] {

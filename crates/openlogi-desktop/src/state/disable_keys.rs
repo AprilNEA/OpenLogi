@@ -961,6 +961,7 @@ mod tests {
         let route = DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xb35b,
+            identity: None,
         };
         let context = DisableKeysRequestContext {
             key: DeviceKey::from("keyboard"),
@@ -977,6 +978,7 @@ mod tests {
         let other_route = DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xb35c,
+            identity: None,
         };
         assert!(!fence(Some(&other_route), Some(7)).admits(&context, &context));
         assert!(!fence(Some(&route), Some(8)).admits(&context, &context));
@@ -2567,6 +2569,7 @@ mod tests {
             route: DeviceRoute::Direct {
                 vendor_id: 0x046d,
                 product_id: 0xb35b,
+                identity: None,
             },
             route_generation: 7,
             request_id: 9,

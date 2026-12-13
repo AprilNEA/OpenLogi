@@ -17,10 +17,13 @@ pub(super) struct Keyboard {
 }
 
 impl Keyboard {
+    /// A keyboard at the direct route of the unit `[1, 2, 3, 4]`, the one the
+    /// inventories of these tests report.
     async fn publish(shared: &SharedHandles) -> Self {
         let route = DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xb35b,
+            identity: Some(DeviceIdentity::Unit([1, 2, 3, 4])),
         };
         Self::publish_on(shared, route).await
     }
@@ -800,7 +803,13 @@ async fn offline_reload_invalidates_queued_policy_without_replacement() {
             .insert("direct:046d:b35b".into(), LinkConfig::default());
         let mut orchestrator = orchestrator(config.clone());
         let shared = orchestrator.shared();
-        let keyboard = Keyboard::publish(&shared).await;
+        // Offline, the keyboard reports no identity, so its route has none.
+        let route = DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb35b,
+            identity: None,
+        };
+        let keyboard = Keyboard::publish_on(&shared, route).await;
         let mut inventory = direct_inventory(None, [0; 4]);
         inventory.receiver.product_id = 0xb35b;
         inventory.paired[0].kind = DeviceKind::Keyboard;
@@ -904,8 +913,48 @@ async fn active_reapply_holds_its_turn_through_readback_and_manual_resolves_afte
     }
 }
 
+/// Only a receiver slot keeps its route when another keyboard is paired into
+/// it: a direct route names the unit, so a replacement there is a new route.
 #[tokio::test]
 async fn replacing_the_physical_keyboard_at_the_same_route_retires_old_requests() {
+    let mut orchestrator = orchestrator(Config::default());
+    let shared = orchestrator.shared();
+    let mut inventory = direct_inventory(None, [1, 2, 3, 4]);
+    inventory.receiver.product_id = 0xc548;
+    inventory.receiver.unique_id = Some("AA00".into());
+    inventory.paired[0].slot = 1;
+    inventory.paired[0].kind = DeviceKind::Keyboard;
+    let route = DeviceRoute::for_slot(&inventory, 1).expect("receiver route");
+    let keyboard = Keyboard::publish_on(&shared, route).await;
+    orchestrator.refresh_inventory(&[inventory.clone()], &[], false);
+    let lease = shared
+        .receiver_access
+        .acquire_exclusive(ExclusiveAccessReason::Pairing)
+        .await;
+    let mut manual =
+        std::pin::pin!(shared.set_disable_keys(&keyboard.route, DisableKeysMask::EMPTY));
+    assert!(futures_lite::future::poll_once(&mut manual).await.is_none());
+    inventory.paired[0]
+        .model_info
+        .as_mut()
+        .expect("model")
+        .unit_id = [5, 6, 7, 8];
+    orchestrator.refresh_inventory(&[inventory], &[], false);
+    drop(lease);
+    assert_eq!(
+        manual.await.expect_err("old keyboard left"),
+        WriteError::WriteSuperseded {
+            operation: HidppOperation::WriteDisableKeys,
+        }
+    );
+    keyboard.assert_writes(&[]);
+}
+
+/// A direct route names the unit, so another unit of the model takes a route
+/// of its own: a request queued for the unit that left must not be written to
+/// the one that replaced it.
+#[tokio::test]
+async fn replacing_a_direct_keyboard_with_another_unit_retires_old_requests() {
     let mut orchestrator = orchestrator(Config::default());
     let shared = orchestrator.shared();
     let keyboard = Keyboard::publish(&shared).await;

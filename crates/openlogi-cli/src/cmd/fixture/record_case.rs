@@ -337,7 +337,11 @@ fn online_targets(inventories: &[DeviceInventory]) -> Vec<TargetCandidate> {
                 .iter()
                 .filter(|device| device.online)
                 .filter_map(|device| {
-                    let route = DeviceRoute::for_slot(inventory, device.slot)?;
+                    // The recorder captures every exchange and the replay must
+                    // reproduce them all, so the target is the path a fixture
+                    // stores: a route with an identity would add its identity
+                    // read to the cassette.
+                    let route = openlogi_fixture::profile_route(inventory, device.slot)?;
                     if matches!(route, DeviceRoute::RawHid { .. }) {
                         return None;
                     }
@@ -393,7 +397,9 @@ fn uppercase_hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use openlogi_core::device::{DeviceKind, PairedDevice, ReceiverInfo};
+    use openlogi_core::device::{
+        DeviceKind, DeviceModelInfo, DeviceTransports, PairedDevice, ReceiverInfo,
+    };
     use openlogi_device::write::{HidppFeatureErrorKind, HidppOperation};
 
     use super::*;
@@ -403,6 +409,7 @@ mod tests {
             route: DeviceRoute::Direct {
                 vendor_id: 0x046d,
                 product_id,
+                identity: None,
             },
             name: name.to_string(),
             receiver_vendor_id: 0x046d,
@@ -670,5 +677,50 @@ mod tests {
         let candidates = online_targets(&inventories);
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].name, "Online");
+    }
+
+    /// A capture is replayed against the path its cassette stores, so the
+    /// target must not ask the device which unit it is: the recorder would
+    /// keep that read, and no replay would reproduce it (#1308).
+    #[test]
+    fn a_capture_target_is_the_path_a_fixture_stores() {
+        let inventories = vec![DeviceInventory {
+            receiver: ReceiverInfo {
+                name: "Synthetic direct".to_string(),
+                vendor_id: 0x046d,
+                product_id: 0xb35b,
+                unique_id: None,
+            },
+            paired: vec![PairedDevice {
+                slot: openlogi_device::DIRECT_DEVICE_INDEX,
+                codename: Some("Online".to_string()),
+                wpid: None,
+                kind: DeviceKind::Mouse,
+                online: true,
+                battery: None,
+                model_info: Some(DeviceModelInfo {
+                    entity_count: 1,
+                    serial_number: None,
+                    unit_id: [0x11, 0x22, 0x33, 0x44],
+                    transports: DeviceTransports::default(),
+                    model_ids: [0xb35b, 0, 0],
+                    extended_model_id: 0,
+                }),
+                capabilities: None,
+                settings_revision: 0,
+                hidpp10: false,
+            }],
+        }];
+
+        let candidates = online_targets(&inventories);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(
+            candidates[0].route,
+            DeviceRoute::Direct {
+                vendor_id: 0x046d,
+                product_id: 0xb35b,
+                identity: None,
+            }
+        );
     }
 }

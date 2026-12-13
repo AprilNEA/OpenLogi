@@ -121,6 +121,7 @@ pub use openlogi_core::hid::light::commands_for_light_settings;
 
 pub(crate) use error::classify_hidpp_error;
 pub(crate) use force_sensing::{force_button_is_changeable, panel_button};
+pub(crate) use unit_id::{serial_number, unit_id};
 
 /// Look up `F` on a device by HID++ feature ID, register it with
 /// [`Device::add_feature`], and return the typed wrapper.

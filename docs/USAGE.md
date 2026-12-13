@@ -175,8 +175,9 @@ Device IDs are opaque current-route identifiers, not persistent physical-device
 keys. Refresh them after reconnects or updates; do not construct IDs, parse them,
 or use array positions or names to address devices. Missing routes have a null
 ID. Duplicate IDs are returned without deduplication, and operations against
-them fail with `ambiguous_device`. In particular, the current transport cannot
-distinguish identical direct-attached devices that share one route. IDs can
+them fail with `ambiguous_device`. Direct-attached devices of one model each
+get an ID from the unit ID or serial number they report; devices that report
+neither still share one route, and the transport cannot tell them apart. IDs can
 contain hardware identity information: keep them local and redact before sharing.
 
 `name`, `battery`, and measured `capabilities` may be null; null does not mean

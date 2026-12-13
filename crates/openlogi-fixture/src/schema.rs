@@ -259,6 +259,17 @@ impl DeviceProfile {
     }
 }
 
+/// The route a profile names the device at `slot` of `inventory` by: the path
+/// that reaches it, without the identity a live direct route carries.
+///
+/// A profile holds one device per path, so the path names the device, and a
+/// case's traffic was recorded against a route that asks the device nothing
+/// before the operation under test. `None` when the slot is not addressable.
+#[must_use]
+pub fn profile_route(inventory: &DeviceInventory, slot: u8) -> Option<DeviceRoute> {
+    DeviceRoute::for_slot(inventory, slot).map(DeviceRoute::without_identity)
+}
+
 impl ProfileValidation {
     fn add_inventory(&mut self, inventory: &DeviceInventory) -> Result<(), FixtureError> {
         validate_name(
@@ -269,7 +280,7 @@ impl ProfileValidation {
         self.validate_paired_devices(inventory)?;
         self.validate_inventory_identity(inventory)?;
         for device in &inventory.paired {
-            let Some(route) = DeviceRoute::for_slot(inventory, device.slot) else {
+            let Some(route) = profile_route(inventory, device.slot) else {
                 return Err(FixtureError::invalid(
                     "device profile",
                     format!(

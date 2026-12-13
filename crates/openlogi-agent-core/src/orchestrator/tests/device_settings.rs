@@ -1365,6 +1365,7 @@ fn wired_keypad(key: &str, online: bool) -> AgentDevice {
         route: Some(DeviceRoute::Direct {
             vendor_id: keypad.vendor_id,
             product_id: keypad.product_id,
+            identity: None,
         }),
         slot: DIRECT_DEVICE_INDEX,
         kind: DeviceKind::Numpad,
