@@ -571,13 +571,9 @@ fn gamepad_button_round_trips_and_lasts_as_long_as_its_press() {
 
 #[test]
 fn gamepad_buttons_follow_the_standard_mapping_order() {
-    assert_eq!(
-        GamepadButton::ALL.as_slice(),
-        <GamepadButton as strum::VariantArray>::VARIANTS
-    );
-    for (index, button) in GamepadButton::ALL.into_iter().enumerate() {
+    assert_eq!(GamepadButton::ALL.len(), 16);
+    for (index, button) in GamepadButton::ALL.iter().enumerate() {
         assert_eq!(button.index(), index);
-        assert_eq!(GamepadButton::ACTIONS[index], Action::GamepadButton(button));
     }
     assert_eq!(GamepadButton::DpadRight.index(), 15);
 }

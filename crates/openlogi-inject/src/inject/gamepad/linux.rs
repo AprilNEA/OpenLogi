@@ -76,7 +76,8 @@ fn events(buttons: Buttons) -> Vec<InputEvent> {
         }
     };
     let mut events: Vec<InputEvent> = GamepadButton::ALL
-        .into_iter()
+        .iter()
+        .copied()
         .filter_map(|button| {
             key(button).map(|key| InputEvent::new(EventType::KEY.0, key.0, pressed(button)))
         })
@@ -217,7 +218,7 @@ fn lock(device: &Mutex<VirtualDevice>) -> MutexGuard<'_, VirtualDevice> {
 }
 
 fn build() -> io::Result<VirtualDevice> {
-    let keys: AttributeSet<KeyCode> = GamepadButton::ALL.into_iter().filter_map(key).collect();
+    let keys: AttributeSet<KeyCode> = GamepadButton::ALL.iter().copied().filter_map(key).collect();
     let stick = |code| UinputAbsSetup::new(code, AbsInfo::new(0, STICK.0, STICK.1, 16, 128, 0));
     let trigger = |code| UinputAbsSetup::new(code, AbsInfo::new(0, TRIGGER.0, TRIGGER.1, 0, 0, 0));
     let hat = |code| UinputAbsSetup::new(code, AbsInfo::new(0, -1, 1, 0, 0, 0));
@@ -411,7 +412,7 @@ mod tests {
 
     #[test]
     fn every_button_reports_a_key_or_an_axis() {
-        let keys = GamepadButton::ALL.into_iter().filter_map(key).count();
+        let keys = GamepadButton::ALL.iter().copied().filter_map(key).count();
         // Ten keys, plus two triggers and a two-axis hat for the other six.
         assert_eq!(keys, 10);
         assert_eq!(events(Buttons::default()).len(), keys + 4);

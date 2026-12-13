@@ -4,8 +4,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::action::Action;
-
 /// One button of OpenLogi's virtual gamepad, named after its position on a
 /// standard controller.
 ///
@@ -65,46 +63,7 @@ pub enum GamepadButton {
 
 impl GamepadButton {
     /// Every button, in [`GamepadButton`]'s order.
-    pub const ALL: [Self; 16] = [
-        Self::A,
-        Self::B,
-        Self::X,
-        Self::Y,
-        Self::LeftBumper,
-        Self::RightBumper,
-        Self::LeftTrigger,
-        Self::RightTrigger,
-        Self::Select,
-        Self::Start,
-        Self::LeftStick,
-        Self::RightStick,
-        Self::DpadUp,
-        Self::DpadDown,
-        Self::DpadLeft,
-        Self::DpadRight,
-    ];
-
-    /// An [`Action::GamepadButton`] for every button, in [`Self::ALL`]'s
-    /// order: what a picker offers a control that reports both its press
-    /// and its release.
-    pub const ACTIONS: [Action; 16] = [
-        Action::GamepadButton(Self::A),
-        Action::GamepadButton(Self::B),
-        Action::GamepadButton(Self::X),
-        Action::GamepadButton(Self::Y),
-        Action::GamepadButton(Self::LeftBumper),
-        Action::GamepadButton(Self::RightBumper),
-        Action::GamepadButton(Self::LeftTrigger),
-        Action::GamepadButton(Self::RightTrigger),
-        Action::GamepadButton(Self::Select),
-        Action::GamepadButton(Self::Start),
-        Action::GamepadButton(Self::LeftStick),
-        Action::GamepadButton(Self::RightStick),
-        Action::GamepadButton(Self::DpadUp),
-        Action::GamepadButton(Self::DpadDown),
-        Action::GamepadButton(Self::DpadLeft),
-        Action::GamepadButton(Self::DpadRight),
-    ];
+    pub const ALL: &[Self] = <Self as strum::VariantArray>::VARIANTS;
 
     /// The button's name as controllers print it. Language-neutral, so
     /// localized labels interpolate it as is.

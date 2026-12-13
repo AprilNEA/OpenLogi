@@ -159,7 +159,7 @@ fn report(buttons: Buttons) -> [u8; INPUT_REPORT_LEN] {
     report[0] = INPUT_REPORT_ID;
     report[1..5].fill(STICK_CENTER);
     report[5] = hat(buttons);
-    for button in GamepadButton::ALL {
+    for &button in GamepadButton::ALL {
         if let Some((byte, mask)) = bit(button)
             && buttons.contains(button)
         {

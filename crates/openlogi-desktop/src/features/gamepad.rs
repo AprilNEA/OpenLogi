@@ -139,17 +139,20 @@ fn button_row(button: ButtonId, mapped: Option<GamepadButton>, pal: Palette) -> 
                                 });
                             }),
                     );
-                    GamepadButton::ALL.into_iter().fold(menu, |menu, gamepad| {
-                        menu.item(
-                            PopupMenuItem::new(gamepad.name())
-                                .checked(mapped == Some(gamepad))
-                                .on_click(move |_, _, cx| {
-                                    AppState::apply(cx, |state| {
-                                        state.commit_gamepad_button(button, Some(gamepad))
-                                    });
-                                }),
-                        )
-                    })
+                    GamepadButton::ALL
+                        .iter()
+                        .copied()
+                        .fold(menu, |menu, gamepad| {
+                            menu.item(
+                                PopupMenuItem::new(gamepad.name())
+                                    .checked(mapped == Some(gamepad))
+                                    .on_click(move |_, _, cx| {
+                                        AppState::apply(cx, |state| {
+                                            state.commit_gamepad_button(button, Some(gamepad))
+                                        });
+                                    }),
+                            )
+                        })
                 }),
         )
 }
