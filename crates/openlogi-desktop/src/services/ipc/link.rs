@@ -625,6 +625,7 @@ mod tests {
                         route: DeviceRoute::Direct {
                             vendor_id: 0x046d,
                             product_id: 0xc900,
+                            identity: None,
                         },
                         command: LightCommand::BrightnessPercent(80),
                         key: DeviceKey::from("litra"),
@@ -682,6 +683,7 @@ mod tests {
                     route: DeviceRoute::Direct {
                         vendor_id: 0x046d,
                         product_id: 0xc900,
+                        identity: None,
                     },
                     command: LightCommand::BrightnessPercent(55),
                     key: DeviceKey::from("litra"),
@@ -724,6 +726,7 @@ mod tests {
                     route: DeviceRoute::Direct {
                         vendor_id: 0x046d,
                         product_id: 0xc900,
+                        identity: None,
                     },
                     command: LightCommand::BrightnessPercent(40),
                     key: DeviceKey::from("litra"),

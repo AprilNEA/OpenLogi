@@ -104,13 +104,7 @@ fn derive_replay_route(
                 slot: *slot,
             })
         }
-        DeviceRoute::Direct {
-            vendor_id,
-            product_id,
-        } => Ok(DeviceRoute::Direct {
-            vendor_id: *vendor_id,
-            product_id: *product_id,
-        }),
+        DeviceRoute::Direct { .. } => Ok(selected_route.clone().without_identity()),
         DeviceRoute::RawHid { .. } => {
             bail!("raw HID routes are outside HID++ fixture case capture")
         }
@@ -208,6 +202,7 @@ mod tests {
         let direct = DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xb35b,
+            identity: None,
         };
         assert_eq!(
             derive_replay_route(&direct, &HidCassetteAudit::default())
@@ -651,6 +646,7 @@ mod tests {
                 DeviceRoute::Direct {
                     vendor_id: 0x046d,
                     product_id: 0xb037,
+                    identity: None,
                 },
                 0xb037,
             ),
@@ -665,6 +661,7 @@ mod tests {
                 DeviceRoute::Direct {
                     vendor_id: 0x046d,
                     product_id: 0xb034,
+                    identity: None,
                 },
                 0xb034,
             ),
@@ -679,6 +676,7 @@ mod tests {
                 DeviceRoute::Direct {
                     vendor_id: 0x046d,
                     product_id: 0xb023,
+                    identity: None,
                 },
                 0xb023,
             ),
@@ -693,6 +691,7 @@ mod tests {
                 DeviceRoute::Direct {
                     vendor_id: 0x046d,
                     product_id: 0xb36d,
+                    identity: None,
                 },
                 0xb36d,
             ),
@@ -726,6 +725,7 @@ mod tests {
             DeviceRoute::Direct {
                 vendor_id: 0x046d,
                 product_id: 0xb35b,
+                identity: None,
             },
             0xb35b,
         );

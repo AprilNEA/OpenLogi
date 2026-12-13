@@ -6,7 +6,7 @@ use super::{
     ReplayTopology,
 };
 use crate::{DeviceRoute, NodeId, NodeInfo};
-use openlogi_fixture::{DeviceProfile, HidCassette};
+use openlogi_fixture::{DeviceProfile, HidCassette, profile_route};
 
 const NODE: &str = "openlogi-sanitized-replay-node";
 
@@ -77,10 +77,9 @@ impl ReplayBackend {
                 "requires one HID++ device",
             ));
         }
-        let route =
-            DeviceRoute::for_slot(inventory, inventory.paired[0].slot).ok_or_else(|| {
-                ReplayError::invalid("corpus replay", "profile device has no HID++ route")
-            })?;
+        let route = profile_route(inventory, inventory.paired[0].slot).ok_or_else(|| {
+            ReplayError::invalid("corpus replay", "profile device has no HID++ route")
+        })?;
         if route != settings.route {
             return Err(ReplayError::invalid(
                 "corpus replay",

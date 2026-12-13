@@ -21,6 +21,7 @@ pub(super) fn select_target<T: FixtureTarget>(candidates: &[T], query: Option<&s
             .filter(|candidate| {
                 candidate.display_name().eq_ignore_ascii_case(query)
                     || candidate.route().to_string() == query
+                    || candidate.route().clone().without_identity().to_string() == query
             })
             .cloned()
             .collect::<Vec<_>>(),
@@ -71,6 +72,7 @@ fn safe_route_label(route: &DeviceRoute) -> String {
         DeviceRoute::Direct {
             vendor_id,
             product_id,
+            ..
         } => format!("direct {vendor_id:04x}:{product_id:04x}"),
         DeviceRoute::RawHid {
             vendor_id,

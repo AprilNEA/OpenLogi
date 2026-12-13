@@ -648,24 +648,30 @@ impl State {
         self.profile.standalone.clone()
     }
 
+    /// The settings of the device a client reaches by `route`. A client's
+    /// route names the device, while the profile keys settings by the path
+    /// alone ([`openlogi_fixture::profile_route`]).
     fn settings_for(&self, route: &DeviceRoute) -> Result<&ProfileDeviceSettings, WriteError> {
         self.require_reachable(route)?;
+        let path = route.clone().without_identity();
         self.profile
             .settings
             .iter()
-            .find(|settings| settings.route == *route)
+            .find(|settings| settings.route == path)
             .ok_or(WriteError::DeviceNotFound)
     }
 
+    /// [`Self::settings_for`], to change them.
     fn settings_for_mut(
         &mut self,
         route: &DeviceRoute,
     ) -> Result<&mut ProfileDeviceSettings, WriteError> {
         self.require_reachable(route)?;
+        let path = route.clone().without_identity();
         self.profile
             .settings
             .iter_mut()
-            .find(|settings| settings.route == *route)
+            .find(|settings| settings.route == path)
             .ok_or(WriteError::DeviceNotFound)
     }
 

@@ -7,6 +7,8 @@
 //! excludes standalone raw-HID devices when choosing its input-capture target;
 //! they remain ordered here for inventory, display, and settings re-apply.
 
+use serde::{Deserialize, Serialize};
+
 use crate::hid::DeviceRoute;
 
 /// A configuration key backed by enough information to identify one physical
@@ -65,7 +67,10 @@ pub enum DeviceStableId {
 }
 
 /// A device's own identity, used to disambiguate two same-model direct devices.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+///
+/// Rides the agent↔GUI IPC inside [`DeviceRoute::Direct`], so variant order is
+/// wire format.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum DeviceIdentity {
     /// Case-folded serial number.
     Serial(String),
@@ -82,6 +87,25 @@ impl DeviceIdentity {
             .map_or(Self::Unit(unit_id), |serial| {
                 Self::Serial(serial.to_ascii_lowercase())
             })
+    }
+
+    /// The identity a direct route carries for a device that reports `serial`
+    /// and `unit_id`: its unit id, else its serial, and `None` when it reports
+    /// nothing that tells it from another unit of its model.
+    ///
+    /// The order is the reverse of [`Self::from_parts`]' on purpose. A device
+    /// sends its unit id with the rest of its information, while the serial is
+    /// a read of its own that can fail and succeed on a later probe. A route is
+    /// the key live requests and sessions are held under, so it must not
+    /// change when the serial arrives.
+    #[must_use]
+    pub fn for_route(serial: Option<&str>, unit_id: [u8; 4]) -> Option<Self> {
+        let unit = Self::Unit(unit_id);
+        if unit.is_physical() {
+            return Some(unit);
+        }
+        let fallback = Self::from_parts(serial, unit_id);
+        fallback.is_physical().then_some(fallback)
     }
 }
 
@@ -107,6 +131,7 @@ impl DeviceStableId {
             Some(DeviceRoute::Direct {
                 vendor_id,
                 product_id,
+                ..
             }) => Self::Direct {
                 vendor_id: *vendor_id,
                 product_id: *product_id,
@@ -191,7 +216,8 @@ impl DeviceStableId {
     ///
     /// The inverse of [`Self::route_key`]'s direct arm, so an offline entry
     /// still says how it was reached: a route-keyed fact such as
-    /// [`DeviceRoute::keypad`] holds while the device is unplugged.
+    /// [`DeviceRoute::keypad`] holds while the device is unplugged. The key
+    /// names a path and not a device, so the route carries no identity.
     #[must_use]
     pub fn direct_route_of_key(key: &str) -> Option<DeviceRoute> {
         let (vendor_id, product_id) = key.strip_prefix("direct:")?.split_once(':')?;
@@ -200,6 +226,7 @@ impl DeviceStableId {
         Some(DeviceRoute::Direct {
             vendor_id,
             product_id,
+            identity: None,
         })
     }
 
@@ -434,6 +461,7 @@ mod tests {
         let route = DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xb023,
+            identity: None,
         };
         let id = DeviceStableId::from_parts(Some(&route), 0xff, None, [0; 4]);
 
@@ -448,6 +476,7 @@ mod tests {
         let route = DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xb023,
+            identity: None,
         };
         let key = DeviceStableId::from_parts(Some(&route), 0xff, Some("ABCDEF"), [0; 4])
             .physical_key()
@@ -461,6 +490,7 @@ mod tests {
         let route = DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xb023,
+            identity: None,
         };
         let key = DeviceStableId::from_parts(Some(&route), 0xff, None, [0xa3, 0x93, 0xca, 0xe0])
             .physical_key()
@@ -551,6 +581,7 @@ mod tests {
         let wired = DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xc354,
+            identity: None,
         };
         let id = DeviceStableId::Direct {
             vendor_id: 0x046d,

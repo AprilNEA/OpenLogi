@@ -95,10 +95,13 @@ impl TestAgent {
         {
             return Err(error.clone());
         }
+        // The Agent is asked by the route that names the device; the profile
+        // behind this one keys its settings by the path alone.
+        let path = route.clone().without_identity();
         let settings = self
             .settings
             .iter()
-            .find(|settings| settings.route == *route)
+            .find(|settings| settings.route == path)
             .ok_or(WriteError::DeviceNotFound)?;
         match setting(settings) {
             ProfileSetting::Supported(value) => Ok(value.clone()),

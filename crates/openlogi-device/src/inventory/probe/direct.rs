@@ -5,7 +5,9 @@
 use std::sync::Arc;
 
 use hidpp::channel::HidppChannel;
+use hidpp::device::Device;
 use openlogi_core::device::{DeviceInventory, DeviceModelInfo, PairedDevice, ReceiverInfo};
+use openlogi_core::device_order::DeviceIdentity;
 use tracing::debug;
 
 use super::{NodeProbe, PassContext, ProbeVerdict};
@@ -16,6 +18,7 @@ use crate::inventory::features::Refresh;
 use crate::inventory::mappings::{
     direct_identity_kind, normalize_serial_number, resolve_device_kind, unit_id_is_physical,
 };
+use crate::write::{HidppOperation, WriteError, serial_number, unit_id};
 
 /// Prefer the device's own HID++ marketing name over the host HID collection
 /// label. Windows Bluetooth frequently exposes only a generic `"Mouse"`, while
@@ -30,37 +33,79 @@ pub(in crate::inventory) fn preferred_direct_codename(
         .to_string()
 }
 
-/// A direct device (such as the K380) may lack a HID++ 0x0003 serial number,
-/// leaving `model_info.serial_number` as `None` and yielding an ephemeral
-/// unit id across reconnects. Backfill with the host transport's stable serial
-/// (e.g. Bluetooth MAC address or USB descriptor serial) only while the unit id
-/// is all zero; see `docs/CONFIGURATION.md` for how that maps to `serial:` vs
-/// `unit:` configuration keys.
+/// The host transport's serial for a direct device that reports `unit_id`
+/// and no HID++ serial of its own, or `None` when the device keeps the
+/// identity it reported.
+///
+/// A direct device (such as the K380) may lack a HID++ 0x0003 serial number
+/// and yield an ephemeral unit id across reconnects. The host transport's
+/// stable serial (e.g. Bluetooth MAC address or USB descriptor serial) stands
+/// in only while the unit id is all zero; see `docs/CONFIGURATION.md` for how
+/// that maps to `serial:` vs `unit:` configuration keys.
+fn host_serial_for(unit_id: [u8; 4], os_serial: Option<&str>) -> Option<String> {
+    if unit_id_is_physical(unit_id) {
+        return None;
+    }
+    os_serial.and_then(normalize_serial_number)
+}
+
+/// Give a direct device that reported no HID++ serial the one
+/// [`host_serial_for`] allows it, in the probe result and in the cache entry
+/// the probe is about to store.
 pub(in crate::inventory) fn backfill_direct_serial(
     model_info: &mut Option<DeviceModelInfo>,
     outcome: &mut CacheOutcome,
     os_serial: Option<&str>,
 ) {
-    let Some(direct_serial) = os_serial.and_then(normalize_serial_number) else {
-        return;
+    let backfill = |model: &mut Option<DeviceModelInfo>| {
+        if let Some(model) = model
+            && model.serial_number.is_none()
+        {
+            model.serial_number = host_serial_for(model.unit_id, os_serial);
+        }
     };
-    if let Some(model) = model_info.as_mut()
-        && model.serial_number.is_none()
-        && !unit_id_is_physical(model.unit_id)
-    {
-        model.serial_number = Some(direct_serial.clone());
-    }
+    backfill(model_info);
     match outcome {
         CacheOutcome::Fresh(_, cached) | CacheOutcome::Update(_, cached) => {
-            if let Some(model) = &mut cached.probe.model_info
-                && model.serial_number.is_none()
-                && !unit_id_is_physical(model.unit_id)
-            {
-                model.serial_number = Some(direct_serial);
-            }
+            backfill(&mut cached.probe.model_info);
         }
         _ => {}
     }
+}
+
+/// The identity the direct device on `channel` reports, as
+/// [`DeviceRoute::for_slot`](crate::channel::route::DeviceRoute::for_slot)
+/// derives it from the inventory [`probe_direct`] publishes: the device's own
+/// unit id or serial, with `os_serial` — its node's host serial — standing in
+/// where [`host_serial_for`] lets it.
+///
+/// `Ok(None)` is a device that answered and reports no identity. A device
+/// that did not answer is an error: its silence does not say which device it
+/// is.
+pub(crate) async fn direct_identity(
+    channel: &Arc<HidppChannel>,
+    os_serial: Option<&str>,
+) -> Result<Option<DeviceIdentity>, WriteError> {
+    let operation = HidppOperation::ResolveFeature;
+    let mut device = Device::new(Arc::clone(channel), DIRECT_DEVICE_INDEX)
+        .await
+        .map_err(|_| WriteError::DeviceUnreachable {
+            index: DIRECT_DEVICE_INDEX,
+        })?;
+    let Some(unit) = unit_id(&mut device, operation).await? else {
+        return Ok(None);
+    };
+    // A unit id settles the identity on its own, so the serial is read only
+    // for the device that has none.
+    if let Some(identity) = DeviceIdentity::for_route(None, unit) {
+        return Ok(Some(identity));
+    }
+    let serial = serial_number(&mut device, operation)
+        .await?
+        .as_deref()
+        .and_then(normalize_serial_number)
+        .or_else(|| host_serial_for(unit, os_serial));
+    Ok(DeviceIdentity::for_route(serial.as_deref(), unit))
 }
 
 /// Probe a HID++ channel that doesn't host a Bolt receiver — for
@@ -416,6 +461,7 @@ mod tests {
         let route = DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xb342,
+            identity: None,
         };
         let serial = model.as_ref().and_then(|m| m.serial_number.as_deref());
         let stable = DeviceStableId::from_parts(Some(&route), 0xff, serial, unit_id);

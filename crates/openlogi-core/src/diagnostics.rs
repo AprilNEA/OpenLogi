@@ -899,6 +899,7 @@ mod connection_kind_tests {
         let route = DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xc356, // the USB slot in model_ids
+            identity: None,
         };
         assert_eq!(
             ConnectionKind::of(Some(&route), None, Some(&model)),
@@ -914,6 +915,7 @@ mod connection_kind_tests {
         let route = DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xb38a, // the BTLE slot in model_ids
+            identity: None,
         };
         assert_eq!(
             ConnectionKind::of(Some(&route), None, Some(&model)),
@@ -930,6 +932,7 @@ mod connection_kind_tests {
         let route = DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xdead, // matches none of model_ids
+            identity: None,
         };
         // No live match: falls back to the old best-effort guess from the
         // static transport flags (bluetooth/btle preferred there too).
@@ -944,6 +947,7 @@ mod connection_kind_tests {
         let route = DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xc356,
+            identity: None,
         };
         assert_eq!(
             ConnectionKind::of(Some(&route), None, None),

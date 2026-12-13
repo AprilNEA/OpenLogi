@@ -27,6 +27,7 @@ mod unifying;
 #[cfg(test)]
 pub(super) use bolt::assemble_bolt_probe;
 use bolt::probe_bolt_receiver;
+pub(crate) use direct::direct_identity;
 #[cfg(test)]
 pub(super) use direct::preferred_direct_codename;
 use direct::probe_direct;

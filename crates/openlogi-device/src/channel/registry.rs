@@ -218,8 +218,9 @@ impl<Node: Eq, Channel> Registry<Node, Channel> {
 /// Channels already opened and owned by the persistent inventory enumerator.
 ///
 /// Publications are keyed by OS HID node internally and selected by exact
-/// [`DeviceRoute`]. When identical direct devices publish the same route, the
-/// oldest live node wins until it is removed.
+/// [`DeviceRoute`]. A direct route names its device, so two units of one model
+/// publish a route each. Only devices that report no identity still publish
+/// the same route, and there the oldest live node wins until it is removed.
 #[derive(Clone)]
 pub struct ChannelRegistry {
     inner: Registry<NodeId, Arc<HidppChannel>>,
@@ -425,6 +426,7 @@ mod tests {
         DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id,
+            identity: None,
         }
     }
 

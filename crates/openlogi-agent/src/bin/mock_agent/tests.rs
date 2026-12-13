@@ -73,6 +73,26 @@ fn keyboard_route() -> DeviceRoute {
     }
 }
 
+/// The route a client reaches a profile's device by, given the `path` the
+/// profile keys its settings with: the one the served inventory gives the
+/// device, which names the unit of a direct device. A standalone device, which
+/// no inventory lists, keeps the profile's route.
+fn client_route(inventory: &[DeviceInventory], path: &DeviceRoute) -> DeviceRoute {
+    inventory
+        .iter()
+        .flat_map(|inventory| {
+            inventory
+                .paired
+                .iter()
+                .map(move |device| (inventory, device))
+        })
+        .find(|(inventory, device)| {
+            openlogi_fixture::profile_route(inventory, device.slot).as_ref() == Some(path)
+        })
+        .and_then(|(inventory, device)| DeviceRoute::for_slot(inventory, device.slot))
+        .unwrap_or_else(|| path.clone())
+}
+
 fn test_state_with_disable_keys_scenario(scenario: DisableKeysScenario) -> State {
     State::with_disable_keys_scenario(
         built_in_profile().expect("built-in profile should construct"),
@@ -355,6 +375,7 @@ async fn wheel_and_backlight_reads_preserve_route_and_support_errors() {
     let unknown = DeviceRoute::Direct {
         vendor_id: 0xffff,
         product_id: 0xffff,
+        identity: None,
     };
     assert!(matches!(
         agent
@@ -531,6 +552,7 @@ async fn profile_backed_support_and_route_errors_remain_typed() {
             DeviceRoute::Direct {
                 vendor_id: 0xffff,
                 product_id: 0xffff,
+                identity: None,
             },
         )
         .await;
@@ -630,6 +652,7 @@ fn unpairing_drops_the_slot_from_the_rendered_inventory() {
     let direct = DeviceRoute::Direct {
         vendor_id: 0x046d,
         product_id: 0xb034,
+        identity: None,
     };
     assert_eq!(state.unpair(&direct), Err(PairingFailure::ReceiverNotFound));
 }
@@ -727,10 +750,15 @@ async fn easy_switch_names_are_kept_and_rejected_renames_change_nothing() {
         "a refused rename leaves the kept name in place"
     );
 
-    let direct_mouse = DeviceRoute::Direct {
-        vendor_id: 0x046d,
-        product_id: 0xb020,
-    };
+    let served = agent.clone().snapshot(tarpc::context::current()).await;
+    let direct_mouse = client_route(
+        &served.inventory,
+        &DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb020,
+            identity: None,
+        },
+    );
     assert_eq!(
         agent
             .rename_easy_switch_host(tarpc::context::current(), direct_mouse, 0, "Desk".into())
