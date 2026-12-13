@@ -6303,6 +6303,7 @@ dependencies = [
  "async-channel",
  "async-trait",
  "bitflags 2.13.1",
+ "crc32fast",
  "derive_more",
  "futures",
  "futures-timer",

@@ -1,0 +1,14 @@
+id: lighting-program-owner
+language: rust
+severity: error
+message: Use Lighting::uses_per_key_frame and StartupAnimation::default in core.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/config/lighting.rs
+rule:
+  any:
+    - pattern: Rgb::new(255, 0, 171)
+    - pattern: Rgb::new(0, 184, 252)
+    - kind: call_expression
+      regex: '\.bar\s*\.is_(none_or|some_and)\(\|\w+\|\s*\w+\.effect\s*[!=]=\s*(LightingEffect::)?Fixed\)'
