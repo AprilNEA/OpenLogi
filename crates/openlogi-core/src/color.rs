@@ -35,6 +35,14 @@ impl Rgb {
         (self.r, self.g, self.b)
     }
 
+    /// Scale RGB channels by a brightness percentage, rounding down.
+    #[must_use]
+    pub fn at_brightness(self, brightness: u8) -> Self {
+        let scale =
+            |c: u8| u8::try_from(u16::from(c) * u16::from(brightness.min(100)) / 100).unwrap_or(c);
+        Self::new(scale(self.r), scale(self.g), scale(self.b))
+    }
+
     /// The color packed as `0xRRGGBB` (the form GPUI's `rgb()` takes).
     #[must_use]
     pub const fn packed(self) -> u32 {

@@ -119,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 46);
+    assert_eq!(PROTOCOL_VERSION, 47);
 }
 
 #[test]
@@ -391,6 +391,7 @@ fn sidetone_calls() {
     let level = SidetoneLevel::try_new(40).expect("a level in range");
     assert_wire(&HidppOperation::ReadSidetone, "1f");
     assert_wire(&HidppOperation::WriteSidetone, "20");
+    assert_wire(&HidppOperation::Analog, "21");
     assert_wire(&level, "28");
     assert_wire(&Ok::<SidetoneLevel, WriteError>(level), "0028");
     assert_wire(
@@ -1143,8 +1144,10 @@ fn device_settings_payloads() {
             enabled: true,
             color: "8000ff".parse().expect("valid hex"),
             brightness: 80,
+            keys: [("W".parse().unwrap(), "ff0000".parse().unwrap())].into(),
+            ..Lighting::default()
         },
-        "010638303030666650",
+        "010638303030666650000001015706666630303030000000",
     );
 
     assert_wire(
@@ -1513,5 +1516,95 @@ fn disable_keys_requests_are_appended() {
             desired: DisableKeysMask::CAPS_LOCK,
         },
         "2d000846303044434146450101",
+    );
+}
+
+#[test]
+fn populated_lighting_programs_and_request() {
+    use openlogi_core::config::lighting::{
+        EffectSlot, LightingEffect, LightingKey, LightingZone, PowerSaving, RippleRate, Signature,
+        StartupAnimation, WaveDirection,
+    };
+    let period_ms = std::num::NonZeroU16::new(3000).unwrap();
+    let pink = "ff00ab".parse().unwrap();
+    let cyan = "00b8fc".parse().unwrap();
+    let wave = LightingEffect::Wave {
+        period_ms,
+        saturated: true,
+        direction: WaveDirection::CenterIn,
+    };
+    let signature = LightingEffect::Signature {
+        preset: Signature::Space,
+        color1: Some(pink),
+        color2: Some(cyan),
+        period_ms,
+    };
+    for (effect, bytes) in [
+        (LightingEffect::Fixed, "00"),
+        (LightingEffect::Off, "01"),
+        (LightingEffect::Breathing { period_ms }, "02fbb80b"),
+        (
+            LightingEffect::Cycle {
+                period_ms,
+                saturated: false,
+            },
+            "03fbb80b00",
+        ),
+        (wave, "04fbb80b0107"),
+        (
+            LightingEffect::Ripple {
+                rate_ms: Some(RippleRate::try_new(20).unwrap()),
+                saturation: 213,
+            },
+            "050114d5",
+        ),
+        (signature, "060301066666303061620106303062386663fbb80b"),
+        (
+            LightingEffect::OnDevice(EffectSlot::try_new(7).unwrap()),
+            "0707",
+        ),
+    ] {
+        assert_wire(&effect, bytes);
+    }
+    let key: LightingKey = "LCtrl".parse().unwrap();
+    let bar: LightingKey = "Bar33".parse().unwrap();
+    assert_wire(&key, "054c4374726c");
+    assert_wire(&bar, "054261723333");
+    let lighting = Lighting {
+        enabled: true,
+        color: pink,
+        brightness: 73,
+        effect: wave,
+        bar: Some(LightingZone {
+            color: Some(cyan),
+            effect: signature,
+        }),
+        keys: [(key, pink), (bar, cyan)].into(),
+        startup: Some(StartupAnimation {
+            enabled: false,
+            color1: cyan,
+            color2: pink,
+        }),
+        power_saving: Some(PowerSaving {
+            idle_seconds: 60,
+            off_seconds: 600,
+        }),
+        game_mode_keys: Some(["3".parse().unwrap(), "71".parse().unwrap()].into()),
+    };
+    assert_wire(
+        &AgentRequest::SetLighting {
+            route: DeviceRoute::Direct {
+                vendor_id: 0x046d,
+                product_id: 0xc35f,
+            },
+            lighting,
+        },
+        concat!(
+            "0502fb6d04fb5fc3", // method and route
+            "01066666303061624904fbb80b0107",
+            "010106303062386663060301066666303061620106303062386663fbb80b",
+            "02054c4374726c0666663030616205426172333306303062386663",
+            "01000630306238666306666630306162013cfb580201020347",
+        ),
     );
 }

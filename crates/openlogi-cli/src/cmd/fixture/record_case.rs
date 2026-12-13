@@ -1,13 +1,13 @@
 //! `openlogi fixture record case` capture and publication boundary.
 
 use std::fmt::Write as _;
-use std::io;
 use std::path::PathBuf;
 
+use crate::agent::direct_access;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, ValueEnum};
 use openlogi_core::device::DeviceInventory;
-use openlogi_core::single_instance::{self, InstanceGuard, Role};
+use openlogi_core::single_instance::InstanceGuard;
 use openlogi_device::write::{
     self, FeatureEntry, FirmwareEntity, ReprogControlEntry, ScrollWheelMode, WriteError,
 };
@@ -16,7 +16,6 @@ use openlogi_fixture::HidCassette;
 use openlogi_hid::recording::{
     HidCassetteAudit, HidCassetteIdentityPlan, NativeRecorder, NativeRecording,
 };
-use openlogi_ipc::client::{self, ConnectError};
 
 use super::target_selection::{self, FixtureTarget};
 
@@ -258,7 +257,7 @@ pub async fn run(args: RecordCaseArgs) -> Result<()> {
 }
 
 pub(super) async fn prepare_contribution_target(selector: Option<&str>) -> Result<CaptureTarget> {
-    let agent_guard = acquire_capture_ownership().await?;
+    let agent_guard = direct_access().await?;
     eprintln!(
         "warning: fixture case capture reads hardware directly with this CLI process's own HID \
          permission and identity, not the OpenLogi agent"
@@ -302,30 +301,6 @@ fn validate_metadata(args: &RecordCaseArgs) -> Result<()> {
         bail!("--channel must not be empty");
     }
     Ok(())
-}
-
-async fn acquire_capture_ownership() -> Result<InstanceGuard> {
-    // The agent acquires this same lock before any HID I/O. An endpoint probe
-    // alone misses both early startup and a relaunch after the probe returns.
-    let guard = single_instance::acquire(Role::Agent).context(
-        "refusing direct fixture capture: could not take the agent's instance lock; \
-         stop the OpenLogi agent and any other fixture capture before retrying",
-    )?;
-    match client::probe_version().await {
-        Err(ConnectError::Endpoint(error)) if endpoint_is_unreachable(&error) => Ok(guard),
-        Ok(_) | Err(_) => bail!(
-            "refusing direct fixture capture because the agent endpoint is active or accepted a \
-             connection without completing a healthy handshake; this command uses the CLI's own \
-             HID permission and identity, so stop the OpenLogi agent before retrying"
-        ),
-    }
-}
-
-fn endpoint_is_unreachable(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-    )
 }
 
 fn online_targets(inventories: &[DeviceInventory]) -> Vec<TargetCandidate> {
@@ -457,28 +432,12 @@ mod tests {
             .expect_err("rendered routes require an exact match");
     }
 
-    #[test]
-    fn only_definitively_unreachable_agent_endpoints_permit_capture() {
-        assert!(endpoint_is_unreachable(&io::Error::from(
-            io::ErrorKind::NotFound
-        )));
-        assert!(endpoint_is_unreachable(&io::Error::from(
-            io::ErrorKind::ConnectionRefused
-        )));
-        assert!(!endpoint_is_unreachable(&io::Error::from(
-            io::ErrorKind::PermissionDenied
-        )));
-        assert!(!endpoint_is_unreachable(&io::Error::other(
-            "endpoint resolution failed"
-        )));
-    }
-
     // Unix socket paths honor XDG_CONFIG_HOME; Windows uses a fixed pipe name
     // and cannot isolate this endpoint test from a real agent that way.
     #[cfg(unix)]
     #[test]
     fn direct_capture_ownership() {
-        use openlogi_core::single_instance::InstanceError;
+        use openlogi_core::single_instance::{self, InstanceError, Role};
 
         const TEST: &str = "cmd::fixture::record_case::tests::direct_capture_ownership";
         const MODE: &str = "OPENLOGI_CAPTURE_OWNERSHIP_TEST";
@@ -523,6 +482,24 @@ mod tests {
         openlogi_core::worker::runtime().unwrap().block_on(async {
             {
                 let _agent = single_instance::acquire(Role::Agent).unwrap();
+                // macOS prompts for Input Monitoring before diagnostic dispatch.
+                #[cfg(target_os = "linux")]
+                {
+                    use clap::Parser;
+                    for args in [
+                        vec!["openlogi", "analog", "show"],
+                        vec!["openlogi", "analog", "scan"],
+                        vec!["openlogi", "analog", "set", "{}"],
+                        vec!["openlogi", "diag", "switches"],
+                    ] {
+                        let command = crate::Cli::try_parse_from(args).unwrap().cmd.unwrap();
+                        let error = command.run().await.unwrap_err();
+                        assert!(matches!(
+                            error.downcast_ref::<InstanceError>(),
+                            Some(InstanceError::AlreadyRunning { .. })
+                        ));
+                    }
+                }
                 let error = prepare_contribution_target(None)
                     .await
                     .err()
@@ -535,7 +512,7 @@ mod tests {
             {
                 let _capture = CaptureTarget {
                     target: direct("Synthetic", 0xb034),
-                    _agent_guard: acquire_capture_ownership().await.unwrap(),
+                    _agent_guard: direct_access().await.unwrap(),
                 };
                 let output = child("contender").output().unwrap();
                 assert!(
@@ -550,14 +527,14 @@ mod tests {
             // An endpoint accepting connections but not serving a handshake
             // must still fail closed, even when no agent holds the lock.
             let _listener = openlogi_ipc::transport::bind().unwrap();
-            acquire_capture_ownership()
+            direct_access()
                 .await
                 .err()
                 .expect("an unresponsive endpoint must refuse capture");
             drop(single_instance::acquire(Role::Agent).unwrap());
 
             // Cancelling a pending admission also releases the acquired lock.
-            let mut pending = Box::pin(acquire_capture_ownership());
+            let mut pending = Box::pin(direct_access());
             assert!(futures::poll!(&mut pending).is_pending());
             assert!(matches!(
                 single_instance::acquire(Role::Agent),

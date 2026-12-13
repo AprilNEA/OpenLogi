@@ -135,3 +135,55 @@ fn persisted_numeric_contracts_reject_unsafe_values() {
         assert!(toml::from_str::<Config>(body).is_err(), "accepted: {body}");
     }
 }
+
+#[test]
+fn v11_preserves_settings_and_backs_up_before_saving_without_analog() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let source = r#"schema_version = 11
+[devices.keyboard]
+fn_lock = true
+[devices.keyboard.identity]
+display_name = "G512 X 75"
+kind = "keyboard"
+capabilities = { buttons = false, pointer = false, lighting = true, scroll_inversion = false }
+[devices.keyboard.lighting]
+color = '#112233'
+keys = { W = 'ff8000', Bar33 = 'abcdef' }
+[devices.keyboard.links."direct:046d:c35f".overrides.lighting]
+color = '#abcdef'
+keys = { LCtrl = 'ff0000' }
+[devices.keyboard.links."receiver:82839805:slot:1"]
+"#;
+    fs::write(&path, source).unwrap();
+    let (config, mut file) = ConfigFile::load_from_path(&path).unwrap();
+    let keyboard = &config.devices["keyboard"];
+    assert_eq!(keyboard.analog, None);
+    assert_eq!(keyboard.fn_lock, Some(true));
+    assert_eq!(
+        config.lighting("keyboard").unwrap().color.packed(),
+        0x0011_2233
+    );
+    file.save(&config).unwrap();
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(saved.starts_with(&format!("schema_version = {SCHEMA_VERSION}\n")));
+    assert!(!saved.contains("analog"));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("config.toml.v11.bak")).unwrap(),
+        source
+    );
+    let saved = Config::load_from_path(&path).unwrap();
+    assert_eq!(saved.devices, config.devices);
+    let device = &saved.devices["keyboard"];
+    assert_eq!(device.analog, None);
+    assert_eq!(device.identity.as_ref().unwrap().display_name, "G512 X 75");
+    assert_eq!(device.links.len(), 2);
+    let direct = device.effective_lighting("direct:046d:c35f").unwrap();
+    assert_eq!(direct.color.packed(), 0x00ab_cdef);
+    assert_eq!(direct.keys[&"LCtrl".parse().unwrap()].packed(), 0x00ff_0000);
+    let base = device
+        .effective_lighting("receiver:82839805:slot:1")
+        .unwrap();
+    assert_eq!(base.keys[&"W".parse().unwrap()].packed(), 0x00ff_8000);
+    assert_eq!(base.keys[&"Bar33".parse().unwrap()].packed(), 0x00ab_cdef);
+}

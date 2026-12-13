@@ -1674,10 +1674,13 @@ impl Orchestrator {
         // Retire departing routes before forgetting them. Offline routes that
         // remain in inventory still observe config changes without doing I/O.
         for old in &self.devices {
-            if let Some(route) = &old.route
-                && !devices.iter().any(|dev| same_device_lifecycle(old, dev))
-            {
+            let Some(route) = &old.route else { continue };
+            let next = devices.iter().find(|dev| same_device_lifecycle(old, dev));
+            if next.is_none() {
                 self.shared.disabled_keys_order.retire(route);
+            }
+            if next.is_none_or(|dev| old.online && !dev.online) {
+                self.shared.transport_turns.lighting.reset(route);
             }
         }
         self.disabled_keys_recovery =
@@ -1744,6 +1747,12 @@ impl Orchestrator {
             }
         }
         for &idx in &targets {
+            // A forced scan or reconnect can reuse the same channel.
+            if forced.budget().is_some()
+                && let Some(route) = &devices[idx].route
+            {
+                self.shared.transport_turns.lighting.reset(route);
+            }
             self.reapply_volatile_settings(&devices[idx], &devices);
         }
         self.drive_disabled_keys_recovery(&devices, &targets, &disabled_keys_targets);
@@ -1998,7 +2007,7 @@ impl Orchestrator {
         // A disabled entry is re-applied too: it writes black, and a device
         // whose firmware powers its lighting back on would otherwise ignore the
         // user's "off" after every reconnect.
-        if let Some(lighting) = device.and_then(|d| d.effective_lighting(&route_key)) {
+        if let Some(lighting) = configured_lighting(&self.config, dev) {
             crate::hardware::set_lighting_in_background(self.shared.device(&route), lighting);
         }
         if let Some(fn_lock) = self.config.fn_lock(key) {
@@ -2446,6 +2455,15 @@ impl Orchestrator {
             let enabled = dev
                 .resolve_config_key(&self.config)
                 .is_some_and(|key| self.config.device_enabled(key.as_str()));
+            if let Some(route) = &dev.route {
+                let current = configured_lighting(&self.config, dev);
+                if current != configured_lighting(&previous, dev) {
+                    self.shared
+                        .transport_turns
+                        .lighting
+                        .settings_changed(route, current);
+                }
+            }
             if was_enabled
                 && !enabled
                 && let Some(route) = &dev.route
@@ -2638,6 +2656,16 @@ fn desktop_switch(settings: &AppSettings) -> openlogi_inject::DesktopSwitch {
     } else {
         openlogi_inject::DesktopSwitch::Instant
     }
+}
+
+fn configured_lighting<'a>(
+    config: &'a Config,
+    dev: &AgentDevice,
+) -> Option<&'a openlogi_core::config::Lighting> {
+    let key = dev.resolve_config_key(config)?;
+    let device = config.devices.get(key.as_str())?;
+    device.enabled.then_some(())?;
+    device.effective_lighting(&stable_id(dev).route_key())
 }
 
 fn configured_disabled_keys(config: &Config, device_key: &str) -> Option<DisableKeysMask> {

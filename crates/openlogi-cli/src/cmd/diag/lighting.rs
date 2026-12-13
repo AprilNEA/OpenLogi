@@ -54,9 +54,18 @@ pub async fn run(args: LightingArgs) -> Result<()> {
 
     let (route, name) = select_device(args.device.as_deref(), LIGHTING_FEATURES).await?;
 
+    let _guard = if route.is_g512_x_75() {
+        Some(crate::agent::direct_access().await?)
+    } else {
+        None
+    };
     let method: LightingMethod = args.method.into();
     println!("setting {name} ({route}) to #{r:02x}{g:02x}{b:02x} via {method:?}");
     openlogi_hid::set_keyboard_color_with(&route, method, r, g, b).await?;
+    if route.is_g512_x_75() && method == LightingMethod::Auto {
+        println!("Tested lighting on {name} and restored onboard mode.");
+        return Ok(());
+    }
     println!("done — {name} should now be solid #{r:02x}{g:02x}{b:02x}");
     Ok(())
 }

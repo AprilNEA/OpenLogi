@@ -363,3 +363,75 @@ pub async fn enumerate() -> Result<Vec<DeviceInventory>, InventoryError> {
 pub async fn list_pairing_receivers() -> Result<Vec<PairingReceiver>, PairingError> {
     openlogi_device::pairing::list_pairing_receivers(&*native_backend()).await
 }
+
+/// Enumerate the named onboard `0x8071` effect slots of any compatible device.
+pub async fn stored_rgb_effects(
+    route: &DeviceRoute,
+) -> Result<Vec<device::StoredEffect>, WriteError> {
+    device::stored_rgb_effects(&*native_backend(), route).await
+}
+
+/// Direct G512 X diagnostics. The caller must exclude competing agent I/O.
+pub mod g512 {
+    use super::{DeviceRoute, WriteError, device, native_backend};
+    pub use device::{
+        analog::{AnalogInfo, SwitchInfo},
+        g512::{GameMode, StoredEffect},
+    };
+    use openlogi_core::config::{Lighting, analog::AnalogSettings, lighting::ControlIndex};
+    use std::collections::BTreeSet;
+
+    /// Read installed switches.
+    pub async fn switches(route: &DeviceRoute) -> Result<SwitchInfo, WriteError> {
+        device::analog::switches(&*native_backend(), route).await
+    }
+
+    /// Read analog settings and switch information.
+    pub async fn show(route: &DeviceRoute) -> Result<AnalogInfo, WriteError> {
+        device::analog::show(&*native_backend(), route).await
+    }
+
+    /// Start a firmware switch scan.
+    pub async fn scan(route: &DeviceRoute) -> Result<(), WriteError> {
+        device::analog::scan(&*native_backend(), route).await
+    }
+
+    /// Replace the volatile analog tags.
+    pub async fn apply_analog(
+        route: &DeviceRoute,
+        settings: &AnalogSettings,
+    ) -> Result<(), WriteError> {
+        device::analog::apply(&*native_backend(), route, settings).await
+    }
+
+    /// Apply a standalone lighting diagnostic.
+    pub async fn apply(route: &DeviceRoute, settings: &Lighting) -> Result<(), WriteError> {
+        device::g512::apply(&*native_backend(), route, settings).await
+    }
+
+    /// Read firmware effect slots.
+    pub async fn stored_effects(route: &DeviceRoute) -> Result<Vec<StoredEffect>, WriteError> {
+        device::stored_rgb_effects(&*native_backend(), route).await
+    }
+
+    /// Report game mode button changes.
+    pub async fn watch_game_mode(
+        route: &DeviceRoute,
+        observe: impl FnMut(GameMode),
+    ) -> Result<(), WriteError> {
+        device::g512::watch_game_mode(&*native_backend(), route, observe).await
+    }
+
+    /// Read the stored profile mask.
+    pub async fn game_mode_mask(route: &DeviceRoute) -> Result<BTreeSet<ControlIndex>, WriteError> {
+        device::g512::game_mode_mask(&*native_backend(), route).await
+    }
+
+    /// Set the live game mode mask.
+    pub async fn write_game_mode_mask(
+        route: &DeviceRoute,
+        keys: &BTreeSet<ControlIndex>,
+    ) -> Result<(), WriteError> {
+        device::g512::write_game_mode_mask(&*native_backend(), route, keys).await
+    }
+}
