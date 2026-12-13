@@ -966,7 +966,9 @@ fn two_mouse_hidpp_plans_are_device_scoped_while_hook_fallback_is_selected_devic
 #[test]
 fn a_raw_hid_light_gets_no_capture_plan() {
     let mut orch = orchestrator(Config::default());
-    orch.devices.push(dev("serial:mouse", 1, true));
+    let mut mouse = dev("serial:mouse", 1, true);
+    mouse.unit_id = [1, 2, 3, 4];
+    orch.devices.push(mouse);
     let mut light = dev("serial:2541fey0a898", 0, true);
     light.serial = Some("2541fey0a898".to_string());
     light.kind = DeviceKind::Light;
@@ -992,5 +994,22 @@ fn a_raw_hid_light_gets_no_capture_plan() {
             slot: 1,
         }],
         "a raw-HID light speaks no HID++, so no button capture may be armed on it"
+    );
+    let mouse_key =
+        PhysicalDeviceKey::parse("unit:01020304").expect("unit id should be a physical key");
+    let light_key =
+        PhysicalDeviceKey::parse("serial:2541fey0a898").expect("serial should be a physical key");
+    assert_eq!(
+        publication.restore_route(&mouse_key).cloned(),
+        Some(DeviceRoute::Bolt {
+            receiver_uid: "AA00".to_string(),
+            slot: 1,
+        }),
+        "the mouse still publishes its restoration route"
+    );
+    assert_eq!(
+        publication.restore_route(&light_key),
+        None,
+        "a raw-HID light has no HID++ controls to restore, so it publishes no route"
     );
 }
