@@ -25,8 +25,8 @@ enum State {
     Active,
     Idle(Option<Instant>),
     Asleep,
-    // Wait for a switch scan. New settings or a new connection install
-    // a fresh listener.
+    // The post-scan reconfiguration was refused. Wait for the next switch
+    // scan; new settings or a new connection install a fresh listener.
     Refused,
     // The device may have accepted the subscription and only part of
     // the frame. Either direction of activity can now be meaningful.
@@ -79,8 +79,14 @@ impl State {
                         .map(|p| Instant::now() + Duration::from_secs(u64::from(p.off_seconds))),
                 ),
             },
-            // LightingJob has already reported the permanent rejection.
-            Err(error) if super::lighting::permanent(&error) => Self::Refused,
+            // Only the post-scan repaint re-applies the whole configuration,
+            // so only its permanent rejection refuses the settings (and
+            // LightingJob has already reported it). A listener exists because
+            // these settings were accepted once; a rejected idle, sleep or
+            // wake step stays incomplete so activity can still wake the lights.
+            Err(error) if action == Repaint::AfterScan && super::lighting::permanent(&error) => {
+                Self::Refused
+            }
             Err(error) => {
                 warn!(?error, ?action, "G512 repaint incomplete");
                 // One full reconciliation, never just the failed cluster.
@@ -224,7 +230,7 @@ mod tests {
             feature_hex: 0x8071,
             kind: openlogi_core::hid::HidppFeatureErrorKind::InvalidArgument,
         };
-        state.complete(Repaint::Idle, power, Err(error));
+        state.complete(Repaint::AfterScan, power, Err(error));
         tokio::time::timeout(Duration::from_secs(60), state.timer())
             .await
             .unwrap_err();
@@ -232,6 +238,29 @@ mod tests {
         assert_eq!(state.event(Event::Idle, power), None);
         state.complete(Repaint::AfterScan, power, Ok(()));
         assert_eq!(state.event(Event::Idle, power), Some(Repaint::Idle));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rejected_power_step_still_wakes_on_activity() {
+        let power = Some(PowerSaving {
+            idle_seconds: 30,
+            off_seconds: 60,
+        });
+        let rejected = || WriteError::HidppFeature {
+            operation: openlogi_hid::HidppOperation::Lighting,
+            feature_hex: 0x8071,
+            kind: openlogi_core::hid::HidppFeatureErrorKind::InvalidArgument,
+        };
+        for step in [Repaint::Idle, Repaint::Sleep] {
+            let mut state = State::Asleep;
+            state.complete(step, power, Err(rejected()));
+            assert!(matches!(state, State::Incomplete { .. }), "{step:?}");
+            assert_eq!(
+                state.event(Event::Active, power),
+                Some(Repaint::Wake),
+                "{step:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -243,7 +272,7 @@ mod tests {
         let armed = Arc::clone(&fail);
         let (channel, handle) = scripted_shared_channel(g512::route(), move |r| {
             if r[2] == 8 && r[3] >> 4 == 1 && r[4] == 1 && armed.swap(false, Ordering::SeqCst) {
-                return Some(feature_error(r, 8)); // Busy on the second cluster.
+                return Some(feature_error(r, 2)); // InvalidArgument on the second cluster.
             }
             g512::reply(r)
         })
