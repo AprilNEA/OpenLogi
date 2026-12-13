@@ -28,8 +28,8 @@ pub(crate) type Responder = fn(&[u8]) -> Option<Vec<u8>>;
 
 /// A HID++ 2.0 error response to `request`: feature index `0xff`, then the
 /// addressed feature index, the function/software id, and the error code.
-#[cfg(test)]
-pub(crate) fn feature_error(request: &[u8], error: u8) -> Vec<u8> {
+#[must_use]
+pub fn feature_error(request: &[u8], error: u8) -> Vec<u8> {
     let mut response = vec![0u8; 7];
     response[0] = 0x10;
     response[1] = request[1];

@@ -17,6 +17,7 @@ pub mod battery;
 pub mod controls;
 pub mod dpi;
 pub mod features;
+pub mod g512;
 pub mod hidpp;
 pub mod host_switch;
 pub mod lighting;
@@ -30,6 +31,10 @@ pub mod zones;
 
 #[derive(Debug, Subcommand)]
 pub enum DiagCmd {
+    /// Read installed TMR switches without initiating a scan.
+    Switches(super::analog::Target),
+    /// Inspect, scan or configure live analog keys.
+    Analog(super::analog::AnalogArgs),
     /// Dump every HID++ feature the active device reports.
     Features(features::FeaturesArgs),
     /// Call one HID++ 2.0 feature with raw parameters and print its answers.
@@ -44,6 +49,8 @@ pub enum DiagCmd {
     Smartshift(smartshift::SmartshiftArgs),
     /// Set an online RGB device to a solid colour (e.g. `ff0000` for red).
     Lighting(lighting::LightingArgs),
+    /// G512 X 75 lighting, stored effects and hardware Game Mode.
+    G512(g512::Args),
     /// Read or set the HID++ 0x2121 wheel reporting resolution.
     Wheel(wheel::WheelArgs),
     /// Read 0x2205 pointer scaling → write a test value → read back → restore.
@@ -68,12 +75,15 @@ impl DiagCmd {
         }
 
         match self {
+            Self::Switches(target) => super::analog::switches(target).await,
+            Self::Analog(args) => super::analog::run(args).await,
             Self::Features(args) => features::run(args).await,
             Self::Hidpp(args) => hidpp::run(args).await,
             Self::Controls(args) => controls::run(args).await,
             Self::Battery(args) => battery::run(args).await,
             Self::Dpi(args) => dpi::run(args).await,
             Self::Smartshift(args) => smartshift::run(args).await,
+            Self::G512(args) => g512::run(args).await,
             Self::Lighting(args) => lighting::run(args).await,
             Self::Wheel(args) => wheel::run(args).await,
             Self::PointerSpeed(args) => pointer_speed::run(args).await,
