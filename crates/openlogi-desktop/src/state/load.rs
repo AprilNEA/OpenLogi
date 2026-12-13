@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use openlogi_core::hid::{
     BacklightState, DisableKeysState, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo,
-    OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
+    MicrophoneStatus, OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
 };
 
 /// State projected from an swr-backed device query: unqueried, in flight,
@@ -53,6 +53,10 @@ pub type PointerSpeedLoad = Load<Arc<PointerSpeed>>;
 /// Per-headset sidetone (`0x8300`) load state. See [`Load`]. The headset
 /// stores the level itself, so the read is the only record.
 pub type SidetoneLoad = Load<Arc<SidetoneLevel>>;
+/// Per-headset microphone (`0x0601`) load state. See [`Load`]. The read is
+/// whether the microphone is live, muted or detached, and whether its mute
+/// LED lights; the headset stores the LED setting itself.
+pub type MicrophoneLoad = Load<Arc<MicrophoneStatus>>;
 /// Per-device press-force (`0x19c0`) load state. See [`Load`]. The read is
 /// the force the button clicks at now, the range the device accepts, and
 /// whether software may change it.

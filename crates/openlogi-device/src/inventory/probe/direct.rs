@@ -533,8 +533,13 @@ mod tests {
             },
             ..ProbedFeatures::default()
         };
-        let result =
-            assemble_centurion_headset_probe(pro_x_2(), &centurion_info(), probe, CacheOutcome::Unkeyed, 0);
+        let result = assemble_centurion_headset_probe(
+            pro_x_2(),
+            &centurion_info(),
+            probe,
+            CacheOutcome::Unkeyed,
+            0,
+        );
         assert_eq!(result.verdict, ProbeVerdict::Healthy { complete: true });
         let model = result
             .inventory
@@ -556,8 +561,13 @@ mod tests {
             model_info: Some(reported.clone()),
             ..ProbedFeatures::default()
         };
-        let result =
-            assemble_centurion_headset_probe(pro_x_2(), &centurion_info(), probe, CacheOutcome::Unkeyed, 0);
+        let result = assemble_centurion_headset_probe(
+            pro_x_2(),
+            &centurion_info(),
+            probe,
+            CacheOutcome::Unkeyed,
+            0,
+        );
         assert_eq!(result.verdict, ProbeVerdict::Failed);
         assert_eq!(
             result.inventory.unwrap().paired[0].model_info,
@@ -574,8 +584,13 @@ mod tests {
             unlinked: true,
             ..ProbedFeatures::default()
         };
-        let result =
-            assemble_centurion_headset_probe(pro_x_2(), &centurion_info(), probe, CacheOutcome::Unkeyed, 0);
+        let result = assemble_centurion_headset_probe(
+            pro_x_2(),
+            &centurion_info(),
+            probe,
+            CacheOutcome::Unkeyed,
+            0,
+        );
         assert_eq!(result.verdict, ProbeVerdict::Healthy { complete: true });
         let headset = result.inventory.unwrap().paired.remove(0);
         assert!(!headset.online);

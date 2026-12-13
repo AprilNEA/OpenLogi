@@ -19,8 +19,9 @@ use std::future::Future;
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PointerSpeed,
-    ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, MicrophoneStatus, OnboardState,
+    PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
+    WriteError,
 };
 use openlogi_ipc::{
     AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
@@ -562,6 +563,51 @@ impl Request for ReadPointerSpeed {
     async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
         client
             .read_pointer_speed(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Set whether a headset's mute LED lights, answered as
+/// [`GuiUpdate::MuteLedWritten`] with the microphone the headset then reports.
+pub struct SetMuteLed {
+    pub route: DeviceRoute,
+    pub enabled: bool,
+    pub key: DeviceKey,
+}
+
+impl Request for SetMuteLed {
+    type Answer = Result<MicrophoneStatus, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mute_led(context::current(), self.route.clone(), self.enabled)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::MuteLedWritten {
+            key: self.key,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read a headset's microphone; the answer goes back over `reply`.
+pub struct ReadMicrophone {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<MicrophoneStatus, WriteError>>,
+}
+
+impl Request for ReadMicrophone {
+    type Answer = Result<MicrophoneStatus, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_microphone(context::current(), self.route.clone())
             .await
     }
 
@@ -1150,6 +1196,7 @@ commands! {
     SetReportRate,
     SetPointerSpeed,
     SetSidetone,
+    SetMuteLed,
     SetForceSensing,
     SetBacklight,
     RenameEasySwitchHost,
@@ -1159,6 +1206,7 @@ commands! {
     ReadReportRate,
     ReadPointerSpeed,
     ReadSidetone,
+    ReadMicrophone,
     ReadForceSensing,
     ReadBacklight,
     ReadEasySwitchHosts,

@@ -9,8 +9,8 @@ use std::time::Duration;
 use gpui::{Context, Subscription};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
-    WriteError,
+    ForceSensingInfo, MicrophoneStatus, OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel,
+    SmartShiftStatus, WriteError,
 };
 use swr_core::{
     MaybeSend, MaybeSync, QueryHandle, QueryOptions, QueryState, Retry, RetryPolicy, Runtime,
@@ -21,12 +21,12 @@ use tokio::sync::mpsc;
 
 use super::ipc::{
     Command, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
-    ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
+    ReadMicrophone, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
 };
 use crate::state::{
     AppState, BacklightLoad, DeviceKey, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
-    HostRenameRefusal, Load, OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad,
-    SmartShiftLoad, StateEvent,
+    HostRenameRefusal, Load, MicrophoneLoad, OnboardLoad, PointerSpeedLoad, ReportRateLoad,
+    SidetoneLoad, SmartShiftLoad, StateEvent,
 };
 
 const ROOT: &str = "device-read";
@@ -36,10 +36,16 @@ const FN_LOCK: &str = "fn-lock";
 const REPORT_RATE: &str = "report-rate";
 const POINTER_SPEED: &str = "pointer-speed";
 const SIDETONE: &str = "sidetone";
+const MICROPHONE: &str = "microphone";
 const FORCE_SENSING: &str = "force-sensing";
 const BACKLIGHT: &str = "backlight";
 const EASY_SWITCH: &str = "easy-switch";
 const ONBOARD: &str = "onboard";
+
+/// How often the selected headset's microphone is read again. Its mute
+/// button changes the state without the GUI asking, and the agent does not
+/// forward the headset's notice of it.
+const MICROPHONE_REFRESH: Duration = Duration::from_secs(3);
 
 /// Preserve the old budget: one initial attempt and two retries.
 const READ_RETRY_POLICY: RetryPolicy = RetryPolicy {
@@ -77,6 +83,7 @@ pub(crate) struct DeviceReads {
     report_rate: BTreeMap<DeviceKey, DeviceRead<ReportRateInfo>>,
     pointer_speed: BTreeMap<DeviceKey, DeviceRead<PointerSpeed>>,
     sidetone: BTreeMap<DeviceKey, DeviceRead<SidetoneLevel>>,
+    microphone: BTreeMap<DeviceKey, DeviceRead<MicrophoneStatus>>,
     force_sensing: BTreeMap<DeviceKey, DeviceRead<ForceSensingInfo>>,
     backlight: BTreeMap<DeviceKey, DeviceRead<BacklightState>>,
     /// The backlight changes sent per keyboard, for the read on the route
@@ -839,6 +846,130 @@ impl DeviceReads {
         self.sidetone.get(key).map(|read| &read.load)
     }
 
+    /// Start the microphone query unless the same headset route is already
+    /// subscribed. It reads again every [`MICROPHONE_REFRESH`] while
+    /// subscribed, so a press of the headset's mute button shows. A mute-LED
+    /// write answers through [`Self::set_microphone_ready`].
+    pub(crate) fn ensure_microphone(
+        &mut self,
+        key: DeviceKey,
+        route: DeviceRoute,
+        commands: mpsc::UnboundedSender<Command>,
+        cx: &mut Context<AppState>,
+    ) {
+        if self
+            .microphone
+            .get(&key)
+            .is_some_and(|read| read.route == route)
+        {
+            return;
+        }
+        self.remove_microphone(&key);
+        let Some((client, runtime)) = self.cache() else {
+            return;
+        };
+        let flight = self.take_flight();
+        let fetch_route = route.clone();
+        let fetcher = Retry::new(
+            runtime,
+            move |_| {
+                let commands = commands.clone();
+                let route = fetch_route.clone();
+                read_ipc(
+                    move |reply| ReadMicrophone { route, reply }.into(),
+                    commands,
+                )
+            },
+            READ_RETRY_POLICY,
+        )
+        .retry_if(|error| !unsupported_error_is_permanent(error));
+        let handle = client.subscribe(
+            query_key(MICROPHONE, &key),
+            fetcher,
+            QueryOptions {
+                refresh_interval: Some(MICROPHONE_REFRESH),
+                ..QueryOptions::immutable()
+            },
+        );
+        read_through(&client, MICROPHONE, &key, &handle);
+        let query = Query::new(&client, handle, cx);
+        let load = project_load(query.read(cx), unsupported_error_is_permanent);
+        let observed_key = key.clone();
+        let observer = cx.observe(query.state(), move |state, query_state, cx| {
+            let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
+            if state
+                .device_reads_mut()
+                .update_microphone(&observed_key, flight, load)
+            {
+                cx.emit(StateEvent::MicrophoneChanged(observed_key.clone()));
+            }
+        });
+        self.microphone.insert(
+            key,
+            DeviceRead {
+                route,
+                flight,
+                load,
+                query,
+                _observer: observer,
+            },
+        );
+    }
+
+    /// Show `status` as `key`'s microphone reading now: the LED the GUI just
+    /// asked for, then what the headset read back.
+    pub(crate) fn set_microphone_ready(&mut self, key: &DeviceKey, status: MicrophoneStatus) {
+        let value = Arc::new(status);
+        if let Some(client) = &self.client {
+            client.set::<_, Cached<MicrophoneStatus>, WriteError>(
+                query_key(MICROPHONE, key),
+                Some(value.clone()),
+            );
+        }
+        if let Some(read) = self.microphone.get_mut(key) {
+            read.load = Load::Ready(value);
+        }
+    }
+
+    /// Drop every microphone query but `keep`'s, so only the headset on
+    /// screen, while it is online, is read every [`MICROPHONE_REFRESH`].
+    pub(crate) fn retain_microphone(&mut self, keep: Option<&DeviceKey>) {
+        let dropped: Vec<_> = self
+            .microphone
+            .keys()
+            .filter(|key| Some(*key) != keep)
+            .cloned()
+            .collect();
+        for key in dropped {
+            self.remove_microphone(&key);
+        }
+    }
+
+    /// Re-read `key`'s microphone, keeping the last value on screen while it
+    /// answers.
+    pub(crate) fn refresh_microphone(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.microphone.get_mut(key) {
+            read.query.revalidate();
+        }
+    }
+
+    /// Retry an exhausted microphone query.
+    pub(crate) fn retry_microphone(&mut self, key: &DeviceKey) {
+        let Some(read) = self.microphone.get_mut(key) else {
+            return;
+        };
+        if !matches!(read.load, Load::Ready(_)) {
+            read.load = Load::Loading;
+        }
+        read.query.revalidate();
+    }
+
+    /// `key`'s microphone load, or `None` while nothing has subscribed to it.
+    #[must_use]
+    pub(crate) fn microphone_load(&self, key: &DeviceKey) -> Option<&MicrophoneLoad> {
+        self.microphone.get(key).map(|read| &read.load)
+    }
+
     /// Start the press-force query unless the same device route is already
     /// subscribed. A write answers through [`Self::set_force_sensing_ready`],
     /// or [`Self::refresh_force_sensing`] when the device refused it.
@@ -1439,6 +1570,7 @@ impl DeviceReads {
         self.remove_report_rate(key);
         self.remove_pointer_speed(key);
         self.remove_sidetone(key);
+        self.remove_microphone(key);
         self.remove_force_sensing(key);
         self.remove_backlight(key);
         self.remove_easy_switch(key);
@@ -1494,6 +1626,13 @@ impl DeviceReads {
         }
     }
 
+    fn remove_microphone(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.microphone.remove(key) {
+            drop(read);
+            self.clear::<MicrophoneStatus>(MICROPHONE, key);
+        }
+    }
+
     fn remove_force_sensing(&mut self, key: &DeviceKey) {
         if let Some(read) = self.force_sensing.remove(key) {
             drop(read);
@@ -1527,6 +1666,7 @@ impl DeviceReads {
             .chain(self.report_rate.keys())
             .chain(self.pointer_speed.keys())
             .chain(self.sidetone.keys())
+            .chain(self.microphone.keys())
             .chain(self.force_sensing.keys())
             .chain(self.backlight.keys())
             .chain(self.easy_switch.keys())
@@ -1631,6 +1771,21 @@ impl DeviceReads {
     fn update_sidetone(&mut self, key: &DeviceKey, flight: u64, load: SidetoneLoad) -> bool {
         let Some(read) = self
             .sidetone
+            .get_mut(key)
+            .filter(|read| read.flight == flight)
+        else {
+            return false;
+        };
+        if read.load == load {
+            return false;
+        }
+        read.load = load;
+        true
+    }
+
+    fn update_microphone(&mut self, key: &DeviceKey, flight: u64, load: MicrophoneLoad) -> bool {
+        let Some(read) = self
+            .microphone
             .get_mut(key)
             .filter(|read| read.flight == flight)
         else {

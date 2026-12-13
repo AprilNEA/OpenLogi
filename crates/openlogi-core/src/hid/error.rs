@@ -362,9 +362,15 @@ pub enum HidppOperation {
     /// Read the `0x8300` sidetone level. Appended after `ChangeHost` —
     /// variant order is wire format.
     ReadSidetone,
-    /// Write the `0x8300` sidetone level. Appended last — variant order is
-    /// wire format.
+    /// Write the `0x8300` sidetone level. Appended after `ReadSidetone` —
+    /// variant order is wire format.
     WriteSidetone,
+    /// Read a headset's `0x0601` microphone state and mute LED. Appended
+    /// after `WriteSidetone` — variant order is wire format.
+    ReadMicrophone,
+    /// Write a headset's `0x0601` mute LED. Appended last — variant order is
+    /// wire format.
+    WriteMuteLed,
 }
 
 /// HID++ feature error kind in a serializable wire-safe form.

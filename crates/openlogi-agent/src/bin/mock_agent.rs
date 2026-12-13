@@ -68,8 +68,9 @@ use openlogi_core::single_instance::{self, InstanceError, Role};
 use openlogi_fixture::{DeviceProfile, FixtureError, ProfileDeviceSettings, ProfileSetting};
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, LightCommand, OnboardState, PasskeyMethod, PointerSpeed, ReceiverSelector,
-    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
+    ForceSensingInfo, LightCommand, MicrophoneStatus, OnboardState, PasskeyMethod, PointerSpeed,
+    ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
+    WriteError,
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
@@ -1276,6 +1277,26 @@ impl Agent for MockAgent {
         *stored = level;
         info!(%route, %level, "set_sidetone");
         Ok(level)
+    }
+    // The fixture profile records no microphone, so the mock has none.
+    async fn read_microphone(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<MicrophoneStatus, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0601,
+        })
+    }
+    async fn set_mute_led(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _enabled: bool,
+    ) -> Result<MicrophoneStatus, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0601,
+        })
     }
     async fn set_backlight(
         self,

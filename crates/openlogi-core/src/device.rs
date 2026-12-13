@@ -248,6 +248,11 @@ pub struct Capabilities {
     /// identity.
     #[serde(default)]
     pub change_host: bool,
+    /// A headset reports its microphone's mute state and lets its mute LED be
+    /// set — HID++ `0x0601 HeadsetMicMute`. Appended after `change_host`: crosses
+    /// the IPC and the persisted identity.
+    #[serde(default)]
+    pub microphone: bool,
 }
 
 impl Capabilities {
@@ -308,6 +313,7 @@ impl Capabilities {
             m_keys: ids.contains(&0x8020),
             macro_record: ids.contains(&0x8030),
             change_host: ids.contains(&0x1814),
+            microphone: ids.contains(&0x0601),
         }
     }
 
@@ -938,6 +944,7 @@ mod tests {
                     m_keys: false,
                     macro_record: false,
                     change_host: false,
+                    microphone: false,
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -1067,6 +1074,7 @@ mod tests {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                microphone: false,
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);
@@ -1100,6 +1108,7 @@ mod tests {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                microphone: false,
             }
         );
         // A G713: the gaming-key features and onboard profiles, no

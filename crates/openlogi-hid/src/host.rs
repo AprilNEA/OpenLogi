@@ -27,8 +27,8 @@ use openlogi_device::inventory::{Enumerator, InventoryError};
 use openlogi_device::pairing::PairingReceiver;
 use openlogi_device::write::{
     self as device, Dpi, DpiInfo, FeatureEntry, FirmwareEntity, HapticWaveform, LightingMethod,
-    LitraModel, PointerScaling, ReprogControlEntry, ScrollResolution, ScrollWheelMode,
-    SidetoneLevel,
+    LitraModel, MicrophoneStatus, PointerScaling, ReprogControlEntry, ScrollResolution,
+    ScrollWheelMode, SidetoneLevel,
 };
 use openlogi_device::{ButtonSpyError, ButtonSpyWatch, LightWatch};
 use openlogi_device::{DeviceIoGate, DeviceIoSignal, DeviceRoute};
@@ -69,6 +69,20 @@ pub async fn get_dpi_info(route: &DeviceRoute) -> Result<DpiInfo, WriteError> {
 /// Write a new sensor DPI to the device `route` reaches.
 pub async fn set_dpi(route: &DeviceRoute, dpi: Dpi) -> Result<(), WriteError> {
     device::set_dpi(&*native_backend(), route, dpi).await
+}
+
+/// Read the microphone of the headset `route` reaches.
+pub async fn get_microphone(route: &DeviceRoute) -> Result<MicrophoneStatus, WriteError> {
+    device::get_microphone(&*native_backend(), route).await
+}
+
+/// Set whether the mute LED of the headset `route` reaches lights, and return
+/// the microphone as the headset then reports it.
+pub async fn set_mute_led(
+    route: &DeviceRoute,
+    enabled: bool,
+) -> Result<MicrophoneStatus, WriteError> {
+    device::set_mute_led(&*native_backend(), route, enabled).await
 }
 
 /// Read the sidetone level of the headset `route` reaches.

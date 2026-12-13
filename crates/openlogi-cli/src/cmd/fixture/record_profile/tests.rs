@@ -10,8 +10,8 @@ use openlogi_core::device::DeviceInventory;
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightMode, BacklightState, BacklightStatus,
     DisableKeysMask, DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState,
-    ForceSensingInfo, HostConnection, LightCommand, PasskeyMethod, PointerSpeed, ReceiverSelector,
-    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
+    ForceSensingInfo, HostConnection, LightCommand, MicrophoneStatus, PasskeyMethod, PointerSpeed,
+    ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
 };
 use openlogi_fixture::{
     CANONICAL_DEVICE_PROFILE_JSON, SyntheticIdentityKind, classify_synthetic_identity_bytes,
@@ -525,6 +525,23 @@ impl Agent for TestAgent {
         _level: SidetoneLevel,
     ) -> Result<SidetoneLevel, WriteError> {
         unreachable!("profile capture must never write the sidetone")
+    }
+
+    async fn read_microphone(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<MicrophoneStatus, WriteError> {
+        unreachable!("profile capture records no microphone")
+    }
+
+    async fn set_mute_led(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _enabled: bool,
+    ) -> Result<MicrophoneStatus, WriteError> {
+        unreachable!("profile capture must never write the mute LED")
     }
 
     async fn read_disable_keys(

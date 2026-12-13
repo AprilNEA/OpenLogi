@@ -20,6 +20,7 @@ pub mod features;
 pub mod hidpp;
 pub mod host_switch;
 pub mod lighting;
+pub mod microphone;
 pub mod mouse_buttons;
 pub mod onboard;
 pub mod pointer_speed;
@@ -58,6 +59,8 @@ pub enum DiagCmd {
     Sidetone(sidetone::SidetoneArgs),
     /// Light each HID++ 0x8081 zone of a keyboard alone and record its key.
     Zones(zones::ZonesArgs),
+    /// Read a headset's HID++ 0x0601 microphone state, or set its mute LED.
+    Microphone(microphone::MicrophoneArgs),
 }
 
 impl DiagCmd {
@@ -82,6 +85,7 @@ impl DiagCmd {
             Self::HostSwitch(args) => host_switch::run(args).await,
             Self::Sidetone(args) => sidetone::run(args).await,
             Self::Zones(args) => zones::run(args).await,
+            Self::Microphone(args) => microphone::run(args).await,
         }
     }
 

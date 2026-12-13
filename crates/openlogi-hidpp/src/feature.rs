@@ -40,6 +40,7 @@ pub mod gaming_m_keys;
 pub mod gestures2;
 pub mod haptic_feedback;
 pub mod headset_audio_sidetone;
+pub mod headset_mic_mute;
 pub mod hires_wheel;
 pub mod hosts_info;
 pub mod illumination;

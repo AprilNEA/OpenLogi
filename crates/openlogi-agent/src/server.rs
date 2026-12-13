@@ -25,8 +25,8 @@ use openlogi_core::device::DeviceInventory;
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
     ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform, HidppOperation,
-    LightCommand, OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
-    ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
+    LightCommand, MicrophoneStatus, OnboardState, PointerSpeed, ReceiverSelector, ReportRate,
+    ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
@@ -462,6 +462,33 @@ impl Agent for AgentServer {
         level: SidetoneLevel,
     ) -> Result<SidetoneLevel, WriteError> {
         self.shared.set_sidetone(&route, level).await
+    }
+
+    async fn read_microphone(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<MicrophoneStatus, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadMicrophone, |c| async move {
+                openlogi_hid::get_microphone_on(&c).await
+            })
+            .await
+    }
+
+    async fn set_mute_led(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        enabled: bool,
+    ) -> Result<MicrophoneStatus, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::WriteMuteLed, move |c| async move {
+                openlogi_hid::set_mute_led_on(&c, enabled).await
+            })
+            .await
     }
 
     async fn observe_notices(self, _: Context, since: Generation) -> NoticeObservation {

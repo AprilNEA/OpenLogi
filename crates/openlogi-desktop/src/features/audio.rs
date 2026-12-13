@@ -1,4 +1,4 @@
-//! The Audio tab of a headset: its sidetone level.
+//! The Audio tab of a headset: its sidetone level and its microphone.
 //!
 //! Sidetone plays the microphone back into the earcups, so the wearer hears
 //! their own voice. The slider runs from 0 % (off) to 100 %, as HID++
@@ -6,14 +6,19 @@
 //! which writes the headset; the headset keeps the level across power
 //! cycles, so nothing is saved. When the headset refuses the write, the
 //! slider returns to the level the headset reads back.
+//!
+//! The microphone row shows whether it is live, muted or detached — only the
+//! headset's own control mutes it — and switches the mute LED, which the
+//! headset also keeps.
 
 use gpui::{
-    AnyElement, App, Context, IntoElement, ParentElement, Render, Styled, Subscription, Window, div,
+    AnyElement, App, Context, IntoElement, ParentElement, Render, Styled, Subscription, Window,
+    div, prelude::FluentBuilder as _,
 };
-use gpui_kit::component::{h_flex, slider::Slider, v_flex};
-use openlogi_core::hid::SidetoneLevel;
+use gpui_kit::component::{h_flex, slider::Slider, switch::Switch, v_flex};
+use openlogi_core::hid::{MicrophoneState, SidetoneLevel};
 
-use crate::state::{AppState, DeviceKey, SidetoneLoad, StateEvent};
+use crate::state::{AppState, DeviceKey, MicrophoneLoad, SidetoneLoad, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{self, Palette, Typography as _};
@@ -29,8 +34,12 @@ pub struct AudioPanel {
 
 impl AudioPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let state_obs =
-            AppState::repaint_on(cx, |event| matches!(event, StateEvent::SidetoneChanged(_)));
+        let state_obs = AppState::repaint_on(cx, |event| {
+            matches!(
+                event,
+                StateEvent::SidetoneChanged(_) | StateEvent::MicrophoneChanged(_)
+            )
+        });
         Self {
             sidetone: None,
             _state_obs: state_obs,
@@ -41,15 +50,117 @@ impl AudioPanel {
 impl Render for AudioPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = theme::palette(cx);
-        let Some(facts) = SidetoneFacts::current(cx) else {
-            self.sidetone = None;
-            return v_flex().w_full();
-        };
-        SidetoneSlider::sync(&mut self.sidetone, &facts, window, cx);
+        let sidetone = SidetoneFacts::current(cx);
+        match &sidetone {
+            Some(facts) => SidetoneSlider::sync(&mut self.sidetone, facts, window, cx),
+            None => self.sidetone = None,
+        }
+        let microphone = MicrophoneFacts::current(cx);
+        let separated = sidetone.is_some() && microphone.is_some();
         v_flex()
             .w_full()
-            .child(sidetone_section(facts, self.sidetone.as_ref(), pal))
+            .gap_6()
+            .children(sidetone.map(|facts| sidetone_section(facts, self.sidetone.as_ref(), pal)))
+            .when(separated, |this| {
+                this.child(div().h_px().w_full().bg(pal.border))
+            })
+            .children(microphone.map(|facts| microphone_section(facts, pal)))
     }
+}
+
+/// What the microphone row needs about the selected headset.
+struct MicrophoneFacts {
+    key: DeviceKey,
+    load: MicrophoneLoad,
+    reachable: bool,
+}
+
+impl MicrophoneFacts {
+    /// The selected headset's facts, or `None` when nothing is selected or
+    /// the device has no `0x0601`.
+    fn current(cx: &App) -> Option<Self> {
+        let state = AppState::try_read(cx)?;
+        if !state.current_microphone_supported() {
+            return None;
+        }
+        let record = state.current_record()?;
+        Some(Self {
+            key: record.device_key(),
+            load: state.current_microphone_load(),
+            reachable: state.current_microphone_route().is_some(),
+        })
+    }
+}
+
+/// The row: a header with the microphone's state, the mute-LED switch or a
+/// status line, and what the switch does.
+fn microphone_section(facts: MicrophoneFacts, pal: Palette) -> AnyElement {
+    let MicrophoneFacts {
+        key,
+        load,
+        reachable,
+    } = facts;
+    let ready = match &load {
+        MicrophoneLoad::Ready(status) if reachable => Some(**status),
+        _ => None,
+    };
+    let state_label = ready.map(|status| match status.state {
+        MicrophoneState::Live => tr!("audio.microphone_live"),
+        MicrophoneState::Muted => tr!("audio.microphone_muted"),
+        MicrophoneState::Detached => tr!("audio.microphone_detached"),
+    });
+    let body: AnyElement = match (ready, load) {
+        _ if !reachable => status_line(tr!("audio.device_offline_microphone_is_unavailable"), pal)
+            .into_any_element(),
+        (Some(status), _) => h_flex()
+            .justify_between()
+            .items_center()
+            .gap_4()
+            .child(div().text_body().child(tr!("audio.mute_led")))
+            .child(
+                Switch::new("mute-led")
+                    .accessibility_label(tr!("audio.mute_led"))
+                    .checked(status.mute_led)
+                    .on_click(|enabled: &bool, _, cx| {
+                        let enabled = *enabled;
+                        AppState::apply(cx, |state| state.commit_mute_led(enabled));
+                    }),
+            )
+            .into_any_element(),
+        (None, MicrophoneLoad::Failed(_)) => retry_line(
+            "microphone-retry",
+            tr!("audio.couldnt_read_microphone_click_to_retry"),
+            move |cx| AppState::apply(cx, |state| state.retry_microphone_read(&key)),
+        )
+        .into_any_element(),
+        (None, _) => status_line(tr!("audio.reading_microphone"), pal).into_any_element(),
+    };
+    v_flex()
+        .gap_3()
+        .w_full()
+        .child(
+            h_flex()
+                .justify_between()
+                .items_baseline()
+                .child(
+                    div()
+                        .text_body()
+                        .text_color(pal.text_muted)
+                        .child(tr!("audio.microphone")),
+                )
+                .children(
+                    state_label
+                        .map(|label| div().text_body().text_color(pal.text_primary).child(label)),
+                ),
+        )
+        .child(body)
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("audio.mute_led_description")),
+        )
+        .into_any_element()
 }
 
 /// What the sidetone row needs about the selected headset.

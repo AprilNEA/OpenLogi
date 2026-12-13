@@ -200,11 +200,7 @@ fn wrap(
 /// `out`, returning its length; `None` when the frame carries nothing for
 /// HID++: another collection's report, a continuation, or the bridge's
 /// acknowledgement of a send.
-fn unwrap(
-    headset: &CenturionHeadsetDescriptor,
-    frame: &[u8],
-    out: &mut [u8],
-) -> Option<usize> {
+fn unwrap(headset: &CenturionHeadsetDescriptor, frame: &[u8], out: &mut [u8]) -> Option<usize> {
     let prefix = headset.frame_prefix;
     let rest = frame.strip_prefix(prefix)?;
     let (&length, rest) = rest.split_first()?;
@@ -411,7 +407,10 @@ mod tests {
             0x01,
         ]);
         assert_eq!(bridge.unwrap(g522(), &reply, &mut out), Some(20));
-        assert_eq!(out[..20], long(&[0x11, 0xff, 0x01, 0x1a, 0x01, 0x0a, 0x00, 0x06]));
+        assert_eq!(
+            out[..20],
+            long(&[0x11, 0xff, 0x01, 0x1a, 0x01, 0x0a, 0x00, 0x06])
+        );
     }
 
     /// The receiver's own error for a request it could not bridge, measured
@@ -440,7 +439,10 @@ mod tests {
             .wrap(pro_x_2(), &long(&[0x11, 0xff, 0x04, 0x0a]))
             .unwrap();
         let mut out = [0; FRAME_LEN];
-        assert_eq!(bridge.unwrap(pro_x_2(), &bridge_error(), &mut out), Some(20));
+        assert_eq!(
+            bridge.unwrap(pro_x_2(), &bridge_error(), &mut out),
+            Some(20)
+        );
         assert_eq!(out[..20], long(&[0x11, 0xff, 0xff, 0x04, 0x0a, 0x05]));
     }
 
