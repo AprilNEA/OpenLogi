@@ -365,6 +365,8 @@ pub enum HidppOperation {
     /// Write the `0x8300` sidetone level. Appended last — variant order is
     /// wire format.
     WriteSidetone,
+    /// Query, scan or configure analog keyboard switches.
+    Analog,
 }
 
 /// HID++ feature error kind in a serializable wire-safe form.

@@ -1,0 +1,20 @@
+id: registry-g512-identity
+language: rust
+severity: error
+message: Use openlogi_device_registry::is_g512_x_75 to check the wired keyboard identity.
+files: [crates/**/*.rs]
+ignores:
+  - crates/openlogi-device-registry/src/lib.rs
+  - crates/**/tests.rs
+  - crates/**/tests/**
+rule:
+  all:
+    - kind: integer_literal
+    - regex: '(?i)^0xc3_?5f(u16)?$'
+    - not:
+        inside:
+          kind: mod_item
+          has:
+            field: name
+            regex: '^tests$'
+          stopBy: end

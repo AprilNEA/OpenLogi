@@ -56,10 +56,14 @@ v10 adds the per-device `disabled_keys` policy. Older readers reject a v10
 header before parsing its fields. A v9 file without the policy still loads.
 v11 adds the `[flow]` section. Older readers reject a v11 header before
 parsing its fields. A v10 file without the section loads with Flow disabled.
+v12 adds the optional per-device `analog` table. Older files leave it unset.
+
+v12 adds firmware effects, keyboard zones and Game Mode controls to device
+lighting. Existing solid colors load unchanged. Older readers reject a v12 header.
 
 ## Shape
 
-`schema_version` is required and currently `11`. `selected_device` is an
+`schema_version` is required and currently `12`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
@@ -265,7 +269,9 @@ Common device fields are:
   control after them, which opens a color picker with a palette, sliders and a
   hex field. A palette pick applies at once, a slider drag when you let go of
   the slider, and a typed hex value on Enter, when the picker closes, or when
-  you leave the hex field
+  you leave the hex field. Keyboards with HID++ `0x8071` firmware effects also
+  accept effects, secondary-zone settings, and boot animations in the file (see
+  [Keyboard lighting](#keyboard-lighting), including the G512 X 75 extensions)
 - `smartshift` and camera controls / profiles
 - `camera_stream_mode`: the live preview's mode, a table of `width`, `height`
   (pixels) and `fps`. All three are required and must be positive, or the file
@@ -330,6 +336,36 @@ Common device fields are:
 - `keep_os_layout` for keyboards whose key layout software can set (HID++
   `0x4531`): absent or `true` keeps the layout on the host OS, as Logi Options+
   does; `false` leaves the keyboard's layout to its own shortcuts
+- `[devices."<physical key>".analog]` for the wired G512 X 75. Omit the
+  table to leave analog state unmanaged. An empty table replaces all four
+  live tags with defaults. Analog settings leave profile mode unchanged. The firmware
+  forgets these settings, so the agent reapplies them at connection, on
+  changes and after a switch scan. No flash writes are involved. See
+  [config.example.toml](config.example.toml) for a complete example.
+  - Quit the agent before running direct analog commands. The CLI holds the
+    agent lock while it accesses the keyboard. `openlogi analog show --json` lists travel limits,
+    slots and key names. `openlogi analog scan` starts the firmware scan.
+    After the animation, `openlogi diag switches` marks installed TMR switches.
+    `openlogi analog set '{"global_actuation":1.5,"actuation":{"W":1.0}}'`
+    replaces the entire live configuration using the same fields as this
+    table. It leaves the file unchanged. Live tags have no known readback.
+  - Use physical names such as `W`, `SHIFT_LEFT`, `SPACE` or `cid:312`.
+    The keyboard supplies the slot order. All distances use 0.1 mm steps.
+  - `global_actuation` (default 2.0) and per-key `actuation` range from
+    0.1 to 4.0 mm.
+  - `rapid_trigger` defaults to false. Set `rt_distance` for individual
+    keys or `global_rt_distance` for all remaining keys, from 0.1 to 2.0 mm.
+    Without a global distance only individual entries are sent.
+  - `key_priority` lists ordered `keys` pairs with `mode` set to `distance`,
+    `last`, `first`, `second` or `neutral`. The firmware flag `fully_pressed`
+    defaults to false. Set `key_priority_enabled = false` to disable pairs.
+  - `multi_action` accepts up to 50 distinct trigger keys. Each `key` uses
+    its actuation as P1. Set `p2` at least 0.2 mm deeper. Give a `first`
+    action and optionally a `second`. Use a key, `SHIFT_LEFT+B`,
+    `CTRL_LEFT+B` or a modifier alone with a trailing `+`. The default
+    `combined` mode holds the first action through P2. `alternate` releases it
+    at P2 and resumes it on the return stroke. A trigger in a priority pair
+    is rejected because the firmware would silently ignore its multi-action.
 - `report_rate` for mice with an adjustable report rate (HID++ `0x8060` or
   `0x8061`), in hertz. The agent writes it when the mouse reconnects over a
   connection that offers that rate; absent leaves the mouse's own rate
@@ -366,6 +402,86 @@ Common device fields are:
 `[keyboard.bindings]` contains global key triggers such as `f1` or
 `shift+command+f5`. Supported trigger modifiers are `shift`, `control`,
 `option`, and `command`; aliases such as `ctrl`, `alt`, and `cmd` are accepted.
+
+### Keyboard lighting
+
+Keyboards with HID++ `RgbEffects` (`0x8071`) support firmware lighting effects
+discovered directly from the device's per-cluster effect tables (`fn0`).
+Replace `unit:12345678` below with the keyboard's existing device key. The
+agent takes `0x8071` software control when applying lighting and hands it back
+to the firmware on clean exit. Use only one keyboard controller at a time.
+
+```toml
+[devices."unit:12345678".lighting]
+enabled = true
+color = "ff8000"
+brightness = 70
+effect = { breathing = { period_ms = 2000 } }
+bar = { effect = { wave = { direction = "horizontal", period_ms = 4000 } } }
+```
+
+Omit `bar` to synchronize all clusters. On multi-cluster keyboards, adding
+`bar` configures the secondary cluster independently (for example, a light bar
+or logo) while `effect` and `color` drive the primary keys cluster; the
+secondary cluster defaults to a fixed color and inherits `color` unless given
+its own. Every requested effect must be advertised by the target cluster in
+firmware — OpenLogi discovers each cluster's index at configuration time and
+refuses unadvertised effects before claiming control. `enabled = false` or
+`brightness = 0` turns the lighting off. The hardware brightness dial stays
+independent.
+
+| Value of `effect` | Behavior |
+|---|---|
+| `"fixed"` | Solid `color` (default, white when omitted). |
+| `"off"` | Dark cluster. |
+| `{ breathing = { period_ms = 2000 } }` | Fade the base color. |
+| `{ cycle = { saturated = true } }` | Cycle through hues. |
+| `{ wave = { direction = "center_out" } }` | Color wave in the selected direction. |
+| `{ ripple = { rate_ms = 20, saturation = 255 } }` | Primary keys cluster; synced secondary clusters stay solid. Step interval 2–200 ms, saturation 0–255. |
+| `{ signature = { preset = "pulsar" } }` | Choose `pulsar`, `reminds_me_of`, `neon` or `space`. Optional `color1` and `color2` replace the preset palette. |
+| `{ on_device = 0 }` | Play an occupied multi-cluster slot (0–7). Omit `bar`. The stored program controls intensity. |
+
+Breathing, cycle, wave and signature accept `period_ms` from 1 to 65535
+(default 3000). Cycle and wave accept `saturated` (default true). Wave
+directions are `horizontal`, `vertical`, `center_out`, `inward`, `outward`,
+`reverse_horizontal`, `reverse_vertical` and `center_in`.
+
+- `startup` changes the **persistent** power-on animation (`0x8071 fn3`) only
+  when its settings differ. Omit it to leave firmware settings alone.
+
+#### G512 X 75 extensions
+
+The wired G512 X 75 (`046d:c35f`) exposes two clusters — the keys and a 33-LED
+light bar — and adds the following hardware-specific lighting controls, which
+the agent runs under `0x8101` host mode and hands back to the onboard profile
+on clean exit:
+
+- `keys`: individual LED overrides on a fixed base color on both clusters.
+  Names identify physical positions on a US layout, independent of the OS
+  layout. They are case-insensitive. Use `LCtrl`, `LShift`, `LAlt`, `LWin` or
+  their `R` equivalents for modifiers, and `Bar1` through `Bar33` for the light
+  bar. Removing an override restores that LED's base color.
+
+```toml
+[devices."unit:12345678".lighting]
+color = "102030"
+bar = { color = "001020" }
+keys = { W = "ff8000", Esc = "ff0000", LShift = "ffffff", Bar33 = "00ffff" }
+startup = { enabled = true, color1 = "ff00ab", color2 = "00b8fc" }
+power_saving = { idle_seconds = 60, off_seconds = 120 }
+game_mode_keys = [71]
+```
+
+- `power_saving` takes two durations in seconds (0–65535). After
+  `idle_seconds` the keyboard reports inactivity. The agent halves the
+  configured brightness and starts the `off_seconds` countdown. Zero
+  disables that transition, so zero idle also prevents the countdown.
+  Input restores the active lighting. The agent also repaints after a
+  switch scan. These behaviors require the agent to stay running.
+- `game_mode_keys` replaces the live locked-key mask with decimal
+  ControlList indices (0–127). The factory setting `[71]` locks left
+  Windows. Use `[]` to unlock all keys or omit the field to leave the
+  mask alone. Only the keyboard button toggles Game Mode.
 
 ### Disabled keys
 

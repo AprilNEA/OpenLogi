@@ -30,6 +30,10 @@ pub mod zones;
 
 #[derive(Debug, Subcommand)]
 pub enum DiagCmd {
+    /// Read installed TMR switches without initiating a scan.
+    Switches(super::analog::Target),
+    /// Inspect, scan or configure live analog keys.
+    Analog(super::analog::AnalogArgs),
     /// Dump every HID++ feature the active device reports.
     Features(features::FeaturesArgs),
     /// Call one HID++ 2.0 feature with raw parameters and print its answers.
@@ -68,6 +72,8 @@ impl DiagCmd {
         }
 
         match self {
+            Self::Switches(target) => super::analog::switches(target).await,
+            Self::Analog(args) => super::analog::run(args).await,
             Self::Features(args) => features::run(args).await,
             Self::Hidpp(args) => hidpp::run(args).await,
             Self::Controls(args) => controls::run(args).await,
