@@ -39,6 +39,8 @@ pub enum ApiCommand {
     Status,
     /// List agent-known devices, opaque IDs, battery and measured capabilities.
     Devices,
+    /// Ask the running agent to reload config.toml after an external edit.
+    Reload,
     /// Read DPI, or set it immediately (add --save to persist).
     Dpi {
         /// Exact opaque ID returned by `api devices`; names are not accepted.
@@ -205,14 +207,9 @@ async fn execute(
             "inventory": inventory_health(snapshot.status.inventory),
             "devices": devices(&snapshot),
         })),
+        ApiCommand::Reload => reload(client).await,
         ApiCommand::Dpi { device, set } => {
-            dpi(
-                client,
-                select_device(&snapshot, &device)?,
-                set,
-                save.as_mut(),
-            )
-            .await
+            dpi(client, select_device(&snapshot, &device)?, set).await
         }
         ApiCommand::Smartshift(args) => smartshift(client, &snapshot, &args, save.as_mut()).await,
         ApiCommand::FnLock { device, set } => {
@@ -241,7 +238,7 @@ async fn execute(
                 ));
             }
             let keep = set.is_on();
-            save.keep_os_layout(keep);
+            save.keep_os_layout(keep)?;
             Ok(json!({
                 "device": device,
                 "persistence": "not_saved",
@@ -277,6 +274,21 @@ async fn execute(
     Ok(result)
 }
 
+/// Ask the agent to load `config.toml` again after an edit made outside it.
+async fn reload(client: &AgentClient) -> Result<Value, ApiError> {
+    match agent::call(client.reload_config(context::current())).await {
+        Ok(Ok(())) => Ok(json!({ "reloaded": true })),
+        Ok(Err(error)) => Err(ApiError::new(
+            "config_reload_failed",
+            format!("agent rejected reload: {}", error.message),
+        )),
+        Err(error) => Err(ApiError::new(
+            "config_reload_unknown",
+            format!("reload acknowledgement was lost: {error:?}"),
+        )),
+    }
+}
+
 /// Read the Fn lock, or set it to `set` first and check that it took.
 async fn fn_lock(
     client: &AgentClient,
@@ -289,12 +301,12 @@ async fn fn_lock(
         Some(set) => {
             let requested = set.is_on();
             if let Some(save) = save {
-                save.fn_lock(requested);
+                save.fn_lock(requested)?;
             }
             let observed =
                 agent::call(client.set_fn_lock(context::current(), route, requested)).await??;
-            // A superseded agent request reads instead of writing; Ok alone
-            // does not guarantee that our requested state won.
+            // A superseded request answers `WriteSuperseded`; a keyboard
+            // that answers with another state did not take the requested one.
             if observed.fn_lock != requested {
                 return Err(ApiError::new(
                     "readback_mismatch",
@@ -313,11 +325,12 @@ async fn fn_lock(
     }))
 }
 
+/// Read the DPI, or set it to `set` first and check that it took. A save
+/// staged the requested DPI when it was prepared.
 async fn dpi(
     client: &AgentClient,
     route: DeviceRoute,
     set: Option<u16>,
-    save: Option<&mut Save>,
 ) -> Result<Value, ApiError> {
     let device = route.to_string();
     let mut info = agent::call(client.read_dpi(context::current(), route.clone())).await??;
@@ -328,9 +341,6 @@ async fn dpi(
                 "invalid_value",
                 "DPI is not in the device-reported supported values",
             ));
-        }
-        if let Some(save) = save {
-            save.dpi(requested);
         }
         agent::call(client.set_dpi(context::current(), route.clone(), requested)).await??;
         info = agent::call(client.read_dpi(context::current(), route)).await??;
@@ -367,7 +377,7 @@ async fn report_rate(
             ));
         }
         if let Some(save) = save {
-            save.report_rate(requested);
+            save.report_rate(requested)?;
         }
         info = agent::call(client.set_report_rate(context::current(), route, requested)).await??;
         // A superseded agent request reads instead of writing; Ok alone does

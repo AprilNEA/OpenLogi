@@ -159,7 +159,7 @@ Uygulama başına profiller, odaktaki uygulamayla birlikte değişir. Bir `[apps
 | --- | --- | --- | --- |
 | Fare tuşu yeniden atama ve jestler | ✓ | ✓ | ✓ |
 | Klavye F-tuşu yeniden atama | ✓ | ✓ | — |
-| Uygulama başına profiller | ✓ | ✓ | X11, wlroots (sway, Hyprland), [yardımcı eklentiyle](../crates/openlogi-hook/gnome-shell-extension/README.md) GNOME |
+| Uygulama başına profiller | ✓ | ✓ | X11, wlroots (sway, Hyprland), [yardımcı eklentiyle](../crates/openlogi-hook/gnome-shell-extension/README.md) GNOME, [yardımcı betikle](../crates/openlogi-hook/kwin-script/README.md) KDE Plasma |
 | Fare profili işaretçinin altındaki pencereyi takip eder | ✓ | ✓ | Yalnızca X11 |
 | Medya tuşları | Yerel | Yerel | D-Bus MPRIS |
 | Pencere yöneticisi eylemleri (masaüstleri, Mission Control, …) | Yerel | Yerel karşılıklar | GNOME, KDE (KWin), Hyprland; macOS'a özel bazı eylemler hiçbir şey yapmaz |

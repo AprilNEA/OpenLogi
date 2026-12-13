@@ -134,9 +134,7 @@ fn temperature_native(range: LightValueRange, settings: LightSettings) -> u16 {
 impl Render for LightPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = theme::palette(cx);
-        let settings = AppState::try_read(cx)
-            .map(AppState::light)
-            .unwrap_or_default();
+        let settings = AppState::try_read(cx).map_or_else(Default::default, AppState::light);
         let record = AppState::try_read(cx)
             .and_then(AppState::current_record)
             .cloned();
@@ -160,7 +158,7 @@ impl Render for LightPanel {
             || tr!("device.lighting").to_string(),
             |record| record.display_name.clone(),
         );
-        let online = record.as_ref().is_some_and(|record| record.online);
+        let online = record.as_ref().is_some_and(DeviceRecord::is_online);
         let effective_enabled = AppState::try_read(cx).is_some_and(AppState::light_enabled);
         let power = capabilities.is_some_and(|caps| caps.power);
 
