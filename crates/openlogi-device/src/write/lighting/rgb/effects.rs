@@ -76,6 +76,17 @@ pub(super) struct Effect {
 }
 
 impl Effect {
+    /// The `setRgbClusterEffect` persistence byte. Legacy wave (`0x04`) reads
+    /// it as part of its layout: on a wired G815 only `0` makes the wave
+    /// travel, `VOLATILE` turns it into a uniform colour cycle.
+    pub(super) fn persistence(self) -> RgbPersistence {
+        if self.id == LEGACY_WAVE {
+            RgbPersistence::empty()
+        } else {
+            RgbPersistence::VOLATILE
+        }
+    }
+
     /// Encode the 10-byte parameter payload for `setRgbClusterEffect` (`fn1`).
     pub(super) fn params(self, brightness: u8) -> [u8; CLUSTER_EFFECT_PARAM_COUNT] {
         let [r, g, b] = rgb(self.color);
@@ -109,8 +120,10 @@ impl Effect {
                     0
                 };
                 if self.id == LEGACY_WAVE {
-                    // Measured on a wired G815. Only direction 1 was observed.
-                    return [0, 0, 0, 0, hi, lo, brightness, direction, 0, 0];
+                    // Measured on a wired G815. Bytes 8 and 9 must be 1 and
+                    // the persistence byte 0 (see `persistence`), otherwise all
+                    // keys change colour at once. Only direction 1 was observed.
+                    return [0, 0, 0, 0, hi, lo, brightness, direction, 1, 1];
                 }
                 [
                     0,
@@ -302,7 +315,7 @@ impl EffectPlan {
                     effect.cluster,
                     effect.index,
                     effect.params(brightness),
-                    RgbPersistence::VOLATILE,
+                    effect.persistence(),
                     PowerModeTarget::FullPower,
                 )
                 .await

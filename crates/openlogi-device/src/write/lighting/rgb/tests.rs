@@ -1323,7 +1323,7 @@ async fn g815_resolves_legacy_effects_and_prefers_new_ids_per_cluster() {
         (
             wave,
             4,
-            [0, 0, 0, 0, 0x0b, 0xb8, 0x64, 1, 0, 0],
+            [0, 0, 0, 0, 0x0b, 0xb8, 0x64, 1, 1, 1],
             8,
             [0, 255, 0, 0, 0, 0, 11, 184, 100, 1],
         ),
@@ -1370,6 +1370,10 @@ async fn g815_resolves_legacy_effects_and_prefers_new_ids_per_cluster() {
             }
             assert_eq!(&effects[1][4..6], &[1, index]);
             assert_eq!(&effects[1][6..16], &params);
+            // Legacy wave only travels with persistence 0 (G815 probe);
+            // everything else stays volatile.
+            let persistence = u8::from(!(effect == wave && index == legacy_index));
+            assert_eq!(effects[1][16], persistence);
         }
     }
 }
