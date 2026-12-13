@@ -44,6 +44,7 @@ use crate::receiver_access::ReceiverAccess;
 mod context;
 mod disable_keys;
 mod light;
+mod lighting;
 mod rgb_control;
 mod write_order;
 
@@ -109,6 +110,7 @@ struct TransportEntry {
 #[derive(Clone, Default)]
 pub(crate) struct TransportTurns {
     inner: Arc<Mutex<Vec<TransportEntry>>>,
+    pub(crate) lighting: Arc<lighting::Attempts>,
 }
 
 impl TransportTurns {
@@ -487,37 +489,43 @@ impl DeviceOp {
         let ticket = rgb_control::SESSION
             .admit()
             .ok_or(WriteError::DeviceNotFound)?;
-        let DeviceAccess {
-            channel: capture,
-            registry,
-            receiver_access,
-            device_io,
-            ..
-        } = self.access;
+        let binding = self.route_channel()?.downgrade();
+        let attempt =
+            self.access
+                .transport_turns
+                .lighting
+                .begin(&self.route, binding.clone(), lighting)?;
+        let queued = Arc::clone(&attempt);
         let route = self.route.clone();
-        let lighting = lighting.clone();
-        openlogi_hid::lighting::LightingJob::spawn(&self.route, move |cancel| async move {
-            let _lease = tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
+        openlogi_hid::lighting::LightingJob::spawn_while_current(
+            &route,
+            move || queued.pending(),
+            move |cancel| async move {
+                let access = &self.access;
+                let _lease =
+                    tokio::time::timeout(WRITE_TIMEOUT, access.receiver_access.acquire_for_io())
+                        .await
+                        .map_err(|_| WriteError::RequestTimedOut {
+                            operation: HidppOperation::Lighting,
+                        })?;
+                let channel = self.route_channel()?;
+                if channel.downgrade() != binding {
+                    return Err(WriteError::DeviceNotFound);
+                }
+                let lease = openlogi_hid::write::apply_lighting_on(
+                    &channel,
+                    &attempt.settings,
+                    || cancel.is_cancelled(),
+                    || access.device_io.allows_io() && access.registry.is_current(&channel),
+                )
                 .await
-                .map_err(|_| WriteError::RequestTimedOut {
-                    operation: HidppOperation::Lighting,
-                })?;
-            if !device_io.allows_io() {
-                return Err(WriteError::DeviceNotFound);
-            }
-            let channel = authoritative_channel(Some(&capture), &registry, &route)?;
-            let lease = openlogi_hid::write::apply_lighting_on(
-                &channel,
-                &lighting,
-                || cancel.is_cancelled(),
-                || device_io.allows_io() && registry.is_current(&channel),
-            )
-            .await?;
-            if let Some(lease) = lease {
-                ticket.record(&route, channel.downgrade(), lease);
-            }
-            Ok(())
-        })
+                .inspect_err(|error| attempt.record(error))?;
+                if let Some(lease) = lease {
+                    ticket.record(&self.route, channel.downgrade(), lease);
+                }
+                Ok(())
+            },
+        )
     }
 
     /// Return `lease` to the firmware through `connection`, the one the claim
@@ -1719,13 +1727,12 @@ async fn write_native_wheel_mode(
 
 /// Apply `lighting` to the keyboard at `op`'s device on a background thread.
 ///
-/// Resolves the configured colour (scaled by brightness, or black when the
-/// lighting is off) and writes every key over HID++ via
-/// [`openlogi_hid::set_keyboard_color_on`]. A registry miss and write
-/// failures are logged, not surfaced.
+/// The worker reports a refusal once. Subsequent confirmations return the
+/// remembered error before spawning a worker and need no further warning.
 pub fn set_lighting_in_background(op: DeviceOp, lighting: &Lighting) {
     match op.lighting(lighting) {
         Ok(job) => job.detach(),
+        Err(error) if lighting::permanent(&error) => {}
         Err(error) => warn!(?error, "could not start background lighting"),
     }
 }
@@ -2890,6 +2897,72 @@ mod tests {
             }
             Some(reply)
         }
+    }
+
+    #[tokio::test]
+    async fn lighting_retries_busy_but_stops_after_a_permanent_refusal() {
+        use openlogi_core::config::lighting::LightingEffect;
+        use openlogi_core::hid::HidppFeatureErrorKind;
+        use openlogi_device::test_support::publish_scripted_channel;
+
+        let route = DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xc33f,
+        };
+        let registry = ChannelRegistry::default();
+        let access = device_op(
+            &Arc::new(RwLock::new(None)),
+            &registry,
+            &ReceiverAccess::default(),
+            &device_io_channel().1,
+            &route,
+        )
+        .access;
+        let responder = || fixture_lighting_responder([(0x8071, 8), (3, 9)].into(), [1, 2, 3, 4]);
+        let reply = responder();
+        let busy = AtomicBool::new(true);
+        let (_channel, handle) =
+            publish_scripted_channel(&registry, "rgb", route.clone(), move |r| {
+                if r[2] == 8 && busy.swap(false, Ordering::Relaxed) {
+                    // HID++ Busy on the first getInfo only.
+                    return Some(vec![0x10, r[1], 0xff, r[2], r[3], 8, 0]);
+                }
+                reply(r)
+            })
+            .await;
+        let mut settings = Lighting {
+            effect: LightingEffect::Ripple {
+                rate_ms: None,
+                saturation: 255,
+            },
+            ..Lighting::default()
+        };
+        let apply =
+            async |settings: &Lighting| access.op(&route).lighting(settings)?.finish().await;
+        assert!(matches!(
+            apply(&settings).await,
+            Err(WriteError::HidppFeature {
+                kind: HidppFeatureErrorKind::Busy,
+                ..
+            })
+        ));
+        let refused = apply(&settings).await.unwrap_err();
+        assert!(matches!(refused, WriteError::LightUnsupported { .. }));
+        let first = handle.written_reports().len();
+        assert_eq!(apply(&settings).await.unwrap_err(), refused);
+        assert_eq!(
+            handle.written_reports().len(),
+            first,
+            "confirmation repeated a refused transaction"
+        );
+
+        settings.brightness = 75;
+        assert_eq!(apply(&settings).await.unwrap_err(), refused);
+        assert!(handle.written_reports().len() > first);
+        let (_replacement, next) =
+            publish_scripted_channel(&registry, "rgb", route.clone(), responder()).await;
+        assert_eq!(apply(&settings).await.unwrap_err(), refused);
+        assert!(!next.written_reports().is_empty());
     }
 
     async fn assert_corpus_keyboard_lighting(
