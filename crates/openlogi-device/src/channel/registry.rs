@@ -311,6 +311,13 @@ impl ChannelRegistry {
         })
     }
 
+    /// Whether this publication has ended, as opposed to a temporarily
+    /// offline receiver slot that can still owe a firmware hand-back.
+    #[must_use]
+    pub fn is_retired(&self, shared: &SharedChannel) -> bool {
+        self.publication(shared) == PublicationState::Retired
+    }
+
     /// Tell inventory that capture stopped hearing from the device behind
     /// `shared` while inventory still publishes it.
     ///

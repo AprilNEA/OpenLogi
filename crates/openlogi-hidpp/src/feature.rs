@@ -14,16 +14,19 @@ use crate::{
 
 pub mod adc_measurement;
 pub mod adjustable_dpi;
+pub mod analog_keys;
 pub mod backlight;
 pub mod battery_status;
 pub mod battery_voltage;
 pub mod brightness_control;
 pub mod change_host;
 pub mod color_led_effects;
+pub mod control_list;
 pub mod crown;
 pub mod device_friendly_name;
 pub mod device_information;
 pub mod device_type_and_name;
+pub mod disable_controls;
 pub mod disable_keys;
 pub mod disable_keys_by_usage;
 pub mod dual_platform;
@@ -51,6 +54,7 @@ pub mod onboard_profiles;
 pub mod per_key_lighting;
 pub mod persistent_remappable_action;
 pub mod pointer_motion_scaling;
+pub mod profile_management;
 pub mod registry;
 pub mod report_rate;
 pub mod reprog_controls;
@@ -60,6 +64,7 @@ pub mod sidetone;
 pub mod smartshift;
 pub mod smartshift_enhanced;
 pub mod solar_dashboard;
+pub mod switch_swapability;
 pub mod thumbwheel;
 pub mod touch_mouse_raw;
 pub mod touchpad_raw_xy;
@@ -312,11 +317,16 @@ impl FeatureEndpoint {
         &self,
         function: u8,
         args: [u8; 3],
+        timeout: std::time::Duration,
     ) -> Result<v20::Message, Hidpp20Error> {
         self.chan
-            .send_v20_write_through(
+            .send_v20_write_through_with_timeout(
                 v20::Message::Short(self.header(function), args),
                 move |response| response.extend_payload()[..3] == args,
+                timeout,
+                // A retry sends the identical idempotent claim. A restore
+                // with different flags remains quarantined.
+                AbandonedReply::AdoptIdentical,
             )
             .await
     }

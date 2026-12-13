@@ -1,0 +1,18 @@
+id: cli-direct-access-owner
+language: rust
+severity: error
+message: Use crate::agent::direct_access for exclusive CLI hardware access.
+files: [crates/openlogi-cli/**/*.rs]
+ignores: [crates/openlogi-cli/src/agent.rs]
+rule:
+  all:
+    - any:
+        - pattern: $P::acquire(Role::Agent)
+        - pattern: $P::probe_version()
+    - not:
+        inside:
+          kind: mod_item
+          has:
+            field: name
+            regex: '^tests$'
+          stopBy: end

@@ -1,0 +1,8 @@
+id: agent-analog-write-owner
+valid:
+  - 'g512::show(route)'
+  - 'writer.write_analog_in_background(op, settings, None)'
+invalid:
+  - 'analog::apply(backend, route, settings)'
+  - 'openlogi_hid::write::analog::apply_on(channel, settings, connection, current)'
+  - 'openlogi_hid::host::g512::apply_analog(route, settings)'

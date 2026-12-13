@@ -313,6 +313,14 @@ mod picker {
             .count()
     }
 
+    /// Commits that reach the agent for a G512 X 75. Its saved lighting is
+    /// applied by the config reload, so it sends no separate `SetLighting`.
+    fn g512x_commits(receiver: &mut UnboundedReceiver<Command>) -> usize {
+        std::iter::from_fn(|| receiver.try_recv().ok())
+            .filter(|command| matches!(command, Command::ReloadConfig(_) | Command::SetLighting(_)))
+            .count()
+    }
+
     /// Click the custom-color control where a user would.
     fn click_custom_control(cx: &mut VisualTestContext) {
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -673,5 +681,281 @@ mod picker {
     #[gpui::test]
     fn a_draft_is_not_written_when_dismissed_on_another_devices_page(cx: &mut TestAppContext) {
         typed_color_device_switch(cx, |_, cx| click_outside(cx));
+    }
+
+    #[gpui::test]
+    fn non_g512_keyboard_renders_stock_lighting_panel_without_effect_picker(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        let (_panel, _receiver, cx) = panel(cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("lighting-custom-color").is_some(),
+            "stock lighting control renders for non-G512 keyboards"
+        );
+        assert!(
+            cx.debug_bounds("lighting-effects-panel").is_none(),
+            "non-G512 keyboard must not render firmware effect controls"
+        );
+    }
+
+    fn install_g512x(cx: &mut TestAppContext) -> UnboundedReceiver<Command> {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+            let mut inventory = crate::state::tests::direct_inventory([0x51, 0x20, 0x75, 0x01]);
+            inventory.receiver.vendor_id = openlogi_core::hid::LOGITECH_VENDOR_ID;
+            inventory.receiver.product_id = 0xc35f;
+            inventory.paired[0].kind = DeviceKind::Keyboard;
+            inventory.paired[0].capabilities = Some(Capabilities {
+                lighting: true,
+                ..Capabilities::default()
+            });
+            let runtime: Arc<dyn swr_core::Runtime> = Arc::new(swr_gpui::GpuiRuntime::new(cx));
+            let client = swr_core::SwrClient::builder().build(runtime.clone());
+            let state = cx.new(|_| {
+                let mut state = AppState::new(Sources {
+                    config: Config::ephemeral(),
+                    inventories: &[inventory],
+                    standalone: &[],
+                    resolver: &AssetResolver::new(),
+                    cameras: &[],
+                    persistence: ConfigPersistence::MemoryOnly,
+                    ipc_commands: sender,
+                });
+                state.connect_device_reads(client, runtime);
+                state
+            });
+            AppState::set_global(state, cx);
+            receiver
+        })
+    }
+
+    fn g512x_panel(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<LightingPanel>,
+        UnboundedReceiver<Command>,
+        &mut VisualTestContext,
+    ) {
+        let receiver = install_g512x(cx);
+        let (panel, cx) = cx.add_window_view(LightingPanel::new);
+        cx.simulate_resize(size(px(800.), px(900.)));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        (panel, receiver, cx)
+    }
+
+    fn click_selector(selector: &'static str, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} must render"));
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn g512x_zone_selector_enforces_zone_restrictions_in_effect_dropdown(cx: &mut TestAppContext) {
+        use crate::state::lighting_effects::EffectKind;
+
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        let (panel, _receiver, cx) = g512x_panel(cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("lighting-effects-panel").is_some(),
+            "G512 X 75 renders the firmware effects lighting panel"
+        );
+
+        let effects = cx.read(|cx| panel.read(cx).effects.clone());
+        let effect_select = cx.read(|cx| effects.read(cx).effect_select.clone());
+        let dropdown_offers = |kind: EffectKind, cx: &mut VisualTestContext| -> bool {
+            let offered = cx.update(|window, cx| {
+                effect_select.update(cx, |select, cx| {
+                    let before = select.selected_value().copied();
+                    select.set_selected_value(&kind, window, cx);
+                    let matched = select.selected_value() == Some(&kind);
+                    if let Some(prev) = before {
+                        select.set_selected_value(&prev, window, cx);
+                    }
+                    matched
+                })
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            offered
+        };
+
+        assert!(dropdown_offers(EffectKind::Ripple, cx));
+        assert!(dropdown_offers(EffectKind::OnDevice, cx));
+
+        click_selector("lighting-zone-bar", cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!dropdown_offers(EffectKind::Ripple, cx));
+        assert!(!dropdown_offers(EffectKind::OnDevice, cx));
+
+        click_selector("lighting-zone-keys", cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(dropdown_offers(EffectKind::Ripple, cx));
+        assert!(!dropdown_offers(EffectKind::OnDevice, cx));
+
+        click_selector("lighting-zone-both", cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(dropdown_offers(EffectKind::Ripple, cx));
+        assert!(dropdown_offers(EffectKind::OnDevice, cx));
+    }
+
+    #[gpui::test]
+    fn g512x_effect_and_power_saving_dropdowns_commit_configs(cx: &mut TestAppContext) {
+        use gpui_kit::component::select::SelectEvent;
+        use openlogi_core::config::lighting::{
+            EffectSlot, LightingEffect, PowerSaving, Signature, WaveDirection,
+        };
+
+        use crate::state::lighting_effects::EffectKind;
+
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        let (panel, mut receiver, cx) = g512x_panel(cx);
+        g512x_commits(&mut receiver);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let effects = cx.read(|cx| panel.read(cx).effects.clone());
+        let effect_select = cx.read(|cx| effects.read(cx).effect_select.clone());
+        cx.update(|_, cx| {
+            effect_select.update(cx, |_, cx| {
+                cx.emit(SelectEvent::Confirm(Some(EffectKind::Wave)));
+            });
+        });
+        cx.run_until_parked();
+        let wave_select = cx.read(|cx| effects.read(cx).wave_direction_select.clone());
+        cx.update(|_, cx| {
+            wave_select.update(cx, |_, cx| {
+                cx.emit(SelectEvent::Confirm(Some(WaveDirection::CenterIn)));
+            });
+        });
+        cx.run_until_parked();
+        let lighting = cx.read(|cx| AppState::try_read(cx).unwrap().lighting());
+        assert!(matches!(
+            lighting.effect,
+            LightingEffect::Wave {
+                direction: WaveDirection::CenterIn,
+                ..
+            }
+        ));
+        assert!(g512x_commits(&mut receiver) >= 2);
+
+        click_selector("lighting-zone-bar", cx);
+        cx.update(|_, cx| {
+            effect_select.update(cx, |_, cx| {
+                cx.emit(SelectEvent::Confirm(Some(EffectKind::Signature)));
+            });
+        });
+        cx.run_until_parked();
+        let sig_select = cx.read(|cx| effects.read(cx).signature_preset_select.clone());
+        cx.update(|_, cx| {
+            sig_select.update(cx, |_, cx| {
+                cx.emit(SelectEvent::Confirm(Some(Signature::Neon)));
+            });
+        });
+        cx.run_until_parked();
+        let lighting = cx.read(|cx| AppState::try_read(cx).unwrap().lighting());
+        assert!(matches!(
+            lighting.bar.expect("bar zone").effect,
+            LightingEffect::Signature {
+                preset: Signature::Neon,
+                ..
+            }
+        ));
+
+        let slot_select = cx.read(|cx| effects.read(cx).slot_select.clone());
+        cx.update(|_, cx| {
+            slot_select.update(cx, |_, cx| {
+                cx.emit(SelectEvent::Confirm(Some(2u8)));
+            });
+        });
+        cx.run_until_parked();
+        let lighting = cx.read(|cx| AppState::try_read(cx).unwrap().lighting());
+        assert_eq!(lighting.bar, None);
+        assert_eq!(
+            lighting.effect,
+            LightingEffect::OnDevice(EffectSlot::try_new(2).unwrap())
+        );
+
+        let idle_select = cx.read(|cx| effects.read(cx).idle_select.clone());
+        let off_select = cx.read(|cx| effects.read(cx).off_select.clone());
+        cx.update(|_, cx| {
+            idle_select.update(cx, |_, cx| cx.emit(SelectEvent::Confirm(Some(300u16))));
+            off_select.update(cx, |_, cx| cx.emit(SelectEvent::Confirm(Some(600u16))));
+        });
+        cx.run_until_parked();
+        let lighting = cx.read(|cx| AppState::try_read(cx).unwrap().lighting());
+        assert_eq!(
+            lighting.power_saving,
+            Some(PowerSaving {
+                idle_seconds: 300,
+                off_seconds: 600,
+            })
+        );
+    }
+
+    #[gpui::test]
+    fn g512x_panel_stays_within_narrow_column_at_125_percent(cx: &mut TestAppContext) {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        let (_panel, _receiver, cx) = g512x_panel(cx);
+        let width = px(360.);
+        cx.update(|window, _| theme::apply_scale(window, UiScale::ExtraLarge));
+        cx.simulate_resize(size(width, px(900.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let control = cx
+            .debug_bounds("lighting-custom-color")
+            .expect("the custom-color control renders");
+        assert!(
+            control.right() <= width,
+            "{control:?} must wrap inside the {width:?} column"
+        );
+    }
+
+    #[gpui::test]
+    fn g512x_dropdown_labels_follow_live_locale_changes(cx: &mut TestAppContext) {
+        use gpui_kit::component::select::SelectItem as _;
+
+        use super::super::effects::{EffectOption, format_duration};
+
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        let (panel, _receiver, cx) = g512x_panel(cx);
+        let effects = cx.read(|cx| panel.read(cx).effects.clone());
+
+        rust_i18n::set_locale("en");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(format_duration(0).as_ref(), "Never");
+        assert_eq!(format_duration(60).as_ref(), "1 minute");
+        assert_eq!(format_duration(300).as_ref(), "5 minutes");
+        assert_eq!(format_duration(45).as_ref(), "45 s");
+        let en_effect = cx.read(|cx| {
+            effects
+                .read(cx)
+                .effect_select
+                .read(cx)
+                .selected_value()
+                .map(|&kind| EffectOption(kind).title().to_string())
+        });
+        assert_eq!(en_effect.as_deref(), Some("Fixed color"));
+
+        rust_i18n::set_locale("de");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(format_duration(0).as_ref(), "Nie");
+        assert_eq!(format_duration(60).as_ref(), "1 Minute");
+        assert_eq!(format_duration(300).as_ref(), "5 Minuten");
+        let de_effect = cx.read(|cx| {
+            effects
+                .read(cx)
+                .effect_select
+                .read(cx)
+                .selected_value()
+                .map(|&kind| EffectOption(kind).title().to_string())
+        });
+        assert_eq!(de_effect.as_deref(), Some("Feste Farbe"));
+
+        rust_i18n::set_locale("en");
     }
 }

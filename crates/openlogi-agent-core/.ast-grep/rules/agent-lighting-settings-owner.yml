@@ -1,0 +1,17 @@
+id: agent-lighting-settings-owner
+language: rust
+severity: error
+message: Use orchestrator::configured_lighting so reload and confirmation agree on the enabled device and link override.
+files:
+  - crates/openlogi-agent-core/**/*.rs
+  - crates/openlogi-agent/**/*.rs
+rule:
+  all:
+    - pattern: $DEVICE.effective_lighting($LINK)
+    - not:
+        inside:
+          kind: function_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^configured_lighting$'

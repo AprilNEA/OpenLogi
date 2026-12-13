@@ -550,6 +550,9 @@ impl Running {
             } => {
                 self.backlight_overlay.show(current_level, levels, visible);
             }
+            InventoryEvent::SwitchScanComplete(update) => {
+                self.orchestrator.lock().await.after_switch_scan(&update);
+            }
             InventoryEvent::LockKeyChanged(change) => {
                 self.orchestrator.lock().await.announce_lock_key(change);
             }
