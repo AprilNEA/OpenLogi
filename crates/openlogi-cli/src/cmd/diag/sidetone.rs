@@ -37,7 +37,9 @@ pub async fn run(args: SidetoneArgs) -> Result<()> {
         .await
         .context("set sidetone")?;
     println!("  confirmed: {applied}%");
-    if applied != requested {
+    // A headset with fewer steps than percent stores the nearest one, so only
+    // a level that did not move at all shows the write was not applied.
+    if applied == before && requested != before {
         bail!("sidetone write not applied: requested {requested}%, device confirms {applied}%");
     }
     println!("✓ sidetone set to {applied}%");

@@ -1,6 +1,7 @@
 //! Headset sidetone reads and writes: how much of a headset's microphone it
 //! plays back into its own earcups. Most headsets use HID++ `0x8300
-//! Sidetone`; the PRO X 2 LIGHTSPEED uses `0x0604 HeadsetAudioSidetone`.
+//! Sidetone`; Centurion headsets (the PRO X 2 and G522 LIGHTSPEED) use `0x0604
+//! HeadsetAudioSidetone`, each over its own raw range.
 //!
 //! The headset keeps the level across power cycles (measured on a G535), so
 //! nothing here is saved or written again on reconnect.
@@ -13,6 +14,7 @@ use hidpp::{
     feature::sidetone::SidetoneFeature, protocol::v20::Hidpp20Error,
 };
 use openlogi_core::hid::SidetoneLevel;
+use openlogi_device_registry::centurion::find_centurion_headset;
 use tracing::debug;
 
 use super::{
@@ -68,15 +70,20 @@ pub async fn set_sidetone_on(
     write(&control, index, level).await
 }
 
+/// The raw `0x0604` range of a headset that is not a known Centurion headset.
+const PERCENT_MAX: u8 = 100;
+
 /// The feature a headset sets its sidetone through.
 enum SidetoneControl {
     /// HID++ `0x8300 Sidetone`. A write echoes the level the headset applied.
     Sidetone(Arc<SidetoneFeature>),
     /// HID++ `0x0604 HeadsetAudioSidetone` at `version`, whose reply layout
-    /// depends on the version. A write does not echo the level.
+    /// depends on the version, over the raw levels `0..=max`. A write does not
+    /// echo the level.
     HeadsetAudio {
         feature: Arc<HeadsetAudioSidetoneFeature>,
         version: u8,
+        max: u8,
     },
 }
 
@@ -87,17 +94,32 @@ async fn read(control: &SidetoneControl) -> Result<SidetoneLevel, WriteError> {
             .get_sidetone_level()
             .await
             .map_err(|error| classify(error, operation, SidetoneFeature::ID))?,
-        SidetoneControl::HeadsetAudio { feature, version } => feature
-            .get_sidetone_level(*version)
-            .await
-            .map_err(|error| classify(error, operation, HeadsetAudioSidetoneFeature::ID))?,
+        SidetoneControl::HeadsetAudio {
+            feature,
+            version,
+            max,
+        } => {
+            let raw = feature
+                .get_sidetone_level(*version)
+                .await
+                .map_err(|error| classify(error, operation, HeadsetAudioSidetoneFeature::ID))?;
+            if raw > *max {
+                return Err(classify(
+                    Hidpp20Error::UnsupportedResponse,
+                    operation,
+                    HeadsetAudioSidetoneFeature::ID,
+                ));
+            }
+            raw_to_percent(raw, *max)
+        }
     };
     parse(raw, operation, control.feature_id())
 }
 
 /// On `0x8300` the confirmation is the write's own echo, not a fresh read: a
 /// G535 reads back the previous level for about 200 ms after a write. A
-/// `0x0604` write has no echo, so the acknowledged write confirms the level.
+/// `0x0604` write has no echo, so the acknowledged write confirms the level,
+/// as the headset's range stores it.
 async fn write(
     control: &SidetoneControl,
     index: u8,
@@ -112,12 +134,21 @@ async fn write(
                 .map_err(|error| classify(error, operation, SidetoneFeature::ID))?;
             parse(raw, operation, SidetoneFeature::ID)?
         }
-        SidetoneControl::HeadsetAudio { feature, version } => {
+        SidetoneControl::HeadsetAudio {
+            feature,
+            version,
+            max,
+        } => {
+            let raw = percent_to_raw(level.into_inner(), *max);
             feature
-                .set_sidetone_level(*version, level.into_inner())
+                .set_sidetone_level(*version, raw)
                 .await
                 .map_err(|error| classify(error, operation, HeadsetAudioSidetoneFeature::ID))?;
-            level
+            parse(
+                raw_to_percent(raw, *max),
+                operation,
+                HeadsetAudioSidetoneFeature::ID,
+            )?
         }
     };
     debug!(index, %level, %applied, "sidetone written");
@@ -131,6 +162,21 @@ impl SidetoneControl {
             Self::HeadsetAudio { .. } => HeadsetAudioSidetoneFeature::ID,
         }
     }
+}
+
+/// The nearest raw level in `0..=max` to `percent`.
+fn percent_to_raw(percent: u8, max: u8) -> u8 {
+    let raw = (u16::from(percent) * u16::from(max) + 50) / 100;
+    u8::try_from(raw).unwrap_or(max)
+}
+
+/// The nearest percentage to the raw level `raw` in `0..=max`.
+fn raw_to_percent(raw: u8, max: u8) -> u8 {
+    if max == 0 {
+        return 0;
+    }
+    let percent = (u16::from(raw) * 100 + u16::from(max) / 2) / u16::from(max);
+    u8::try_from(percent).unwrap_or(u8::MAX)
 }
 
 /// A level above 100 is not a reading; the checked type rejects it.
@@ -153,6 +199,8 @@ async fn open_sidetone_control(
     channel: &Arc<HidppChannel>,
     index: u8,
 ) -> Result<SidetoneControl, WriteError> {
+    let max = find_centurion_headset(channel.vendor_id, channel.product_id)
+        .map_or(PERCENT_MAX, |headset| headset.sidetone_max);
     let mut device = Device::new(Arc::clone(channel), index)
         .await
         .map_err(|_| WriteError::DeviceUnreachable { index })?;
@@ -160,7 +208,11 @@ async fn open_sidetone_control(
         Ok(feature) => Ok(SidetoneControl::Sidetone(feature)),
         Err(WriteError::FeatureUnsupported { .. }) => {
             match open_feature_with_version::<HeadsetAudioSidetoneFeature>(&mut device).await {
-                Ok((feature, version)) => Ok(SidetoneControl::HeadsetAudio { feature, version }),
+                Ok((feature, version)) => Ok(SidetoneControl::HeadsetAudio {
+                    feature,
+                    version,
+                    max,
+                }),
                 Err(WriteError::FeatureUnsupported { .. }) => Err(WriteError::FeatureUnsupported {
                     feature_hex: SidetoneFeature::ID,
                 }),

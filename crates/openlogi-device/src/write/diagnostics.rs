@@ -19,8 +19,10 @@ use hidpp::{
     protocol::v20::{self, ErrorType, Hidpp20Error},
 };
 
+use openlogi_device_registry::centurion::find_centurion_headset;
+
 use crate::backend::HidBackend;
-use crate::channel::route::{DeviceRoute, PRO_X_2_PRODUCT_ID};
+use crate::channel::route::DeviceRoute;
 use crate::reprog_controls::{self, CidFlags, CidInfo, ReprogControlsV4};
 use crate::write::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
 
@@ -414,9 +416,8 @@ pub(crate) async fn read_battery_raw_on_channel(
         Err(e) => return Err(e),
     }
 
-    // Only the PRO X 2 is known to carry Centurion `0x0104`, so other devices
-    // skip the lookup.
-    if channel.product_id == PRO_X_2_PRODUCT_ID {
+    // Only Centurion headsets carry `0x0104`, so other devices skip the lookup.
+    if find_centurion_headset(channel.vendor_id, channel.product_id).is_some() {
         match open_feature::<CenturionBatterySocFeature>(&mut device).await {
             Ok(feature) => {
                 let info = feature

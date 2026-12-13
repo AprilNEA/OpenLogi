@@ -26,6 +26,10 @@ use super::windows_hid::{NativeHidWriter, ReportLengths};
 
 #[cfg(target_os = "windows")]
 use super::HID_BACKEND;
+#[cfg(target_os = "windows")]
+use super::centurion;
+#[cfg(target_os = "windows")]
+use openlogi_device_registry::centurion::find_centurion_headset;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReportEndpoint {
@@ -317,8 +321,8 @@ pub(super) struct WindowsHidppChannel {
     /// fires for a cabled device whose receiver keeps the HID node enumerated.
     connected: AtomicBool,
     device_io: DeviceIoGate,
-    /// The PRO X 2 receiver's bridge, used only for `046d:0af7`.
-    centurion: super::CenturionBridge,
+    /// The bridge state of a Centurion headset receiver; unused otherwise.
+    centurion: centurion::CenturionBridge,
 }
 
 #[cfg(target_os = "windows")]
@@ -373,7 +377,7 @@ impl WindowsHidppChannel {
             read_turn: AtomicUsize::new(0),
             connected: AtomicBool::new(true),
             device_io,
-            centurion: super::CenturionBridge::default(),
+            centurion: centurion::CenturionBridge::default(),
         })
     }
 
@@ -548,9 +552,8 @@ impl RawHidChannel for WindowsHidppChannel {
     async fn write_report(&self, src: &[u8]) -> Result<usize, Box<dyn Error + Send + Sync>> {
         self.device_io.ensure_allowed()?;
 
-        if self.info.product_id == 0x0af7 {
-            let frame = self.centurion.frame(src)?;
-
+        if let Some(headset) = find_centurion_headset(self.info.vendor_id, self.info.product_id) {
+            let frame = self.centurion.wrap(headset, src)?;
             let result = self.long.writer.write_report(&frame).await;
             if let Err(error) = &result
                 && is_permanent_disconnect(error.as_ref())
@@ -575,11 +578,11 @@ impl RawHidChannel for WindowsHidppChannel {
     }
 
     async fn read_report(&self, buf: &mut [u8]) -> Result<usize, Box<dyn Error + Send + Sync>> {
-        // The PRO X 2 LIGHTSPEED answers only on its long collection, in
+        // A Centurion receiver answers only on its long collection, in
         // Centurion frames.
-        if self.info.product_id == 0x0af7 {
+        if let Some(headset) = find_centurion_headset(self.info.vendor_id, self.info.product_id) {
             let mut reader = self.long.reader.lock().await;
-            let mut frame = [0_u8; 64];
+            let mut frame = [0_u8; centurion::FRAME_LEN];
             loop {
                 let len = match reader.read_input_report(&mut frame).await {
                     Ok(len) => len,
@@ -588,30 +591,9 @@ impl RawHidChannel for WindowsHidppChannel {
                     }
                     Err(error) => return Err(error.into()),
                 };
-                if len < 3 || frame[0] != 0x51 || buf.len() < 2 {
-                    continue;
+                if let Some(n) = self.centurion.unwrap(headset, &frame[..len], buf) {
+                    return Ok(n);
                 }
-                let payload_len = usize::from(frame[1])
-                    .saturating_sub(1)
-                    .min(len.saturating_sub(3))
-                    .min(61);
-                let payload = &frame[3..3 + payload_len];
-                if payload.first() == Some(&0x03)
-                    && payload
-                        .get(1)
-                        .is_some_and(|function| (function >> 4) == 0x01 && (function & 0x0f) != 0)
-                {
-                    continue;
-                }
-                let bridged =
-                    payload.len() >= 7 && payload[0] == 0x03 && (payload[1] & 0xf0) == 0x10;
-                let hidpp_payload = if bridged { &payload[5..] } else { payload };
-                let copy_len = hidpp_payload.len().min(buf.len().saturating_sub(2));
-                buf[0] = hidpp::channel::LONG_REPORT_ID;
-                buf[1] = 0xff;
-                buf[2..2 + copy_len].copy_from_slice(&hidpp_payload[..copy_len]);
-                buf[2 + copy_len..].fill(0);
-                return Ok(self.centurion.normalize(buf, bridged));
             }
         }
         // Every scratch buffer in `read_first` is sized like `buf`, which the

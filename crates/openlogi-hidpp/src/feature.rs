@@ -19,6 +19,7 @@ pub mod battery_status;
 pub mod battery_voltage;
 pub mod brightness_control;
 pub mod centurion_battery_soc;
+pub mod centurion_bridge;
 pub mod change_host;
 pub mod color_led_effects;
 pub mod crown;

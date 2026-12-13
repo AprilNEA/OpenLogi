@@ -8,13 +8,14 @@ use hidpp::channel::HidppChannel;
 use openlogi_core::device::{
     DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports, PairedDevice, ReceiverInfo,
 };
+use openlogi_device_registry::centurion::{CenturionHeadsetDescriptor, find_centurion_headset};
 use tracing::debug;
 
 use super::{NodeProbe, PassContext, ProbeVerdict};
 use crate::backend::NodeInfo;
-use crate::channel::route::{DIRECT_DEVICE_INDEX, PRO_X_2_PRODUCT_ID};
+use crate::channel::route::DIRECT_DEVICE_INDEX;
 use crate::inventory::cache::{CacheKey, CacheOutcome, ProbeTarget, probe_or_reuse, seen};
-use crate::inventory::features::{ProbedFeatures, Refresh};
+use crate::inventory::features::{ProbedFeatures, Refresh, centurion_headset_linked};
 use crate::inventory::mappings::{
     direct_identity_kind, normalize_serial_number, resolve_device_kind, unit_id_is_physical,
 };
@@ -148,9 +149,15 @@ pub(super) async fn probe_direct(
     // whose headset is off.
     let is_peripheral =
         probe.battery.is_some() || probe.unlinked || caps.buttons || caps.pointer || caps.lighting;
-    if info.product_id == PRO_X_2_PRODUCT_ID {
+    if let Some(headset) = find_centurion_headset(info.vendor_id, info.product_id) {
+        let mut probe = probe;
+        // A headset that is off or in Bluetooth mode leaves the probe
+        // unanswered; the receiver can still say that is why.
+        if !walk_succeeded && centurion_headset_linked(&channel).await == Some(false) {
+            probe.unlinked = true;
+        }
         let settings_revision = pass.settings_revision(DIRECT_DEVICE_INDEX);
-        return assemble_centurion_headset_probe(info, probe, outcome, settings_revision);
+        return assemble_centurion_headset_probe(headset, info, probe, outcome, settings_revision);
     }
     // A walk that never completed says nothing about what this node is: the
     // discriminator below would read "no battery, no config feature" off an
@@ -247,10 +254,11 @@ fn failed_probe(info: &NodeInfo) -> NodeProbe {
 }
 
 /// Assemble the inventory of a headset reached through Centurion bridging,
-/// such as the PRO X 2 LIGHTSPEED. The model falls back to the product ID
+/// such as the PRO X 2 or G522 LIGHTSPEED. The model falls back to the product ID
 /// when the probe read none; a model identifier is not a physical identity,
 /// so the unit ID stays zero.
 fn assemble_centurion_headset_probe(
+    headset: &CenturionHeadsetDescriptor,
     info: &NodeInfo,
     probe: ProbedFeatures,
     outcome: CacheOutcome,
@@ -262,14 +270,14 @@ fn assemble_centurion_headset_probe(
     let answered = probe.refresh == Refresh::Answered && (capabilities.is_some() || probe.unlinked);
     let inventory = DeviceInventory {
         receiver: ReceiverInfo {
-            name: "PRO X 2 LIGHTSPEED Wireless Gaming Headset".to_string(),
+            name: headset.name.to_string(),
             vendor_id: info.vendor_id,
             product_id: info.product_id,
             unique_id: None,
         },
         paired: vec![PairedDevice {
             slot: DIRECT_DEVICE_INDEX,
-            codename: Some("PRO X 2 LIGHTSPEED".to_string()),
+            codename: Some(headset.codename.to_string()),
             wpid: None,
             kind: DeviceKind::Headset,
             // The receiver is present; whether the headset answers is the
@@ -286,7 +294,7 @@ fn assemble_centurion_headset_probe(
                     btle: false,
                     bluetooth: false,
                 },
-                model_ids: [PRO_X_2_PRODUCT_ID, 0, 0],
+                model_ids: [headset.product_id, 0, 0],
                 extended_model_id: 0,
             })),
             capabilities,
@@ -499,11 +507,15 @@ mod tests {
         );
     }
 
+    fn pro_x_2() -> &'static CenturionHeadsetDescriptor {
+        find_centurion_headset(0x046d, 0x0af7).expect("PRO X 2")
+    }
+
     fn centurion_info() -> NodeInfo {
         NodeInfo {
             id: NodeId::from("centurion-test".to_string()),
             vendor_id: 0x046d,
-            product_id: PRO_X_2_PRODUCT_ID,
+            product_id: 0x0af7,
             usage_page: 0xffa0,
             usage_id: 1,
             name: "PRO X 2".into(),
@@ -522,7 +534,7 @@ mod tests {
             ..ProbedFeatures::default()
         };
         let result =
-            assemble_centurion_headset_probe(&centurion_info(), probe, CacheOutcome::Unkeyed, 0);
+            assemble_centurion_headset_probe(pro_x_2(), &centurion_info(), probe, CacheOutcome::Unkeyed, 0);
         assert_eq!(result.verdict, ProbeVerdict::Healthy { complete: true });
         let model = result
             .inventory
@@ -532,7 +544,7 @@ mod tests {
             .model_info
             .unwrap();
         assert_eq!(model.unit_id, [0; 4]);
-        assert_eq!(model.model_ids, [PRO_X_2_PRODUCT_ID, 0, 0]);
+        assert_eq!(model.model_ids, [0x0af7, 0, 0]);
 
         // A probe that never read the feature table fails, but keeps the
         // model the device did report.
@@ -545,7 +557,7 @@ mod tests {
             ..ProbedFeatures::default()
         };
         let result =
-            assemble_centurion_headset_probe(&centurion_info(), probe, CacheOutcome::Unkeyed, 0);
+            assemble_centurion_headset_probe(pro_x_2(), &centurion_info(), probe, CacheOutcome::Unkeyed, 0);
         assert_eq!(result.verdict, ProbeVerdict::Failed);
         assert_eq!(
             result.inventory.unwrap().paired[0].model_info,
@@ -563,7 +575,7 @@ mod tests {
             ..ProbedFeatures::default()
         };
         let result =
-            assemble_centurion_headset_probe(&centurion_info(), probe, CacheOutcome::Unkeyed, 0);
+            assemble_centurion_headset_probe(pro_x_2(), &centurion_info(), probe, CacheOutcome::Unkeyed, 0);
         assert_eq!(result.verdict, ProbeVerdict::Healthy { complete: true });
         let headset = result.inventory.unwrap().paired.remove(0);
         assert!(!headset.online);

@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 #[cfg(not(target_os = "windows"))]
 use std::error::Error;
 use std::ops::RangeInclusive;
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, PoisonError};
 
 #[cfg(not(target_os = "windows"))]
@@ -32,6 +32,9 @@ use openlogi_device::backend::{BackendError, NodeId, NodeInfo};
 use openlogi_device::host_lock;
 use openlogi_device::write::matches_litra;
 use openlogi_device::{DeviceIoGate, DeviceIoSignal, device_io_channel};
+use openlogi_device_registry::centurion::{
+    CENTURION_USAGE_ID, CENTURION_USAGE_PAGE, find_centurion_headset,
+};
 
 /// Collapses `async-hid`'s error taxonomy into the backend-agnostic
 /// [`BackendError`] every caller above this module sees.
@@ -222,6 +225,7 @@ impl Drop for SwIdLease {
 /// the condition is per-host, not per-open.
 static SW_ID_LOCK_FALLBACK_REPORTED: AtomicBool = AtomicBool::new(false);
 
+mod centurion;
 mod hotplug;
 mod native;
 pub(crate) use native::{native_backend, recording_backend};
@@ -250,8 +254,9 @@ use windows::normalize_collection_path;
 /// - `0xFF43 / 0x0602` — wired G-series gaming keyboards (e.g. the G513): a
 ///   distinct vendor collection on the same `0xFF43` page. Carries both report
 ///   widths, so it is not long-only.
-/// - `0xFFA0 / 0x0001` — the PRO X 2 LIGHTSPEED receiver (`046d:0af7`). A
-///   long-only vendor collection that carries HID++ in Centurion frames.
+/// - `0xFFA0 / 0x0001` — Centurion headset receivers (the PRO X 2 and G522
+///   LIGHTSPEED). A long-only vendor collection that carries HID++ in
+///   Centurion frames.
 ///
 /// `long_only` marks a transport that exposes *only* the long report — no
 /// short-report (`0x10`) collection — so short HID++ requests must be
@@ -277,167 +282,9 @@ const HIDPP_LONG_COLLECTIONS: [(u16, u16, bool); 5] = [
     // collections 0x1a08 and 0x1a10, which `windows::WindowsHidppChannel`
     // pairs by usage (#2281).
     (0xff43, 0x1a02, false),
-    // PRO X 2 LIGHTSPEED receiver: HID++ wrapped in Centurion frames.
-    (0xffa0, 0x0001, true),
+    // Centurion headset receivers: HID++ wrapped in Centurion frames.
+    (CENTURION_USAGE_PAGE, CENTURION_USAGE_ID, true),
 ];
-
-/// Wrap a HID++ long report in the Centurion frame the PRO X 2 LIGHTSPEED
-/// receiver (`046d:0af7`) accepts on its `0xFFA0` collection.
-///
-/// Every request goes through the receiver's bridge (feature index `0x03`,
-/// function 1) to the headset, the device OpenLogi addresses. That includes
-/// the headset's root (`0x00`) and FeatureSet: a root lookup sent to the
-/// receiver itself reaches the receiver's own feature table, which has no
-/// headset features and answers `LogitechInternal` (measured on a PRO X 2).
-pub(crate) fn centurion_frame(
-    src: &[u8],
-) -> Result<[u8; 64], Box<dyn std::error::Error + Send + Sync>> {
-    let mut frame = [0_u8; 64];
-    let payload = src.get(2..).unwrap_or_default();
-    let feature_index = payload.first().copied().unwrap_or_default();
-    let function = payload.get(1).copied().unwrap_or_default();
-    let params = payload.get(2..).unwrap_or_default();
-    // The bridged message: an empty byte, the feature index, the function,
-    // then the parameters.
-    let sub_length = 3 + params.len();
-    let frame_length = 5 + sub_length;
-    if frame_length > 63 {
-        return Err("Centurion frame exceeds report size".into());
-    }
-    frame[0] = 0x51;
-    frame[1] = u8::try_from(frame_length)?;
-    frame[3] = 0x03;
-    frame[4] = 0x1d;
-    frame[5] = u8::try_from(sub_length >> 8)? & 0x0f;
-    frame[6] = u8::try_from(sub_length & 0xff)?;
-    frame[8] = feature_index;
-    frame[9] = function;
-    frame[10..10 + params.len()].copy_from_slice(params);
-    Ok(frame)
-}
-
-/// The Centurion bridge to the PRO X 2 LIGHTSPEED headset: frames each
-/// request with [`centurion_frame`] and turns each reply back into HID++.
-///
-/// It remembers the last request it bridged, because the receiver answers a
-/// request it could not deliver (the headset is off) with an error from the
-/// bridge itself that does not say which request failed.
-#[derive(Debug, Default)]
-pub(crate) struct CenturionBridge {
-    /// The feature index and function byte of the last bridged request.
-    pending: AtomicU16,
-}
-
-impl CenturionBridge {
-    /// Frame `src` for the receiver and remember it as the pending request.
-    pub(crate) fn frame(
-        &self,
-        src: &[u8],
-    ) -> Result<[u8; 64], Box<dyn std::error::Error + Send + Sync>> {
-        let frame = centurion_frame(src)?;
-        self.pending
-            .store(u16::from_be_bytes([frame[8], frame[9]]), Ordering::Relaxed);
-        Ok(frame)
-    }
-
-    /// Turn a reply in `buf` into HID++ and return its report length.
-    /// `bridged` says whether the reply came back through the bridge, so
-    /// `buf` holds the headset's unwrapped answer, or from the receiver itself.
-    ///
-    /// A receiver error naming the bridge (measured: `FF 03 1D 0B` while the
-    /// headset is off) says the pending request never reached the headset,
-    /// without naming it. It is answered for the pending request in the form
-    /// that request recognises:
-    ///
-    /// - the protocol ping (root, function 1) gets the HID++ 1.0 resource
-    ///   error a receiver gives for a paired device it cannot reach;
-    /// - any other request gets HID++ 2.0 `LogitechInternal`, which headset
-    ///   dongles answer for a headset that is off (see `AdcMeasurement`).
-    ///
-    /// Either way it fails at once instead of waiting out its timeout. With
-    /// requests overlapping, the error goes to the latest one.
-    pub(crate) fn normalize(&self, buf: &mut [u8], bridged: bool) -> usize {
-        const BRIDGE_INDEX: u8 = 0x03;
-        const BRIDGE_SEND: u8 = 0x1d;
-        const HIDPP20_ERROR: u8 = 0xff;
-        const HIDPP10_ERROR: u8 = hidpp::protocol::v10::MessageType::Error as u8;
-        const RESOURCE_ERROR: u8 = hidpp::protocol::v10::ErrorType::ResourceError as u8;
-        const LOGITECH_INTERNAL: u8 = hidpp::protocol::v20::ErrorType::LogitechInternal as u8;
-        if bridged {
-            normalize_centurion_reply(buf);
-            return hidpp::channel::LONG_REPORT_LENGTH;
-        }
-        if let [_, _, HIDPP20_ERROR, BRIDGE_INDEX, BRIDGE_SEND, ..] = buf
-            && buf.len() >= hidpp::channel::SHORT_REPORT_LENGTH
-        {
-            let [index, function] = self.pending.load(Ordering::Relaxed).to_be_bytes();
-            let is_ping = index == 0x00 && function >> 4 == 1;
-            if !is_ping && buf.len() >= hidpp::channel::LONG_REPORT_LENGTH {
-                buf[2..6].copy_from_slice(&[HIDPP20_ERROR, index, function, LOGITECH_INTERNAL]);
-                buf[6..].fill(0);
-                return hidpp::channel::LONG_REPORT_LENGTH;
-            }
-            buf[..7].copy_from_slice(&[
-                hidpp::channel::SHORT_REPORT_ID,
-                0xff,
-                HIDPP10_ERROR,
-                index,
-                function,
-                RESOURCE_ERROR,
-                0x00,
-            ]);
-            buf[7..].fill(0);
-            return hidpp::channel::SHORT_REPORT_LENGTH;
-        }
-        hidpp::channel::LONG_REPORT_LENGTH
-    }
-}
-
-/// Rewrite the PRO X 2 headset's Centurion dialect of the root and
-/// FeatureSet replies into HID++ 2.0, in a report [`centurion_frame`]'s reply
-/// was unwrapped into (`[report id, device index, feature index, function,
-/// params..]`). All three differences were reverse-engineered from one PRO X
-/// 2 LIGHTSPEED; no spec covers them. The `0x05` rewrite also turns a genuine
-/// internal error on a root lookup into "feature absent".
-///
-/// - Root `getFeature` (`0x00`, function 0) for an absent feature ID answers
-///   error `0x05` (`LogitechInternal`) instead of feature index 0. Left as
-///   is, every probe for an optional feature reads as a hard failure.
-/// - FeatureSet (measured at index 1 on one PRO X 2) `getCount` (function 0)
-///   counts the root too, one more than HID++ 2.0, whose count excludes it.
-/// - FeatureSet `getFeatureId` (function 1) answers with an entry count and
-///   then every entry from the requested index on, four bytes each, where
-///   HID++ 2.0 answers with the requested entry alone.
-pub(crate) fn normalize_centurion_reply(buf: &mut [u8]) {
-    const ERROR_FEATURE: u8 = 0xff;
-    const LOGITECH_INTERNAL: u8 = hidpp::protocol::v20::ErrorType::LogitechInternal as u8;
-    const FEATURE_SET_INDEX: u8 = 0x01;
-    match buf {
-        [
-            _,
-            _,
-            ERROR_FEATURE,
-            0x00,
-            function,
-            LOGITECH_INTERNAL,
-            rest @ ..,
-        ] if *function >> 4 == 0 => {
-            let function = *function;
-            rest.fill(0);
-            buf[2..6].copy_from_slice(&[0x00, function, 0x00, 0x00]);
-        }
-        [_, _, FEATURE_SET_INDEX, function, count, ..] if *function >> 4 == 0 => {
-            *count = count.saturating_sub(1);
-        }
-        [_, _, FEATURE_SET_INDEX, function, params @ ..]
-            if *function >> 4 == 1 && params.len() > 4 =>
-        {
-            params.copy_within(1..5, 0);
-            params[4..].fill(0);
-        }
-        _ => {}
-    }
-}
 
 /// Whether `(usage_page, usage_id)` is one of the HID++ long-report collections.
 fn is_hidpp_long_collection(usage_page: u16, usage_id: u16) -> bool {
@@ -555,9 +402,9 @@ fn is_hidpp_candidate(
     usage_id: u16,
     receiver_child: bool,
 ) -> bool {
-    if vendor_id == LOGITECH_VENDOR_ID && product_id == 0x0af7 {
-        // PRO X 2 LIGHTSPEED uses FFA0/0001 for Centurion HID++
-        return usage_page == 0xffa0 && usage_id == 0x0001;
+    if find_centurion_headset(vendor_id, product_id).is_some() {
+        // Only the Centurion collection carries HID++ on these receivers.
+        return usage_page == CENTURION_USAGE_PAGE && usage_id == CENTURION_USAGE_ID;
     }
 
     vendor_id == LOGITECH_VENDOR_ID
@@ -892,8 +739,8 @@ pub(crate) struct AsyncHidChannel {
     /// peripheral on macOS). Reported via `supports_short_long_hidpp` so the
     /// `hidpp` channel up-converts outgoing short messages to long.
     long_only: bool,
-    /// The PRO X 2 receiver's bridge, used only for `046d:0af7`.
-    centurion: CenturionBridge,
+    /// The bridge state of a Centurion headset receiver; unused otherwise.
+    centurion: centurion::CenturionBridge,
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -912,7 +759,7 @@ impl AsyncHidChannel {
             connected: AtomicBool::new(true),
             device_io,
             long_only,
-            centurion: CenturionBridge::default(),
+            centurion: centurion::CenturionBridge::default(),
         }
     }
 
@@ -938,20 +785,18 @@ impl RawHidChannel for AsyncHidChannel {
         self.device_io.ensure_allowed()?;
         let mut w = self.writer.lock().await;
         self.device_io.ensure_allowed()?;
-        if self.info.product_id == 0x0af7 {
-            let frame = self.centurion.frame(src)?;
-            return match w.write_output_report(&frame).await {
-                Ok(()) => Ok(src.len()),
-                Err(error) => {
-                    if matches!(error, async_hid::HidError::Disconnected) {
-                        self.mark_disconnected();
-                    }
-                    Err(error.into())
-                }
-            };
-        }
+        // The caller wrote its HID++ report, whatever the wire frame's size.
+        let written = src.len();
+        let framed;
+        let src = match find_centurion_headset(self.info.vendor_id, self.info.product_id) {
+            Some(headset) => {
+                framed = self.centurion.wrap(headset, src)?;
+                &framed[..]
+            }
+            None => src,
+        };
         match w.write_output_report(src).await {
-            Ok(()) => Ok(src.len()),
+            Ok(()) => Ok(written),
             Err(e) => {
                 if matches!(e, async_hid::HidError::Disconnected) {
                     self.mark_disconnected();
@@ -964,40 +809,17 @@ impl RawHidChannel for AsyncHidChannel {
     async fn read_report(&self, buf: &mut [u8]) -> Result<usize, Box<dyn Error + Send + Sync>> {
         let result = 'read: {
             let mut r = self.reader.lock().await;
-            if self.info.product_id == 0x0af7 {
-                let mut frame = [0_u8; 64];
+            if let Some(headset) = find_centurion_headset(self.info.vendor_id, self.info.product_id)
+            {
+                let mut frame = [0_u8; centurion::FRAME_LEN];
                 loop {
                     let len = match r.read_input_report(&mut frame).await {
                         Ok(len) => len,
                         Err(error) => break 'read Err(error),
                     };
-                    if len < 3 || frame[0] != 0x51 {
-                        continue;
+                    if let Some(n) = self.centurion.unwrap(headset, &frame[..len], buf) {
+                        break 'read Ok(n);
                     }
-                    let payload_len = usize::from(frame[1])
-                        .saturating_sub(1)
-                        .min(len.saturating_sub(3))
-                        .min(61);
-                    let payload = &frame[3..3 + payload_len];
-                    if payload.first() == Some(&0x03)
-                        && payload.get(1).is_some_and(|function| {
-                            (function >> 4) == 0x01 && (function & 0x0f) != 0
-                        })
-                    {
-                        continue;
-                    }
-                    let bridged =
-                        payload.len() >= 7 && payload[0] == 0x03 && (payload[1] & 0xf0) == 0x10;
-                    let hidpp_payload = if bridged { &payload[5..] } else { payload };
-                    let copy_len = hidpp_payload.len().min(buf.len().saturating_sub(2));
-                    if buf.len() < 2 {
-                        return Err("HID++ destination buffer too small".into());
-                    }
-                    buf[0] = hidpp::channel::LONG_REPORT_ID;
-                    buf[1] = 0xff;
-                    buf[2..2 + copy_len].copy_from_slice(&hidpp_payload[..copy_len]);
-                    buf[2 + copy_len..].fill(0);
-                    return Ok(self.centurion.normalize(buf, bridged));
                 }
             }
             r.read_input_report(buf).await

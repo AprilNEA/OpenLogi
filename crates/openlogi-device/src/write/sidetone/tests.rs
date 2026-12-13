@@ -186,3 +186,75 @@ async fn a_headset_without_0x8300_uses_0x0604() {
     assert_eq!(*stored.lock().unwrap(), 25);
     assert_eq!(get_sidetone_on(&shared).await.unwrap(), level(25));
 }
+
+/// The G522's `0x0604` index and version, as its root reports them.
+const G522_SIDETONE_INDEX: u8 = 0x0d;
+const G522_SIDETONE_VERSION: u8 = 2;
+
+/// A G522 as measured: `0x0604` at version 2 stores ten steps. A read answers
+/// `[mic_count, mic_id, reserved, step]`; a write carries
+/// `[mic_id, 0xff, step]` with no echo.
+fn g522_respond(step: &Mutex<u8>, request: &[u8]) -> Option<Vec<u8>> {
+    if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
+        return None;
+    }
+    let function = request[3] >> 4;
+    let mut payload = [0u8; 16];
+    match (request[2], function) {
+        (0x00, 0x01) => payload[..2].copy_from_slice(&[1, 1]),
+        (0x00, 0x00) => {
+            if u16::from_be_bytes([request[4], request[5]]) == 0x0604 {
+                payload[0] = G522_SIDETONE_INDEX;
+                payload[2] = G522_SIDETONE_VERSION;
+            }
+        }
+        (G522_SIDETONE_INDEX, 0x00) => {
+            payload[..4].copy_from_slice(&[1, 1, 0, *step.lock().expect("step lock")]);
+        }
+        (G522_SIDETONE_INDEX, 0x01) => {
+            assert_eq!(request[4..6], [0x01, 0xff], "mic 1, reserved byte");
+            *step.lock().expect("step lock") = request[6];
+        }
+        _ => return None,
+    }
+    let mut response = vec![0u8; 20];
+    response[0] = 0x11;
+    response[1..4].copy_from_slice(&request[1..4]);
+    response[4..].copy_from_slice(&payload);
+    Some(response)
+}
+
+#[tokio::test]
+async fn a_g522_maps_its_ten_steps_onto_percent() {
+    let stored = Arc::new(Mutex::new(9u8));
+    let responder = Arc::clone(&stored);
+    let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+        g522_respond(&responder, request)
+    });
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b18,
+    };
+    let shared = SharedChannel::new(scripted_channel(raw.presenting_as(0x0b18)).await, route);
+
+    assert_eq!(get_sidetone_on(&shared).await.unwrap(), level(100));
+    assert_eq!(
+        set_sidetone_on(&shared, level(50)).await.unwrap(),
+        level(56),
+        "50 % stores step 5, which is 56 %"
+    );
+    assert_eq!(*stored.lock().unwrap(), 5);
+    assert_eq!(set_sidetone_on(&shared, level(0)).await.unwrap(), level(0));
+    assert_eq!(*stored.lock().unwrap(), 0);
+}
+
+#[test]
+fn percent_and_raw_levels_round_to_the_nearest_step() {
+    assert_eq!(percent_to_raw(100, 9), 9);
+    assert_eq!(percent_to_raw(5, 9), 0);
+    assert_eq!(percent_to_raw(6, 9), 1);
+    assert_eq!(raw_to_percent(9, 9), 100);
+    assert_eq!(raw_to_percent(1, 9), 11);
+    assert_eq!(percent_to_raw(42, 100), 42);
+    assert_eq!(raw_to_percent(42, 100), 42);
+}

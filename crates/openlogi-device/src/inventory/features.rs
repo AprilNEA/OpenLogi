@@ -11,6 +11,7 @@ use hidpp::{
         battery_status::BatteryStatusFeature,
         battery_voltage::BatteryVoltageFeature,
         centurion_battery_soc::{CenturionBatterySocFeature, CenturionChargingStatus},
+        centurion_bridge::CenturionBridgeFeature,
         device_information::{DeviceInformationFeature, DeviceTransport},
         device_type_and_name::DeviceTypeAndNameFeature,
         disable_keys::DisableKeysFeature,
@@ -28,6 +29,9 @@ use hidpp::{
 };
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, Capabilities, DeviceKind, DeviceModelInfo, DeviceTransports,
+};
+use openlogi_device_registry::centurion::{
+    CENTURION_BRIDGE_INDEX, CENTURION_RECEIVER_INDEX, find_centurion_headset,
 };
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
@@ -281,16 +285,24 @@ pub(super) async fn read_battery(
             .map(charge_register_battery_info),
         BatteryProbe::Centurion(feature_index) => {
             let feature = CenturionBatterySocFeature::new(Arc::clone(channel), slot, feature_index);
-            match feature.get_battery_info().await {
-                // The receiver answers this for a headset that is off, as
-                // headset dongles do for `0x1F20` (see `AdcMeasurement`).
+            let info = match feature.get_battery_info().await {
+                Ok(info) => info,
+                // The PRO X 2's receiver answers this for a headset that is
+                // off, as headset dongles do for `0x1F20` (see
+                // `AdcMeasurement`).
                 Err(Hidpp20Error::Feature(ErrorType::LogitechInternal)) => {
                     return BatteryRead::Unlinked;
                 }
-                reading => reading,
-            }
-            .ok()
-            .map(|info| BatteryInfo {
+                // The G522's receiver acknowledges a request for an absent
+                // headset and never answers it, so ask the receiver which it is.
+                Err(_) => {
+                    return match centurion_headset_linked(channel).await {
+                        Some(false) => BatteryRead::Unlinked,
+                        _ => BatteryRead::Unavailable,
+                    };
+                }
+            };
+            Some(info).map(|info| BatteryInfo {
                 percentage: Some(info.percentage),
                 level: legacy_battery_level_from_percentage(info.percentage),
                 status: match info.status {
@@ -658,6 +670,24 @@ async fn probe_hidpp20(
         battery_probe,
         event_features,
     )
+}
+
+/// Whether a Centurion receiver reaches its headset; `None` when the channel
+/// is not a Centurion receiver or the receiver did not answer.
+pub(super) async fn centurion_headset_linked(channel: &Arc<HidppChannel>) -> Option<bool> {
+    find_centurion_headset(channel.vendor_id, channel.product_id)?;
+    let bridge = CenturionBridgeFeature::new(
+        Arc::clone(channel),
+        CENTURION_RECEIVER_INDEX,
+        CENTURION_BRIDGE_INDEX,
+    );
+    match bridge.linked_headsets().await {
+        Ok(count) => Some(count > 0),
+        Err(e) => {
+            debug!(error = ?e, "Centurion bridge status read failed");
+            None
+        }
+    }
 }
 
 /// Probe a HID++ 1.0 device. With no feature table there are no capabilities
@@ -1771,6 +1801,36 @@ mod tests {
         // Neither is a busy device.
         assert_eq!(
             adc_battery([0x08, 0, 0], true).await,
+            BatteryRead::Unavailable
+        );
+    }
+
+    /// Reads the battery of a scripted G522 whose headset never answers, while
+    /// its receiver reports `linked` headsets behind the bridge.
+    async fn centurion_battery_without_an_answer(linked: u8) -> BatteryRead {
+        let (raw, _) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+            // Only the receiver's bridge status answers.
+            if (request[1], request[2], request[3] >> 4) != (0x00, 0x03, 0) {
+                return None;
+            }
+            let mut response = vec![0; 20];
+            response[..4].copy_from_slice(&request[..4]);
+            response[0] = 0x11;
+            response[4..9].copy_from_slice(&[0x03, 0xe8, 0x00, linked, 0x01]);
+            Some(response)
+        });
+        let channel = scripted_channel(raw.presenting_as(0x0b18)).await;
+        read_battery(&channel, 0xff, BatteryProbe::Centurion(5), None).await
+    }
+
+    #[tokio::test]
+    async fn centurion_battery_asks_the_receiver_why_the_headset_is_silent() {
+        assert_eq!(
+            centurion_battery_without_an_answer(0).await,
+            BatteryRead::Unlinked
+        );
+        assert_eq!(
+            centurion_battery_without_an_answer(1).await,
             BatteryRead::Unavailable
         );
     }
