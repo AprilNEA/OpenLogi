@@ -1,11 +1,15 @@
 //! The virtual gamepad as a uinput device.
 //!
-//! Laid out as the `xpad` driver lays out an Xbox controller: the face,
-//! shoulder, center and stick buttons as keys, the triggers as `ABS_Z` and
-//! `ABS_RZ`, the D-pad as the `ABS_HAT0` hat, and two sticks that rest
-//! centered. SDL, Steam and the browsers' Linux gamepad backends map that
-//! layout without a database entry, and udev tags it as a joystick the
-//! seat's user may open.
+//! Laid out as the `xpad` driver lays out a wired Xbox 360 controller, and
+//! carrying that controller's USB vendor and product IDs: the face,
+//! shoulder, center and stick buttons as keys (with a Guide button nothing
+//! presses), the triggers as `ABS_Z` and `ABS_RZ`, the D-pad as the
+//! `ABS_HAT0` hat, and two sticks that rest centered. Browsers and SDL pick
+//! their gamepad mapping by those IDs, so with them a page reads the
+//! buttons in the W3C standard order; the macOS pad borrows a DualShock 4's
+//! IDs for the same reason. udev tags the device as a joystick the seat's
+//! user may open, and its name stays OpenLogi's, which is how the input hook
+//! knows to leave it alone.
 //!
 //! The device advertises `FF_RUMBLE`. A game uploads a rumble effect and
 //! plays it; the kernel hands both to this process as uinput requests,
@@ -29,6 +33,10 @@ use openlogi_core::binding::GamepadButton;
 
 use super::{Buttons, Rumble, RumbleSink, SendError, Sink};
 use crate::uinput::{self, Device};
+
+/// The wired Xbox 360 controller's USB identity: Microsoft's vendor ID, the
+/// controller's product ID, and the device version `xpad` reports for it.
+const XBOX_360: (u16, u16, u16) = (0x045e, 0x028e, 0x0110);
 
 /// Rumble effects a game may have uploaded at once.
 const MAX_EFFECTS: u16 = 16;
@@ -218,14 +226,23 @@ fn lock(device: &Mutex<VirtualDevice>) -> MutexGuard<'_, VirtualDevice> {
 }
 
 fn build() -> io::Result<VirtualDevice> {
-    let keys: AttributeSet<KeyCode> = GamepadButton::ALL.iter().copied().filter_map(key).collect();
+    let mut keys: AttributeSet<KeyCode> =
+        GamepadButton::ALL.iter().copied().filter_map(key).collect();
+    // `xpad` has it, and a mapping counts buttons in key-code order, so the
+    // stick buttons after it land where an Xbox 360 mapping looks.
+    keys.insert(KeyCode::BTN_MODE);
     let stick = |code| UinputAbsSetup::new(code, AbsInfo::new(0, STICK.0, STICK.1, 16, 128, 0));
     let trigger = |code| UinputAbsSetup::new(code, AbsInfo::new(0, TRIGGER.0, TRIGGER.1, 0, 0, 0));
     let hat = |code| UinputAbsSetup::new(code, AbsInfo::new(0, -1, 1, 0, 0, 0));
     let mut ff = AttributeSet::<FFEffectCode>::new();
     ff.insert(FFEffectCode::FF_RUMBLE);
     let mut builder = uinput::builder(Device::Gamepad)?
-        .input_id(InputId::new(BusType::BUS_VIRTUAL, 0, 0, 1))
+        .input_id(InputId::new(
+            BusType::BUS_USB,
+            XBOX_360.0,
+            XBOX_360.1,
+            XBOX_360.2,
+        ))
         .with_keys(&keys)?
         .with_ff(&ff)?
         .with_ff_effects_max(u32::from(MAX_EFFECTS));

@@ -585,8 +585,9 @@ buttons = { Back = "A", Forward = "B", GestureButton = "RightBumper" }
   game's heavy motor dominates. It does not turn the mouse's haptics on: a
   mouse with haptics switched off stays silent.
 - **Linux**: each controller is a uinput device named `OL virtual gamepad`,
-  laid out as an Xbox controller, which SDL, Steam and browsers already map. A
-  trigger goes fully in or out. The agent needs write access to
+  laid out as a wired Xbox 360 controller and carrying its vendor and product
+  ID, so SDL, Steam and browsers map it as they would a real one. A trigger
+  goes fully in or out. The agent needs write access to
   `/dev/uinput`, as for its virtual keyboard.
 - **macOS**: each controller is an `IOHIDUserDevice`, created under the same
   entitlement as the virtual keyboard, so a build from source without it
