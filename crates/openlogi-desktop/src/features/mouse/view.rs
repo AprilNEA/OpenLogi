@@ -861,9 +861,6 @@ fn model_size(asset: Option<&ResolvedAsset>, target_h: f32, max_w: f32) -> (f32,
     }
 }
 
-/// The model's hotspots at its `(w, h)` size (see [`model_size`]). A render
-/// recomputes them from its markers; the synthetic silhouette's authored
-/// coordinates are scaled to that size.
 /// The buttons `mouse`'s diagram shows, in diagram order: the buttons it has,
 /// as far as its render or the fallback silhouette knows them.
 pub(crate) fn diagram_buttons(mouse: &DeviceRecord) -> Vec<ButtonId> {
@@ -881,6 +878,9 @@ pub(crate) fn diagram_buttons(mouse: &DeviceRecord) -> Vec<ButtonId> {
     .collect()
 }
 
+/// The model's hotspots at its `(w, h)` size (see [`model_size`]). A render
+/// recomputes them from its markers; the synthetic silhouette's authored
+/// coordinates are scaled to that size.
 fn model_hotspots(
     asset: Option<&ResolvedAsset>,
     layout: Option<&GamingLayout>,
