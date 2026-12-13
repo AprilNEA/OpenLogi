@@ -768,11 +768,25 @@ async fn probe_extra_capabilities(
     caps: &mut Capabilities,
     probe_haptic_controls: bool,
 ) -> Result<(), ()> {
+    // Keep the feature table's presumption on a lost reply and finish probing
+    // the other controls, but don't let the cache trust this walk.
+    let mut reads = Ok(());
+    let mut record = |capability: &mut bool, answer: Result<bool, Hidpp20Error>| match answer {
+        Ok(supported) => *capability = supported,
+        Err(e) if went_unanswered(&e) => {
+            debug!(error = ?e, "Capability read went unanswered");
+            reads = Err(());
+        }
+        Err(_) => *capability = false,
+    };
     if let Some(feature) = device.get_feature::<HiResWheelFeature>() {
-        caps.scroll_inversion = feature
-            .get_wheel_capabilities()
-            .await
-            .is_ok_and(|wheel| wheel.has_invert);
+        record(
+            &mut caps.scroll_inversion,
+            feature
+                .get_wheel_capabilities()
+                .await
+                .map(|wheel| wheel.has_invert),
+        );
     }
     // Older MX mice (notably MX Master 2S) expose the horizontal wheel as
     // Gestures2 gesture id 46 instead of the newer dedicated 0x2150
@@ -781,7 +795,7 @@ async fn probe_extra_capabilities(
     if !caps.thumbwheel
         && let Some(feature) = device.get_feature::<Gestures2Feature>()
     {
-        caps.thumbwheel = feature.has_thumbwheel().await.unwrap_or(false);
+        record(&mut caps.thumbwheel, feature.has_thumbwheel().await);
     }
     // Logi Options+ writes a keyboard's platform only when `0x4531` lets
     // software set it, so a keyboard that does not is offered no setting.
@@ -795,16 +809,10 @@ async fn probe_extra_capabilities(
             .capabilities
             .contains(MultiPlatformCapabilities::SET_HOST_PLATFORM);
     }
-    // An unanswered 0x19c0 read keeps the feature table's presumption and
-    // marks the set incomplete, but does not skip the control walk below.
-    let mut force_sensing_read = Ok(());
     if caps.force_sensing
         && let Some(feature) = device.get_feature::<ForceSensingButtonFeature>()
     {
-        match probe_force_sensing(&feature).await {
-            Ok(changeable) => caps.force_sensing = changeable,
-            Err(()) => force_sensing_read = Err(()),
-        }
+        record(&mut caps.force_sensing, probe_force_sensing(&feature).await);
     }
     if let Some(feature) = device.get_feature::<ReprogControlsFeature>() {
         let count = feature.get_count().await.map_err(|_| ())?;
@@ -831,33 +839,16 @@ async fn probe_extra_capabilities(
         caps.dpi_gestures = dpi_gestures;
         caps.virtual_thumbwheel = virtual_thumbwheel;
     }
-    force_sensing_read
+    reads
 }
 
 /// Whether the device lets software change the [`panel_button`]'s press
 /// force; the write path refuses a button that does not.
-///
-/// `Err(())` means a read went unanswered: the channel failed or the device
-/// was busy. Any other reply, including a feature error, is an answer.
-async fn probe_force_sensing(feature: &ForceSensingButtonFeature) -> Result<bool, ()> {
-    match feature.get_button_count().await {
-        Ok(0) => Ok(false),
-        Ok(_) => match panel_button(feature).await {
-            Ok(button) => Ok(force_button_is_changeable(&button)),
-            Err(e) => force_sensing_error_answer(&e),
-        },
-        Err(e) => force_sensing_error_answer(&e),
+async fn probe_force_sensing(feature: &ForceSensingButtonFeature) -> Result<bool, Hidpp20Error> {
+    if feature.get_button_count().await? == 0 {
+        return Ok(false);
     }
-}
-
-/// Classify a failed `0x19c0` read: `Ok(false)` when the device answered it,
-/// `Err(())` when it went unanswered.
-fn force_sensing_error_answer(error: &Hidpp20Error) -> Result<bool, ()> {
-    if went_unanswered(error) {
-        debug!(error = ?error, "ForceSensingButton read went unanswered");
-        return Err(());
-    }
-    Ok(false)
+    Ok(force_button_is_changeable(&panel_button(feature).await?))
 }
 
 /// Whether a failed read went unanswered: the channel failed or the device

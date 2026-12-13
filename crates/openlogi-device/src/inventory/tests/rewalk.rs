@@ -13,15 +13,16 @@ const BUSY: u8 = 0x08;
 const UNSUPPORTED: u8 = 0x09;
 
 /// The scripted mouse's feature table after the root.
-const FEATURES: [u16; 4] = [0x0001, 0x0003, 0x0005, 0x2201];
+const FEATURES: [u16; 6] = [0x0001, 0x0003, 0x0005, 0x2121, 0x2201, 0x6501];
 const UNIT_ID: [u8; 4] = [1, 2, 3, 4];
 const SERIAL: &[u8; 12] = b"MOUSE-B-0001";
 
 /// One call the scripted mouse refuses: feature, function, error code.
 type Refusal = (u16, u8, u8);
 
-/// A direct mouse with a serial number, a marketing type and name, and no
-/// battery, refusing `refusal`.
+/// A direct mouse with a serial number, a marketing type and name, an
+/// invertible wheel, no Gestures2 thumb wheel, and no battery, refusing
+/// `refusal`.
 fn mouse(request: &[u8], refusal: Option<Refusal>) -> Vec<u8> {
     const NAME: &[u8] = b"Mouse B";
     if let Some(pong) = ping_reply(request) {
@@ -63,6 +64,10 @@ fn mouse(request: &[u8], refusal: Option<Refusal>) -> Vec<u8> {
         (0x0005, 1) => response[4..4 + NAME.len()].copy_from_slice(NAME),
         // Device type 3: mouse.
         (0x0005, 2) => response[4] = 3,
+        // Multiplier 8; the inversion flag.
+        (0x2121, 0) => response[4..6].copy_from_slice(&[8, 0x08]),
+        // The descriptor table ends at its first field.
+        (0x6501, 0) => response[4] = 0x01,
         _ => panic!("unexpected request: {request:02x?}"),
     }
     response
@@ -170,30 +175,50 @@ async fn ping_refreshes_cannot_postpone_an_expired_walk() {
 /// for it would never end. A read it could not serve just then has not. Both
 /// hold for a device seen for the first time and for one whose cached entry
 /// could fill the gap.
+async fn assert_only_a_lost_read_forces_a_rewalk(feature: u16, function: u8) {
+    for (error, rewalks) in [(UNSUPPORTED, false), (BUSY, true)] {
+        for first_sight in [true, false] {
+            let mut bench = Bench::new("refused-read").await;
+            if first_sight {
+                bench.refuse(Some((feature, function, error)));
+                bench.pass().await;
+            } else {
+                bench.pass().await;
+                bench.refuse(Some((feature, function, error)));
+                let key = bench.key();
+                bench.cache.get_mut(&key).unwrap().walked_at = None;
+                bench.due_pass().await;
+            }
+            bench.refuse(None);
+            assert_eq!(
+                bench.due_pass().await > 1,
+                rewalks,
+                "{feature:#06x} function {function} refused with {error:#04x}, \
+                 first sight: {first_sight}"
+            );
+            assert_eq!(
+                bench.due_pass().await,
+                1,
+                "a complete walk restores ping-only refreshes"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn only_a_lost_identity_read_forces_a_rewalk() {
     for (feature, function) in [(0x0003, 0), (0x0003, 2), (0x0005, 0), (0x0005, 2)] {
-        for (error, rewalks) in [(UNSUPPORTED, false), (BUSY, true)] {
-            for first_sight in [true, false] {
-                let mut bench = Bench::new("identity-read").await;
-                if first_sight {
-                    bench.refuse(Some((feature, function, error)));
-                    bench.pass().await;
-                } else {
-                    bench.pass().await;
-                    bench.refuse(Some((feature, function, error)));
-                    let key = bench.key();
-                    bench.cache.get_mut(&key).unwrap().walked_at = None;
-                    bench.due_pass().await;
-                }
-                assert_eq!(
-                    bench.due_pass().await > 1,
-                    rewalks,
-                    "{feature:#06x} function {function} refused with {error:#04x}, \
-                     first sight: {first_sight}"
-                );
-            }
-        }
+        assert_only_a_lost_read_forces_a_rewalk(feature, function).await;
+    }
+}
+
+/// The wheel reads decide settings the GUI offers: scroll inversion (`0x2121`)
+/// and the MX Master 2S thumb wheel (`0x6501`). A lost read that counts as "no"
+/// hides the setting for as long as the walk is trusted.
+#[tokio::test]
+async fn only_a_lost_wheel_read_forces_a_rewalk() {
+    for (feature, function) in [(0x2121, 0), (0x6501, 0)] {
+        assert_only_a_lost_read_forces_a_rewalk(feature, function).await;
     }
 }
 
