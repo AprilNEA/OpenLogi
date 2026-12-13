@@ -431,3 +431,41 @@ async fn exhausted_generation_stays_bounded_until_settings_change() {
             .any(|r| r[2] == 12 && r[3] >> 4 == 2 && r[4] == 1)
     );
 }
+
+#[tokio::test]
+async fn only_a_scan_on_the_current_keyboard_clears_a_lighting_refusal() {
+    use openlogi_core::config::lighting::LightingEffect;
+    use openlogi_device::inventory::events::{SwitchScan, SwitchScanUpdate};
+
+    let _route = ROUTE_TEST.read().await;
+    let access = access();
+    let (old, _) = publish_scripted_channel(&access.registry, "keyboard", route(), reply).await;
+    let (current, handle) =
+        publish_scripted_channel(&access.registry, "keyboard", route(), reply).await;
+    let settings = Lighting {
+        effect: LightingEffect::Ripple {
+            rate_ms: None,
+            saturation: 255,
+        },
+        ..Lighting::default()
+    };
+    let submit = || access.op(&route()).lighting(&settings);
+    let refused = submit().unwrap().finish().await.unwrap_err();
+    assert!(matches!(refused, WriteError::LightUnsupported { .. }));
+    let reports = handle.written_reports().len();
+    let writer = Arc::new(AnalogWrites::default());
+    let scan = |channel| {
+        writer.after_scan(
+            access.op(&route()),
+            None,
+            &SwitchScanUpdate::scripted(channel, SwitchScan::Finished),
+        );
+    };
+    scan(&old);
+    assert_eq!(submit().err(), Some(refused.clone()));
+    assert_eq!(handle.written_reports().len(), reports);
+    scan(&current);
+    assert_eq!(submit().unwrap().finish().await, Err(refused));
+    assert!(handle.written_reports().len() > reports);
+    assert!(modes(&handle.written_reports()).is_empty());
+}

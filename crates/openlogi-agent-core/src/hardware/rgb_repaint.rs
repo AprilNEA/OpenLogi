@@ -25,6 +25,9 @@ enum State {
     Active,
     Idle(Option<Instant>),
     Asleep,
+    // Wait for a switch scan. New settings or a new connection install
+    // a fresh listener.
+    Refused,
     // The device may have accepted the subscription and only part of
     // the frame. Either direction of activity can now be meaningful.
     Incomplete {
@@ -42,7 +45,7 @@ impl State {
             {
                 Some(Repaint::Idle)
             }
-            Event::Active if !matches!(self, Self::Active) => Some(Repaint::Wake),
+            Event::Active if !matches!(self, Self::Active | Self::Refused) => Some(Repaint::Wake),
             _ => None,
         }
     }
@@ -76,6 +79,8 @@ impl State {
                         .map(|p| Instant::now() + Duration::from_secs(u64::from(p.off_seconds))),
                 ),
             },
+            // LightingJob has already reported the permanent rejection.
+            Err(error) if super::lighting::permanent(&error) => Self::Refused,
             Err(error) => {
                 warn!(?error, ?action, "G512 repaint incomplete");
                 // One full reconciliation, never just the failed cluster.
@@ -207,6 +212,28 @@ mod tests {
         assert_eq!(state.event(Event::Active, policy), None);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn refused_repaint_waits_for_a_scan_instead_of_retrying_on_timer_or_activity() {
+        let power = Some(PowerSaving {
+            idle_seconds: 30,
+            off_seconds: 60,
+        });
+        let mut state = State::Active;
+        let error = WriteError::HidppFeature {
+            operation: openlogi_hid::HidppOperation::Lighting,
+            feature_hex: 0x8071,
+            kind: openlogi_core::hid::HidppFeatureErrorKind::InvalidArgument,
+        };
+        state.complete(Repaint::Idle, power, Err(error));
+        tokio::time::timeout(Duration::from_secs(60), state.timer())
+            .await
+            .unwrap_err();
+        assert_eq!(state.event(Event::Active, power), None);
+        assert_eq!(state.event(Event::Idle, power), None);
+        state.complete(Repaint::AfterScan, power, Ok(()));
+        assert_eq!(state.event(Event::Idle, power), Some(Repaint::Idle));
+    }
+
     #[tokio::test]
     async fn failed_second_cluster_reconciles_subscription_and_entire_frame() {
         use crate::hardware::tests::g512;
@@ -216,7 +243,7 @@ mod tests {
         let armed = Arc::clone(&fail);
         let (channel, handle) = scripted_shared_channel(g512::route(), move |r| {
             if r[2] == 8 && r[3] >> 4 == 1 && r[4] == 1 && armed.swap(false, Ordering::SeqCst) {
-                return Some(feature_error(r, 2));
+                return Some(feature_error(r, 8)); // Busy on the second cluster.
             }
             g512::reply(r)
         })

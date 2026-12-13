@@ -1016,6 +1016,10 @@ impl AnalogWrites {
             return;
         }
         let binding = channel.downgrade();
+        op.access
+            .transport_turns
+            .lighting
+            .after_scan(&op.route, &binding);
         let route = op.route.clone();
         let session = op.access.transport_turns.rgb.clone();
         if let Some(settings) = settings {

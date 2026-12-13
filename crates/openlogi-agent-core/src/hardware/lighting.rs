@@ -58,6 +58,17 @@ impl Attempts {
         }
     }
 
+    /// A scan from a retired publication cannot rearm its replacement.
+    pub(super) fn after_scan(&self, route: &DeviceRoute, binding: &WeakSharedChannel) {
+        let mut routes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if routes
+            .get(route)
+            .is_some_and(|attempt| attempt.binding == *binding)
+        {
+            routes.remove(route);
+        }
+    }
+
     pub(crate) fn reset(&self, route: &DeviceRoute) {
         self.0
             .lock()
