@@ -119,6 +119,8 @@ pub(crate) fn resolve_device_kind(probed: Option<DeviceKind>, register: DeviceKi
 pub(crate) fn direct_identity_kind(vendor_id: u16, product_id: u16) -> DeviceKind {
     if find_keypad(vendor_id, product_id).is_some() {
         DeviceKind::Numpad
+    } else if openlogi_device_registry::is_g512_x_75(vendor_id, product_id) {
+        DeviceKind::Keyboard // wired G512 X 75
     } else {
         DeviceKind::Unknown
     }
@@ -708,9 +710,11 @@ mod tests {
     }
 
     #[test]
-    fn direct_identity_kind_only_claims_known_keypads() {
+    fn direct_identity_kind_only_claims_known_products() {
         // The MX Creative Keypad gets a kind despite reporting DeviceType None;
-        // every other product must stay Unknown so no other device is affected.
+        // the wired G512 X 75 also has a known identity.
+        assert_eq!(direct_identity_kind(0x046d, 0xc35f), DeviceKind::Keyboard);
+        assert_eq!(direct_identity_kind(0x1234, 0xc35f), DeviceKind::Unknown);
         assert_eq!(
             direct_identity_kind(0x046d, 0xc354),
             DeviceKind::Numpad,

@@ -341,6 +341,17 @@ pub struct RgbPowerModeConfig {
 }
 
 impl RgbPowerModeConfig {
+    /// Host-managed inactivity timeouts, in seconds. The G512 X 75
+    /// captures use zero flags and zero for a disabled transition.
+    #[must_use]
+    pub const fn host_timeouts(idle: u16, off: u16) -> Self {
+        Self {
+            flags: 0,
+            no_activity_timeout_to_power_save: idle,
+            no_activity_timeout_to_off: off,
+        }
+    }
+
     pub(super) fn from_payload(payload: &[u8; 16]) -> Self {
         Self {
             flags: be16(payload, 1),
