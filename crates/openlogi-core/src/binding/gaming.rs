@@ -111,7 +111,7 @@ pub const G903_LIGHTSPEED: GamingLayout = GamingLayout {
     stock_dpi_presets: &[400, 800, 1600, 3200, 6400],
 };
 
-/// G502 HERO (wired, model key `0c08b`).
+/// G502 HERO (wired, model keys `0c08b` and `2c08b`).
 ///
 /// Wired USB variant of the G502 family. Its `0x8110` slot table was measured
 /// on real hardware (`openlogi diag mouse-buttons`): 11 slots with the identity
@@ -120,8 +120,12 @@ pub const G903_LIGHTSPEED: GamingLayout = GamingLayout {
 /// mapping mirrors [`G502_LIGHTSPEED`]. Stock DPI presets were not measured on
 /// this hardware and stay empty; the DPI cycle falls back to user-configured
 /// presets.
+///
+/// The HERO SE reports `extended_model_id = 2`, so its key is `2c08b`; both
+/// keys are listed here. Stock DPI presets were not measured on this hardware
+/// and stay empty; the DPI cycle falls back to user-configured presets.
 pub const G502_HERO: GamingLayout = GamingLayout {
-    model_keys: &["0c08b"],
+    model_keys: &["0c08b", "2c08b"],
     slots: &[
         Slot::native(ButtonId::LeftClick),
         Slot::native(ButtonId::RightClick),
