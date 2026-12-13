@@ -962,3 +962,35 @@ fn two_mouse_hidpp_plans_are_device_scoped_while_hook_fallback_is_selected_devic
         "the passive Windows fallback is one selected-device map, not a per-source map"
     );
 }
+
+#[test]
+fn a_raw_hid_light_gets_no_capture_plan() {
+    let mut orch = orchestrator(Config::default());
+    orch.devices.push(dev("serial:mouse", 1, true));
+    let mut light = dev("serial:2541fey0a898", 0, true);
+    light.serial = Some("2541fey0a898".to_string());
+    light.kind = DeviceKind::Light;
+    light.route = Some(DeviceRoute::RawHid {
+        vendor_id: 0x046d,
+        product_id: 0xc901,
+        usage_page: 0xff43,
+        usage_id: 0x0202,
+        identity: "serial:2541fey0a898".to_string(),
+    });
+    orch.devices.push(light);
+    orch.publish_capture_plans();
+    let publication = orch.shared.capture_plans.borrow();
+    let routes: Vec<_> = publication
+        .plans()
+        .iter()
+        .map(|plan| plan.target.route.clone())
+        .collect();
+    assert_eq!(
+        routes,
+        [DeviceRoute::Bolt {
+            receiver_uid: "AA00".to_string(),
+            slot: 1,
+        }],
+        "a raw-HID light speaks no HID++, so no button capture may be armed on it"
+    );
+}
