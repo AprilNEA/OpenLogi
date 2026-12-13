@@ -1278,3 +1278,121 @@ async fn generic_stored_effects_reads_slots_on_any_0x8071_device() {
         }]
     );
 }
+
+/// Wired G815 (046d:c33f) fn0 capture. The logo precedes the primary keys.
+async fn g815(extra_keys: &[u16]) -> (SharedChannel, crate::replay::ReplayChannelHandle) {
+    let mut keys = vec![0, 1, 0x0a, 3, 4, 0x0b, 0x0c];
+    keys.extend_from_slice(extra_keys);
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(generic_rgb_responder(
+        vec![2, 1],
+        vec![vec![0, 1, 3, 0x0a], keys],
+        vec![],
+    ));
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0xc33f,
+    };
+    (
+        SharedChannel::new(scripted_channel(raw).await, route),
+        handle,
+    )
+}
+
+#[tokio::test]
+async fn g815_resolves_legacy_effects_and_prefers_new_ids_per_cluster() {
+    use openlogi_core::config::{
+        Lighting,
+        lighting::{LightingEffect, RippleRate, WaveDirection},
+    };
+    let period_ms = std::num::NonZeroU16::new(3000).unwrap();
+    let cycle = LightingEffect::Cycle {
+        period_ms,
+        saturated: true,
+    };
+    let wave = LightingEffect::Wave {
+        period_ms,
+        saturated: true,
+        direction: WaveDirection::Horizontal,
+    };
+    let ripple = LightingEffect::Ripple {
+        rate_ms: Some(RippleRate::try_new(42).unwrap()),
+        saturation: 200,
+    };
+    // Index and ten parameters. Legacy IDs come first in both tables.
+    for (effect, legacy_index, legacy, modern_index, modern) in [
+        (
+            wave,
+            4,
+            [0, 0, 0, 0, 0x0b, 0xb8, 0x64, 1, 0, 0],
+            8,
+            [0, 255, 0, 0, 0, 0, 11, 184, 100, 1],
+        ),
+        (
+            cycle,
+            3,
+            [0, 0, 0, 0, 0, 11, 184, 100, 0, 0],
+            7,
+            [0, 255, 0, 0, 0, 0, 11, 184, 100, 0],
+        ),
+        (
+            ripple,
+            5,
+            [10, 20, 30, 0, 0, 42, 0, 0, 0, 0],
+            9,
+            [10, 20, 30, 200, 1, 0, 0, 42, 0, 0],
+        ),
+    ] {
+        for (extra, index, params) in [
+            (&[][..], legacy_index, legacy),
+            (&[0x15, 0x16, 0x17][..], modern_index, modern),
+        ] {
+            let (shared, handle) = g815(extra).await;
+            let lighting = Lighting {
+                color: Rgb::new(10, 20, 30),
+                brightness: 100,
+                effect,
+                ..Lighting::default()
+            };
+            crate::write::apply_lighting_on(&shared, &lighting, || false, || true)
+                .await
+                .unwrap();
+            let reports = handle.written_reports();
+            let effects: Vec<_> = reports.iter().filter(|r| is_effect(r)).collect();
+            assert_eq!(effects.len(), 2);
+            if effect == cycle {
+                // Even when the keys have 0x15, the logo only has 0x03.
+                assert_eq!(
+                    &effects[0][4..16],
+                    &[0, 2, 0, 0, 0, 0, 0, 11, 184, 100, 0, 0]
+                );
+            } else {
+                assert_eq!(&effects[0][4..6], &[0, 1]);
+            }
+            assert_eq!(&effects[1][4..6], &[1, index]);
+            assert_eq!(&effects[1][6..16], &params);
+        }
+    }
+}
+
+#[tokio::test]
+async fn g815_refuses_signature_before_claiming_control() {
+    use openlogi_core::config::{
+        Lighting,
+        lighting::{LightingEffect, Signature},
+    };
+    let (shared, handle) = g815(&[]).await;
+    let lighting = Lighting {
+        effect: LightingEffect::Signature {
+            preset: Signature::Pulsar,
+            color1: None,
+            color2: None,
+            period_ms: std::num::NonZeroU16::new(3000).unwrap(),
+        },
+        ..Lighting::default()
+    };
+    assert!(matches!(
+        crate::write::apply_lighting_on(&shared, &lighting, || false, || true).await,
+        Err(WriteError::LightUnsupported { .. })
+    ));
+    assert!(control_writes(&handle.written_reports()).is_empty());
+}

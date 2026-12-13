@@ -22,13 +22,21 @@ use openlogi_core::{
 };
 
 use super::super::FRAME_GAP;
-use super::{STATIC_RGB, WriteError, WriteScope, classify, device, find_effect, open_feature};
+use super::{
+    STATIC_RGB, WriteError, WriteScope, classify, device, find_effect, find_preferred_effect,
+    open_feature,
+};
 use crate::{DeviceRoute, backend::HidBackend, write::with_route};
 
 /// Effect ID for turning a cluster off (`0x0000`).
 pub(super) const OFF: u16 = 0x00;
 /// Effect ID for an onboard stored multi-cluster effect (`0x000C`).
 pub(super) const STORED: u16 = 0x0c;
+
+const LEGACY_CYCLE: u16 = 0x03;
+const LEGACY_WAVE: u16 = 0x04;
+const LEGACY_RIPPLE: u16 = 0x0b;
+const SIGNATURE: u16 = 0x18;
 
 /// Standard `0x8071` `locationEffect` value identifying the primary cluster
 /// (main keys on a keyboard).
@@ -62,6 +70,7 @@ pub(super) struct DiscoveredCluster {
 pub(super) struct Effect {
     pub(super) cluster: u8,
     pub(super) index: u8,
+    id: u16,
     program: LightingEffect,
     color: Rgb,
 }
@@ -90,11 +99,19 @@ impl Effect {
                 ..
             } => {
                 let [hi, lo] = period_ms.get().to_be_bytes();
+                if self.id == LEGACY_CYCLE {
+                    // Solaar LEDEffects 0x03. Unverified on hardware.
+                    return [0, 0, 0, 0, 0, hi, lo, brightness, 0, 0];
+                }
                 let direction = if let LightingEffect::Wave { direction, .. } = self.program {
                     direction as u8
                 } else {
                     0
                 };
+                if self.id == LEGACY_WAVE {
+                    // Measured on a wired G815. Only direction 1 was observed.
+                    return [0, 0, 0, 0, hi, lo, brightness, direction, 0, 0];
+                }
                 [
                     0,
                     // Firmware reads a 0-255 saturation scale here, as for
@@ -115,18 +132,16 @@ impl Effect {
                 saturation,
             } => {
                 let [r, g, b] = rgb(self.color.at_brightness(brightness));
-                [
-                    r,
-                    g,
-                    b,
-                    saturation,
-                    1,
-                    0,
-                    0,
-                    rate_ms.map_or(20, openlogi_core::config::lighting::RippleRate::into_inner),
-                    0,
-                    0,
-                ]
+                let rate =
+                    rate_ms.map_or(20, openlogi_core::config::lighting::RippleRate::into_inner);
+                if self.id == LEGACY_RIPPLE {
+                    // Solaar LEDEffects gives 0x0b and 0x17 the same 2..=200
+                    // range and default 20. Use the step interval directly as
+                    // the big-endian period. Units and layout unverified on hardware.
+                    let [hi, lo] = u16::from(rate).to_be_bytes();
+                    return [r, g, b, 0, hi, lo, 0, 0, 0, 0];
+                }
+                [r, g, b, saturation, 1, 0, 0, rate, 0, 0]
             }
             LightingEffect::Signature {
                 preset,
@@ -145,16 +160,16 @@ impl Effect {
     }
 }
 
-pub(super) fn program_id(program: LightingEffect) -> u16 {
+fn program_ids(program: LightingEffect) -> (u16, Option<u16>) {
     match program {
-        LightingEffect::Off => OFF,
-        LightingEffect::Fixed => STATIC_RGB,
-        LightingEffect::Breathing { .. } => 0x0a,
-        LightingEffect::Cycle { .. } => 0x15,
-        LightingEffect::Wave { .. } => 0x16,
-        LightingEffect::Ripple { .. } => 0x17,
-        LightingEffect::Signature { .. } => 0x18,
-        LightingEffect::OnDevice(_) => STORED,
+        LightingEffect::Off => (OFF, None),
+        LightingEffect::Fixed => (STATIC_RGB, None),
+        LightingEffect::Breathing { .. } => (0x0a, None),
+        LightingEffect::Cycle { .. } => (0x15, Some(LEGACY_CYCLE)),
+        LightingEffect::Wave { .. } => (0x16, Some(LEGACY_WAVE)),
+        LightingEffect::Ripple { .. } => (0x17, Some(LEGACY_RIPPLE)),
+        LightingEffect::Signature { .. } => (SIGNATURE, None),
+        LightingEffect::OnDevice(_) => (STORED, None),
     }
 }
 
@@ -212,6 +227,7 @@ impl EffectPlan {
             effects.push(Effect {
                 cluster: ALL_CLUSTERS,
                 index,
+                id: SIGNATURE,
                 program,
                 color: lighting.color,
             });
@@ -220,7 +236,7 @@ impl EffectPlan {
                 feature,
                 ALL_CLUSTERS,
                 device_info.multicluster_effect_count,
-                program_id(program),
+                STORED,
                 scope,
             )
             .await?
@@ -230,6 +246,7 @@ impl EffectPlan {
             effects.push(Effect {
                 cluster: ALL_CLUSTERS,
                 index,
+                id: STORED,
                 program,
                 color: lighting.color,
             });
@@ -262,15 +279,10 @@ impl EffectPlan {
                         }
                     }
                 };
-                let (chosen_program, index) =
-                    resolve_cluster_effect(feature, cluster, desired, fallback_fixed, scope)
-                        .await?;
-                effects.push(Effect {
-                    cluster: cluster.index,
-                    index,
-                    program: chosen_program,
-                    color,
-                });
+                effects.push(
+                    resolve_cluster_effect(feature, cluster, desired, color, fallback_fixed, scope)
+                        .await?,
+                );
             }
         }
         Ok(Self { effects })
@@ -307,14 +319,29 @@ async fn resolve_cluster_effect(
     feature: &RgbEffectsFeature,
     cluster: DiscoveredCluster,
     desired: LightingEffect,
+    color: Rgb,
     fallback_fixed: bool,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
-) -> Result<(LightingEffect, u8), WriteError> {
-    let id = program_id(desired);
-    if let Some(index) =
-        find_effect(feature, cluster.index, cluster.effects_number, id, scope).await?
+) -> Result<Effect, WriteError> {
+    let selected = |program, index, id| Effect {
+        cluster: cluster.index,
+        index,
+        id,
+        program,
+        color,
+    };
+    let (id, legacy) = program_ids(desired);
+    if let Some((index, resolved)) = find_preferred_effect(
+        feature,
+        cluster.index,
+        cluster.effects_number,
+        id,
+        legacy,
+        scope,
+    )
+    .await?
     {
-        return Ok((desired, index));
+        return Ok(selected(desired, index, resolved));
     }
     if fallback_fixed
         && let Some(index) = find_effect(
@@ -326,7 +353,7 @@ async fn resolve_cluster_effect(
         )
         .await?
     {
-        return Ok((LightingEffect::Fixed, index));
+        return Ok(selected(LightingEffect::Fixed, index, STATIC_RGB));
     }
     Err(WriteError::LightUnsupported {
         control: format!("effect {id:#04x} on cluster {:#04x}", cluster.index),
@@ -421,14 +448,7 @@ async fn shared_signature_index(
     {
         return Ok(None);
     }
-    find_effect(
-        feature,
-        ALL_CLUSTERS,
-        multicluster_count,
-        program_id(program),
-        scope,
-    )
-    .await
+    find_effect(feature, ALL_CLUSTERS, multicluster_count, SIGNATURE, scope).await
 }
 
 /// Look up an effect ID on `cluster` (or `ALL_CLUSTERS` for multi-cluster

@@ -405,6 +405,25 @@ async fn find_effect(
     id: u16,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
 ) -> Result<Option<u8>, WriteError> {
+    Ok(
+        find_preferred_effect(feature, cluster, count, id, None, scope)
+            .await?
+            .map(|(index, _)| index),
+    )
+}
+
+/// Return the cluster-local index and the ID that determines its wire layout.
+/// Remember the first legacy entry while looking for a preferred one, so even
+/// a legacy-only keyboard needs just one pass over the effect table.
+async fn find_preferred_effect(
+    feature: &RgbEffectsFeature,
+    cluster: u8,
+    count: u8,
+    preferred: u16,
+    legacy: Option<u16>,
+    scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
+) -> Result<Option<(u8, u16)>, WriteError> {
+    let mut fallback = None;
     for effect in 0..count {
         let info = scope
             .read(async {
@@ -417,11 +436,14 @@ async fn find_effect(
         if (info.cluster_index, info.cluster_effect_index) != (cluster, effect) {
             return Err(classify(Hidpp20Error::UnsupportedResponse));
         }
-        if info.effect_id == id {
-            return Ok(Some(effect));
+        if info.effect_id == preferred {
+            return Ok(Some((effect, preferred)));
+        }
+        if Some(info.effect_id) == legacy && fallback.is_none() {
+            fallback = Some((effect, info.effect_id));
         }
     }
-    Ok(None)
+    Ok(fallback)
 }
 
 fn classify(error: Hidpp20Error) -> WriteError {
