@@ -577,7 +577,9 @@ buttons = { Back = "A", Forward = "B", GestureButton = "RightBumper" }
 - Browsers show a controller to a page only after one of its buttons is
   pressed, so map at least one.
 - The controller exists while its option is on and the agent runs, even while
-  the mouse sleeps. Its rumble plays only while the mouse is connected.
+  the mouse sleeps. Its rumble plays only while the mouse is connected. When
+  the agent cannot create it, its card shows offline and the agent's log says
+  why.
 - A game's rumble is a continuous vibration; the mouse's motor plays short
   pulses, so rumble plays as a pulse every 120 ms, the stronger one while the
   game's heavy motor dominates. It does not turn the mouse's haptics on: a

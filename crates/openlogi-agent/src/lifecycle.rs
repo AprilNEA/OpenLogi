@@ -256,6 +256,7 @@ impl Wanted {
         observable.set_virtual_keyboard(virtual_keyboard.status());
         let mut gamepads = Gamepads::new(ring_haptics.clone());
         gamepads.sync(&shared.gamepads.borrow());
+        observable.set_virtual_gamepads(gamepads.present());
         // Closing the channel turns post-arming declarations into no-ops in
         // the server's `declare_client` handler.
         drop(demand);
@@ -391,6 +392,13 @@ impl Armed {
                 Ok(()) = gamepad_plans.changed() => {
                     let plans = gamepad_plans.borrow_and_update().clone();
                     running.gamepads.sync(&plans);
+                    running.observable.set_virtual_gamepads(running.gamepads.present());
+                }
+                () = running.gamepads.lost() => {
+                    info!("a virtual gamepad is gone — creating it again");
+                    let plans = gamepad_plans.borrow().clone();
+                    running.gamepads.sync(&plans);
+                    running.observable.set_virtual_gamepads(running.gamepads.present());
                 }
                 () = running.virtual_keyboard.lost() => {
                     info!("virtual HID keyboard is gone — reporting it unavailable");
@@ -851,7 +859,9 @@ impl Running {
     }
 
     /// Release the hook, the input workers and the virtual keyboard, then
-    /// end the process.
+    /// end the process. The virtual gamepads need no release: the OS removes
+    /// a process's uinput and `IOHIDUserDevice` devices when it exits, and a
+    /// removed device holds no button down.
     fn release_and_exit(
         &mut self,
         reason: &str,

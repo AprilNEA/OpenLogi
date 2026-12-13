@@ -197,6 +197,8 @@ pub use succession::Identity;
 /// v47: `Action::GamepadButton` appended, carrying a
 ///      [`GamepadButton`](openlogi_core::binding::GamepadButton) — a button
 ///      held on OpenLogi's virtual gamepad for the length of the press.
+///      `AgentStatus::virtual_gamepads` appended — the mice whose virtual
+///      gamepad the agent created.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -295,6 +297,10 @@ pub struct AgentStatus {
     pub secure_input: SecureInput,
     /// See [`VirtualKeyboardStatus`].
     pub virtual_keyboard: VirtualKeyboardStatus,
+    /// The config keys of the mice whose virtual gamepad is present, in
+    /// order. A mouse whose gamepad the config switches on but the agent
+    /// could not create is missing from it.
+    pub virtual_gamepads: Vec<String>,
 }
 
 impl AgentStatus {

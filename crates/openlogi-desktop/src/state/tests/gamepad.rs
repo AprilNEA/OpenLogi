@@ -99,3 +99,49 @@ fn a_virtual_gamepad_is_listed_while_its_mouse_switches_it_on() {
     let _ = state.refresh_inventories(&inventories, &[], &resolver, &[]);
     assert_eq!(virtual_gamepad_index(&state), None);
 }
+
+fn status_with_pads(virtual_gamepads: Vec<String>) -> openlogi_ipc::AgentStatus {
+    openlogi_ipc::AgentStatus {
+        accessibility_granted: true,
+        hook_installed: true,
+        launch_at_login: false,
+        inventory: openlogi_ipc::InventoryHealth::Ready,
+        protocol_version: openlogi_ipc::PROTOCOL_VERSION,
+        agent_version: "gamepad-test".to_owned(),
+        input_monitoring_granted: true,
+        hid_open_failures: false,
+        secure_input: openlogi_ipc::SecureInput::Off,
+        virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
+        virtual_gamepads,
+    }
+}
+
+/// A controller the agent could not create (no `/dev/uinput` access, or a
+/// macOS build without the entitlement) stays listed, so its settings stay
+/// reachable, but shows offline instead of claiming a device exists.
+#[test]
+fn a_virtual_gamepad_the_agent_did_not_create_shows_offline() {
+    if !VIRTUAL_GAMEPAD_SUPPORTED {
+        return;
+    }
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let inventories = [haptic_mouse()];
+    let mut state = AppState::new(Sources {
+        inventories: &inventories,
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+    let _ = state.commit_virtual_gamepad(true);
+
+    let _ = state.set_agent_link(crate::state::AgentLink::Ready(status_with_pads(Vec::new())));
+    let _ = state.refresh_inventories(&inventories, &[], &resolver, &[]);
+    let pad = virtual_gamepad_index(&state).expect("the controller stays listed");
+    assert!(!state.devices.records[pad].is_online());
+
+    let _ = state.set_agent_link(crate::state::AgentLink::Ready(status_with_pads(vec![
+        KNOWN_MOUSE_KEY.to_owned(),
+    ])));
+    let _ = state.refresh_inventories(&inventories, &[], &resolver, &[]);
+    let pad = virtual_gamepad_index(&state).expect("the controller is listed");
+    assert!(state.devices.records[pad].is_online());
+}

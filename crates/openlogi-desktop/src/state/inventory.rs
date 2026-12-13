@@ -13,7 +13,8 @@ use crate::services::assets::sync::{AssetTarget, model_key};
 use crate::services::ipc::{UnpairDevice, UnpairFailure, UnpairIntent};
 use crate::state::devices::{
     DeviceRecord, adopt_transient_record, build_device_list, direct_key_prefix,
-    fold_by_inventory_key, persisted_display_name, record_wire_pid, sort_device_list,
+    fold_by_inventory_key, persisted_display_name, record_wire_pid,
+    show_missing_virtual_gamepads_offline, sort_device_list,
 };
 
 use super::device_key::DeviceKey;
@@ -92,7 +93,8 @@ impl AppState {
         } else {
             new_list
         };
-        let merged_list = self.merge_inventory_snapshot(new_list);
+        let mut merged_list = self.merge_inventory_snapshot(new_list);
+        show_missing_virtual_gamepads_offline(&mut merged_list, self.present_virtual_gamepads());
         // Capture any newly-probed identity before the unchanged-check can early
         // out: a device whose capabilities just resolved keeps the same
         // config_key + route, so that guard would otherwise skip the write.

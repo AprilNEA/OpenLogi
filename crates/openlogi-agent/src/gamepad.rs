@@ -25,6 +25,11 @@ use crate::server::RingHapticPlayer;
 /// The time between two waveforms of a rumble.
 const PULSE_PERIOD: Duration = Duration::from_millis(120);
 
+/// How often [`Gamepads::lost`] checks the pads. A pad goes away only when
+/// it rejects a report, which the input worker that pressed finds out and
+/// nobody else hears of; the virtual keyboard is checked as often.
+const CHECK_PERIOD: Duration = Duration::from_secs(2);
+
 /// The virtual gamepads the config wants, by the mouse each stands for.
 pub(crate) struct Gamepads {
     haptics: RingHapticPlayer,
@@ -76,6 +81,33 @@ impl Gamepads {
             if let Some(pad) = self.pads.get(&plan.device_key) {
                 pad.rumble.send(Command::Target(plan.rumble.clone()));
             }
+        }
+    }
+
+    /// The config keys of the mice whose pad is present, in order: what the
+    /// agent status reports, so the GUI never shows a controller the agent
+    /// could not create.
+    pub(crate) fn present(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self
+            .pads
+            .iter()
+            .filter(|(_, pad)| pad.device.is_active())
+            .map(|(key, _)| key.clone())
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    /// Resolve once a pad has gone away; never while there is none to lose.
+    /// The run loop polls a fresh future on every turn, so each one checks at
+    /// once and then once per [`CHECK_PERIOD`]. [`Self::sync`] then creates
+    /// the lost pad again.
+    pub(crate) async fn lost(&self) {
+        if self.pads.is_empty() {
+            return std::future::pending().await;
+        }
+        while self.pads.values().all(|pad| pad.device.is_active()) {
+            tokio::time::sleep(CHECK_PERIOD).await;
         }
     }
 }

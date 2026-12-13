@@ -73,6 +73,7 @@ impl ObservableState {
                     } else {
                         VirtualKeyboardStatus::Unsupported
                     },
+                    virtual_gamepads: Vec::new(),
                 },
                 inventory: Vec::new(),
                 standalone: Vec::new(),
@@ -301,6 +302,17 @@ impl ObservableState {
                 return false;
             }
             snapshot.status.virtual_keyboard = status;
+            true
+        });
+    }
+
+    /// Publish the config keys of the mice whose virtual gamepad is present.
+    pub fn set_virtual_gamepads(&self, keys: Vec<String>) {
+        self.update(|snapshot| {
+            if snapshot.status.virtual_gamepads == keys {
+                return false;
+            }
+            snapshot.status.virtual_gamepads = keys;
             true
         });
     }
@@ -549,6 +561,20 @@ mod tests {
             state.snapshot().status.virtual_keyboard,
             VirtualKeyboardStatus::Unavailable
         );
+    }
+
+    #[test]
+    fn only_a_virtual_gamepad_change_moves_the_generation() {
+        let state = state();
+        state.set_virtual_gamepads(vec!["mx4".to_owned()]);
+        let before = state.subscribe().borrow().generation;
+
+        state.set_virtual_gamepads(vec!["mx4".to_owned()]);
+        assert_eq!(state.subscribe().borrow().generation, before);
+
+        state.set_virtual_gamepads(Vec::new());
+        assert_eq!(state.subscribe().borrow().generation, before + 1);
+        assert!(state.snapshot().status.virtual_gamepads.is_empty());
     }
 
     #[tokio::test]

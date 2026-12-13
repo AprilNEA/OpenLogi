@@ -454,7 +454,9 @@ impl DeviceRecord {
 
 /// Add a card for every listed mouse whose virtual gamepad is on
 /// ([`Config::virtual_gamepad`]), named as the mouse is. The pad exists for
-/// as long as the agent runs, so it is online even while the mouse sleeps.
+/// as long as the agent runs, so it is online even while the mouse sleeps,
+/// until [`show_missing_virtual_gamepads_offline`] learns the agent could
+/// not create it.
 fn append_virtual_gamepads(list: &mut Vec<DeviceRecord>, config: &Config) {
     let pads: Vec<DeviceRecord> = list
         .iter()
@@ -464,6 +466,27 @@ fn append_virtual_gamepads(list: &mut Vec<DeviceRecord>, config: &Config) {
         .map(virtual_gamepad_record)
         .collect();
     list.extend(pads);
+}
+
+/// Show offline each virtual gamepad card whose pad the agent reports it
+/// does not have: it could not create the device (no `/dev/uinput` access,
+/// or a macOS build without the HID virtual-device entitlement). `present`
+/// is `None` until the agent first reports, which leaves every card as
+/// listed. The card stays, so the user can still reach its settings.
+pub(super) fn show_missing_virtual_gamepads_offline(
+    list: &mut [DeviceRecord],
+    present: Option<&[String]>,
+) {
+    let Some(present) = present else {
+        return;
+    };
+    for record in list {
+        if let Some(mouse) = record.virtual_gamepad_of()
+            && !present.iter().any(|key| key == mouse)
+        {
+            record.presence = Presence::Listed(Link::Offline);
+        }
+    }
 }
 
 fn virtual_gamepad_record(mouse: &DeviceRecord) -> DeviceRecord {

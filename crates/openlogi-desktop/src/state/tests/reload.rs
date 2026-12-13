@@ -459,6 +459,7 @@ fn agent_loaded(revision: ConfigRevision) -> AgentSnapshot {
             hid_open_failures: false,
             secure_input: openlogi_ipc::SecureInput::Off,
             virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
+            virtual_gamepads: Vec::new(),
         },
         inventory: Vec::new(),
         standalone: Vec::new(),
