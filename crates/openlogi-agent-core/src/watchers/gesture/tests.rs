@@ -1062,9 +1062,10 @@ async fn a_held_gesture_button_asks_for_its_hint_until_a_swipe_or_release() {
         scroll.input(),
         Arc::default(),
     ));
+    // With no DPI mouse attached, cycling DPI sends nothing to the host.
     let gestures: std::collections::BTreeMap<_, _> = [
-        (GestureDirection::Click, Action::Copy),
-        (GestureDirection::Left, Action::PreviousDesktop),
+        (GestureDirection::Click, Action::CycleDpiPresets),
+        (GestureDirection::Left, Action::CycleDpiPresets),
     ]
     .into();
     let mut held = plan();
@@ -1115,6 +1116,90 @@ async fn a_held_gesture_button_asks_for_its_hint_until_a_swipe_or_release() {
         next_hint().await,
         ActionRequest::GestureHoldEnded { hold },
         "the release ends the hint"
+    );
+
+    scroll.shutdown();
+    actions.shutdown();
+}
+
+/// Canceling every press with the capture plan unchanged (a settings reload)
+/// ends the hint at once; the stale press's swipe runs nothing, and its
+/// release does not touch the hint of the press after it.
+#[tokio::test]
+async fn a_reload_cancels_the_hint_and_rejects_the_stale_swipe() {
+    use crate::runtime::ActionRequest;
+    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (requests, mut received) = mpsc::unbounded_channel();
+    let device_access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let mut actions =
+        crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), device_access, requests)
+            .unwrap();
+    let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
+        false,
+        VerticalScrollSensitivity::default(),
+    )))
+    .unwrap();
+    let mut dispatcher = InputDispatcher::new(GestureOutputs::new(
+        actions.dispatcher(),
+        scroll.input(),
+        Arc::default(),
+    ));
+    // With no DPI mouse attached, cycling DPI sends nothing to the host.
+    let gestures: std::collections::BTreeMap<_, _> = [
+        (GestureDirection::Click, Action::CycleDpiPresets),
+        (GestureDirection::Left, Action::CycleDpiPresets),
+    ]
+    .into();
+    let mut held = plan();
+    held.dispatch
+        .gesture_bindings
+        .insert(ButtonId::GestureButton, gestures);
+    let session = live_session_from_plan(7, held);
+    let id = session.id().clone();
+    let mut next = async || {
+        tokio::time::timeout(Duration::from_secs(5), received.recv())
+            .await
+            .expect("a request arrives")
+            .expect("the dispatcher still holds its sender")
+    };
+
+    let down = CapturedInput::ButtonDown(ButtonId::GestureButton);
+    let up = CapturedInput::ButtonUp(ButtonId::GestureButton);
+    let swipe = CapturedInput::Gesture(ButtonId::GestureButton, GestureDirection::Left);
+    dispatcher.dispatch(&id, session.dispatch(), down);
+    let ActionRequest::GestureHoldStarted { hold: stale, .. } = next().await else {
+        panic!("the press asks for its hint first");
+    };
+
+    actions.dispatcher().cancel_all_buttons();
+    assert_eq!(next().await, ActionRequest::GestureHoldsCanceled);
+
+    // The stale swipe ends the stale lease and runs nothing: the next request
+    // is that end, not the swipe's action.
+    dispatcher.dispatch(&id, session.dispatch(), swipe);
+    assert_eq!(
+        next().await,
+        ActionRequest::GestureHoldEnded { hold: stale }
+    );
+    dispatcher.dispatch(&id, session.dispatch(), up);
+
+    dispatcher.dispatch(&id, session.dispatch(), down);
+    let ActionRequest::GestureHoldStarted { hold: fresh, .. } = next().await else {
+        panic!("a new press asks for its own hint");
+    };
+    assert_ne!(fresh, stale);
+    dispatcher.dispatch(&id, session.dispatch(), up);
+    assert_eq!(
+        next().await,
+        ActionRequest::GestureHoldEnded { hold: fresh }
     );
 
     scroll.shutdown();

@@ -55,49 +55,56 @@ impl WheelConfiguration {
     }
 }
 
+/// One admitted held press: its runtime token and, for a gesture source with
+/// swipes, the hint it shows until its first swipe. The hint lives inside the
+/// press, so it cannot outlast it: dropping the press (release, a newer press,
+/// the session ending) drops the lease, which ends the hint.
+struct HeldPress {
+    token: PressToken,
+    hint: Option<GestureHintLease>,
+}
+
 /// Correlates what happens during a held press — a completed HID++ gesture,
 /// or wheel movement under a wheel-hold button — with the exact physical
 /// press token admitted by the shared button runtime. The runtime remains the
 /// sole authority on whether the token is still active.
 #[derive(Default)]
 struct HeldPresses {
-    tokens: HashMap<(HidppSessionId, ButtonId), PressToken>,
+    presses: HashMap<(HidppSessionId, ButtonId), HeldPress>,
 }
 
 impl HeldPresses {
-    fn start(&mut self, session: &HidppSessionId, button: ButtonId, press: PressToken) {
-        self.tokens.insert((session.clone(), button), press);
+    fn start(
+        &mut self,
+        session: &HidppSessionId,
+        button: ButtonId,
+        token: PressToken,
+        hint: Option<GestureHintLease>,
+    ) {
+        self.presses
+            .insert((session.clone(), button), HeldPress { token, hint });
     }
 
     fn get(&self, session: &HidppSessionId, button: ButtonId) -> Option<&PressToken> {
-        self.tokens.get(&(session.clone(), button))
+        self.presses
+            .get(&(session.clone(), button))
+            .map(|press| &press.token)
+    }
+
+    /// End the press's hint and keep the press: its first swipe ran.
+    fn end_hint(&mut self, session: &HidppSessionId, button: ButtonId) {
+        if let Some(press) = self.presses.get_mut(&(session.clone(), button)) {
+            press.hint = None;
+        }
     }
 
     fn end(&mut self, session: &HidppSessionId, button: ButtonId) {
-        self.tokens.remove(&(session.clone(), button));
+        self.presses.remove(&(session.clone(), button));
     }
 
     fn cancel_session(&mut self, session: &HidppSessionId) {
-        self.tokens.retain(|(candidate, _), _| candidate != session);
-    }
-}
-
-/// The gesture hint of each held gesture source. Removing a lease ends its
-/// hint: with the hold, on the first swipe that commits, or with the session.
-#[derive(Default)]
-struct HintedHolds(HashMap<(HidppSessionId, ButtonId), GestureHintLease>);
-
-impl HintedHolds {
-    fn start(&mut self, session: &HidppSessionId, button: ButtonId, lease: GestureHintLease) {
-        self.0.insert((session.clone(), button), lease);
-    }
-
-    fn end(&mut self, session: &HidppSessionId, button: ButtonId) {
-        self.0.remove(&(session.clone(), button));
-    }
-
-    fn cancel_session(&mut self, session: &HidppSessionId) {
-        self.0.retain(|(candidate, _), _| candidate != session);
+        self.presses
+            .retain(|(candidate, _), _| candidate != session);
     }
 }
 
@@ -124,7 +131,6 @@ pub(super) struct InputDispatcher {
     outputs: GestureOutputs,
     wheels: SessionWheels,
     held_presses: HeldPresses,
-    hinted: HintedHolds,
     shift_held: HeldShift,
 }
 
@@ -136,7 +142,6 @@ impl InputDispatcher {
             outputs,
             wheels: SessionWheels::default(),
             held_presses: HeldPresses::default(),
-            hinted: HintedHolds::default(),
             shift_held: HeldShift::default(),
         }
     }
@@ -152,7 +157,6 @@ impl InputDispatcher {
         self.outputs.cancel_session(session);
         self.wheels.cancel_session(session);
         self.held_presses.cancel_session(session);
-        self.hinted.cancel_session(session);
         self.shift_held.0.remove(session);
         self.publish_shift(session);
     }
@@ -232,7 +236,7 @@ impl InputDispatcher {
             CapturedInput::Gesture(button, direction) => {
                 // A swipe that runs ends the hint: what it ran is what shows
                 // next.
-                self.hinted.end(session, button);
+                self.held_presses.end_hint(session, button);
                 let Some(press) = self.held_presses.get(session, button) else {
                     debug!(key, %button, ?direction, "gesture from a canceled button lifecycle — ignored");
                     return;
@@ -271,21 +275,16 @@ impl InputDispatcher {
                     .outputs
                     .actions
                     .try_hidpp_button_down(session, button, binding, pointer);
-                let admitted = press.is_some();
                 if tracks_hold {
+                    // End the previous press, and its hint, before a new hint
+                    // begins.
+                    self.held_presses.end(session, button);
                     if let Some(press) = press {
-                        self.held_presses.start(session, button, press);
-                    } else {
-                        self.held_presses.end(session, button);
+                        let hint = gesture_map(plan, button)
+                            .filter(|_| is_gesture)
+                            .and_then(|gestures| self.outputs.actions.start_gesture_hold(gestures));
+                        self.held_presses.start(session, button, press, hint);
                     }
-                }
-                self.hinted.end(session, button);
-                if is_gesture
-                    && admitted
-                    && let Some(lease) = gesture_map(plan, button)
-                        .and_then(|gestures| self.outputs.actions.start_gesture_hold(gestures))
-                {
-                    self.hinted.start(session, button, lease);
                 }
             }
             CapturedInput::ButtonUp(button) => {
@@ -294,7 +293,6 @@ impl InputDispatcher {
                 }
                 self.outputs.actions.try_hidpp_button_up(session, button);
                 self.held_presses.end(session, button);
-                self.hinted.end(session, button);
             }
             CapturedInput::ButtonPulse(button) => self.dispatch_button_pulse(session, plan, button),
             CapturedInput::Scroll {
