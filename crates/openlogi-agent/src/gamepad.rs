@@ -456,7 +456,9 @@ mod tests {
         assert!(interrupted.is_err(), "not due yet");
 
         let resumed = Instant::now();
-        gamepads.lost().await;
+        tokio::time::timeout(CHECK_PERIOD, gamepads.lost())
+            .await
+            .expect("the retry did not come at its deadline");
         assert_eq!(resumed.elapsed(), CHECK_PERIOD / 2);
     }
 }
