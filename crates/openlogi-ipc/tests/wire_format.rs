@@ -488,10 +488,11 @@ fn action_feedback() {
                 label: "Voice input".into(),
                 literal: true,
                 icon: ActionRingIcon::Keyboard,
+                template: None,
             }),
             language: Some("uk".into()),
         },
-        "02010b566f69636520696e70757401070102756b",
+        "02010b566f69636520696e7075740107000102756b",
     );
     assert_wire(
         &ActionFeedbackObservation {
@@ -519,6 +520,7 @@ fn gesture_hint() {
                             label: "Copy".into(),
                             literal: false,
                             icon: ActionRingIcon::Copy,
+                            template: None,
                         },
                     ),
                     (
@@ -527,13 +529,14 @@ fn gesture_hint() {
                             label: "Voice input".into(),
                             literal: true,
                             icon: ActionRingIcon::Keyboard,
+                            template: None,
                         },
                     ),
                 ]),
             }),
             language: Some("uk".into()),
         },
-        "020102000b566f69636520696e70757401070404436f707900020102756b",
+        "020102000b566f69636520696e7075740107000404436f70790002000102756b",
     );
     assert_wire(
         &GestureHintObservation {
@@ -634,13 +637,14 @@ fn action_ring_types() {
                     label: "Cut".to_string(),
                     literal: false,
                     icon: ActionRingIcon::Keyboard,
+                    template: None,
                 },
             )]),
             language: Some("fr".to_string()),
             size: ActionRingSize::Large,
         },
         // The size is one trailing byte after the locale.
-        "2a01000343757400070102667202",
+        "2a0100034375740007000102667202",
     );
     // The literal flag is one byte between label and icon.
     assert_wire(
@@ -648,8 +652,9 @@ fn action_ring_types() {
             label: "Cut".to_string(),
             literal: true,
             icon: ActionRingIcon::Keyboard,
+            template: None,
         },
-        "034375740107",
+        "03437574010700",
     );
     assert_wire(&ActionRingSize::Small, "00");
     assert_wire(&ActionRingSize::Large, "02");
@@ -1597,5 +1602,23 @@ fn disable_keys_requests_are_appended() {
             desired: DisableKeysMask::CAPS_LOCK,
         },
         "2d000846303044434146450101",
+    );
+}
+
+/// A label with an argument carries its catalog template, so the overlay
+/// renders it in the user's language.
+#[test]
+fn action_ring_presentation_template() {
+    assert_wire(
+        &ActionRingPresentation {
+            label: "DPI Preset 2".to_string(),
+            literal: false,
+            icon: ActionRingIcon::Keyboard,
+            template: Some(openlogi_core::binding::LabelTemplate {
+                key: "pointer.dpi_preset".to_string(),
+                args: vec![("index".to_string(), "2".to_string())],
+            }),
+        },
+        "0c44504920507265736574203200070112706f696e7465722e6470695f7072657365740105696e6465780132",
     );
 }

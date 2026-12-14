@@ -22,6 +22,7 @@ mod g_keys;
 mod gaming;
 mod gesture;
 mod key_combo;
+mod label;
 mod modifiers;
 mod swipe;
 mod value;
@@ -51,6 +52,7 @@ pub use gaming::{
 };
 pub use gesture::GestureDirection;
 pub use key_combo::{KeyCombo, KeyComboParseError, KeyboardUsage, KeyboardUsageError};
+pub use label::LabelTemplate;
 pub use modifiers::{BareModifiers, BareModifiersParseError, Modifiers};
 pub use swipe::{
     GESTURE_HOLD_FOR_SWIPE, GESTURE_REARM_PAUSE, GESTURE_REPEAT_DISTANCE, GESTURE_SWIPE_DEADZONE,

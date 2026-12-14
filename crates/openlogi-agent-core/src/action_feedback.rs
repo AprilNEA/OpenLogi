@@ -43,6 +43,7 @@ pub fn describe(action: &Action) -> ActionRingPresentation {
         label: action.label(),
         literal,
         icon: ActionRingIcon::for_action(action),
+        template: action.label_template(),
     }
 }
 

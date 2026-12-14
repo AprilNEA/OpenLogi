@@ -11,7 +11,6 @@ use gpui::{
     Render, SharedString, Size, Styled, Window, WindowBackgroundAppearance, WindowHandle,
     WindowKind, WindowOptions, div, px, svg,
 };
-use openlogi_core::binding::Action;
 use openlogi_ipc::ActionFeedbackObservation;
 use openlogi_ipc::ActionRingPresentation;
 use openlogi_ui::color::{self, neutral};
@@ -34,19 +33,11 @@ const PILL: Hsla = neutral(0.08, 0.92);
 const EDGE: Hsla = neutral(1.0, 0.10);
 const TEXT: Hsla = neutral(0.96, 1.0);
 
-/// The text the indicator shows for `shown`: a user-chosen name verbatim,
-/// else the catalog's translation of the action's label, else the label as
-/// sent — a chord such as `Ctrl+Shift+Space`.
+/// The text the overlay paints for `shown`, wherever it names an action: in
+/// the ring, the action indicator and the gesture hint
+/// ([`ActionRingPresentation::text`] against this binary's catalog).
 pub(crate) fn text(shown: &ActionRingPresentation) -> SharedString {
-    if shown.literal {
-        return shown.label.clone().into();
-    }
-    Action::translation_key_for_label(&shown.label)
-        .map_or_else(
-            || shown.label.clone(),
-            |key| rust_i18n::t!(key).into_owned(),
-        )
-        .into()
+    shown.text(|key| rust_i18n::t!(key).into_owned()).into()
 }
 
 /// The indicator window's view: the latest action the agent is showing.
@@ -159,21 +150,20 @@ pub(crate) fn present(cx: &mut App, shown: Option<ActionRingPresentation>) {
                 return;
             }
         };
-    let mut opened = None;
-    for options in placement.openings() {
+    // The shared opener remembers a compositor that refuses layer-shell, so
+    // later actions go straight to the fallback surface.
+    let alternatives = placement
+        .openings()
+        .into_iter()
+        .map(|options| vec![options]);
+    let opened = crate::platform::open_first(alternatives.collect(), |options| {
         let shown = shown.clone();
         let title = title.clone();
-        match cx.open_window(options, move |window, cx| {
+        cx.open_window(options, move |window, cx| {
             window.set_window_title(&title);
             cx.new(|_| ActionFeedbackView { shown })
-        }) {
-            Ok(handle) => {
-                opened = Some(handle);
-                break;
-            }
-            Err(error) => warn!(%error, "could not open the action indicator window"),
-        }
-    }
+        })
+    });
     let Some(handle) = opened else {
         return;
     };
@@ -207,7 +197,7 @@ fn window_options() -> WindowOptions {
 
 #[cfg(test)]
 mod tests {
-    use openlogi_core::binding::ActionRingIcon;
+    use openlogi_core::binding::{Action, ActionRingIcon};
 
     use super::*;
 
@@ -216,6 +206,7 @@ mod tests {
             label: label.into(),
             literal,
             icon: ActionRingIcon::Keyboard,
+            template: None,
         }
     }
 
@@ -233,6 +224,41 @@ mod tests {
         // with an explicit locale: the process-wide one is shared by tests.
         let key = Action::translation_key_for_label(&copy).expect("Copy is in the catalog");
         assert_ne!(rust_i18n::t!(key, locale = "fr"), copy);
+    }
+
+    /// A label with an argument reads in the overlay's language too, its
+    /// argument filled in, in every window that names an action.
+    #[test]
+    fn a_label_with_an_argument_reads_in_the_overlays_language() {
+        use openlogi_core::binding::{ApplicationTarget, WorkflowStep};
+
+        let ukrainian = |action: &Action| {
+            ActionRingPresentation {
+                label: action.label(),
+                literal: false,
+                icon: ActionRingIcon::Keyboard,
+                template: action.label_template(),
+            }
+            .text(|key| rust_i18n::t!(key, locale = "uk").into_owned())
+        };
+        assert_eq!(ukrainian(&Action::SetDpiPreset(0)), "Пресет DPI 1");
+        assert_eq!(
+            ukrainian(&Action::TypeText("hello".into())),
+            "Ввести «hello»"
+        );
+        assert_eq!(
+            ukrainian(&Action::OpenApplication(
+                ApplicationTarget::new("/Applications/Downloads", "Downloads").expect("a target")
+            )),
+            "Відкрити Downloads"
+        );
+        assert_eq!(
+            ukrainian(&Action::Workflow(vec![
+                WorkflowStep::Delay { millis: 1 },
+                WorkflowStep::Delay { millis: 2 },
+            ])),
+            "Сценарій (кроків: 2)"
+        );
     }
 
     /// The window title is in the catalog; the other locales are held to the

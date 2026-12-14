@@ -249,21 +249,20 @@ pub(crate) fn present(cx: &mut App, hint: Option<GestureHint>) {
             }
         };
     let title = window_title();
-    let mut opened = None;
-    for options in placement.openings() {
+    // The shared opener remembers a compositor that refuses layer-shell, so
+    // later hints go straight to the fallback surface.
+    let alternatives = placement
+        .openings()
+        .into_iter()
+        .map(|options| vec![options]);
+    let opened = crate::platform::open_first(alternatives.collect(), |options| {
         let hint = hint.clone();
         let title = title.clone();
-        match cx.open_window(options, move |window, cx| {
+        cx.open_window(options, move |window, cx| {
             window.set_window_title(&title);
             cx.new(|_| GestureHintView { hint })
-        }) {
-            Ok(handle) => {
-                opened = Some(handle);
-                break;
-            }
-            Err(error) => warn!(%error, "could not open the gesture hint window"),
-        }
-    }
+        })
+    });
     let Some(handle) = opened else {
         return;
     };
@@ -308,6 +307,7 @@ mod tests {
             label: label.into(),
             literal,
             icon: ActionRingIcon::Keyboard,
+            template: None,
         }
     }
 

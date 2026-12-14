@@ -13,7 +13,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use openlogi_core::app::ForegroundApp;
-use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot, GestureDirection};
+use openlogi_core::binding::{
+    ActionRingIcon, ActionRingSize, ActionRingSlot, GestureDirection, LabelTemplate,
+};
 use openlogi_core::config::{ConfigRevision, FlowPeerName, FlowPublicKey, Lighting};
 use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
@@ -200,7 +202,9 @@ pub use succession::Identity;
 ///      appended — the transient indicator of the action a button or gesture
 ///      just ran. `Agent::observe_gesture_hint`, [`GestureHintObservation`]
 ///      and [`GestureHint`] appended after them — the gestures of a held
-///      gesture button, shown around the pointer.
+///      gesture button, shown around the pointer. [`ActionRingPresentation`]
+///      gains `template`, so a label with an argument reads in the user's
+///      language.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -828,6 +832,23 @@ pub struct ActionRingPresentation {
     pub literal: bool,
     /// Fully resolved icon; the overlay does not need the executable action.
     pub icon: ActionRingIcon,
+    /// `label` as a catalog template, so it reads in the overlay's language
+    /// (`DPI Preset 2`, `Open Safari`); `None` when `label` is `literal` or
+    /// a chord, which read the same everywhere.
+    pub template: Option<LabelTemplate>,
+}
+
+impl ActionRingPresentation {
+    /// The text to paint: a literal label verbatim, else the template in the
+    /// caller's language, where `translate` gives a catalog key's text, else
+    /// the label as sent (a chord such as `Ctrl+Shift+Space`).
+    #[must_use]
+    pub fn text(&self, translate: impl FnOnce(&str) -> String) -> String {
+        match &self.template {
+            Some(template) if !self.literal => template.render(translate),
+            _ => self.label.clone(),
+        }
+    }
 }
 
 /// One request for the overlay helper to display an Actions Ring.
