@@ -5,21 +5,23 @@
 //! (big-endian Hz), Q times 32, and gain as big-endian 0.05 dB steps above
 //! `120` (0 dB). Function 2 takes `00 00 00` and the same ten bands. Both are
 //! wider than a HID++ long report, so they travel as very-long (`0x12`)
-//! reports through the raw-report path, not as [`hidpp`] messages.
+//! messages.
 //!
 //! The headset keeps the equalizer itself, so nothing is saved to the config.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hidpp::channel::{HidppChannel, VERY_LONG_REPORT_ID, VERY_LONG_REPORT_LENGTH};
+use hidpp::channel::{
+    AbandonedReply, ChannelError, HidppChannel, HidppMessage, VERY_LONG_REPORT_ID,
+    VERY_LONG_REPORT_LENGTH,
+};
 use hidpp::device::Device;
 use hidpp::protocol::v20::{ErrorType, Hidpp20Error};
 use openlogi_core::hid::{EQUALIZER_GAIN_LIMIT_X20, Equalizer, EqualizerBand};
-use tokio::sync::oneshot;
 use tracing::debug;
 
-use super::{HidppOperation, WriteError, classify_hidpp_error, with_route, write_whole_raw_report};
+use super::{HidppOperation, WriteError, classify_hidpp_error, with_route};
 use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
@@ -144,6 +146,10 @@ async fn feature_index(channel: &Arc<HidppChannel>, device_index: u8) -> Result<
 
 /// Call `function` of the feature at `feature_index` in a very-long report
 /// and return the reply's parameters.
+///
+/// The call goes through the channel's request tracking, so a reply to an
+/// earlier call that timed out cannot answer this one: every call of a
+/// function carries the same header.
 async fn call(
     channel: &HidppChannel,
     device_index: u8,
@@ -153,41 +159,43 @@ async fn call(
     operation: HidppOperation,
 ) -> Result<Vec<u8>, WriteError> {
     let function_byte = function << 4 | channel.get_sw_id().to_lo();
-    let mut report = [0_u8; VERY_LONG_REPORT_LENGTH];
-    report[..4].copy_from_slice(&[
-        VERY_LONG_REPORT_ID,
-        device_index,
-        feature_index,
-        function_byte,
-    ]);
-    report
-        .get_mut(4..4 + params.len())
+    let mut payload = [0_u8; VERY_LONG_REPORT_LENGTH - 1];
+    payload[..3].copy_from_slice(&[device_index, feature_index, function_byte]);
+    payload
+        .get_mut(3..3 + params.len())
         .ok_or_else(|| WriteError::Hidpp(format!("{operation:?} parameters too long")))?
         .copy_from_slice(params);
 
-    let (reply_tx, reply_rx) = oneshot::channel();
-    let reply_tx = Mutex::new(Some(reply_tx));
-    let _listener = channel.add_raw_report_listener_guarded(move |report| {
-        if let Some(reply) = reply_to(report, device_index, feature_index, function_byte)
-            && let Some(tx) = reply_tx
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take()
-        {
-            let _ = tx.send(reply);
-        }
-    });
-    write_whole_raw_report(channel, &report, operation).await?;
-    tokio::time::timeout(REPLY_TIMEOUT, reply_rx)
+    let answers = move |reply: &HidppMessage| {
+        reply_to(&raw(reply), device_index, feature_index, function_byte).is_some()
+    };
+    let reply = channel
+        .send_with(
+            HidppMessage::VeryLong(payload),
+            answers,
+            REPLY_TIMEOUT,
+            AbandonedReply::Quarantine,
+        )
         .await
-        .ok()
-        .and_then(Result::ok)
+        .map_err(|error| match error {
+            ChannelError::Timeout => WriteError::RequestTimedOut { operation },
+            other => WriteError::Hidpp(format!("{other:?}")),
+        })?;
+    reply_to(&raw(&reply), device_index, feature_index, function_byte)
         .ok_or(WriteError::RequestTimedOut { operation })?
         .map_err(|code| {
             let error = ErrorType::try_from(code)
                 .map_or(Hidpp20Error::UnsupportedResponse, Hidpp20Error::Feature);
             classify_hidpp_error(error, operation, FEATURE_ID)
         })
+}
+
+/// `message` as the report it travels in.
+fn raw(message: &HidppMessage) -> Vec<u8> {
+    let mut report = vec![0_u8; VERY_LONG_REPORT_LENGTH];
+    let len = message.write_raw(&mut report);
+    report.truncate(len);
+    report
 }
 
 /// The answer in `report` to the call whose header is `device_index,

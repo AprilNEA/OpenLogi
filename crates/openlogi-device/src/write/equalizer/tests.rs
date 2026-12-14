@@ -149,3 +149,65 @@ async fn a_written_preset_reads_back_through_very_long_reports() {
     assert_eq!(set_equalizer_on(&shared, &bass).await.unwrap(), bass);
     assert_eq!(get_equalizer_on(&shared).await.unwrap(), bass);
 }
+
+/// A read the headset answers too late — after the call gave up, but inside
+/// the channel's grace for it — must not answer the next read of the same
+/// function, which carries the same header: a Bass write's read-back would
+/// otherwise show the curve from before the write.
+#[tokio::test]
+async fn a_late_reply_to_a_timed_out_read_does_not_answer_the_read_back() {
+    let headset = Arc::new(Mutex::new(Headset {
+        params: READ_BACK[1..].to_vec(),
+    }));
+    // The first read's reply, held back until it is sent late.
+    let late: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
+    let sender: Arc<Mutex<Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>> = Arc::default();
+    let reads = Arc::new(Mutex::new(0_u32));
+    let (responder, held, inject) = (Arc::clone(&headset), Arc::clone(&late), Arc::clone(&sender));
+    let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+        let reply = responder.lock().expect("headset lock").respond(request);
+        if request.first() != Some(&VERY_LONG_REPORT_ID)
+            || request.get(2) != Some(&EQ_INDEX)
+            || request.get(3).map(|function| function >> 4) != Some(READ_FUNCTION)
+        {
+            return reply;
+        }
+        let mut reads = reads.lock().expect("read count");
+        *reads += 1;
+        if *reads == 1 {
+            *held.lock().expect("late reply") = reply;
+            return None;
+        }
+        // A read-back sent before the late reply landed hears it first.
+        if let Some(stale) = held.lock().expect("late reply").take()
+            && let Some(tx) = inject.lock().expect("sender").as_ref()
+        {
+            let _ = tx.send(stale);
+        }
+        reply
+    });
+    *sender.lock().expect("sender") = Some(raw.incoming_sender());
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b18,
+    };
+    let shared = SharedChannel::new(scripted_channel(raw).await, route);
+
+    assert!(matches!(
+        get_equalizer_on(&shared).await,
+        Err(WriteError::RequestTimedOut { .. })
+    ));
+    // The late reply lands a moment after the timeout, unless a read-back
+    // went out first and drew it.
+    let (held, inject) = (Arc::clone(&late), Arc::clone(&sender));
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        if let Some(stale) = held.lock().expect("late reply").take()
+            && let Some(tx) = inject.lock().expect("sender").as_ref()
+        {
+            let _ = tx.send(stale);
+        }
+    });
+    let bass = EqualizerPreset::BassBoost.equalizer();
+    assert_eq!(set_equalizer_on(&shared, &bass).await.unwrap(), bass);
+}
