@@ -483,12 +483,7 @@ impl Agent for AgentServer {
         route: DeviceRoute,
         enabled: bool,
     ) -> Result<MicrophoneStatus, WriteError> {
-        self.shared
-            .device(&route)
-            .run(HidppOperation::WriteMuteLed, move |c| async move {
-                openlogi_hid::set_mute_led_on(&c, enabled).await
-            })
-            .await
+        self.shared.set_mute_led(&route, enabled).await
     }
 
     async fn read_equalizer(self, _: Context, route: DeviceRoute) -> Result<Equalizer, WriteError> {
@@ -506,12 +501,7 @@ impl Agent for AgentServer {
         route: DeviceRoute,
         equalizer: Equalizer,
     ) -> Result<Equalizer, WriteError> {
-        self.shared
-            .device(&route)
-            .run(HidppOperation::WriteEqualizer, move |c| async move {
-                openlogi_hid::set_equalizer_on(&c, &equalizer).await
-            })
-            .await
+        self.shared.set_equalizer(&route, equalizer).await
     }
 
     async fn observe_notices(self, _: Context, since: Generation) -> NoticeObservation {

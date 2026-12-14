@@ -30,10 +30,10 @@ use openlogi_core::device::{
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
-    DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, GamingWanted, HidppOperation, HostOs, PointerSpeed, ReportRate,
-    ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError, commands_for_light_settings,
-    is_reserved_keyboard_control, key_display_for,
+    DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, Equalizer,
+    FnLockState, ForceSensingInfo, GamingWanted, HidppOperation, HostOs, MicrophoneStatus,
+    PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
+    commands_for_light_settings, is_reserved_keyboard_control, key_display_for,
 };
 #[cfg(test)]
 use openlogi_ipc::ChosenLight;
@@ -200,6 +200,10 @@ pub struct SharedHandles {
     force_sensing_order: WriteOrder,
     /// Orders the GUI's sidetone writes per headset.
     sidetone_order: WriteOrder,
+    /// Orders the GUI's mute-LED writes per headset.
+    mute_led_order: WriteOrder,
+    /// Orders the GUI's equalizer writes per headset.
+    equalizer_order: WriteOrder,
     /// Orders the GUI's backlight writes per keyboard.
     backlight_order: WriteOrder,
     /// Orders host renames per device.
@@ -465,6 +469,44 @@ impl SharedHandles {
                 &ticket,
                 |c| async move { openlogi_hid::set_sidetone_on(&c, level).await },
                 |c| async move { openlogi_hid::get_sidetone_on(&c).await },
+            )
+            .await
+    }
+
+    /// Switch the headset's mute LED at `route` and return the microphone
+    /// state it reads back. A write superseded before its turn reads the
+    /// headset instead.
+    pub async fn set_mute_led(
+        &self,
+        route: &DeviceRoute,
+        enabled: bool,
+    ) -> Result<MicrophoneStatus, WriteError> {
+        let ticket = self.mute_led_order.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteMuteLed,
+                &ticket,
+                |c| async move { openlogi_hid::set_mute_led_on(&c, enabled).await },
+                |c| async move { openlogi_hid::get_microphone_on(&c).await },
+            )
+            .await
+    }
+
+    /// Write `equalizer` to the headset at `route` and return the curve it
+    /// reads back. A write superseded before its turn reads the headset
+    /// instead.
+    pub async fn set_equalizer(
+        &self,
+        route: &DeviceRoute,
+        equalizer: Equalizer,
+    ) -> Result<Equalizer, WriteError> {
+        let ticket = self.equalizer_order.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteEqualizer,
+                &ticket,
+                |c| async move { openlogi_hid::set_equalizer_on(&c, &equalizer).await },
+                |c| async move { openlogi_hid::get_equalizer_on(&c).await },
             )
             .await
     }
@@ -922,6 +964,8 @@ impl Orchestrator {
             pointer_speeds: Arc::default(),
             force_sensing_order: WriteOrder::default(),
             sidetone_order: WriteOrder::default(),
+            mute_led_order: WriteOrder::default(),
+            equalizer_order: WriteOrder::default(),
             backlight_order: WriteOrder::default(),
             host_name_order: WriteOrder::default(),
             host_switch_order: WriteOrder::default(),
