@@ -367,8 +367,7 @@ fn unreachable_stand_in(cached: &Cached) -> ProbedFeatures {
 /// [`Refresh::Answered`]; the device is unlinked and its battery unknown.
 fn unlinked_stand_in(cached: &Cached) -> ProbedFeatures {
     let mut last_known = cached.probe.clone();
-    last_known.unlinked = true;
-    last_known.battery = None;
+    last_known.mark_unlinked();
     last_known
 }
 

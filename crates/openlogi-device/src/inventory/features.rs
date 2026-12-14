@@ -99,6 +99,15 @@ pub(super) enum Refresh {
 }
 
 impl ProbedFeatures {
+    /// Settle these fields on a live answer that the battery-powered end is
+    /// not linked: offline, no battery, and an answer rather than a stand-in,
+    /// whatever stale data they held before.
+    pub(super) fn mark_unlinked(&mut self) {
+        self.unlinked = true;
+        self.battery = None;
+        self.refresh = Refresh::Answered;
+    }
+
     /// The capabilities a completed HID++ 2.0 feature walk measured. `None`
     /// for a HID++ 1.0 device too: it has no table to measure, so the UI keeps
     /// its kind-based fallback.

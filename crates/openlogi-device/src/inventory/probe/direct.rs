@@ -152,9 +152,10 @@ pub(super) async fn probe_direct(
     if let Some(headset) = find_centurion_headset(info.vendor_id, info.product_id) {
         let mut probe = probe;
         // A headset that is off or in Bluetooth mode leaves the probe
-        // unanswered; the receiver can still say that is why.
+        // unanswered, or the cache standing in with its last online answer;
+        // the receiver can still say that is why.
         if !walk_succeeded && centurion_headset_linked(&channel).await == Some(false) {
-            probe.unlinked = true;
+            probe.mark_unlinked();
         }
         let settings_revision = pass.settings_revision(DIRECT_DEVICE_INDEX);
         return assemble_centurion_headset_probe(headset, info, probe, outcome, settings_revision);
@@ -317,13 +318,15 @@ fn assemble_centurion_headset_probe(
 mod tests {
     use std::time::Instant;
 
-    use openlogi_core::device::{Capabilities, DeviceModelInfo, DeviceTransports};
+    use openlogi_core::device::{
+        BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceModelInfo, DeviceTransports,
+    };
 
     use super::*;
     use crate::backend::NodeId;
     use crate::inventory::cache::Cached;
     use crate::inventory::events::EventFeatureIndices;
-    use crate::inventory::features::{ProbedFeatures, ProbedProtocol};
+    use crate::inventory::features::{ProbedFeatures, ProbedProtocol, Refresh};
 
     fn sample_model(serial: Option<&str>, unit_id: [u8; 4]) -> DeviceModelInfo {
         DeviceModelInfo {
@@ -584,6 +587,39 @@ mod tests {
             unlinked: true,
             ..ProbedFeatures::default()
         };
+        let result = assemble_centurion_headset_probe(
+            pro_x_2(),
+            &centurion_info(),
+            probe,
+            CacheOutcome::Unkeyed,
+            0,
+        );
+        assert_eq!(result.verdict, ProbeVerdict::Healthy { complete: true });
+        let headset = result.inventory.unwrap().paired.remove(0);
+        assert!(!headset.online);
+        assert!(headset.battery.is_none());
+    }
+
+    #[test]
+    fn a_stale_online_headset_the_receiver_reports_unlinked_goes_offline() {
+        // The cache stood in for a headset that stopped answering: its last
+        // walk and battery, marked as not answered. The receiver's live
+        // "unlinked" must replace both, not leave a failed probe that replays
+        // the online inventory.
+        let mut probe = ProbedFeatures {
+            protocol: ProbedProtocol::Hidpp20 {
+                capabilities: Capabilities::default(),
+                incomplete: false,
+            },
+            battery: Some(BatteryInfo {
+                percentage: Some(78),
+                level: BatteryLevel::Good,
+                status: BatteryStatus::Discharging,
+            }),
+            refresh: Refresh::Failed,
+            ..ProbedFeatures::default()
+        };
+        probe.mark_unlinked();
         let result = assemble_centurion_headset_probe(
             pro_x_2(),
             &centurion_info(),
