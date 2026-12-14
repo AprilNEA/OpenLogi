@@ -22,7 +22,7 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use evdev::uinput::VirtualDevice;
 use evdev::{
@@ -115,9 +115,19 @@ fn events(buttons: Buttons) -> Vec<InputEvent> {
     events
 }
 
-/// The rumble effects a game has uploaded, by effect ID.
+/// The rumble effects a game has uploaded, by effect ID, and which of them
+/// play.
+///
+/// A game may play several effects at once, so the pad's rumble is what all
+/// the playing ones add up to: the strongest magnitude of each motor, for as
+/// long as the last of them lasts. Starting or stopping one effect reports
+/// that sum again, so stopping one never silences another.
 #[derive(Debug, Default)]
-struct Effects(HashMap<u16, Effect>);
+struct Effects {
+    uploaded: HashMap<u16, Effect>,
+    /// When each playing effect ends; `None` plays until stopped.
+    playing: HashMap<u16, Option<Instant>>,
+}
 
 /// One uploaded rumble effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,7 +149,7 @@ impl Effects {
         else {
             return false;
         };
-        self.0.insert(
+        self.uploaded.insert(
             id,
             Effect {
                 strong: strong_magnitude,
@@ -150,24 +160,50 @@ impl Effects {
         true
     }
 
-    fn erase(&mut self, id: u16) {
-        self.0.remove(&id);
+    /// Forget effect `id`. Returns the rumble left when it was playing.
+    fn erase(&mut self, id: u16, now: Instant) -> Option<Rumble> {
+        self.uploaded.remove(&id);
+        self.playing.remove(&id)?;
+        Some(self.sum(now))
     }
 
-    /// The rumble that playing effect `id` `count` times asks for: a count
-    /// of 0 stops it. `None` for an effect never uploaded, and for the
-    /// `FF_GAIN` and `FF_AUTOCENTER` settings, which share the event type.
-    fn play(&self, id: u16, count: i32) -> Option<Rumble> {
-        let effect = self.0.get(&id)?;
-        let Ok(count @ 1..) = u32::try_from(count) else {
-            return Some(Rumble::OFF);
-        };
-        Some(Rumble {
-            strong: effect.strong,
-            weak: effect.weak,
-            duration: (effect.length_ms != 0)
-                .then(|| Duration::from_millis(u64::from(effect.length_ms)) * count),
-        })
+    /// Play effect `id` `count` times from `now`, a count of 0 stopping it,
+    /// and return the rumble every playing effect now adds up to. `None` for
+    /// an effect never uploaded, and for the `FF_GAIN` and `FF_AUTOCENTER`
+    /// settings, which share the event type.
+    fn play(&mut self, id: u16, count: i32, now: Instant) -> Option<Rumble> {
+        let effect = self.uploaded.get(&id)?;
+        match u32::try_from(count) {
+            Ok(count @ 1..) => {
+                let end = (effect.length_ms != 0)
+                    .then(|| now + Duration::from_millis(u64::from(effect.length_ms)) * count);
+                self.playing.insert(id, end);
+            }
+            _ => {
+                self.playing.remove(&id);
+            }
+        }
+        Some(self.sum(now))
+    }
+
+    /// What the effects still playing at `now` add up to.
+    fn sum(&mut self, now: Instant) -> Rumble {
+        self.playing
+            .retain(|_, end| end.is_none_or(|end| end > now));
+        let mut rumble = Rumble::OFF;
+        let mut until = Some(now);
+        for (id, end) in &self.playing {
+            let Some(effect) = self.uploaded.get(id) else {
+                continue;
+            };
+            rumble.strong = rumble.strong.max(effect.strong);
+            rumble.weak = rumble.weak.max(effect.weak);
+            until = until.zip(*end).map(|(a, b)| a.max(b));
+        }
+        if !rumble.is_off() {
+            rumble.duration = until.map(|until| until - now);
+        }
+        rumble
     }
 }
 
@@ -319,12 +355,12 @@ fn answer(device: &mut VirtualDevice, effects: &mut Effects, event: InputEvent) 
                 .process_ff_erase(event)
                 .inspect_err(|error| tracing::debug!(%error, "force-feedback erase failed"))
                 .ok()?;
-            if let Ok(id) = u16::try_from(erase.effect_id()) {
-                effects.erase(id);
-            }
-            None
+            let id = u16::try_from(erase.effect_id()).ok()?;
+            effects.erase(id, Instant::now())
         }
-        EventSummary::ForceFeedback(_, FFEffectCode(id), count) => effects.play(id, count),
+        EventSummary::ForceFeedback(_, FFEffectCode(id), count) => {
+            effects.play(id, count, Instant::now())
+        }
         _ => None,
     }
 }
@@ -413,7 +449,7 @@ fn signal(fd: &OwnedFd) {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use evdev::{AbsoluteAxisCode, EventType, FFEffectKind, KeyCode};
     use openlogi_core::binding::GamepadButton;
@@ -464,33 +500,87 @@ mod tests {
 
     #[test]
     fn a_played_effect_rumbles_for_its_length_times_its_count() {
+        let now = Instant::now();
         let mut effects = Effects::default();
         assert!(effects.upload(3, rumble(0xffff, 0x4000), 250));
         assert_eq!(
-            effects.play(3, 2),
+            effects.play(3, 2, now),
             Some(Rumble {
                 strong: 0xffff,
                 weak: 0x4000,
                 duration: Some(Duration::from_millis(500)),
             })
         );
-        assert_eq!(effects.play(3, 0), Some(Rumble::OFF));
+        assert_eq!(effects.play(3, 0, now), Some(Rumble::OFF));
     }
 
     #[test]
     fn an_effect_without_a_length_rumbles_until_stopped() {
         let mut effects = Effects::default();
         assert!(effects.upload(0, rumble(0, 0x8000), 0));
-        assert_eq!(effects.play(0, 1).and_then(|rumble| rumble.duration), None);
+        assert_eq!(
+            effects
+                .play(0, 1, Instant::now())
+                .and_then(|rumble| rumble.duration),
+            None
+        );
+    }
+
+    #[test]
+    fn stopping_one_effect_keeps_the_other_rumbling() {
+        let now = Instant::now();
+        let mut effects = Effects::default();
+        assert!(effects.upload(0, rumble(0xffff, 0), 0));
+        assert!(effects.upload(1, rumble(0, 0x8000), 0));
+        effects.play(0, 1, now);
+        assert_eq!(
+            effects.play(1, 1, now),
+            Some(Rumble {
+                strong: 0xffff,
+                weak: 0x8000,
+                duration: None,
+            })
+        );
+
+        assert_eq!(
+            effects.play(0, 0, now),
+            Some(Rumble {
+                strong: 0,
+                weak: 0x8000,
+                duration: None,
+            })
+        );
+        assert_eq!(effects.erase(1, now), Some(Rumble::OFF));
+    }
+
+    #[test]
+    fn effects_together_last_as_long_as_the_longest() {
+        let now = Instant::now();
+        let mut effects = Effects::default();
+        assert!(effects.upload(0, rumble(0x1000, 0), 100));
+        assert!(effects.upload(1, rumble(0x2000, 0), 300));
+        effects.play(1, 1, now);
+        let later = now + Duration::from_millis(50);
+        assert_eq!(
+            effects.play(0, 1, later).and_then(|rumble| rumble.duration),
+            Some(Duration::from_millis(250))
+        );
+        // Once the longer one has ended, a new play counts only the new one.
+        let after = now + Duration::from_millis(400);
+        assert_eq!(
+            effects.play(0, 1, after).and_then(|rumble| rumble.duration),
+            Some(Duration::from_millis(100))
+        );
     }
 
     #[test]
     fn unknown_and_erased_effects_play_nothing() {
+        let now = Instant::now();
         let mut effects = Effects::default();
         assert!(!effects.upload(1, FFEffectKind::Damper, 100));
-        assert_eq!(effects.play(1, 1), None);
+        assert_eq!(effects.play(1, 1, now), None);
         assert!(effects.upload(2, rumble(1, 1), 100));
-        effects.erase(2);
-        assert_eq!(effects.play(2, 1), None);
+        assert_eq!(effects.erase(2, now), None, "it was not playing");
+        assert_eq!(effects.play(2, 1, now), None);
     }
 }
