@@ -20,9 +20,9 @@ use openlogi_core::device::{
 };
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, MicrophoneStatus, OnboardState,
-    PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
-    ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
+    EasySwitchHosts, Equalizer, FnLockState, ForceSensingInfo, LightCommand, MicrophoneStatus,
+    OnboardState, PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate,
+    ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use serde::{Deserialize, Serialize};
 pub use succession::Identity;
@@ -198,6 +198,10 @@ pub use succession::Identity;
 ///      `HidppOperation::{ReadMicrophone, WriteMuteLed}` and
 ///      `Agent::{read_microphone, set_mute_led}` appended — a headset's HID++
 ///      `0x0601` microphone state and mute LED, as a [`MicrophoneStatus`].
+///      `Capabilities::equalizer`,
+///      `HidppOperation::{ReadEqualizer, WriteEqualizer}` and
+///      `Agent::{read_equalizer, set_equalizer}` appended after them — a
+///      headset's HID++ `0x020d` playback equalizer, as an [`Equalizer`].
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -1277,4 +1281,15 @@ pub trait Agent {
         route: DeviceRoute,
         enabled: bool,
     ) -> Result<MicrophoneStatus, WriteError>;
+
+    /// Read the playback equalizer of the headset on `route` (HID++
+    /// `0x020d`).
+    async fn read_equalizer(route: DeviceRoute) -> Result<Equalizer, WriteError>;
+    /// Set the playback equalizer of the headset on `route` now, and answer
+    /// with the equalizer the headset then reads back. The headset keeps it,
+    /// so nothing is saved to the config.
+    async fn set_equalizer(
+        route: DeviceRoute,
+        equalizer: Equalizer,
+    ) -> Result<Equalizer, WriteError>;
 }

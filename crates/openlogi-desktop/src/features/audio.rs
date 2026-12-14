@@ -1,4 +1,5 @@
-//! The Audio tab of a headset: its sidetone level and its microphone.
+//! The Audio tab of a headset: its sidetone level, its microphone and its
+//! playback equalizer.
 //!
 //! Sidetone plays the microphone back into the earcups, so the wearer hears
 //! their own voice. The slider runs from 0 % (off) to 100 %, as HID++
@@ -10,18 +11,28 @@
 //! The microphone row shows whether it is live, muted or detached — only the
 //! headset's own control mutes it — and switches the mute LED, which the
 //! headset also keeps.
+//!
+//! The equalizer row picks one of OpenLogi's presets; a curve set elsewhere
+//! (G HUB) shows as custom until a preset replaces it.
 
 use gpui::{
-    AnyElement, App, Context, IntoElement, ParentElement, Render, Styled, Subscription, Window,
-    div, prelude::FluentBuilder as _,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, Window, div,
 };
-use gpui_kit::component::{h_flex, slider::Slider, switch::Switch, v_flex};
-use openlogi_core::hid::{MicrophoneState, SidetoneLevel};
+use gpui_kit::component::{
+    Selectable as _, Sizable as _,
+    button::{Button, ButtonGroup},
+    h_flex,
+    slider::Slider,
+    switch::Switch,
+    v_flex,
+};
+use openlogi_core::hid::{EqualizerPreset, MicrophoneState, SidetoneLevel};
 
-use crate::state::{AppState, DeviceKey, MicrophoneLoad, SidetoneLoad, StateEvent};
+use crate::state::{AppState, DeviceKey, EqualizerLoad, MicrophoneLoad, SidetoneLoad, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::status::{retry_line, status_line};
-use crate::ui::theme::{self, Palette, Typography as _};
+use crate::ui::theme::{self, Palette, SelectableStyle as _, Typography as _};
 
 /// The Audio tab's icon, from the shared action-icon set.
 pub const AUDIO_ICON: &str = "action-icons/volume-2.svg";
@@ -37,7 +48,9 @@ impl AudioPanel {
         let state_obs = AppState::repaint_on(cx, |event| {
             matches!(
                 event,
-                StateEvent::SidetoneChanged(_) | StateEvent::MicrophoneChanged(_)
+                StateEvent::SidetoneChanged(_)
+                    | StateEvent::MicrophoneChanged(_)
+                    | StateEvent::EqualizerChanged(_)
             )
         });
         Self {
@@ -55,17 +68,133 @@ impl Render for AudioPanel {
             Some(facts) => SidetoneSlider::sync(&mut self.sidetone, facts, window, cx),
             None => self.sidetone = None,
         }
-        let microphone = MicrophoneFacts::current(cx);
-        let separated = sidetone.is_some() && microphone.is_some();
-        v_flex()
-            .w_full()
-            .gap_6()
-            .children(sidetone.map(|facts| sidetone_section(facts, self.sidetone.as_ref(), pal)))
-            .when(separated, |this| {
-                this.child(div().h_px().w_full().bg(pal.border))
-            })
-            .children(microphone.map(|facts| microphone_section(facts, pal)))
+        let sections: Vec<AnyElement> = [
+            sidetone.map(|facts| sidetone_section(facts, self.sidetone.as_ref(), pal)),
+            MicrophoneFacts::current(cx).map(|facts| microphone_section(facts, pal)),
+            EqualizerFacts::current(cx).map(|facts| equalizer_section(facts, pal, cx)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let mut column = v_flex().w_full().gap_6();
+        for (position, section) in sections.into_iter().enumerate() {
+            if position > 0 {
+                column = column.child(div().h_px().w_full().bg(pal.border));
+            }
+            column = column.child(section);
+        }
+        column
     }
+}
+
+/// What the equalizer row needs about the selected headset.
+struct EqualizerFacts {
+    key: DeviceKey,
+    load: EqualizerLoad,
+    reachable: bool,
+}
+
+impl EqualizerFacts {
+    /// The selected headset's facts, or `None` when nothing is selected or
+    /// the device has no `0x020d`.
+    fn current(cx: &App) -> Option<Self> {
+        let state = AppState::try_read(cx)?;
+        if !state.current_equalizer_supported() {
+            return None;
+        }
+        let record = state.current_record()?;
+        Some(Self {
+            key: record.device_key(),
+            load: state.current_equalizer_load(),
+            reachable: state.current_equalizer_route().is_some(),
+        })
+    }
+}
+
+fn preset_label(preset: EqualizerPreset) -> SharedString {
+    match preset {
+        EqualizerPreset::Flat => tr!("audio.equalizer_flat"),
+        EqualizerPreset::BassBoost => tr!("audio.equalizer_bass_boost"),
+        EqualizerPreset::Vocal => tr!("audio.equalizer_vocal"),
+        EqualizerPreset::TrebleBoost => tr!("audio.equalizer_treble_boost"),
+    }
+}
+
+/// The row: a header with the preset in effect, the preset buttons or a
+/// status line, and what the setting does.
+fn equalizer_section(facts: EqualizerFacts, pal: Palette, cx: &App) -> AnyElement {
+    let EqualizerFacts {
+        key,
+        load,
+        reachable,
+    } = facts;
+    let current = match &load {
+        EqualizerLoad::Ready(equalizer) if reachable => Some(EqualizerPreset::matching(equalizer)),
+        _ => None,
+    };
+    let body: AnyElement = match (current, load) {
+        _ if !reachable => status_line(tr!("audio.device_offline_equalizer_is_unavailable"), pal)
+            .into_any_element(),
+        (Some(selected), _) => ButtonGroup::new("equalizer-preset")
+            .outline()
+            .small()
+            .children(EqualizerPreset::ALL.map(|preset| {
+                Button::new(("equalizer-preset", preset as usize))
+                    .label(preset_label(preset))
+                    .debug_selector(move || format!("equalizer-preset-{preset:?}"))
+                    .selected(selected == Some(preset))
+                    .selected_segment(selected == Some(preset), cx)
+            }))
+            .on_click(move |clicks, _, cx| {
+                let Some(&preset) = clicks
+                    .first()
+                    .and_then(|&index| EqualizerPreset::ALL.get(index))
+                else {
+                    return;
+                };
+                if selected == Some(preset) {
+                    return;
+                }
+                AppState::apply(cx, |state| state.commit_equalizer_preset(preset));
+            })
+            .into_any_element(),
+        (None, EqualizerLoad::Failed(_)) => retry_line(
+            "equalizer-retry",
+            tr!("audio.couldnt_read_equalizer_click_to_retry"),
+            move |cx| AppState::apply(cx, |state| state.retry_equalizer_read(&key)),
+        )
+        .into_any_element(),
+        (None, _) => status_line(tr!("audio.reading_equalizer"), pal).into_any_element(),
+    };
+    let current_label =
+        current.map(|preset| preset.map_or_else(|| tr!("audio.equalizer_custom"), preset_label));
+    v_flex()
+        .gap_3()
+        .w_full()
+        .debug_selector(|| "equalizer-row".into())
+        .child(
+            h_flex()
+                .justify_between()
+                .items_baseline()
+                .child(
+                    div()
+                        .text_body()
+                        .text_color(pal.text_muted)
+                        .child(tr!("audio.equalizer")),
+                )
+                .children(
+                    current_label
+                        .map(|label| div().text_body().text_color(pal.text_primary).child(label)),
+                ),
+        )
+        .child(body)
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("audio.equalizer_description")),
+        )
+        .into_any_element()
 }
 
 /// What the microphone row needs about the selected headset.
@@ -303,3 +432,6 @@ fn sidetone_section(
         )
         .into_any_element()
 }
+
+#[cfg(test)]
+mod tests;

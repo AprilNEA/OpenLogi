@@ -13,6 +13,16 @@ pub const LONG_REPORT_ID: u8 = 0x11;
 /// The length of long HID++ message reports (including report ID).
 pub const LONG_REPORT_LENGTH: usize = 20;
 
+/// The ID of the 64-byte very-long HID++ report. [`HidppMessage`] does not
+/// carry it: it goes through [`HidppChannel::write_raw_report`] and raw
+/// report listeners.
+///
+/// [`HidppChannel::write_raw_report`]: super::HidppChannel::write_raw_report
+pub const VERY_LONG_REPORT_ID: u8 = 0x12;
+
+/// The length of very-long HID++ reports (including report ID).
+pub const VERY_LONG_REPORT_LENGTH: usize = 64;
+
 /// Whether `report_id` is one of the two HID++ report IDs.
 ///
 /// A HID node can carry another protocol on the same interface — a Unifying

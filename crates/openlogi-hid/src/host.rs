@@ -26,9 +26,9 @@ use openlogi_device::inventory::hid_only::HidOnlyProduct;
 use openlogi_device::inventory::{Enumerator, InventoryError};
 use openlogi_device::pairing::PairingReceiver;
 use openlogi_device::write::{
-    self as device, Dpi, DpiInfo, FeatureEntry, FirmwareEntity, HapticWaveform, LightingMethod,
-    LitraModel, MicrophoneStatus, PointerScaling, ReprogControlEntry, ScrollResolution,
-    ScrollWheelMode, SidetoneLevel,
+    self as device, Dpi, DpiInfo, Equalizer, FeatureEntry, FirmwareEntity, HapticWaveform,
+    LightingMethod, LitraModel, MicrophoneStatus, PointerScaling, ReprogControlEntry,
+    ScrollResolution, ScrollWheelMode, SidetoneLevel,
 };
 use openlogi_device::{ButtonSpyError, ButtonSpyWatch, LightWatch};
 use openlogi_device::{DeviceIoGate, DeviceIoSignal, DeviceRoute};
@@ -69,6 +69,20 @@ pub async fn get_dpi_info(route: &DeviceRoute) -> Result<DpiInfo, WriteError> {
 /// Write a new sensor DPI to the device `route` reaches.
 pub async fn set_dpi(route: &DeviceRoute, dpi: Dpi) -> Result<(), WriteError> {
     device::set_dpi(&*native_backend(), route, dpi).await
+}
+
+/// Read the playback equalizer of the headset `route` reaches.
+pub async fn get_equalizer(route: &DeviceRoute) -> Result<Equalizer, WriteError> {
+    device::get_equalizer(&*native_backend(), route).await
+}
+
+/// Set the playback equalizer of the headset `route` reaches, and return it
+/// as the headset then reads it back.
+pub async fn set_equalizer(
+    route: &DeviceRoute,
+    equalizer: &Equalizer,
+) -> Result<Equalizer, WriteError> {
+    device::set_equalizer(&*native_backend(), route, equalizer).await
 }
 
 /// Read the microphone of the headset `route` reaches.

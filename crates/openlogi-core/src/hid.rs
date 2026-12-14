@@ -12,6 +12,7 @@ pub mod backlight;
 pub mod disable_keys;
 pub mod dpi;
 pub mod easy_switch;
+pub mod equalizer;
 pub mod error;
 pub mod fn_lock;
 pub mod force_sensing;
@@ -33,6 +34,7 @@ pub use backlight::{
 pub use disable_keys::{DisableKeysMask, DisableKeysState};
 pub use dpi::{Dpi, DpiCapabilities, DpiInfo};
 pub use easy_switch::{EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind};
+pub use equalizer::{EQUALIZER_GAIN_LIMIT_X20, Equalizer, EqualizerBand, EqualizerPreset};
 pub use error::{HidppFeatureErrorKind, HidppOperation, WriteError};
 pub use fn_lock::FnLockState;
 pub use force_sensing::ForceSensingInfo;

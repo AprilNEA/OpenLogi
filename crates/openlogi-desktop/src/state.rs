@@ -41,8 +41,9 @@ pub(crate) use gaming_keys::GamingKeys;
 pub use light::LightCommandStatus;
 pub(crate) use load::Load;
 pub use load::{
-    BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
-    MicrophoneLoad, OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
+    BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, EqualizerLoad, FnLockLoad,
+    ForceSensingLoad, MicrophoneLoad, OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad,
+    SmartShiftLoad,
 };
 pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 
@@ -91,6 +92,7 @@ mod devices;
 mod disable_keys;
 mod dpi;
 mod easy_switch;
+mod equalizer;
 mod events;
 mod flow;
 mod fn_lock;
@@ -266,6 +268,7 @@ impl AppState {
             state.load_current_pointer_speed(cx);
             state.load_current_sidetone(cx);
             state.load_current_microphone(cx);
+            state.load_current_equalizer(cx);
             state.load_current_force_sensing(cx);
             state.load_current_backlight(cx);
             state.load_current_easy_switch(cx);

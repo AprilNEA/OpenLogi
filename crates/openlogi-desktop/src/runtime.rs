@@ -370,6 +370,11 @@ impl Runtime {
                     AppState::apply(cx, |state| state.apply_pointer_speed_written(&key, result));
                 });
             }
+            ipc::GuiUpdate::EqualizerWritten { key, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| state.apply_equalizer_written(&key, result));
+                });
+            }
             ipc::GuiUpdate::MuteLedWritten { key, result } => {
                 cx.update(|cx| {
                     AppState::apply(cx, |state| state.apply_mute_led_written(&key, result));

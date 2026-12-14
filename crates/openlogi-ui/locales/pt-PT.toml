@@ -1037,6 +1037,16 @@ mute_led_description = "Lights the headset's mute indicator while the microphone
 reading_microphone = "Reading microphone…"
 couldnt_read_microphone_click_to_retry = "Couldn't read the microphone. Click to retry."
 device_offline_microphone_is_unavailable = "The microphone is unavailable while the headset is offline."
+equalizer = "Equalizer"
+equalizer_flat = "Flat"
+equalizer_bass_boost = "Bass boost"
+equalizer_vocal = "Vocal"
+equalizer_treble_boost = "Treble boost"
+equalizer_custom = "Custom"
+equalizer_description = "Shapes the headset's sound. The headset keeps the equalizer when it turns off; a curve set in another app shows as Custom."
+reading_equalizer = "Reading equalizer…"
+couldnt_read_equalizer_click_to_retry = "Couldn't read the equalizer. Click to retry."
+device_offline_equalizer_is_unavailable = "The equalizer is unavailable while the headset is offline."
 
 [tray]
 accessibility_needed = "É necessária a permissão de Acessibilidade"

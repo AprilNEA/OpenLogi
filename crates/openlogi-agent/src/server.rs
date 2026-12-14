@@ -23,10 +23,10 @@ use openlogi_core::binding::ActionRingSlot;
 use openlogi_core::config::{ConfigFile, ConfigRevision, Lighting};
 use openlogi_core::device::DeviceInventory;
 use openlogi_hid::{
-    BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform, HidppOperation,
-    LightCommand, MicrophoneStatus, OnboardState, PointerSpeed, ReceiverSelector, ReportRate,
-    ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
+    BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, Equalizer,
+    FnLockState, ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform,
+    HidppOperation, LightCommand, MicrophoneStatus, OnboardState, PointerSpeed, ReceiverSelector,
+    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
@@ -487,6 +487,29 @@ impl Agent for AgentServer {
             .device(&route)
             .run(HidppOperation::WriteMuteLed, move |c| async move {
                 openlogi_hid::set_mute_led_on(&c, enabled).await
+            })
+            .await
+    }
+
+    async fn read_equalizer(self, _: Context, route: DeviceRoute) -> Result<Equalizer, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadEqualizer, |c| async move {
+                openlogi_hid::get_equalizer_on(&c).await
+            })
+            .await
+    }
+
+    async fn set_equalizer(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        equalizer: Equalizer,
+    ) -> Result<Equalizer, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::WriteEqualizer, move |c| async move {
+                openlogi_hid::set_equalizer_on(&c, &equalizer).await
             })
             .await
     }

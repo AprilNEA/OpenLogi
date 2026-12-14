@@ -1037,6 +1037,16 @@ mute_led_description = "마이크가 음소거되면 헤드셋의 음소거 표�
 reading_microphone = "마이크 읽는 중…"
 couldnt_read_microphone_click_to_retry = "마이크를 읽지 못했습니다. 클릭하여 다시 시도하세요."
 device_offline_microphone_is_unavailable = "헤드셋이 오프라인이어서 마이크를 사용할 수 없습니다."
+equalizer = "이퀄라이저"
+equalizer_flat = "플랫"
+equalizer_bass_boost = "저음 강조"
+equalizer_vocal = "보컬"
+equalizer_treble_boost = "고음 강조"
+equalizer_custom = "사용자 지정"
+equalizer_description = "헤드셋의 소리를 조정합니다. 헤드셋 전원이 꺼져도 이퀄라이저가 유지되며, 다른 앱에서 설정한 곡선은 사용자 지정으로 표시됩니다."
+reading_equalizer = "이퀄라이저 읽는 중…"
+couldnt_read_equalizer_click_to_retry = "이퀄라이저를 읽지 못했습니다. 클릭하여 다시 시도하세요."
+device_offline_equalizer_is_unavailable = "헤드셋이 오프라인이어서 이퀄라이저를 사용할 수 없습니다."
 
 [tray]
 accessibility_needed = "손쉬운 사용 권한이 필요합니다"

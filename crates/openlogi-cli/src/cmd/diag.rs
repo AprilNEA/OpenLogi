@@ -16,6 +16,7 @@ use openlogi_hid::{DeviceRoute, dump_features};
 pub mod battery;
 pub mod controls;
 pub mod dpi;
+pub mod equalizer;
 pub mod features;
 pub mod hidpp;
 pub mod host_switch;
@@ -61,6 +62,8 @@ pub enum DiagCmd {
     Zones(zones::ZonesArgs),
     /// Read a headset's HID++ 0x0601 microphone state, or set its mute LED.
     Microphone(microphone::MicrophoneArgs),
+    /// Read a headset's HID++ 0x020d playback equalizer, or set a preset.
+    Equalizer(equalizer::EqualizerArgs),
 }
 
 impl DiagCmd {
@@ -86,6 +89,7 @@ impl DiagCmd {
             Self::Sidetone(args) => sidetone::run(args).await,
             Self::Zones(args) => zones::run(args).await,
             Self::Microphone(args) => microphone::run(args).await,
+            Self::Equalizer(args) => equalizer::run(args).await,
         }
     }
 

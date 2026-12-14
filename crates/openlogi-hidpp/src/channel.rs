@@ -46,7 +46,7 @@ mod tests;
 pub use error::ChannelError;
 pub use message::{
     HidppMessage, LONG_REPORT_ID, LONG_REPORT_LENGTH, SHORT_REPORT_ID, SHORT_REPORT_LENGTH,
-    is_hidpp_report_id,
+    VERY_LONG_REPORT_ID, VERY_LONG_REPORT_LENGTH, is_hidpp_report_id,
 };
 pub use observation::{ChannelObservation, ChannelObserver, ObservedReport, RequestOutcome};
 pub use raw::RawHidChannel;

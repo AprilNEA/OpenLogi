@@ -43,7 +43,7 @@
 use std::time::{Duration, Instant};
 
 use openlogi_core::hid::{
-    BacklightState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, FnLockState,
+    BacklightState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, Equalizer, FnLockState,
     ForceSensingInfo, LightCommand, MicrophoneStatus, PointerSpeed, ReportRateInfo, SidetoneLevel,
     WriteError,
 };
@@ -73,12 +73,13 @@ use request::LinkLost;
 pub use request::PollEventMonitor;
 pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig, PairDevice,
-    PairFlowPeer, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock,
-    ReadForceSensing, ReadMicrophone, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone,
-    ReadSmartShift, ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt,
-    RetryConnection, SetBacklight, SetDisableKeys, SetDpi, SetFnLock, SetForceSensing, SetLight,
-    SetLightManualPower, SetLighting, SetMuteLed, SetPointerSpeed, SetReportRate, SetSidetone,
-    SetSmartShift, StartFlowPairing, StartPairing, StopFlowPairing, UnpairDevice,
+    PairFlowPeer, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadEqualizer,
+    ReadFnLock, ReadForceSensing, ReadMicrophone, ReadOnboard, ReadPointerSpeed, ReadReportRate,
+    ReadSidetone, ReadSmartShift, ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt,
+    RetryConnection, SetBacklight, SetDisableKeys, SetDpi, SetEqualizer, SetFnLock,
+    SetForceSensing, SetLight, SetLightManualPower, SetLighting, SetMuteLed, SetPointerSpeed,
+    SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing, StartPairing, StopFlowPairing,
+    UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -205,6 +206,14 @@ pub enum GuiUpdate {
         key: DeviceKey,
         /// The microphone read back, or why the write did not land.
         result: Result<MicrophoneStatus, WriteError>,
+    },
+    /// What a headset reads back after an equalizer write the GUI asked
+    /// for, or the typed refusal. Answers [`SetEqualizer`].
+    EqualizerWritten {
+        /// The headset that was written.
+        key: DeviceKey,
+        /// The equalizer read back, or why the write did not land.
+        result: Result<Equalizer, WriteError>,
     },
     /// What a force-sensing button reports after a press-force write the GUI
     /// asked for: the force it took, or the typed refusal. Answers

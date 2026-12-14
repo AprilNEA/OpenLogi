@@ -67,10 +67,10 @@ use openlogi_core::hid::{DisableKeysMask, DisableKeysState, HidppOperation};
 use openlogi_core::single_instance::{self, InstanceError, Role};
 use openlogi_fixture::{DeviceProfile, FixtureError, ProfileDeviceSettings, ProfileSetting};
 use openlogi_hid::{
-    BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, LightCommand, MicrophoneStatus, OnboardState, PasskeyMethod, PointerSpeed,
-    ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
-    WriteError,
+    BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, Equalizer,
+    FnLockState, ForceSensingInfo, LightCommand, MicrophoneStatus, OnboardState, PasskeyMethod,
+    PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel,
+    SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
@@ -1296,6 +1296,26 @@ impl Agent for MockAgent {
     ) -> Result<MicrophoneStatus, WriteError> {
         Err(WriteError::FeatureUnsupported {
             feature_hex: 0x0601,
+        })
+    }
+    // Nor an equalizer.
+    async fn read_equalizer(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<Equalizer, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x020d,
+        })
+    }
+    async fn set_equalizer(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _equalizer: Equalizer,
+    ) -> Result<Equalizer, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x020d,
         })
     }
     async fn set_backlight(

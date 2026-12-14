@@ -368,9 +368,15 @@ pub enum HidppOperation {
     /// Read a headset's `0x0601` microphone state and mute LED. Appended
     /// after `WriteSidetone` — variant order is wire format.
     ReadMicrophone,
-    /// Write a headset's `0x0601` mute LED. Appended last — variant order is
-    /// wire format.
+    /// Write a headset's `0x0601` mute LED. Appended after `ReadMicrophone`
+    /// — variant order is wire format.
     WriteMuteLed,
+    /// Read a headset's `0x020d` playback equalizer. Appended after
+    /// `WriteMuteLed` — variant order is wire format.
+    ReadEqualizer,
+    /// Write a headset's `0x020d` playback equalizer. Appended last — variant
+    /// order is wire format.
+    WriteEqualizer,
 }
 
 /// HID++ feature error kind in a serializable wire-safe form.

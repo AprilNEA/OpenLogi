@@ -9,9 +9,10 @@ use openlogi_core::config::Lighting;
 use openlogi_core::device::DeviceInventory;
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightMode, BacklightState, BacklightStatus,
-    DisableKeysMask, DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState,
-    ForceSensingInfo, HostConnection, LightCommand, MicrophoneStatus, PasskeyMethod, PointerSpeed,
-    ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
+    DisableKeysMask, DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, EasySwitchSlot, Equalizer,
+    FnLockState, ForceSensingInfo, HostConnection, LightCommand, MicrophoneStatus, PasskeyMethod,
+    PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel,
+    SmartShiftStatus,
 };
 use openlogi_fixture::{
     CANONICAL_DEVICE_PROFILE_JSON, SyntheticIdentityKind, classify_synthetic_identity_bytes,
@@ -542,6 +543,23 @@ impl Agent for TestAgent {
         _enabled: bool,
     ) -> Result<MicrophoneStatus, WriteError> {
         unreachable!("profile capture must never write the mute LED")
+    }
+
+    async fn read_equalizer(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<Equalizer, WriteError> {
+        unreachable!("profile capture records no equalizer")
+    }
+
+    async fn set_equalizer(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _equalizer: Equalizer,
+    ) -> Result<Equalizer, WriteError> {
+        unreachable!("profile capture must never write the equalizer")
     }
 
     async fn read_disable_keys(

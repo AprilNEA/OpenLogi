@@ -6,7 +6,10 @@
 
 use std::sync::atomic::{AtomicU16, Ordering};
 
-use hidpp::channel::{LONG_REPORT_ID, SHORT_REPORT_ID, SHORT_REPORT_LENGTH};
+use hidpp::channel::{
+    LONG_REPORT_ID, LONG_REPORT_LENGTH, SHORT_REPORT_ID, SHORT_REPORT_LENGTH, VERY_LONG_REPORT_ID,
+    VERY_LONG_REPORT_LENGTH,
+};
 use hidpp::protocol::{v10, v20};
 use openlogi_device_registry::centurion::{
     CENTURION_BRIDGE_INDEX, CENTURION_HEADSET_INDEX, CENTURION_RECEIVER_INDEX,
@@ -15,9 +18,6 @@ use openlogi_device_registry::centurion::{
 
 /// The size of one Centurion report, report ID included.
 pub(super) const FRAME_LEN: usize = 64;
-
-/// The size of the HID++ long report a frame is translated into.
-const HIDPP_LONG_LEN: usize = 20;
 
 /// Bridge function 1 (send a sub-message), with the software ID this host
 /// sends on the bridge.
@@ -127,33 +127,49 @@ impl CenturionBridge {
 ///   whose count excludes it.
 /// - `getFeatureId` (function 1) answers with an entry count and then every
 ///   entry from the requested index on, four bytes each, where HID++ 2.0
-///   answers with the requested entry alone.
+///   answers with the requested entry alone. The list is wider than a long
+///   report, so it arrives as a very-long one and leaves as a long one.
 fn normalize_headset_reply(out: &mut [u8], len: usize) -> usize {
     match out[..len] {
         [_, _, FEATURE_SET_INDEX, function, ref mut count, ..] if function >> 4 == 0 => {
             *count = count.saturating_sub(1);
+            len
         }
         [_, _, FEATURE_SET_INDEX, function, ref mut params @ ..]
             if function >> 4 == 1 && params.len() > 4 =>
         {
             params.copy_within(1..5, 0);
             params[4..].fill(0);
+            out[0] = LONG_REPORT_ID;
+            LONG_REPORT_LENGTH
         }
-        _ => {}
+        _ => len,
     }
-    len
 }
 
 /// Wrap one HID++ report (`report id, device index, feature index,
 /// function|software id, params`) in a Centurion frame. A request to
 /// [`CENTURION_HEADSET_INDEX`] is bridged; any other goes to the receiver.
+///
+/// A very-long report is wider than a frame has room for: its trailing
+/// padding is dropped, and only a report whose bytes do not fit is refused.
 fn wrap(
     headset: &CenturionHeadsetDescriptor,
     report: &[u8],
 ) -> Result<[u8; FRAME_LEN], &'static str> {
     let device_index = report.get(1).copied().unwrap_or_default();
-    let message = report.get(2..).unwrap_or_default();
+    let mut message = report.get(2..).unwrap_or_default();
     let bridged = device_index == CENTURION_HEADSET_INDEX;
+    // Prefix, length and flags, then the bridge header when bridged.
+    let room = FRAME_LEN - headset.frame_prefix.len() - 2 - if bridged { 5 } else { 0 };
+    if report.first() == Some(&VERY_LONG_REPORT_ID) && message.len() > room {
+        let (kept, padding) = message.split_at(room);
+        if padding.iter().any(|&byte| byte != 0) {
+            return Err("Centurion frame exceeds report size");
+        }
+        message = kept;
+    }
+
     let mut payload = [0_u8; FRAME_LEN];
     let payload_len = if bridged {
         // The sub-message: sub-device 0, then the HID++ message itself.
@@ -196,10 +212,11 @@ fn wrap(
     Ok(frame)
 }
 
-/// Translate one frame read from the receiver into a HID++ long report in
-/// `out`, returning its length; `None` when the frame carries nothing for
-/// HID++: another collection's report, a continuation, or the bridge's
-/// acknowledgement of a send.
+/// Translate one frame read from the receiver into a HID++ report in `out`,
+/// returning its length; `None` when the frame carries nothing for HID++:
+/// another collection's report, a continuation, or the bridge's
+/// acknowledgement of a send. A message too long for a long report — the
+/// G522's playback equalizer — becomes a very-long report.
 fn unwrap(headset: &CenturionHeadsetDescriptor, frame: &[u8], out: &mut [u8]) -> Option<usize> {
     let prefix = headset.frame_prefix;
     let rest = frame.strip_prefix(prefix)?;
@@ -226,9 +243,14 @@ fn unwrap(headset: &CenturionHeadsetDescriptor, frame: &[u8], out: &mut [u8]) ->
         (CENTURION_RECEIVER_INDEX, payload)
     };
 
-    let out = out.get_mut(..HIDPP_LONG_LEN)?;
+    let (report_id, report_len) = if message.len() > LONG_REPORT_LENGTH - 2 {
+        (VERY_LONG_REPORT_ID, VERY_LONG_REPORT_LENGTH)
+    } else {
+        (LONG_REPORT_ID, LONG_REPORT_LENGTH)
+    };
+    let out = out.get_mut(..report_len)?;
     out.fill(0);
-    out[0] = LONG_REPORT_ID;
+    out[0] = report_id;
     out[1] = device_index;
     // `0xff, feature index, function|software id, error`: a root getFeature
     // (index 0, function 0) the root refused is HID++'s "not present", which
@@ -237,11 +259,11 @@ fn unwrap(headset: &CenturionHeadsetDescriptor, frame: &[u8], out: &mut [u8]) ->
         && function >> 4 == 0
     {
         out[3] = function;
-        return Some(HIDPP_LONG_LEN);
+        return Some(report_len);
     }
-    let copied = message.len().min(HIDPP_LONG_LEN - 2);
+    let copied = message.len().min(report_len - 2);
     out[2..2 + copied].copy_from_slice(&message[..copied]);
-    Some(HIDPP_LONG_LEN)
+    Some(report_len)
 }
 
 #[cfg(test)]
@@ -404,8 +426,9 @@ mod tests {
         let mut out = [0; FRAME_LEN];
         let reply = bridged(&[
             0x01, 0x1a, 0x1a, 0x01, 0x0a, 0x00, 0x06, 0x01, 0x04, 0x00, 0x03, 0x09, 0x00, 0x10,
-            0x01,
+            0x01, 0x09, 0x03, 0x10, 0x01, 0x09, 0x04, 0x10, 0x01, 0x09, 0x05, 0x10, 0x01,
         ]);
+        // Wider than a long report, yet answered as one.
         assert_eq!(bridge.unwrap(g522(), &reply, &mut out), Some(20));
         assert_eq!(
             out[..20],
@@ -458,5 +481,47 @@ mod tests {
         let mut out = [0; FRAME_LEN];
         assert_eq!(bridge.unwrap(g522(), &reply, &mut out), Some(20));
         assert_eq!(out[..20], long(&[0x11, 0xff, 0xff, 0x03, 0x1d, 0x0b]));
+    }
+
+    /// The G522's playback equalizer as it read back: `00`, then ten bands
+    /// of frequency, Q and gain.
+    const EQ_BANDS: [u8; 51] = [
+        0x00, 0x00, 0x14, 0x16, 0x00, 0x78, 0x00, 0x32, 0x16, 0x00, 0x78, 0x00, 0xfa, 0x16, 0x00,
+        0x82, 0x01, 0x90, 0x16, 0x00, 0x82, 0x03, 0x20, 0x16, 0x00, 0x87, 0x05, 0xdc, 0x16, 0x00,
+        0x8c, 0x09, 0xc4, 0x16, 0x00, 0x91, 0x13, 0x88, 0x16, 0x00, 0x96, 0x27, 0x10, 0x16, 0x00,
+        0x9b, 0x4a, 0x38, 0x16, 0x00, 0xaf,
+    ];
+
+    #[test]
+    fn a_reply_wider_than_a_long_report_becomes_a_very_long_one() {
+        // Captured from a G522: 0x020d (index 15) function 1.
+        let mut bytes = vec![
+            0x50, 0x23, 0x3b, 0x00, 0x03, 0x10, 0x00, 0x36, 0x00, 0x0f, 0x11,
+        ];
+        bytes.extend_from_slice(&EQ_BANDS);
+        let mut out = [0; FRAME_LEN];
+        assert_eq!(unwrap(g522(), &frame(&bytes), &mut out), Some(64));
+        assert_eq!(out[..4], [0x12, 0xff, 0x0f, 0x11]);
+        assert_eq!(out[4..55], EQ_BANDS);
+        assert!(out[55..].iter().all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn a_very_long_request_drops_the_padding_a_frame_has_no_room_for() {
+        // 0x020d function 2: `00 00 00`, then ten bands — 53 bytes, filling
+        // the frame exactly once the report's padding is dropped.
+        let mut request = [0_u8; 64];
+        request[..4].copy_from_slice(&[0x12, 0xff, 0x0f, 0x2a]);
+        request[4..7].copy_from_slice(&[0, 0, 0]);
+        request[7..57].copy_from_slice(&EQ_BANDS[1..]);
+        let framed = wrap(g522(), &request).expect("fits");
+        assert_eq!(
+            framed[..9],
+            [0x50, 0x23, 0x3d, 0x00, 0x03, 0x1d, 0x00, 0x38, 0x00]
+        );
+        assert_eq!(framed[9..], request[2..57]);
+
+        request[60] = 1;
+        wrap(g522(), &request).expect_err("padding that is not zero must not be dropped");
     }
 }

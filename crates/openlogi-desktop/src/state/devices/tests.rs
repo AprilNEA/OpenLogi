@@ -373,6 +373,7 @@ fn mouse_identity(name: &str) -> DeviceIdentity {
             macro_record: false,
             change_host: false,
             microphone: false,
+            equalizer: false,
         },
         light_capabilities: None,
         model_info: None,

@@ -253,6 +253,11 @@ pub struct Capabilities {
     /// the IPC and the persisted identity.
     #[serde(default)]
     pub microphone: bool,
+    /// A headset's playback equalizer can be read and set — HID++ `0x020d
+    /// HeadsetAdvancedParaEQ`. Appended after `microphone`: crosses the IPC
+    /// and the persisted identity.
+    #[serde(default)]
+    pub equalizer: bool,
 }
 
 impl Capabilities {
@@ -314,6 +319,7 @@ impl Capabilities {
             macro_record: ids.contains(&0x8030),
             change_host: ids.contains(&0x1814),
             microphone: ids.contains(&0x0601),
+            equalizer: ids.contains(&0x020d),
         }
     }
 
@@ -945,6 +951,7 @@ mod tests {
                     macro_record: false,
                     change_host: false,
                     microphone: false,
+                    equalizer: false,
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -1075,6 +1082,7 @@ mod tests {
                 macro_record: false,
                 change_host: false,
                 microphone: false,
+                equalizer: false,
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);
@@ -1109,6 +1117,7 @@ mod tests {
                 macro_record: false,
                 change_host: false,
                 microphone: false,
+                equalizer: false,
             }
         );
         // A G713: the gaming-key features and onboard profiles, no

@@ -19,9 +19,9 @@ use std::future::Future;
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, MicrophoneStatus, OnboardState,
-    PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
-    WriteError,
+    EasySwitchHosts, Equalizer, FnLockState, ForceSensingInfo, LightCommand, MicrophoneStatus,
+    OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel,
+    SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::{
     AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
@@ -593,6 +593,55 @@ impl Request for SetMuteLed {
             key: self.key,
             result: or_unavailable(outcome),
         });
+    }
+}
+
+/// Set a headset's playback equalizer, answered as
+/// [`GuiUpdate::EqualizerWritten`] with the equalizer the headset reads back.
+pub struct SetEqualizer {
+    pub route: DeviceRoute,
+    pub equalizer: Equalizer,
+    pub key: DeviceKey,
+}
+
+impl Request for SetEqualizer {
+    type Answer = Result<Equalizer, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_equalizer(
+                context::current(),
+                self.route.clone(),
+                self.equalizer.clone(),
+            )
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::EqualizerWritten {
+            key: self.key,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read a headset's playback equalizer; the answer goes back over `reply`.
+pub struct ReadEqualizer {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<Equalizer, WriteError>>,
+}
+
+impl Request for ReadEqualizer {
+    type Answer = Result<Equalizer, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_equalizer(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
     }
 }
 
@@ -1197,6 +1246,7 @@ commands! {
     SetPointerSpeed,
     SetSidetone,
     SetMuteLed,
+    SetEqualizer,
     SetForceSensing,
     SetBacklight,
     RenameEasySwitchHost,
@@ -1207,6 +1257,7 @@ commands! {
     ReadPointerSpeed,
     ReadSidetone,
     ReadMicrophone,
+    ReadEqualizer,
     ReadForceSensing,
     ReadBacklight,
     ReadEasySwitchHosts,

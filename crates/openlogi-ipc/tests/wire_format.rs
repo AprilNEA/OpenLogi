@@ -48,12 +48,12 @@ use openlogi_core::device::{
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
     BacklightStatus, Click, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiCapabilities,
-    DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState, ForceSensingInfo, HidppFeatureErrorKind,
-    HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand, MicrophoneState,
-    MicrophoneStatus, OnboardMode, OnboardProfile, OnboardState, PasskeyMethod, ProfileIndex,
-    ReceiverSelector, ReportRate, ReportRateInfo, ScrollReportingTarget, ScrollWheelMode,
-    SidetoneLevel, SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus, SmartShiftThreshold,
-    TunableTorque, WriteError,
+    DpiInfo, EasySwitchHosts, EasySwitchSlot, Equalizer, EqualizerBand, FnLockState,
+    ForceSensingInfo, HidppFeatureErrorKind, HidppOperation, HostConnection, HostOsInfo,
+    HostOsKind, LightCommand, MicrophoneState, MicrophoneStatus, OnboardMode, OnboardProfile,
+    OnboardState, PasskeyMethod, ProfileIndex, ReceiverSelector, ReportRate, ReportRateInfo,
+    ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage, SmartShiftMode,
+    SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
 };
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
@@ -437,6 +437,43 @@ fn microphone_calls() {
         "3b02fb6d04fb180b00",
     );
     assert_wire(&AgentResponse::SetMuteLed(Ok(status)), "3b000101");
+}
+
+/// The equalizer calls follow the microphone calls; a band is its
+/// frequency, Q and gain.
+#[test]
+fn equalizer_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b18,
+    };
+    let equalizer = Equalizer {
+        bands: vec![EqualizerBand {
+            frequency_hz: 1000,
+            q_x32: 45,
+            gain_x20: -20,
+        }],
+    };
+    assert_wire(&HidppOperation::ReadEqualizer, "23");
+    assert_wire(&HidppOperation::WriteEqualizer, "24");
+    assert_wire(&equalizer, "01fbe8032d27");
+    assert_wire(
+        &AgentRequest::ReadEqualizer {
+            route: route.clone(),
+        },
+        "3c02fb6d04fb180b",
+    );
+    assert_wire(
+        &AgentRequest::SetEqualizer {
+            route,
+            equalizer: equalizer.clone(),
+        },
+        "3d02fb6d04fb180b01fbe8032d27",
+    );
+    assert_wire(
+        &AgentResponse::SetEqualizer(Ok(equalizer)),
+        "3d0001fbe8032d27",
+    );
 }
 
 /// The overlay long-polls the backlight indicator by generation, like
@@ -1009,6 +1046,7 @@ fn device_inventory() {
                 macro_record: false,
                 change_host: false,
                 microphone: false,
+                equalizer: false,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -1016,7 +1054,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b0101010000010101010100010101010101010000000100000000000700",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b010101000001010101010001010101010101000000010000000000000700",
     );
 }
 

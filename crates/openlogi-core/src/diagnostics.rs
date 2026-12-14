@@ -697,6 +697,7 @@ mod tests {
                         macro_record: false,
                         change_host: false,
                         microphone: false,
+                        equalizer: false,
                     }),
                     dpi: Some("1600 dpi (range 200–8000, 5 steps)".to_string()),
                     config_key: "4082d".to_string(),

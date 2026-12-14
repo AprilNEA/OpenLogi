@@ -26,6 +26,7 @@ mod disable_keys;
 mod dpi;
 mod dpi_led;
 mod easy_switch;
+mod equalizer;
 mod error;
 mod fn_lock;
 mod force_sensing;
@@ -64,6 +65,7 @@ pub use easy_switch::{
     get_easy_switch_hosts, get_easy_switch_hosts_on, rename_easy_switch_host,
     rename_easy_switch_host_on,
 };
+pub use equalizer::{get_equalizer, get_equalizer_on, set_equalizer, set_equalizer_on};
 pub use error::{HidppFeatureErrorKind, HidppOperation, WriteError};
 pub use fn_lock::{get_fn_lock, get_fn_lock_on, set_fn_lock, set_fn_lock_on};
 pub use force_sensing::{get_force_sensing_on, set_force_sensing_on};
@@ -98,8 +100,8 @@ pub use openlogi_core::hid::{
     EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind,
 };
 pub use openlogi_core::hid::{
-    ForceSensingInfo, MicrophoneState, MicrophoneStatus, PointerSpeed, ReportRate, ReportRateInfo,
-    SidetoneLevel,
+    Equalizer, EqualizerBand, EqualizerPreset, ForceSensingInfo, MicrophoneState, MicrophoneStatus,
+    PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel,
 };
 pub use os_layout::{HostOs, OsLayoutOutcome, OsVersion, keep_os_layout_on};
 pub use pointer_scaling::{

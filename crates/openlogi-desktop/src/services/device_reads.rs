@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use gpui::{Context, Subscription};
 use openlogi_core::hid::{
-    BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, MicrophoneStatus, OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel,
-    SmartShiftStatus, WriteError,
+    BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, Equalizer,
+    FnLockState, ForceSensingInfo, MicrophoneStatus, OnboardState, PointerSpeed, ReportRateInfo,
+    SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use swr_core::{
     MaybeSend, MaybeSync, QueryHandle, QueryOptions, QueryState, Retry, RetryPolicy, Runtime,
@@ -20,13 +20,14 @@ use swr_gpui::Query;
 use tokio::sync::mpsc;
 
 use super::ipc::{
-    Command, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
-    ReadMicrophone, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
+    Command, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadEqualizer, ReadFnLock,
+    ReadForceSensing, ReadMicrophone, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone,
+    ReadSmartShift,
 };
 use crate::state::{
-    AppState, BacklightLoad, DeviceKey, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
-    HostRenameRefusal, Load, MicrophoneLoad, OnboardLoad, PointerSpeedLoad, ReportRateLoad,
-    SidetoneLoad, SmartShiftLoad, StateEvent,
+    AppState, BacklightLoad, DeviceKey, DpiLoad, EasySwitchLoad, EqualizerLoad, FnLockLoad,
+    ForceSensingLoad, HostRenameRefusal, Load, MicrophoneLoad, OnboardLoad, PointerSpeedLoad,
+    ReportRateLoad, SidetoneLoad, SmartShiftLoad, StateEvent,
 };
 
 const ROOT: &str = "device-read";
@@ -37,6 +38,7 @@ const REPORT_RATE: &str = "report-rate";
 const POINTER_SPEED: &str = "pointer-speed";
 const SIDETONE: &str = "sidetone";
 const MICROPHONE: &str = "microphone";
+const EQUALIZER: &str = "equalizer";
 const FORCE_SENSING: &str = "force-sensing";
 const BACKLIGHT: &str = "backlight";
 const EASY_SWITCH: &str = "easy-switch";
@@ -84,6 +86,7 @@ pub(crate) struct DeviceReads {
     pointer_speed: BTreeMap<DeviceKey, DeviceRead<PointerSpeed>>,
     sidetone: BTreeMap<DeviceKey, DeviceRead<SidetoneLevel>>,
     microphone: BTreeMap<DeviceKey, DeviceRead<MicrophoneStatus>>,
+    equalizer: BTreeMap<DeviceKey, DeviceRead<Equalizer>>,
     force_sensing: BTreeMap<DeviceKey, DeviceRead<ForceSensingInfo>>,
     backlight: BTreeMap<DeviceKey, DeviceRead<BacklightState>>,
     /// The backlight changes sent per keyboard, for the read on the route
@@ -931,6 +934,109 @@ impl DeviceReads {
         }
     }
 
+    /// Start the equalizer query unless the same headset route is already
+    /// subscribed. A write answers through [`Self::set_equalizer_ready`], or
+    /// [`Self::refresh_equalizer`] when the headset refused it.
+    pub(crate) fn ensure_equalizer(
+        &mut self,
+        key: DeviceKey,
+        route: DeviceRoute,
+        commands: mpsc::UnboundedSender<Command>,
+        cx: &mut Context<AppState>,
+    ) {
+        if self
+            .equalizer
+            .get(&key)
+            .is_some_and(|read| read.route == route)
+        {
+            return;
+        }
+        self.remove_equalizer(&key);
+        let Some((client, runtime)) = self.cache() else {
+            return;
+        };
+        let flight = self.take_flight();
+        let fetch_route = route.clone();
+        let fetcher = Retry::new(
+            runtime,
+            move |_| {
+                let commands = commands.clone();
+                let route = fetch_route.clone();
+                read_ipc(move |reply| ReadEqualizer { route, reply }.into(), commands)
+            },
+            READ_RETRY_POLICY,
+        )
+        .retry_if(|error| !unsupported_error_is_permanent(error));
+        let handle = client.subscribe(
+            query_key(EQUALIZER, &key),
+            fetcher,
+            QueryOptions::immutable(),
+        );
+        read_through(&client, EQUALIZER, &key, &handle);
+        let query = Query::new(&client, handle, cx);
+        let load = project_load(query.read(cx), unsupported_error_is_permanent);
+        let observed_key = key.clone();
+        let observer = cx.observe(query.state(), move |state, query_state, cx| {
+            let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
+            if state
+                .device_reads_mut()
+                .update_equalizer(&observed_key, flight, load)
+            {
+                cx.emit(StateEvent::EqualizerChanged(observed_key.clone()));
+            }
+        });
+        self.equalizer.insert(
+            key,
+            DeviceRead {
+                route,
+                flight,
+                load,
+                query,
+                _observer: observer,
+            },
+        );
+    }
+
+    /// Show `equalizer` as `key`'s equalizer reading now: the curve the GUI
+    /// just asked for, then what the headset read back.
+    pub(crate) fn set_equalizer_ready(&mut self, key: &DeviceKey, equalizer: Equalizer) {
+        let value = Arc::new(equalizer);
+        if let Some(client) = &self.client {
+            client.set::<_, Cached<Equalizer>, WriteError>(
+                query_key(EQUALIZER, key),
+                Some(value.clone()),
+            );
+        }
+        if let Some(read) = self.equalizer.get_mut(key) {
+            read.load = Load::Ready(value);
+        }
+    }
+
+    /// Re-read `key`'s equalizer, keeping the last value on screen while it
+    /// answers.
+    pub(crate) fn refresh_equalizer(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.equalizer.get_mut(key) {
+            read.query.revalidate();
+        }
+    }
+
+    /// Retry an exhausted equalizer query.
+    pub(crate) fn retry_equalizer(&mut self, key: &DeviceKey) {
+        let Some(read) = self.equalizer.get_mut(key) else {
+            return;
+        };
+        if !matches!(read.load, Load::Ready(_)) {
+            read.load = Load::Loading;
+        }
+        read.query.revalidate();
+    }
+
+    /// `key`'s equalizer load, or `None` while nothing has subscribed to it.
+    #[must_use]
+    pub(crate) fn equalizer_load(&self, key: &DeviceKey) -> Option<&EqualizerLoad> {
+        self.equalizer.get(key).map(|read| &read.load)
+    }
+
     /// Drop every microphone query but `keep`'s, so only the headset on
     /// screen, while it is online, is read every [`MICROPHONE_REFRESH`].
     pub(crate) fn retain_microphone(&mut self, keep: Option<&DeviceKey>) {
@@ -1571,6 +1677,7 @@ impl DeviceReads {
         self.remove_pointer_speed(key);
         self.remove_sidetone(key);
         self.remove_microphone(key);
+        self.remove_equalizer(key);
         self.remove_force_sensing(key);
         self.remove_backlight(key);
         self.remove_easy_switch(key);
@@ -1633,6 +1740,13 @@ impl DeviceReads {
         }
     }
 
+    fn remove_equalizer(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.equalizer.remove(key) {
+            drop(read);
+            self.clear::<Equalizer>(EQUALIZER, key);
+        }
+    }
+
     fn remove_force_sensing(&mut self, key: &DeviceKey) {
         if let Some(read) = self.force_sensing.remove(key) {
             drop(read);
@@ -1667,6 +1781,7 @@ impl DeviceReads {
             .chain(self.pointer_speed.keys())
             .chain(self.sidetone.keys())
             .chain(self.microphone.keys())
+            .chain(self.equalizer.keys())
             .chain(self.force_sensing.keys())
             .chain(self.backlight.keys())
             .chain(self.easy_switch.keys())
@@ -1786,6 +1901,21 @@ impl DeviceReads {
     fn update_microphone(&mut self, key: &DeviceKey, flight: u64, load: MicrophoneLoad) -> bool {
         let Some(read) = self
             .microphone
+            .get_mut(key)
+            .filter(|read| read.flight == flight)
+        else {
+            return false;
+        };
+        if read.load == load {
+            return false;
+        }
+        read.load = load;
+        true
+    }
+
+    fn update_equalizer(&mut self, key: &DeviceKey, flight: u64, load: EqualizerLoad) -> bool {
+        let Some(read) = self
+            .equalizer
             .get_mut(key)
             .filter(|read| read.flight == flight)
         else {

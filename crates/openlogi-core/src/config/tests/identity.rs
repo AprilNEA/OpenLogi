@@ -39,6 +39,7 @@ fn device_identity_roundtrips_and_is_iterable() {
             macro_record: false,
             change_host: false,
             microphone: false,
+            equalizer: false,
         },
         light_capabilities: None,
         driver_id: None,

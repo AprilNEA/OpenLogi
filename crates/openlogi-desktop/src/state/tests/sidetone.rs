@@ -106,6 +106,7 @@ fn an_offline_headset_is_not_written() {
     inventory.paired[0].capabilities = Some(Capabilities {
         sidetone: true,
         microphone: false,
+        equalizer: false,
         ..Capabilities::default()
     });
     let resolver = AssetResolver::new();
