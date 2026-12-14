@@ -167,6 +167,7 @@ Feature coverage depends on what each device reports; the app shows only the con
 | Per-application profiles | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME with the [companion extension](crates/openlogi-hook/gnome-shell-extension/README.md), KDE Plasma with the [companion KWin script](crates/openlogi-hook/kwin-script/README.md) |
 | Mouse profile follows the window under the pointer | ✓ | ✓ | X11 only |
 | Actions Ring at the cursor | ✓ | ✓ | ✓; GNOME Wayland needs the [companion extension](crates/openlogi-hook/gnome-shell-extension/README.md) |
+| Haptic mouse as a virtual game controller, with rumble | ✓ (release builds) | — | ✓ |
 | Media keys | Native | Native | D-Bus MPRIS |
 | Window-manager actions (desktops, Mission Control, …) | Native | Native equivalents | GNOME, KDE (KWin), Hyprland; some macOS-only actions do nothing |
 | Menu-bar / tray icon | ✓ | ✓ | — |
