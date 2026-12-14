@@ -2,6 +2,7 @@
 
 use openlogi_core::binding::{
     ActionRingConfig, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot, RingAction,
+    ShortcutLabel,
 };
 
 use super::events::StateEvents;
@@ -75,6 +76,18 @@ impl AppState {
     ) -> StateEvents {
         self.edit_action_ring_layout("Actions Ring icon", |layout| {
             layout.set_icon(slot, icon);
+        })
+    }
+
+    /// Name one slot in the open layout, or restore its action-derived name
+    /// with `None`.
+    pub fn commit_action_ring_label(
+        &mut self,
+        slot: ActionRingSlot,
+        label: Option<ShortcutLabel>,
+    ) -> StateEvents {
+        self.edit_action_ring_layout("Actions Ring label", |layout| {
+            layout.set_label(slot, label.map(ShortcutLabel::into_inner));
         })
     }
 

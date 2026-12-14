@@ -10,6 +10,7 @@ use gpui::{
     Subscription, Window, div, prelude::FluentBuilder as _, px, rgb, svg,
 };
 use gpui_kit::base::Button as BaseButton;
+use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::{
     Icon, IconName, Selectable as _,
     button::{Button, ButtonGroup},
@@ -19,13 +20,16 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::binding::{
-    ActionRingConfig, ActionRingEntry, ActionRingIcon, ActionRingLayout, ActionRingSize,
-    ActionRingSlot,
+    Action, ActionRingConfig, ActionRingEntry, ActionRingIcon, ActionRingLayout, ActionRingSize,
+    ActionRingSlot, KeyCombo, RingAction, ShortcutLabel,
 };
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 
 use self::action_icons::action_icon_path;
-use self::editor::{PowerUserInputs, action_library};
+use self::editor::{PowerUserInputs, SlotDrafts, action_library};
+use crate::features::binding_editor::{
+    Recording, RecordsShortcut, ShortcutError, ShortcutRecorder,
+};
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::state::{AppState, StateEvent};
 use crate::ui::action::localized_action_label;
@@ -39,6 +43,18 @@ pub struct ActionRingPanel {
     selected_slot: ActionRingSlot,
     application_input: Option<Entity<InputState>>,
     shortcut_input: Option<Entity<InputState>>,
+    label_input: Option<Entity<InputState>>,
+    /// The Record button's area; a recording lasts while focus stays in it.
+    shortcut_record_focus: FocusHandle,
+    /// The recording in progress, if any. Dropping it stops the recording.
+    shortcut_recorder: Option<ShortcutRecorder>,
+    /// Why the custom shortcut field was rejected, until it next changes.
+    shortcut_error: Option<ShortcutError>,
+    /// Why the name field was rejected, until it next changes.
+    label_error: Option<ShortcutError>,
+    /// The slot, action and name the shortcut and name fields were last
+    /// filled from: a change to any of them refills both.
+    seeded_from: Option<SeedKey>,
     type_text_input: Option<Entity<InputState>>,
     applescript_input: Option<Entity<InputState>>,
     shell_command_input: Option<Entity<InputState>>,
@@ -57,6 +73,12 @@ impl ActionRingPanel {
             selected_slot: ActionRingSlot::Top,
             application_input: None,
             shortcut_input: None,
+            label_input: None,
+            shortcut_record_focus: cx.focus_handle(),
+            shortcut_recorder: None,
+            shortcut_error: None,
+            label_error: None,
+            seeded_from: None,
             type_text_input: None,
             applescript_input: None,
             shell_command_input: None,
@@ -95,6 +117,205 @@ impl ActionRingPanel {
     }
 }
 
+/// What the slot editor's shortcut and name fields were filled from.
+type SeedKey = (ActionRingSlot, Option<Action>, Option<String>);
+
+impl ActionRingPanel {
+    /// Show `slot` in the slot editor. Callers must `cx.notify()`.
+    fn select_slot(&mut self, slot: ActionRingSlot) {
+        self.selected_slot = slot;
+        // A recording belongs to the slot it was started for.
+        self.shortcut_recorder = None;
+    }
+
+    /// Fill the shortcut and name fields from the selected slot whenever its
+    /// action or name differs from what they were last filled from, so the
+    /// fields edit what the slot holds instead of starting blank, and drafts
+    /// typed for one slot never carry over to another.
+    fn seed_slot_drafts(
+        &mut self,
+        entry: Option<&ActionRingEntry>,
+        shortcut: &Entity<InputState>,
+        label: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key: SeedKey = (
+            self.selected_slot,
+            entry.map(|entry| entry.action().clone()),
+            entry.and_then(|entry| entry.custom_label().map(str::to_owned)),
+        );
+        if self.seeded_from.as_ref() == Some(&key) {
+            return;
+        }
+        let chord = match &key.1 {
+            Some(Action::CustomShortcut(shortcut)) => shortcut.combo().rendered_label(),
+            _ => String::new(),
+        };
+        let name = key.2.clone().unwrap_or_default();
+        shortcut.update(cx, |input, cx| input.set_value(chord, window, cx));
+        label.update(cx, |input, cx| input.set_value(name, window, cx));
+        self.shortcut_error = None;
+        self.label_error = None;
+        self.seeded_from = Some(key);
+    }
+
+    /// Commit the shortcut field as the selected slot's action, or show why
+    /// it can't be.
+    fn submit_shortcut(&mut self, cx: &mut Context<Self>) {
+        let Some(input) = &self.shortcut_input else {
+            return;
+        };
+        let text = input.read(cx).value().to_string();
+        match text.parse::<KeyCombo>() {
+            Ok(combo) => {
+                self.shortcut_error = None;
+                commit_slot_action(self.selected_slot, Action::CustomShortcut(combo.into()), cx);
+            }
+            Err(_) => self.shortcut_error = Some(ShortcutError::Unrecognized),
+        }
+        cx.notify();
+    }
+
+    /// Commit the name field as the selected slot's name, or show why it
+    /// can't be. A blank field restores the action's own name.
+    fn submit_label(&mut self, cx: &mut Context<Self>) {
+        let Some(input) = &self.label_input else {
+            return;
+        };
+        let text = input.read(cx).value().to_string();
+        match ShortcutLabel::parse_optional(&text) {
+            Ok(label) => {
+                self.label_error = None;
+                let slot = self.selected_slot;
+                AppState::apply(cx, |state| state.commit_action_ring_label(slot, label));
+            }
+            Err(_) => self.label_error = Some(ShortcutError::InvalidName),
+        }
+        cx.notify();
+    }
+
+    /// Start recording the custom shortcut, or stop the recording in
+    /// progress.
+    fn toggle_shortcut_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shortcut_recorder = match self.shortcut_recorder.take() {
+            Some(_) => None,
+            None => Some(ShortcutRecorder::start(
+                &self.shortcut_record_focus,
+                window,
+                cx,
+            )),
+        };
+        cx.notify();
+    }
+
+    /// The custom shortcut and name drafts the slot editor shows.
+    fn slot_drafts(
+        &mut self,
+        label_placeholder: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Entity<InputState>) {
+        let shortcut = slot_input(
+            &mut self.shortcut_input,
+            tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"),
+            DraftField::Shortcut,
+            window,
+            cx,
+        );
+        let label = slot_input(
+            &mut self.label_input,
+            label_placeholder,
+            DraftField::Label,
+            window,
+            cx,
+        );
+        (shortcut, label)
+    }
+}
+
+impl RecordsShortcut for ActionRingPanel {
+    /// A recorded chord fills the shortcut field, and Add commits it, as in
+    /// the button picker. A key the recorder cannot turn into a chord shows
+    /// the field's error and leaves the field as it was.
+    fn shortcut_recorded(
+        &mut self,
+        recording: Recording,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.shortcut_recorder = None;
+        match recording {
+            Recording::Chord(combo) => {
+                if let Some(input) = &self.shortcut_input {
+                    input.update(cx, |input, cx| {
+                        input.set_value(combo.rendered_label(), window, cx);
+                    });
+                }
+                self.shortcut_error = None;
+            }
+            Recording::Cancelled => {}
+            Recording::Unsupported => self.shortcut_error = Some(ShortcutError::Unrecognized),
+            Recording::ShiftedSymbol => self.shortcut_error = Some(ShortcutError::ShiftedSymbol),
+        }
+        cx.notify();
+    }
+}
+
+/// Which slot-editor draft a field holds.
+#[derive(Clone, Copy)]
+enum DraftField {
+    Shortcut,
+    Label,
+}
+
+/// Get-or-create a draft field. Editing it clears its error, and Enter
+/// commits it like its button.
+fn slot_input(
+    state: &mut Option<Entity<InputState>>,
+    placeholder: SharedString,
+    field: DraftField,
+    window: &mut Window,
+    cx: &mut Context<ActionRingPanel>,
+) -> Entity<InputState> {
+    if let Some(input) = state {
+        let input = input.clone();
+        crate::ui::components::localize_placeholder(&input, placeholder, window, cx);
+        return input;
+    }
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+    cx.subscribe_in(
+        &input,
+        window,
+        move |panel, _, event: &InputEvent, _, cx| match (event, field) {
+            (InputEvent::Change, DraftField::Shortcut) => {
+                if panel.shortcut_error.take().is_some() {
+                    cx.notify();
+                }
+            }
+            (InputEvent::Change, DraftField::Label) => {
+                if panel.label_error.take().is_some() {
+                    cx.notify();
+                }
+            }
+            (InputEvent::PressEnter { .. }, DraftField::Shortcut) => panel.submit_shortcut(cx),
+            (InputEvent::PressEnter { .. }, DraftField::Label) => panel.submit_label(cx),
+            _ => {}
+        },
+    )
+    .detach();
+    *state = Some(input.clone());
+    input
+}
+
+fn commit_slot_action(slot: ActionRingSlot, action: Action, cx: &mut App) {
+    if let Ok(action) = RingAction::new(action) {
+        AppState::apply(cx, |state| {
+            state.commit_action_ring_slot(slot, Some(action))
+        });
+    }
+}
+
 impl Focusable for ActionRingPanel {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -112,14 +333,25 @@ impl Render for ActionRingPanel {
             window,
             cx,
         );
-        let shortcut_input = editor_input(
-            &mut self.shortcut_input,
-            tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"),
-            window,
-            cx,
+        let entry = layout.slots.get(&self.selected_slot);
+        // The name field previews the name a blank field falls back to.
+        let label_placeholder = entry.map_or_else(
+            || tr!("action_ring.slot_name"),
+            |entry| localized_action_label(entry.action()),
         );
+        let (shortcut_input, label_input) = self.slot_drafts(label_placeholder, window, cx);
+        self.seed_slot_drafts(entry, &shortcut_input, &label_input, window, cx);
         let power_user = self.power_user_inputs(window, cx);
         let view = cx.entity();
+        let drafts = SlotDrafts {
+            view: &view,
+            shortcut: &shortcut_input,
+            label: &label_input,
+            shortcut_record_focus: &self.shortcut_record_focus,
+            recording: self.shortcut_recorder.is_some(),
+            shortcut_error: self.shortcut_error,
+            label_error: self.label_error,
+        };
 
         v_flex()
             .w_full()
@@ -162,9 +394,9 @@ impl Render for ActionRingPanel {
                     )
                     .child(action_library(
                         self.selected_slot,
-                        layout.slots.get(&self.selected_slot),
+                        entry,
                         &application_input,
-                        &shortcut_input,
+                        &drafts,
                         &power_user,
                         &self.library_scroll,
                         pal,
@@ -402,7 +634,7 @@ fn slot_button(
         .focus_visible(move |style| style.focus_ring(pal))
         .on_click(move |_, _, cx| {
             selected_view.update(cx, |panel, cx| {
-                panel.selected_slot = slot;
+                panel.select_slot(slot);
                 cx.notify();
             });
         })

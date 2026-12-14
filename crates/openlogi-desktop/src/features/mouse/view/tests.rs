@@ -8,8 +8,8 @@ use gpui::{
 use openlogi_core::binding::default_binding;
 use openlogi_core::config::Config;
 
-use super::ShortcutError::{ShiftedSymbol, Unrecognized};
 use super::*;
+use crate::features::binding_editor::ShortcutError::{ShiftedSymbol, Unrecognized};
 use crate::features::mouse::editor_mode::Selection;
 use crate::features::mouse::inspector::{InvalidDrafts, ShortcutMode};
 use crate::features::mouse::leader_lines::Side;

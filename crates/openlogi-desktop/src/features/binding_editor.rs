@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Entity, InteractiveElement, IntoElement, ParentElement, Role,
+    App, Entity, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
     svg,
 };
@@ -11,7 +11,9 @@ use gpui_kit::component::{
     Icon, IconName, Selectable as _, button::Button, h_flex, input::InputState,
     scroll::ScrollableElement, v_flex,
 };
-use openlogi_core::binding::{Action, ApplicationTarget, Category, GestureDirection};
+use openlogi_core::binding::{
+    Action, ApplicationTarget, Category, GestureDirection, SHORTCUT_LABEL_MAX_CHARS,
+};
 
 pub(crate) use self::shortcut_recorder::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::ui::action::localized_action_label;
@@ -26,6 +28,33 @@ pub(crate) const EDITOR_LIST_MAX_H: f32 = 360.;
 
 /// Commit callback invoked when an action row is clicked.
 pub(crate) type PickFn = Rc<dyn Fn(Action, &mut Window, &mut App)>;
+
+/// Why a custom shortcut editor shows an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShortcutError {
+    /// The typed text, or the recorded key, is not a chord a shortcut can
+    /// send.
+    Unrecognized,
+    /// Record saw Shift with a digit or symbol key, which it cannot record
+    /// (see [`Recording::ShiftedSymbol`]). Typing the chord still works.
+    ShiftedSymbol,
+    /// The name is longer than a name may be, or spans lines.
+    InvalidName,
+}
+
+impl ShortcutError {
+    /// The caption an editor shows under the offending field.
+    pub(crate) fn message(self) -> SharedString {
+        match self {
+            Self::Unrecognized => tr!("action_ring.custom_action_invalid_input"),
+            Self::ShiftedSymbol => tr!("actions.shifted_symbol_unrecordable"),
+            Self::InvalidName => tr!(
+                "action_ring.shortcut_name_invalid",
+                max => SHORTCUT_LABEL_MAX_CHARS.to_string()
+            ),
+        }
+    }
+}
 
 /// The action catalog grouped by [`Category`], preserving catalog order within
 /// each group and first-seen order across groups.

@@ -24,13 +24,13 @@ use super::geometry::{
     asset_hotspots_for_png, fallback_hotspots, labels_fit, labels_from_hotspots, side_view_width,
 };
 use super::hotspots::{Hotspot, MOUSE_MODEL_SIZE, MouseControlId};
-use super::inspector::{
-    ActionPickerContext, BindingInspectorData, ShortcutError, binding_inspector,
-};
+use super::inspector::{ActionPickerContext, BindingInspectorData, binding_inspector};
 use super::leader_lines::{Geometry as LeaderGeometry, Label, paint as paint_leader_lines};
 use super::thumbwheel::ThumbwheelDirection;
 use crate::app::{glow_canvas, keyboard_glow};
-use crate::features::binding_editor::{Recording, RecordsShortcut, ShortcutRecorder};
+use crate::features::binding_editor::{
+    Recording, RecordsShortcut, ShortcutError, ShortcutRecorder,
+};
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::features::profiles::{profile_canvas_status, profile_name};
 use crate::services::assets::{GlowGeometry, ResolvedAsset};

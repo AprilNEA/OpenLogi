@@ -15,8 +15,8 @@ use gpui_kit::component::{
     input::InputState, scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
-    Action, ButtonId, CustomShortcut, GamingLayout, GestureDirection, SHORTCUT_LABEL_MAX_CHARS,
-    ShortcutLabel, default_binding, default_binding_on,
+    Action, ButtonId, CustomShortcut, GamingLayout, GestureDirection, ShortcutLabel,
+    default_binding, default_binding_on,
 };
 
 use super::editor_mode::Selection;
@@ -24,7 +24,7 @@ use super::force_sensing::{PressForce, force_sensing_row};
 use super::thumbwheel::{ThumbwheelDirection, ThumbwheelPreset, custom_pair_label};
 use super::view::MouseModelView;
 use crate::features::binding_editor::{
-    ActionOffer, GESTURE_BUTTON_ICON, PickFn, action_icon_path, action_rows_with,
+    ActionOffer, GESTURE_BUTTON_ICON, PickFn, ShortcutError, action_icon_path, action_rows_with,
     application_editor, command_editor, editor_section, gesture_direction_icon,
 };
 use crate::state::AppState;
@@ -91,21 +91,6 @@ pub(super) struct InvalidDrafts {
     pub shortcut: Option<ShortcutError>,
     pub application: bool,
     pub command: bool,
-}
-
-/// Why the custom shortcut editor shows an error.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ShortcutError {
-    /// The typed text, or the recorded key, is not a chord a shortcut can
-    /// send.
-    Unrecognized,
-    /// Record saw Shift with a digit or symbol key, which it cannot record
-    /// (see [`Recording::ShiftedSymbol`]). Typing the chord still works.
-    ///
-    /// [`Recording::ShiftedSymbol`]: crate::features::binding_editor::Recording::ShiftedSymbol
-    ShiftedSymbol,
-    /// The name is longer than a shortcut name may be, or spans lines.
-    InvalidName,
 }
 
 /// Whether the custom shortcut editor records a tapped or a held chord.
@@ -1259,16 +1244,7 @@ fn custom_shortcut_editor(
                     .debug_selector(move || format!("{id_prefix}-custom-shortcut-error"))
                     .text_caption()
                     .text_color(pal.text_danger)
-                    .child(match error {
-                        ShortcutError::Unrecognized => {
-                            tr!("action_ring.custom_action_invalid_input")
-                        }
-                        ShortcutError::ShiftedSymbol => tr!("actions.shifted_symbol_unrecordable"),
-                        ShortcutError::InvalidName => tr!(
-                            "action_ring.shortcut_name_invalid",
-                            max => SHORTCUT_LABEL_MAX_CHARS.to_string()
-                        ),
-                    }),
+                    .child(error.message()),
             )
         })
 }
