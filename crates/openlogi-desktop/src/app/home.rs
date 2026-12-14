@@ -719,6 +719,13 @@ pub(super) fn connection_glyph(
         // Preserve the wired-only fallback; ambiguous offline links stay neutral.
         (Some(DeviceRoute::Direct { .. }) | None, _) => match model.map(|m| m.transports) {
             Some(t) if (t.usb || t.equad) && !t.bluetooth && !t.btle => ConnectionGlyph::Cable,
+            // A 0x0003 v0 snapshot reports no transport bits at all. An
+            // online direct device that cannot report one is an old wired
+            // product (the G302), so show the cable instead of assuming
+            // Bluetooth; a radio-capable table keeps that fallback below.
+            Some(t) if !t.usb && !t.equad && !t.bluetooth && !t.btle && route.is_some() => {
+                ConnectionGlyph::Cable
+            }
             _ if route.is_some() => ConnectionGlyph::Bluetooth,
             _ => ConnectionGlyph::Unknown,
         },
