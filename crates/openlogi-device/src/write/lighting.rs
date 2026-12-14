@@ -9,6 +9,7 @@ use hidpp::{
         color_led_effects::{
             ColorLedEffectsFeature, EffectId, Persistence, ZONE_EFFECT_PARAM_COUNT,
         },
+        headset_lighting::HeadsetLightingFeature,
         per_key_lighting::{
             FramePersistence, MAX_SINGLE_VALUE_ZONES, PerKeyLightingFeature, Rgb,
             ZONE_PRESENCE_PAGE_LEN, ZonePresencePage,
@@ -76,8 +77,9 @@ const FRAME_GAP: Duration = Duration::from_millis(8);
 /// [`Auto`]: LightingMethod::Auto
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LightingMethod {
-    /// Prefer `ColorLedEffects` (`0x8070`), then `RgbEffects` (`0x8071`),
-    /// `PerKeyLighting2` (`0x8081`) and `PerKeyLighting` (`0x8080`).
+    /// Prefer `ColorLedEffects` (`0x8070`), then a Centurion headset's
+    /// lighting (`0x0621`), `RgbEffects` (`0x8071`), `PerKeyLighting2`
+    /// (`0x8081`) and `PerKeyLighting` (`0x8080`).
     Auto,
     /// Force `ColorLedEffects` (`0x8070`) — the fixed-effect override.
     Effects,
@@ -89,7 +91,7 @@ pub enum LightingMethod {
 }
 
 /// Set a device to a solid `(r, g, b)` colour, choosing the HID++ path
-/// automatically: `0x8070` → `0x8071` → `0x8081` → `0x8080`.
+/// automatically: `0x8070` → `0x0621` → `0x8071` → `0x8081` → `0x8080`.
 ///
 /// Drive this future to completion; native callers should use the owned
 /// lighting job in `openlogi-hid` so cancellation cannot discard RGB rollback.
@@ -203,7 +205,15 @@ impl LightingWrite {
             Err(WriteError::FeatureUnsupported { feature_hex })
                 if feature_hex == COLOR_LED_EFFECTS_FEATURE =>
             {
-                debug!("no 0x8070 fixed colour — trying 0x8071 RGB effects");
+                debug!("no 0x8070 fixed colour — trying 0x0621 headset lighting");
+            }
+            other => return other.map(|()| None),
+        }
+        match scope.read(set_color_headset(channel, index, r, g, b)).await {
+            Err(WriteError::FeatureUnsupported { feature_hex })
+                if feature_hex == HeadsetLightingFeature::ID =>
+            {
+                debug!("no 0x0621 headset lighting — trying 0x8071 RGB effects");
             }
             other => return other.map(|()| None),
         }
@@ -484,6 +494,30 @@ async fn set_color_effects(
         b,
         "set keyboard colour via typed 0x8070"
     );
+    Ok(())
+}
+
+/// Set a Centurion headset's whole-headset zone to a fixed colour via
+/// `0x0621`. The agent re-applies the saved colour on arrival, as for every
+/// other path.
+async fn set_color_headset(
+    channel: &Arc<HidppChannel>,
+    index: u8,
+    r: u8,
+    g: u8,
+    b: u8,
+) -> Result<(), WriteError> {
+    let mut device = Device::new(Arc::clone(channel), index)
+        .await
+        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let feature = open_feature::<HeadsetLightingFeature>(&mut device).await?;
+    feature
+        .set_fixed_color(0, [r, g, b])
+        .await
+        .map_err(|error| {
+            classify_hidpp_error(error, HidppOperation::Lighting, HeadsetLightingFeature::ID)
+        })?;
+    debug!(index, r, g, b, "set headset colour via 0x0621");
     Ok(())
 }
 

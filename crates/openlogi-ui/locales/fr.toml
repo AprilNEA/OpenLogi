@@ -129,6 +129,7 @@ keep_os_layout_description = "Règle la disposition du clavier sur le système d
 keep_os_layout_unsupported = "Ce clavier ne permet pas au logiciel de régler sa disposition."
 backlight = "Rétroéclairage"
 light_the_keys = "Éclairer les touches"
+light_the_headset = "Light the headset"
 light_the_keys_description = "Enregistré sur le clavier, donc appliqué sur tous les ordinateurs."
 backlight_off_battery = "Éteint tant que la batterie est presque vide."
 backlight_off_bright = "Éteint tant que la pièce est assez lumineuse."
@@ -749,6 +750,7 @@ auto_on_with_camera = "Allumage automatique avec la caméra"
 camera_light_auto_description = "Allume l’éclairage lorsqu’une caméra est utilisée et l’éteint lorsqu’aucune ne l’est."
 keyboard_lighting_description = "Appliqué par OpenLogi tant qu’il est ouvert, sans être enregistré sur le clavier."
 custom_color = "Couleur personnalisée"
+headset_lighting_description = "Not saved on the headset: it goes back to its own lighting when turned off and on."
 
 [action_ring]
 actions_ring = "Anneau d’actions"

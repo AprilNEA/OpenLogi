@@ -129,6 +129,7 @@ keep_os_layout_description = "Stellt das Tastenlayout beim Verbinden auf das Bet
 keep_os_layout_unsupported = "Diese Tastatur erlaubt Software nicht, das Tastenlayout festzulegen."
 backlight = "Hintergrundbeleuchtung"
 light_the_keys = "Tasten beleuchten"
+light_the_headset = "Light the headset"
 light_the_keys_description = "Wird auf der Tastatur gespeichert und gilt daher an jedem Computer."
 backlight_off_battery = "Aus, solange der Akku fast leer ist."
 backlight_off_bright = "Aus, solange die Umgebung hell genug ist."
@@ -749,6 +750,7 @@ auto_on_with_camera = "Automatisch mit Kamera einschalten"
 camera_light_auto_description = "Beleuchtung einschalten, sobald eine Kamera verwendet wird, und ausschalten, wenn keine Kamera aktiv ist."
 keyboard_lighting_description = "Wird von OpenLogi angewendet, solange es läuft, und nicht auf der Tastatur gespeichert."
 custom_color = "Eigene Farbe"
+headset_lighting_description = "Not saved on the headset: it goes back to its own lighting when turned off and on."
 
 [action_ring]
 actions_ring = "Aktionsring"

@@ -1592,6 +1592,23 @@ fn a_sidetone_headset_opens_on_the_audio_tab() {
     assert_eq!(DetailTab::default_for(&headset), DetailTab::Audio);
 }
 
+/// A G522 also lights up: it keeps the Audio tab first and gains Lighting.
+#[test]
+fn a_lit_headset_opens_on_audio_and_offers_lighting() {
+    let caps = Some(Capabilities {
+        sidetone: true,
+        microphone: true,
+        equalizer: true,
+        lighting: true,
+        ..Capabilities::default()
+    });
+    let headset = record(DeviceKind::Headset, caps);
+    let tabs = DetailTab::tabs_for(&headset);
+    assert!(tabs.contains(&DetailTab::Lighting));
+    assert_eq!(tabs.first(), Some(&DetailTab::Audio));
+    assert_eq!(DetailTab::default_for(&headset), DetailTab::Audio);
+}
+
 /// An unprobed (offline) device has no measured capabilities and falls back
 /// to a kind presumption, so a sleeping mouse keeps its button/pointer tabs.
 #[test]

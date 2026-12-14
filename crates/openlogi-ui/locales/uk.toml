@@ -129,6 +129,7 @@ keep_os_layout_description = "Під час підключення встано�
 keep_os_layout_unsupported = "Ця клавіатура не дозволяє програмам задавати розкладку клавіш."
 backlight = "Підсвічування"
 light_the_keys = "Підсвічувати клавіші"
+light_the_headset = "Light the headset"
 light_the_keys_description = "Зберігається в клавіатурі, тож діє на будь-якому комп’ютері."
 backlight_off_battery = "Вимкнено, поки батарея майже розряджена."
 backlight_off_bright = "Вимкнено, поки довкола достатньо світло."
@@ -749,6 +750,7 @@ auto_on_with_camera = "Автоувімкнення разом із камеро
 camera_light_auto_description = "Вмикати це світло, поки використовується будь-яка камера, і вимикати, коли камери зупиняються."
 keyboard_lighting_description = "Застосовується OpenLogi, поки він працює, і не зберігається в клавіатурі."
 custom_color = "Власний колір"
+headset_lighting_description = "Not saved on the headset: it goes back to its own lighting when turned off and on."
 
 [action_ring]
 actions_ring = "Кільце дій"

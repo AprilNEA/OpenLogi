@@ -129,6 +129,7 @@ keep_os_layout_description = "연결 시 키보드 레이아웃을 이 컴퓨터
 keep_os_layout_unsupported = "이 키보드는 소프트웨어로 레이아웃을 설정할 수 없습니다."
 backlight = "백라이트"
 light_the_keys = "키 조명 켜기"
+light_the_headset = "헤드셋 조명 켜기"
 light_the_keys_description = "키보드에 저장되어 모든 컴퓨터에 적용됩니다."
 backlight_off_battery = "배터리가 매우 부족하여 꺼져 있습니다."
 backlight_off_bright = "주변이 충분히 밝아 꺼져 있습니다."
@@ -749,6 +750,7 @@ auto_on_with_camera = "카메라 사용 시 자동 켜기"
 camera_light_auto_description = "카메라를 하나라도 사용 중이면 조명을 켜고 모든 카메라가 비활성 상태이면 끕니다."
 keyboard_lighting_description = "OpenLogi가 실행 중일 때 적용되며 키보드에는 저장되지 않습니다."
 custom_color = "사용자 지정 색상"
+headset_lighting_description = "헤드셋에 저장되지 않아, 껐다 켜면 헤드셋 자체 조명으로 돌아갑니다."
 
 [action_ring]
 actions_ring = "액션 링"

@@ -183,14 +183,16 @@ impl DetailTab {
         {
             tabs.push(Self::Pointer);
         }
+        // Only a headset has audio controls, and they are what it is for:
+        // Audio leads its lighting.
+        if caps.sidetone || caps.microphone || caps.equalizer {
+            tabs.push(Self::Audio);
+        }
         if caps.lighting {
             tabs.push(Self::Lighting);
         }
         if record.light_capabilities.is_some() {
             tabs.push(Self::Light);
-        }
-        if caps.sidetone || caps.microphone || caps.equalizer {
-            tabs.push(Self::Audio);
         }
         tabs.push(Self::Device);
         tabs

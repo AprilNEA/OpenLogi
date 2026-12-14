@@ -129,6 +129,7 @@ keep_os_layout_description = "Indstiller tastaturets layout til denne computers 
 keep_os_layout_unsupported = "Dette tastatur lader ikke software indstille layoutet."
 backlight = "Baggrundsbelysning"
 light_the_keys = "Belys tasterne"
+light_the_headset = "Light the headset"
 light_the_keys_description = "Gemmes på tastaturet, så det gælder på alle computere."
 backlight_off_battery = "Slukket, mens batteriet er næsten tomt."
 backlight_off_bright = "Slukket, mens omgivelserne er lyse nok."
@@ -749,6 +750,7 @@ auto_on_with_camera = "Tænd automatisk med kameraet"
 camera_light_auto_description = "Tænd lyset, når et kamera er i brug, og sluk det, når ingen kameraer er aktive."
 keyboard_lighting_description = "Anvendes af OpenLogi, mens det kører, og gemmes ikke på tastaturet."
 custom_color = "Egen farve"
+headset_lighting_description = "Not saved on the headset: it goes back to its own lighting when turned off and on."
 
 [action_ring]
 actions_ring = "Handlingsring"

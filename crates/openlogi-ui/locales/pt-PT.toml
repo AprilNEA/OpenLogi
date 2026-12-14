@@ -129,6 +129,7 @@ keep_os_layout_description = "Ajusta o esquema do teclado ao sistema deste compu
 keep_os_layout_unsupported = "Este teclado não permite que o software ajuste o esquema."
 backlight = "Retroiluminação"
 light_the_keys = "Iluminar as teclas"
+light_the_headset = "Light the headset"
 light_the_keys_description = "Guardada no teclado, por isso aplica-se em todos os computadores."
 backlight_off_battery = "Desligada enquanto a bateria estiver muito baixa."
 backlight_off_bright = "Desligada enquanto o ambiente estiver suficientemente claro."
@@ -749,6 +750,7 @@ auto_on_with_camera = "Acender com a câmara"
 camera_light_auto_description = "Acenda a luz enquanto uma câmara estiver em uso e apague-a quando nenhuma estiver ativa."
 keyboard_lighting_description = "Aplicada pelo OpenLogi enquanto está em execução, sem ser guardada no teclado."
 custom_color = "Cor personalizada"
+headset_lighting_description = "Not saved on the headset: it goes back to its own lighting when turned off and on."
 
 [action_ring]
 actions_ring = "Anel de ações"

@@ -129,6 +129,7 @@ keep_os_layout_description = "Při připojení nastaví rozložení klávesnice 
 keep_os_layout_unsupported = "Tato klávesnice nedovoluje softwaru nastavit rozložení."
 backlight = "Podsvícení"
 light_the_keys = "Podsvítit klávesy"
+light_the_headset = "Light the headset"
 light_the_keys_description = "Ukládá se v klávesnici, takže platí na každém počítači."
 backlight_off_battery = "Vypnuto, dokud je baterie téměř vybitá."
 backlight_off_bright = "Vypnuto, dokud je okolí dostatečně světlé."
@@ -749,6 +750,7 @@ auto_on_with_camera = "Automaticky zapínat s kamerou"
 camera_light_auto_description = "Zapnout světlo, když se používá některá kamera, a vypnout ho, když jsou všechny kamery neaktivní."
 keyboard_lighting_description = "Platí, dokud běží OpenLogi; do klávesnice se neukládá."
 custom_color = "Vlastní barva"
+headset_lighting_description = "Not saved on the headset: it goes back to its own lighting when turned off and on."
 
 [action_ring]
 actions_ring = "Kruh akcí"

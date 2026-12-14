@@ -129,6 +129,7 @@ keep_os_layout_description = "连接时将键盘布局设为这台电脑的系�
 keep_os_layout_unsupported = "这款键盘不支持由软件设置布局。"
 backlight = "背光"
 light_the_keys = "点亮按键"
+light_the_headset = "Light the headset"
 light_the_keys_description = "保存在键盘中，在每台电脑上都生效。"
 backlight_off_battery = "电量严重不足，背光已关闭。"
 backlight_off_bright = "环境足够明亮，背光已关闭。"
@@ -749,6 +750,7 @@ auto_on_with_camera = "随摄像头自动开启"
 camera_light_auto_description = "任意摄像头使用时开灯，所有摄像头均未使用时关灯。"
 keyboard_lighting_description = "由 OpenLogi 在运行时应用，不保存在键盘中。"
 custom_color = "自定义颜色"
+headset_lighting_description = "Not saved on the headset: it goes back to its own lighting when turned off and on."
 
 [action_ring]
 actions_ring = "操作环"

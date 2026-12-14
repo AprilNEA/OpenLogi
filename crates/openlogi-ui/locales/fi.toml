@@ -129,6 +129,7 @@ keep_os_layout_description = "Asettaa näppäimistön asettelun tämän tietokon
 keep_os_layout_unsupported = "Tämä näppäimistö ei salli ohjelmiston asettaa asettelua."
 backlight = "Taustavalo"
 light_the_keys = "Valaise näppäimet"
+light_the_headset = "Light the headset"
 light_the_keys_description = "Tallennetaan näppäimistöön, joten se on käytössä kaikilla tietokoneilla."
 backlight_off_battery = "Pois päältä, kun akku on lähes tyhjä."
 backlight_off_bright = "Pois päältä, kun ympäristö on riittävän valoisa."
@@ -749,6 +750,7 @@ auto_on_with_camera = "Sytytä automaattisesti kameran kanssa"
 camera_light_auto_description = "Sytyttää valon, kun jokin kamera on käytössä, ja sammuttaa sen, kun kameroita ei käytetä."
 keyboard_lighting_description = "OpenLogi käyttää sitä ollessaan käynnissä; sitä ei tallenneta näppäimistöön."
 custom_color = "Oma väri"
+headset_lighting_description = "Not saved on the headset: it goes back to its own lighting when turned off and on."
 
 [action_ring]
 actions_ring = "Toimintorengas"

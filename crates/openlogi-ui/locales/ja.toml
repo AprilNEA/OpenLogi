@@ -129,6 +129,7 @@ keep_os_layout_description = "接続時にキーボードのレイアウトを�
 keep_os_layout_unsupported = "このキーボードはソフトウェアからのレイアウト設定に対応していません。"
 backlight = "バックライト"
 light_the_keys = "キーを点灯"
+light_the_headset = "Light the headset"
 light_the_keys_description = "キーボードに保存されるため、どのコンピューターでも適用されます。"
 backlight_off_battery = "バッテリー残量が極めて少ないため消灯しています。"
 backlight_off_bright = "周囲が十分に明るいため消灯しています。"
@@ -749,6 +750,7 @@ auto_on_with_camera = "カメラ使用時に自動点灯"
 camera_light_auto_description = "いずれかのカメラを使用している間はライトを点灯し、すべてのカメラが停止すると消灯します。"
 keyboard_lighting_description = "OpenLogi の実行中に適用され、キーボードには保存されません。"
 custom_color = "カスタムカラー"
+headset_lighting_description = "Not saved on the headset: it goes back to its own lighting when turned off and on."
 
 [action_ring]
 actions_ring = "アクションリング"

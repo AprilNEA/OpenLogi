@@ -129,6 +129,7 @@ keep_os_layout_description = "Imposta il layout della tastiera sul sistema di qu
 keep_os_layout_unsupported = "Questa tastiera non consente al software di impostarne il layout."
 backlight = "Retroilluminazione"
 light_the_keys = "Illumina i tasti"
+light_the_headset = "Light the headset"
 light_the_keys_description = "Salvata sulla tastiera, quindi vale su ogni computer."
 backlight_off_battery = "Spenta finché la batteria è quasi scarica."
 backlight_off_bright = "Spenta finché l'ambiente è abbastanza luminoso."
@@ -749,6 +750,7 @@ auto_on_with_camera = "Accensione automatica con la fotocamera"
 camera_light_auto_description = "Accendi questa luce quando una fotocamera è in uso e spegnila quando tutte si fermano."
 keyboard_lighting_description = "Applicata da OpenLogi mentre è in esecuzione, non salvata sulla tastiera."
 custom_color = "Colore personalizzato"
+headset_lighting_description = "Not saved on the headset: it goes back to its own lighting when turned off and on."
 
 [action_ring]
 actions_ring = "Anello azioni"

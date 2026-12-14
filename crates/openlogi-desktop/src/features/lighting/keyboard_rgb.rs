@@ -18,6 +18,7 @@ use gpui_kit::component::slider::{Slider, SliderEvent};
 use gpui_kit::component::{IconName, Selectable as _, Sizable as _, Size, h_flex, v_flex};
 use openlogi_core::color::Rgb;
 use openlogi_core::config::Lighting;
+use openlogi_core::device::DeviceKind;
 
 use crate::state::{AppState, DeviceRecord, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
@@ -312,6 +313,20 @@ impl Render for LightingPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = theme::palette(cx);
         let lighting = AppState::try_read(cx).map_or_else(Default::default, AppState::lighting);
+        let headset = AppState::try_read(cx)
+            .and_then(AppState::current_record)
+            .is_some_and(|record| record.kind == DeviceKind::Headset);
+        let (title, description) = if headset {
+            (
+                tr!("device.light_the_headset"),
+                tr!("lighting.headset_lighting_description"),
+            )
+        } else {
+            (
+                tr!("device.light_the_keys"),
+                tr!("lighting.keyboard_lighting_description"),
+            )
+        };
 
         // Pull the slider thumb to the active device's brightness whenever it
         // changed in `AppState` (device switch / external edit), without
@@ -341,8 +356,8 @@ impl Render for LightingPanel {
             .child(toggle_row(
                 "light-row",
                 pal,
-                tr!("device.light_the_keys"),
-                tr!("lighting.keyboard_lighting_description"),
+                title,
+                description,
                 Toggle::new("light-toggle")
                     .selected(lighting.enabled)
                     .on_change(|enabled, _window, cx| {

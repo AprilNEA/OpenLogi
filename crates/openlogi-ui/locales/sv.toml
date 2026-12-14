@@ -129,6 +129,7 @@ keep_os_layout_description = "Ställer in tangentbordets layout efter den här d
 keep_os_layout_unsupported = "Det här tangentbordet låter inte programvara ställa in layouten."
 backlight = "Bakgrundsbelysning"
 light_the_keys = "Belys tangenterna"
+light_the_headset = "Light the headset"
 light_the_keys_description = "Sparas i tangentbordet och gäller därför på alla datorer."
 backlight_off_battery = "Av medan batteriet är nästan slut."
 backlight_off_bright = "Av medan omgivningen är tillräckligt ljus."
@@ -749,6 +750,7 @@ auto_on_with_camera = "Tänd automatiskt med kameran"
 camera_light_auto_description = "Tänd lampan när en kamera används och släck den när ingen kamera är aktiv."
 keyboard_lighting_description = "Tillämpas av OpenLogi medan det körs och sparas inte i tangentbordet."
 custom_color = "Egen färg"
+headset_lighting_description = "Not saved on the headset: it goes back to its own lighting when turned off and on."
 
 [action_ring]
 actions_ring = "Åtgärdsring"

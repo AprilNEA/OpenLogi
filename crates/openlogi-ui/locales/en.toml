@@ -129,6 +129,7 @@ keep_os_layout_description = "Set the keyboard's key layout to this computer's O
 keep_os_layout_unsupported = "This keyboard does not let software set its key layout."
 backlight = "Backlight"
 light_the_keys = "Light the keys"
+light_the_headset = "Light the headset"
 light_the_keys_description = "Saved on the keyboard, so it applies on every computer."
 backlight_off_battery = "Off while the battery is critically low."
 backlight_off_bright = "Off while the room is bright enough."
@@ -749,6 +750,7 @@ auto_on_with_camera = "Auto-on with camera"
 camera_light_auto_description = "Turn the light on when any camera is in use and off when all cameras are inactive."
 keyboard_lighting_description = "Applied by OpenLogi while it runs, not saved on the keyboard."
 custom_color = "Custom color"
+headset_lighting_description = "Not saved on the headset: it goes back to its own lighting when turned off and on."
 
 [action_ring]
 actions_ring = "Actions Ring"

@@ -129,6 +129,7 @@ keep_os_layout_description = "Ορίζει τη διάταξη του πληκτ
 keep_os_layout_unsupported = "Αυτό το πληκτρολόγιο δεν επιτρέπει στο λογισμικό να ορίσει τη διάταξη."
 backlight = "Οπίσθιος φωτισμός"
 light_the_keys = "Φωτισμός πλήκτρων"
+light_the_headset = "Light the headset"
 light_the_keys_description = "Αποθηκεύεται στο πληκτρολόγιο, οπότε ισχύει σε κάθε υπολογιστή."
 backlight_off_battery = "Σβηστός όσο η μπαταρία είναι σχεδόν άδεια."
 backlight_off_bright = "Σβηστός όσο το περιβάλλον είναι αρκετά φωτεινό."
@@ -749,6 +750,7 @@ auto_on_with_camera = "Αυτόματη ενεργοποίηση με την κ�
 camera_light_auto_description = "Ανάβει το φως όταν χρησιμοποιείται κάποια κάμερα και το σβήνει όταν καμία δεν είναι ενεργή."
 keyboard_lighting_description = "Εφαρμόζεται από το OpenLogi όσο εκτελείται και δεν αποθηκεύεται στο πληκτρολόγιο."
 custom_color = "Προσαρμοσμένο χρώμα"
+headset_lighting_description = "Not saved on the headset: it goes back to its own lighting when turned off and on."
 
 [action_ring]
 actions_ring = "Δακτύλιος ενεργειών"

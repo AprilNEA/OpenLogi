@@ -141,7 +141,8 @@ pub struct Capabilities {
     /// Adjustable pointer resolution — HID++ `0x2201` / `0x2202` (AdjustableDpi).
     pub pointer: bool,
     /// Solid-colour RGB the lighting panel can drive — HID++ effect engines
-    /// (`0x8070` / `0x8071`) or per-zone lighting (`0x8080` / `0x8081`).
+    /// (`0x8070` / `0x8071`), per-zone lighting (`0x8080` / `0x8081`), or a
+    /// Centurion headset's lighting (`0x0621`).
     /// Backlight-only families aren't driven by the panel, so they don't earn
     /// an inert Lighting tab.
     pub lighting: bool,
@@ -283,7 +284,7 @@ impl Capabilities {
         // Every family here is driven by `set_keyboard_color`, which tries
         // effect engines before per-zone paths. The 0x198x backlight is not
         // lighting: `backlight` below covers 0x1982.
-        const LIGHTING: [u16; 4] = [0x8070, 0x8071, 0x8081, 0x8080];
+        const LIGHTING: [u16; 5] = [0x8070, 0x8071, 0x8081, 0x8080, 0x0621];
         let has = |family: &[u16]| ids.iter().any(|id| family.contains(id));
         let pointer = has(&POINTER);
         Self {

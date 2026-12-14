@@ -129,6 +129,7 @@ keep_os_layout_description = "Bağlandığında klavye düzenini bu bilgisayarı
 keep_os_layout_unsupported = "Bu klavye, yazılımın düzeni ayarlamasına izin vermiyor."
 backlight = "Arka aydınlatma"
 light_the_keys = "Tuşları aydınlat"
+light_the_headset = "Light the headset"
 light_the_keys_description = "Klavyeye kaydedilir, bu yüzden her bilgisayarda geçerlidir."
 backlight_off_battery = "Pil kritik düzeyde düşük olduğu için kapalı."
 backlight_off_bright = "Ortam yeterince aydınlık olduğu için kapalı."
@@ -749,6 +750,7 @@ auto_on_with_camera = "Kamerayla otomatik aç"
 camera_light_auto_description = "Herhangi bir kamera kullanılırken bu ışık açılır, kameralar durunca kapatılır."
 keyboard_lighting_description = "OpenLogi çalıştığı sürece uygulanır, klavyeye kaydedilmez."
 custom_color = "Özel renk"
+headset_lighting_description = "Not saved on the headset: it goes back to its own lighting when turned off and on."
 
 [action_ring]
 actions_ring = "Eylem Halkası"

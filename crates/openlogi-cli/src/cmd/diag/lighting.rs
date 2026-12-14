@@ -12,7 +12,8 @@ const LIGHTING_FEATURES: &[u16] = &[0x8070, 0x8071, 0x8080, 0x8081];
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum Method {
-    /// Prefer 0x8070 then 0x8071 effects, falling back to 0x8081 then 0x8080.
+    /// Prefer 0x8070 effects, a headset's 0x0621 lighting, then 0x8071 effects,
+    /// falling back to 0x8081 then 0x8080.
     Auto,
     /// Force 0x8070 ColorLedEffects (the fixed-effect onboard override).
     Effects,

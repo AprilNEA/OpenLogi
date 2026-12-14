@@ -129,6 +129,7 @@ keep_os_layout_description = "Zet de toetsenbordindeling bij verbinden op het be
 keep_os_layout_unsupported = "Dit toetsenbord laat software de indeling niet instellen."
 backlight = "Achtergrondverlichting"
 light_the_keys = "Toetsen verlichten"
+light_the_headset = "Light the headset"
 light_the_keys_description = "Opgeslagen op het toetsenbord, dus geldt op elke computer."
 backlight_off_battery = "Uit zolang de batterij bijna leeg is."
 backlight_off_bright = "Uit zolang de omgeving licht genoeg is."
@@ -749,6 +750,7 @@ auto_on_with_camera = "Automatisch aan met camera"
 camera_light_auto_description = "Schakel de verlichting in zodra een camera wordt gebruikt en uit wanneer geen camera actief is."
 keyboard_lighting_description = "Toegepast door OpenLogi zolang het draait, niet opgeslagen op het toetsenbord."
 custom_color = "Aangepaste kleur"
+headset_lighting_description = "Not saved on the headset: it goes back to its own lighting when turned off and on."
 
 [action_ring]
 actions_ring = "Actiering"

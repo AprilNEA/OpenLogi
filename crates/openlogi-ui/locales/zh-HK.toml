@@ -129,6 +129,7 @@ keep_os_layout_description = "連接時將鍵盤佈局設為這部電腦的系�
 keep_os_layout_unsupported = "這款鍵盤不支援由軟件設定佈局。"
 backlight = "背光"
 light_the_keys = "點亮按鍵"
+light_the_headset = "Light the headset"
 light_the_keys_description = "儲存在鍵盤中，在每部電腦上都生效。"
 backlight_off_battery = "電量嚴重不足，背光已關閉。"
 backlight_off_bright = "環境足夠明亮，背光已關閉。"
@@ -749,6 +750,7 @@ auto_on_with_camera = "隨攝影機自動開啟"
 camera_light_auto_description = "任何攝影機使用時開燈，所有攝影機均未使用時關燈。"
 keyboard_lighting_description = "由 OpenLogi 在執行時套用，不會儲存在鍵盤中。"
 custom_color = "自訂顏色"
+headset_lighting_description = "Not saved on the headset: it goes back to its own lighting when turned off and on."
 
 [action_ring]
 actions_ring = "動作環"

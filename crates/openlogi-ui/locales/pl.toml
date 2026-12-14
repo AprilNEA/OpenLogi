@@ -129,6 +129,7 @@ keep_os_layout_description = "Po połączeniu ustawia układ klawiatury zgodny z
 keep_os_layout_unsupported = "Ta klawiatura nie pozwala oprogramowaniu ustawić układu."
 backlight = "Podświetlenie"
 light_the_keys = "Podświetlaj klawisze"
+light_the_headset = "Light the headset"
 light_the_keys_description = "Zapisywane w klawiaturze, więc działa na każdym komputerze."
 backlight_off_battery = "Wyłączone, dopóki bateria jest prawie rozładowana."
 backlight_off_bright = "Wyłączone, dopóki otoczenie jest wystarczająco jasne."
@@ -749,6 +750,7 @@ auto_on_with_camera = "Automatycznie z kamerą"
 camera_light_auto_description = "Włączaj światło, gdy używana jest dowolna kamera, i wyłączaj, gdy żadna nie jest aktywna."
 keyboard_lighting_description = "Stosowane przez OpenLogi, gdy działa; nie jest zapisywane w klawiaturze."
 custom_color = "Własny kolor"
+headset_lighting_description = "Not saved on the headset: it goes back to its own lighting when turned off and on."
 
 [action_ring]
 actions_ring = "Pierścień akcji"
