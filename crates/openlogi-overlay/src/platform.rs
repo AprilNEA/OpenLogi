@@ -133,6 +133,27 @@ pub(crate) fn layer_shell_refused() -> bool {
     LAYER_SHELL_REFUSED.load(Ordering::Relaxed)
 }
 
+/// Let the pointer through a window that sits at the pointer, so the window
+/// under it still receives input and is the one the agent's pointer lookup
+/// finds: otherwise a per-app profile chosen by the pointer would switch to
+/// the overlay's while it shows. Windows does this in its own placement.
+#[cfg(target_os = "macos")]
+pub(crate) fn let_pointer_through(window: &gpui::Window) {
+    // AppKit's hit test, which the agent's pointer lookup uses, skips a
+    // window that ignores mouse events.
+    if let Some(mac_window) = mac_ring_window(window) {
+        mac_window.window.setIgnoresMouseEvents(true);
+    }
+}
+
+/// See the macOS [`let_pointer_through`]. On Wayland an empty input region
+/// lets the pointer through; X11 has no such region in GPUI, and its
+/// indicator never sits at the pointer long enough to matter.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub(crate) fn let_pointer_through(window: &gpui::Window) {
+    window.set_input_region(Some(&[]));
+}
+
 /// Keep the overlay out of the Dock and app switcher.
 #[cfg(target_os = "macos")]
 pub fn configure_application() {

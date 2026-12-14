@@ -174,8 +174,9 @@ impl PointerPlacement {
         clippy::unused_self,
         reason = "the Windows implementation consumes the captured geometry and can fail"
     )]
-    pub(crate) fn show(self, _window: &mut gpui::Window) -> anyhow::Result<()> {
+    pub(crate) fn show(self, window: &mut gpui::Window) -> anyhow::Result<()> {
         super::configure_windows();
+        super::let_pointer_through(window);
         Ok(())
     }
 }
