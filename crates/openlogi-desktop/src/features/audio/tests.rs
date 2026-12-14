@@ -1,12 +1,15 @@
 //! The Audio tab's equalizer row, rendered and clicked.
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext, px, size};
+use openlogi_core::device::Capabilities;
 use openlogi_core::hid::{Equalizer, EqualizerPreset};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::AudioPanel;
 use crate::services::ipc::{Command, SetEqualizer};
-use crate::state::tests::equalizer::{answer_equalizer_read, headset_state, install};
+use crate::state::tests::equalizer::{
+    answer_equalizer_read, headset_state, headset_with, install, refuse_audio_reads,
+};
 
 /// The Audio tab over a G522-like headset whose equalizer read answered
 /// `reading`.
@@ -109,4 +112,27 @@ fn an_offline_headset_offers_no_presets(cx: &mut TestAppContext) {
         ))
         .is_none()
     );
+}
+
+#[gpui::test]
+fn reads_the_headset_refuses_say_the_feature_is_missing(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    cx.update(gpui_kit::init);
+    let (state, mut receiver) = headset_with(
+        true,
+        Capabilities {
+            microphone: true,
+            equalizer: true,
+            ..Capabilities::default()
+        },
+    );
+    install(state, cx);
+    refuse_audio_reads(&mut receiver);
+    cx.run_until_parked();
+    let (_panel, cx) = cx.add_window_view(|_, cx| AudioPanel::new(cx));
+    cx.simulate_resize(size(px(900.), px(800.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(cx.debug_bounds("equalizer-unsupported").is_some());
+    assert!(cx.debug_bounds("microphone-unsupported").is_some());
 }

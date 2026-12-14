@@ -164,6 +164,11 @@ fn equalizer_section(facts: EqualizerFacts, pal: Palette, cx: &App) -> AnyElemen
             move |cx| AppState::apply(cx, |state| state.retry_equalizer_read(&key)),
         )
         .into_any_element(),
+        (None, EqualizerLoad::Unsupported(_)) => {
+            status_line(tr!("audio.equalizer_unsupported"), pal)
+                .debug_selector(|| "equalizer-unsupported".into())
+                .into_any_element()
+        }
         (None, _) => status_line(tr!("audio.reading_equalizer"), pal).into_any_element(),
     };
     let current_label =
@@ -262,6 +267,11 @@ fn microphone_section(facts: MicrophoneFacts, pal: Palette) -> AnyElement {
             move |cx| AppState::apply(cx, |state| state.retry_microphone_read(&key)),
         )
         .into_any_element(),
+        (None, MicrophoneLoad::Unsupported(_)) => {
+            status_line(tr!("audio.microphone_unsupported"), pal)
+                .debug_selector(|| "microphone-unsupported".into())
+                .into_any_element()
+        }
         (None, _) => status_line(tr!("audio.reading_microphone"), pal).into_any_element(),
     };
     v_flex()

@@ -3,7 +3,7 @@
 
 use super::fn_lock::drain;
 use super::*;
-use crate::services::ipc::{Command, ReadEqualizer, SetEqualizer};
+use crate::services::ipc::{Command, ReadEqualizer, ReadMicrophone, SetEqualizer};
 use crate::state::EqualizerLoad;
 use openlogi_core::hid::{DeviceRoute, Equalizer, EqualizerPreset};
 
@@ -13,13 +13,24 @@ pub(crate) use super::pointer_speed::install;
 pub(crate) fn headset_state(
     online: bool,
 ) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
+    headset_with(
+        online,
+        Capabilities {
+            equalizer: true,
+            ..Capabilities::default()
+        },
+    )
+}
+
+/// A direct headset with `capabilities`, online or switched off.
+pub(crate) fn headset_with(
+    online: bool,
+    capabilities: Capabilities,
+) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
     let mut inventory = direct_inventory([0x0b, 0x18, 0x00, 0x01]);
     inventory.paired[0].kind = DeviceKind::Headset;
     inventory.paired[0].online = online;
-    inventory.paired[0].capabilities = Some(Capabilities {
-        equalizer: true,
-        ..Capabilities::default()
-    });
+    inventory.paired[0].capabilities = Some(capabilities);
     let resolver = AssetResolver::new();
     let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
@@ -44,6 +55,26 @@ pub(crate) fn answer_equalizer_read(
         }
     }
     answered.expect("the state asked the headset for its equalizer")
+}
+
+/// Answer every queued equalizer and microphone read as a feature the
+/// headset does not have. Every other command is dropped.
+pub(crate) fn refuse_audio_reads(receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>) {
+    for command in drain(receiver) {
+        match command {
+            Command::ReadEqualizer(ReadEqualizer { reply, .. }) => {
+                let _ = reply.send(Err(WriteError::FeatureUnsupported {
+                    feature_hex: 0x020d,
+                }));
+            }
+            Command::ReadMicrophone(ReadMicrophone { reply, .. }) => {
+                let _ = reply.send(Err(WriteError::FeatureUnsupported {
+                    feature_hex: 0x0601,
+                }));
+            }
+            _ => {}
+        }
+    }
 }
 
 fn current_load(cx: &gpui::TestAppContext) -> EqualizerLoad {
