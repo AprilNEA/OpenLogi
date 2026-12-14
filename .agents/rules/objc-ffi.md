@@ -31,7 +31,7 @@ files; **keep this table in sync when you add or move one**:
 | `openlogi-agent/src/tray.rs` | the menu-bar semantics, `MenuTarget` + `SessionTarget` (`define_class!`), the Accessory `NSApplication` loop, the `NSWorkspace` session (fast-user-switch) notifications |
 | `openlogi-agent-core/src/watchers/camera.rs` | the CoreMediaIO "camera is running" property read |
 | `openlogi-camera/src/capture_macos.rs` | `AVCaptureSession` capture + the `define_class!` frame delegate, and the Camera TCC prompt |
-| `openlogi-camera/src/macos.rs` | `AVCaptureDevice` enumeration (`class!` + `msg_send!`) |
+| `openlogi-camera/src/macos.rs` | `AVCaptureDevice` enumeration (`objc2-av-foundation`), with `modelID` read as nullable |
 | `openlogi-camera/src/uvc_macos.rs`, `.../uvc_macos/iokit.rs` | IOKit USB / UVC control transfers; every `unsafe` in the macOS UVC backend lives in `iokit.rs` |
 | `openlogi-desktop/src/platform/registration/macos.rs` | `SMAppService` registration of the agent's launchd service (the login-item side of the agent lifecycle; the GUI must own it — the API resolves the plist against the calling app's bundle) |
 | `openlogi-desktop/src/platform/os.rs` | `NSProcessInfo` OS version + the `NSAppearance` titlebar sync |
@@ -50,7 +50,7 @@ files; **keep this table in sync when you add or move one**:
 | `openlogi-inject/src/inject/macos/keyboard_layout.rs` | the active keyboard layout's `uchr` data (Text Input Source Services, read on the main thread) and `UCKeyTranslate` over it |
 | `openlogi-inject/src/inject/macos/main_thread.rs` | the bounded hand-off of main-thread work from the action worker to the main queue (`dispatch2`) |
 | `openlogi-inject/src/inject/macos/virtual_keyboard/device.rs` | the `IOHIDUserDevice` virtual keyboard that key synthesis types through: its creation (which needs the `com.apple.developer.hid.virtual.device` entitlement) and its timestamped input reports. The report state in `virtual_keyboard.rs` above it is safe code |
-| `openlogi-overlay/src/platform.rs` | the Actions Ring helper's window policy: accessory activation, a non-activating panel that a click does not make key, the `NSEvent` global click-away monitor (`block2`), and `CGGetActiveDisplayList` / `CGDisplayBounds` |
+| `openlogi-overlay/src/platform.rs` | the Actions Ring helper's window policy and reused panel lifecycle: accessory activation, a non-activating panel that a click does not make key (with `NSWindowAnimationBehavior::None` on the ring), `MacRingWindow` frame repositioning/resizing and `display` / `orderFront:` / `orderOut:` over `NSScreen` coordinates, the `NSEvent` global click-away monitor (`block2`), and `CGGetActiveDisplayList` / `CGDisplayBounds` |
 | `openlogi-permissions/src/macos.rs` | non-prompting permission reads + System-Settings deep links; `+[CBManager authorization]` via an `AnyClass` lookup |
 
 Every rule below binds all of them, whichever crate they live in.
@@ -233,13 +233,8 @@ its single user. The current set, all deliberate:
   open-source `IOKitUser/pwr_mgt.subproj/IOPMLibPrivate.h`, so `objc2-io-kit`
   cannot generate it. It is the only API that reports a DarkWake → FullWake
   transition, which is why the gate needs it (see `docs/DECISIONS.md`).
-- `openlogi-camera`: the AVFoundation / CoreMedia / CoreVideo / CoreFoundation
-  statics and functions its capture and enumeration paths need
-  (`AVMediaTypeVideo`, `CMSampleBufferGetImageBuffer`, the `CVPixelBuffer`
-  accessors, `CFRunLoopRunInMode`, `dispatch_queue_create`) — AVFoundation has no
-  typed framework crate in the tree.
 - `openlogi-agent-core/src/watchers/camera.rs`: the CoreMediaIO property API —
-  same reason.
+  its typed framework crate is not in the tree.
 - `openlogi-inject`: the `dlopen`/`dlsym`-resolved private SPIs
   (`CoreDockSendNotification`, the CGS symbolic-hotkey trio), and in
   `keyboard_layout.rs` Text Input Source Services, `LMGetKbdType`, and
@@ -247,10 +242,6 @@ its single user. The current set, all deliberate:
   skips CarbonCore. `UCKeyTranslate`'s lengths are `UniCharCount`, an
   `unsigned long`: `usize`, not `u32`.
 - the `disclaim` crate: `responsibility_spawnattrs_setdisclaim` (private SPI).
-
-`openlogi-camera`'s `AVAuthorizationStatus` integers remain on the
-migrate-when-touched list: they belong in `objc2-av-foundation`.
-Don't copy that pattern into new code.
 
 ## The `unsafe` that remains (and the `SAFETY` rule)
 
@@ -307,16 +298,21 @@ under a `SAFETY` comment. Where it currently lives on macOS:
 - `permissions/macos.rs` — the CoreBluetooth force-link and the `CBManager`
   class-method send. `IOHIDCheckAccess` needs none: `objc2-io-kit` exposes it as
   a safe fn, in `openlogi-permissions` and `openlogi-hid` alike.
-- `overlay/platform.rs` — `NSEvent::removeMonitor` and the
+- `overlay/platform.rs` — borrowing GPUI's live `NSView` from
+  `RawWindowHandle::AppKit` on the main thread (`mac_ring_window`, retained into
+  `Retained<NSView>`), `NSEvent::removeMonitor`, and the
   `CGGetActiveDisplayList` / `CGDisplayBounds` pair.
 - `desktop/platform/os.rs` — reading AppKit's `NSAppearanceName` statics to set
   `NSApp.appearance`.
 - `desktop/platform/registration/macos.rs` — the `SMAppService` calls (all generated
   bindings are `unsafe fn`s). Together with `os.rs`, the GUI's entire `unsafe`
   surface.
-- `camera/{capture_macos,uvc_macos/iokit}.rs` — the AVFoundation capture FFI and the IOKit
-  USB plug-in; `uvc_macos/iokit.rs` deliberately concentrates every `unsafe` of the
-  macOS UVC backend so the descriptor parser above it is ordinary safe code.
+- `camera/{macos,capture_macos}.rs` — the AVFoundation / CoreMedia / CoreVideo
+  calls (nearly all generated bindings are `unsafe fn`s), the framework constant
+  reads, and the row copies out of a locked `CVPixelBuffer`.
+- `camera/uvc_macos/iokit.rs` — the IOKit USB plug-in; the file deliberately
+  concentrates every `unsafe` of the macOS UVC backend so the descriptor parser
+  above it is ordinary safe code.
 
 ## CGEventTap stays on `core-graphics` — on purpose
 
@@ -350,8 +346,9 @@ temporaries. The call sites that keep an explicit
   `NSWorkspace` frontmost-app reads autorelease temporaries.
 - `openlogi-inject`'s wheel-event zoom check — the scroll worker and hook
   threads, where the `NSUserDefaults` suite read autoreleases temporaries.
-- `openlogi-camera`'s device enumeration — every `AVCaptureDevice` string is
-  copied out before the pool drains, so no `Retained<T>` escapes it.
+- `openlogi-camera`'s device enumeration and stream-mode listing — AVFoundation
+  autoreleases internally, and everything read is copied out before the pool
+  drains, so no `Retained<T>` escapes it.
 
 ## Dependencies
 
@@ -363,7 +360,8 @@ framework crates, then verify that `Cargo.lock` still carries one version-aligne
 Every ObjC / Core-framework crate is declared **once** in the workspace table —
 `objc2`, `objc2-app-kit`, `objc2-foundation`, `objc2-core-foundation`,
 `objc2-core-graphics`, `objc2-application-services`, `objc2-io-kit`,
-`objc2-service-management`, `objc2-security`, `block2`, `core-graphics`, `core-foundation`. The header-gated ones carry
+`objc2-service-management`, `objc2-security`, `objc2-av-foundation`,
+`objc2-core-media`, `objc2-core-video`, `block2`, `core-graphics`, `core-foundation`. The header-gated ones carry
 `default-features = false` there, and each member inherits with
 `workspace = true` and adds only the feature modules it uses. A new one belongs
 in that table too, never inline in a member manifest: the unified version is what

@@ -3,11 +3,11 @@
 //! The agent is normally started by launchd; the GUI is the responder of last
 //! resort when the socket stays down. The rule is all timing and no I/O,
 //! driven by an explicit `now` so the tests can pin it, and reads the loop's
-//! [`Link`] rather than mirroring it.
+//! [`ConnectionState`] rather than mirroring it.
 
 use std::time::{Duration, Instant};
 
-use super::link::{Link, Outage};
+use super::link::{ConnectionState, Outage};
 
 /// Minimum gap between agent-launch attempts while the socket is unreachable.
 /// Long enough that a missing or crash-looping binary can't be respawned in a
@@ -22,7 +22,7 @@ pub(super) const SPAWN_RETRY_PERIOD: Duration = Duration::from_secs(30);
 pub(super) const SPAWN_AFTER_LOSS: Duration = Duration::from_secs(2);
 
 /// What the reflex remembers between turns: only when it last fired. Everything
-/// else it decides on is the link's own state.
+/// else it decides on is the connection's own state.
 pub(super) struct SpawnReflex {
     last_fired: Option<Instant>,
 }
@@ -35,8 +35,8 @@ impl SpawnReflex {
     /// The trigger rule: fire immediately while cold, wait out the first
     /// responders after a loss, never at a newer agent, at most once per
     /// [`SPAWN_RETRY_PERIOD`].
-    pub(super) fn should_fire(&self, link: &Link, now: Instant) -> bool {
-        let Link::Down(down) = link else {
+    pub(super) fn should_fire(&self, state: &ConnectionState, now: Instant) -> bool {
+        let ConnectionState::Down(down) = state else {
             return false;
         };
         if down.agent_is_newer {
@@ -61,13 +61,14 @@ impl SpawnReflex {
 mod tests {
     use openlogi_ipc::client::{ConnectError, ProtocolSkew};
 
-    use super::super::link::Down;
+    use super::super::link::{ConnectionOwner, Down};
     use super::*;
 
     #[test]
     fn a_never_reached_agent_is_spawned_immediately() {
         let t0 = Instant::now();
-        assert!(SpawnReflex::new().should_fire(&Link::cold(t0), t0));
+        let owner = ConnectionOwner::cold(t0);
+        assert!(SpawnReflex::new().should_fire(owner.state(), t0));
     }
 
     #[test]
@@ -75,10 +76,10 @@ mod tests {
         // A supervised restart, a self-exec, or the quit deep link announce
         // themselves within the grace window; the reflex must not race them.
         let lost_at = Instant::now();
-        let link = Link::Down(Down::new(Outage::Lost, lost_at));
+        let state = ConnectionState::Down(Down::new(Outage::Lost, lost_at));
         let reflex = SpawnReflex::new();
-        assert!(!reflex.should_fire(&link, lost_at + Duration::from_secs(1)));
-        assert!(reflex.should_fire(&link, lost_at + SPAWN_AFTER_LOSS));
+        assert!(!reflex.should_fire(&state, lost_at + Duration::from_secs(1)));
+        assert!(reflex.should_fire(&state, lost_at + SPAWN_AFTER_LOSS));
     }
 
     #[test]
@@ -86,30 +87,32 @@ mod tests {
         // Kickstart would no-op and a fresh copy exits as a duplicate; only
         // relaunching the GUI helps, so firing is pure churn.
         let t0 = Instant::now();
-        let mut link = Link::cold(t0);
+        let mut owner = ConnectionOwner::cold(t0);
         let reflex = SpawnReflex::new();
-        link.down_mut()
+        owner
+            .down_mut()
             .expect("cold is down")
             .connect_failed(&ConnectError::Skew(ProtocolSkew::AgentNewer {
                 agent: u32::MAX,
             }));
-        assert!(!reflex.should_fire(&link, t0 + Duration::from_secs(120)));
+        assert!(!reflex.should_fire(owner.state(), t0 + Duration::from_secs(120)));
 
         // The newer agent going away (it was quit or replaced) re-arms the
         // reflex on the next failed attempt.
-        link.down_mut()
+        owner
+            .down_mut()
             .expect("still down")
             .connect_failed(&std::io::Error::from(std::io::ErrorKind::ConnectionRefused).into());
-        assert!(reflex.should_fire(&link, t0 + Duration::from_secs(120)));
+        assert!(reflex.should_fire(owner.state(), t0 + Duration::from_secs(120)));
     }
 
     #[test]
     fn retries_are_rate_limited() {
         let t0 = Instant::now();
-        let link = Link::cold(t0);
+        let owner = ConnectionOwner::cold(t0);
         let mut reflex = SpawnReflex::new();
         reflex.fired(t0);
-        assert!(!reflex.should_fire(&link, t0 + Duration::from_secs(29)));
-        assert!(reflex.should_fire(&link, t0 + SPAWN_RETRY_PERIOD));
+        assert!(!reflex.should_fire(owner.state(), t0 + Duration::from_secs(29)));
+        assert!(reflex.should_fire(owner.state(), t0 + SPAWN_RETRY_PERIOD));
     }
 }
