@@ -43,6 +43,26 @@ pub(super) use unifying::{
 /// ping; we err on the side of waiting.
 const ARRIVAL_DRAIN_TIMEOUT: Duration = Duration::from_millis(1500);
 
+/// Short settle tail once every expected paired slot has already emitted an
+/// arrival event: catches a trailing duplicate or status-update frame from the
+/// same trigger burst without waiting out the full [`ARRIVAL_DRAIN_TIMEOUT`].
+const ARRIVAL_COMPLETE_SETTLE: Duration = Duration::from_millis(50);
+
+/// Wait budget for the next arrival event during a receiver drain. Once every
+/// slot reported by `count_pairings` has answered (including 0-pairing
+/// receivers), shorten the tail wait to [`ARRIVAL_COMPLETE_SETTLE`].
+pub(super) fn arrival_wait(
+    seen_distinct_slots: usize,
+    expected_pairings: u8,
+    idle_timeout: Duration,
+) -> Duration {
+    if seen_distinct_slots >= usize::from(expected_pairings) {
+        idle_timeout.min(ARRIVAL_COMPLETE_SETTLE)
+    } else {
+        idle_timeout
+    }
+}
+
 /// A Unifying receiver can transiently stall the first arrival-trigger write
 /// while its previous scan settles. Retry once inside the same probe instead
 /// of making the inventory ledger treat that single write as a dead channel.
