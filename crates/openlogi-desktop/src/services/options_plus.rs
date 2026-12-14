@@ -316,9 +316,11 @@ fn macro_from(steps: &[Step]) -> Result<KeyMacro, Unusable> {
             lines.next();
         }
         text.push_str(&key);
-        // The last line needs no delay; every other says its own, so the
-        // syntax's default delay never adds to what Options+ recorded.
-        if lines.peek().is_some() {
+        // Every line but the last says its own delay, so the syntax's
+        // default delay never adds to what Options+ recorded. The last says
+        // one only for a pause recorded after it, which the macro must still
+        // run out before it can be triggered again.
+        if lines.peek().is_some() || pause > 0 {
             text.push_str(" delay=");
             text.push_str(&pause.to_string());
         }
@@ -399,6 +401,26 @@ mod tests {
         assert_eq!(
             slot.outcome.as_ref().unwrap().timeline().duration(),
             std::time::Duration::from_millis(40 + 100 + 40 + 50 + 40)
+        );
+    }
+
+    #[test]
+    fn import_preserves_trailing_delay() {
+        let actions = smart_actions_from_json(
+            r#"{ "macro_infos": { "macroInfos": [
+              { "id": "a", "name": "Paste then settle", "cards": [
+                { "macro": { "type": "KEYSTROKE", "keystroke": { "code": 25, "modifiers": [224] } } },
+                { "macro": { "type": "DELAY", "delay": { "durationMs": 200 } } },
+                { "macro": { "type": "DELAY", "delay": { "durationMs": 300 } } } ] }
+            ] } }"#,
+        )
+        .unwrap();
+        let action = &actions[0];
+        assert_eq!(text(action), "tap Ctrl+V delay=500");
+        // 40 ms default hold, then the pause Options+ ends the action with.
+        assert_eq!(
+            action.outcome.as_ref().unwrap().timeline().duration(),
+            std::time::Duration::from_millis(40 + 500)
         );
     }
 
