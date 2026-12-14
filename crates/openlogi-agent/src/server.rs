@@ -6,6 +6,7 @@
 //! "apply now" / "read" commands here, and polls snapshots.
 
 pub(crate) mod backlight;
+mod haptic_notification;
 mod haptic_restore;
 mod settings;
 
@@ -62,6 +63,7 @@ pub struct AgentServer {
     pub action_ring: Arc<ActionRingManager>,
     pub dispatcher: ActionDispatcher,
     pub ring_haptics: RingHapticPlayer,
+    notification_breaker: Arc<Mutex<HapticBreaker>>,
     pub backlight_overlay: BacklightOverlayManager,
     /// Forwards each connection's [`ClientKind`] declaration to the
     /// dormancy gate.
@@ -97,6 +99,7 @@ impl AgentServer {
                 action_ring,
                 dispatcher,
                 ring_haptics,
+                notification_breaker: Arc::default(),
                 backlight_overlay,
                 demand,
             },
@@ -592,6 +595,14 @@ impl Agent for AgentServer {
         self.shared.flow.pairing().stop().await;
     }
 
+    async fn notify_haptic(
+        self,
+        _: Context,
+        pattern: openlogi_ipc::HapticPattern,
+    ) -> Result<(), openlogi_ipc::HapticNotificationError> {
+        haptic_notification::notify(&self, pattern).await
+    }
+
     async fn action_ring_unhover(
         self,
         _: Context,
@@ -801,6 +812,19 @@ async fn restore_firmware_haptics(
     }
 }
 
+async fn play_once(
+    shared: &SharedHandles,
+    route: &DeviceRoute,
+    waveform: HapticWaveform,
+) -> Result<(), WriteError> {
+    shared
+        .device(route)
+        .run(HidppOperation::PlayHaptic, |c| async move {
+            openlogi_hid::play_haptic_on(&c, waveform).await
+        })
+        .await
+}
+
 /// Play one waveform, retrying within [`PLAY_BUDGET`].
 ///
 /// A busy receiver drops HID++ replies under concurrent pointer traffic, so a
@@ -824,16 +848,7 @@ async fn play_within_budget(
             );
             return PlayOutcome::Failed;
         };
-        match tokio::time::timeout(
-            remaining,
-            shared
-                .device(route)
-                .run(HidppOperation::PlayHaptic, |c| async move {
-                    openlogi_hid::play_haptic_on(&c, waveform).await
-                }),
-        )
-        .await
-        {
+        match tokio::time::timeout(remaining, play_once(shared, route, waveform)).await {
             Ok(Ok(())) => return PlayOutcome::Played,
             Ok(Err(error)) if !is_worth_retrying(&error) => {
                 // Nothing was sent, and every hover asks again: no warning.

@@ -1596,6 +1596,14 @@ impl Agent for MockAgent {
         self.stop_flow().await;
     }
 
+    async fn notify_haptic(
+        self,
+        _: Context,
+        _: openlogi_ipc::HapticPattern,
+    ) -> Result<(), openlogi_ipc::HapticNotificationError> {
+        Err(openlogi_ipc::HapticNotificationError::Unavailable)
+    }
+
     async fn action_ring_unhover(
         self,
         _: Context,

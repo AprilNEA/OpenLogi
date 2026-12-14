@@ -133,8 +133,54 @@ Run `openlogi api reload` after editing `config.toml` outside OpenLogi to ask
 the running agent to load the file again. The command takes no device ID and
 does not write the file. Use it without `--save`.
 
+### Haptic notifications
+
+With the agent running and one online device reporting haptic feedback
+(HID++ `0x19b0`, such as the MX Master 4), use one pulse for completion and
+two for a request that needs attention.
+
+```sh
+openlogi api haptic --count 1
+openlogi api haptic --count 2
+```
+
+The agent leaves the device's haptic settings alone. A double starts its
+265 ms pause after the first acknowledgement. The agent releases the
+transport during that pause. A busy Actions Ring, concurrent notification
+or ambiguous device selection can prevent the notification. Check the
+JSON result before assuming both requests were acknowledged. A timeout
+can happen after a pulse has played, so avoid automatic retries.
+
+For [Codex hooks](https://learn.chatgpt.com/docs/hooks), merge these entries
+into your user `hooks.json` and review them with `/hooks`. Use a trusted
+absolute path to the CLI if it is outside the hook's search path.
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      { "hooks": [
+        { "type": "command", "command": "openlogi api haptic --codex-hook", "async": true, "timeout": 5 }
+      ] }
+    ],
+    "PermissionRequest": [
+      { "hooks": [
+        { "type": "command", "command": "openlogi api haptic --codex-hook", "async": true, "timeout": 5 }
+      ] }
+    ]
+  }
+}
+```
+
+In hook mode the CLI reads one event from stdin. It requests a single
+pulse for a top-level `Stop` and a double for `PermissionRequest`. It
+ignores continued stops, subagent events and malformed input. Only the
+pattern reaches the agent. The hook returns `{}` even when the agent or
+mouse is unavailable, leaving approval and continuation to Codex.
+
 ### Output and compatibility
 
+Except for the hook response above, the API uses the following JSON envelope.
 After arguments parse, stdout contains exactly one JSON object and a newline.
 Success exits with status **0**; runtime failure exits with status **1**:
 
@@ -159,6 +205,7 @@ stdout cannot provide a JSON envelope.
 | `status` | `agent_version`, `inventory`, `accessibility_granted`, `input_monitoring_granted`, `hook_installed`, `hid_open_failures`, `launch_at_login` |
 | `devices` | `inventory`, `devices`: array of `id`, `name`, `kind`, `online`, `battery`, `capabilities`, `light_capabilities` |
 | `reload` | `reloaded` (true when the agent acknowledges the reload) |
+| `haptic --count` | `count` and `acknowledged` (1 or 2) |
 | `dpi` | `device`, `persistence`, `current` (integer), `supported` (array of integers) |
 | `smartshift` | `device`, `persistence`, `mode` (`free` or `ratchet`), `auto_disengage` (integer), `tunable_torque` (1–100, percent of the wheel's maximum force, or null) |
 | `fn-lock` | `device`, `persistence`, `fn_lock`, `default_fn_lock` (boolean, or null when the keyboard reports no firmware default) |
