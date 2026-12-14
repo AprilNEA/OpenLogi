@@ -38,6 +38,9 @@ gpui = { workspace = true, features = ["test-support"] }
 [build-dependencies]
 embed-resource = "3.0.9"
 
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+raw-window-handle = "0.6"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # CGGetActiveDisplayList/CGDisplayBounds: placing the ring on the cursor's
 # display needs global display bounds, which GPUI's display API doesn't expose
@@ -45,13 +48,14 @@ embed-resource = "3.0.9"
 core-graphics = { workspace = true }
 objc2 = { workspace = true }
 # NSScreen: the notice sits above the Dock, so it needs each screen's visible frame.
-# NSPanel: a click must not make the ring the key window.
-objc2-app-kit = { workspace = true, features = ["NSApplication", "NSResponder", "NSWindow", "NSPanel", "NSEvent", "NSScreen", "block2"] }
+# NSPanel/NSView/NSWindow: a click must not make the ring key, and the ring
+# window is reused across invocations via orderOut/setFrame/orderFront.
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSResponder", "NSView", "NSWindow", "NSPanel", "NSEvent", "NSScreen", "block2"] }
+objc2-foundation = { workspace = true, features = ["NSGeometry"] }
 # NSEvent global-monitor handlers are ObjC blocks (click-away dismissal).
 block2 = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-raw-window-handle = "0.6"
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 
 [lints]
