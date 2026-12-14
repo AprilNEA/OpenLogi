@@ -227,12 +227,18 @@ fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
         }
         // logind Suspend() via the system bus.
         NativeAction::Sleep => sleep_system(),
+        // Smart Zoom is a macOS trackpad gesture with no desktop-wide
+        // counterpart.
+        NativeAction::SmartZoom => skip_unsupported_native(action),
     }
 }
 
 fn dispatch_hyprland_native(action: &Action, native: NativeAction) {
     match native {
-        NativeAction::MissionControl | NativeAction::AppExpose | NativeAction::ShowDesktop => {
+        NativeAction::MissionControl
+        | NativeAction::AppExpose
+        | NativeAction::ShowDesktop
+        | NativeAction::SmartZoom => {
             skip_unsupported_native(action);
         }
         NativeAction::LaunchpadShow | NativeAction::PreviousDesktop | NativeAction::NextDesktop => {

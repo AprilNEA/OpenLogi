@@ -201,6 +201,9 @@ pub enum NativeAction {
     CaptureRegion,
     /// Put the computer to sleep.
     Sleep,
+    /// Toggle Smart Zoom on the content under the pointer, as a trackpad's
+    /// two-finger double tap does (macOS).
+    SmartZoom,
 }
 
 /// A power-user scripting escape hatch, borrowed from the originating
@@ -257,6 +260,7 @@ impl Action {
             Action::NextDesktop => Effect::Native(NativeAction::NextDesktop),
             Action::ShowDesktop => Effect::Native(NativeAction::ShowDesktop),
             Action::LaunchpadShow => Effect::Native(NativeAction::LaunchpadShow),
+            Action::SmartZoom => Effect::Native(NativeAction::SmartZoom),
 
             Action::LockScreen => Effect::Native(NativeAction::LockScreen),
             Action::Screenshot => Effect::Native(NativeAction::Screenshot),
