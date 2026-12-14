@@ -1,5 +1,6 @@
 use openlogi_core::binding::{
-    Action, ActionRingIcon, ButtonId, GestureDirection, GridKey, KNOWN_CONTROLS, KeyCombo,
+    Action, ActionRingIcon, ButtonId, GamepadButton, GestureDirection, GridKey, KNOWN_CONTROLS,
+    KeyCombo,
 };
 
 use crate::features::mouse::thumbwheel::ThumbwheelPreset;
@@ -90,6 +91,17 @@ fn chord_action_labels_resolve() {
     assert_eq!(switcher, "按住 Cmd，点按 Tab");
     assert_eq!(bare_key, "点按 F5");
     assert_eq!(modifier, "按住 Ctrl+Shift");
+}
+
+/// A gamepad action's label names its button inside the translated phrase.
+#[test]
+fn gamepad_button_label_resolves() {
+    let _locale = super::LOCALE_LOCK.lock();
+    rust_i18n::set_locale("fr");
+    let label = localized_action_label(&Action::GamepadButton(GamepadButton::LeftBumper));
+    rust_i18n::set_locale("en");
+
+    assert_eq!(label, "Manette LB");
 }
 
 /// Czech must resolve in the actual desktop backend, including the pairing

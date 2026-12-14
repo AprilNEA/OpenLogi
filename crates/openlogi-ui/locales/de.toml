@@ -512,6 +512,7 @@ open_named_target = "%{name} öffnen"
 easy_switch_channel_1 = "Easy-Switch Kanal 1"
 easy_switch_channel_2 = "Easy-Switch Kanal 2"
 easy_switch_channel_3 = "Easy-Switch Kanal 3"
+gamepad_button = "Gamepad %{button}"
 
 [pairing]
 choose_receiver = "Empfänger wählen"
@@ -1028,6 +1029,17 @@ reading_sidetone = "Mithörton wird gelesen…"
 couldnt_read_sidetone_click_to_retry = "Mithörton konnte nicht gelesen werden. Zum Wiederholen klicken."
 device_offline_sidetone_is_unavailable = "Der Mithörton ist nicht verfügbar, solange das Headset offline ist."
 sidetone_unsupported = "Dieses Headset meldet keinen einstellbaren Mithörton."
+
+[gamepad]
+virtual_gamepad = "Virtuelles Gamepad"
+create = "Virtuelles Gamepad erstellen"
+create_description = "Fügt einen Controller hinzu, der für diese Maus steht, damit Spiele und Browser ihren haptischen Motor vibrieren lassen können."
+unsupported_windows = "Windows kann ohne Installation eines Treibers keinen virtuellen Controller erstellen."
+rumble = "Vibration"
+rumble_description = "Die Vibration eines Spiels auf dem haptischen Motor von %{mouse} wiedergeben."
+buttons = "Tasten"
+buttons_description = "Maustasten, die statt ihrer eigenen Aktion eine Controller-Taste drücken."
+not_mapped = "Nicht zugewiesen"
 
 [tray]
 accessibility_needed = "Bedienungshilfen-Berechtigung erforderlich"

@@ -25,6 +25,7 @@ workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 evdev = { workspace = true }
+libc = "0.2"
 zbus = "5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -44,7 +45,7 @@ objc2-app-kit = { workspace = true, features = [
 ] }
 objc2-core-graphics = { workspace = true, features = ["CGDirectDisplay", "CGError", "CGEvent", "CGEventTypes"] }
 objc2-foundation = { workspace = true }
-objc2-io-kit = { workspace = true, features = ["std", "hid", "hidsystem"] }
+objc2-io-kit = { workspace = true, features = ["std", "hid", "hidsystem", "block2", "dispatch2", "objc2"] }
 objc2-application-services = { workspace = true, features = ["std", "HIServices", "AXUIElement", "AXError", "libc"] }
 objc2-core-foundation = { workspace = true, features = ["std", "CFArray", "CFString", "CFData", "CFDictionary", "CFNumber", "CFUUID"] }
 block2 = { workspace = true }

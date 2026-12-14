@@ -512,6 +512,7 @@ open_named_target = "Abrir %{name}"
 easy_switch_channel_1 = "Easy-Switch canal 1"
 easy_switch_channel_2 = "Easy-Switch canal 2"
 easy_switch_channel_3 = "Easy-Switch canal 3"
+gamepad_button = "Comando de jogos %{button}"
 
 [pairing]
 choose_receiver = "Choose a receiver"
@@ -1028,6 +1029,17 @@ reading_sidetone = "A ler o tom lateral…"
 couldnt_read_sidetone_click_to_retry = "Não foi possível ler o tom lateral. Clique para tentar novamente."
 device_offline_sidetone_is_unavailable = "O tom lateral está indisponível enquanto os auscultadores estiverem desligados."
 sidetone_unsupported = "Os auscultadores não indicam suporte para tom lateral ajustável."
+
+[gamepad]
+virtual_gamepad = "Comando de jogos virtual"
+create = "Criar comando de jogos virtual"
+create_description = "Adiciona um comando que representa este rato, para que jogos e browsers possam fazer vibrar o motor háptico dele."
+unsupported_windows = "O Windows não consegue criar um comando virtual sem instalar um controlador."
+rumble = "Vibração"
+rumble_description = "Reproduzir a vibração de um jogo no motor háptico de %{mouse}."
+buttons = "Botões"
+buttons_description = "Botões do rato que premem um botão do comando em vez de executarem a própria ação."
+not_mapped = "Não atribuído"
 
 [tray]
 accessibility_needed = "É necessária a permissão de Acessibilidade"

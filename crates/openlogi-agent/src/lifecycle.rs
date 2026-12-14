@@ -46,6 +46,7 @@ use tracing::{debug, info, warn};
 use openlogi_ipc::ClientKind;
 
 use self::transition::{Replacement, WatcherFleet};
+use crate::gamepad::Gamepads;
 use crate::shutdown::{self, ShutdownRequest, ShutdownRequests, ShutdownSignals};
 use crate::startup::{self, Core, InputServices};
 use crate::virtual_keyboard::VirtualKeyboard;
@@ -253,6 +254,9 @@ impl Wanted {
             demand,
         } = core;
         observable.set_virtual_keyboard(virtual_keyboard.status());
+        let mut gamepads = Gamepads::new(shared.clone());
+        gamepads.sync(&shared.gamepads.borrow());
+        observable.set_virtual_gamepads(gamepads.present());
         // Closing the channel turns post-arming declarations into no-ops in
         // the server's `declare_client` handler.
         drop(demand);
@@ -272,6 +276,7 @@ impl Wanted {
                 capture_mouse_events,
                 held_pointer: None,
                 virtual_keyboard,
+                gamepads,
             },
         }
     }
@@ -309,6 +314,9 @@ struct Running {
     /// `CGEvent`s. The exit path releases it only after the action workers
     /// that press keys stopped.
     virtual_keyboard: VirtualKeyboard,
+    /// The mice's virtual gamepads, present while the config switches them
+    /// on.
+    gamepads: Gamepads,
 }
 
 impl Armed {
@@ -328,6 +336,7 @@ impl Armed {
         running.shared.flow.arm();
         let (mut watchers, inventory_refresh) = startup::spawn_state_watchers(&running.shared);
         let mut ring = running.inputs.ring.subscribe();
+        let mut gamepad_plans = running.shared.gamepads.clone();
 
         info!("openlogi-agent started");
         loop {
@@ -379,6 +388,17 @@ impl Armed {
                 },
                 Ok(()) = ring.changed() => {
                     running.apply_held_pointer().await;
+                }
+                Ok(()) = gamepad_plans.changed() => {
+                    let plans = gamepad_plans.borrow_and_update().clone();
+                    running.gamepads.sync(&plans);
+                    running.observable.set_virtual_gamepads(running.gamepads.present());
+                }
+                () = running.gamepads.lost() => {
+                    info!("a virtual gamepad is missing — creating it again");
+                    let plans = gamepad_plans.borrow().clone();
+                    running.gamepads.sync(&plans);
+                    running.observable.set_virtual_gamepads(running.gamepads.present());
                 }
                 () = running.virtual_keyboard.lost() => {
                     info!("virtual HID keyboard is gone — reporting it unavailable");
@@ -839,7 +859,9 @@ impl Running {
     }
 
     /// Release the hook, the input workers and the virtual keyboard, then
-    /// end the process.
+    /// end the process. The virtual gamepads need no release: the OS removes
+    /// a process's uinput and `IOHIDUserDevice` devices when it exits, and a
+    /// removed device holds no button down.
     fn release_and_exit(
         &mut self,
         reason: &str,

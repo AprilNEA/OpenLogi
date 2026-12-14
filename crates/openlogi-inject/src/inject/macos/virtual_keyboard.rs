@@ -24,11 +24,6 @@
 //! reports the key's release before it returns, and removal reports every
 //! key released first.
 
-#[expect(
-    unsafe_code,
-    reason = "IOHIDUserDevice creation and report delivery are unsafe IOKit calls"
-)]
-mod device;
 #[cfg(test)]
 mod tests;
 
@@ -38,8 +33,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use core_graphics::event::CGEventFlags;
 
 use super::KeyPhase;
+use super::hid_user_device::{HidUserDevice as Device, Identity, PRODUCT_ID, VENDOR_ID};
 use super::keycode::{hid_usage_to_macos, macos_to_hid_usage};
-use device::Device;
 
 #[cfg(test)]
 use tests::Recorder;
@@ -81,19 +76,13 @@ static FAKE_VK_TEST_LOCK: Mutex<()> = Mutex::new(());
 /// device's keys as OpenLogi's own output.
 const PRODUCT: &str = "OpenLogi Virtual Keyboard";
 
-/// The device's `VendorID` property: Apple's USB vendor ID, which
-/// Karabiner-Elements' virtual keyboard reports too. Built-in keyboards on
-/// the FIFO transport report vendor and product ID 0, and tools that tell
-/// keyboards apart by these IDs, Karabiner-Elements among them, take a
-/// device without IDs for the built-in keyboard. Not Logitech's ID, which
-/// `openlogi-hid` would open as a HID++ candidate.
-const VENDOR_ID: u16 = 0x05ac;
-
-/// The device's `ProductID` property, "OL" in ASCII. No Apple product in
-/// the USB ID database and no macOS driver personality uses it, so the
-/// device keeps the generic HID event driver instead of an Apple keyboard
-/// driver.
-const PRODUCT_ID: u16 = 0x4f4c;
+/// Who the device says it is: OpenLogi's own IDs, no transport.
+const IDENTITY: Identity = Identity {
+    product: PRODUCT,
+    vendor_id: VENDOR_ID,
+    product_id: PRODUCT_ID,
+    transport: None,
+};
 
 /// A boot-protocol keyboard input report without a report ID: the modifier
 /// bitmap, a reserved byte, then [`KEY_SLOTS`] key slots. It declares no
@@ -184,7 +173,7 @@ impl VirtualKeyboard {
             tracing::warn!("a virtual HID keyboard is already installed");
             return None;
         }
-        let Some(device) = Device::create(PRODUCT, VENDOR_ID, PRODUCT_ID, REPORT_DESCRIPTOR) else {
+        let Some(device) = Device::create(&IDENTITY, REPORT_DESCRIPTOR) else {
             tracing::info!(
                 "virtual HID keyboard unavailable (no com.apple.developer.hid.virtual.device \
                  entitlement?); synthesized keys use CGEventPost"
@@ -484,6 +473,12 @@ trait Sink {
 /// The device rejected a report with this `IOReturn`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SendError(i32);
+
+impl Sink for Device {
+    fn send(&self, report: Report) -> Result<(), SendError> {
+        self.handle_report(report.bytes()).map_err(SendError)
+    }
+}
 
 /// What the keyboard did with an edge or tap offered to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -550,6 +550,56 @@ After a Flow handoff to Windows, the first wheel notch can scroll in the opposit
 direction if you scroll before the mouse accepts its saved scroll direction.
 See [Windows wheel direction after handoff](FLOW-PROTOCOL.md#windows-wheel-direction-after-handoff).
 
+### Virtual gamepad
+
+A mouse with a haptic motor, such as the MX Master 4, can stand for a game
+controller. Turn on **Create virtual gamepad** on the mouse's **Device** tab
+and OpenLogi adds a controller for it: games and browsers see a gamepad, and
+the rumble they send it plays on the mouse. The controller gets its own card
+in the device list, and its page holds the rest of its settings, in the
+mouse's entry:
+
+```toml
+[devices."unit:a393cae0".gamepad]
+enabled = true
+rumble = true                 # the default; false drops a game's rumble
+buttons = { Back = "A", Forward = "B", GestureButton = "RightBumper" }
+```
+
+- `buttons` maps a mouse button to a controller button: `A`, `B`, `X`, `Y`,
+  `LeftBumper`, `RightBumper`, `LeftTrigger`, `RightTrigger`, `Select`,
+  `Start`, `LeftStick`, `RightStick` (the stick clicks), `DpadUp`,
+  `DpadDown`, `DpadLeft` or `DpadRight`. While the controller is on, a mapped
+  button presses its controller button for as long as it is held, in every
+  application, instead of running its own binding; the mouse's **Buttons**
+  tab shows it as **Gamepad A** and so on. The left and right click are
+  never mapped, even by a hand edit, so the pointer stays usable.
+- Browsers show a controller to a page only after one of its buttons is
+  pressed, so map at least one.
+- The controller exists while its option is on and the agent runs, even while
+  the mouse sleeps. Its rumble plays only while the mouse is connected. When
+  the agent cannot create it, its card shows offline, the agent's log says
+  why, and the agent tries again, less often each time, up to every five
+  minutes.
+- A game's rumble is a continuous vibration; the mouse's motor plays short
+  pulses, so rumble plays as a pulse every 120 ms, the stronger one while the
+  game's heavy motor dominates. It does not turn the mouse's haptics on: a
+  mouse with haptics switched off stays silent.
+- **Linux**: each controller is a uinput device named `OL virtual gamepad`,
+  laid out as a wired Xbox 360 controller and carrying its vendor and product
+  ID, so SDL, Steam and browsers map it as they would a real one. A trigger
+  goes fully in or out. The agent needs write access to
+  `/dev/uinput`, as for its virtual keyboard.
+- **macOS**: each controller is an `IOHIDUserDevice`, created under the same
+  entitlement as the virtual keyboard, so a build from source without it
+  creates none. macOS games and browsers send rumble only to controllers they
+  recognize, so it presents itself as a wired DualShock 4 (Sony's vendor and
+  product ID, under the name `OpenLogi Virtual Gamepad`): Chrome, SDL and
+  Steam read its buttons and send it rumble as they would a real one. A
+  trigger goes fully in or out.
+- **Windows** cannot create a virtual controller without installing a driver,
+  so the option is shown switched off.
+
 ## Actions
 
 Action names are the serialized Rust variant names, including `Copy`,

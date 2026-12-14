@@ -512,6 +512,7 @@ open_named_target = "Avaa %{name}"
 easy_switch_channel_1 = "Easy-Switch-kanava 1"
 easy_switch_channel_2 = "Easy-Switch-kanava 2"
 easy_switch_channel_3 = "Easy-Switch-kanava 3"
+gamepad_button = "Peliohjain %{button}"
 
 [pairing]
 choose_receiver = "Choose a receiver"
@@ -1028,6 +1029,17 @@ reading_sidetone = "Luetaan sivuääntä…"
 couldnt_read_sidetone_click_to_retry = "Sivuääntä ei voitu lukea. Yritä uudelleen napsauttamalla."
 device_offline_sidetone_is_unavailable = "Kuulokkeet eivät ole yhteydessä. Sivuääni ei ole käytettävissä."
 sidetone_unsupported = "Kuulokkeet eivät ilmoittaneet tukevansa säädettävää sivuääntä."
+
+[gamepad]
+virtual_gamepad = "Virtuaalinen peliohjain"
+create = "Luo virtuaalinen peliohjain"
+create_description = "Lisää ohjaimen, joka edustaa tätä hiirtä, jotta pelit ja selaimet voivat värisyttää sen haptista moottoria."
+unsupported_windows = "Windows ei voi luoda virtuaalista ohjainta ilman ajurin asentamista."
+rumble = "Värinä"
+rumble_description = "Toista pelin värinä hiiren %{mouse} haptisella moottorilla."
+buttons = "Painikkeet"
+buttons_description = "Hiiren painikkeet, jotka painavat ohjaimen painiketta oman toimintonsa sijaan."
+not_mapped = "Ei määritetty"
 
 [tray]
 accessibility_needed = "Käyttöapu-lupa tarvitaan"

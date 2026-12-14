@@ -512,6 +512,7 @@ open_named_target = "%{name} openen"
 easy_switch_channel_1 = "Easy-Switch kanaal 1"
 easy_switch_channel_2 = "Easy-Switch kanaal 2"
 easy_switch_channel_3 = "Easy-Switch kanaal 3"
+gamepad_button = "Gamepad %{button}"
 
 [pairing]
 choose_receiver = "Choose a receiver"
@@ -1028,6 +1029,17 @@ reading_sidetone = "Sidetone lezen…"
 couldnt_read_sidetone_click_to_retry = "Sidetone kan niet worden gelezen. Klik om het opnieuw te proberen."
 device_offline_sidetone_is_unavailable = "Sidetone is niet beschikbaar zolang de headset offline is."
 sidetone_unsupported = "Deze headset meldt geen ondersteuning voor instelbare sidetone."
+
+[gamepad]
+virtual_gamepad = "Virtuele gamepad"
+create = "Virtuele gamepad maken"
+create_description = "Voegt een controller toe die deze muis vertegenwoordigt, zodat games en browsers de haptische motor kunnen laten trillen."
+unsupported_windows = "Windows kan geen virtuele controller maken zonder een stuurprogramma te installeren."
+rumble = "Trillen"
+rumble_description = "Speel het trillen van een game af op de haptische motor van %{mouse}."
+buttons = "Knoppen"
+buttons_description = "Muisknoppen die een controllerknop indrukken in plaats van hun eigen actie uit te voeren."
+not_mapped = "Niet toegewezen"
 
 [tray]
 accessibility_needed = "Toegankelijkheidstoestemming nodig"

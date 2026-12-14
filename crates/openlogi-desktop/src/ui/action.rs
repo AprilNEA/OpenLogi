@@ -38,6 +38,7 @@ pub(crate) fn localized_action_label(action: &Action) -> SharedString {
         Action::OpenApplication(target) => {
             tr!("actions.open_named_target", name => target.display_name())
         }
+        Action::GamepadButton(button) => tr!("actions.gamepad_button", button => button.name()),
         _ => tr!(action
             .translation_key()
             .expect("every payload-free action has a translation key")),

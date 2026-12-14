@@ -15,7 +15,7 @@ use gpui_kit::component::{
     input::{InputEvent, InputState},
     v_flex,
 };
-use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection};
+use openlogi_core::binding::{Action, ButtonId, GamingButtons, GamingLayout, GestureDirection};
 
 use super::editor_mode::{EditorMode, PickerDrafts};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
@@ -859,6 +859,23 @@ fn model_size(asset: Option<&ResolvedAsset>, target_h: f32, max_w: f32) -> (f32,
         let scale = (target_h / MOUSE_MODEL_SIZE.1).min(max_w / MOUSE_MODEL_SIZE.0);
         (MOUSE_MODEL_SIZE.0 * scale, MOUSE_MODEL_SIZE.1 * scale)
     }
+}
+
+/// The buttons `mouse`'s diagram shows, in diagram order: the buttons it has,
+/// as far as its render or the fallback silhouette knows them.
+pub(crate) fn diagram_buttons(mouse: &DeviceRecord) -> Vec<ButtonId> {
+    let caps = mouse.capabilities_or_presumed();
+    let layout = GamingButtons::for_device(&mouse.model_key, mouse.capabilities.as_ref())
+        .map(GamingButtons::layout);
+    model_hotspots(
+        mouse.asset.as_ref(),
+        layout,
+        caps.thumbwheel,
+        MOUSE_MODEL_SIZE,
+    )
+    .into_iter()
+    .filter_map(|hotspot| hotspot.id.button())
+    .collect()
 }
 
 /// The model's hotspots at its `(w, h)` size (see [`model_size`]). A render

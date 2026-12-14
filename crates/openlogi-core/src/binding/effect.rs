@@ -80,7 +80,8 @@ pub enum Effect<'a> {
     ///
     /// [`Action::HoldModifier`] is here because the agent holds its modifiers
     /// for the lifetime of the press (`openlogi_inject::press_hold_modifier`),
-    /// so a one-shot dispatch has nothing to post.
+    /// so a one-shot dispatch has nothing to post. [`Action::GamepadButton`]
+    /// likewise (`openlogi_inject::press_gamepad_hold`).
     AgentSide,
 }
 
@@ -288,7 +289,8 @@ impl Action {
             | Action::PreviousKeypadPage
             | Action::NextKeypadPage
             | Action::OpenApplication(_)
-            | Action::HoldModifier(_) => Effect::AgentSide,
+            | Action::HoldModifier(_)
+            | Action::GamepadButton(_) => Effect::AgentSide,
 
             Action::ScrollUp => Effect::Scroll { dx: 0, dy: 1 },
             Action::ScrollDown => Effect::Scroll { dx: 0, dy: -1 },

@@ -22,6 +22,8 @@ pub enum Category {
     Navigation,
     /// Lock screen, show desktop, system-level actions.
     System,
+    /// Buttons of the virtual gamepad.
+    Gamepad,
 }
 
 impl Category {
@@ -37,6 +39,7 @@ impl Category {
             Category::Scroll => "Scroll",
             Category::Navigation => "Navigation",
             Category::System => "System",
+            Category::Gamepad => "Gamepad",
         }
     }
 
@@ -52,6 +55,7 @@ impl Category {
             Category::Scroll => "pointer.scroll",
             Category::Navigation => "actions.navigation",
             Category::System => "actions.system",
+            Category::Gamepad => "device.gamepad",
         }
     }
 }
