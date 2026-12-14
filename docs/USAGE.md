@@ -172,11 +172,20 @@ absolute path to the CLI if it is outside the hook's search path.
 }
 ```
 
-In hook mode the CLI reads one event from stdin. It requests a single
-pulse for a top-level `Stop` and a double for `PermissionRequest`. It
-ignores continued stops, subagent events and malformed input. Only the
-pattern reaches the agent. The hook returns `{}` even when the agent or
-mouse is unavailable, leaving approval and continuation to Codex.
+In hook mode a top-level `Stop` requests one pulse. Continued stops,
+subagent events and malformed input are ignored. A `PermissionRequest`
+can also arrive before automatic review. To avoid a false alert, the CLI
+only requests two pulses when the current turn names `user` as its
+`approvals_reviewer`.
+
+For permission events only, the CLI checks the latest `turn_context` in
+the matching local session file under `$CODEX_HOME/sessions` (default
+`~/.codex/sessions`). It reads backwards once, up to 8 MiB. No transcript
+content is stored or sent to the agent. Only the pulse pattern crosses IPC.
+Codex's transcript format can change. Missing or unrecognized context stays
+silent, as does a turn configured for automatic review even if it later
+asks a person. The hook returns `{}` even when feedback is unavailable,
+leaving approval and continuation to Codex.
 
 ### Output and compatibility
 

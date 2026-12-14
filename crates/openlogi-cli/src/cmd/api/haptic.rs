@@ -1,6 +1,7 @@
 //! One-shot notification requests. Only the pulse pattern crosses IPC.
 
 use std::io::{self, BufReader, Write as _};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -11,6 +12,8 @@ use serde_json::{Value, json};
 use tarpc::context;
 
 use super::{ApiError, agent};
+
+mod review;
 
 /// Choose a fixed count or consume a lifecycle event on stdin.
 #[derive(Debug, Args)]
@@ -69,9 +72,12 @@ struct Event {
     #[serde(default)]
     stop_hook_active: bool,
     agent_id: Option<String>,
+    session_id: Option<String>,
+    turn_id: Option<String>,
+    transcript_path: Option<String>,
 }
 
-fn event_count(reader: impl io::Read) -> Option<HapticPattern> {
+fn event_count(reader: impl io::Read, home: Option<&Path>) -> Option<HapticPattern> {
     let event: Event =
         serde_json::from_reader(BufReader::new(reader.take(8 * 1024 * 1024))).ok()?;
     if event.agent_id.is_some() {
@@ -79,7 +85,7 @@ fn event_count(reader: impl io::Read) -> Option<HapticPattern> {
     }
     match event.hook_event_name.as_str() {
         "Stop" if !event.stop_hook_active => Some(HapticPattern::Single),
-        "PermissionRequest" => Some(HapticPattern::Double),
+        "PermissionRequest" if review::matches_turn(&event, home?)? => Some(HapticPattern::Double),
         _ => None,
     }
 }
@@ -87,7 +93,7 @@ fn event_count(reader: impl io::Read) -> Option<HapticPattern> {
 /// A hook must never grant permission, block a turn or request continuation.
 /// Decode only the fields we need before opening the agent connection.
 pub(super) async fn hook() -> anyhow::Result<ExitCode> {
-    if let Some(pattern) = event_count(io::stdin().lock()) {
+    if let Some(pattern) = event_count(io::stdin().lock(), review::codex_home().as_deref()) {
         let _ = tokio::time::timeout(Duration::from_secs(3), async {
             if let Ok(client) = agent::connect().await {
                 let _ = play(&client, pattern).await;
@@ -105,6 +111,18 @@ mod tests {
     use clap::Parser as _;
 
     #[test]
+    fn permission_requires_positive_evidence_of_user_review() {
+        for input in [
+            r#"{"hook_event_name":"PermissionRequest"}"#,
+            r#"{"hook_event_name":"PermissionRequest","permission_mode":"default","turn_id":"pending"}"#,
+            r#"{"hook_event_name":"PermissionRequest","agent_id":"child"}"#,
+            r#"{"hook_event_name":"PermissionRequest","transcript_path":null,"turn_id":"missing"}"#,
+        ] {
+            assert_eq!(event_count(input.as_bytes(), None), None);
+        }
+    }
+
+    #[test]
     fn hook_only_responds_to_requested_events() {
         for (input, expected) in [
             (
@@ -113,7 +131,7 @@ mod tests {
             ),
             (
                 r#"{"hook_event_name":"PermissionRequest","tool_input":{"command":"ignored"}}"#,
-                Some(HapticPattern::Double),
+                None,
             ),
             (
                 r#"{"hook_event_name":"Stop","stop_hook_active":true}"#,
@@ -125,7 +143,7 @@ mod tests {
             (r#"{"hook_event_name":"PreToolUse"}"#, None),
             ("broken", None),
         ] {
-            assert_eq!(event_count(input.as_bytes()), expected);
+            assert_eq!(event_count(input.as_bytes(), None), expected);
         }
     }
 
