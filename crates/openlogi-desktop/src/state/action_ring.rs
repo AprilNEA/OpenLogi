@@ -28,6 +28,19 @@ impl AppState {
         self.action_ring_editing_apps.get(key).map(String::as_str)
     }
 
+    /// The device and application profile the Actions Ring editor edits, as
+    /// `(device config key, application)`: a draft typed in the editor
+    /// belongs to this owner and must not carry over to another.
+    #[must_use]
+    pub fn action_ring_editor_owner(&self) -> (Option<String>, Option<String>) {
+        (
+            self.current_record()
+                .and_then(DeviceRecord::persistent_config_key)
+                .map(str::to_owned),
+            self.editing_action_ring_app().map(str::to_owned),
+        )
+    }
+
     /// Open an application-specific Actions Ring layout, or the default
     /// layout with `None`. This window-local choice is not persisted.
     pub fn set_editing_action_ring_app(&mut self, app: Option<String>) -> StateEvents {

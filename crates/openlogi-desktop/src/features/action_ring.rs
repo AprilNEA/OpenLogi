@@ -52,8 +52,8 @@ pub struct ActionRingPanel {
     shortcut_error: Option<ShortcutError>,
     /// Why the name field was rejected, until it next changes.
     label_error: Option<ShortcutError>,
-    /// The slot, action and name the shortcut and name fields were last
-    /// filled from: a change to any of them refills both.
+    /// The profile, slot, action and name the shortcut and name fields were
+    /// last filled from: a change to any of them refills both.
     seeded_from: Option<SeedKey>,
     type_text_input: Option<Entity<InputState>>,
     applescript_input: Option<Entity<InputState>>,
@@ -118,7 +118,15 @@ impl ActionRingPanel {
 }
 
 /// What the slot editor's shortcut and name fields were filled from.
-type SeedKey = (ActionRingSlot, Option<Action>, Option<String>);
+#[derive(Clone, PartialEq, Eq)]
+struct SeedKey {
+    /// The device and application profile being edited, as
+    /// [`AppState::action_ring_editor_owner`] names it.
+    owner: (Option<String>, Option<String>),
+    slot: ActionRingSlot,
+    action: Option<Action>,
+    label: Option<String>,
+}
 
 impl ActionRingPanel {
     /// Show `slot` in the slot editor. Callers must `cx.notify()`.
@@ -128,10 +136,11 @@ impl ActionRingPanel {
         self.shortcut_recorder = None;
     }
 
-    /// Fill the shortcut and name fields from the selected slot whenever its
-    /// action or name differs from what they were last filled from, so the
-    /// fields edit what the slot holds instead of starting blank, and drafts
-    /// typed for one slot never carry over to another.
+    /// Fill the shortcut and name fields from the selected slot whenever the
+    /// profile being edited, the slot, or its action or name differs from
+    /// what they were last filled from, so the fields edit what the slot
+    /// holds instead of starting blank, and drafts typed for one slot or
+    /// profile never carry over to another.
     fn seed_slot_drafts(
         &mut self,
         entry: Option<&ActionRingEntry>,
@@ -140,19 +149,29 @@ impl ActionRingPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key: SeedKey = (
-            self.selected_slot,
-            entry.map(|entry| entry.action().clone()),
-            entry.and_then(|entry| entry.custom_label().map(str::to_owned)),
-        );
+        let key = SeedKey {
+            owner: AppState::try_read(cx)
+                .map_or_else(Default::default, AppState::action_ring_editor_owner),
+            slot: self.selected_slot,
+            action: entry.map(|entry| entry.action().clone()),
+            label: entry.and_then(|entry| entry.custom_label().map(str::to_owned)),
+        };
         if self.seeded_from.as_ref() == Some(&key) {
             return;
         }
-        let chord = match &key.1 {
+        if self
+            .seeded_from
+            .as_ref()
+            .is_some_and(|seeded| seeded.owner != key.owner)
+        {
+            // A recording belongs to the profile it was started for.
+            self.shortcut_recorder = None;
+        }
+        let chord = match &key.action {
             Some(Action::CustomShortcut(shortcut)) => shortcut.combo().rendered_label(),
             _ => String::new(),
         };
-        let name = key.2.clone().unwrap_or_default();
+        let name = key.label.clone().unwrap_or_default();
         shortcut.update(cx, |input, cx| input.set_value(chord, window, cx));
         label.update(cx, |input, cx| input.set_value(name, window, cx));
         self.shortcut_error = None;
@@ -170,7 +189,13 @@ impl ActionRingPanel {
         match text.parse::<KeyCombo>() {
             Ok(combo) => {
                 self.shortcut_error = None;
-                commit_slot_action(self.selected_slot, Action::CustomShortcut(combo.into()), cx);
+                let (_, layout) = action_ring_editor_state(cx);
+                let replaced = layout
+                    .slots
+                    .get(&self.selected_slot)
+                    .map(ActionRingEntry::action);
+                let action = Action::CustomShortcut(combo.into()).keeping_shortcut_name(replaced);
+                commit_slot_action(self.selected_slot, action, cx);
             }
             Err(_) => self.shortcut_error = Some(ShortcutError::Unrecognized),
         }
@@ -592,6 +617,7 @@ fn slot_button(
     let selected_view = view.clone();
 
     BaseButton::new(("action-ring-slot", index))
+        .debug_selector(move || format!("ring-slot-{index}"))
         .selected(selected)
         .absolute()
         .left(px(left))

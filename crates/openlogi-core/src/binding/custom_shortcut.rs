@@ -94,6 +94,25 @@ impl CustomShortcut {
     }
 }
 
+impl super::Action {
+    /// `self` with the name of the shortcut it replaces, when an editor that
+    /// only knows the chord rewrites a named shortcut.
+    ///
+    /// Only a bare [`Action::CustomShortcut`](super::Action::CustomShortcut)
+    /// replacing a named one takes the name; any other pair returns `self`.
+    #[must_use]
+    pub fn keeping_shortcut_name(self, replaced: Option<&Self>) -> Self {
+        match (self, replaced) {
+            (Self::CustomShortcut(picked), Some(Self::CustomShortcut(bound)))
+                if picked.label.is_none() && bound.label.is_some() =>
+            {
+                Self::CustomShortcut(picked.with_label(bound.label.clone()))
+            }
+            (picked, _) => picked,
+        }
+    }
+}
+
 impl From<KeyCombo> for CustomShortcut {
     fn from(combo: KeyCombo) -> Self {
         Self::new(combo)
@@ -223,6 +242,36 @@ mod tests {
 
     fn label(text: &str) -> ShortcutLabel {
         ShortcutLabel::try_new(text).expect("valid label")
+    }
+
+    #[test]
+    fn a_rewritten_chord_keeps_the_name_of_the_shortcut_it_replaces() {
+        use crate::binding::Action;
+
+        let named = Action::CustomShortcut(
+            CustomShortcut::new(combo("Ctrl+K")).with_label(Some(label("Voice"))),
+        );
+        let picked = Action::CustomShortcut(CustomShortcut::new(combo("Ctrl+L")));
+        assert_eq!(
+            picked.clone().keeping_shortcut_name(Some(&named)),
+            Action::CustomShortcut(
+                CustomShortcut::new(combo("Ctrl+L")).with_label(Some(label("Voice")))
+            )
+        );
+        // A new name, an unnamed predecessor, or another action replaced: no change.
+        let renamed = Action::CustomShortcut(
+            CustomShortcut::new(combo("Ctrl+L")).with_label(Some(label("Other"))),
+        );
+        assert_eq!(renamed.clone().keeping_shortcut_name(Some(&named)), renamed);
+        assert_eq!(picked.clone().keeping_shortcut_name(None), picked);
+        assert_eq!(
+            picked.clone().keeping_shortcut_name(Some(&Action::Copy)),
+            picked
+        );
+        assert_eq!(
+            Action::Copy.keeping_shortcut_name(Some(&named)),
+            Action::Copy
+        );
     }
 
     #[test]

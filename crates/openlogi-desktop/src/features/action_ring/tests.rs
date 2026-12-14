@@ -337,20 +337,97 @@ fn the_fields_follow_the_selected_slot(cx: &mut TestAppContext) {
 
     // Another slot starts blank, and a half-typed draft stays behind.
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+J");
-    panel.update(cx, |panel, cx| {
-        panel.select_slot(ActionRingSlot::Right);
-        cx.notify();
-    });
-    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click(cx, "ring-slot-2");
     assert_eq!(fields(cx), (String::new(), String::new()));
 
     // Back on the shortcut slot, the fields show what it holds.
-    panel.update(cx, |panel, cx| {
-        panel.select_slot(ActionRingSlot::Top);
-        cx.notify();
+    click(cx, "ring-slot-0");
+    assert_eq!(fields(cx), ("Ctrl+K".to_string(), "Palette".to_string()));
+}
+
+#[gpui::test]
+fn drafts_and_recordings_stay_with_the_profile_they_were_made_in(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (panel, cx) = draw_device_panel(cx);
+    let fields = |cx: &mut VisualTestContext| {
+        panel.read_with(cx, |panel, cx| {
+            let value = |input: &Option<Entity<InputState>>| {
+                input
+                    .as_ref()
+                    .expect("the field exists")
+                    .read(cx)
+                    .value()
+                    .to_string()
+            };
+            (value(&panel.shortcut_input), value(&panel.label_input))
+        })
+    };
+    // The profile picker beside the panel opens a profile through this call.
+    let open_profile = |cx: &mut VisualTestContext, app: Option<&str>| {
+        cx.update(|_, cx| {
+            AppState::apply(cx, |state| {
+                state.set_editing_action_ring_app(app.map(str::to_owned))
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+
+    type_into(cx, "ring-custom-shortcut-input", "Ctrl+K");
+    click(cx, "ring-add-shortcut");
+    type_into(cx, "ring-slot-name-input", "Palette");
+    click(cx, "ring-save-name");
+
+    // An application's layout shows what its own slot holds (an unsaved one
+    // inherits the default), not drafts typed for the default layout, and a
+    // recording started for the default layout stops.
+    type_into(cx, "ring-custom-shortcut-input", "Ctrl+J");
+    type_into(cx, "ring-slot-name-input", "Draft");
+    click(cx, "ring-record-shortcut");
+    assert!(cx.debug_bounds("ring-custom-shortcut-recording").is_some());
+    open_profile(cx, Some("com.example.editor"));
+    assert_eq!(fields(cx), ("Ctrl+K".to_string(), "Palette".to_string()));
+    assert!(cx.debug_bounds("ring-custom-shortcut-recording").is_none());
+
+    // Saved there, the application's shortcut stays in its own layout.
+    type_into(cx, "ring-custom-shortcut-input", "Ctrl+L");
+    click(cx, "ring-add-shortcut");
+    type_into(cx, "ring-slot-name-input", "Editor");
+    open_profile(cx, None);
+    assert_eq!(fields(cx), ("Ctrl+K".to_string(), "Palette".to_string()));
+    open_profile(cx, Some("com.example.editor"));
+    assert_eq!(fields(cx), ("Ctrl+L".to_string(), "Palette".to_string()));
+}
+
+#[gpui::test]
+fn a_new_chord_keeps_the_name_of_the_shortcut_it_replaces(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (_, cx) = draw_device_panel(cx);
+    let named = Action::CustomShortcut(
+        openlogi_core::binding::CustomShortcut::new("Ctrl+K".parse().expect("a valid chord"))
+            .with_label(Some(
+                ShortcutLabel::try_new("Voice input").expect("a valid name"),
+            )),
+    );
+    cx.update(|_, cx| {
+        let action = RingAction::new(named).expect("a valid ring action");
+        AppState::apply(cx, |state| {
+            state.commit_action_ring_slot(ActionRingSlot::Top, Some(action))
+        });
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert_eq!(fields(cx), ("Ctrl+K".to_string(), "Palette".to_string()));
+
+    type_into(cx, "ring-custom-shortcut-input", "Ctrl+L");
+    click(cx, "ring-add-shortcut");
+
+    let Some(Action::CustomShortcut(saved)) = top_entry(cx).map(|e| e.action().clone()) else {
+        panic!("the top slot holds a custom shortcut");
+    };
+    assert_eq!(saved.combo().rendered_label(), "Ctrl+L");
+    assert_eq!(
+        saved.label().map(ToString::to_string).as_deref(),
+        Some("Voice input")
+    );
 }
 
 #[gpui::test]

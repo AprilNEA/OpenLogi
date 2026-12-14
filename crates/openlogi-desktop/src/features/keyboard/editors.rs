@@ -307,6 +307,8 @@ fn editor_action_row(target: KeyTarget, view: &Entity<FunctionRowView>) -> impl 
                     } = outcome
                     {
                         AppState::apply(cx, |state| {
+                            let action = action
+                                .keeping_shortcut_name(bound_action(state, &committed).as_ref());
                             commit_key_action(state, &committed, Some(action))
                         });
                     }

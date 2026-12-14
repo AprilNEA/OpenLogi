@@ -853,41 +853,58 @@ fn reopening_the_picker_clears_every_custom_action_draft(cx: &mut TestAppContext
     cx.run_until_parked();
 }
 
+/// Click into the picker field at `selector` and replace its text.
+fn type_into_picker(cx: &mut VisualTestContext, selector: &'static str, text: &str) {
+    click_picker_control(cx, selector);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a backspace"
+    } else {
+        "ctrl-a backspace"
+    });
+    cx.simulate_input(text);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
 #[gpui::test]
-fn seeding_a_shortcut_fills_its_chord_and_name(cx: &mut TestAppContext) {
+fn reopening_a_shortcut_fills_its_chord_and_name(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
     cx.update(gpui_kit::init);
     install_app_state(cx);
     let (view, cx) = cx.add_window_view(MouseModelView::new);
-    cx.run_until_parked();
+    cx.simulate_resize(size(px(1200.), px(1000.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let fields = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            (
+                view.custom_shortcut_input.read(cx).value().to_string(),
+                view.custom_shortcut_label_input
+                    .read(cx)
+                    .value()
+                    .to_string(),
+            )
+        })
+    };
     let combo: openlogi_core::binding::KeyCombo = "Alt+Shift+F".parse().expect("valid chord");
-    let named = openlogi_core::binding::CustomShortcut::new(combo.clone()).with_label(Some(
-        openlogi_core::binding::ShortcutLabel::try_new("Voice input").expect("valid name"),
-    ));
-    let unnamed = openlogi_core::binding::CustomShortcut::new(combo.clone());
 
-    view.update_in(cx, |view, window, cx| {
-        view.select(MouseControlId::Button(ButtonId::Forward));
-        view.open_action_picker(window, cx);
-        view.seed_custom_shortcut(&named, window, cx);
-    });
-    view.update(cx, |view, cx| {
-        assert_eq!(
-            view.custom_shortcut_input.read(cx).value(),
-            combo.rendered_label()
-        );
-        assert_eq!(
-            view.custom_shortcut_label_input.read(cx).value(),
-            "Voice input"
-        );
-    });
+    click_picker_control(cx, "label-card-Button(Forward)");
+    click_picker_control(cx, "inspector-current-action");
+    type_into_picker(cx, "inspector-action-custom-shortcut-input", "Alt+Shift+F");
+    type_into_picker(cx, "inspector-action-custom-shortcut-name", "Voice input");
+    click_picker_control(cx, "inspector-action-custom-shortcut-add");
+    view.read_with(cx, |view, _| assert!(!picker_open(view)));
 
-    // A shortcut without a name clears a name left from another seed.
-    view.update_in(cx, |view, window, cx| {
-        view.seed_custom_shortcut(&unnamed, window, cx);
-    });
-    view.update(cx, |view, cx| {
-        assert_eq!(view.custom_shortcut_label_input.read(cx).value(), "");
-    });
+    click_picker_control(cx, "inspector-current-action");
+    assert_eq!(
+        fields(cx),
+        (combo.rendered_label(), "Voice input".to_string())
+    );
+
+    // A shortcut without a name clears the name left from the last one.
+    type_into_picker(cx, "inspector-action-custom-shortcut-name", "");
+    click_picker_control(cx, "inspector-action-custom-shortcut-add");
+    click_picker_control(cx, "inspector-current-action");
+    assert_eq!(fields(cx), (combo.rendered_label(), String::new()));
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
