@@ -120,16 +120,20 @@ fn events(buttons: Buttons) -> Vec<InputEvent> {
 ///
 /// A game may play several effects at once, so the pad's rumble is what all
 /// the playing ones add up to: the strongest magnitude of each motor, for as
-/// long as the last of them lasts. Starting or stopping one effect reports
-/// that sum again, so stopping one never silences another.
+/// long as the last of them lasts. Starting or stopping one effect, and one
+/// running out ([`Self::next_end`]), reports that sum again, so one effect
+/// never silences or outlasts another.
 #[derive(Debug, Default)]
-struct Effects {
-    uploaded: HashMap<u16, Effect>,
-    /// When each playing effect ends; `None` plays until stopped.
-    playing: HashMap<u16, Option<Instant>>,
+struct Effects(HashMap<u16, Slot>);
+
+/// One uploaded rumble effect and whether it plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Slot {
+    effect: Effect,
+    play: Play,
 }
 
-/// One uploaded rumble effect.
+/// An uploaded effect's rumble.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Effect {
     strong: u16,
@@ -138,9 +142,27 @@ struct Effect {
     length_ms: u16,
 }
 
+/// Whether an uploaded effect plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Play {
+    Stopped,
+    Until(Instant),
+    UntilStopped,
+}
+
+impl Play {
+    fn is_on(self, now: Instant) -> bool {
+        match self {
+            Self::Stopped => false,
+            Self::UntilStopped => true,
+            Self::Until(end) => end > now,
+        }
+    }
+}
+
 impl Effects {
-    /// Store an uploaded effect. `false` for anything but a rumble, which
-    /// the device does not advertise.
+    /// Store an uploaded effect, stopped. `false` for anything but a rumble,
+    /// which the device does not advertise.
     fn upload(&mut self, id: u16, kind: FFEffectKind, length_ms: u16) -> bool {
         let FFEffectKind::Rumble {
             strong_magnitude,
@@ -149,22 +171,21 @@ impl Effects {
         else {
             return false;
         };
-        self.uploaded.insert(
-            id,
-            Effect {
-                strong: strong_magnitude,
-                weak: weak_magnitude,
-                length_ms,
-            },
-        );
+        let effect = Effect {
+            strong: strong_magnitude,
+            weak: weak_magnitude,
+            length_ms,
+        };
+        // A game may update an effect while it plays; it keeps playing.
+        let play = self.0.get(&id).map_or(Play::Stopped, |slot| slot.play);
+        self.0.insert(id, Slot { effect, play });
         true
     }
 
     /// Forget effect `id`. Returns the rumble left when it was playing.
     fn erase(&mut self, id: u16, now: Instant) -> Option<Rumble> {
-        self.uploaded.remove(&id);
-        self.playing.remove(&id)?;
-        Some(self.sum(now))
+        let slot = self.0.remove(&id)?;
+        slot.play.is_on(now).then(|| self.sum(now))
     }
 
     /// Play effect `id` `count` times from `now`, a count of 0 stopping it,
@@ -172,33 +193,39 @@ impl Effects {
     /// an effect never uploaded, and for the `FF_GAIN` and `FF_AUTOCENTER`
     /// settings, which share the event type.
     fn play(&mut self, id: u16, count: i32, now: Instant) -> Option<Rumble> {
-        let effect = self.uploaded.get(&id)?;
-        match u32::try_from(count) {
-            Ok(count @ 1..) => {
-                let end = (effect.length_ms != 0)
-                    .then(|| now + Duration::from_millis(u64::from(effect.length_ms)) * count);
-                self.playing.insert(id, end);
+        let slot = self.0.get_mut(&id)?;
+        slot.play = match u32::try_from(count) {
+            Ok(0) | Err(_) => Play::Stopped,
+            Ok(_) if slot.effect.length_ms == 0 => Play::UntilStopped,
+            Ok(count) => {
+                Play::Until(now + Duration::from_millis(u64::from(slot.effect.length_ms)) * count)
             }
-            _ => {
-                self.playing.remove(&id);
-            }
-        }
+        };
         Some(self.sum(now))
     }
 
-    /// What the effects still playing at `now` add up to.
-    fn sum(&mut self, now: Instant) -> Rumble {
-        self.playing
-            .retain(|_, end| end.is_none_or(|end| end > now));
+    /// When the next playing effect runs out, changing the sum.
+    fn next_end(&self, now: Instant) -> Option<Instant> {
+        self.0
+            .values()
+            .filter_map(|slot| match slot.play {
+                Play::Until(end) if end > now => Some(end),
+                _ => None,
+            })
+            .min()
+    }
+
+    /// What the effects playing at `now` add up to.
+    fn sum(&self, now: Instant) -> Rumble {
         let mut rumble = Rumble::OFF;
         let mut until = Some(now);
-        for (id, end) in &self.playing {
-            let Some(effect) = self.uploaded.get(id) else {
-                continue;
+        for slot in self.0.values().filter(|slot| slot.play.is_on(now)) {
+            rumble.strong = rumble.strong.max(slot.effect.strong);
+            rumble.weak = rumble.weak.max(slot.effect.weak);
+            until = match (until, slot.play) {
+                (Some(until), Play::Until(end)) => Some(until.max(end)),
+                _ => None,
             };
-            rumble.strong = rumble.strong.max(effect.strong);
-            rumble.weak = rumble.weak.max(effect.weak);
-            until = until.zip(*end).map(|(a, b)| a.max(b));
         }
         if !rumble.is_off() {
             rumble.duration = until.map(|until| until - now);
@@ -307,8 +334,14 @@ fn read_force_feedback(
 ) {
     let mut effects = Effects::default();
     loop {
-        match wait(readable.as_raw_fd(), stop.as_raw_fd()) {
+        let next_end = effects.next_end(Instant::now());
+        match wait(readable.as_raw_fd(), stop.as_raw_fd(), next_end) {
             Ok(Wake::Readable) => {}
+            Ok(Wake::Expired) => {
+                // An effect ran out: what is left plays on its own.
+                on_rumble(effects.sum(Instant::now()));
+                continue;
+            }
             Ok(Wake::Stop) => return,
             Err(error) => {
                 tracing::warn!(%error, "virtual gamepad stopped reading force feedback");
@@ -368,11 +401,14 @@ fn answer(device: &mut VirtualDevice, effects: &mut Effects, event: InputEvent) 
 /// What woke the reader.
 enum Wake {
     Readable,
+    /// The deadline passed first.
+    Expired,
     Stop,
 }
 
-/// Block until `fd` has a request to read or `stop` is signalled.
-fn wait(fd: RawFd, stop: RawFd) -> io::Result<Wake> {
+/// Block until `fd` has a request to read, `stop` is signalled, or
+/// `deadline` passes.
+fn wait(fd: RawFd, stop: RawFd, deadline: Option<Instant>) -> io::Result<Wake> {
     let mut fds = [
         libc::pollfd {
             fd: stop,
@@ -386,9 +422,20 @@ fn wait(fd: RawFd, stop: RawFd) -> io::Result<Wake> {
         },
     ];
     loop {
+        let timeout = match deadline {
+            None => -1,
+            // Rounded up, so the wake comes at the deadline, not before.
+            Some(deadline) => match deadline.checked_duration_since(Instant::now()) {
+                None => return Ok(Wake::Expired),
+                Some(left) => i32::try_from(left.as_micros().div_ceil(1000)).unwrap_or(i32::MAX),
+            },
+        };
         // SAFETY: `fds` is a live two-element pollfd array for the whole
         // call; poll writes only each element's `revents`.
-        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
+        if ready == 0 {
+            return Ok(Wake::Expired);
+        }
         if ready < 0 {
             let error = io::Error::last_os_error();
             if error.kind() == io::ErrorKind::Interrupted {
@@ -571,6 +618,54 @@ mod tests {
             effects.play(0, 1, after).and_then(|rumble| rumble.duration),
             Some(Duration::from_millis(100))
         );
+    }
+
+    #[test]
+    fn an_effect_that_runs_out_leaves_the_others() {
+        let now = Instant::now();
+        let mut effects = Effects::default();
+        assert!(effects.upload(0, rumble(0xffff, 0), 100));
+        assert!(effects.upload(1, rumble(0, 0x8000), 0));
+        effects.play(0, 1, now);
+        effects.play(1, 1, now);
+        let end = now + Duration::from_millis(100);
+        assert_eq!(effects.next_end(now), Some(end));
+
+        assert_eq!(
+            effects.sum(end),
+            Rumble {
+                strong: 0,
+                weak: 0x8000,
+                duration: None,
+            }
+        );
+        assert_eq!(effects.next_end(end), None);
+    }
+
+    #[test]
+    fn stopping_an_absent_or_stopped_effect_changes_nothing() {
+        let now = Instant::now();
+        let mut effects = Effects::default();
+        assert_eq!(effects.play(7, 0, now), None, "never uploaded");
+        assert!(effects.upload(0, rumble(0xffff, 0), 0));
+        assert_eq!(effects.play(0, 0, now), Some(Rumble::OFF));
+        assert!(effects.upload(1, rumble(0, 0x8000), 0));
+        effects.play(1, 1, now);
+        assert_eq!(
+            effects.play(0, 0, now).map(|rumble| rumble.weak),
+            Some(0x8000),
+            "stopping a stopped effect leaves the playing one"
+        );
+    }
+
+    #[test]
+    fn updating_a_playing_effect_keeps_it_playing() {
+        let now = Instant::now();
+        let mut effects = Effects::default();
+        assert!(effects.upload(0, rumble(0x1000, 0), 0));
+        effects.play(0, 1, now);
+        assert!(effects.upload(0, rumble(0x9000, 0), 0));
+        assert_eq!(effects.sum(now).strong, 0x9000);
     }
 
     #[test]
