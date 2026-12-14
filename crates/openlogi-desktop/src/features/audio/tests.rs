@@ -51,6 +51,7 @@ fn equalizer_writes(receiver: &mut UnboundedReceiver<Command>) -> Vec<Equalizer>
 
 #[gpui::test]
 fn clicking_a_preset_writes_its_curve_to_the_headset(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (cx, mut receiver) = panel(true, Some(&EqualizerPreset::BassBoost.equalizer()), cx);
     assert!(cx.debug_bounds("equalizer-row").is_some());
     for preset in EqualizerPreset::ALL {
@@ -71,6 +72,7 @@ fn clicking_a_preset_writes_its_curve_to_the_headset(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn clicking_the_preset_in_effect_writes_nothing(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (cx, mut receiver) = panel(true, Some(&EqualizerPreset::BassBoost.equalizer()), cx);
 
     click(cx, EqualizerPreset::BassBoost);
@@ -82,6 +84,7 @@ fn clicking_the_preset_in_effect_writes_nothing(cx: &mut TestAppContext) {
 /// one replaces it.
 #[gpui::test]
 fn a_custom_curve_can_be_replaced_by_any_preset(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let mut custom = EqualizerPreset::Flat.equalizer();
     custom.bands[9].gain_x20 = 55;
     let (cx, mut receiver) = panel(true, Some(&custom), cx);
@@ -96,6 +99,7 @@ fn a_custom_curve_can_be_replaced_by_any_preset(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_offline_headset_offers_no_presets(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (cx, _receiver) = panel(false, None, cx);
 
     assert!(cx.debug_bounds("equalizer-row").is_some());
