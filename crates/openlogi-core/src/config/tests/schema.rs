@@ -135,3 +135,85 @@ fn persisted_numeric_contracts_reject_unsafe_values() {
         assert!(toml::from_str::<Config>(body).is_err(), "accepted: {body}");
     }
 }
+
+#[test]
+fn v11_shortcuts_load_unnamed_and_save_as_bare_chords_beside_named_ones() {
+    use crate::binding::{ActionRingSlot, CustomShortcut, ShortcutLabel};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let v11 = "schema_version = 11\n\
+        [devices.mouse.bindings]\n\
+        Back = { CustomShortcut = \"Ctrl+K\" }\n\
+        [devices.mouse.bindings.GestureButton]\n\
+        Up = { CustomShortcut = \"Ctrl+Up\" }\n\
+        [devices.mouse.per_app_bindings.\"com.example.editor\"]\n\
+        Forward = { CustomShortcut = \"Ctrl+J\" }\n\
+        [devices.mouse.action_ring.default.slots]\n\
+        Top = { action = { CustomShortcut = \"Ctrl+L\" } }\n";
+    fs::write(&path, v11).expect("write v11 config");
+    let unnamed = |chord: &str| Action::CustomShortcut(chord.parse().expect("valid chord"));
+
+    let (mut config, mut file) = ConfigFile::load_from_path(&path).expect("load v11 config");
+    assert_eq!(config.schema_version, SCHEMA_VERSION);
+    let bindings = config.stored_bindings("mouse");
+    assert_eq!(
+        bindings.get(&ButtonId::Back),
+        Some(&Binding::Single(unnamed("Ctrl+K")))
+    );
+    let Some(Binding::Gesture(gesture)) = bindings.get(&ButtonId::GestureButton) else {
+        panic!("the gesture button keeps its gesture map");
+    };
+    assert_eq!(
+        gesture.get(&GestureDirection::Up),
+        Some(&unnamed("Ctrl+Up"))
+    );
+    assert_eq!(
+        config
+            .per_app_overrides("mouse", "com.example.editor")
+            .and_then(|overrides| overrides.get(&ButtonId::Forward)),
+        Some(&unnamed("Ctrl+J"))
+    );
+    assert_eq!(
+        config.action_ring("mouse").default.slots[&ActionRingSlot::Top].action(),
+        &unnamed("Ctrl+L")
+    );
+
+    // Naming one shortcut stores it as a table; the others stay bare strings.
+    let named = Action::CustomShortcut(
+        CustomShortcut::new("Ctrl+J".parse().expect("valid chord"))
+            .with_label(Some(ShortcutLabel::try_new("Jump").expect("valid name"))),
+    );
+    config.set_per_app_binding(
+        "mouse",
+        "com.example.editor",
+        ButtonId::Forward,
+        Some(named.clone()),
+    );
+    file.save(&config).expect("save v12 config");
+
+    let saved = fs::read_to_string(&path).expect("read saved config");
+    assert!(
+        saved.starts_with(&format!("schema_version = {SCHEMA_VERSION}\n")),
+        "saved header: {saved}"
+    );
+    for bare in ["\"Ctrl+K\"", "\"Ctrl+Up\"", "\"Ctrl+L\""] {
+        assert!(
+            saved.contains(&format!("CustomShortcut = {bare}")),
+            "{bare} stays bare: {saved}"
+        );
+    }
+    assert!(
+        saved.contains("label = \"Jump\""),
+        "the name is saved: {saved}"
+    );
+
+    let reloaded = Config::load_from_path(&path).expect("reload v12 config");
+    assert_eq!(
+        reloaded
+            .per_app_overrides("mouse", "com.example.editor")
+            .and_then(|overrides| overrides.get(&ButtonId::Forward)),
+        Some(&named)
+    );
+    assert_eq!(reloaded.stored_bindings("mouse"), bindings);
+}

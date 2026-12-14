@@ -1824,6 +1824,60 @@ impl Orchestrator {
         }
     }
 
+    /// Show the action a press just ran, unless it came from a keyboard: a
+    /// keyboard's keys already say what they do, and an indicator on every
+    /// media key would only be noise. `device_key` is `None` for the OS input
+    /// hook, which captures only mice.
+    pub fn announce_action(
+        &self,
+        action: &openlogi_core::binding::Action,
+        device_key: Option<&str>,
+    ) {
+        let from_keyboard = device_key.is_some_and(|key| {
+            self.devices
+                .iter()
+                .any(|device| device.config_key == key && device.kind.is_keyboard_family())
+        });
+        if !from_keyboard
+            && self
+                .observable
+                .action_feedback()
+                .announce(action, &self.config.app_settings)
+        {
+            debug!(action = %action.label(), "showing the action that ran");
+        }
+    }
+
+    /// A gesture button with `gestures` began `hold`: show its gestures
+    /// once the user's delay has passed, unless the hint is off or the hold
+    /// ends first.
+    pub fn start_gesture_hint(
+        &self,
+        hold: crate::gesture_hint::GestureHoldId,
+        gestures: &std::collections::BTreeMap<
+            openlogi_core::binding::GestureDirection,
+            openlogi_core::binding::Action,
+        >,
+    ) {
+        if self
+            .observable
+            .gesture_hint()
+            .begin(hold, gestures, &self.config.app_settings)
+        {
+            debug!(?hold, "gesture hint pending");
+        }
+    }
+
+    /// `hold` ended: take its gesture hint off screen.
+    pub fn end_gesture_hint(&self, hold: crate::gesture_hint::GestureHoldId) {
+        self.observable.gesture_hint().end(hold);
+    }
+
+    /// Every press was canceled: end whatever gesture hint waits or shows.
+    pub fn cancel_gesture_hint(&self) {
+        self.observable.gesture_hint().cancel();
+    }
+
     /// Post a low-battery notice for each online device whose battery has just
     /// come to need attention, as [`LowBatteryWatch::take_reading`] decides
     /// under the user's settings. An offline device's reading is only its last

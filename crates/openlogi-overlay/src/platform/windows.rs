@@ -126,6 +126,75 @@ impl NoticePlacement {
     }
 }
 
+/// How far a window placed at the pointer sits from the cursor's hotspot, in
+/// logical pixels: clear of the cursor glyph, close enough to read as its.
+pub(crate) const POINTER_GAP: f32 = 24.0;
+
+/// One native cursor/monitor snapshot for a small window that sits at the
+/// pointer, kept through bootstrap-window creation.
+pub(crate) struct PointerPlacement {
+    display_id: DisplayId,
+    cursor: Point<DevicePixels>,
+    display: Bounds<DevicePixels>,
+    /// The selected monitor's effective DPI, as for the ring.
+    dpi: u32,
+    /// The window's size in logical pixels.
+    size: Size<Pixels>,
+    /// Where the window sits relative to the cursor.
+    anchor: crate::platform::PointerAnchor,
+    /// The window's own options, before placement fills its bounds.
+    base: Option<WindowOptions>,
+}
+
+impl PointerPlacement {
+    /// The window, opened as the same 1px bootstrap as the ring.
+    pub(crate) fn openings(&mut self) -> Vec<WindowOptions> {
+        let Some(base) = self.base.take() else {
+            return Vec::new();
+        };
+        vec![WindowOptions {
+            display_id: Some(self.display_id),
+            window_bounds: Some(WindowBounds::Windowed(bootstrap_bounds(
+                self.display,
+                self.dpi,
+            ))),
+            show: true,
+            ..base
+        }]
+    }
+
+    /// Placed at the cursor as its anchor says (above it, or below it when
+    /// there is no room above; or centred on it), and kept on the cursor's
+    /// monitor.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "indicator dimensions scaled by a native display DPI fit in screen-sized i32 pixels"
+    )]
+    fn bounds(&self, dpi: u32) -> Bounds<DevicePixels> {
+        let scaled = |logical: f32| {
+            DevicePixels((f64::from(logical) * f64::from(dpi) / 96.0).round() as i32)
+        };
+        let width = scaled(self.size.width.as_f32());
+        let height = scaled(self.size.height.as_f32());
+        let gap = scaled(POINTER_GAP);
+        let above = self.cursor.y - gap - height;
+        let top = match self.anchor {
+            crate::platform::PointerAnchor::Centred => self.cursor.y - DevicePixels(height.0 / 2),
+            crate::platform::PointerAnchor::Above if above >= self.display.top() => above,
+            crate::platform::PointerAnchor::Above => self.cursor.y + gap,
+        };
+        let desired = point(self.cursor.x - DevicePixels(width.0 / 2), top);
+        let max = point(
+            (self.display.right() - width).max(self.display.left()),
+            (self.display.bottom() - height).max(self.display.top()),
+        );
+        Bounds::new(
+            desired.clamp(&self.display.origin, &max),
+            size(width, height),
+        )
+    }
+}
+
 /// The 1px bootstrap at the monitor's centre, in its logical pixels.
 ///
 /// GPUI validates requested bounds by scaling their centre with the requested
@@ -299,6 +368,35 @@ mod tests {
             // One card: 344×88 logical pixels.
             size: stack_size(1),
         }
+    }
+
+    fn at_pointer(cursor: (i32, i32), anchor: crate::platform::PointerAnchor) -> PointerPlacement {
+        PointerPlacement {
+            display_id: DisplayId::from(7),
+            cursor: point(DevicePixels(cursor.0), DevicePixels(cursor.1)),
+            display: rect_bounds((0, 0, 1920, 1080)),
+            dpi: 96,
+            size: Size::new(gpui::px(600.0), gpui::px(200.0)),
+            anchor,
+            base: None,
+        }
+    }
+
+    #[test]
+    fn a_centred_window_puts_its_middle_on_the_pointer_and_stays_on_screen() {
+        use crate::platform::PointerAnchor::{Above, Centred};
+        let centred = at_pointer((960, 540), Centred).bounds(96);
+        assert_eq!(centred.origin, point(DevicePixels(660), DevicePixels(440)));
+        // Above: clear of the cursor by the gap.
+        let above = at_pointer((960, 540), Above).bounds(96);
+        assert_eq!(above.origin, point(DevicePixels(660), DevicePixels(316)));
+        // Near the top-left corner the centred window is kept on screen.
+        let cornered = at_pointer((20, 20), Centred).bounds(96);
+        assert_eq!(cornered.origin, point(DevicePixels(0), DevicePixels(0)));
+        // At 200% it doubles and stays centred.
+        let scaled = at_pointer((960, 540), Centred).bounds(192);
+        assert_eq!(scaled.size, size(DevicePixels(1200), DevicePixels(400)));
+        assert_eq!(scaled.origin, point(DevicePixels(360), DevicePixels(340)));
     }
 
     #[test]

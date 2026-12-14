@@ -13,7 +13,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use openlogi_core::app::ForegroundApp;
-use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot};
+use openlogi_core::binding::{
+    ActionRingIcon, ActionRingSize, ActionRingSlot, GestureDirection, LabelTemplate,
+};
 use openlogi_core::config::{ConfigRevision, FlowPeerName, FlowPublicKey, Lighting};
 use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
@@ -194,7 +196,16 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// v47: `Action::CustomShortcut` carries a `CustomShortcut` (the chord plus
+///      an optional user-chosen name) instead of a bare `KeyCombo`.
+///      `Agent::observe_action_feedback` and [`ActionFeedbackObservation`]
+///      appended — the transient indicator of the action a button or gesture
+///      just ran. `Agent::observe_gesture_hint`, [`GestureHintObservation`]
+///      and [`GestureHint`] appended after them — the gestures of a held
+///      gesture button, shown around the pointer. [`ActionRingPresentation`]
+///      gains `template`, so a label with an argument reads in the user's
+///      language.
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -821,6 +832,23 @@ pub struct ActionRingPresentation {
     pub literal: bool,
     /// Fully resolved icon; the overlay does not need the executable action.
     pub icon: ActionRingIcon,
+    /// `label` as a catalog template, so it reads in the overlay's language
+    /// (`DPI Preset 2`, `Open Safari`); `None` when `label` is `literal` or
+    /// a chord, which read the same everywhere.
+    pub template: Option<LabelTemplate>,
+}
+
+impl ActionRingPresentation {
+    /// The text to paint: a literal label verbatim, else the template in the
+    /// caller's language, where `translate` gives a catalog key's text, else
+    /// the label as sent (a chord such as `Ctrl+Shift+Space`).
+    #[must_use]
+    pub fn text(&self, translate: impl FnOnce(&str) -> String) -> String {
+        match &self.template {
+            Some(template) if !self.literal => template.render(translate),
+            _ => self.label.clone(),
+        }
+    }
 }
 
 /// One request for the overlay helper to display an Actions Ring.
@@ -877,6 +905,50 @@ pub struct LockKeyObservation {
     /// The change to show, or `None` for none — which is also how the
     /// indicator ends.
     pub shown: Option<LockKeyChange>,
+    /// Configured UI locale, or `None` to follow the overlay host's system
+    /// locale.
+    pub language: Option<String>,
+}
+
+/// The transient action indicator: what a mouse button or gesture just ran,
+/// or none once the indicator's time is up.
+///
+/// Its own cell, as [`LockKeyObservation`] is. The agent owns how long the
+/// indicator shows, which the user sets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionFeedbackObservation {
+    /// See [`Generation`]. Pass it back to the next
+    /// [`Agent::observe_action_feedback`].
+    pub generation: Generation,
+    /// The action to show, as the Actions Ring presents a slot, or `None` for
+    /// none — which is also how the indicator ends.
+    pub shown: Option<ActionRingPresentation>,
+    /// Configured UI locale, or `None` to follow the overlay host's system
+    /// locale.
+    pub language: Option<String>,
+}
+
+/// What a held gesture button can do: each gesture's action, as the Actions
+/// Ring presents a slot. A direction with no action is left out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GestureHint {
+    /// The action each gesture runs. [`GestureDirection::Click`] is the
+    /// action a release without a swipe runs.
+    pub gestures: BTreeMap<GestureDirection, ActionRingPresentation>,
+}
+
+/// The gesture hint: the gestures of the gesture button being held, or none
+/// once it is released, a swipe ran, or the hint is off.
+///
+/// Its own cell, as [`ActionFeedbackObservation`] is. The agent owns when the
+/// hint shows: only after the button has been held for the user's delay.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GestureHintObservation {
+    /// See [`Generation`]. Pass it back to the next
+    /// [`Agent::observe_gesture_hint`].
+    pub generation: Generation,
+    /// The hint to show, or `None` for none, which is also how it ends.
+    pub shown: Option<GestureHint>,
     /// Configured UI locale, or `None` to follow the overlay host's system
     /// locale.
     pub language: Option<String>,
@@ -1263,4 +1335,11 @@ pub trait Agent {
     /// held trigger cancels instead of choosing the slot last reported by
     /// [`Agent::action_ring_hover`].
     async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
+    /// Long-poll the transient action indicator: answers as soon as it
+    /// differs from generation `since`, or with the unchanged indicator after
+    /// [`OBSERVE_HOLD`].
+    async fn observe_action_feedback(since: Generation) -> ActionFeedbackObservation;
+    /// Long-poll the gesture hint: answers as soon as it differs from
+    /// generation `since`, or with the unchanged hint after [`OBSERVE_HOLD`].
+    async fn observe_gesture_hint(since: Generation) -> GestureHintObservation;
 }

@@ -14,7 +14,7 @@ use gpui::{
     WindowOptions, canvas, div, linear_color_stop, linear_gradient, point,
     prelude::FluentBuilder as _, px, svg,
 };
-use openlogi_core::binding::{Action, ActionRingSize, ActionRingSlot};
+use openlogi_core::binding::{ActionRingSize, ActionRingSlot};
 use openlogi_ipc::ActionRingInvocation;
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 use openlogi_ui::color::{self, neutral};
@@ -490,17 +490,8 @@ impl ActiveRing {
         let footprint = geometry.footprint();
         let hovered_label = self.hovered.and_then(|slot| {
             let presentation = self.invocation.slots.get(&slot)?;
-            // User-authored labels render verbatim: passing them through the
-            // localization table would translate any label that happens to
-            // collide with a known key ("Copy" → "Copier" under fr).
-            let label = if presentation.literal {
-                presentation.label.clone()
-            } else if let Some(key) = Action::translation_key_for_label(&presentation.label) {
-                rust_i18n::t!(key).into_owned()
-            } else {
-                presentation.label.clone()
-            };
-            Some((slot, SharedString::from(label)))
+            let label = crate::action_feedback::text(presentation);
+            Some((slot, label))
         });
         let slots = ActionRingSlot::ALL
             .into_iter()
@@ -1296,6 +1287,7 @@ mod tests {
                     label: "Copy".to_string(),
                     literal: true,
                     icon: ActionRingIcon::Copy,
+                    template: None,
                 },
             )]
             .into(),

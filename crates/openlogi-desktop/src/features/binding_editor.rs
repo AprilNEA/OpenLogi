@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Entity, InteractiveElement, IntoElement, ParentElement, Role,
+    App, Entity, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
     svg,
 };
@@ -11,7 +11,9 @@ use gpui_kit::component::{
     Icon, IconName, Selectable as _, button::Button, h_flex, input::InputState,
     scroll::ScrollableElement, v_flex,
 };
-use openlogi_core::binding::{Action, ApplicationTarget, Category, GestureDirection};
+use openlogi_core::binding::{
+    Action, ApplicationTarget, Category, GestureDirection, SHORTCUT_LABEL_MAX_CHARS,
+};
 
 pub(crate) use self::shortcut_recorder::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::ui::action::localized_action_label;
@@ -26,6 +28,47 @@ pub(crate) const EDITOR_LIST_MAX_H: f32 = 360.;
 
 /// Commit callback invoked when an action row is clicked.
 pub(crate) type PickFn = Rc<dyn Fn(Action, &mut Window, &mut App)>;
+
+/// The chord the custom shortcut fields show as an example, written with the
+/// primary modifier this platform's recorder produces: Command on macOS,
+/// Control elsewhere.
+const EXAMPLE_SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "Cmd+Shift+P"
+} else {
+    "Ctrl+Shift+P"
+};
+
+/// Placeholder for every custom shortcut field.
+pub(crate) fn shortcut_placeholder() -> SharedString {
+    tr!("action_ring.shortcut_example", example => EXAMPLE_SHORTCUT)
+}
+
+/// Why a custom shortcut editor shows an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShortcutError {
+    /// The typed text, or the recorded key, is not a chord a shortcut can
+    /// send.
+    Unrecognized,
+    /// Record saw Shift with a digit or symbol key, which it cannot record
+    /// (see [`Recording::ShiftedSymbol`]). Typing the chord still works.
+    ShiftedSymbol,
+    /// The name is longer than a name may be, or spans lines.
+    InvalidName,
+}
+
+impl ShortcutError {
+    /// The caption an editor shows under the offending field.
+    pub(crate) fn message(self) -> SharedString {
+        match self {
+            Self::Unrecognized => tr!("action_ring.custom_action_invalid_input"),
+            Self::ShiftedSymbol => tr!("actions.shifted_symbol_unrecordable"),
+            Self::InvalidName => tr!(
+                "action_ring.shortcut_name_invalid",
+                max => SHORTCUT_LABEL_MAX_CHARS.to_string()
+            ),
+        }
+    }
+}
 
 /// The action catalog grouped by [`Category`], preserving catalog order within
 /// each group and first-seen order across groups.
@@ -396,6 +439,18 @@ mod tests {
         assert!(actions.contains(&Action::ShowActionsRing));
     }
 
+    /// The example must be a chord the field accepts, spelled the way Record
+    /// writes it on this platform, so typing it back reproduces it.
+    #[test]
+    fn the_shortcut_example_is_a_chord_written_as_this_platform_records_it() {
+        let combo = EXAMPLE_SHORTCUT
+            .parse::<openlogi_core::binding::KeyCombo>()
+            .expect("the example is a valid chord");
+        assert_eq!(combo.rendered_label(), EXAMPLE_SHORTCUT);
+        assert_eq!(combo.has_command(), cfg!(target_os = "macos"));
+        assert!(shortcut_placeholder().contains(EXAMPLE_SHORTCUT));
+    }
+
     #[test]
     fn run_command_field_commits_its_text_and_rejects_a_blank_command() {
         assert_eq!(
@@ -417,10 +472,14 @@ mod tests {
         use openlogi_core::binding::ApplicationTarget;
         use openlogi_ui::action_icons::ActionIcons;
 
-        let combo = || "Ctrl+A".parse().expect("Ctrl+A is a valid combo");
+        let combo = || {
+            "Ctrl+A"
+                .parse::<openlogi_core::binding::KeyCombo>()
+                .expect("Ctrl+A is a valid combo")
+        };
         let uncataloged = [
             Action::SetDpiPreset(0),
-            Action::CustomShortcut(combo()),
+            Action::CustomShortcut(combo().into()),
             Action::HoldShortcut(combo()),
             Action::TapKeyHoldingModifiers(combo()),
             Action::HoldModifier("Ctrl".parse().expect("Ctrl is a valid modifier")),

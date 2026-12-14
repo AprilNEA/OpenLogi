@@ -54,11 +54,13 @@ pub use key_trigger::{KeyModifiers, KeyTrigger, KeyboardConfig, ParseTriggerErro
 pub use revision::ConfigRevision;
 pub use settings::LightSettings;
 pub use settings::{
-    AppIcon, AppSettings, Appearance, AssetSourcePreference, CameraControls, CameraStreamMode,
-    DeviceViewMode, GKeyOwner, GamingKeyMode, GlideShape, Lighting, MomentumParams,
-    MomentumScrolling, MouseProfileTarget, OnboardMemory, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT,
-    SMARTSHIFT_MIN_AUTO_DISENGAGE, ScrollResolution, SmartShift, ThumbwheelSensitivity, UiScale,
-    VerticalScrollSensitivity, WheelMode,
+    ACTION_FEEDBACK_MAX_MS, ACTION_FEEDBACK_MIN_MS, ActionFeedbackDuration, AppIcon, AppSettings,
+    Appearance, AssetSourcePreference, CameraControls, CameraStreamMode, DeviceViewMode,
+    GESTURE_HINT_MAX_DELAY_MS, GESTURE_HINT_MIN_DELAY_MS, GKeyOwner, GamingKeyMode,
+    GestureHintDelay, GlideShape, Lighting, MomentumParams, MomentumScrolling, MouseProfileTarget,
+    OnboardMemory, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SMARTSHIFT_MIN_AUTO_DISENGAGE,
+    ScrollResolution, SmartShift, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
+    WheelMode,
 };
 
 use crate::app::AppAliases;
@@ -68,6 +70,12 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// The schema version the current build produces. Bumped whenever the
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file.
+///
+/// v12 lets a `CustomShortcut` carry a user-chosen name, stored as
+/// `{ CustomShortcut = { keys = "...", label = "..." } }`. An unnamed shortcut
+/// keeps the bare chord string, so nothing older needs migrating; the bump makes
+/// a v11 build refuse a file that may hold the table at the version check,
+/// instead of failing on the binding shape.
 ///
 /// v11 adds the `[flow]` section for cross-machine device handoff. Nothing
 /// older needs migrating, and a file without it loads as disabled Flow. The
@@ -132,7 +140,7 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// next save; [`Config::load_from_path`] accepts supported versions `1` through
 /// [`SCHEMA_VERSION`] so an invalid or forward file fails loudly instead of
 /// silently losing bindings.
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]
