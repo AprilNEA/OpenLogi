@@ -254,7 +254,7 @@ impl Wanted {
             demand,
         } = core;
         observable.set_virtual_keyboard(virtual_keyboard.status());
-        let mut gamepads = Gamepads::new(ring_haptics.clone());
+        let mut gamepads = Gamepads::new(shared.clone());
         gamepads.sync(&shared.gamepads.borrow());
         observable.set_virtual_gamepads(gamepads.present());
         // Closing the channel turns post-arming declarations into no-ops in
@@ -395,7 +395,7 @@ impl Armed {
                     running.observable.set_virtual_gamepads(running.gamepads.present());
                 }
                 () = running.gamepads.lost() => {
-                    info!("a virtual gamepad is gone — creating it again");
+                    info!("a virtual gamepad is missing — creating it again");
                     let plans = gamepad_plans.borrow().clone();
                     running.gamepads.sync(&plans);
                     running.observable.set_virtual_gamepads(running.gamepads.present());
