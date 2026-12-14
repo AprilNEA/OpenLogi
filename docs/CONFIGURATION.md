@@ -657,8 +657,11 @@ and choose **Custom Shortcut**. Both editors accept the `Modifier+Key` (or
 single-key) chord syntax below — such as `Cmd+Shift+P`, `Ctrl+Alt+T`,
 `Super+End`, or `PageUp`. The keyboard editor shows an inline error on Save
 for bare modifiers (such as `Ctrl+Shift`) or unrecognised key names and keeps
-the draft open. The Actions Ring editor uses **Add** and leaves invalid input
-unchanged without showing an error.
+the draft open. The Actions Ring editor commits the chord with **Add** or
+Enter, shows the same kind of inline error under the field and leaves the
+slot unchanged; **Record** fills the field from the next chord pressed, and
+Escape cancels the recording. Typing a new chord over a named shortcut in
+either editor keeps its name.
 
 A custom shortcut may carry a name, shown in place of its chord wherever the
 binding is listed. Write it as a `{ keys, label }` table; a shortcut without a
@@ -811,6 +814,10 @@ Top = { action = { CustomShortcut = "Cmd+Shift+P" }, icon = "Keyboard", label = 
 ```
 
 `ShowActionsRing` is rejected inside a ring slot to prevent recursive rings.
+In the desktop app, the slot editor's **Name** field sets `label` (a blank
+name restores the action's own) and the icon picker sets `icon`. A slot's
+`label` is shown verbatim; without one, the ring shows the shortcut's own
+`label`, else the action's name in the overlay's language.
 
 The ring chooses a slot by direction. A slot lights up as soon as the pointer
 leaves the centre circle. Inside the circle nothing is chosen: a click there,
