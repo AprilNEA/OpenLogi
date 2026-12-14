@@ -29,6 +29,20 @@ pub(crate) const EDITOR_LIST_MAX_H: f32 = 360.;
 /// Commit callback invoked when an action row is clicked.
 pub(crate) type PickFn = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 
+/// The chord the custom shortcut fields show as an example, written with the
+/// primary modifier this platform's recorder produces: Command on macOS,
+/// Control elsewhere.
+const EXAMPLE_SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "Cmd+Shift+P"
+} else {
+    "Ctrl+Shift+P"
+};
+
+/// Placeholder for every custom shortcut field.
+pub(crate) fn shortcut_placeholder() -> SharedString {
+    tr!("action_ring.shortcut_example", example => EXAMPLE_SHORTCUT)
+}
+
 /// Why a custom shortcut editor shows an error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShortcutError {
@@ -423,6 +437,18 @@ mod tests {
             .flat_map(|(_, actions)| actions)
             .collect::<Vec<_>>();
         assert!(actions.contains(&Action::ShowActionsRing));
+    }
+
+    /// The example must be a chord the field accepts, spelled the way Record
+    /// writes it on this platform, so typing it back reproduces it.
+    #[test]
+    fn the_shortcut_example_is_a_chord_written_as_this_platform_records_it() {
+        let combo = EXAMPLE_SHORTCUT
+            .parse::<openlogi_core::binding::KeyCombo>()
+            .expect("the example is a valid chord");
+        assert_eq!(combo.rendered_label(), EXAMPLE_SHORTCUT);
+        assert_eq!(combo.has_command(), cfg!(target_os = "macos"));
+        assert!(shortcut_placeholder().contains(EXAMPLE_SHORTCUT));
     }
 
     #[test]

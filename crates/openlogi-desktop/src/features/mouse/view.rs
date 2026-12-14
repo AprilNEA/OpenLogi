@@ -216,7 +216,7 @@ impl MouseModelView {
         .detach();
         let custom_shortcut_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"))
+                .placeholder(crate::features::binding_editor::shortcut_placeholder())
         });
         cx.subscribe(&custom_shortcut_input, |view, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -514,7 +514,7 @@ impl MouseModelView {
         );
         crate::ui::components::localize_placeholder(
             &self.custom_shortcut_input,
-            tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"),
+            crate::features::binding_editor::shortcut_placeholder(),
             window,
             cx,
         );

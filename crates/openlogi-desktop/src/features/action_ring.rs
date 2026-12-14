@@ -218,7 +218,7 @@ impl ActionRingPanel {
     ) -> (Entity<InputState>, Entity<InputState>) {
         let shortcut = slot_input(
             &mut self.shortcut_input,
-            tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"),
+            crate::features::binding_editor::shortcut_placeholder(),
             DraftField::Shortcut,
             window,
             cx,
