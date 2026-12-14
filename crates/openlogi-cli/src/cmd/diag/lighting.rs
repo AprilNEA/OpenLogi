@@ -8,7 +8,7 @@ use openlogi_hid::LightingMethod;
 
 use super::select_device;
 
-const LIGHTING_FEATURES: &[u16] = &[0x8070, 0x8071, 0x8080, 0x8081];
+const LIGHTING_FEATURES: &[u16] = &[0x8070, 0x8071, 0x8080, 0x8081, 0x0621];
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum Method {
