@@ -123,6 +123,18 @@ pub enum ActionRequest {
         /// The hold [`Self::GestureHoldStarted`] began.
         hold: GestureHoldId,
     },
+    /// Every press was canceled ([`ActionDispatcher::cancel_all_buttons`]),
+    /// so whatever gesture hint waits or shows belongs to a dead press.
+    GestureHoldsCanceled,
+}
+
+/// Whether running an action tells the action indicator about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Feedback {
+    /// A mouse or HID++ control ran it; the agent decides whether it shows.
+    Announce,
+    /// An OS-hook keyboard key ran it.
+    Silent,
 }
 
 /// A held gesture button's claim on the gesture hint. Dropping it ends the
@@ -516,7 +528,41 @@ impl ActionExecutor {
         true
     }
 
+    /// Run `action` for a mouse or HID++ control, telling the action
+    /// indicator it ran ([`ActionRequest::ActionPerformed`]).
     fn dispatch_to(&self, action: &Action, device_key: Option<&str>, target: ActionDispatchTarget) {
+        self.run(action, device_key, target, Feedback::Announce);
+    }
+
+    /// Run `action` for an OS-hook keyboard key, which the action indicator
+    /// never shows: a keyboard's keys already say what they do.
+    fn dispatch_key_to(&self, action: &Action, target: ActionDispatchTarget) {
+        self.run(action, None, target, Feedback::Silent);
+    }
+
+    /// Run `action` from the control that `control` names: a key goes
+    /// through [`Self::dispatch_key_to`], anything else through
+    /// [`Self::dispatch_to`].
+    fn dispatch_for(
+        &self,
+        control: &PressControl,
+        action: &Action,
+        device_key: Option<&str>,
+        target: ActionDispatchTarget,
+    ) {
+        match control {
+            PressControl::Key(_) => self.dispatch_key_to(action, target),
+            PressControl::Button(_) => self.dispatch_to(action, device_key, target),
+        }
+    }
+
+    fn run(
+        &self,
+        action: &Action,
+        device_key: Option<&str>,
+        target: ActionDispatchTarget,
+        feedback: Feedback,
+    ) {
         if let Some(request) = agent_request(action, device_key) {
             if self.requests.send(request).is_err() {
                 warn!(action = %action.label(), "agent runtime unavailable — request ignored");
@@ -526,7 +572,8 @@ impl ActionExecutor {
         let Some(target) = target.resolve(action) else {
             return;
         };
-        if crate::action_feedback::presentation(action).is_some() {
+        if feedback == Feedback::Announce && crate::action_feedback::presentation(action).is_some()
+        {
             let _ = self.requests.send(ActionRequest::ActionPerformed {
                 action: action.clone(),
                 device_key: device_key.map(str::to_owned),
@@ -860,7 +907,8 @@ impl ButtonEventHandler {
             return;
         }
         if !self.held.start(press, action) {
-            self.executor.dispatch_to(action, device_key, target);
+            self.executor
+                .dispatch_for(press.control(), action, device_key, target);
         }
     }
 }
@@ -1084,6 +1132,13 @@ impl ActionDispatcher {
     /// generation are ignored even if they arrive after this call's wake-up.
     pub fn cancel_all_buttons(&self) {
         self.buttons.invalidate_all();
+        // A canceled gesture press keeps its hint lease until its release
+        // arrives; end the hint now, so one begun under the old bindings or
+        // settings never shows. An agent that is gone has no hint to end.
+        let _ = self
+            .executor
+            .requests
+            .send(ActionRequest::GestureHoldsCanceled);
     }
 
     /// End only pointer-scoped presses when the hovered window changes.
@@ -1631,11 +1686,62 @@ mod tests {
         executor.dispatch(&Action::CycleDpiPresets, Some("mouse"));
 
         assert_eq!(
-            received.recv().await,
+            tokio::time::timeout(std::time::Duration::from_secs(5), received.recv())
+                .await
+                .expect("the dispatch announces the action"),
             Some(ActionRequest::ActionPerformed {
                 action: Action::CycleDpiPresets,
                 device_key: Some("mouse".to_owned()),
             })
+        );
+    }
+
+    /// A key the OS hook remapped is a keyboard's, which the action indicator
+    /// leaves alone; the same action from a button is announced. Cycle DPI
+    /// Presets with no DPI mouse writes nothing, so the test sends no input.
+    #[test]
+    fn a_hook_keys_action_is_not_announced() {
+        let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let executor = ActionExecutor {
+            requests,
+            ..executor_with(Arc::default())
+        };
+        for control in [
+            PressControl::Key(0x7a),
+            PressControl::Button(ButtonId::Back),
+        ] {
+            executor.dispatch_for(
+                &control,
+                &Action::CycleDpiPresets,
+                None,
+                ActionDispatchTarget::Keyboard,
+            );
+        }
+        let announced = std::iter::from_fn(|| received.try_recv().ok())
+            .filter(|request| matches!(request, ActionRequest::ActionPerformed { .. }))
+            .count();
+        assert_eq!(announced, 1, "only the button's action shows");
+    }
+
+    /// Canceling every press ends the gesture hint with them.
+    #[test]
+    fn canceling_every_press_cancels_the_gesture_hint() {
+        let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let executor = executor_with(Arc::default());
+        let mut runtime = ActionRuntime::new(
+            executor.dpi_cycle,
+            executor.pointer_speeds,
+            executor.access,
+            requests,
+        )
+        .expect("the button worker starts");
+        let dispatcher = runtime.dispatcher();
+        dispatcher.cancel_all_buttons();
+        runtime.shutdown();
+        assert!(
+            std::iter::from_fn(|| received.try_recv().ok())
+                .any(|request| request == ActionRequest::GestureHoldsCanceled),
+            "the agent hears that every hold ended"
         );
     }
 

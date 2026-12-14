@@ -63,14 +63,36 @@ pub fn hint(gestures: &BTreeMap<GestureDirection, Action>) -> Option<GestureHint
     })
 }
 
+/// Where the hint stands. The published observation shows a hint exactly
+/// when this is [`Self::Showing`], and only [`GestureHintIndicator::enter`]
+/// changes either.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum HintPhase {
+    /// No gesture button is held, or its hint was ended.
+    #[default]
+    Idle,
+    /// `hold` began and its hint waits out the user's delay.
+    Waiting(GestureHoldId),
+    /// `hold`'s hint is on screen.
+    Showing(GestureHoldId),
+}
+
+impl HintPhase {
+    fn hold(self) -> Option<GestureHoldId> {
+        match self {
+            Self::Idle => None,
+            Self::Waiting(hold) | Self::Showing(hold) => Some(hold),
+        }
+    }
+}
+
 /// The gesture hint's cell.
 #[derive(Clone)]
 pub struct GestureHintIndicator {
     published: watch::Sender<GestureHintObservation>,
-    /// The hold whose hint is waiting or showing. Checked and changed with
-    /// the published hint under this lock, so a hold that ends while its
-    /// delay runs never shows.
-    holding: Arc<Mutex<Option<GestureHoldId>>>,
+    /// Checked and changed with the published hint under this lock, so a
+    /// hold that ends while its delay runs never shows.
+    phase: Arc<Mutex<HintPhase>>,
 }
 
 impl Default for GestureHintIndicator {
@@ -84,7 +106,7 @@ impl Default for GestureHintIndicator {
         });
         Self {
             published,
-            holding: Arc::default(),
+            phase: Arc::default(),
         }
     }
 }
@@ -110,26 +132,22 @@ impl GestureHintIndicator {
         let Some(shown) = hint(gestures) else {
             return false;
         };
-        {
-            let mut holding = self.lock();
-            *holding = Some(hold);
-            self.hide();
-        }
+        self.enter(&mut self.lock(), HintPhase::Waiting(hold), None);
         let indicator = self.clone();
         let delay = settings.gesture_hint_delay.duration();
         let language = settings.language.clone();
         tokio::spawn(async move {
             tokio::time::sleep(delay).await;
             {
-                let holding = indicator.lock();
-                if *holding != Some(hold) {
+                let mut phase = indicator.lock();
+                if *phase != HintPhase::Waiting(hold) {
                     return;
                 }
-                indicator.published.send_modify(|observation| {
-                    observation.generation = observation.generation.wrapping_add(1);
-                    observation.shown = Some(shown);
-                    observation.language = language;
-                });
+                indicator.enter(
+                    &mut phase,
+                    HintPhase::Showing(hold),
+                    Some((shown, language)),
+                );
             }
             tokio::time::sleep(LONGEST_HOLD).await;
             indicator.end(hold);
@@ -140,11 +158,18 @@ impl GestureHintIndicator {
     /// `hold` ended: on release, or as a swipe ran. Hides its hint, or keeps
     /// one still waiting from showing; a newer hold's hint stays.
     pub fn end(&self, hold: GestureHoldId) {
-        let mut holding = self.lock();
-        if *holding == Some(hold) {
-            *holding = None;
-            self.hide();
+        let mut phase = self.lock();
+        if phase.hold() == Some(hold) {
+            self.enter(&mut phase, HintPhase::Idle, None);
         }
+    }
+
+    /// Every press was canceled: a reload, a new foreground app, or a capture
+    /// handover. Ends whatever hint waits or shows, so one begun under the
+    /// old bindings or settings never appears. The canceled hold's own end
+    /// arrives later and finds nothing to end.
+    pub fn cancel(&self) {
+        self.enter(&mut self.lock(), HintPhase::Idle, None);
     }
 
     /// Long-poll the hint. Answers as soon as it differs from generation
@@ -158,22 +183,43 @@ impl GestureHintIndicator {
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<GestureHoldId>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HintPhase> {
         // The critical sections cannot panic, so a poisoned lock still holds
-        // a consistent hold.
-        self.holding.lock().unwrap_or_else(PoisonError::into_inner)
+        // a consistent phase.
+        self.phase.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Take a shown hint off screen. The caller holds the hold lock.
-    fn hide(&self) {
-        self.published.send_if_modified(|observation| {
-            if observation.shown.is_none() {
-                return false;
-            }
-            observation.generation = observation.generation.wrapping_add(1);
-            observation.shown = None;
-            true
-        });
+    /// The one transition: move to `next` and publish what it shows.
+    /// `display` carries the hint and its language for
+    /// [`HintPhase::Showing`], and is `None` for every other phase. The
+    /// caller holds the phase lock.
+    fn enter(
+        &self,
+        phase: &mut HintPhase,
+        next: HintPhase,
+        display: Option<(GestureHint, Option<String>)>,
+    ) {
+        debug_assert_eq!(
+            matches!(next, HintPhase::Showing(_)),
+            display.is_some(),
+            "only a showing phase carries a hint"
+        );
+        *phase = next;
+        self.published
+            .send_if_modified(|observation| match display {
+                Some((hint, language)) => {
+                    observation.generation = observation.generation.wrapping_add(1);
+                    observation.shown = Some(hint);
+                    observation.language = language;
+                    true
+                }
+                None if observation.shown.is_some() => {
+                    observation.generation = observation.generation.wrapping_add(1);
+                    observation.shown = None;
+                    true
+                }
+                None => false,
+            });
     }
 }
 
@@ -313,6 +359,31 @@ mod tests {
         tokio::time::advance(LONGEST_HOLD).await;
         tokio::task::yield_now().await;
         assert_eq!(shown(&indicator), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn canceling_every_press_ends_a_waiting_or_shown_hint() {
+        let indicator = GestureHintIndicator::default();
+        let waiting = GestureHoldId::next();
+        assert!(indicator.begin(waiting, &gestures(), &AppSettings::default()));
+        tokio::task::yield_now().await;
+        indicator.cancel();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(shown(&indicator), None, "a canceled wait never shows");
+
+        let settings = AppSettings {
+            gesture_hint_delay: GestureHintDelay::try_new(0).expect("valid"),
+            ..AppSettings::default()
+        };
+        let showing = GestureHoldId::next();
+        assert!(indicator.begin(showing, &gestures(), &settings));
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(shown(&indicator).is_some());
+        indicator.cancel();
+        assert_eq!(shown(&indicator), None, "a shown hint ends");
+        indicator.end(showing);
+        assert_eq!(shown(&indicator), None, "the late release ends nothing");
     }
 
     #[test]

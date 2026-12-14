@@ -445,7 +445,8 @@ fn scroll_source_may_intercept(from_trackpad: bool, device: Option<&EventDevice>
 }
 
 /// Off-thread worker for bound actions so the tap callback never injects input
-/// or writes a log line. The control is carried only for that log line.
+/// or writes a log line. The control picks the log line, and keeps a key's
+/// action off the action indicator.
 type QueuedAction = (Action, ActionDispatchTarget, PressControl);
 
 fn spawn_action_worker(dispatcher: ActionDispatcher) -> mpsc::SyncSender<QueuedAction> {
@@ -455,7 +456,9 @@ fn spawn_action_worker(dispatcher: ActionDispatcher) -> mpsc::SyncSender<QueuedA
         .spawn(move || {
             while let Ok((action, target, control)) = rx.recv() {
                 log_bound_action(&control, &action);
-                dispatcher.executor.dispatch_to(&action, None, target);
+                dispatcher
+                    .executor
+                    .dispatch_for(&control, &action, None, target);
             }
         });
     tx

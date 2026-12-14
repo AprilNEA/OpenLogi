@@ -393,6 +393,9 @@ impl Armed {
                     ActionRequest::GestureHoldEnded { hold } => {
                         running.orchestrator.lock().await.end_gesture_hint(hold);
                     }
+                    ActionRequest::GestureHoldsCanceled => {
+                        running.orchestrator.lock().await.cancel_gesture_hint();
+                    }
                 },
                 Ok(()) = ring.changed() => {
                     running.apply_held_pointer().await;

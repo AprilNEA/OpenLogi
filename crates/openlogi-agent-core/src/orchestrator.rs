@@ -1873,6 +1873,11 @@ impl Orchestrator {
         self.observable.gesture_hint().end(hold);
     }
 
+    /// Every press was canceled: end whatever gesture hint waits or shows.
+    pub fn cancel_gesture_hint(&self) {
+        self.observable.gesture_hint().cancel();
+    }
+
     /// Post a low-battery notice for each online device whose battery has just
     /// come to need attention, as [`LowBatteryWatch::take_reading`] decides
     /// under the user's settings. An offline device's reading is only its last
