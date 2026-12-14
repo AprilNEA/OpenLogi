@@ -48,6 +48,21 @@ fn a_band_beyond_six_db_is_refused_before_it_is_sent() {
     let mut equalizer = EqualizerPreset::Flat.equalizer();
     equalizer.bands[0].gain_x20 = EQUALIZER_GAIN_LIMIT_X20 + 1;
     assert!(encode(&equalizer).is_none());
+    // The most negative gain has no absolute value in `i16`.
+    equalizer.bands[0].gain_x20 = i16::MIN;
+    assert!(encode(&equalizer).is_none());
+}
+
+#[test]
+fn a_read_back_gain_out_of_range_is_refused() {
+    let mut reply = READ_BACK.to_vec();
+    reply.resize(60, 0);
+    // The first band's raw gain: below the zero point by more than `i16`
+    // holds, then just past +6 dB.
+    for raw in [i16::MIN, GAIN_ZERO + EQUALIZER_GAIN_LIMIT_X20 + 1] {
+        reply[4..6].copy_from_slice(&raw.to_be_bytes());
+        assert_eq!(decode(&reply), None, "raw gain {raw}");
+    }
 }
 
 #[test]

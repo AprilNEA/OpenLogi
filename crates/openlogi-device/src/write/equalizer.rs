@@ -223,22 +223,27 @@ fn reply_to(
 /// The bands of a function 1 reply: one header byte, then the bands until
 /// the padding (a band at 0 Hz).
 fn decode(reply: &[u8]) -> Option<Equalizer> {
-    let bands: Vec<_> = reply
+    let bands = reply
         .get(1..)?
         .as_chunks::<BAND_LEN>()
         .0
         .iter()
-        .map(|band| EqualizerBand {
-            frequency_hz: u16::from_be_bytes([band[0], band[1]]),
-            q_x32: band[2],
-            gain_x20: i16::from_be_bytes([band[3], band[4]]) - GAIN_ZERO,
+        .take_while(|band| u16::from_be_bytes([band[0], band[1]]) != 0)
+        .map(|band| {
+            let gain_x20 = i16::from_be_bytes([band[3], band[4]]).checked_sub(GAIN_ZERO)?;
+            gain_in_range(gain_x20).then_some(EqualizerBand {
+                frequency_hz: u16::from_be_bytes([band[0], band[1]]),
+                q_x32: band[2],
+                gain_x20,
+            })
         })
-        .take_while(|band| band.frequency_hz != 0)
-        .collect();
-    let in_range = bands
-        .iter()
-        .all(|band| band.gain_x20.abs() <= EQUALIZER_GAIN_LIMIT_X20);
-    (!bands.is_empty() && in_range).then_some(Equalizer { bands })
+        .collect::<Option<Vec<_>>>()?;
+    (!bands.is_empty()).then_some(Equalizer { bands })
+}
+
+/// Whether `gain_x20` is within the headset's ±6 dB.
+fn gain_in_range(gain_x20: i16) -> bool {
+    (-EQUALIZER_GAIN_LIMIT_X20..=EQUALIZER_GAIN_LIMIT_X20).contains(&gain_x20)
 }
 
 /// Function 2's parameters for `equalizer`, or `None` when a band is out of
@@ -246,7 +251,7 @@ fn decode(reply: &[u8]) -> Option<Equalizer> {
 fn encode(equalizer: &Equalizer) -> Option<Vec<u8>> {
     let mut params = SELECTOR.to_vec();
     for band in &equalizer.bands {
-        if band.gain_x20.abs() > EQUALIZER_GAIN_LIMIT_X20 || band.q_x32 == 0 {
+        if !gain_in_range(band.gain_x20) || band.q_x32 == 0 {
             return None;
         }
         params.extend_from_slice(&band.frequency_hz.to_be_bytes());
