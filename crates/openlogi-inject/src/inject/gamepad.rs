@@ -119,21 +119,27 @@ struct Installed {
     /// The mouse the pad stands for.
     key: String,
     sink: Box<dyn Sink>,
+    /// Who holds each button down: the one record of the pad's state. The
+    /// device reports exactly the held buttons, since a report it rejects
+    /// removes the pad with its record.
     owners: HoldOwners<GamepadButton>,
-    buttons: Buttons,
 }
 
 impl Installed {
-    /// Report `buttons` down or up. `false` when the device rejected the
-    /// report, after which the pad must be removed.
-    fn report(&mut self, button: GamepadButton, down: bool) -> bool {
-        let mut buttons = self.buttons;
-        buttons.set(button, down);
-        match self.sink.send(buttons) {
-            Ok(()) => {
-                self.buttons = buttons;
-                true
-            }
+    /// The buttons the device reports down.
+    fn buttons(&self) -> Buttons {
+        let mut buttons = Buttons::default();
+        for &button in GamepadButton::ALL {
+            buttons.set(button, self.owners.holds(button));
+        }
+        buttons
+    }
+
+    /// Report the held buttons after an edge. `false` when the device
+    /// rejected the report, after which the pad must be removed.
+    fn report(&mut self) -> bool {
+        match self.sink.send(self.buttons()) {
+            Ok(()) => true,
             Err(error) => {
                 tracing::warn!(%error, key = %self.key, "virtual gamepad rejected a report — removing it");
                 false
@@ -222,7 +228,6 @@ impl VirtualGamepad {
             key: key.to_owned(),
             sink,
             owners: HoldOwners::default(),
-            buttons: Buttons::default(),
         });
         Self { id }
     }
@@ -239,7 +244,7 @@ impl Drop for VirtualGamepad {
     fn drop(&mut self) {
         let mut pads = lock_pads();
         if let Some(mut installed) = pads.remove(self.id) {
-            if installed.buttons != Buttons::default() {
+            if installed.buttons() != Buttons::default() {
                 // Release under the lock so no edge sees the pad gone while
                 // a game still reads a button down.
                 let _ = installed.sink.send(Buttons::default());
@@ -270,7 +275,7 @@ impl Drop for HeldGamepadButton {
         let Some(installed) = pads.by_id(self.id) else {
             return;
         };
-        if installed.owners.release(self.button) && !installed.report(self.button, false) {
+        if installed.owners.release(self.button) && !installed.report() {
             pads.remove(self.id);
         }
     }
@@ -292,7 +297,7 @@ pub fn press_gamepad_hold(key: Option<&str>, button: GamepadButton) -> Option<He
         None => pads.only()?,
     };
     let id = installed.id;
-    if installed.owners.press(button) && !installed.report(button, true) {
+    if installed.owners.press(button) && !installed.report() {
         pads.remove(id);
         return None;
     }
