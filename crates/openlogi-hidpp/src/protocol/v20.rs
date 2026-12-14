@@ -134,6 +134,7 @@ impl From<HidppMessage> for Message {
                     rest,
                 )
             }
+            very_long @ HidppMessage::VeryLong(_) => Self::from(very_long.narrowed()),
         }
     }
 }

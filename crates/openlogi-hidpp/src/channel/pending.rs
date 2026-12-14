@@ -65,8 +65,10 @@ struct Correlation {
     key: CorrelationKey,
 
     /// The request as sent, so a byte-identical re-ask that asks to adopt
-    /// the outstanding replies can be recognised.
-    request: HidppMessage,
+    /// the outstanding replies can be recognised. Boxed because a very-long
+    /// message is 63 bytes and a registration travels back by value to a
+    /// request that has to wait.
+    request: Box<HidppMessage>,
 
     /// The predicate that has to match for an incoming message to be
     /// classified as a reply.
@@ -432,7 +434,7 @@ impl PendingRequest {
             id,
             correlation: Correlation {
                 key,
-                request,
+                request: Box::new(request),
                 response_predicate: Box::new(response_predicate),
             },
             abandoned,
