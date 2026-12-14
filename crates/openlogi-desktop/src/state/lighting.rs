@@ -9,13 +9,19 @@ use super::{AppState, StateEvent};
 
 impl AppState {
     /// The lighting config for the active device, or the default when none is
-    /// stored / no device is selected.
+    /// stored / no device is selected. A device with no identity to save
+    /// under shows what was last chosen for it this session.
     #[must_use]
     pub fn lighting(&self) -> Lighting {
         self.current_record()
-            .and_then(|record| {
-                let key = record.persistent_config_key()?;
-                self.lighting_for(key, &record.route_key)
+            .and_then(|record| match record.persistent_config_key() {
+                Some(key) => self.lighting_for(key, &record.route_key),
+                None => self
+                    .devices
+                    .sessions
+                    .get(&record.device_key())?
+                    .unsaved_lighting
+                    .clone(),
             })
             .unwrap_or_default()
     }
@@ -59,6 +65,11 @@ impl AppState {
             }
         } else {
             debug!("transient device lighting applied without persistence");
+            self.devices
+                .sessions
+                .entry(record.device_key())
+                .or_default()
+                .unsaved_lighting = Some(lighting.clone());
         }
         if let Some(route) = target {
             self.send_ipc(crate::services::ipc::SetLighting { route, lighting });

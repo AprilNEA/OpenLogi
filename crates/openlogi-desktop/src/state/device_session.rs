@@ -1,5 +1,6 @@
 //! What this GUI session knows about one device and never persists.
 
+use openlogi_core::config::Lighting;
 use openlogi_core::device::ModelTransport;
 use openlogi_core::hid::ReceiverProtocol;
 
@@ -35,4 +36,8 @@ pub(super) struct DeviceSession {
     pub(super) smartshift: SmartShiftDeviceState,
     pub(super) light: LightDeviceState,
     pub(super) disable_keys: DisableKeysDeviceState,
+    /// Lighting last chosen for a device with no identity to save it under,
+    /// such as a G522 whose unit id reads zero. Shown for the rest of this
+    /// session and never written to the config.
+    pub(super) unsaved_lighting: Option<Lighting>,
 }
