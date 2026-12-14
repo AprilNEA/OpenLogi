@@ -25,8 +25,11 @@ use tracing::debug;
 /// The time between two waveforms of a rumble.
 const PULSE_PERIOD: Duration = Duration::from_millis(120);
 
-/// How long one pulse may take to reach the mouse. Past it the pulse is no
-/// longer part of the rumble it belonged to.
+/// How long one pulse may take to reach the mouse, waiting for the receiver
+/// included. Past it the pulse is no longer part of the rumble it belonged
+/// to, so it is dropped wherever it is, as the Actions Ring's buzz budget
+/// drops a buzz: [`DeviceOp::run`](openlogi_agent_core::hardware::DeviceOp::run)'s
+/// own write timeout is sized for settings, not feedback.
 const PLAY_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// How long a mouse that did not take a pulse goes without one, so a
@@ -47,9 +50,20 @@ const RETRY_MAX: Duration = Duration::from_secs(300);
 pub(crate) struct Gamepads {
     shared: SharedHandles,
     pads: HashMap<String, Pad>,
-    /// When a pad the config wants could not be created: how long until the
-    /// next attempt. `None` while every wanted pad exists.
-    retry: Option<Duration>,
+    /// When a pad the config wants could not be created, the next attempt.
+    /// `None` while every wanted pad exists.
+    retry: Option<Retry>,
+}
+
+/// The next attempt to create a missing pad.
+#[derive(Clone, Copy, Debug)]
+struct Retry {
+    /// How long it waits after the last one.
+    wait: Duration,
+    /// When it is due. A deadline rather than a delay: the run loop polls a
+    /// fresh [`Gamepads::lost`] on every turn, and a delay would restart on
+    /// each.
+    at: Instant,
 }
 
 /// One mouse's pad and the task that plays its rumble.
@@ -102,7 +116,13 @@ impl Gamepads {
         let missing = plans
             .iter()
             .any(|plan| !self.pads.contains_key(&plan.device_key));
-        self.retry = missing.then(|| backoff(self.retry));
+        self.retry = missing.then(|| {
+            let wait = backoff(self.retry.map(|retry| retry.wait));
+            Retry {
+                wait,
+                at: Instant::now() + wait,
+            }
+        });
     }
 
     /// The config keys of the mice whose pad is present, in order: what the
@@ -126,7 +146,7 @@ impl Gamepads {
     /// creates the missing pads again.
     pub(crate) async fn lost(&self) {
         if let Some(retry) = self.retry {
-            return tokio::time::sleep(retry).await;
+            return tokio::time::sleep_until(retry.at).await;
         }
         if self.pads.is_empty() {
             return std::future::pending().await;
