@@ -324,7 +324,7 @@ mod tests {
     use openlogi_inject::Rumble;
     use tokio::time::Instant;
 
-    use super::{CHECK_PERIOD, PULSE_PERIOD, RETRY_MAX, RumbleSchedule, backoff};
+    use super::{CHECK_PERIOD, Gamepads, PULSE_PERIOD, RETRY_MAX, Retry, RumbleSchedule, backoff};
 
     fn rumble(strong: u16, weak: u16, duration: Option<Duration>) -> Rumble {
         Rumble {
@@ -431,5 +431,32 @@ mod tests {
         assert_eq!(backoff(Some(CHECK_PERIOD)), CHECK_PERIOD * 2);
         assert_eq!(backoff(Some(RETRY_MAX)), RETRY_MAX);
         assert_eq!(backoff(Some(RETRY_MAX / 2 + CHECK_PERIOD)), RETRY_MAX);
+    }
+
+    /// The run loop drops [`Gamepads::lost`] whenever another event wins its
+    /// `select!` and polls a fresh one next turn. A retry that waited a delay
+    /// from each poll would never come on a busy agent; it must come at the
+    /// deadline the first wait set.
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_keeps_its_deadline_across_fresh_waits() {
+        let shared = openlogi_agent_core::orchestrator::Orchestrator::new(
+            openlogi_core::config::Config::default(),
+            std::sync::Arc::new(openlogi_agent_core::observable::ObservableState::new(
+                "test".to_owned(),
+            )),
+        )
+        .shared();
+        let mut gamepads = Gamepads::new(shared);
+        gamepads.retry = Some(Retry {
+            wait: CHECK_PERIOD,
+            at: Instant::now() + CHECK_PERIOD,
+        });
+
+        let interrupted = tokio::time::timeout(CHECK_PERIOD / 2, gamepads.lost()).await;
+        assert!(interrupted.is_err(), "not due yet");
+
+        let resumed = Instant::now();
+        gamepads.lost().await;
+        assert_eq!(resumed.elapsed(), CHECK_PERIOD / 2);
     }
 }
