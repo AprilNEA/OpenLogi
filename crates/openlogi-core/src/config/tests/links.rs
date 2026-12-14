@@ -153,3 +153,35 @@ fn an_unknown_route_gets_the_device_value() {
         Some(Dpi::new(1600))
     );
 }
+
+/// A mouse configured while asleep keeps its settings under its route's key
+/// until it wakes; adopting the route must carry its virtual gamepad over
+/// with everything else.
+#[test]
+fn adopting_a_route_keeps_the_virtual_gamepad_set_while_asleep() {
+    use crate::binding::{ButtonId, GamepadButton};
+
+    let route = "receiver:82839805:slot:1";
+    let gamepad = GamepadConfig {
+        enabled: true,
+        rumble: false,
+        buttons: [(ButtonId::Back, GamepadButton::A)].into(),
+    };
+    let mut config = Config::default();
+    config.devices.insert(
+        route.to_owned(),
+        DeviceConfig {
+            gamepad: gamepad.clone(),
+            ..DeviceConfig::default()
+        },
+    );
+
+    let canonical = crate::device_order::PhysicalDeviceKey::parse("unit:6be9d300").expect("valid");
+    assert!(config.adopt_route(&canonical, route, None));
+
+    assert!(
+        !config.devices.contains_key(route),
+        "the route entry folded in"
+    );
+    assert_eq!(config.devices["unit:6be9d300"].gamepad, gamepad);
+}
