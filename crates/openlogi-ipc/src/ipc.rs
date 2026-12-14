@@ -194,7 +194,8 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// v47: `Agent::notify_haptic` appended for bounded feedback from local clients.
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -937,6 +938,28 @@ pub struct NoticeObservation {
     pub language: Option<String>,
 }
 
+/// A notification is one bounded operation, even when two pulses are requested.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HapticPattern {
+    /// One confirmation pulse.
+    Single,
+    /// Two pulses separated by a short pause.
+    Double,
+}
+
+/// Why the agent could not confirm the complete notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HapticNotificationError {
+    /// No usable haptic device, or the target changed between pulses.
+    Unavailable,
+    /// More than one online haptic device.
+    Ambiguous,
+    /// Another notification, ring feedback, shutdown or cooldown takes priority.
+    Busy,
+    /// A play failed or timed out. A pulse may have reached the device.
+    Failed,
+}
+
 /// Why an Actions Ring interaction command was rejected.
 ///
 /// Variants are append-only because this enum crosses bincode IPC.
@@ -1263,4 +1286,6 @@ pub trait Agent {
     /// held trigger cancels instead of choosing the slot last reported by
     /// [`Agent::action_ring_hover`].
     async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
+    /// Notify the sole online haptic device without changing its configuration.
+    async fn notify_haptic(pattern: HapticPattern) -> Result<(), HapticNotificationError>;
 }

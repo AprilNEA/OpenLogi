@@ -16,6 +16,7 @@ use tarpc::context;
 
 use crate::agent;
 
+mod haptic;
 mod output;
 mod persistence;
 use output::{ApiError, devices, envelope, inventory_health, select_device, virtual_keyboard};
@@ -39,6 +40,8 @@ pub enum ApiCommand {
     Status,
     /// List agent-known devices, opaque IDs, battery and measured capabilities.
     Devices,
+    /// Play a short notification on the sole online haptic device.
+    Haptic(haptic::HapticArgs),
     /// Ask the running agent to reload config.toml after an external edit.
     Reload,
     /// Read DPI, or set it immediately (add --save to persist).
@@ -146,6 +149,11 @@ impl Switch {
 
 /// Emit one JSON envelope and a matching process status, including runtime failures.
 pub async fn run(args: ApiArgs) -> Result<ExitCode> {
+    if let ApiCommand::Haptic(options) = &args.command
+        && options.codex_hook
+    {
+        return haptic::hook().await;
+    }
     let result = match agent::connect().await {
         Ok(client) => {
             let path = args
@@ -193,6 +201,7 @@ async fn execute(
         .map(|path| Save::prepare(path, &snapshot, &command))
         .transpose()?;
     let mut result = match command {
+        ApiCommand::Haptic(options) => haptic::execute(client, options).await,
         ApiCommand::Status => Ok(json!({
             "agent_version": snapshot.status.agent_version,
             "inventory": inventory_health(snapshot.status.inventory),
