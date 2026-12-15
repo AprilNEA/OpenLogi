@@ -51,6 +51,7 @@ pub mod hosts_info;
 pub mod illumination;
 pub mod led_control;
 pub mod lock_key_state;
+pub mod logi_voice;
 pub mod macro_record;
 pub mod mode_status;
 pub mod mouse_button_spy;

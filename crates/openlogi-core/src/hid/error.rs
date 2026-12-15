@@ -398,9 +398,15 @@ pub enum HidppOperation {
     /// Read whether a headset's `0x0618` eco mode is on. Appended after
     /// `WriteHeadsetTones` — variant order is wire format.
     ReadEcoMode,
-    /// Switch a headset's `0x0618` eco mode. Appended last — variant order is
-    /// wire format.
+    /// Switch a headset's `0x0618` eco mode. Appended after `ReadEcoMode` —
+    /// variant order is wire format.
     WriteEcoMode,
+    /// Read whether a headset's `0x0900` LOGI VOICE is on. Appended after
+    /// `WriteEcoMode` — variant order is wire format.
+    ReadLogiVoice,
+    /// Switch a headset's `0x0900` LOGI VOICE. Appended last — variant order
+    /// is wire format.
+    WriteLogiVoice,
 }
 
 /// HID++ feature error kind in a serializable wire-safe form.

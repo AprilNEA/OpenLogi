@@ -48,8 +48,11 @@ pub(super) struct PointerState {
     /// The newest eco-mode write sent to each headset whose answer has not
     /// arrived yet. Only that write's answer may change the shown switch.
     pub(super) pending_eco_mode_writes: HashMap<DeviceKey, u64>,
-    /// Numbers equalizer, mute-LED, microphone-gain, auto-sleep, tones and
-    /// eco-mode writes; one counter serves every map.
+    /// The newest LOGI VOICE write sent to each headset whose answer has not
+    /// arrived yet. Only that write's answer may change the shown switch.
+    pub(super) pending_logi_voice_writes: HashMap<DeviceKey, u64>,
+    /// Numbers equalizer, mute-LED, microphone-gain, auto-sleep, tones,
+    /// eco-mode and LOGI VOICE writes; one counter serves every map.
     pub(super) next_audio_write: u64,
 }
 
@@ -71,6 +74,7 @@ impl Default for PointerState {
             pending_auto_sleep_writes: HashMap::new(),
             pending_headset_tones_writes: HashMap::new(),
             pending_eco_mode_writes: HashMap::new(),
+            pending_logi_voice_writes: HashMap::new(),
             next_audio_write: 0,
         }
     }

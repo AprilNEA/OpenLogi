@@ -110,6 +110,17 @@ pub async fn set_eco_mode(route: &DeviceRoute, enabled: bool) -> Result<bool, Wr
     device::set_eco_mode(&*native_backend(), route, enabled).await
 }
 
+/// Read whether LOGI VOICE is on in the headset `route` reaches.
+pub async fn get_logi_voice(route: &DeviceRoute) -> Result<bool, WriteError> {
+    device::get_logi_voice(&*native_backend(), route).await
+}
+
+/// Switch LOGI VOICE in the headset `route` reaches, and return what it
+/// then reads back.
+pub async fn set_logi_voice(route: &DeviceRoute, enabled: bool) -> Result<bool, WriteError> {
+    device::set_logi_voice(&*native_backend(), route, enabled).await
+}
+
 /// Read whether the headset `route` reaches plays its tones.
 pub async fn get_headset_tones(route: &DeviceRoute) -> Result<bool, WriteError> {
     device::get_headset_tones(&*native_backend(), route).await

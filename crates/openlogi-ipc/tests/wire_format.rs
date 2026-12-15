@@ -586,6 +586,31 @@ fn eco_mode_calls() {
     assert_wire(&AgentResponse::SetEcoMode(Ok(false)), "450000");
 }
 
+/// The LOGI VOICE calls follow the eco-mode calls.
+#[test]
+fn logi_voice_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b18,
+    };
+    assert_wire(&HidppOperation::ReadLogiVoice, "2d");
+    assert_wire(&HidppOperation::WriteLogiVoice, "2e");
+    assert_wire(
+        &AgentRequest::ReadLogiVoice {
+            route: route.clone(),
+        },
+        "4602fb6d04fb180b",
+    );
+    assert_wire(
+        &AgentRequest::SetLogiVoice {
+            route,
+            enabled: true,
+        },
+        "4702fb6d04fb180b01",
+    );
+    assert_wire(&AgentResponse::SetLogiVoice(Ok(false)), "470000");
+}
+
 /// The overlay long-polls the backlight indicator by generation, like
 /// the other observe calls.
 #[test]
@@ -1161,6 +1186,7 @@ fn device_inventory() {
                 auto_sleep: false,
                 headset_tones: false,
                 eco_mode: false,
+                logi_voice: false,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -1168,7 +1194,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b01010100000101010101000101010101010100000001000000000000000000000700",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b0101010000010101010100010101010101010000000100000000000000000000000700",
     );
 }
 

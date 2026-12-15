@@ -581,6 +581,24 @@ impl Agent for AgentServer {
         self.shared.set_eco_mode(&route, enabled).await
     }
 
+    async fn read_logi_voice(self, _: Context, route: DeviceRoute) -> Result<bool, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadLogiVoice, |c| async move {
+                openlogi_hid::get_logi_voice_on(&c).await
+            })
+            .await
+    }
+
+    async fn set_logi_voice(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        enabled: bool,
+    ) -> Result<bool, WriteError> {
+        self.shared.set_logi_voice(&route, enabled).await
+    }
+
     async fn observe_notices(self, _: Context, since: Generation) -> NoticeObservation {
         self.observable.notices().observe(since).await
     }

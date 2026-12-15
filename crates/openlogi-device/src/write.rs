@@ -38,6 +38,7 @@ mod hires_wheel;
 mod key_display;
 mod lighting;
 mod litra;
+mod logi_voice;
 mod microphone;
 mod onboard;
 mod os_layout;
@@ -103,6 +104,7 @@ pub use litra::{
     encode_command as encode_litra_command, find_litra, litra_model_for_route, matches_litra,
     read_state as read_litra_state, watch as watch_litra,
 };
+pub use logi_voice::{get_logi_voice, get_logi_voice_on, set_logi_voice, set_logi_voice_on};
 pub use microphone::{
     get_mic_gain, get_mic_gain_on, get_microphone, get_microphone_on, set_mic_gain,
     set_mic_gain_on, set_mute_led, set_mute_led_on,

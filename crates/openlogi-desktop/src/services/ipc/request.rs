@@ -851,6 +851,56 @@ impl Request for ReadEcoMode {
     }
 }
 
+/// Switch a headset's LOGI VOICE, answered as [`GuiUpdate::LogiVoiceWritten`]
+/// with the state the headset accepted.
+pub struct SetLogiVoice {
+    pub route: DeviceRoute,
+    pub enabled: bool,
+    pub key: DeviceKey,
+    /// The number the state gave this write, returned with the answer so it
+    /// is matched to the write it answers.
+    pub write: u64,
+}
+
+impl Request for SetLogiVoice {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_logi_voice(context::current(), self.route.clone(), self.enabled)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::LogiVoiceWritten {
+            key: self.key,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read whether a headset's LOGI VOICE is on; the answer goes back over
+/// `reply`.
+pub struct ReadLogiVoice {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<bool, WriteError>>,
+}
+
+impl Request for ReadLogiVoice {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_logi_voice(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
 /// Read a headset's microphone; the answer goes back over `reply`.
 pub struct ReadMicrophone {
     pub route: DeviceRoute,
@@ -1457,6 +1507,7 @@ commands! {
     SetAutoSleep,
     SetHeadsetTones,
     SetEcoMode,
+    SetLogiVoice,
     SetForceSensing,
     SetBacklight,
     RenameEasySwitchHost,
@@ -1472,6 +1523,7 @@ commands! {
     ReadAutoSleep,
     ReadHeadsetTones,
     ReadEcoMode,
+    ReadLogiVoice,
     ReadForceSensing,
     ReadBacklight,
     ReadEasySwitchHosts,

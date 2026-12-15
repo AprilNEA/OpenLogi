@@ -18,8 +18,9 @@
 //!
 //! The auto-sleep row picks how long the idle headset stays on; a timeout set
 //! elsewhere that is not one of the choices shows in the header only. The
-//! tones row switches the headset's own status tones, and the eco-mode row
-//! G HUB's battery protection, which restarts the headset.
+//! tones row switches the headset's own status tones, the eco-mode row
+//! G HUB's battery protection, which restarts the headset, and the LOGI VOICE
+//! row the headset's microphone voice processing as a whole.
 
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Render,
@@ -36,8 +37,8 @@ use gpui_kit::component::{
 use openlogi_core::hid::{AutoSleep, EqualizerPreset, MicGain, MicrophoneState, SidetoneLevel};
 
 use crate::state::{
-    AppState, AutoSleepLoad, DeviceKey, EcoModeLoad, EqualizerLoad, HeadsetTonesLoad, MicGainLoad,
-    MicrophoneLoad, SidetoneLoad, StateEvent,
+    AppState, AutoSleepLoad, DeviceKey, EcoModeLoad, EqualizerLoad, HeadsetTonesLoad,
+    LogiVoiceLoad, MicGainLoad, MicrophoneLoad, SidetoneLoad, StateEvent,
 };
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::status::{retry_line, status_line};
@@ -65,6 +66,7 @@ impl AudioPanel {
                     | StateEvent::AutoSleepChanged(_)
                     | StateEvent::HeadsetTonesChanged(_)
                     | StateEvent::EcoModeChanged(_)
+                    | StateEvent::LogiVoiceChanged(_)
             )
         });
         Self {
@@ -96,6 +98,7 @@ impl Render for AudioPanel {
             AutoSleepFacts::current(cx).map(|facts| auto_sleep_section(facts, pal, cx)),
             HeadsetTonesFacts::current(cx).map(|facts| headset_tones_section(facts, pal)),
             EcoModeFacts::current(cx).map(|facts| eco_mode_section(facts, pal)),
+            LogiVoiceFacts::current(cx).map(|facts| logi_voice_section(facts, pal)),
         ]
         .into_iter()
         .flatten()
@@ -621,6 +624,83 @@ fn eco_mode_section(facts: EcoModeFacts, pal: Palette) -> AnyElement {
                 .text_caption()
                 .text_color(pal.text_muted)
                 .child(tr!("audio.eco_mode_description")),
+        )
+        .into_any_element()
+}
+
+/// What the logi-voice row needs about the selected headset.
+struct LogiVoiceFacts {
+    key: DeviceKey,
+    load: LogiVoiceLoad,
+    reachable: bool,
+}
+
+impl LogiVoiceFacts {
+    /// The selected headset's facts, or `None` when nothing is selected or
+    /// the device has no `0x0900`.
+    fn current(cx: &App) -> Option<Self> {
+        let state = AppState::try_read(cx)?;
+        if !state.current_logi_voice_supported() {
+            return None;
+        }
+        let record = state.current_record()?;
+        Some(Self {
+            key: record.device_key(),
+            load: state.current_logi_voice_load(),
+            reachable: state.current_logi_voice_route().is_some(),
+        })
+    }
+}
+
+/// The row: the logi-voice switch or a status line, and what it does.
+fn logi_voice_section(facts: LogiVoiceFacts, pal: Palette) -> AnyElement {
+    let LogiVoiceFacts {
+        key,
+        load,
+        reachable,
+    } = facts;
+    let ready = match &load {
+        LogiVoiceLoad::Ready(enabled) if reachable => Some(**enabled),
+        _ => None,
+    };
+    let body: AnyElement = match (ready, load) {
+        _ if !reachable => status_line(tr!("audio.device_offline_logi_voice_is_unavailable"), pal)
+            .into_any_element(),
+        (Some(enabled), _) => h_flex()
+            .justify_between()
+            .items_center()
+            .gap_4()
+            .child(div().text_body().child(tr!("audio.logi_voice")))
+            .child(
+                Switch::new("logi-voice")
+                    .accessibility_label(tr!("audio.logi_voice"))
+                    .checked(enabled)
+                    .on_click(|enabled: &bool, _, cx| {
+                        let enabled = *enabled;
+                        AppState::apply(cx, |state| state.commit_logi_voice(enabled));
+                    }),
+            )
+            .into_any_element(),
+        (None, LogiVoiceLoad::Failed(_)) => retry_line(
+            "logi-voice-retry",
+            tr!("audio.couldnt_read_logi_voice_click_to_retry"),
+            move |cx| AppState::apply(cx, |state| state.retry_logi_voice_read(&key)),
+        )
+        .into_any_element(),
+        (None, LogiVoiceLoad::Unsupported(_)) => {
+            status_line(tr!("audio.logi_voice_unsupported"), pal).into_any_element()
+        }
+        (None, _) => status_line(tr!("audio.reading_logi_voice"), pal).into_any_element(),
+    };
+    v_flex()
+        .gap_3()
+        .w_full()
+        .child(body)
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("audio.logi_voice_description")),
         )
         .into_any_element()
 }

@@ -626,6 +626,23 @@ impl Agent for TestAgent {
         unreachable!("profile capture must never switch eco mode")
     }
 
+    async fn read_logi_voice(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<bool, WriteError> {
+        unreachable!("profile capture records no LOGI VOICE")
+    }
+
+    async fn set_logi_voice(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _enabled: bool,
+    ) -> Result<bool, WriteError> {
+        unreachable!("profile capture must never switch LOGI VOICE")
+    }
+
     async fn read_disable_keys(
         self,
         _: TarpcContext,

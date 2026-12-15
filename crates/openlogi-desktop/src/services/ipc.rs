@@ -74,13 +74,13 @@ pub use request::PollEventMonitor;
 pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig, PairDevice,
     PairFlowPeer, ReadAutoSleep, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts,
-    ReadEcoMode, ReadEqualizer, ReadFnLock, ReadForceSensing, ReadHeadsetTones, ReadMicGain,
-    ReadMicrophone, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
-    ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt, RetryConnection, SetAutoSleep,
-    SetBacklight, SetDisableKeys, SetDpi, SetEcoMode, SetEqualizer, SetFnLock, SetForceSensing,
-    SetHeadsetTones, SetLight, SetLightManualPower, SetLighting, SetMicGain, SetMuteLed,
-    SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing, StartPairing,
-    StopFlowPairing, UnpairDevice,
+    ReadEcoMode, ReadEqualizer, ReadFnLock, ReadForceSensing, ReadHeadsetTones, ReadLogiVoice,
+    ReadMicGain, ReadMicrophone, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone,
+    ReadSmartShift, ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt,
+    RetryConnection, SetAutoSleep, SetBacklight, SetDisableKeys, SetDpi, SetEcoMode, SetEqualizer,
+    SetFnLock, SetForceSensing, SetHeadsetTones, SetLight, SetLightManualPower, SetLighting,
+    SetLogiVoice, SetMicGain, SetMuteLed, SetPointerSpeed, SetReportRate, SetSidetone,
+    SetSmartShift, StartFlowPairing, StartPairing, StopFlowPairing, UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -256,6 +256,16 @@ pub enum GuiUpdate {
         /// The headset that was written.
         key: DeviceKey,
         /// Which write this answers: [`SetEcoMode::write`].
+        write: u64,
+        /// The accepted state, or why the write did not land.
+        result: Result<bool, WriteError>,
+    },
+    /// The logi-voice state a headset accepted, or the typed refusal. Answers
+    /// [`SetLogiVoice`].
+    LogiVoiceWritten {
+        /// The headset that was written.
+        key: DeviceKey,
+        /// Which write this answers: [`SetLogiVoice::write`].
         write: u64,
         /// The accepted state, or why the write did not land.
         result: Result<bool, WriteError>,

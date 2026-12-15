@@ -90,7 +90,7 @@ enum DetailTab {
     /// Standalone light controls driven by a raw-HID device driver.
     Light,
     /// Headset audio — sidetone, microphone, microphone gain, equalizer,
-    /// auto-sleep, tones and eco mode.
+    /// auto-sleep, tones, eco mode and LOGI VOICE.
     Audio,
     /// Device info and configuration.
     Device,
@@ -193,6 +193,8 @@ impl DetailTab {
             || caps.auto_sleep
             || caps.headset_tones
             || caps.eco_mode
+            || caps.logi_voice
+            || caps.logi_voice
         {
             tabs.push(Self::Audio);
         }
@@ -457,6 +459,7 @@ impl AppView {
             | StateEvent::AutoSleepChanged(_)
             | StateEvent::HeadsetTonesChanged(_)
             | StateEvent::EcoModeChanged(_)
+            | StateEvent::LogiVoiceChanged(_)
             | StateEvent::ForceSensingChanged(_)
             | StateEvent::DeviceRemovalFailed { .. }
             | StateEvent::StalePairingRemovalFailed { .. }

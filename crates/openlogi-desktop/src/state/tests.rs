@@ -64,6 +64,7 @@ mod headset_tones;
 pub(crate) mod keypad_pages;
 mod light_adoption;
 mod lighting;
+mod logi_voice;
 mod mic_gain;
 mod os_layout;
 mod pointer_speed;

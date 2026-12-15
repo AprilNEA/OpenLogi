@@ -25,6 +25,7 @@ pub mod features;
 pub mod hidpp;
 pub mod host_switch;
 pub mod lighting;
+pub mod logi_voice;
 pub mod microphone;
 pub mod mouse_buttons;
 pub mod onboard;
@@ -77,6 +78,8 @@ pub enum DiagCmd {
     Tones(tones::TonesArgs),
     /// Read whether a headset's HID++ 0x0618 eco mode is on, or switch it.
     EcoMode(eco_mode::EcoModeArgs),
+    /// Read whether a headset's HID++ 0x0900 LOGI VOICE is on, or switch it.
+    LogiVoice(logi_voice::LogiVoiceArgs),
 }
 
 impl DiagCmd {
@@ -106,6 +109,7 @@ impl DiagCmd {
             Self::AutoSleep(args) => auto_sleep::run(args).await,
             Self::Tones(args) => tones::run(args).await,
             Self::EcoMode(args) => eco_mode::run(args).await,
+            Self::LogiVoice(args) => logi_voice::run(args).await,
         }
     }
 

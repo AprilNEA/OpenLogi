@@ -377,6 +377,13 @@ impl Runtime {
                     });
                 });
             }
+            ipc::GuiUpdate::LogiVoiceWritten { key, write, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_logi_voice_written(&key, write, result)
+                    });
+                });
+            }
             ipc::GuiUpdate::HeadsetTonesWritten { key, write, result } => {
                 cx.update(|cx| {
                     AppState::apply(cx, |state| {

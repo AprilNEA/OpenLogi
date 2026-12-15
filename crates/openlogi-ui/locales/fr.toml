@@ -1078,6 +1078,12 @@ reading_eco_mode = "Reading eco mode…"
 couldnt_read_eco_mode_click_to_retry = "Couldn't read eco mode. Click to retry."
 device_offline_eco_mode_is_unavailable = "Eco mode is unavailable while the headset is offline."
 eco_mode_unsupported = "This headset does not report a switchable eco mode."
+logi_voice = "LOGI VOICE"
+logi_voice_description = "Runs the headset's microphone voice processing, which G HUB calls Blue VO!CE. The effects it applies are set in G HUB. The headset keeps the setting when it turns off."
+reading_logi_voice = "Reading LOGI VOICE…"
+couldnt_read_logi_voice_click_to_retry = "Couldn't read LOGI VOICE. Click to retry."
+device_offline_logi_voice_is_unavailable = "LOGI VOICE is unavailable while the headset is offline."
+logi_voice_unsupported = "This headset does not report a switchable LOGI VOICE."
 
 [tray]
 accessibility_needed = "Autorisation Accessibilité requise"

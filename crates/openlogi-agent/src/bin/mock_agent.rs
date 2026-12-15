@@ -1386,6 +1386,22 @@ impl Agent for MockAgent {
             feature_hex: 0x0618,
         })
     }
+    // Nor LOGI VOICE.
+    async fn read_logi_voice(self, _: Context, _route: DeviceRoute) -> Result<bool, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0900,
+        })
+    }
+    async fn set_logi_voice(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _enabled: bool,
+    ) -> Result<bool, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0900,
+        })
+    }
     async fn set_backlight(
         self,
         _: Context,

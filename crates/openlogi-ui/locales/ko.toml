@@ -1078,6 +1078,12 @@ reading_eco_mode = "에코 모드 읽는 중…"
 couldnt_read_eco_mode_click_to_retry = "에코 모드를 읽지 못했습니다. 클릭하여 다시 시도하세요."
 device_offline_eco_mode_is_unavailable = "헤드셋이 오프라인이어서 에코 모드를 사용할 수 없습니다."
 eco_mode_unsupported = "이 헤드셋은 에코 모드 전환 지원 여부를 보고하지 않았습니다."
+logi_voice = "LOGI VOICE"
+logi_voice_description = "헤드셋 마이크의 음성 처리를 켭니다. G HUB에서는 Blue VO!CE라고 부릅니다. 적용되는 효과는 G HUB에서 설정합니다. 헤드셋 전원이 꺼져도 이 설정이 유지됩니다."
+reading_logi_voice = "LOGI VOICE 읽는 중…"
+couldnt_read_logi_voice_click_to_retry = "LOGI VOICE를 읽지 못했습니다. 클릭하여 다시 시도하세요."
+device_offline_logi_voice_is_unavailable = "헤드셋이 오프라인이어서 LOGI VOICE를 사용할 수 없습니다."
+logi_voice_unsupported = "이 헤드셋은 LOGI VOICE 전환 지원 여부를 보고하지 않았습니다."
 
 [tray]
 accessibility_needed = "손쉬운 사용 권한이 필요합니다"
