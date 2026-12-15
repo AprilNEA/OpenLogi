@@ -1001,43 +1001,55 @@ fn an_uncommitted_value_does_not_follow_to_another_item(cx: &mut TestAppContext)
     );
 }
 
-/// In the narrowest card and the longer Ukrainian labels, the kinds, the
-/// field's buttons and a replace caption naming a long typed text all stay
-/// inside the card.
+/// In the narrowest card and the longer Ukrainian labels, every kind this
+/// platform offers, the field's buttons and a replace caption naming a long
+/// typed value all stay inside the card, and the shortcut field keeps room
+/// for a chord.
 #[gpui::test]
 fn the_own_actions_fit_the_narrowest_card_in_ukrainian(cx: &mut TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (_, cx) = draw_device_panel(cx);
     rust_i18n::set_locale("uk");
     click(cx, "ring-more-actions-header");
-    click(cx, "ring-kind-text");
+    // Text where the platform types text, otherwise a command: either takes
+    // a long value to name in the replace caption.
+    let long = if OwnKind::offered().contains(&OwnKind::Text) {
+        OwnKind::Text
+    } else {
+        OwnKind::Command
+    };
+    click(cx, long.selector());
     type_into(
         cx,
-        "ring-text-input",
+        long.input_selector(),
         "Дякую за лист, відповім детальніше трохи пізніше сьогодні ввечері",
     );
     click(cx, "ring-commit-own");
-    click(cx, "ring-kind-shortcut");
+    click(cx, OwnKind::Shortcut.selector());
     cx.simulate_resize(size(px(300.), px(1600.)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
     let card = cx
         .debug_bounds("ring-slot-editor")
         .expect("the card renders");
-    for selector in [
-        "ring-kind-shortcut",
-        "ring-kind-open",
-        "ring-kind-text",
-        "ring-kind-command",
+    let kinds = OwnKind::offered().iter().map(|kind| kind.selector());
+    for selector in kinds.chain([
         "ring-record-shortcut",
         "ring-commit-own",
         "ring-own-replaces",
-    ] {
+    ]) {
         let bounds = cx.debug_bounds(selector).expect(selector);
         assert!(
             bounds.left() >= card.left() && bounds.right() <= card.right(),
             "{selector} {bounds:?} must stay inside the card {card:?}"
         );
     }
+    let field = cx
+        .debug_bounds(OwnKind::Shortcut.input_selector())
+        .expect("the shortcut field renders");
+    assert!(
+        field.size.width >= px(110.),
+        "the shortcut field {field:?} must keep room for a chord"
+    );
     rust_i18n::set_locale("en");
 }

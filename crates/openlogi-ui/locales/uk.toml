@@ -837,7 +837,6 @@ items = "Елементи"
 search_actions = "Пошук дій"
 no_matching_actions = "Немає дій з такою назвою"
 more_actions = "Додаткові дії"
-shortcut_hint = "Напр. %{example}"
 path_hint = "Напр. %{example}"
 item_of = "%{number} з %{count}"
 type_text_example = "Напр. Дякую!"
@@ -858,6 +857,7 @@ hint_text = "Друкує цей текст там, де стоїть курсо
 hint_applescript = "Запускає цей AppleScript."
 hint_command = "Запускає цю команду у фоні."
 replaces = "Замінить «%{name}»."
+saved = "Збережено"
 
 [keyboard]
 disabled_keys = "Вимкнені клавіші"
