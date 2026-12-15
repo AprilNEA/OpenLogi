@@ -65,7 +65,7 @@ impl PowerUserKind {
 
 pub(crate) fn text_editor_placeholder(kind: PowerUserKind) -> gpui::SharedString {
     match kind {
-        PowerUserKind::CustomShortcut => tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"),
+        PowerUserKind::CustomShortcut => crate::features::binding_editor::shortcut_placeholder(),
         PowerUserKind::OpenApplication => tr!("action_ring.application_folder_path_or_url"),
         PowerUserKind::TypeText => tr!("actions.type_text_placeholder"),
         PowerUserKind::RunAppleScript => "display dialog \"Hello\"".into(),
@@ -76,8 +76,8 @@ pub(crate) fn text_editor_placeholder(kind: PowerUserKind) -> gpui::SharedString
 
 pub(crate) fn text_editor_seed(action: Option<&Action>, kind: PowerUserKind) -> String {
     match (action, kind) {
-        (Some(Action::CustomShortcut(combo)), PowerUserKind::CustomShortcut) => {
-            combo.rendered_label()
+        (Some(Action::CustomShortcut(shortcut)), PowerUserKind::CustomShortcut) => {
+            shortcut.combo().rendered_label()
         }
         (Some(Action::TypeText(text)), PowerUserKind::TypeText)
         | (Some(Action::RunAppleScript(text)), PowerUserKind::RunAppleScript)
@@ -307,6 +307,8 @@ fn editor_action_row(target: KeyTarget, view: &Entity<FunctionRowView>) -> impl 
                     } = outcome
                     {
                         AppState::apply(cx, |state| {
+                            let action = action
+                                .keeping_shortcut_name(bound_action(state, &committed).as_ref());
                             commit_key_action(state, &committed, Some(action))
                         });
                     }
@@ -528,7 +530,7 @@ mod tests {
     fn custom_shortcut_seed_parses_back_to_the_bound_chord() {
         let combo: KeyCombo = "Win+Shift+S".parse().expect("a valid chord");
         let seed = text_editor_seed(
-            Some(&Action::CustomShortcut(combo.clone())),
+            Some(&Action::CustomShortcut(combo.clone().into())),
             PowerUserKind::CustomShortcut,
         );
         assert_eq!(seed.parse::<KeyCombo>(), Ok(combo));

@@ -50,7 +50,7 @@ fn parse_action(s: &str) -> Result<Action, String> {
     if let Some(shortcut) = s.strip_prefix("CustomShortcut:") {
         return shortcut
             .parse::<KeyCombo>()
-            .map(Action::CustomShortcut)
+            .map(|combo| Action::CustomShortcut(combo.into()))
             .map_err(|error| error.to_string());
     }
 

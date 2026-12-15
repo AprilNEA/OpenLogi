@@ -19,7 +19,7 @@ use openlogi_agent_core::event_monitor::SharedEventMonitor;
 use openlogi_agent_core::observable::ObservableState;
 use openlogi_agent_core::orchestrator::{self, Orchestrator, SharedHandles};
 use openlogi_agent_core::runtime::ActionDispatcher;
-use openlogi_core::binding::ActionRingSlot;
+use openlogi_core::binding::ActionRingPath;
 use openlogi_core::config::{ConfigFile, ConfigRevision, Lighting};
 use openlogi_core::device::DeviceInventory;
 use openlogi_hid::{
@@ -30,11 +30,11 @@ use openlogi_hid::{
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
-    ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot, AgentStatus,
-    BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
-    FlowPairingCommandError, Generation, Identity, LockKeyObservation, MonitorEvent,
-    NoticeObservation, Observation, PROTOCOL_VERSION, PairingCommandError, PairingFailure,
-    PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
+    ActionFeedbackObservation, ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot,
+    AgentStatus, BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
+    FlowPairingCommandError, Generation, GestureHintObservation, Identity, LockKeyObservation,
+    MonitorEvent, NoticeObservation, Observation, PROTOCOL_VERSION, PairingCommandError,
+    PairingFailure, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
 };
 use succession::Compat;
 
@@ -472,6 +472,18 @@ impl Agent for AgentServer {
         self.observable.lock_keys().observe(since).await
     }
 
+    async fn observe_action_feedback(
+        self,
+        _: Context,
+        since: Generation,
+    ) -> ActionFeedbackObservation {
+        self.observable.action_feedback().observe(since).await
+    }
+
+    async fn observe_gesture_hint(self, _: Context, since: Generation) -> GestureHintObservation {
+        self.observable.gesture_hint().observe(since).await
+    }
+
     async fn next_pairing(self, _: Context) -> Option<PairingUpdate> {
         self.pairing.next_update().await
     }
@@ -539,9 +551,9 @@ impl Agent for AgentServer {
         self,
         _: Context,
         session_id: u64,
-        slot: ActionRingSlot,
+        path: ActionRingPath,
     ) -> Result<(), ActionRingCommandError> {
-        if let Some(hover) = self.action_ring.hover(session_id, slot)? {
+        if let Some(hover) = self.action_ring.hover(session_id, path)? {
             self.ring_haptics
                 .play(hover.haptic_route, HapticWaveform::SubtleCollision, "hover");
         }
@@ -552,9 +564,9 @@ impl Agent for AgentServer {
         self,
         _: Context,
         session_id: u64,
-        slot: ActionRingSlot,
+        path: ActionRingPath,
     ) -> Result<(), ActionRingCommandError> {
-        let activation = self.action_ring.activate(session_id, slot)?;
+        let activation = self.action_ring.activate(session_id, &path)?;
         run_ring_activation(&self.dispatcher, &self.ring_haptics, session_id, activation);
         Ok(())
     }

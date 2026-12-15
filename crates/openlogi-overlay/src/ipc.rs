@@ -15,11 +15,11 @@ use std::{
 };
 
 use openlogi_core::action_ring::DISPLAY_LIFETIME;
-use openlogi_core::binding::ActionRingSlot;
+use openlogi_core::binding::ActionRingPath;
 use openlogi_ipc::client::{self, ConnectError, Observer, Stamped};
 use openlogi_ipc::{
-    ActionRingInvocation, AgentClient, BacklightObservation, ClientKind, LockKeyObservation,
-    NoticeObservation, RingObservation,
+    ActionFeedbackObservation, ActionRingInvocation, AgentClient, BacklightObservation, ClientKind,
+    GestureHintObservation, LockKeyObservation, NoticeObservation, RingObservation,
 };
 use succession::Standing;
 use tarpc::context;
@@ -28,16 +28,17 @@ use tracing::{debug, info, warn};
 
 use crate::session::allegiance;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OverlayCommand {
-    /// The pointer moved onto `slot`, or off every slot when `None`.
+    /// The pointer moved onto the item at `path`, or off every item when
+    /// `None`.
     Hover {
         session_id: u64,
-        slot: Option<ActionRingSlot>,
+        path: Option<ActionRingPath>,
     },
     Activate {
         session_id: u64,
-        slot: ActionRingSlot,
+        path: ActionRingPath,
     },
     Cancel {
         session_id: u64,
@@ -45,7 +46,7 @@ pub(crate) enum OverlayCommand {
 }
 
 impl OverlayCommand {
-    pub(crate) const fn is_terminal(self) -> bool {
+    pub(crate) const fn is_terminal(&self) -> bool {
         matches!(self, Self::Activate { .. } | Self::Cancel { .. })
     }
 }
@@ -64,6 +65,12 @@ pub(crate) struct Handle {
     /// The lock-key change the agent says should be showing, each time that
     /// changes. `None` is no indicator, which is also how one ends.
     pub(crate) lock_keys: mpsc::UnboundedReceiver<LockKeyObservation>,
+    /// The action the agent says should be showing at the pointer, each time
+    /// that changes. `None` is no indicator, which is also how one ends.
+    pub(crate) action_feedback: mpsc::UnboundedReceiver<ActionFeedbackObservation>,
+    /// The gestures the agent says should be showing around the pointer,
+    /// each time that changes. `None` is no hint, which is also how one ends.
+    pub(crate) gesture_hint: mpsc::UnboundedReceiver<GestureHintObservation>,
     /// Where the view reports hover, activation, and cancellation.
     pub(crate) commands: mpsc::UnboundedSender<OverlayCommand>,
 }
@@ -75,6 +82,8 @@ pub(crate) fn spawn() -> Handle {
     let (backlight_tx, backlights) = mpsc::unbounded_channel();
     let (notice_tx, notices) = mpsc::unbounded_channel();
     let (lock_key_tx, lock_keys) = mpsc::unbounded_channel();
+    let (action_feedback_tx, action_feedback) = mpsc::unbounded_channel();
+    let (gesture_hint_tx, gesture_hint) = mpsc::unbounded_channel();
     let (commands, mut command_rx) = mpsc::unbounded_channel();
     let started = openlogi_core::worker::spawn("openlogi-overlay-ipc", move |runtime| {
         runtime.block_on(async {
@@ -83,6 +92,8 @@ pub(crate) fn spawn() -> Handle {
             let backlight_link = link.clone();
             let notice_link = link.clone();
             let lock_key_link = link.clone();
+            let action_feedback_link = link.clone();
+            let gesture_hint_link = link.clone();
             tokio::join!(
                 drive_connection(connect, link_tx, disconnect_rx, |because| stand_down(
                     because
@@ -99,6 +110,12 @@ pub(crate) fn spawn() -> Handle {
                 observe(lock_key_link, LOCK_KEYS, |observed| lock_key_tx
                     .send(observed)
                     .is_ok()),
+                observe(action_feedback_link, ACTION_FEEDBACK, |observed| {
+                    action_feedback_tx.send(observed).is_ok()
+                }),
+                observe(gesture_hint_link, GESTURE_HINT, |observed| {
+                    gesture_hint_tx.send(observed).is_ok()
+                }),
                 send_commands(link, &mut command_rx),
             );
         });
@@ -111,6 +128,8 @@ pub(crate) fn spawn() -> Handle {
         backlights,
         notices,
         lock_keys,
+        action_feedback,
+        gesture_hint,
         commands,
     }
 }
@@ -156,6 +175,40 @@ const LOCK_KEYS: Cell<LockKeyObservation> = Cell {
     what: "lock-key",
     lost: Some(no_lock_key),
 };
+
+/// The action indicator, which the agent hides when its time is up.
+const ACTION_FEEDBACK: Cell<ActionFeedbackObservation> = Cell {
+    open: Observer::action_feedback,
+    what: "action indicator",
+    lost: Some(no_action_feedback),
+};
+
+/// The gesture hint, which the agent hides when the hold ends.
+const GESTURE_HINT: Cell<GestureHintObservation> = Cell {
+    open: Observer::gesture_hint,
+    what: "gesture hint",
+    lost: Some(no_gesture_hint),
+};
+
+/// The observation that closes the gesture hint of an agent that is gone.
+/// The window reads only `shown`.
+const fn no_gesture_hint() -> GestureHintObservation {
+    GestureHintObservation {
+        generation: 0,
+        shown: None,
+        language: None,
+    }
+}
+
+/// The observation that closes the action indicator of an agent that is gone.
+/// The window reads only `shown`.
+const fn no_action_feedback() -> ActionFeedbackObservation {
+    ActionFeedbackObservation {
+        generation: 0,
+        shown: None,
+        language: None,
+    }
+}
 
 /// The observation that closes the indicator when the agent that was driving
 /// it is gone. The generation is meaningless to the window, which only reads
@@ -456,17 +509,14 @@ async fn observe<T: Stamped>(
 /// hover when the hovered slot changes, so swallowing the new ring's first
 /// hover loses it for as long as the pointer stays where it is.
 fn coalesce_command(current: OverlayCommand, next: OverlayCommand) -> OverlayCommand {
-    match (next, current) {
-        (
-            OverlayCommand::Hover { session_id, .. },
-            OverlayCommand::Activate {
-                session_id: closing,
-                ..
-            }
-            | OverlayCommand::Cancel {
-                session_id: closing,
-            },
-        ) if session_id == closing => current,
+    let closing = match &current {
+        OverlayCommand::Activate { session_id, .. } | OverlayCommand::Cancel { session_id } => {
+            Some(*session_id)
+        }
+        OverlayCommand::Hover { .. } => None,
+    };
+    match &next {
+        OverlayCommand::Hover { session_id, .. } if Some(*session_id) == closing => current,
         _ => next,
     }
 }
@@ -478,17 +528,17 @@ async fn send_command(client: &AgentClient, command: OverlayCommand) -> bool {
     match command {
         OverlayCommand::Hover {
             session_id,
-            slot: Some(slot),
+            path: Some(path),
         } => client
-            .action_ring_hover(ctx, session_id, slot)
+            .action_ring_hover(ctx, session_id, path)
             .await
             .is_ok(),
         OverlayCommand::Hover {
             session_id,
-            slot: None,
+            path: None,
         } => client.action_ring_unhover(ctx, session_id).await.is_ok(),
-        OverlayCommand::Activate { session_id, slot } => client
-            .action_ring_activate(ctx, session_id, slot)
+        OverlayCommand::Activate { session_id, path } => client
+            .action_ring_activate(ctx, session_id, path)
             .await
             .is_ok(),
         OverlayCommand::Cancel { session_id } => {
@@ -526,27 +576,34 @@ async fn send_commands_with<C>(
         while let Ok(next) = rx.try_recv() {
             command = coalesce_command(command, next);
         }
-        let mut deadline = command_deadline(command);
+        let mut deadline = command_deadline(&command);
         loop {
             while let Ok(next) = rx.try_recv() {
-                (command, deadline) = merge_pending(command, deadline, next);
+                (command, deadline) = merge_pending(&command, deadline, next);
             }
-            let (conn_id, active) =
-                match await_command_attempt(rx, command, deadline, acquire_client(failed_id)).await
-                {
-                    CommandAttempt::Completed(Some(connected)) => {
-                        failed_id = None;
-                        connected
-                    }
-                    CommandAttempt::Completed(None) | CommandAttempt::Closed => return,
-                    CommandAttempt::Superseded(next, next_deadline) => {
-                        command = next;
-                        deadline = next_deadline;
-                        continue;
-                    }
-                    CommandAttempt::Expired => break,
-                };
-            match await_command_attempt(rx, command, deadline, send(&active, command)).await {
+            let (conn_id, active) = match await_command_attempt(
+                rx,
+                &command,
+                deadline,
+                acquire_client(failed_id),
+            )
+            .await
+            {
+                CommandAttempt::Completed(Some(connected)) => {
+                    failed_id = None;
+                    connected
+                }
+                CommandAttempt::Completed(None) | CommandAttempt::Closed => return,
+                CommandAttempt::Superseded(next, next_deadline) => {
+                    command = next;
+                    deadline = next_deadline;
+                    continue;
+                }
+                CommandAttempt::Expired => break,
+            };
+            match await_command_attempt(rx, &command, deadline, send(&active, command.clone()))
+                .await
+            {
                 CommandAttempt::Completed(false) => {
                     on_failed(conn_id);
                     failed_id = Some(conn_id);
@@ -578,7 +635,7 @@ enum CommandAttempt<T> {
 
 async fn await_command_attempt<T>(
     rx: &mut mpsc::UnboundedReceiver<OverlayCommand>,
-    command: OverlayCommand,
+    command: &OverlayCommand,
     deadline: Option<Instant>,
     attempt: impl Future<Output = T>,
 ) -> CommandAttempt<T> {
@@ -592,9 +649,9 @@ async fn await_command_attempt<T>(
                 };
                 let mut pending = merge_pending(command, deadline, next);
                 while let Ok(next) = rx.try_recv() {
-                    pending = merge_pending(pending.0, pending.1, next);
+                    pending = merge_pending(&pending.0, pending.1, next);
                 }
-                if pending.0 != command {
+                if pending.0 != *command {
                     return CommandAttempt::Superseded(pending.0, pending.1);
                 }
             }
@@ -611,22 +668,22 @@ async fn deadline_elapsed(deadline: Option<Instant>) {
     }
 }
 
-fn command_deadline(command: OverlayCommand) -> Option<Instant> {
+fn command_deadline(command: &OverlayCommand) -> Option<Instant> {
     command
         .is_terminal()
         .then(|| Instant::now() + DISPLAY_LIFETIME)
 }
 
 fn merge_pending(
-    command: OverlayCommand,
+    command: &OverlayCommand,
     deadline: Option<Instant>,
     next: OverlayCommand,
 ) -> (OverlayCommand, Option<Instant>) {
-    let pending = coalesce_command(command, next);
-    let deadline = if pending == command {
+    let pending = coalesce_command(command.clone(), next);
+    let deadline = if pending == *command {
         deadline
     } else {
-        command_deadline(pending)
+        command_deadline(&pending)
     };
     (pending, deadline)
 }
@@ -642,9 +699,9 @@ async fn wait_for_retry(
     tokio::select! {
         () = tokio::time::sleep(Duration::from_millis(100)) => Some((command, deadline)),
         next = rx.recv() => {
-            let mut pending = merge_pending(command, deadline, next?);
+            let mut pending = merge_pending(&command, deadline, next?);
             while let Ok(next) = rx.try_recv() {
-                pending = merge_pending(pending.0, pending.1, next);
+                pending = merge_pending(&pending.0, pending.1, next);
             }
             Some(pending)
         }
