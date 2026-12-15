@@ -675,4 +675,57 @@ mod tests {
             GamingPress::Dispatch(ButtonId::Back)
         );
     }
+
+    /// A macro bound in `config.toml` reaches the effective bindings, on a
+    /// button and on a main-wheel direction, in the default profile and in an
+    /// app's, and survives a save.
+    #[test]
+    fn macros_and_wheel_directions_load_from_config() {
+        let text = r#"schema_version = 9
+[devices.mouse.bindings]
+Back = { Macro = "tap 4\nwait 100\ntap Right x4 delay=50" }
+WheelScrollUp = { Macro = "tap PageUp" }
+
+[devices.mouse.per_app_bindings."com.example.game"]
+WheelScrollUp = { Macro = "tap 1 hold=60" }
+"#;
+        let config: Config = toml::from_str(text).expect("the config parses");
+        let saved = toml::to_string(&config).expect("the config serializes");
+        let config: Config = toml::from_str(&saved).expect("the saved config parses");
+
+        let action = |app, button| {
+            button_bindings_for(&config, Some("mouse"), app, None)
+                .get(&button)
+                .map(Binding::click_action)
+        };
+        let Some(Action::Macro(back)) = action(None, ButtonId::Back) else {
+            panic!("Back runs a macro");
+        };
+        assert_eq!(back.timeline().edges().len(), 10);
+        assert_eq!(
+            action(None, ButtonId::WheelScrollUp),
+            Some(Action::Macro("tap PageUp".parse().unwrap()))
+        );
+        assert_eq!(
+            action(Some("com.example.game"), ButtonId::WheelScrollUp),
+            Some(Action::Macro("tap 1 hold=60".parse().unwrap()))
+        );
+        assert_eq!(
+            action(Some("com.example.game"), ButtonId::WheelScrollDown),
+            None,
+            "an unbound direction has no binding, so the wheel scrolls"
+        );
+    }
+
+    /// A macro that does not parse fails the load, like any other action
+    /// whose payload is invalid, so a broken macro never becomes a binding.
+    /// `Binding` is untagged, so the error cannot carry the macro's own
+    /// line and column.
+    #[test]
+    fn an_invalid_macro_in_config_is_a_load_error() {
+        toml::from_str::<Config>(
+            "schema_version = 9\n[devices.mouse.bindings]\nBack = { Macro = \"tap 4\\ntap Rihgt\" }\n",
+        )
+        .expect_err("an invalid macro is rejected");
+    }
 }

@@ -1203,6 +1203,99 @@ fn home_transport_icon_paints_in_its_transport_color(cx: &mut gpui::TestAppConte
     }
 }
 
+/// At 125% scale in the main window's minimum size, every action in the Home
+/// header is inside the window and the last one still takes a click.
+#[gpui::test]
+fn home_header_actions_remain_reachable_at_125_percent(cx: &mut gpui::TestAppContext) {
+    use gpui::{AppContext as _, Modifiers, VisualTestContext, px};
+    use gpui_kit::component::Root;
+    use openlogi_core::config::UiScale;
+
+    use super::AppView;
+    use crate::services::{assets::AssetResolver, i18n::LOCALE_LOCK};
+    use crate::state::tests::direct_inventory;
+    use crate::state::{AgentLink, AppState, Sources};
+    use crate::ui::theme;
+    use crate::windows::WindowRegistry;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    cx.update(theme::register_builtin_themes);
+    cx.update(|cx| {
+        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let resolver = AssetResolver::new();
+        let mut config = openlogi_core::config::Config::ephemeral();
+        config.app_settings.ui_scale = UiScale::ExtraLarge;
+        let inventories = [direct_inventory([0xa3, 0x93, 0xca, 1])];
+        let state = cx.new(|_| {
+            let mut state = AppState::new(Sources {
+                inventories: &inventories,
+                ..Sources::in_memory(config, &resolver, commands)
+            });
+            let _ = state.set_agent_link(AgentLink::Ready(status_with(
+                openlogi_ipc::SecureInput::Off,
+            )));
+            state
+        });
+        AppState::set_global(state, cx);
+    });
+    let handle = cx.open_window(crate::windows::main_window::MIN_SIZE, |window, cx| {
+        let view = cx.new(|cx| AppView::new(window, cx));
+        Root::new(view, window, cx)
+    });
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.update(|window, cx| {
+        theme::apply_scale(window, UiScale::ExtraLarge);
+        window.draw(cx).clear(cx);
+    });
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    let viewport = visual.update(|window, _| window.viewport_size());
+
+    let actions = [
+        "home-flow",
+        "home-macros",
+        "home-settings",
+        "header-add-device",
+    ];
+    // Where the header's own content has to end: on Windows the caption
+    // buttons are drawn over its right-hand end.
+    let right_edge = if crate::windows::CAPTION_IN_HEADER {
+        viewport.width - crate::ui::caption::CONTROLS_W
+    } else {
+        viewport.width
+    };
+    for action in actions {
+        let bounds = visual
+            .debug_bounds(action)
+            .unwrap_or_else(|| panic!("`{action}` is drawn"));
+        assert!(
+            bounds.left() >= px(0.)
+                && bounds.right() <= right_edge
+                && bounds.top() >= px(0.)
+                && bounds.bottom() <= viewport.height,
+            "`{action}` at {bounds:?} does not fit before {right_edge:?} in the {viewport:?} window"
+        );
+    }
+    // No two actions share space: each starts where the one before ended.
+    for pair in actions.windows(2) {
+        let before = visual.debug_bounds(pair[0]).unwrap();
+        let after = visual.debug_bounds(pair[1]).unwrap();
+        assert!(
+            before.right() <= after.left(),
+            "`{}` overlaps `{}`",
+            pair[0],
+            pair[1]
+        );
+    }
+
+    let last = visual.debug_bounds("header-add-device").unwrap();
+    visual.simulate_click(last.center(), Modifiers::none());
+    visual.run_until_parked();
+    let opened = visual.update(|_, cx| cx.default_global::<WindowRegistry>().add_device.is_some());
+    assert!(opened, "the last header action opens Add Device");
+}
+
 /// Every Home grid card takes one column's width, so a short last row lines
 /// up under the rows above instead of stretching its cards.
 #[gpui::test]

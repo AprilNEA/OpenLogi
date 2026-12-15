@@ -13,12 +13,14 @@ use gpui_kit::component::{
 };
 use openlogi_core::binding::{Action, ApplicationTarget, Category, GestureDirection};
 
+pub(crate) use self::macro_editor::MacroEditor;
 pub(crate) use self::shortcut_recorder::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{MenuRow, control_input};
 use crate::ui::section::section_label;
 use crate::ui::theme::{ACCENT_BLUE, Palette, Typography as _};
 
+mod macro_editor;
 mod shortcut_recorder;
 
 /// Height cap shared by compact inspector and editor lists.
@@ -118,7 +120,9 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         | Action::HoldShortcut(_)
         | Action::TapKeyHoldingModifiers(_)
         | Action::HoldModifier(_)
-        | Action::TypeText(_) => "action-icons/keyboard.svg",
+        | Action::TypeText(_)
+        | Action::Macro(_)
+        | Action::SavedMacro(_) => "action-icons/keyboard.svg",
         Action::RunAppleScript(_) | Action::RunShellCommand(_) => "action-icons/terminal.svg",
     }
 }
@@ -128,7 +132,19 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
 pub(crate) struct ActionOffer<'a> {
     pub extra: &'a [Action],
     pub hidden: &'a [Action],
+    /// Names of the saved macros, listed in a section of their own ahead of
+    /// the catalog.
+    pub saved_macros: &'a [String],
 }
+
+/// The names in the macro library, for [`ActionOffer::saved_macros`].
+pub(crate) fn saved_macro_names(cx: &gpui::App) -> Vec<String> {
+    crate::state::AppState::try_read(cx).map_or_default(crate::state::AppState::saved_macro_names)
+}
+
+/// Offset that keeps saved-macro row ids clear of the catalog's, which count
+/// up from zero.
+const SAVED_MACRO_ROW_BASE: usize = 1 << 20;
 
 pub(crate) fn action_rows_with(
     id_prefix: &'static str,
@@ -141,6 +157,32 @@ pub(crate) fn action_rows_with(
     let query = query.trim().to_lowercase();
     let mut catalog_index = 0usize;
     let mut sections = Vec::new();
+    let saved_label = tr!("macros.saved_heading");
+    let saved_matches = saved_label.to_lowercase().contains(&query);
+    let saved: Vec<(usize, Action)> = offer
+        .saved_macros
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| {
+            query.is_empty() || saved_matches || name.to_lowercase().contains(&query)
+        })
+        .map(|(index, name)| {
+            (
+                SAVED_MACRO_ROW_BASE + index,
+                Action::SavedMacro(name.clone()),
+            )
+        })
+        .collect();
+    if !saved.is_empty() {
+        sections.push(action_section(
+            id_prefix,
+            saved_label,
+            saved,
+            current,
+            on_pick,
+            pal,
+        ));
+    }
     for (category, mut actions) in grouped_catalog() {
         actions.extend(
             offer
@@ -173,51 +215,69 @@ pub(crate) fn action_rows_with(
         if actions.is_empty() {
             continue;
         }
-        sections.push(
-            v_flex()
-                .child(editor_section(category_label.into_owned(), pal))
-                .children(actions.into_iter().map(|(action_key, action)| {
-                    let selected = current == Some(&action);
-                    let label = localized_action_label(&action);
-                    let accessible_label = label.clone();
-                    let icon_path = action_icon_path(&action);
-                    let on_pick = on_pick.clone();
-                    MenuRow::new((id_prefix, action_key))
-                        .debug_selector(|| format!("{id_prefix}-{action:?}"))
-                        .selected(selected)
-                        .role(Role::MenuItem)
-                        .aria_label(accessible_label)
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    svg()
-                                        .path(icon_path)
-                                        .size_4()
-                                        .flex_none()
-                                        .text_color(pal.text_muted),
-                                )
-                                .child(div().child(label)),
-                        )
-                        .when(selected, |row| {
-                            row.child(
-                                div()
-                                    .debug_selector(|| format!("{id_prefix}-{action:?}-check"))
-                                    .flex_none()
-                                    .size_3()
-                                    .child(
-                                        Icon::new(IconName::Check)
-                                            .size_3()
-                                            .text_color(rgb(ACCENT_BLUE)),
-                                    ),
-                            )
-                        })
-                        .on_click(move |_event, window, cx| (on_pick)(action.clone(), window, cx))
-                })),
-        );
+        sections.push(action_section(
+            id_prefix,
+            category_label.into_owned(),
+            actions,
+            current,
+            on_pick,
+            pal,
+        ));
     }
     sections
+}
+
+/// One headed group of pickable action rows; each action comes with the key
+/// that identifies its row.
+fn action_section(
+    id_prefix: &'static str,
+    heading: impl Into<gpui::SharedString>,
+    actions: Vec<(usize, Action)>,
+    current: Option<&Action>,
+    on_pick: &PickFn,
+    pal: Palette,
+) -> gpui::Div {
+    v_flex()
+        .child(editor_section(heading, pal))
+        .children(actions.into_iter().map(|(action_key, action)| {
+            let selected = current == Some(&action);
+            let label = localized_action_label(&action);
+            let accessible_label = label.clone();
+            let icon_path = action_icon_path(&action);
+            let on_pick = on_pick.clone();
+            MenuRow::new((id_prefix, action_key))
+                .debug_selector(|| format!("{id_prefix}-{action:?}"))
+                .selected(selected)
+                .role(Role::MenuItem)
+                .aria_label(accessible_label)
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            svg()
+                                .path(icon_path)
+                                .size_4()
+                                .flex_none()
+                                .text_color(pal.text_muted),
+                        )
+                        .child(div().child(label)),
+                )
+                .when(selected, |row| {
+                    row.child(
+                        div()
+                            .debug_selector(|| format!("{id_prefix}-{action:?}-check"))
+                            .flex_none()
+                            .size_3()
+                            .child(
+                                Icon::new(IconName::Check)
+                                    .size_3()
+                                    .text_color(rgb(ACCENT_BLUE)),
+                            ),
+                    )
+                })
+                .on_click(move |_event, window, cx| (on_pick)(action.clone(), window, cx))
+        }))
 }
 
 /// Shared card surface for compact binding panels and menus.
@@ -428,6 +488,7 @@ mod tests {
             Action::RunShellCommand(String::new()),
             Action::RunAppleScript(String::new()),
             Action::Workflow(Vec::new()),
+            Action::Macro("tap A".parse().expect("tap A is a valid macro")),
             Action::OpenApplication(
                 ApplicationTarget::new("/usr/bin/true", "true").expect("non-empty path"),
             ),

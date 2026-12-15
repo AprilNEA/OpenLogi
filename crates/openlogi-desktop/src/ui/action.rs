@@ -35,6 +35,14 @@ pub(crate) fn localized_action_label(action: &Action) -> SharedString {
         Action::Workflow(steps) => {
             tr!("actions.workflow_step_count_plural", count => steps.len().to_string())
         }
+        Action::Macro(key_macro) => match key_macro.title() {
+            Some(title) => tr!("actions.macro_named", name => title.to_string()),
+            None => tr!(
+                "actions.macro_step_count",
+                count => key_macro.step_count().to_string()
+            ),
+        },
+        Action::SavedMacro(name) => tr!("actions.macro_named", name => name.clone()),
         Action::OpenApplication(target) => {
             tr!("actions.open_named_target", name => target.display_name())
         }

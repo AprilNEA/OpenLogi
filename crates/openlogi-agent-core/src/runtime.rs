@@ -867,6 +867,9 @@ impl ActionRuntime {
     /// Reject new button input, emit terminal cancellation, and join the worker.
     pub fn shutdown(&mut self) {
         let _ = self.buttons.shutdown();
+        // After the dispatcher: a macro plays on its own thread and may be
+        // holding keys down.
+        openlogi_inject::stop_macros();
     }
 }
 

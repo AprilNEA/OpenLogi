@@ -1032,3 +1032,59 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
     scroll.shutdown();
     actions.shutdown();
 }
+
+/// With the smooth wheel on, the main wheel's turns reach only this session,
+/// so it runs what they are bound to, for the device that turned.
+#[tokio::test]
+async fn a_diverted_main_wheel_runs_its_bound_action_once_per_notch() {
+    use crate::runtime::ActionRequest;
+    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (ring, mut requests) = mpsc::unbounded_channel();
+    let device_access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let mut actions =
+        crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), device_access, ring)
+            .unwrap();
+    let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
+        false,
+        VerticalScrollSensitivity::default(),
+    )))
+    .unwrap();
+    let mut dispatcher = InputDispatcher::new(GestureOutputs::new(
+        actions.dispatcher(),
+        scroll.input(),
+        Arc::default(),
+    ));
+    let mut plan = plan().dispatch;
+    // Both directions, so the host's natural-scrolling setting cannot turn
+    // the test into one that posts a real scroll.
+    for button in ButtonId::WHEEL_ROTATION {
+        plan.bindings
+            .insert(button, Binding::Single(Action::ShowActionsRing));
+    }
+    let id = session_id(7);
+    let per_notch = std::num::NonZeroU8::new(15).unwrap();
+    let mut turn = |delta| {
+        dispatcher.dispatch(&id, &plan, CapturedInput::MainWheel { delta, per_notch });
+        std::iter::from_fn(|| requests.try_recv().ok()).collect::<Vec<_>>()
+    };
+
+    let fired = ActionRequest::ShowActionsRing {
+        device_key: Some("mouse-a".into()),
+    };
+    for _ in 0..14 {
+        assert_eq!(turn(1), []);
+    }
+    assert_eq!(turn(1), std::slice::from_ref(&fired));
+    assert_eq!(turn(-30), [fired.clone(), fired]);
+
+    scroll.shutdown();
+    actions.shutdown();
+}

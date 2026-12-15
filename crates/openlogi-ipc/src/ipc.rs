@@ -194,6 +194,11 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
+///      `Action::Macro` appended after them — a timed keyboard macro, sent
+///      as its source text. `ButtonId::{WheelScrollUp, WheelScrollDown}`
+///      appended — one notch of the main wheel as a bindable control.
+///      `Action::SavedMacro` appended after `Action::Macro` — a macro from
+///      the config's `[macros]` library, sent as its name.
 pub const PROTOCOL_VERSION: u32 = 46;
 
 /// Environment variable through which the agent hands a supervised helper the

@@ -44,7 +44,7 @@ impl Recording {
 /// Whether GPUI names `key` by a single character that has no case: a digit
 /// or a symbol. GPUI keeps Shift for letters and for named keys such as
 /// `tab` or `pageup`.
-fn is_symbol(key: &str) -> bool {
+pub(super) fn is_symbol(key: &str) -> bool {
     let mut characters = key.chars();
     matches!(
         (characters.next(), characters.next()),

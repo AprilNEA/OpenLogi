@@ -7,12 +7,12 @@
 //! on macOS, uinput/D-Bus on Linux, SendInput on Windows.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::sync::{LazyLock, Mutex, PoisonError};
 
-use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, MouseButton};
+use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, KeyMacro, MouseButton};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use openlogi_core::binding::{KeyboardUsage, Modifiers};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -22,7 +22,7 @@ use openlogi_core::scroll::ScrollDelta;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{VirtualKeyboard, is_virtual_keyboard_product, zoom_gesture_engaged};
+pub use macos::{VirtualKeyboard, is_virtual_keyboard_product};
 
 #[cfg(any(target_os = "macos", test))]
 mod space_switch;
@@ -32,6 +32,9 @@ mod linux;
 
 #[cfg(target_os = "windows")]
 mod windows;
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod key_macro;
 
 #[cfg(target_os = "linux")]
 use linux as platform;
@@ -340,8 +343,8 @@ fn parse_shortcut(text: &str) -> KeyCombo {
         .unwrap_or_else(|error| unreachable!("hardcoded shortcut table entry {text:?}: {error}"))
 }
 
-/// Run a script off the caller's thread: a shell command, an AppleScript or a
-/// workflow can take seconds, and the caller is the input hook.
+/// Run a script off the caller's thread: a shell command, an AppleScript, a
+/// workflow or a macro can take seconds, and the caller is the input hook.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn dispatch_script(script: Script<'_>) {
     match script {
@@ -357,6 +360,8 @@ fn dispatch_script(script: Script<'_>) {
             let steps = steps.to_vec();
             std::thread::spawn(move || run_workflow(&steps));
         }
+        Script::Macro(key_macro) => key_macro::play(key_macro),
+        Script::SavedMacro(name) => key_macro::play_saved(name),
     }
 }
 
@@ -506,6 +511,45 @@ pub enum DesktopSwitch {
     /// Space shortcut for the Dock's own slide, or posts swipe frames when
     /// that shortcut is off. Elsewhere this switches like [`Self::Instant`].
     Animated,
+}
+
+/// Replace the saved macros that later [`Action::SavedMacro`] actions play.
+/// The library is empty until a host calls this; a macro already playing
+/// finishes as it started.
+pub fn set_macro_library(library: BTreeMap<String, KeyMacro>) {
+    cfg_select! {
+        any(target_os = "linux", target_os = "macos", target_os = "windows") => {
+            key_macro::set_library(library);
+        }
+        _ => {
+            let _ = library;
+        }
+    }
+}
+
+/// End the macro in progress, releasing the keys it holds, and play no macro
+/// from here on. A host calls this before it ends the process; it returns
+/// once the keys are released.
+pub fn stop_macros() {
+    cfg_select! {
+        any(target_os = "linux", target_os = "macos", target_os = "windows") => {
+            key_macro::stop();
+        }
+        _ => {}
+    }
+}
+
+/// Get the platform's key output ready, so the first key posted after this
+/// returns is not held up. Only Linux has anything to wait for: creating its
+/// virtual input device and letting the desktop pick it up.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn prepare_key_output() {
+    cfg_select! {
+        target_os = "linux" => {
+            linux::prepare_key_output();
+        }
+        _ => {}
+    }
 }
 
 /// Choose how later [`Action::PreviousDesktop`] and [`Action::NextDesktop`]
@@ -1005,6 +1049,22 @@ pub fn natural_scrolling() -> bool {
     cfg_select! {
         target_os = "macos" => {
             objc2::rc::autoreleasepool(|_| macos::natural_scrolling())
+        }
+        _ => {
+            false
+        }
+    }
+}
+
+/// Whether the keys held right now make a wheel turn zoom the screen: macOS
+/// Accessibility Zoom's scroll gesture is on and its modifiers are down. A
+/// caller that would do something else with the turn leaves it alone. Always
+/// `false` on Windows and Linux.
+#[must_use]
+pub fn zoom_gesture_engaged() -> bool {
+    cfg_select! {
+        target_os = "macos" => {
+            objc2::rc::autoreleasepool(|_| macos::zoom_gesture_engaged())
         }
         _ => {
             false
