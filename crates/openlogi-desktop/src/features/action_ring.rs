@@ -741,9 +741,10 @@ impl ActionRingPanel {
     ) -> (Entity<InputState>, Entity<InputState>) {
         let shortcut = slot_input(
             &mut self.shortcut_input,
-            // The example alone: the field sits beside Record and the
-            // commit button, and a chord reads as an example on its own.
-            crate::features::binding_editor::EXAMPLE_SHORTCUT.into(),
+            tr!(
+                "action_ring.shortcut_hint",
+                example => crate::features::binding_editor::EXAMPLE_SHORTCUT
+            ),
             DraftField::Shortcut,
             window,
             cx,

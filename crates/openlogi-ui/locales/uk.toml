@@ -858,6 +858,7 @@ hint_applescript = "Запускає цей AppleScript."
 hint_command = "Запускає цю команду у фоні."
 replaces = "Замінить «%{name}»."
 saved = "Збережено"
+shortcut_hint = "Напр. %{example}"
 
 [keyboard]
 disabled_keys = "Вимкнені клавіші"

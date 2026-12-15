@@ -9,7 +9,7 @@ use gpui::{
 };
 use gpui_kit::component::{
     Disableable as _, Icon, IconName, Selectable as _,
-    button::{Button, ButtonGroup, ButtonVariants as _},
+    button::{Button, ButtonGroup, ButtonVariants},
     h_flex,
     input::InputState,
     v_flex,
@@ -37,7 +37,7 @@ const COMMIT_MIN_W: f32 = 84.0;
 /// The Record button's width: room for Record or Cancel.
 const RECORD_MIN_W: f32 = 84.0;
 /// The narrowest an own-value field gets before its buttons wrap below it.
-const FIELD_MIN_W: f32 = 120.0;
+pub(super) const FIELD_MIN_W: f32 = 120.0;
 /// One icon button's side; the grid's spacer cells match it.
 const ICON_CELL: f32 = 32.0;
 
@@ -551,15 +551,15 @@ fn kind_switch(kind: OwnKind, view: &Entity<ActionRingPanel>, pal: Palette) -> B
     ButtonGroup::new("ring-own-kind")
         .outline()
         .w_full()
-        .flex_wrap()
         .children(OwnKind::offered().iter().map(|&candidate| {
             let view = view.clone();
             let id = candidate.selector();
             Button::new(id)
                 .debug_selector(move || id.into())
-                // Equal shares while the labels fit; a label never shrinks
-                // below its width, and the group wraps instead.
+                // Equal shares; a segmented control stays one row, so a
+                // label too long for the narrowest card truncates instead.
                 .flex_1()
+                .min_w_0()
                 .px_1p5()
                 .label(candidate.label())
                 .selected(kind == candidate)
@@ -882,10 +882,11 @@ fn own_action_editor(
     let replacing = current.is_some() && saved.is_none();
     let typed = input.read(cx).value();
     let ready = kind.is_new(&typed, current);
-    let unchanged = saved.is_some() && kind.normalized(&typed) == saved;
     let commit = if adding {
         tr!("common.add")
-    } else if unchanged {
+    } else if saved.is_some() && !ready {
+        // Nothing new to commit, and the item still runs its saved value,
+        // whether the field shows it or was cleared.
         tr!("action_ring.saved")
     } else if saved.is_some() {
         tr!("common.save")
@@ -912,7 +913,9 @@ fn own_action_editor(
                         .flex_1()
                         .min_w(px(FIELD_MIN_W))
                         .debug_selector(move || kind.input_selector().into())
-                        .child(control_input(input).cleanable(true)),
+                        // A chord needs every pixel of the field, and Record
+                        // already replaces it; a typed value keeps its clear.
+                        .child(control_input(input).cleanable(kind != OwnKind::Shortcut)),
                 )
                 // One group, so both buttons drop below the field together.
                 .child(
@@ -928,6 +931,9 @@ fn own_action_editor(
                                 .min_w(px(COMMIT_MIN_W))
                                 .debug_selector(|| "ring-commit-own".into())
                                 .disabled(!ready)
+                                // The section's one consequential action takes
+                                // the accent once there is something to commit.
+                                .when(ready, ButtonVariants::primary)
                                 .on_click(move |_, _, cx| {
                                     commit_view
                                         .update(cx, |panel, cx| panel.submit_own(kind, cx));

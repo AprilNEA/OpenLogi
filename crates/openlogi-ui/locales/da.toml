@@ -858,6 +858,7 @@ hint_applescript = "Runs this AppleScript."
 hint_command = "Runs this command in the background."
 replaces = "Will replace “%{name}”."
 saved = "Saved"
+shortcut_hint = "e.g. %{example}"
 
 [keyboard]
 disabled_keys = "Deaktiverede taster"

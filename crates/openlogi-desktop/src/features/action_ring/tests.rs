@@ -1003,8 +1003,8 @@ fn an_uncommitted_value_does_not_follow_to_another_item(cx: &mut TestAppContext)
 
 /// In the narrowest card and the longer Ukrainian labels, every kind this
 /// platform offers, the field's buttons and a replace caption naming a long
-/// typed value all stay inside the card, and the shortcut field keeps room
-/// for a chord.
+/// typed value all stay inside the card, the kinds keep one row, and the
+/// shortcut field keeps room for a chord.
 #[gpui::test]
 fn the_own_actions_fit_the_narrowest_card_in_ukrainian(cx: &mut TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -1048,8 +1048,19 @@ fn the_own_actions_fit_the_narrowest_card_in_ukrainian(cx: &mut TestAppContext) 
         .debug_bounds(OwnKind::Shortcut.input_selector())
         .expect("the shortcut field renders");
     assert!(
-        field.size.width >= px(110.),
+        field.size.width >= px(editor::FIELD_MIN_W),
         "the shortcut field {field:?} must keep room for a chord"
     );
+    let first = cx
+        .debug_bounds(OwnKind::Shortcut.selector())
+        .expect("the first kind renders");
+    for selector in OwnKind::offered().iter().map(|kind| kind.selector()) {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        assert_eq!(
+            bounds.top(),
+            first.top(),
+            "{selector} must stay on the kind switch's one row"
+        );
+    }
     rust_i18n::set_locale("en");
 }
