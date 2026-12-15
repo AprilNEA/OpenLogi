@@ -22,7 +22,8 @@ use gpui_kit::component::{
 };
 use openlogi_core::binding::{
     Action, ActionRingConfig, ActionRingIcon, ActionRingItem, ActionRingLayout, ActionRingPath,
-    ActionRingSize, KeyCombo, MAX_RING_ITEMS, RingAction, RingMetrics, RingSpokes, ShortcutLabel,
+    ActionRingSize, Category, KeyCombo, MAX_RING_ITEMS, RingAction, RingMetrics, RingSpokes,
+    ShortcutLabel,
 };
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 
@@ -79,6 +80,10 @@ pub struct ActionRingPanel {
     /// Delete was pressed once on a folder or named ring and waits for the
     /// second press that removes it with everything inside.
     confirming_delete: bool,
+    /// Catalog sections whose header was pressed for the item being edited:
+    /// each turns its section's default (open only if it holds the item's
+    /// action) around.
+    flipped_sections: Vec<Category>,
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
     state_obs: Subscription,
 }
@@ -110,6 +115,7 @@ impl ActionRingPanel {
             action_search_input: None,
             editor_tab: EditorTab::default(),
             confirming_delete: false,
+            flipped_sections: Vec::new(),
             state_obs,
         }
     }
@@ -166,6 +172,18 @@ impl ActionRingPanel {
         self.confirming_delete = false;
         // A recording belongs to the item it was started for.
         self.shortcut_recorder = None;
+        // Each item opens the catalog at its own action's section.
+        self.flipped_sections.clear();
+    }
+
+    /// Open or close one catalog section for the item being edited.
+    fn toggle_section(&mut self, category: Category, cx: &mut Context<Self>) {
+        if let Some(at) = self.flipped_sections.iter().position(|c| *c == category) {
+            self.flipped_sections.remove(at);
+        } else {
+            self.flipped_sections.push(category);
+        }
+        cx.notify();
     }
 
     /// The path of the item being edited, or `None` for a new item.
@@ -797,6 +815,7 @@ impl Render for ActionRingPanel {
                             search: &search_input,
                             query: &query,
                             confirming_delete: self.confirming_delete,
+                            flipped_sections: &self.flipped_sections,
                         },
                         &drafts,
                         &power_user,
@@ -1728,6 +1747,7 @@ fn item_row(
             pal.control
         })
         .cursor_pointer()
+        .when(!selected, |row| row.hover(|row| row.bg(pal.control_hover)))
         .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
         .drag_over::<DraggedRingItem>(|style, _, _, _| {
             style.border_color(theme::accent()).bg(theme::accent_tint())
@@ -1766,13 +1786,12 @@ fn item_row(
         .child(
             Button::new(("ring-item-select", index))
                 .debug_selector(move || format!("ring-item-select-{index}"))
-                .ghost()
+                // Text variant: no box of its own, so hover belongs to the
+                // whole row and the caption starts where the new item's does.
+                .text()
                 .small()
                 .flex_1()
                 .min_w_0()
-                // Pulled out by its own padding, so the caption starts where
-                // the new item's label does and the hover box fills the gap.
-                .ml(px(-8.0))
                 .accessibility_label(caption.clone())
                 .child(
                     div()

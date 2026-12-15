@@ -295,6 +295,7 @@ fn button_inspector(
                 ActionOffer {
                     extra: data.extra_actions,
                     hidden: data.hidden_actions,
+                    folding: None,
                 },
                 Release::Delivered,
                 &on_pick,
@@ -438,6 +439,7 @@ fn inherited_gesture_inspector(
                 ActionOffer {
                     extra: data.extra_actions,
                     hidden: data.hidden_actions,
+                    folding: None,
                 },
                 Release::Delivered,
                 &on_pick,
@@ -514,6 +516,7 @@ fn gesture_inspector(
                 ActionOffer {
                     extra: &[],
                     hidden: data.hidden_actions,
+                    folding: None,
                 },
                 Release::Delivered,
                 &on_pick,
@@ -804,6 +807,7 @@ fn thumbwheel_tap_section(
                     // this list. The catalog already leaves them out.
                     extra: &[],
                     hidden: data.hidden_actions,
+                    folding: None,
                 },
                 Release::None,
                 &on_pick_tap,
@@ -895,6 +899,7 @@ fn thumbwheel_custom_editor(
             ActionOffer {
                 extra: &extra,
                 hidden: data.hidden_actions,
+                folding: None,
             },
             Release::None,
             &on_pick,

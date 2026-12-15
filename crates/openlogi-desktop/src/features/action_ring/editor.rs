@@ -15,13 +15,13 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::binding::{
-    Action, ActionRingIcon, ActionRingItem, ApplicationTarget, RingAction,
+    Action, ActionRingIcon, ActionRingItem, ApplicationTarget, Category, RingAction,
 };
 
 use super::action_icons::action_icon_path;
 use super::{ActionRingPanel, SlotTarget, entry_caption};
 use crate::features::binding_editor::{
-    ActionOffer, PickFn, ShortcutError, action_rows_with, grouped_catalog,
+    ActionOffer, Folding, PickFn, ShortcutError, ToggleFn, action_rows_with, grouped_catalog,
 };
 use crate::features::keyboard::editors::PowerUserKind;
 use crate::ui::action::localized_action_label;
@@ -79,6 +79,8 @@ pub(super) struct EditorParts<'a> {
     pub(super) query: &'a str,
     /// Whether Delete waits for a second press to remove a folder.
     pub(super) confirming_delete: bool,
+    /// Catalog sections turned from their default open or closed state.
+    pub(super) flipped_sections: &'a [Category],
 }
 
 pub(super) fn action_library(
@@ -409,6 +411,10 @@ fn catalog(
     let pick_view = view.clone();
     let on_pick: PickFn = Rc::new(move |action, _, cx| commit_action(&pick_view, action, cx));
     let hidden = ring_hidden_actions();
+    let toggle_view = view.clone();
+    let on_toggle: ToggleFn = Rc::new(move |category, _, cx| {
+        toggle_view.update(cx, |panel, cx| panel.toggle_section(category, cx));
+    });
     let rows = action_rows_with(
         "ring-action",
         current,
@@ -416,6 +422,12 @@ fn catalog(
         ActionOffer {
             extra: &[],
             hidden: &hidden,
+            // Folded to its headers, the catalog is a short list to scan;
+            // the item's own section opens, and a search opens every match.
+            folding: Some(Folding {
+                flipped: parts.flipped_sections,
+                on_toggle: &on_toggle,
+            }),
         },
         &on_pick,
         pal,

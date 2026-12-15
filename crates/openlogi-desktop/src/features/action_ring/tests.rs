@@ -154,6 +154,31 @@ fn the_icon_grid_spans_the_fields_edge_to_edge(cx: &mut TestAppContext) {
     assert_eq!(first.top(), last.top(), "both sit on the first row");
 }
 
+/// The catalog folds to its section headers; the item's own section is
+/// open, a header opens or closes its section, and a search opens every
+/// section with a match.
+#[gpui::test]
+fn catalog_sections_fold_behind_their_headers(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (_, cx) = draw_device_panel(cx);
+
+    assert!(cx.debug_bounds("ring-action-section-Mouse").is_some());
+    assert!(
+        cx.debug_bounds("ring-action-LeftClick").is_none(),
+        "a section without the item's action starts folded"
+    );
+    click(cx, "ring-action-section-Mouse");
+    assert!(cx.debug_bounds("ring-action-LeftClick").is_some());
+    click(cx, "ring-action-section-Mouse");
+    assert!(cx.debug_bounds("ring-action-LeftClick").is_none());
+
+    type_into(cx, "ring-action-search", "left");
+    assert!(
+        cx.debug_bounds("ring-action-LeftClick").is_some(),
+        "a search shows its matches whatever was folded"
+    );
+}
+
 #[gpui::test]
 fn a_rows_caption_selects_its_item(cx: &mut TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
