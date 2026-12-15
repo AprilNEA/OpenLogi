@@ -50,8 +50,8 @@ pub use gesture::GestureDirection;
 pub use key_combo::{KeyCombo, KeyComboParseError, KeyboardUsage, KeyboardUsageError};
 pub use key_macro::{
     DEFAULT_DELAY as MACRO_DEFAULT_DELAY, DEFAULT_HOLD as MACRO_DEFAULT_HOLD, KeyEdge, KeyMacro,
-    MacroErrorKind, MacroKey, MacroKeyParseError, MacroParseError, MacroTimeline, RecordedEdge,
-    TimedEdge,
+    MacroErrorKind, MacroKey, MacroKeyParseError, MacroParseError, MacroTimeline, MacroWriter,
+    RecordedEdge, TimedEdge,
 };
 pub use modifiers::{BareModifiers, BareModifiersParseError, Modifiers};
 pub use swipe::{

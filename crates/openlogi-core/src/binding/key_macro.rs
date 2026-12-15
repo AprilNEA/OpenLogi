@@ -10,7 +10,7 @@
 //! ([`MacroTimeline`]) and leaves posting the edges and waiting between them
 //! to `openlogi-inject`.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -754,21 +754,75 @@ mod parse {
     }
 }
 
+/// The longest duration the syntax accepts in one place.
+const MAX_STEP_MILLIS: u128 = MAX_STEP_DURATION.as_millis();
+
+/// Whole milliseconds, rounded to nearest.
+fn millis(duration: Duration) -> u128 {
+    (duration.as_micros() + 500) / 1000
+}
+
+/// Writes macro text line by line, for a macro that comes from timings rather
+/// than from a keyboard: a recording, or an import.
+///
+/// It owns how a pause is written. One line can name 60 seconds at most, so a
+/// longer pause goes on in `wait` lines of its own.
+#[derive(Debug, Default)]
+pub struct MacroWriter {
+    text: String,
+}
+
+impl MacroWriter {
+    /// Write the key step `step`, such as `tap Ctrl+C hold=40`, and the
+    /// `pause` after it. `None` writes no delay, which is right only for the
+    /// last step: anywhere else the syntax's default delay would apply.
+    pub fn key(&mut self, step: &str, pause: Option<Duration>) {
+        self.text.push_str(step);
+        let mut rest = 0;
+        if let Some(pause) = pause {
+            let pause = bounded(pause);
+            let delay = pause.min(MAX_STEP_MILLIS);
+            // Writing to a `String` cannot fail.
+            let _ = write!(self.text, " delay={delay}");
+            rest = pause - delay;
+        }
+        self.text.push('\n');
+        self.waits(rest);
+    }
+
+    /// Write a pause that follows no key step. A pause of zero writes nothing.
+    pub fn wait(&mut self, pause: Duration) {
+        self.waits(bounded(pause));
+    }
+
+    /// The text written so far, one step on each line.
+    #[must_use]
+    pub fn into_text(self) -> String {
+        self.text
+    }
+
+    fn waits(&mut self, mut rest: u128) {
+        while rest > 0 {
+            let wait = rest.min(MAX_STEP_MILLIS);
+            let _ = writeln!(self.text, "wait {wait}");
+            rest -= wait;
+        }
+    }
+}
+
+/// `pause` in milliseconds, held to just over what a whole macro may last: a
+/// longer one is refused by the parser all the same, without first being
+/// written out as any number of lines.
+fn bounded(pause: Duration) -> u128 {
+    millis(pause).min(MAX_MACRO_DURATION.as_millis() + 1)
+}
+
 mod recording {
     //! A recording of key edges to macro text.
 
-    use std::fmt::Write as _;
     use std::time::Duration;
 
-    use super::{KeyEdge, MAX_STEP_DURATION, MacroKey, RecordedEdge};
-
-    /// The longest duration the syntax accepts in one place.
-    const MAX_STEP_MILLIS: u128 = MAX_STEP_DURATION.as_millis();
-
-    /// Whole milliseconds, rounded to nearest.
-    fn millis(duration: Duration) -> u128 {
-        (duration.as_micros() + 500) / 1000
-    }
+    use super::{KeyEdge, MAX_STEP_MILLIS, MacroKey, MacroWriter, RecordedEdge, millis};
 
     /// `edges` in time order with the edges a macro cannot express removed:
     /// a press of a key already down, a release of a key that is not down.
@@ -804,7 +858,7 @@ mod recording {
 
     pub(super) fn to_text(edges: &[RecordedEdge], end: Option<Duration>) -> String {
         let edges = balanced(edges, end);
-        let mut text = String::new();
+        let mut text = MacroWriter::default();
         let mut index = 0;
         while let Some(edge) = edges.get(index) {
             // A press whose own release is the very next edge is a tap, unless
@@ -824,25 +878,12 @@ mod recording {
                 (format!("{command} {}", edge.key), edge.at, 1)
             };
             index += consumed;
-            text.push_str(&line);
             // The gap to the next step is always written, zero included: an
             // unwritten delay would play back as the default instead.
-            // What one `delay=` cannot hold goes on in `wait` lines.
-            let mut rest = 0;
-            if let Some(next) = edges.get(index) {
-                let gap = millis(next.at.saturating_sub(end));
-                let delay = gap.min(MAX_STEP_MILLIS);
-                let _ = write!(text, " delay={delay}");
-                rest = gap - delay;
-            }
-            text.push('\n');
-            while rest > 0 {
-                let wait = rest.min(MAX_STEP_MILLIS);
-                let _ = writeln!(text, "wait {wait}");
-                rest -= wait;
-            }
+            let gap = edges.get(index).map(|next| next.at.saturating_sub(end));
+            text.key(&line, gap);
         }
-        text
+        text.into_text()
     }
 }
 
@@ -1289,6 +1330,20 @@ tap Up x4
                 up(220_000, "B")
             ]
         );
+    }
+
+    #[test]
+    fn an_absurd_pause_is_refused_without_being_written_out() {
+        let mut text = MacroWriter::default();
+        text.wait(Duration::ZERO);
+        text.key("tap A", Some(Duration::from_millis(u64::MAX)));
+        let text = text.into_text();
+        assert!(
+            text.starts_with("tap A delay=60000\nwait 60000\n"),
+            "{text}"
+        );
+        assert!(text.lines().count() < 20);
+        assert_eq!(error(&text).kind, MacroErrorKind::TooLong);
     }
 
     #[test]

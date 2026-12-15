@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use openlogi_core::binding::{KeyMacro, KeyboardUsage};
+use openlogi_core::binding::{KeyMacro, KeyboardUsage, MacroWriter};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 
@@ -32,6 +32,9 @@ const SNAPSHOT_PAUSE: Duration = Duration::from_millis(50);
 /// First and last HID keyboard usages that are modifier keys (Left Control
 /// to Right GUI).
 const MODIFIER_USAGES: std::ops::RangeInclusive<u64> = 224..=231;
+
+/// The HID keyboard usage of Right Alt, which is AltGr on many layouts.
+const RIGHT_ALT: u64 = 230;
 
 /// One Smart Action found in Options+.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -251,18 +254,19 @@ fn duration(delay: Option<&Value>) -> u64 {
 /// The key edges and delays of a recorded sequence. A release is a keyboard
 /// component without `isDown`: the format omits false fields.
 ///
-/// The delays ahead of the action's first key are how long the user took to
+/// The delays ahead of the sequence's first key are how long the user took to
 /// start pressing after Record, not a pause they asked for, and are left out.
 /// A `DELAY` card is asked for wherever it stands.
 fn input_sequence(step: &Value, steps: &mut Vec<Step>, skipped: &mut Vec<String>) {
     let lists = field(step, &["inputSequence", "input_sequence"])
         .and_then(|sequence| field(sequence, &["componentLists", "component_lists"]))
         .and_then(Value::as_array);
+    let before = steps.len();
     for list in lists.into_iter().flatten() {
         let components = list.get("components").and_then(Value::as_array);
         for component in components.into_iter().flatten() {
             if let Some(delay) = component.get("delay") {
-                if steps.iter().all(|step| matches!(step, Step::Delay(_))) {
+                if steps.len() == before {
                     continue;
                 }
                 steps.push(Step::Delay(duration(Some(delay))));
@@ -298,8 +302,14 @@ fn shortcut(step: &Value) -> Option<Step> {
 
 /// The macro syntax's name for the HID keyboard usage `usage`.
 fn key_name(usage: u64) -> Result<String, Unusable> {
+    // `Alt` plays back as Left Alt. On a Mac the two do the same, but
+    // elsewhere Right Alt may be AltGr, which types other characters.
+    if usage == RIGHT_ALT && !cfg!(target_os = "macos") {
+        return Err(Unusable::UnknownKey(usage));
+    }
     if MODIFIER_USAGES.contains(&usage) {
-        // Left and right share a name: the syntax has one of each modifier.
+        // Left and right share a name: the syntax has one of each modifier,
+        // and the other three do the same on either side.
         return Ok(match (usage - 224) % 4 {
             0 => "Ctrl",
             1 => "Shift",
@@ -366,17 +376,14 @@ fn macro_from(steps: &[Step]) -> Result<KeyMacro, Unusable> {
     if !lines.iter().any(|line| matches!(line, Line::Key(_))) {
         return Err(Unusable::NoKeys);
     }
-    let mut text = String::new();
+    let mut text = MacroWriter::default();
     let mut lines = lines.into_iter().peekable();
     while let Some(line) = lines.next() {
         let key = match line {
             Line::Key(key) => key,
             // Every later pause is taken by the key line before it.
-            Line::Wait(0) => continue,
             Line::Wait(millis) => {
-                text.push_str("wait ");
-                text.push_str(&millis.to_string());
-                text.push('\n');
+                text.wait(Duration::from_millis(millis));
                 continue;
             }
         };
@@ -385,18 +392,15 @@ fn macro_from(steps: &[Step]) -> Result<KeyMacro, Unusable> {
             pause = pause.saturating_add(*millis);
             lines.next();
         }
-        text.push_str(&key);
         // Every line but the last says its own delay, so the syntax's
         // default delay never adds to what Options+ recorded. The last says
         // one only for a pause recorded after it, which the macro must still
         // run out before it can be triggered again.
-        if lines.peek().is_some() || pause > 0 {
-            text.push_str(" delay=");
-            text.push_str(&pause.to_string());
-        }
-        text.push('\n');
+        let pause = (lines.peek().is_some() || pause > 0).then(|| Duration::from_millis(pause));
+        text.key(&key, pause);
     }
-    text.trim_end()
+    text.into_text()
+        .trim_end()
         .parse()
         .map_err(|error: openlogi_core::binding::MacroParseError| {
             Unusable::Invalid(error.kind.to_string())
@@ -510,6 +514,58 @@ mod tests {
         // The card's wait stays; the recording's own 21 ms start does not.
         assert_eq!(text(&actions[0]), "wait 1000\ntap V");
         assert_eq!(actions[1].outcome, Err(Unusable::NoKeys));
+    }
+
+    /// Each recording starts at its first key, also after other cards.
+    #[test]
+    fn a_later_recording_leaves_out_its_own_start_too() {
+        let recording = r#"{ "macro": { "type": "INPUT_SEQUENCE", "inputSequence": {
+            "componentLists": [ { "components": [
+              { "delay": { "durationMs": 900 } },
+              { "keyboard": { "hidUsage": 4, "isDown": true } },
+              { "keyboard": { "hidUsage": 4 } },
+              { "delay": { "durationMs": 70 } },
+              { "keyboard": { "hidUsage": 5, "isDown": true } },
+              { "keyboard": { "hidUsage": 5 } } ] } ] } } }"#;
+        let wait = r#"{ "macro": { "type": "DELAY", "delay": { "durationMs": 300 } } }"#;
+        let library = format!(
+            r#"{{ "macro_infos": {{ "macroInfos": [ {{ "id": "a", "name": "Twice",
+               "cards": [ {recording}, {wait}, {recording} ] }} ] }} }}"#
+        );
+        let actions = smart_actions_from_json(&library).unwrap();
+        assert_eq!(
+            text(&actions[0]),
+            "tap A delay=70\ntap B delay=300\ntap A delay=70\ntap B"
+        );
+    }
+
+    /// Delay cards may add up to more than one line can say.
+    #[test]
+    fn long_pauses_are_split_across_lines() {
+        let wait = r#"{ "macro": { "type": "DELAY", "delay": { "durationMs": 40000 } } }"#;
+        let paste = r#"{ "macro": { "type": "KEYSTROKE",
+            "keystroke": { "code": 25, "modifiers": [224] } } }"#;
+        let library = format!(
+            r#"{{ "macro_infos": {{ "macroInfos": [ {{ "id": "a", "name": "Slow",
+               "cards": [ {paste}, {wait}, {wait}, {paste} ] }} ] }} }}"#
+        );
+        let actions = smart_actions_from_json(&library).unwrap();
+        assert_eq!(
+            text(&actions[0]),
+            "tap Ctrl+V delay=60000\nwait 20000\ntap Ctrl+V"
+        );
+    }
+
+    /// AltGr is not Alt; the other right-hand modifiers do what the left do.
+    #[test]
+    fn right_alt_is_not_imported_as_alt() {
+        assert_eq!(key_name(229).as_deref(), Ok("Shift"));
+        assert_eq!(key_name(226).as_deref(), Ok("Alt"));
+        if cfg!(target_os = "macos") {
+            assert_eq!(key_name(RIGHT_ALT).as_deref(), Ok("Alt"));
+        } else {
+            assert_eq!(key_name(RIGHT_ALT), Err(Unusable::UnknownKey(RIGHT_ALT)));
+        }
     }
 
     /// Two reads that differ are halves of different states; only a pair of
