@@ -1694,9 +1694,9 @@ impl Orchestrator {
         // reconnect shape re-applies the persisted values (#189): a first
         // sighting, a replug (new route), a wake from device sleep
         // (offline→online), or — via the forced budget — a system wake, a
-        // device's own `0x1d4b` reconnect broadcast, or a channel the
-        // enumerator replaced after retiring it, where none of those
-        // transitions are observable.
+        // device's own `0x1d4b` reconnect broadcast, a channel the enumerator
+        // replaced after retiring it, or a direct device reopening at a fresh
+        // OS node, where none of those transitions are observable.
         let forced = std::mem::take(&mut self.forced_reapply);
         let next_current = pick_current(&devices, self.config.selected_device());
         self.rearm_capture_routes(&devices, forced);
@@ -1927,8 +1927,9 @@ impl Orchestrator {
     /// Force a volatile-settings re-apply on the next inventory refresh
     /// because a device reconnected unobserved: it broadcast its own
     /// reconnection (`0x1d4b`), the firmware explicitly asking to be
-    /// reconfigured, or the enumerator replaced its dead channel while still
-    /// replaying it as online. As after a system wake, the snapshot that
+    /// reconfigured, the enumerator replaced its dead channel while still
+    /// replaying it as online, or a direct device reappeared at a fresh OS
+    /// node after an earlier pass. As after a system wake, the snapshot that
     /// follows can look identical to the last one (a nap or a link drop short
     /// enough that no reconciliation ever observed the device offline), so
     /// the offline→online trigger cannot be relied on.

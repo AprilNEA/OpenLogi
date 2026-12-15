@@ -15,7 +15,7 @@ use super::replay_test_support::{
     short, voltage_reading,
 };
 use crate::replay::{ChannelConnection, NodePresence, OpenOutcome, ReplayBackend, ReplayTopology};
-use crate::{ChannelRegistry, get_dpi};
+use crate::{ChannelRegistry, NodeId, get_dpi};
 
 #[tokio::test]
 async fn empty_receiver_inventory_preserves_its_selected_open_error_after_channels_close() {
@@ -564,6 +564,75 @@ async fn disconnected_direct_channel_replays_last_good_then_opens_a_replacement(
         .expect("known channel")
         .require_complete()
         .expect("the initial probe cassette is consumed");
+}
+
+/// A Bluetooth-direct device can power-cycle and return under a new OS node
+/// faster than a snapshot ever shows it offline. The reopened node is a
+/// fresh direct channel after an earlier completed pass, so the enumerator
+/// must report it even though the route and online state look unchanged.
+#[tokio::test]
+async fn a_direct_device_reopening_at_a_new_node_reports_the_reconnect() {
+    let fixture = direct_fixture(OpenOutcome::Hidpp, 2);
+    let expected = fixture.inventory.clone();
+    let before = fixture.node_id.clone();
+    let after = NodeId::from("scenario-direct-after".to_string());
+    let mut woken = fixture.node.clone();
+    woken.info.id = after.clone();
+    woken.presence = NodePresence::Absent;
+    let backend = Arc::new(
+        ReplayBackend::new(
+            ReplayTopology {
+                nodes: vec![fixture.node, woken],
+                channels: vec![fixture.channel],
+            },
+            vec![fixture.cassette],
+        )
+        .expect("valid direct-reconnect replay"),
+    );
+    let mut enumerator = Enumerator::with_backend(backend.clone());
+
+    let initial = enumerator
+        .enumerate()
+        .await
+        .expect("initial probe succeeds");
+    assert_eq!(initial, std::slice::from_ref(&expected));
+    assert!(
+        !enumerator.direct_reconnected_last_tick(),
+        "the first open is a first sighting, not a reconnect"
+    );
+
+    backend
+        .set_node_presence(&before, NodePresence::Absent)
+        .expect("known node");
+    backend
+        .set_channel_connection(DIRECT_CHANNEL, ChannelConnection::Disconnected)
+        .expect("known channel");
+    backend
+        .set_channel_connection(DIRECT_CHANNEL, ChannelConnection::Connected)
+        .expect("known channel");
+    backend
+        .set_node_presence(&after, NodePresence::Present)
+        .expect("known node");
+    let reconnected = enumerator
+        .enumerate()
+        .await
+        .expect("reconnect probe succeeds");
+    assert_eq!(reconnected, std::slice::from_ref(&expected));
+    assert!(
+        enumerator.direct_reconnected_last_tick(),
+        "a new direct node after a completed pass must report the reconnect"
+    );
+    assert_eq!(backend.open_count(&after).expect("known node"), 1);
+
+    let steady = enumerator.enumerate().await.expect("steady probe succeeds");
+    assert_eq!(steady, [expected]);
+    assert!(
+        !enumerator.direct_reconnected_last_tick(),
+        "only the pass that opens the direct node reports the reconnect"
+    );
+    backend
+        .require_complete()
+        .expect("both direct probe cassettes consumed");
 }
 
 /// Capture's liveness ping can find a direct channel dead while inventory

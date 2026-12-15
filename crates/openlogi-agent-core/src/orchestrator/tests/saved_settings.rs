@@ -462,6 +462,43 @@ async fn a_superseded_fn_lock_is_not_saved() {
     assert_eq!(agent.reloads.load(Ordering::SeqCst), 0);
 }
 
+/// A reconnect reapply writes the saved Fn lock back, so a Bluetooth-direct
+/// keyboard that resets its F-row state on power-cycle gets its F1–F12
+/// setting restored without a manual toggle.
+#[tokio::test]
+async fn reconnect_reapply_restores_the_saved_fn_lock() {
+    let mut config = Config::default();
+    config.set_fn_lock("serial:kbd", true);
+    let mut inventory = direct_inventory(Some("kbd"), [1, 2, 3, 4]);
+    inventory.paired[0].kind = openlogi_core::device::DeviceKind::Keyboard;
+    let route = DeviceRoute::Direct {
+        vendor_id: inventory.receiver.vendor_id,
+        product_id: inventory.receiver.product_id,
+    };
+    let mut orch = orchestrator(config);
+    let writes = publish_fn_lock_keyboard(&orch.shared.channel_registry, route).await;
+
+    let wait_for_writes = |expected: usize| {
+        let writes = Arc::clone(&writes);
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while writes.load(Ordering::SeqCst) < expected {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the reapply Fn-lock write must finish");
+        }
+    };
+
+    orch.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    wait_for_writes(1).await;
+
+    orch.reapply_reconnected_on_next_refresh();
+    orch.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    wait_for_writes(2).await;
+}
+
 #[tokio::test]
 async fn an_unknown_route_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();

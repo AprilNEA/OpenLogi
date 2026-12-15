@@ -471,6 +471,81 @@ async fn a_bluetooth_mouse_that_wakes_as_a_new_node_is_published_again() {
 }
 
 #[tokio::test]
+async fn a_bluetooth_mouse_reconnecting_at_a_new_node_requests_device_wake() {
+    let mouse = SleepingMouse::new();
+    let (_device_io_signal, device_io) = device_io_channel();
+    let registry = ChannelRegistry::default();
+    let mut watcher = spawn_with_hardware(
+        HardwareContext::injected(mouse.backend.clone(), device_io),
+        registry.clone(),
+    );
+    let awake = published(&mut watcher, has_devices).await;
+
+    // The mouse powers off and on between reconciliations: no snapshot
+    // shows it offline, and the returning device is a new OS node.
+    mouse
+        .backend
+        .set_node_presence(&mouse.before_sleep, NodePresence::Absent)
+        .expect("known node");
+    mouse
+        .backend
+        .set_channel_connection(CHANNEL, ChannelConnection::Disconnected)
+        .expect("known channel");
+    mouse
+        .backend
+        .set_channel_connection(CHANNEL, ChannelConnection::Connected)
+        .expect("known channel");
+    mouse
+        .backend
+        .set_node_presence(&mouse.after_wake, NodePresence::Present)
+        .expect("known node");
+    mouse.backend.emit_hotplug(HotplugEvent::Connected);
+
+    let (saw_wake, woken) = tokio::time::timeout(PUBLISH_WINDOW, async {
+        let mut saw_wake = false;
+        loop {
+            match watcher
+                .events
+                .recv()
+                .await
+                .expect("the inventory watcher stopped")
+            {
+                InventoryEvent::DeviceWake => saw_wake = true,
+                InventoryEvent::Snapshot { inventories, .. } if !inventories.is_empty() => {
+                    return (saw_wake, inventories);
+                }
+                InventoryEvent::Snapshot { .. }
+                | InventoryEvent::SystemWake
+                | InventoryEvent::BacklightChanged { .. }
+                | InventoryEvent::LockKeyChanged(_) => {}
+                InventoryEvent::Unavailable => {
+                    panic!("a replay backend never makes enumeration unavailable")
+                }
+            }
+        }
+    })
+    .await
+    .expect("the reconnected direct device must be published again");
+
+    assert!(
+        saw_wake,
+        "a reopened direct node must request DeviceWake before its snapshot"
+    );
+    assert_eq!(woken, awake);
+    assert_eq!(
+        mouse
+            .backend
+            .open_count(&mouse.after_wake)
+            .expect("known node"),
+        1
+    );
+    mouse
+        .backend
+        .require_complete()
+        .expect("both probes consumed");
+}
+
+#[tokio::test]
 async fn a_mouse_that_wakes_while_device_io_is_paused_is_published_on_resume() {
     let mouse = SleepingMouse::new();
     let (device_io_signal, device_io) = device_io_channel();
