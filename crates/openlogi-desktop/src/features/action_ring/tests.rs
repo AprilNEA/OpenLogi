@@ -194,6 +194,26 @@ fn a_typed_shortcut_is_added_to_the_slot(cx: &mut TestAppContext) {
         Some(shortcut("Ctrl+Shift+P"))
     );
     assert!(cx.debug_bounds("ring-custom-shortcut-error").is_none());
+    assert!(
+        cx.debug_bounds("ring-add-shortcut").is_none(),
+        "a saved shortcut leaves nothing to commit"
+    );
+}
+
+#[gpui::test]
+fn a_folder_is_removed_on_the_second_press_and_an_action_on_the_first(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (_, cx) = draw_device_panel(cx);
+
+    click(cx, "ring-add-folder");
+    assert_eq!(ring_items(cx, None).len(), 9);
+    click(cx, "ring-clear-slot");
+    assert_eq!(ring_items(cx, None).len(), 9, "the first press only asks");
+    click(cx, "ring-clear-slot");
+    assert_eq!(ring_items(cx, None).len(), 8);
+
+    click(cx, "ring-clear-slot");
+    assert_eq!(ring_items(cx, None).len(), 7, "an action goes at once");
 }
 
 #[gpui::test]
@@ -531,7 +551,8 @@ fn a_folder_opens_takes_its_own_items_and_leads_back(cx: &mut TestAppContext) {
         Some(Some(shortcut("Ctrl+T")))
     );
 
-    click(cx, "ring-folder-back");
+    assert!(cx.debug_bounds("ring-folder-path").is_some());
+    click(cx, "ring-crumb-0");
     assert_eq!(
         panel.read_with(cx, |panel, _| panel.folder.clone()),
         Vec::<u16>::new()
@@ -587,6 +608,14 @@ fn a_named_ring_is_created_edited_on_its_own_and_deleted(cx: &mut TestAppContext
     );
     assert_eq!(ring_items(cx, None).len(), 8, "the main ring is untouched");
 
+    // The first press only asks: the ring goes with everything in it.
+    click(cx, "ring-delete");
+    assert_eq!(
+        panel
+            .read_with(cx, |panel, _| panel.ring.clone())
+            .as_deref(),
+        Some("Browser")
+    );
     click(cx, "ring-delete");
     assert_eq!(panel.read_with(cx, |panel, _| panel.ring.clone()), None);
     assert!(cx.update(|_, cx| {

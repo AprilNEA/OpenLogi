@@ -8,7 +8,7 @@ use gpui::{
     div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Selectable as _,
+    Icon, IconName, Selectable as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
     input::InputState,
@@ -24,6 +24,7 @@ use crate::features::binding_editor::{
     ActionOffer, PickFn, ShortcutError, action_rows_with, grouped_catalog,
 };
 use crate::features::keyboard::editors::PowerUserKind;
+use crate::ui::action::localized_action_label;
 use crate::ui::components::control_input;
 use crate::ui::section::section_label;
 use crate::ui::theme::{self, Palette, SelectableStyle as _, Typography as _};
@@ -74,6 +75,8 @@ pub(super) struct EditorParts<'a> {
     /// The catalog's search field and what it holds.
     pub(super) search: &'a Entity<InputState>,
     pub(super) query: &'a str,
+    /// Whether Delete waits for a second press to remove a folder.
+    pub(super) confirming_delete: bool,
 }
 
 pub(super) fn action_library(
@@ -101,7 +104,13 @@ pub(super) fn action_library(
         .border_1()
         .border_color(pal.border)
         .bg(pal.panel)
-        .child(editor_header(parts.target, current, view, pal))
+        .child(editor_header(
+            parts.target,
+            current,
+            parts.confirming_delete,
+            view,
+            pal,
+        ))
         .when(current.is_some() && !is_folder, |card| {
             card.child(div().px_3().pt_3().child(tab_switch(tab, view, cx)))
         })
@@ -115,25 +124,32 @@ pub(super) fn action_library(
 fn editor_header(
     target: SlotTarget,
     current: Option<&ActionRingItem>,
+    confirming_delete: bool,
     view: &Entity<ActionRingPanel>,
     pal: Palette,
 ) -> impl IntoElement {
     let is_folder = current.is_some_and(ActionRingItem::is_folder);
     let (title, subtitle) = match (current, target.index) {
-        (Some(item), Some(index)) => (
-            entry_caption(item),
-            if is_folder {
-                tr!("action_ring.folder")
-            } else {
-                rust_i18n::t!(
-                    "action_ring.item_of",
-                    number = (index + 1).to_string(),
-                    count = target.count.to_string()
-                )
-                .into_owned()
-                .into()
-            },
-        ),
+        (Some(item), Some(index)) => {
+            let position = rust_i18n::t!(
+                "action_ring.item_of",
+                number = (index + 1).to_string(),
+                count = target.count.to_string()
+            );
+            // Where the item sits and what it runs, so the card says what
+            // the item does before the user scrolls to the catalog.
+            let runs = match item.action() {
+                Some(action) => localized_action_label(action),
+                None => tr!("action_ring.folder"),
+            };
+            (
+                entry_caption(item),
+                SharedString::from(
+                    rust_i18n::t!("action_ring.item_runs", position = position, action = runs)
+                        .into_owned(),
+                ),
+            )
+        }
         _ => (
             tr!("action_ring.new_item"),
             tr!("action_ring.pick_an_action"),
@@ -166,13 +182,19 @@ fn editor_header(
                 ),
         )
         .when(target.index.is_some(), |header| {
-            header.child(item_tools(is_folder, view, pal))
+            header.child(item_tools(is_folder, confirming_delete, view, pal))
         })
 }
 
 /// Open the item when it is a folder, or remove it. Moving lives on the
-/// list rows and the preview, beside the order it changes.
-fn item_tools(is_folder: bool, view: &Entity<ActionRingPanel>, pal: Palette) -> impl IntoElement {
+/// list rows and the preview, beside the order it changes. A folder takes
+/// everything inside it along, so its Delete asks for a second press.
+fn item_tools(
+    is_folder: bool,
+    confirming_delete: bool,
+    view: &Entity<ActionRingPanel>,
+    pal: Palette,
+) -> impl IntoElement {
     let (open, remove) = (view.clone(), view.clone());
     h_flex()
         .flex_none()
@@ -200,8 +222,12 @@ fn item_tools(is_folder: bool, view: &Entity<ActionRingPanel>, pal: Palette) -> 
                 .ghost()
                 .text_color(pal.text_danger)
                 .icon(Icon::new(IconName::Delete).text_color(pal.text_danger))
-                .label(tr!("action_ring.remove_item"))
-                .on_click(move |_, _, cx| remove.update(cx, ActionRingPanel::remove_selected)),
+                .label(if confirming_delete {
+                    tr!("action_ring.confirm_delete")
+                } else {
+                    tr!("action_ring.remove_item")
+                })
+                .on_click(move |_, _, cx| remove.update(cx, ActionRingPanel::request_remove)),
         )
 }
 
@@ -398,7 +424,9 @@ fn catalog(
                         .child(tr!("action_ring.no_matching_actions")),
                 )
             } else {
-                list.child(v_flex().children(rows))
+                // The rows inset their own content; pull them out by that
+                // inset so icons and labels share the fields' left edge.
+                list.child(v_flex().ml(px(-8.0)).mr(px(-8.0)).children(rows))
             }
         })
 }
@@ -549,10 +577,11 @@ fn icon_button(
         .tooltip(label)
 }
 
-/// A field's commit button. It waits while there is nothing to commit, so a
-/// value already saved never looks unsaved.
-fn commit_button(id: impl Into<gpui::ElementId>, label: SharedString, ready: bool) -> Button {
-    Button::new(id).compact().label(label).disabled(!ready)
+/// A field's commit button, present only while the field holds something to
+/// commit: an idle card shows fields alone, and a button means "unsaved".
+/// Enter in the field commits too.
+fn commit_button(id: impl Into<gpui::ElementId>, label: SharedString) -> Button {
+    Button::new(id).compact().label(label)
 }
 
 /// The slot's name: what the ring and its preview show in place of the
@@ -580,13 +609,15 @@ fn name_editor(
                         .debug_selector(|| "ring-slot-name-input".into())
                         .child(control_input(drafts.label).cleanable(true)),
                 )
-                .child(
-                    commit_button("ring-save-name", tr!("common.save"), ready)
-                        .debug_selector(|| "ring-save-name".into())
-                        .on_click(move |_, _, cx| {
-                            view.update(cx, ActionRingPanel::submit_label);
-                        }),
-                ),
+                .when(ready, |row| {
+                    row.child(
+                        commit_button("ring-save-name", tr!("common.save"))
+                            .debug_selector(|| "ring-save-name".into())
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, ActionRingPanel::submit_label);
+                            }),
+                    )
+                }),
         )
         .when_some(drafts.label_error, |editor, error| {
             editor.child(error_caption("ring-slot-name-error", error, pal))
@@ -641,13 +672,15 @@ fn shortcut_editor(
                             }),
                     ),
                 )
-                .child(
-                    commit_button("ring-add-shortcut", commit, ready)
-                        .debug_selector(|| "ring-add-shortcut".into())
-                        .on_click(move |_, _, cx| {
-                            add_view.update(cx, ActionRingPanel::submit_shortcut);
-                        }),
-                ),
+                .when(ready, |row| {
+                    row.child(
+                        commit_button("ring-add-shortcut", commit)
+                            .debug_selector(|| "ring-add-shortcut".into())
+                            .on_click(move |_, _, cx| {
+                                add_view.update(cx, ActionRingPanel::submit_shortcut);
+                            }),
+                    )
+                }),
         )
         .when(recording, |editor| {
             editor.child(
@@ -691,14 +724,16 @@ fn path_editor(
                     .min_w_0()
                     .child(control_input(input).cleanable(true)),
             )
-            .child(
-                commit_button("ring-add-path", commit, ready).on_click(move |_, _, cx| {
-                    let path = submit_input.read(cx).value().to_string();
-                    if let Ok(target) = ApplicationTarget::new(path, "") {
-                        commit_action(&view, Action::OpenApplication(target), cx);
-                    }
-                }),
-            ),
+            .when(ready, |row| {
+                row.child(
+                    commit_button("ring-add-path", commit).on_click(move |_, _, cx| {
+                        let path = submit_input.read(cx).value().to_string();
+                        if let Ok(target) = ApplicationTarget::new(path, "") {
+                            commit_action(&view, Action::OpenApplication(target), cx);
+                        }
+                    }),
+                )
+            }),
     )
 }
 
@@ -726,16 +761,18 @@ fn text_action_editor(
                     .min_w_0()
                     .child(control_input(input).cleanable(true)),
             )
-            .child(
-                commit_button(("ring-add-power-user", kind as usize), commit, ready).on_click(
-                    move |_, _, cx| {
-                        let text = submit_input.read(cx).value().to_string();
-                        if let Some(action) = power_user_action(kind, text) {
-                            commit_action(&view, action, cx);
-                        }
-                    },
-                ),
-            ),
+            .when(ready, |row| {
+                row.child(
+                    commit_button(("ring-add-power-user", kind as usize), commit).on_click(
+                        move |_, _, cx| {
+                            let text = submit_input.read(cx).value().to_string();
+                            if let Some(action) = power_user_action(kind, text) {
+                                commit_action(&view, action, cx);
+                            }
+                        },
+                    ),
+                )
+            }),
     )
 }
 

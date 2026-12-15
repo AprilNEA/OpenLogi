@@ -76,6 +76,9 @@ pub struct ActionRingPanel {
     action_search_input: Option<Entity<InputState>>,
     /// Which half of an action item's editor shows.
     editor_tab: EditorTab,
+    /// Delete was pressed once on a folder or named ring and waits for the
+    /// second press that removes it with everything inside.
+    confirming_delete: bool,
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
     state_obs: Subscription,
 }
@@ -106,6 +109,7 @@ impl ActionRingPanel {
             shell_command_input: None,
             action_search_input: None,
             editor_tab: EditorTab::default(),
+            confirming_delete: false,
             state_obs,
         }
     }
@@ -120,7 +124,7 @@ impl ActionRingPanel {
         PowerUserInputs {
             type_text: editor_input(
                 &mut self.type_text_input,
-                text_editor_placeholder(PowerUserKind::TypeText),
+                tr!("action_ring.type_text_example"),
                 window,
                 cx,
             ),
@@ -132,7 +136,7 @@ impl ActionRingPanel {
             ),
             shell_command: editor_input(
                 &mut self.shell_command_input,
-                text_editor_placeholder(PowerUserKind::RunShellCommand),
+                tr!("action_ring.shell_example"),
                 window,
                 cx,
             ),
@@ -158,6 +162,8 @@ impl ActionRingPanel {
     /// Callers must `cx.notify()`.
     fn select(&mut self, index: Option<usize>) {
         self.selected = index;
+        // A pending delete belongs to the item it was pressed on.
+        self.confirming_delete = false;
         // A recording belongs to the item it was started for.
         self.shortcut_recorder = None;
     }
@@ -259,6 +265,31 @@ impl ActionRingPanel {
         if let Some(index) = added.and_then(|path| path.last().copied()) {
             self.select(Some(usize::from(index)));
         }
+        cx.notify();
+    }
+
+    /// Remove the item being edited, or, for a folder, ask first: it goes
+    /// with everything inside it.
+    fn request_remove(&mut self, cx: &mut Context<Self>) {
+        let (_, layout) = action_ring_editor_state(self.ring.as_deref(), cx);
+        let folder = self
+            .selected_path()
+            .and_then(|path| layout.item(&path).map(ActionRingItem::is_folder))
+            .unwrap_or(false);
+        if folder && !self.confirming_delete {
+            self.confirming_delete = true;
+            cx.notify();
+            return;
+        }
+        self.remove_selected(cx);
+    }
+
+    /// Open level `depth` of the folders shown (0 for the ring's top level),
+    /// with the folder that led down from it selected.
+    fn open_level(&mut self, depth: usize, cx: &mut Context<Self>) {
+        let opened = self.folder.get(depth).copied();
+        self.folder.truncate(depth);
+        self.select(opened.map(usize::from));
         cx.notify();
     }
 
@@ -410,11 +441,17 @@ impl ActionRingPanel {
         }
     }
 
-    /// Delete the named ring being edited and return to the main ring.
+    /// Delete the named ring being edited and return to the main ring, on
+    /// the second press: the first only asks.
     fn delete_ring(&mut self, cx: &mut Context<Self>) {
         let Some(name) = self.ring.clone() else {
             return;
         };
+        if !self.confirming_delete {
+            self.confirming_delete = true;
+            cx.notify();
+            return;
+        }
         AppState::apply(cx, |state| state.delete_action_ring(&name));
         self.open_ring(None, cx);
     }
@@ -679,9 +716,17 @@ impl Render for ActionRingPanel {
             count: level.len(),
             folder_depth: self.folder.len(),
         };
-        let folder_name = (!self.folder.is_empty())
-            .then(|| layout.item(&self.folder).map(entry_caption))
-            .flatten();
+        // The ring, then each folder down to the one showing.
+        let crumbs: Vec<SharedString> = std::iter::once(
+            self.ring
+                .clone()
+                .map_or_else(|| tr!("action_ring.main_ring"), SharedString::from),
+        )
+        .chain(
+            (1..=self.folder.len())
+                .filter_map(|depth| layout.item(&self.folder[..depth]).map(entry_caption)),
+        )
+        .collect();
         let preview = PreviewGeometry::new(ring.size, level.len());
 
         v_flex()
@@ -694,8 +739,10 @@ impl Render for ActionRingPanel {
                 &ring,
                 self.ring.as_deref(),
                 self.naming_ring.then_some(&ring_name_input),
+                self.confirming_delete,
                 &view,
                 pal,
+                cx,
             ))
             .child(
                 // The editor wraps below the ring when the window is too narrow
@@ -708,13 +755,15 @@ impl Render for ActionRingPanel {
                     .items_start()
                     .justify_center()
                     .gap_4()
+                    // Still editable, but plainly not in use while off.
+                    .when(!ring.enabled, |content| content.opacity(0.55))
                     .child(
                         v_flex()
                             .flex_none()
                             .w(px(PREVIEW_SIZE.max(preview.canvas)))
                             .gap_3()
-                            .when_some(folder_name, |column, name| {
-                                column.child(folder_bar(name, &view, pal))
+                            .when(crumbs.len() > 1, |column| {
+                                column.child(folder_bar(&crumbs, &view, pal))
                             })
                             .child(ring_preview(
                                 level,
@@ -738,6 +787,7 @@ impl Render for ActionRingPanel {
                             application_input: &application_input,
                             search: &search_input,
                             query: &query,
+                            confirming_delete: self.confirming_delete,
                         },
                         &drafts,
                         &power_user,
@@ -766,9 +816,16 @@ fn panel_header(enabled: bool, pal: Palette) -> impl IntoElement {
                 )
                 .child(
                     div()
+                        .debug_selector(|| "ring-page-caption".into())
                         .text_caption()
                         .text_color(pal.text_muted)
-                        .child(tr!("action_ring.action_ring_description")),
+                        // Off, every ring on the page is inert: say so where
+                        // the switch is.
+                        .child(if enabled {
+                            tr!("action_ring.action_ring_description")
+                        } else {
+                            tr!("action_ring.rings_off")
+                        }),
                 ),
         )
         .child(
@@ -804,8 +861,10 @@ fn ring_bar(
     ring: &ActionRingConfig,
     editing: Option<&str>,
     naming: Option<&Entity<InputState>>,
+    confirming_delete: bool,
     view: &Entity<ActionRingPanel>,
     pal: Palette,
+    cx: &App,
 ) -> impl IntoElement {
     let chip = |id: usize, label: SharedString, target: Option<String>| {
         let selected = editing == target.as_deref();
@@ -854,7 +913,8 @@ fn ring_bar(
                                 }),
                         );
                     };
-                    bar.child(ring_name_editor(input, view))
+                    let named = !input.read(cx).value().trim().is_empty();
+                    bar.child(ring_name_editor(input, named, view))
                 })
                 .when(editing.is_some(), |bar| {
                     bar.child(
@@ -862,8 +922,13 @@ fn ring_bar(
                             .debug_selector(|| "ring-delete".into())
                             .compact()
                             .ghost()
-                            .icon(Icon::new(IconName::Delete))
-                            .label(tr!("action_ring.delete_ring"))
+                            .text_color(pal.text_danger)
+                            .icon(Icon::new(IconName::Delete).text_color(pal.text_danger))
+                            .label(if confirming_delete {
+                                tr!("action_ring.confirm_delete")
+                            } else {
+                                tr!("action_ring.delete_ring")
+                            })
                             .on_click(move |_, _, cx| {
                                 delete_view.update(cx, ActionRingPanel::delete_ring);
                             }),
@@ -883,9 +948,11 @@ fn ring_bar(
         )
 }
 
-/// The open name field of a new ring, with Add and a way to back out.
+/// The open name field of a new ring, with a way to back out, and Add once
+/// there is a name to add, like every other commit on the page.
 fn ring_name_editor(
     input: &Entity<InputState>,
+    named: bool,
     view: &Entity<ActionRingPanel>,
 ) -> impl IntoElement {
     let create_view = view.clone();
@@ -899,16 +966,17 @@ fn ring_name_editor(
                 .debug_selector(|| "ring-new-name".into())
                 .child(control_input(input).cleanable(true)),
         )
-        .child(
-            Button::new("ring-create")
-                .debug_selector(|| "ring-create".into())
-                .compact()
-                .primary()
-                .label(tr!("action_ring.create_ring"))
-                .on_click(move |_, window, cx| {
-                    create_view.update(cx, |panel, cx| panel.create_ring(window, cx));
-                }),
-        )
+        .when(named, |editor| {
+            editor.child(
+                Button::new("ring-create")
+                    .debug_selector(|| "ring-create".into())
+                    .compact()
+                    .label(tr!("action_ring.create_ring"))
+                    .on_click(move |_, window, cx| {
+                        create_view.update(cx, |panel, cx| panel.create_ring(window, cx));
+                    }),
+            )
+        })
         .child(
             Button::new("ring-create-cancel")
                 .debug_selector(|| "ring-create-cancel".into())
@@ -938,10 +1006,11 @@ fn ring_name_field(
     cx.subscribe_in(
         &input,
         window,
-        |panel, _, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                panel.create_ring(window, cx);
-            }
+        |panel, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => panel.create_ring(window, cx),
+            // Add appears once there is a name.
+            InputEvent::Change => cx.notify(),
+            _ => {}
         },
     )
     .detach();
@@ -949,25 +1018,55 @@ fn ring_name_field(
     input
 }
 
-/// The open folder's name and the way back up.
+/// Where the showing level sits: the ring, then each folder down to it.
+/// Every crumb but the last opens its level; the one before the last is the
+/// way back up.
 fn folder_bar(
-    name: SharedString,
+    crumbs: &[SharedString],
     view: &Entity<ActionRingPanel>,
     pal: Palette,
 ) -> impl IntoElement {
-    let view = view.clone();
+    let last = crumbs.len() - 1;
     h_flex()
+        .debug_selector(|| "ring-folder-path".into())
+        .flex_wrap()
         .items_center()
-        .gap_2()
-        .child(
-            Button::new("ring-folder-back")
-                .debug_selector(|| "ring-folder-back".into())
-                .compact()
-                .icon(Icon::new(IconName::ArrowLeft))
-                .label(tr!("action_ring.back"))
-                .on_click(move |_, _, cx| view.update(cx, ActionRingPanel::close_folder)),
-        )
-        .child(div().text_caption().text_color(pal.text_muted).child(name))
+        .gap_1()
+        .children(crumbs.iter().enumerate().map(|(depth, name)| {
+            let view = view.clone();
+            let crumb = if depth == last {
+                div()
+                    .px_1()
+                    .text_body()
+                    .text_color(pal.text_primary)
+                    .child(name.clone())
+                    .into_any_element()
+            } else {
+                Button::new(("ring-crumb", depth))
+                    .debug_selector(move || format!("ring-crumb-{depth}"))
+                    .compact()
+                    .ghost()
+                    .when(depth + 1 == last, |up| {
+                        up.icon(Icon::new(IconName::ArrowLeft))
+                    })
+                    .label(name.clone())
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |panel, cx| panel.open_level(depth, cx));
+                    })
+                    .into_any_element()
+            };
+            h_flex()
+                .items_center()
+                .gap_1()
+                .when(depth > 0, |row| {
+                    row.child(
+                        Icon::new(IconName::ChevronRight)
+                            .size_3()
+                            .text_color(pal.text_muted),
+                    )
+                })
+                .child(crumb)
+        }))
 }
 
 /// Add an action or a folder at the end of the showing level, while it has
@@ -987,7 +1086,6 @@ fn add_bar(target: SlotTarget, view: &Entity<ActionRingPanel>) -> impl IntoEleme
                 .outline()
                 .icon(Icon::new(IconName::Plus))
                 .label(tr!("action_ring.add_action"))
-                .selected(target.index.is_none())
                 .disabled(full)
                 .on_click(move |_, _, cx| {
                     action_view.update(cx, |panel, cx| {
