@@ -1761,6 +1761,87 @@ fn a_macro_binds_to_a_main_wheel_direction(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+/// The thumb wheel's tap and each of its two directions open on their own
+/// macro, and the editor follows the target when it changes.
+#[gpui::test]
+fn thumbwheel_macros_reopen_for_editing(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let key = crate::state::tests::KNOWN_MOUSE_KEY;
+    let mut config = Config::ephemeral();
+    for (button, text) in [
+        (ButtonId::Thumbwheel, "tap T"),
+        (ButtonId::ThumbwheelScrollUp, "tap U"),
+        (ButtonId::ThumbwheelScrollDown, "tap D"),
+    ] {
+        let action = Action::Macro(text.parse().unwrap());
+        config.set_binding(key, button, openlogi_core::binding::Binding::Single(action));
+    }
+    let (view, cx) = thumbwheel_view(cx, config, size(px(1200.), px(6000.)));
+
+    click_picker_control(cx, "inspector-current-action");
+    assert_eq!(macro_text(&view, cx).as_deref(), Some("tap T"));
+
+    click_picker_control(cx, "inspector-current-thumbwheel-preset");
+    assert_eq!(macro_text(&view, cx).as_deref(), Some("tap U"));
+    click_picker_control(cx, "inspector-thumbwheel-direction-down");
+    assert_eq!(macro_text(&view, cx).as_deref(), Some("tap D"));
+    set_macro_text(&view, cx, "tap D\ntap E");
+    click_picker_control(cx, "inspector-thumbwheel-direction-down");
+    assert_eq!(
+        macro_text(&view, cx).as_deref(),
+        Some("tap D\ntap E"),
+        "choosing the direction already shown keeps the draft"
+    );
+    click_picker_control(cx, "inspector-thumbwheel-action-macro-add");
+    assert_eq!(
+        thumbwheel_binding(cx, ButtonId::ThumbwheelScrollDown),
+        Some(Action::Macro("tap D\ntap E".parse().unwrap()))
+    );
+    assert_eq!(
+        macro_text(&view, cx).as_deref(),
+        Some("tap T"),
+        "the tap's picker, still open, has its own macro back"
+    );
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// A macro drafted in one profile cannot be added to another: opening a
+/// profile or the G-Shift layer closes the picker that held the draft.
+#[gpui::test]
+fn changing_profile_closes_the_picker_and_its_draft(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, cx) = wheel_hold_view(cx, true, Config::ephemeral(), ButtonId::Back);
+    let changes: [fn(&mut AppState) -> crate::state::StateEvents; 2] = [
+        |state| state.set_editing_app(Some("com.example.editor".to_string())),
+        |state| state.set_binding_layer(BindingLayer::GShift),
+    ];
+    for change in changes {
+        click_picker_control(cx, "inspector-current-action");
+        set_macro_text(&view, cx, "tap A");
+        view.read_with(cx, |view, _| assert!(picker_open(view)));
+        cx.update(|_, cx| AppState::apply(cx, change));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.read_with(cx, |view, _| {
+            assert!(!picker_open(view));
+            assert_eq!(
+                view.mode.control(),
+                Some(MouseControlId::Button(ButtonId::Back)),
+                "the button stays selected"
+            );
+        });
+        assert!(cx.debug_bounds("inspector-action-macro-add").is_none());
+    }
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
 /// An application profile's picker opens on that profile's macro for the
 /// button, even when the default profile has the button in gesture mode with
 /// a macro of its own, and Add writes back to the application profile.

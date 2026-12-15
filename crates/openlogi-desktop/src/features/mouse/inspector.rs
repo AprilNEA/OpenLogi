@@ -794,12 +794,12 @@ fn thumbwheel_inspector(
                                             .text_color(rgb(ACCENT_BLUE)),
                                     )
                                 })
-                                .on_click(move |_, _, cx| {
+                                .on_click(move |_, window, cx| {
                                     AppState::apply(cx, |state| {
                                         state.commit_thumbwheel_preset(preset)
                                     });
                                     observer.update(cx, |view, cx| {
-                                        view.close_thumbwheel_preset_picker();
+                                        view.close_thumbwheel_preset_picker(window, cx);
                                         cx.notify();
                                     });
                                 })
@@ -825,10 +825,10 @@ fn thumbwheel_inspector(
                     .w_full()
                     .icon(IconName::Undo)
                     .label(tr!("profiles.use_the_default_profile"))
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |_, window, cx| {
                         AppState::apply(cx, AppState::clear_app_thumbwheel);
                         observer.update(cx, |view, cx| {
-                            view.close_thumbwheel_preset_picker();
+                            view.close_thumbwheel_preset_picker(window, cx);
                             cx.notify();
                         });
                     }),
@@ -936,10 +936,10 @@ fn thumbwheel_custom_editor(
         .into_iter()
         .find_map(|(side, action)| (side == direction).then_some(action));
     let observer = picker.view.clone();
-    let on_pick: PickFn = Rc::new(move |action, _window, cx| {
+    let on_pick: PickFn = Rc::new(move |action, window, cx| {
         AppState::apply(cx, |state| state.commit_binding(direction.button(), action));
         observer.update(cx, |view, cx| {
-            view.close_thumbwheel_preset_picker();
+            view.close_thumbwheel_preset_picker(window, cx);
             cx.notify();
         });
     });
@@ -964,9 +964,9 @@ fn thumbwheel_custom_editor(
                             button.selected_border(true, pal).selected_fill(true)
                         })
                         .label(label)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             view.update(cx, |view, cx| {
-                                view.set_thumbwheel_custom_direction(option);
+                                view.set_thumbwheel_custom_direction(option, window, cx);
                                 cx.notify();
                             });
                         })

@@ -17,7 +17,7 @@ use gpui_kit::component::{
 };
 use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection};
 
-use super::editor_mode::{EditorMode, PickerDrafts};
+use super::editor_mode::{EditorMode, PickerDrafts, Selection};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
 use super::geometry::{
     LABEL_H, LabelDistribution, asset_dimensions_for_png, asset_has_button_labels,
@@ -184,10 +184,29 @@ impl<'a> MouseWorkspaceData<'a> {
     }
 }
 
+/// Which bindings of the device a pick writes to: an application's profile,
+/// the G-Shift layer, or with neither, the default profile.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct EditingScope {
+    app: Option<String>,
+    gshift: bool,
+}
+
+impl EditingScope {
+    fn current(cx: &App) -> Self {
+        AppState::try_read(cx).map_or_default(|state| Self {
+            app: state.editing_app().map(str::to_string),
+            gshift: state.binding_layer() == BindingLayer::GShift,
+        })
+    }
+}
+
 /// Interactive mouse model with button hotspots.
 pub struct MouseModelView {
     focus_handle: FocusHandle,
     current_device_key: Option<DeviceKey>,
+    /// The profile or layer the picker's drafts are for.
+    current_scope: EditingScope,
     hovered: Option<MouseControlId>,
     mode: EditorMode,
     action_search: Entity<InputState>,
@@ -266,6 +285,7 @@ impl MouseModelView {
         Self {
             focus_handle: cx.focus_handle(),
             current_device_key: None,
+            current_scope: EditingScope::default(),
             hovered: None,
             mode: EditorMode::Idle,
             action_search,
@@ -303,11 +323,17 @@ impl MouseModelView {
         ] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
+        self.load_bound_macro(window, cx);
+        self.mode = mem::take(&mut self.mode).open_picker();
+    }
+
+    /// Show the macro bound to what the editor's Add writes to, or nothing,
+    /// so a macro drafted for one control never reappears for another.
+    fn load_bound_macro(&self, window: &mut Window, cx: &mut Context<Self>) {
         let bound_macro = self.bound_macro_text(cx);
         self.macro_editor.update(cx, |editor, cx| {
             editor.reset(bound_macro.as_deref().unwrap_or(""), window, cx);
         });
-        self.mode = mem::take(&mut self.mode).open_picker();
     }
 
     /// The text of the macro bound to what the picker will write to, so
@@ -315,9 +341,18 @@ impl MouseModelView {
     /// nothing. The scope is the inspector's own (`button_inspector`): in
     /// the default profile a button in gesture mode writes the selected
     /// direction; in an application profile, and for any other button, the
-    /// picker writes the button's one action for that profile.
+    /// picker writes the button's one action for that profile. On the thumb
+    /// wheel the editor belongs to the rotation list while that is open, and
+    /// to the tap otherwise.
     fn bound_macro_text(&self, cx: &App) -> Option<String> {
-        let (button, direction) = self.mode.selection()?.button()?;
+        let selection = self.mode.selection()?;
+        let (button, direction) = selection.button().unwrap_or_else(|| {
+            let button = selection
+                .thumbwheel_custom_direction()
+                .filter(|_| selection.thumbwheel_presets_open())
+                .map_or(ButtonId::Thumbwheel, ThumbwheelDirection::button);
+            (button, GestureDirection::Click)
+        });
         let data = MouseWorkspaceData::read(cx)?;
         let action = match data.gesture_maps.get(&button) {
             Some(directions) if data.editing_app.is_none() => directions.get(&direction)?,
@@ -360,20 +395,38 @@ impl MouseModelView {
         opening: bool,
     ) {
         self.mode = mem::take(&mut self.mode).set_thumbwheel_presets(opening);
-        if opening {
-            // A macro drafted for a button must not reappear for the wheel.
-            self.macro_editor
-                .update(cx, |editor, cx| editor.reset("", window, cx));
-        }
+        // The list and the tap's picker share one macro editor, which changes
+        // hands here.
+        self.load_bound_macro(window, cx);
     }
 
-    pub(super) fn set_thumbwheel_custom_direction(&mut self, direction: ThumbwheelDirection) {
+    /// Bind `direction` in the rotation picker's custom section, and show its
+    /// macro. Choosing the direction already shown keeps the draft. Callers
+    /// must `cx.notify()`.
+    pub(super) fn set_thumbwheel_custom_direction(
+        &mut self,
+        direction: ThumbwheelDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self
+            .mode
+            .selection()
+            .and_then(Selection::thumbwheel_custom_direction);
+        if shown == Some(direction) {
+            return;
+        }
         self.mode = mem::take(&mut self.mode).set_thumbwheel_custom_direction(direction);
+        self.load_bound_macro(window, cx);
     }
 
     /// Close the thumb wheel's rotation-preset list. Callers must `cx.notify()`.
-    pub(super) fn close_thumbwheel_preset_picker(&mut self) {
-        self.mode = mem::take(&mut self.mode).set_thumbwheel_presets(false);
+    pub(super) fn close_thumbwheel_preset_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_thumbwheel_preset_picker(window, cx, false);
     }
 
     /// Start recording the custom shortcut, or stop the recording in
@@ -434,6 +487,18 @@ impl MouseModelView {
         self.current_device_key = device_key;
         self.hovered = None;
         self.mode = EditorMode::Idle;
+    }
+
+    /// Close the pickers when another profile or layer is opened: a pick
+    /// writes to the one now shown, and their drafts were for the last one.
+    fn reset_for_scope(&mut self, scope: EditingScope) {
+        if self.current_scope == scope {
+            return;
+        }
+        self.current_scope = scope;
+        self.mode = mem::take(&mut self.mode)
+            .set_thumbwheel_presets(false)
+            .close_picker();
     }
 
     /// Keep the canvas area measured in the last frame, and lay the model out
@@ -526,7 +591,7 @@ impl MouseModelView {
         );
     }
 
-    /// Follow a device change, then keep a selected haptic panel's
+    /// Follow a change of device or profile, then keep a selected haptic panel's
     /// press-force slider in step with the device. Runs before `render` reads
     /// the state for the frame, since the slider sync needs the context
     /// mutably.
@@ -540,6 +605,7 @@ impl MouseModelView {
                 .and_then(AppState::current_record)
                 .map(DeviceRecord::device_key),
         );
+        self.reset_for_scope(EditingScope::current(cx));
         let press_force = self.mode.press_force_mut()?;
         let facts = ForceSensingFacts::current(cx);
         ForceSensingSlider::sync(press_force, facts.as_ref(), window, cx);
