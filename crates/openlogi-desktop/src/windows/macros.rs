@@ -81,13 +81,12 @@ enum Mode {
     /// Delete was clicked for the macro saved as `name` and waits to be
     /// confirmed.
     ConfirmDelete { name: String },
-    /// Another macro was chosen while the editor held unsaved changes, and
-    /// waits for the user to give them up.
+    /// Another macro was chosen, or the window told to close, while the
+    /// editor held unsaved changes, and waits for the user to give them up.
     ConfirmDiscard {
         /// The saved macro the changes are to; `None` for an unsaved one.
         editing: Option<String>,
-        /// The saved macro to show next; `None` for a new one.
-        next: Option<String>,
+        next: AfterDiscard,
     },
     /// Importing from Logi Options+.
     Import {
@@ -98,6 +97,14 @@ enum Mode {
         /// Which read of Options+ this import is showing or waiting for.
         attempt: u64,
     },
+}
+
+/// What was asked for that would lose unsaved changes.
+enum AfterDiscard {
+    /// Show this saved macro, or a new one for `None`.
+    Show(Option<String>),
+    /// Close the window.
+    Close,
 }
 
 impl Mode {
@@ -150,6 +157,8 @@ impl MacrosView {
         cx.subscribe(&name, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.clear_error(cx);
+                // Whether Save is enabled depends on the name.
+                cx.notify();
             }
         })
         .detach();
@@ -169,7 +178,26 @@ impl MacrosView {
         let first =
             AppState::try_read(cx).and_then(|state| state.saved_macro_names().into_iter().next());
         view.select(first, window, cx);
+        let this = cx.weak_entity();
+        windows::guard_close(window, cx, move |cx| {
+            this.update(cx, Self::may_close).unwrap_or(true)
+        });
         view
+    }
+
+    /// Whether the window may close now. With unsaved changes it may not:
+    /// this asks about them instead.
+    fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_dirty(cx) {
+            self.confirm_discard(AfterDiscard::Close, cx);
+            return false;
+        }
+        true
+    }
+
+    fn confirm_discard(&mut self, next: AfterDiscard, cx: &mut Context<Self>) {
+        let editing = self.mode.saved().map(str::to_string);
+        self.set_mode(Mode::ConfirmDiscard { editing, next }, cx);
     }
 
     /// The one place the mode changes.
@@ -187,23 +215,28 @@ impl MacrosView {
         cx: &mut Context<Self>,
     ) {
         if self.is_dirty(cx) {
-            let editing = self.mode.saved().map(str::to_string);
-            self.set_mode(Mode::ConfirmDiscard { editing, next }, cx);
+            self.confirm_discard(AfterDiscard::Show(next), cx);
         } else {
             self.select(next, window, cx);
         }
     }
 
-    /// Give up the unsaved changes and show what was asked for, or a new
-    /// macro if that has been removed meanwhile.
+    /// Give up the unsaved changes and do what was asked for. A macro that has
+    /// been removed meanwhile is replaced by a new one.
     fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Mode::ConfirmDiscard { next, .. } = &self.mode else {
             return;
         };
-        let next = next.clone().filter(|name| {
-            AppState::try_read(cx).is_some_and(|state| state.saved_macros().contains_key(name))
-        });
-        self.select(next, window, cx);
+        match next {
+            AfterDiscard::Close => window.remove_window(),
+            AfterDiscard::Show(next) => {
+                let next = next.clone().filter(|name| {
+                    AppState::try_read(cx)
+                        .is_some_and(|state| state.saved_macros().contains_key(name))
+                });
+                self.select(next, window, cx);
+            }
+        }
     }
 
     /// Keep the unsaved changes and go on editing them.
@@ -428,7 +461,10 @@ impl Render for MacrosView {
             .text_color(pal.text_primary)
             .track_focus(&self.focus_handle)
             .when(windows::needs_client_titlebar(window), |this| {
-                this.child(windows::aux_title_bar(window_title(), cx))
+                this.child(
+                    windows::aux_title_bar(window_title(), cx)
+                        .on_close_window(|_, window, cx| windows::request_close(window, cx)),
+                )
             })
             .child(
                 h_flex()

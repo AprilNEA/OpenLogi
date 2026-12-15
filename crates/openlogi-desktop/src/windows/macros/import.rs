@@ -234,7 +234,7 @@ impl MacrosView {
     ///
     /// When all of them land, the first is shown, unless the editor still
     /// holds unsaved changes, which it then goes back to. Any the library refused
-    /// stay in the panel, each with the reason; a write that failed leaves
+    /// stay in the panel, each with the reason, beside those left unticked; a write that failed leaves
     /// the panel open with the failure said.
     fn import_chosen(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let Mode::Import {
@@ -287,7 +287,8 @@ impl MacrosView {
             self.select(first, window, cx);
             return;
         }
-        // Keep only what did not land, so the reasons stay on screen.
+        // Drop only what landed: the reasons stay on screen, and what was
+        // not ticked can still be.
         let Mode::Import {
             panel: ImportPanel::Found(rows),
             ..
@@ -304,8 +305,11 @@ impl MacrosView {
             .into_iter()
             .enumerate()
             .filter_map(|(index, mut row)| {
-                let at = refused.iter().position(|(refused, _)| *refused == index)?;
-                row.refuse(refused.swap_remove(at).1);
+                if let Some(at) = refused.iter().position(|(refused, _)| *refused == index) {
+                    row.refuse(refused.swap_remove(at).1);
+                } else if requested.contains(&index) {
+                    return None;
+                }
                 Some(row)
             })
             .collect();

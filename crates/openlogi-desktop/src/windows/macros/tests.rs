@@ -234,6 +234,34 @@ fn unsaved_changes_are_not_replaced_without_asking(cx: &mut TestAppContext) {
     assert_eq!(text(visual), "tap H");
 }
 
+/// Closing the window with unsaved changes asks first, however it is closed,
+/// and closes at once when there is nothing to lose.
+#[gpui::test]
+fn closing_the_window_asks_about_unsaved_changes(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    install_state(cx, config(), false);
+    cx.update(crate::app::menu::install);
+    let (view, visual) = window_on_state(cx);
+    assert!(visual.simulate_close(), "nothing is unsaved");
+
+    fill(&view, visual, "Greet", "tap H\ntap I");
+    assert!(!visual.simulate_close());
+    draw(visual);
+    click(visual, "macros-discard-cancel");
+    assert_eq!(selected(&view, visual).as_deref(), Some("Greet"));
+
+    visual.dispatch_action(crate::app::menu::CloseWindow);
+    draw(visual);
+    let discard = visual
+        .debug_bounds("macros-discard-confirm")
+        .expect("the shortcut asks as well");
+    assert_eq!(visual.windows().len(), 1);
+    visual.simulate_click(discard.center(), Modifiers::none());
+    visual.run_until_parked();
+    assert!(visual.windows().is_empty(), "confirming closes the window");
+}
+
 /// A name another macro has is refused, with the reason shown.
 #[gpui::test]
 fn a_taken_name_is_refused(cx: &mut TestAppContext) {
@@ -517,9 +545,11 @@ fn a_refused_import_stays_listed_with_its_reason(cx: &mut TestAppContext) {
         Ok(vec![
             smart_action("Fits", "tap F"),
             smart_action(&long, "tap X"),
+            smart_action("Later", "tap L"),
         ]),
     );
 
+    click(visual, "macros-import-row-2");
     click(visual, "macros-import-confirm");
 
     let names: Vec<String> = library(visual).into_iter().map(|(name, _)| name).collect();
@@ -529,7 +559,6 @@ fn a_refused_import_stays_listed_with_its_reason(cx: &mut TestAppContext) {
         "the panel stays open on what was refused"
     );
     assert!(visual.debug_bounds("macros-import-row-0").is_some());
-    assert!(visual.debug_bounds("macros-import-row-1").is_none());
     view.read_with(visual, |view, _| {
         let Mode::Import {
             panel: import::ImportPanel::Found(rows),
@@ -538,13 +567,17 @@ fn a_refused_import_stays_listed_with_its_reason(cx: &mut TestAppContext) {
         else {
             panic!("the import is still open");
         };
-        assert_eq!(rows.len(), 1);
+        let labels: Vec<_> = rows.iter().map(import::Row::label).collect();
+        assert_eq!(labels, [long.as_str(), "Later"], "only `Fits` landed");
         assert!(!rows[0].is_chosen());
         assert_eq!(rows[0].refusal(), Some(&MacroLibraryError::NameTooLong));
     });
-    // Nothing is ticked, so there is nothing left to import.
+    // Nothing is ticked, so there is nothing to import until something is.
     click(visual, "macros-import-confirm");
     assert_eq!(library(visual).len(), 2);
+    click(visual, "macros-import-row-1");
+    click(visual, "macros-import-confirm");
+    assert_eq!(library(visual).len(), 3);
 }
 
 /// A missing Options+ is said plainly, with nothing to import.
