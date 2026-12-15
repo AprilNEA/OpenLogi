@@ -208,7 +208,8 @@ Common device fields are:
   Actions that last as long as a press (**DPI Shift**, **G-Shift**, a held
   shortcut) are not offered there, because a wheel turn has no release.
   `WheelScrollUp` and `WheelScrollDown` are one notch of the main wheel in
-  each direction. Unbound, or bound to `ScrollUp` / `ScrollDown`, the wheel
+  each direction, named for the way the wheel scrolls: reversing the scroll
+  direction swaps them. Unbound, or bound to `ScrollUp` / `ScrollDown`, the wheel
   scrolls as usual; any other one-shot action replaces scrolling in that
   direction and fires once per notch. In the Buttons tab they are the
   **Wheel Up** and **Wheel Down** choices on the middle button.

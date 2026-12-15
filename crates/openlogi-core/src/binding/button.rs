@@ -87,13 +87,15 @@ pub enum ButtonId {
     G8,
     /// G-series button G9.
     G9,
-    /// Rolling the main wheel up (away from the hand), one notch at a time.
+    /// The main wheel scrolling up, one notch at a time: rolling it away from
+    /// the hand, or toward it where the scroll direction is reversed, by the
+    /// system or by OpenLogi. The direction is the one the system reports.
     /// Unbound, the wheel scrolls natively; bound to anything but its default
     /// [`Action::ScrollUp`](super::Action::ScrollUp), the OS hook swallows the
     /// notch and fires the action once. Kept out of [`ButtonId::ALL`]: an
     /// unbound wheel must stay untouched, so nothing is seeded for it.
     WheelScrollUp,
-    /// Rolling the main wheel down (toward the hand). Counterpart to
+    /// The main wheel scrolling down. Counterpart to
     /// [`ButtonId::WheelScrollUp`].
     WheelScrollDown,
     /// A key on a keypad's 3×3 LCD grid, on one of the keypad's binding pages.

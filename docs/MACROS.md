@@ -83,7 +83,8 @@ with its line and column, for example ``Line 3, column 5: unknown key `Rihgt` ``
 
 - an unknown command, key or option, or a malformed duration or repeat count
 - `up` for a key that is not down, `down` for a key that already is, or `tap`
-  of a key that is being held
+  of a key that is being held, also with other modifiers: `tap Ctrl+A` after
+  `down A` (`tap Ctrl+A` after `down Ctrl` is fine)
 - a macro with no steps, more than 2000 key events, or longer than 10 minutes
 
 ## Recording
@@ -113,6 +114,9 @@ Things to know:
   recording with no keys leaves it alone.
 - Recording stops if you click anywhere outside the Record button.
 - Keyboard auto-repeat is ignored; a held key is one press.
+- A key still down when you stop is held until that moment.
+- A pause or hold longer than 60 seconds is written with extra `wait` lines. A
+  recording longer than 10 minutes has to be shortened before it can be added.
 - Shift with a digit or symbol key cannot be recorded, because the key
   arrives as the character it types (`}` rather than `]`). The editor says how
   many keys it skipped. Type those steps by hand: `down Shift`, `tap ]`,
@@ -129,7 +133,8 @@ under a name, to bind in as many places as you like.
   steps, and **Save**. Save stays disabled until the name is filled in and
   the text is a valid macro.
 - Selecting a saved macro loads it for editing. **Save** updates it, and
-  every binding that uses it plays the new steps from then on.
+  every binding that uses it plays the new steps from then on. Selecting
+  another macro with changes unsaved asks before discarding them.
 - Changing the name and saving renames the macro in every binding that uses
   it.
 - **Used by** lists each device, application profile and control the macro
@@ -155,7 +160,9 @@ name; if that name is already in the library, the import is saved as
   out, and the list says which kinds were left out of each Smart Action. A
   Smart Action with no keyboard step cannot be imported.
 - Options+ stores the pause before each key and no hold time. The pauses are
-  kept as each line's `delay=`; every tap gets the default 40 ms hold. Adjust
+  kept as each line's `delay=`, and a delay step ahead of the first key as a
+  `wait`; the time before the first key of a recording is dropped. Every tap
+  gets the default 40 ms hold. Adjust
   the text after importing if a game needs longer holds.
 - Button assignments are not imported. Bind the imported macros from each
   control's action picker.
@@ -248,8 +255,15 @@ Wheel details:
 - A macro cannot be stopped once started, other than by quitting OpenLogi. If
   OpenLogi is killed mid-macro, a key it was holding can stay logically down
   until you press and release that key.
-- On Windows the mouse hook cannot tell which mouse turned the main wheel, so
-  the selected device's wheel bindings apply to every mouse.
+- The main wheel uses the selected device's bindings whichever mouse turned
+  it, as buttons seen by the system's mouse hook do: any mouse on Windows,
+  where the hook cannot tell them apart, and any Logitech mouse on macOS and
+  Linux.
+- **Wheel Up** and **Wheel Down** are the directions the system reports, so
+  reversing the scroll direction swaps them.
+- macOS reports how many lines the wheel scrolled, after its own
+  acceleration, and not how many notches it turned. A fast turn there can fire
+  more than once per notch.
 - With **Smooth wheel** on, the mouse reports its wheel to OpenLogi directly,
   and main-wheel bindings may not see the turns. Turn Smooth wheel off for a
   mouse whose wheel runs a macro.
