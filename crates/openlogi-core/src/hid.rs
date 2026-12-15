@@ -8,6 +8,7 @@
 //! I/O of its own) depends on this module directly instead of linking the
 //! HID stack.
 
+pub mod auto_sleep;
 pub mod backlight;
 pub mod disable_keys;
 pub mod dpi;
@@ -27,6 +28,7 @@ pub mod scroll;
 pub mod sidetone;
 pub mod smartshift;
 
+pub use auto_sleep::AutoSleep;
 pub use backlight::{
     BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
     BacklightStatus,

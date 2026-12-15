@@ -39,8 +39,11 @@ pub(super) struct PointerState {
     /// has not arrived yet. Only that write's answer may change the shown
     /// gain.
     pub(super) pending_mic_gain_writes: HashMap<DeviceKey, u64>,
-    /// Numbers equalizer, mute-LED and microphone-gain writes; one counter
-    /// serves every map.
+    /// The newest auto-sleep write sent to each headset whose answer has not
+    /// arrived yet. Only that write's answer may change the shown timeout.
+    pub(super) pending_auto_sleep_writes: HashMap<DeviceKey, u64>,
+    /// Numbers equalizer, mute-LED, microphone-gain and auto-sleep writes;
+    /// one counter serves every map.
     pub(super) next_audio_write: u64,
 }
 
@@ -59,6 +62,7 @@ impl Default for PointerState {
             pending_equalizer_writes: HashMap::new(),
             pending_mute_led_writes: HashMap::new(),
             pending_mic_gain_writes: HashMap::new(),
+            pending_auto_sleep_writes: HashMap::new(),
             next_audio_write: 0,
         }
     }

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use openlogi_core::hid::{
-    BacklightState, DisableKeysState, DpiInfo, EasySwitchHosts, Equalizer, FnLockState,
+    AutoSleep, BacklightState, DisableKeysState, DpiInfo, EasySwitchHosts, Equalizer, FnLockState,
     ForceSensingInfo, MicGain, MicrophoneStatus, OnboardState, PointerSpeed, ReportRateInfo,
     SidetoneLevel, SmartShiftStatus,
 };
@@ -65,6 +65,10 @@ pub type EqualizerLoad = Load<Arc<Equalizer>>;
 /// Per-headset microphone gain (`0x0611`) load state. See [`Load`]. The
 /// headset stores the gain itself, so the read is the only record.
 pub type MicGainLoad = Load<Arc<MicGain>>;
+
+/// Per-headset auto-sleep timeout (`0x0108`) load state. See [`Load`]. The
+/// headset stores the timeout itself, so the read is the only record.
+pub type AutoSleepLoad = Load<Arc<AutoSleep>>;
 
 /// Per-device press-force (`0x19c0`) load state. See [`Load`]. The read is
 /// the force the button clicks at now, the range the device accepts, and

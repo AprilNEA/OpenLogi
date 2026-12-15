@@ -46,11 +46,11 @@ use openlogi_core::device::{
     LightValueUnit, LockKey, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
 };
 use openlogi_core::hid::{
-    BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
-    BacklightStatus, Click, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiCapabilities,
-    DpiInfo, EasySwitchHosts, EasySwitchSlot, Equalizer, EqualizerBand, FnLockState,
-    ForceSensingInfo, HidppFeatureErrorKind, HidppOperation, HostConnection, HostOsInfo,
-    HostOsKind, LightCommand, MicGain, MicrophoneState, MicrophoneStatus, OnboardMode,
+    AutoSleep, BacklightChange, BacklightControls, BacklightDuration, BacklightMode,
+    BacklightState, BacklightStatus, Click, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi,
+    DpiCapabilities, DpiInfo, EasySwitchHosts, EasySwitchSlot, Equalizer, EqualizerBand,
+    FnLockState, ForceSensingInfo, HidppFeatureErrorKind, HidppOperation, HostConnection,
+    HostOsInfo, HostOsKind, LightCommand, MicGain, MicrophoneState, MicrophoneStatus, OnboardMode,
     OnboardProfile, OnboardState, PasskeyMethod, ProfileIndex, ReceiverSelector, ReportRate,
     ReportRateInfo, ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage,
     SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
@@ -503,6 +503,37 @@ fn mic_gain_calls() {
         "3f02fb6d04fb180bfd",
     );
     assert_wire(&AgentResponse::SetMicGain(Ok(gain)), "3f0008f40f");
+}
+
+/// The auto-sleep calls follow the microphone-gain calls; never is variant
+/// 0, a timeout variant 1 with its minutes.
+#[test]
+fn auto_sleep_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b18,
+    };
+    assert_wire(&HidppOperation::ReadAutoSleep, "27");
+    assert_wire(&HidppOperation::WriteAutoSleep, "28");
+    assert_wire(&AutoSleep::Never, "00");
+    assert_wire(&AutoSleep::from_minutes(30), "011e");
+    assert_wire(
+        &AgentRequest::ReadAutoSleep {
+            route: route.clone(),
+        },
+        "4002fb6d04fb180b",
+    );
+    assert_wire(
+        &AgentRequest::SetAutoSleep {
+            route,
+            timeout: AutoSleep::Never,
+        },
+        "4102fb6d04fb180b00",
+    );
+    assert_wire(
+        &AgentResponse::SetAutoSleep(Ok(AutoSleep::from_minutes(30))),
+        "4100011e",
+    );
 }
 
 /// The overlay long-polls the backlight indicator by generation, like
@@ -1077,6 +1108,7 @@ fn device_inventory() {
                 microphone: false,
                 equalizer: false,
                 mic_gain: false,
+                auto_sleep: false,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -1084,7 +1116,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b01010100000101010101000101010101010100000001000000000000000700",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b0101010000010101010100010101010101010000000100000000000000000700",
     );
 }
 

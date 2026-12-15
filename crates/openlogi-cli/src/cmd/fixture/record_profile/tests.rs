@@ -8,7 +8,7 @@ use openlogi_core::binding::ActionRingSlot;
 use openlogi_core::config::Lighting;
 use openlogi_core::device::DeviceInventory;
 use openlogi_core::hid::{
-    BacklightChange, BacklightControls, BacklightMode, BacklightState, BacklightStatus,
+    AutoSleep, BacklightChange, BacklightControls, BacklightMode, BacklightState, BacklightStatus,
     DisableKeysMask, DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, EasySwitchSlot, Equalizer,
     FnLockState, ForceSensingInfo, HostConnection, LightCommand, MicGain, MicrophoneStatus,
     PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
@@ -577,6 +577,23 @@ impl Agent for TestAgent {
         _gain: i8,
     ) -> Result<MicGain, WriteError> {
         unreachable!("profile capture must never write the microphone gain")
+    }
+
+    async fn read_auto_sleep(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<AutoSleep, WriteError> {
+        unreachable!("profile capture records no auto-sleep timeout")
+    }
+
+    async fn set_auto_sleep(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _timeout: AutoSleep,
+    ) -> Result<AutoSleep, WriteError> {
+        unreachable!("profile capture must never write the auto-sleep timeout")
     }
 
     async fn read_disable_keys(

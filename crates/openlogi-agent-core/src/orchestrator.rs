@@ -29,7 +29,7 @@ use openlogi_core::device::{
 };
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 use openlogi_hid::{
-    BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
+    AutoSleep, BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, Equalizer,
     FnLockState, ForceSensingInfo, GamingWanted, HidppOperation, HostOs, MicGain, MicrophoneStatus,
     PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
@@ -203,6 +203,7 @@ pub struct SharedHandles {
     /// Orders the GUI's mute-LED writes per headset.
     mute_led_order: WriteOrder,
     mic_gain_order: WriteOrder,
+    auto_sleep_order: WriteOrder,
     /// Orders the GUI's equalizer writes per headset.
     equalizer_order: WriteOrder,
     /// Orders the GUI's backlight writes per keyboard.
@@ -523,6 +524,25 @@ impl SharedHandles {
                 &ticket,
                 |c| async move { openlogi_hid::set_mic_gain_on(&c, gain).await },
                 |c| async move { openlogi_hid::get_mic_gain_on(&c).await },
+            )
+            .await
+    }
+
+    /// Write `timeout` to the headset at `route` and return the timeout it
+    /// reads back. A write superseded before its turn reads the headset
+    /// instead.
+    pub async fn set_auto_sleep(
+        &self,
+        route: &DeviceRoute,
+        timeout: AutoSleep,
+    ) -> Result<AutoSleep, WriteError> {
+        let ticket = self.auto_sleep_order.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteAutoSleep,
+                &ticket,
+                |c| async move { openlogi_hid::set_auto_sleep_on(&c, timeout).await },
+                |c| async move { openlogi_hid::get_auto_sleep_on(&c).await },
             )
             .await
     }
@@ -982,6 +1002,7 @@ impl Orchestrator {
             sidetone_order: WriteOrder::default(),
             mute_led_order: WriteOrder::default(),
             mic_gain_order: WriteOrder::default(),
+            auto_sleep_order: WriteOrder::default(),
             equalizer_order: WriteOrder::default(),
             backlight_order: WriteOrder::default(),
             host_name_order: WriteOrder::default(),

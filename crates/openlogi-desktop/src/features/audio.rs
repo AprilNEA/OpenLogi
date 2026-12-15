@@ -15,6 +15,9 @@
 //!
 //! The equalizer row picks one of OpenLogi's presets; a curve set elsewhere
 //! (G HUB) shows as custom until a preset replaces it.
+//!
+//! The auto-sleep row picks how long the idle headset stays on; a timeout set
+//! elsewhere that is not one of the choices shows in the header only.
 
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Render,
@@ -28,10 +31,11 @@ use gpui_kit::component::{
     switch::Switch,
     v_flex,
 };
-use openlogi_core::hid::{EqualizerPreset, MicGain, MicrophoneState, SidetoneLevel};
+use openlogi_core::hid::{AutoSleep, EqualizerPreset, MicGain, MicrophoneState, SidetoneLevel};
 
 use crate::state::{
-    AppState, DeviceKey, EqualizerLoad, MicGainLoad, MicrophoneLoad, SidetoneLoad, StateEvent,
+    AppState, AutoSleepLoad, DeviceKey, EqualizerLoad, MicGainLoad, MicrophoneLoad, SidetoneLoad,
+    StateEvent,
 };
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::status::{retry_line, status_line};
@@ -56,6 +60,7 @@ impl AudioPanel {
                     | StateEvent::MicrophoneChanged(_)
                     | StateEvent::EqualizerChanged(_)
                     | StateEvent::MicGainChanged(_)
+                    | StateEvent::AutoSleepChanged(_)
             )
         });
         Self {
@@ -84,6 +89,7 @@ impl Render for AudioPanel {
             MicrophoneFacts::current(cx).map(|facts| microphone_section(facts, pal)),
             mic_gain.map(|facts| mic_gain_section(facts, self.mic_gain.as_ref(), pal)),
             EqualizerFacts::current(cx).map(|facts| equalizer_section(facts, pal, cx)),
+            AutoSleepFacts::current(cx).map(|facts| auto_sleep_section(facts, pal, cx)),
         ]
         .into_iter()
         .flatten()
@@ -451,6 +457,121 @@ fn sidetone_section(
                 .text_caption()
                 .text_color(pal.text_muted)
                 .child(tr!("audio.sidetone_description")),
+        )
+        .into_any_element()
+}
+
+/// What the auto-sleep row needs about the selected headset.
+struct AutoSleepFacts {
+    key: DeviceKey,
+    load: AutoSleepLoad,
+    reachable: bool,
+}
+
+impl AutoSleepFacts {
+    /// The selected headset's facts, or `None` when nothing is selected or
+    /// the device has no `0x0108`.
+    fn current(cx: &App) -> Option<Self> {
+        let state = AppState::try_read(cx)?;
+        if !state.current_auto_sleep_supported() {
+            return None;
+        }
+        let record = state.current_record()?;
+        Some(Self {
+            key: record.device_key(),
+            load: state.current_auto_sleep_load(),
+            reachable: state.current_auto_sleep_route().is_some(),
+        })
+    }
+}
+
+fn auto_sleep_label(timeout: AutoSleep) -> SharedString {
+    match timeout {
+        AutoSleep::Never => tr!("audio.auto_sleep_never"),
+        AutoSleep::After(minutes) => tr!("audio.auto_sleep_minutes", minutes => minutes),
+    }
+}
+
+/// The row: a header with the timeout, the choices or a status line, and
+/// what the setting does.
+fn auto_sleep_section(facts: AutoSleepFacts, pal: Palette, cx: &App) -> AnyElement {
+    let AutoSleepFacts {
+        key,
+        load,
+        reachable,
+    } = facts;
+    let shown = match &load {
+        AutoSleepLoad::Ready(timeout) if reachable => Some(**timeout),
+        _ => None,
+    };
+    let body: AnyElement = match (shown, load) {
+        _ if !reachable => status_line(tr!("audio.device_offline_auto_sleep_is_unavailable"), pal)
+            .into_any_element(),
+        (Some(selected), _) => ButtonGroup::new("auto-sleep")
+            .outline()
+            .small()
+            .children(
+                AutoSleep::CHOICES
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &choice)| {
+                        Button::new(("auto-sleep", index))
+                            .label(auto_sleep_label(choice))
+                            .debug_selector(move || format!("auto-sleep-{}", choice.minutes()))
+                            .selected(selected == choice)
+                            .selected_segment(selected == choice, cx)
+                    }),
+            )
+            .on_click(move |clicks, _, cx| {
+                let Some(&choice) = clicks
+                    .first()
+                    .and_then(|&index| AutoSleep::CHOICES.get(index))
+                else {
+                    return;
+                };
+                if selected == choice {
+                    return;
+                }
+                AppState::apply(cx, |state| state.commit_auto_sleep(choice));
+            })
+            .into_any_element(),
+        (None, AutoSleepLoad::Failed(_)) => retry_line(
+            "auto-sleep-retry",
+            tr!("audio.couldnt_read_auto_sleep_click_to_retry"),
+            move |cx| AppState::apply(cx, |state| state.retry_auto_sleep_read(&key)),
+        )
+        .into_any_element(),
+        (None, AutoSleepLoad::Unsupported(_)) => {
+            status_line(tr!("audio.auto_sleep_unsupported"), pal).into_any_element()
+        }
+        (None, _) => status_line(tr!("audio.reading_auto_sleep"), pal).into_any_element(),
+    };
+    v_flex()
+        .gap_3()
+        .w_full()
+        .child(
+            h_flex()
+                .justify_between()
+                .items_baseline()
+                .child(
+                    div()
+                        .text_body()
+                        .text_color(pal.text_muted)
+                        .child(tr!("audio.auto_sleep")),
+                )
+                .children(shown.map(|timeout| {
+                    div()
+                        .text_body()
+                        .text_color(pal.text_primary)
+                        .child(auto_sleep_label(timeout))
+                })),
+        )
+        .child(body)
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("audio.auto_sleep_description")),
         )
         .into_any_element()
 }

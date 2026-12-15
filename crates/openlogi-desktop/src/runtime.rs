@@ -370,6 +370,13 @@ impl Runtime {
                     AppState::apply(cx, |state| state.apply_pointer_speed_written(&key, result));
                 });
             }
+            ipc::GuiUpdate::AutoSleepWritten { key, write, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_auto_sleep_written(&key, write, result)
+                    });
+                });
+            }
             ipc::GuiUpdate::MicGainWritten { key, write, result } => {
                 cx.update(|cx| {
                     AppState::apply(cx, |state| {

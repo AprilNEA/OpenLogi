@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use gpui::{Context, Subscription};
 use openlogi_core::hid::{
-    BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, Equalizer,
-    FnLockState, ForceSensingInfo, MicGain, MicrophoneStatus, OnboardState, PointerSpeed,
-    ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
+    AutoSleep, BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts,
+    Equalizer, FnLockState, ForceSensingInfo, MicGain, MicrophoneStatus, OnboardState,
+    PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use swr_core::{
     MaybeSend, MaybeSync, QueryHandle, QueryOptions, QueryState, Retry, RetryPolicy, Runtime,
@@ -20,14 +20,14 @@ use swr_gpui::Query;
 use tokio::sync::mpsc;
 
 use super::ipc::{
-    Command, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadEqualizer, ReadFnLock,
+    Command, ReadAutoSleep, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadEqualizer, ReadFnLock,
     ReadForceSensing, ReadMicGain, ReadMicrophone, ReadOnboard, ReadPointerSpeed, ReadReportRate,
     ReadSidetone, ReadSmartShift,
 };
 use crate::state::{
-    AppState, BacklightLoad, DeviceKey, DpiLoad, EasySwitchLoad, EqualizerLoad, FnLockLoad,
-    ForceSensingLoad, HostRenameRefusal, Load, MicGainLoad, MicrophoneLoad, OnboardLoad,
-    PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad, StateEvent,
+    AppState, AutoSleepLoad, BacklightLoad, DeviceKey, DpiLoad, EasySwitchLoad, EqualizerLoad,
+    FnLockLoad, ForceSensingLoad, HostRenameRefusal, Load, MicGainLoad, MicrophoneLoad,
+    OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad, StateEvent,
 };
 
 const ROOT: &str = "device-read";
@@ -40,6 +40,7 @@ const SIDETONE: &str = "sidetone";
 const MICROPHONE: &str = "microphone";
 const EQUALIZER: &str = "equalizer";
 const MIC_GAIN: &str = "mic_gain";
+const AUTO_SLEEP: &str = "auto_sleep";
 const FORCE_SENSING: &str = "force-sensing";
 const BACKLIGHT: &str = "backlight";
 const EASY_SWITCH: &str = "easy-switch";
@@ -89,6 +90,7 @@ pub(crate) struct DeviceReads {
     microphone: BTreeMap<DeviceKey, DeviceRead<MicrophoneStatus>>,
     equalizer: BTreeMap<DeviceKey, DeviceRead<Equalizer>>,
     mic_gain: BTreeMap<DeviceKey, DeviceRead<MicGain>>,
+    auto_sleep: BTreeMap<DeviceKey, DeviceRead<AutoSleep>>,
     force_sensing: BTreeMap<DeviceKey, DeviceRead<ForceSensingInfo>>,
     backlight: BTreeMap<DeviceKey, DeviceRead<BacklightState>>,
     /// The backlight changes sent per keyboard, for the read on the route
@@ -1142,10 +1144,114 @@ impl DeviceReads {
         self.mic_gain.get(key).map(|read| &read.load)
     }
 
-    /// Re-read what `key`'s headset stores of its microphone gain, keeping
-    /// the last value on screen.
+    /// Start the auto-sleep query unless the same headset route is already
+    /// subscribed. A write answers through [`Self::set_auto_sleep_ready`], or
+    /// [`Self::refresh_auto_sleep`] when the headset refused it.
+    pub(crate) fn ensure_auto_sleep(
+        &mut self,
+        key: DeviceKey,
+        route: DeviceRoute,
+        commands: mpsc::UnboundedSender<Command>,
+        cx: &mut Context<AppState>,
+    ) {
+        if self
+            .auto_sleep
+            .get(&key)
+            .is_some_and(|read| read.route == route)
+        {
+            return;
+        }
+        self.remove_auto_sleep(&key);
+        let Some((client, runtime)) = self.cache() else {
+            return;
+        };
+        let flight = self.take_flight();
+        let fetch_route = route.clone();
+        let fetcher = Retry::new(
+            runtime,
+            move |_| {
+                let commands = commands.clone();
+                let route = fetch_route.clone();
+                read_ipc(move |reply| ReadAutoSleep { route, reply }.into(), commands)
+            },
+            READ_RETRY_POLICY,
+        )
+        .retry_if(|error| !unsupported_error_is_permanent(error));
+        let handle = client.subscribe(
+            query_key(AUTO_SLEEP, &key),
+            fetcher,
+            QueryOptions::immutable(),
+        );
+        read_through(&client, AUTO_SLEEP, &key, &handle);
+        let query = Query::new(&client, handle, cx);
+        let load = project_load(query.read(cx), unsupported_error_is_permanent);
+        let observed_key = key.clone();
+        let observer = cx.observe(query.state(), move |state, query_state, cx| {
+            let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
+            if state
+                .device_reads_mut()
+                .update_auto_sleep(&observed_key, flight, load)
+            {
+                cx.emit(StateEvent::AutoSleepChanged(observed_key.clone()));
+            }
+        });
+        self.auto_sleep.insert(
+            key,
+            DeviceRead {
+                route,
+                flight,
+                load,
+                query,
+                _observer: observer,
+            },
+        );
+    }
+
+    /// Show `auto_sleep` as `key`'s auto-sleep reading now: the timeout the
+    /// GUI just asked for, then what the headset read back.
+    pub(crate) fn set_auto_sleep_ready(&mut self, key: &DeviceKey, auto_sleep: AutoSleep) {
+        let value = Arc::new(auto_sleep);
+        if let Some(client) = &self.client {
+            client.set::<_, Cached<AutoSleep>, WriteError>(
+                query_key(AUTO_SLEEP, key),
+                Some(value.clone()),
+            );
+        }
+        if let Some(read) = self.auto_sleep.get_mut(key) {
+            read.load = Load::Ready(value);
+        }
+    }
+
+    /// Re-read `key`'s auto-sleep timeout, keeping the last value on screen while it
+    /// answers.
+    pub(crate) fn refresh_auto_sleep(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.auto_sleep.get_mut(key) {
+            read.query.revalidate();
+        }
+    }
+
+    /// Retry an exhausted auto-sleep query.
+    pub(crate) fn retry_auto_sleep(&mut self, key: &DeviceKey) {
+        let Some(read) = self.auto_sleep.get_mut(key) else {
+            return;
+        };
+        if !matches!(read.load, Load::Ready(_)) {
+            read.load = Load::Loading;
+        }
+        read.query.revalidate();
+    }
+
+    /// `key`'s auto-sleep timeout load, or `None` while nothing has subscribed to it.
+    #[must_use]
+    pub(crate) fn auto_sleep_load(&self, key: &DeviceKey) -> Option<&AutoSleepLoad> {
+        self.auto_sleep.get(key).map(|read| &read.load)
+    }
+
+    /// Re-read what `key`'s headset stores of its microphone gain and
+    /// auto-sleep timeout, keeping the last values on screen.
     pub(crate) fn refresh_headset_settings(&mut self, key: &DeviceKey) {
         self.refresh_mic_gain(key);
+        self.refresh_auto_sleep(key);
     }
 
     /// Drop every microphone query but `keep`'s, so only the headset on
@@ -1790,6 +1896,7 @@ impl DeviceReads {
         self.remove_microphone(key);
         self.remove_equalizer(key);
         self.remove_mic_gain(key);
+        self.remove_auto_sleep(key);
         self.remove_force_sensing(key);
         self.remove_backlight(key);
         self.remove_easy_switch(key);
@@ -1866,6 +1973,13 @@ impl DeviceReads {
         }
     }
 
+    fn remove_auto_sleep(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.auto_sleep.remove(key) {
+            drop(read);
+            self.clear::<AutoSleep>(AUTO_SLEEP, key);
+        }
+    }
+
     fn remove_force_sensing(&mut self, key: &DeviceKey) {
         if let Some(read) = self.force_sensing.remove(key) {
             drop(read);
@@ -1902,6 +2016,7 @@ impl DeviceReads {
             .chain(self.microphone.keys())
             .chain(self.equalizer.keys())
             .chain(self.mic_gain.keys())
+            .chain(self.auto_sleep.keys())
             .chain(self.force_sensing.keys())
             .chain(self.backlight.keys())
             .chain(self.easy_switch.keys())
@@ -2051,6 +2166,21 @@ impl DeviceReads {
     fn update_mic_gain(&mut self, key: &DeviceKey, flight: u64, load: MicGainLoad) -> bool {
         let Some(read) = self
             .mic_gain
+            .get_mut(key)
+            .filter(|read| read.flight == flight)
+        else {
+            return false;
+        };
+        if read.load == load {
+            return false;
+        }
+        read.load = load;
+        true
+    }
+
+    fn update_auto_sleep(&mut self, key: &DeviceKey, flight: u64, load: AutoSleepLoad) -> bool {
+        let Some(read) = self
+            .auto_sleep
             .get_mut(key)
             .filter(|read| read.flight == flight)
         else {

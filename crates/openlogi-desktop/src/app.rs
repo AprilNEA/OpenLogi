@@ -89,7 +89,8 @@ enum DetailTab {
     Camera,
     /// Standalone light controls driven by a raw-HID device driver.
     Light,
-    /// Headset audio — sidetone, microphone, microphone gain and equalizer.
+    /// Headset audio — sidetone, microphone, microphone gain, equalizer and
+    /// auto-sleep.
     Audio,
     /// Device info and configuration.
     Device,
@@ -185,7 +186,7 @@ impl DetailTab {
         }
         // Only a headset has audio controls, and they are what it is for:
         // Audio leads its lighting.
-        if caps.sidetone || caps.microphone || caps.equalizer || caps.mic_gain {
+        if caps.sidetone || caps.microphone || caps.equalizer || caps.mic_gain || caps.auto_sleep {
             tabs.push(Self::Audio);
         }
         if caps.lighting {
@@ -446,6 +447,7 @@ impl AppView {
             | StateEvent::MicrophoneChanged(_)
             | StateEvent::EqualizerChanged(_)
             | StateEvent::MicGainChanged(_)
+            | StateEvent::AutoSleepChanged(_)
             | StateEvent::ForceSensingChanged(_)
             | StateEvent::DeviceRemovalFailed { .. }
             | StateEvent::StalePairingRemovalFailed { .. }

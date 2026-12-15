@@ -19,8 +19,8 @@ use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
 };
 use openlogi_core::hid::{
-    BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, Equalizer, FnLockState, ForceSensingInfo, LightCommand, MicGain,
+    AutoSleep, BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState,
+    Dpi, DpiInfo, EasySwitchHosts, Equalizer, FnLockState, ForceSensingInfo, LightCommand, MicGain,
     MicrophoneStatus, OnboardState, PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector,
     ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
@@ -205,7 +205,10 @@ pub use succession::Identity;
 ///      `Capabilities::mic_gain`, `HidppOperation::{ReadMicGain,
 ///      WriteMicGain}` and `Agent::{read_mic_gain, set_mic_gain}` appended
 ///      after them — a headset's HID++ `0x0611` microphone gain, as a
-///      [`MicGain`].
+///      [`MicGain`]; `Capabilities::auto_sleep`, `HidppOperation::{ReadAutoSleep,
+///      WriteAutoSleep}` and `Agent::{read_auto_sleep, set_auto_sleep}`
+///      appended after them — a headset's HID++ `0x0108` shutdown timeout, as
+///      an [`AutoSleep`].
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -1303,4 +1306,14 @@ pub trait Agent {
     /// the gain the headset then reads back. The headset keeps it, so nothing
     /// is saved to the config.
     async fn set_mic_gain(route: DeviceRoute, gain: i8) -> Result<MicGain, WriteError>;
+    /// Read how long the headset on `route` stays on while idle (HID++
+    /// `0x0108`).
+    async fn read_auto_sleep(route: DeviceRoute) -> Result<AutoSleep, WriteError>;
+    /// Set how long the headset on `route` stays on while idle, and answer
+    /// with the timeout the headset then reads back. The headset keeps it, so
+    /// nothing is saved to the config.
+    async fn set_auto_sleep(
+        route: DeviceRoute,
+        timeout: AutoSleep,
+    ) -> Result<AutoSleep, WriteError>;
 }

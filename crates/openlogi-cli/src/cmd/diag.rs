@@ -15,6 +15,7 @@ use openlogi_core::single_instance::{self, InstanceGuard, Role};
 use openlogi_hid::{DeviceRoute, dump_features};
 use openlogi_ipc::client::ConnectError;
 
+pub mod auto_sleep;
 pub mod battery;
 pub mod controls;
 pub mod dpi;
@@ -67,6 +68,8 @@ pub enum DiagCmd {
     Microphone(microphone::MicrophoneArgs),
     /// Read a headset's HID++ 0x020d playback equalizer, or set a preset.
     Equalizer(equalizer::EqualizerArgs),
+    /// Read a headset's HID++ 0x0108 auto-sleep timeout, or set it.
+    AutoSleep(auto_sleep::AutoSleepArgs),
 }
 
 impl DiagCmd {
@@ -93,6 +96,7 @@ impl DiagCmd {
             Self::Zones(args) => zones::run(args).await,
             Self::Microphone(args) => microphone::run(args).await,
             Self::Equalizer(args) => equalizer::run(args).await,
+            Self::AutoSleep(args) => auto_sleep::run(args).await,
         }
     }
 

@@ -19,6 +19,7 @@ use hidpp::{
 use crate::backend::HidBackend;
 use crate::channel::route::{DeviceRoute, open_route_channel};
 
+mod auto_sleep;
 mod backlight;
 mod button_spy;
 mod diagnostics;
@@ -44,6 +45,7 @@ mod sidetone;
 mod smartshift;
 mod unit_id;
 
+pub use auto_sleep::{get_auto_sleep, get_auto_sleep_on, set_auto_sleep, set_auto_sleep_on};
 pub use backlight::{get_backlight, get_backlight_on, update_backlight, update_backlight_on};
 pub use button_spy::{ButtonSpyError, ButtonSpyWatch, watch_button_spy};
 pub use diagnostics::{
@@ -100,13 +102,13 @@ pub use microphone::{
     set_mic_gain_on, set_mute_led, set_mute_led_on,
 };
 pub use onboard::{get_onboard, get_onboard_on};
+pub use openlogi_core::hid::{
+    AutoSleep, Equalizer, EqualizerBand, EqualizerPreset, ForceSensingInfo, MicGain,
+    MicrophoneState, MicrophoneStatus, PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel,
+};
 pub use openlogi_core::hid::{DisableKeysMask, DisableKeysState};
 pub use openlogi_core::hid::{
     EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind,
-};
-pub use openlogi_core::hid::{
-    Equalizer, EqualizerBand, EqualizerPreset, ForceSensingInfo, MicGain, MicrophoneState,
-    MicrophoneStatus, PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel,
 };
 pub use os_layout::{HostOs, OsLayoutOutcome, OsVersion, keep_os_layout_on};
 pub use pointer_scaling::{

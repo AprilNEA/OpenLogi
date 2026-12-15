@@ -67,10 +67,10 @@ use openlogi_core::hid::{DisableKeysMask, DisableKeysState, HidppOperation};
 use openlogi_core::single_instance::{self, InstanceError, Role};
 use openlogi_fixture::{DeviceProfile, FixtureError, ProfileDeviceSettings, ProfileSetting};
 use openlogi_hid::{
-    BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, Equalizer,
-    FnLockState, ForceSensingInfo, LightCommand, MicGain, MicrophoneStatus, OnboardState,
-    PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
-    SidetoneLevel, SmartShiftStatus, WriteError,
+    AutoSleep, BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts,
+    Equalizer, FnLockState, ForceSensingInfo, LightCommand, MicGain, MicrophoneStatus,
+    OnboardState, PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
+    ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
@@ -1332,6 +1332,26 @@ impl Agent for MockAgent {
     ) -> Result<MicGain, WriteError> {
         Err(WriteError::FeatureUnsupported {
             feature_hex: 0x0611,
+        })
+    }
+    // Nor an auto-sleep timeout.
+    async fn read_auto_sleep(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<AutoSleep, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0108,
+        })
+    }
+    async fn set_auto_sleep(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _timeout: AutoSleep,
+    ) -> Result<AutoSleep, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0108,
         })
     }
     async fn set_backlight(

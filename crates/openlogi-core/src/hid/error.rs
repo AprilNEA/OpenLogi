@@ -380,9 +380,15 @@ pub enum HidppOperation {
     /// Read a headset's `0x0611` microphone gain and its range. Appended
     /// after `WriteEqualizer` — variant order is wire format.
     ReadMicGain,
-    /// Write a headset's `0x0611` microphone gain. Appended last — variant
-    /// order is wire format.
+    /// Write a headset's `0x0611` microphone gain. Appended after
+    /// `ReadMicGain` — variant order is wire format.
     WriteMicGain,
+    /// Read a headset's `0x0108` auto-sleep timeout. Appended after
+    /// `WriteMicGain` — variant order is wire format.
+    ReadAutoSleep,
+    /// Write a headset's `0x0108` auto-sleep timeout. Appended last — variant
+    /// order is wire format.
+    WriteAutoSleep,
 }
 
 /// HID++ feature error kind in a serializable wire-safe form.

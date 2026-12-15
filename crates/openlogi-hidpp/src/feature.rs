@@ -14,6 +14,7 @@ use crate::{
 
 pub mod adc_measurement;
 pub mod adjustable_dpi;
+pub mod auto_sleep;
 pub mod backlight;
 pub mod battery_status;
 pub mod battery_voltage;

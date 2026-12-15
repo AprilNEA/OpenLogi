@@ -47,6 +47,7 @@ use super::{
 };
 
 mod asset_targets;
+mod auto_sleep;
 mod backlight;
 mod bindings;
 mod camera;

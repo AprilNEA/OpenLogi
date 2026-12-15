@@ -43,9 +43,9 @@
 use std::time::{Duration, Instant};
 
 use openlogi_core::hid::{
-    BacklightState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, Equalizer, FnLockState,
-    ForceSensingInfo, LightCommand, MicGain, MicrophoneStatus, PointerSpeed, ReportRateInfo,
-    SidetoneLevel, WriteError,
+    AutoSleep, BacklightState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, Equalizer,
+    FnLockState, ForceSensingInfo, LightCommand, MicGain, MicrophoneStatus, PointerSpeed,
+    ReportRateInfo, SidetoneLevel, WriteError,
 };
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{
@@ -73,13 +73,13 @@ use request::LinkLost;
 pub use request::PollEventMonitor;
 pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig, PairDevice,
-    PairFlowPeer, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadEqualizer,
-    ReadFnLock, ReadForceSensing, ReadMicGain, ReadMicrophone, ReadOnboard, ReadPointerSpeed,
-    ReadReportRate, ReadSidetone, ReadSmartShift, ReloadConfig, RenameEasySwitchHost,
-    RequestAccessibilityPrompt, RetryConnection, SetBacklight, SetDisableKeys, SetDpi,
-    SetEqualizer, SetFnLock, SetForceSensing, SetLight, SetLightManualPower, SetLighting,
-    SetMicGain, SetMuteLed, SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift,
-    StartFlowPairing, StartPairing, StopFlowPairing, UnpairDevice,
+    PairFlowPeer, ReadAutoSleep, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts,
+    ReadEqualizer, ReadFnLock, ReadForceSensing, ReadMicGain, ReadMicrophone, ReadOnboard,
+    ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift, ReloadConfig,
+    RenameEasySwitchHost, RequestAccessibilityPrompt, RetryConnection, SetAutoSleep, SetBacklight,
+    SetDisableKeys, SetDpi, SetEqualizer, SetFnLock, SetForceSensing, SetLight,
+    SetLightManualPower, SetLighting, SetMicGain, SetMuteLed, SetPointerSpeed, SetReportRate,
+    SetSidetone, SetSmartShift, StartFlowPairing, StartPairing, StopFlowPairing, UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -228,6 +228,16 @@ pub enum GuiUpdate {
         write: u64,
         /// The gain read back, or why the write did not land.
         result: Result<MicGain, WriteError>,
+    },
+    /// What a headset reads back after an auto-sleep write the GUI asked
+    /// for, or the typed refusal. Answers [`SetAutoSleep`].
+    AutoSleepWritten {
+        /// The headset that was written.
+        key: DeviceKey,
+        /// Which write this answers: [`SetAutoSleep::write`].
+        write: u64,
+        /// The timeout read back, or why the write did not land.
+        result: Result<AutoSleep, WriteError>,
     },
     /// What a force-sensing button reports after a press-force write the GUI
     /// asked for: the force it took, or the typed refusal. Answers

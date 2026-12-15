@@ -18,8 +18,8 @@ use std::future::Future;
 
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
-    BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, Equalizer, FnLockState, ForceSensingInfo, LightCommand, MicGain,
+    AutoSleep, BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState,
+    Dpi, DpiInfo, EasySwitchHosts, Equalizer, FnLockState, ForceSensingInfo, LightCommand, MicGain,
     MicrophoneStatus, OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
     SidetoneLevel, SmartShiftStatus, WriteError,
 };
@@ -702,6 +702,55 @@ impl Request for ReadMicGain {
     }
 }
 
+/// Set a headset's auto-sleep timeout, answered as
+/// [`GuiUpdate::AutoSleepWritten`] with the timeout the headset reads back.
+pub struct SetAutoSleep {
+    pub route: DeviceRoute,
+    pub timeout: AutoSleep,
+    pub key: DeviceKey,
+    /// The number the state gave this write, returned with the answer so it
+    /// is matched to the write it answers.
+    pub write: u64,
+}
+
+impl Request for SetAutoSleep {
+    type Answer = Result<AutoSleep, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_auto_sleep(context::current(), self.route.clone(), self.timeout)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::AutoSleepWritten {
+            key: self.key,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read a headset's auto-sleep timeout; the answer goes back over `reply`.
+pub struct ReadAutoSleep {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<AutoSleep, WriteError>>,
+}
+
+impl Request for ReadAutoSleep {
+    type Answer = Result<AutoSleep, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_auto_sleep(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
 /// Read a headset's microphone; the answer goes back over `reply`.
 pub struct ReadMicrophone {
     pub route: DeviceRoute,
@@ -1305,6 +1354,7 @@ commands! {
     SetMuteLed,
     SetEqualizer,
     SetMicGain,
+    SetAutoSleep,
     SetForceSensing,
     SetBacklight,
     RenameEasySwitchHost,
@@ -1317,6 +1367,7 @@ commands! {
     ReadMicrophone,
     ReadEqualizer,
     ReadMicGain,
+    ReadAutoSleep,
     ReadForceSensing,
     ReadBacklight,
     ReadEasySwitchHosts,

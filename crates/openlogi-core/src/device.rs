@@ -264,6 +264,11 @@ pub struct Capabilities {
     /// persisted identity.
     #[serde(default)]
     pub mic_gain: bool,
+    /// An idle device's auto-sleep timeout can be read and set — HID++
+    /// `0x0108 AutoSleep`. Appended after `mic_gain`: crosses the IPC and the
+    /// persisted identity.
+    #[serde(default)]
+    pub auto_sleep: bool,
 }
 
 impl Capabilities {
@@ -327,6 +332,7 @@ impl Capabilities {
             microphone: ids.contains(&0x0601),
             equalizer: ids.contains(&0x020d),
             mic_gain: ids.contains(&0x0611),
+            auto_sleep: ids.contains(&0x0108),
         }
     }
 
@@ -960,6 +966,7 @@ mod tests {
                     microphone: false,
                     equalizer: false,
                     mic_gain: false,
+                    auto_sleep: false,
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -1092,6 +1099,7 @@ mod tests {
                 microphone: false,
                 equalizer: false,
                 mic_gain: false,
+                auto_sleep: false,
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);

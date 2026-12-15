@@ -23,8 +23,8 @@ use openlogi_core::binding::ActionRingSlot;
 use openlogi_core::config::{ConfigFile, ConfigRevision, Lighting};
 use openlogi_core::device::DeviceInventory;
 use openlogi_hid::{
-    BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, Equalizer,
-    FnLockState, ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform,
+    AutoSleep, BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts,
+    Equalizer, FnLockState, ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform,
     HidppOperation, LightCommand, MicGain, MicrophoneStatus, OnboardState, PointerSpeed,
     ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
     WriteError,
@@ -521,6 +521,28 @@ impl Agent for AgentServer {
         gain: i8,
     ) -> Result<MicGain, WriteError> {
         self.shared.set_mic_gain(&route, gain).await
+    }
+
+    async fn read_auto_sleep(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<AutoSleep, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadAutoSleep, |c| async move {
+                openlogi_hid::get_auto_sleep_on(&c).await
+            })
+            .await
+    }
+
+    async fn set_auto_sleep(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        timeout: AutoSleep,
+    ) -> Result<AutoSleep, WriteError> {
+        self.shared.set_auto_sleep(&route, timeout).await
     }
 
     async fn observe_notices(self, _: Context, since: Generation) -> NoticeObservation {
