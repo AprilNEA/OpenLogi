@@ -1,9 +1,11 @@
 //! Main-wheel rotation bindings: [`ButtonId::WheelScrollUp`] and
 //! [`ButtonId::WheelScrollDown`].
 //!
-//! The main wheel has no HID++ diversion of its own here: its turns reach the
-//! OS hook as scroll events, and a direction bound to anything but its native
-//! scroll is swallowed there and fires its action once per notch. A
+//! A direction bound to anything but its native scroll fires its action once
+//! per notch instead of scrolling. The turns arrive one of two ways, and both
+//! follow the rules here: as scroll events in the OS hook, which swallows
+//! them, or, while the device's smooth wheel has diverted the wheel over
+//! `0x2121`, as HID++ reports the hook never sees (`watchers::gesture`). A
 //! high-resolution wheel reports a notch as several small events, so each
 //! direction accumulates distance until a whole notch is there.
 
@@ -21,10 +23,15 @@ const NOTCH_DECAY: Duration = Duration::from_millis(300);
 /// thing the user asked for per notch, not a distance to cover.
 const MAX_NOTCHES_PER_EVENT: u32 = 4;
 
+/// How far short of a whole notch still counts as one. Fractions such as a
+/// fifteenth have no exact `f64`, so a notch's worth of them can add up to
+/// just under 1. Far below the smallest step a wheel reports (1/120).
+const NOTCH_ROUNDING: f64 = 1e-6;
+
 /// The vertical turn of a wheel event, or `None` for anything else: pixel
 /// scrolling, a horizontal tick, or a diagonal event, none of which is a
 /// notch of the main wheel.
-pub(super) fn vertical_turn(delta: ScrollDelta) -> Option<(ButtonId, f64)> {
+pub(crate) fn vertical_turn(delta: ScrollDelta) -> Option<(ButtonId, f64)> {
     let ScrollDelta::WheelTicks { x, y } = delta else {
         return None;
     };
@@ -46,7 +53,7 @@ pub(super) fn vertical_turn(delta: ScrollDelta) -> Option<(ButtonId, f64)> {
 /// A turn has no release, so an action that lasts as long as its press is
 /// refused rather than started and never ended. A gesture or long-press shape
 /// has no meaning for a notch either; only a single action dispatches.
-pub(super) fn turn_action(binding: Option<&Binding>, button: ButtonId) -> Option<&Action> {
+pub(crate) fn turn_action(binding: Option<&Binding>, button: ButtonId) -> Option<&Action> {
     let Some(Binding::Single(action)) = binding else {
         return None;
     };
@@ -55,7 +62,7 @@ pub(super) fn turn_action(binding: Option<&Binding>, button: ButtonId) -> Option
 
 /// Distance turned in each direction that has not yet made a whole notch.
 #[derive(Default)]
-pub(super) struct WheelNotches {
+pub(crate) struct WheelNotches {
     pending: Option<Pending>,
 }
 
@@ -71,7 +78,7 @@ impl WheelNotches {
     ///
     /// Reversing the wheel, or pausing longer than [`NOTCH_DECAY`], starts
     /// the count again from this event.
-    pub(super) fn advance(&mut self, button: ButtonId, ticks: f64, now: Instant) -> u32 {
+    pub(crate) fn advance(&mut self, button: ButtonId, ticks: f64, now: Instant) -> u32 {
         let carried = self
             .pending
             .take()
@@ -80,11 +87,11 @@ impl WheelNotches {
             })
             .map_or(0.0, |pending| pending.ticks);
         let total = carried + ticks;
-        let whole = total.floor();
+        let whole = (total + NOTCH_ROUNDING).floor();
         // What is left over is under one notch whatever the cap dropped: a
         // burst must not leave a backlog that keeps firing after it.
         let rest = total - whole;
-        if rest > 0.0 {
+        if rest > NOTCH_ROUNDING {
             self.pending = Some(Pending {
                 button,
                 ticks: rest,
@@ -102,7 +109,7 @@ impl WheelNotches {
     }
 
     /// Forget a partly turned notch, as after capture was interrupted.
-    pub(super) fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.pending = None;
     }
 }
@@ -175,6 +182,20 @@ mod tests {
         }
         assert_eq!(notches.advance(UP, 0.25, start + ms(40)), 1);
         assert_eq!(notches.advance(UP, 0.25, start + ms(50)), 0);
+    }
+
+    #[test]
+    fn every_fraction_of_a_notch_adds_up_to_exactly_one() {
+        let start = Instant::now();
+        for parts in 1..=120u32 {
+            let mut notches = WheelNotches::default();
+            for turn in 0..3 {
+                let fired: u32 = (0..parts)
+                    .map(|_| notches.advance(UP, 1.0 / f64::from(parts), start))
+                    .sum();
+                assert_eq!(fired, 1, "notch {turn} in {parts} parts");
+            }
+        }
     }
 
     #[test]

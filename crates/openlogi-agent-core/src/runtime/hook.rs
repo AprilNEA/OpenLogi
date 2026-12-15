@@ -4,7 +4,7 @@
 //! and converts callback-thread mouse/key input into the shared action runtime.
 
 mod diverted;
-mod wheel;
+pub(crate) mod wheel;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -850,8 +850,10 @@ pub fn start(
                     // another source, such as a touchpad pan or RDP input
                     // (#2242, #1708), which the hook cannot attribute.
                     //
-                    // The main wheel has no diversion of its own, so a
-                    // direction bound to an action is resolved here, ahead
+                    // A main wheel its device's smooth wheel has diverted
+                    // sends nothing here either: its session resolves its
+                    // bindings. Any other main wheel's turn arrives here, so
+                    // a direction bound to an action is resolved now, ahead
                     // of smooth scrolling.
                     if scroll_source_may_intercept(from_trackpad, device.as_ref()) {
                         if let Some(disposition) = handle_wheel_turn(

@@ -17,6 +17,7 @@ use self::wheel::{ScrollScale, WheelAccumulators, WheelOutput, WheelRotation};
 use super::GestureOutputs;
 use crate::capture_plan::DispatchPlan;
 use crate::runtime::hook::SharedHookMaps;
+use crate::runtime::hook::wheel::{WheelNotches, turn_action, vertical_turn};
 use crate::runtime::{HidppSessionId, PointerPress, PressToken};
 
 /// Effective thumb-wheel configuration whose continuity is tied to one
@@ -84,10 +85,65 @@ impl HeldPresses {
 /// rather than device prevents a replacement epoch from inheriting progress or
 /// having its state removed by a stale completion from the previous epoch.
 #[derive(Default)]
-struct SessionWheels(HashMap<HidppSessionId, WheelAccumulators>);
+struct SessionWheels(HashMap<HidppSessionId, WheelProgress>);
+
+/// What one session's wheels have turned so far.
+#[derive(Default)]
+struct WheelProgress {
+    thumb: WheelAccumulators,
+    main: MainWheel,
+}
+
+/// The diverted main wheel of one session.
+#[derive(Default)]
+struct MainWheel {
+    notches: WheelNotches,
+    /// Whether its last turn scrolled, so easing or a momentum glide may
+    /// still be running.
+    scrolled: bool,
+}
+
+/// What one turn of a diverted main wheel does.
+#[derive(Debug, PartialEq)]
+enum MainWheelTurn<'a> {
+    /// The direction is not bound: scroll.
+    Scroll,
+    /// The direction is bound: run `action` once for each of `notches`, which
+    /// is zero while a notch is still incomplete.
+    Fire {
+        action: &'a Action,
+        notches: u32,
+        /// The turn before this one scrolled, and that scrolling must end.
+        ends_scroll: bool,
+    },
+}
+
+impl MainWheel {
+    /// Take a turn of `ticks` in `button`'s direction under its `binding`.
+    fn turn<'a>(
+        &mut self,
+        binding: Option<&'a Binding>,
+        button: ButtonId,
+        ticks: f64,
+        now: Instant,
+    ) -> MainWheelTurn<'a> {
+        let Some(action) = turn_action(binding, button) else {
+            // As in the hook: a turn that scrolls ends a notch begun in the
+            // other direction.
+            self.notches.clear();
+            self.scrolled = true;
+            return MainWheelTurn::Scroll;
+        };
+        MainWheelTurn::Fire {
+            action,
+            notches: self.notches.advance(button, ticks, now),
+            ends_scroll: std::mem::take(&mut self.scrolled),
+        }
+    }
+}
 
 impl SessionWheels {
-    fn for_session(&mut self, session: &HidppSessionId) -> &mut WheelAccumulators {
+    fn for_session(&mut self, session: &HidppSessionId) -> &mut WheelProgress {
         self.0.entry(session.clone()).or_default()
     }
 
@@ -273,16 +329,15 @@ impl InputDispatcher {
                 delta,
                 per_notch,
             } => self.dispatch_held_wheel(session, plan, button, delta, per_notch),
-            CapturedInput::MainWheel { delta, per_notch } => self.outputs.post_main_wheel_scroll(
-                session,
-                main_wheel_scroll(
+            CapturedInput::MainWheel { delta, per_notch } => {
+                let scroll = main_wheel_scroll(
                     delta,
                     per_notch,
                     plan.invert_wheel,
                     openlogi_inject::natural_scrolling(),
-                ),
-                plan.momentum.resolve(),
-            ),
+                );
+                self.dispatch_main_wheel(session, plan, scroll);
+            }
             CapturedInput::Interrupted => self.cancel_session(session),
             CapturedInput::HostModeEntered => self.outputs.actions.host_mode_entered(key),
             CapturedInput::ButtonDiverted(_) => {
@@ -346,6 +401,47 @@ impl InputDispatcher {
         }
     }
 
+    /// A diverted main wheel's turn, as the `scroll` it stands for: run the
+    /// action its direction is bound to, or post the scroll. The OS hook
+    /// resolves the same bindings for a wheel that is not diverted; here the
+    /// device that turned is known, so they are its own.
+    fn dispatch_main_wheel(
+        &mut self,
+        session: &HidppSessionId,
+        plan: &DispatchPlan,
+        scroll: ScrollDelta,
+    ) {
+        let Some((button, ticks)) = vertical_turn(scroll) else {
+            return;
+        };
+        let key = session.device_key();
+        let (binding, pointer) = self.binding_for(session, plan, button, false);
+        let wheel = &mut self.wheels.for_session(session).main;
+        match wheel.turn(binding, button, ticks, Instant::now()) {
+            MainWheelTurn::Scroll => {
+                self.outputs
+                    .post_main_wheel_scroll(session, scroll, plan.momentum.resolve());
+            }
+            MainWheelTurn::Fire {
+                action,
+                notches,
+                ends_scroll,
+            } => {
+                if ends_scroll {
+                    self.outputs.scroll.cancel_hidpp_session(session);
+                }
+                if notches > 0 {
+                    debug!(key, ?button, action = %action.label(), notches, "main wheel → action");
+                }
+                for _ in 0..notches {
+                    self.outputs
+                        .actions
+                        .dispatch_pointer_action(action, Some(key), pointer);
+                }
+            }
+        }
+    }
+
     fn dispatch_wheel(
         &mut self,
         session: &HidppSessionId,
@@ -360,7 +456,7 @@ impl InputDispatcher {
         let button = rotation.button();
         let configuration = WheelConfiguration::for_plan(plan);
         let action = configuration.action(rotation);
-        let wheels = self.wheels.for_session(session);
+        let wheels = &mut self.wheels.for_session(session).thumb;
         match wheels.advance(
             rotation,
             action,

@@ -255,16 +255,17 @@ Wheel details:
 - A macro cannot be stopped once started, other than by quitting OpenLogi. If
   OpenLogi is killed mid-macro, a key it was holding can stay logically down
   until you press and release that key.
+- With **Smooth wheel** on, the mouse reports its wheel to OpenLogi directly:
+  its notches are counted exactly, and its own bindings apply. The next two
+  points are about a main wheel without it.
 - The main wheel uses the selected device's bindings whichever mouse turned
   it, as buttons seen by the system's mouse hook do: any mouse on Windows,
   where the hook cannot tell them apart, and any Logitech mouse on macOS and
   Linux.
-- **Wheel Up** and **Wheel Down** are the directions the system reports, so
-  reversing the scroll direction swaps them.
 - macOS reports how many lines the wheel scrolled, after its own
   acceleration, and not how many notches it turned. A fast turn there can fire
-  more than once per notch.
-- With **Smooth wheel** on, the mouse reports its wheel to OpenLogi directly,
-  and main-wheel bindings may not see the turns. Turn Smooth wheel off for a
-  mouse whose wheel runs a macro.
+  more than once per notch. Turn **Smooth wheel** on to avoid it, where the
+  mouse offers it.
+- **Wheel Up** and **Wheel Down** are the directions the wheel scrolls, with or
+  without Smooth wheel, so reversing the scroll direction swaps them.
 - Error messages from the macro parser are in English in every language.

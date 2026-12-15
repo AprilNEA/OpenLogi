@@ -173,7 +173,8 @@ Common device fields are:
 - `smooth_wheel` for mice with a HID++ `0x2121` wheel: `true` smooths that
   mouse's main wheel in software, as Logi Options+ "Smooth scrolling" does,
   whatever `smooth_scroll` says. The agent switches the wheel to diverted
-  reporting and posts eased scrolling for each report, applying the mouse's
+  reporting and posts eased scrolling for each report, or runs the action that
+  `WheelScrollUp` or `WheelScrollDown` binds, applying the mouse's
   scroll inversion and `vertical_scroll_sensitivity`. While it is on,
   `scroll_resolution` only sets how finely the wheel reports: each report is
   converted back to notches, so a notch scrolls the same distance at either
