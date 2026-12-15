@@ -28,7 +28,7 @@ use openlogi_core::binding::{
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 
 use self::action_icons::action_icon_path;
-use self::editor::{EditorParts, EditorTab, PowerUserInputs, SlotDrafts, action_library};
+use self::editor::{EditorParts, EditorTab, OwnKind, PowerUserInputs, SlotDrafts, action_library};
 use crate::features::binding_editor::{
     Recording, RecordsShortcut, ShortcutError, ShortcutRecorder,
 };
@@ -86,6 +86,9 @@ pub struct ActionRingPanel {
     /// The more actions opened or closed by hand for the item being edited;
     /// `None` opens them only if the item runs one.
     more_actions_open: Option<bool>,
+    /// The kind of own-value action picked by hand for the item being
+    /// edited; `None` shows the kind the item runs.
+    own_kind: Option<OwnKind>,
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
     state_obs: Subscription,
 }
@@ -119,6 +122,7 @@ impl ActionRingPanel {
             confirming_delete: false,
             chosen_sections: Vec::new(),
             more_actions_open: None,
+            own_kind: None,
             state_obs,
         }
     }
@@ -133,18 +137,21 @@ impl ActionRingPanel {
         PowerUserInputs {
             type_text: editor_input(
                 &mut self.type_text_input,
+                OwnKind::Text,
                 tr!("action_ring.type_text_example"),
                 window,
                 cx,
             ),
             applescript: editor_input(
                 &mut self.applescript_input,
+                OwnKind::AppleScript,
                 text_editor_placeholder(PowerUserKind::RunAppleScript),
                 window,
                 cx,
             ),
             shell_command: editor_input(
                 &mut self.shell_command_input,
+                OwnKind::Command,
                 tr!("action_ring.shell_example"),
                 window,
                 cx,
@@ -178,6 +185,45 @@ impl ActionRingPanel {
         // Each item opens the catalog at its own action's section.
         self.chosen_sections.clear();
         self.more_actions_open = None;
+        self.own_kind = None;
+    }
+
+    /// Show the field of own-value kind `kind`, ready to type in.
+    fn pick_own_kind(&mut self, kind: OwnKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.own_kind = Some(kind);
+        // A recording belongs to the shortcut field.
+        self.shortcut_recorder = None;
+        if let Some(input) = self.own_input(kind) {
+            input.update(cx, |input, cx| input.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The field that holds kind `kind`'s value, once rendered.
+    fn own_input(&self, kind: OwnKind) -> Option<Entity<InputState>> {
+        match kind {
+            OwnKind::Shortcut => self.shortcut_input.clone(),
+            OwnKind::Open => self.application_input.clone(),
+            OwnKind::Text => self.type_text_input.clone(),
+            OwnKind::AppleScript => self.applescript_input.clone(),
+            OwnKind::Command => self.shell_command_input.clone(),
+        }
+    }
+
+    /// Commit kind `kind`'s field as the item's one action. A shortcut is
+    /// parsed first and says why when it cannot be.
+    fn submit_own(&mut self, kind: OwnKind, cx: &mut Context<Self>) {
+        if kind == OwnKind::Shortcut {
+            self.submit_shortcut(cx);
+            return;
+        }
+        let Some(input) = self.own_input(kind) else {
+            return;
+        };
+        let value = input.read(cx).value().to_string();
+        if let Some(action) = kind.action(&value) {
+            self.commit_action(action, cx);
+        }
     }
 
     /// Open or close the more actions for the item being edited.
@@ -546,7 +592,7 @@ impl ActionRingPanel {
         self.open_ring(None, cx);
     }
 
-    /// Fill the shortcut and name fields from the selected slot whenever the
+    /// Fill the action, name and picture fields from the selected slot whenever the
     /// profile being edited, the slot, or its action or name differs from
     /// what they were last filled from, so the fields edit what the slot
     /// holds instead of starting blank, and drafts typed for one slot or
@@ -579,13 +625,27 @@ impl ActionRingPanel {
             // A recording belongs to the profile it was started for.
             self.shortcut_recorder = None;
         }
-        let chord = match &key.action {
-            Some(Action::CustomShortcut(shortcut)) => shortcut.combo().rendered_label(),
-            _ => String::new(),
-        };
+        // Each own-value field holds what the item runs if it is that kind,
+        // and nothing otherwise, so no field looks saved that is not.
+        for kind in [
+            OwnKind::Shortcut,
+            OwnKind::Open,
+            OwnKind::Text,
+            OwnKind::AppleScript,
+            OwnKind::Command,
+        ] {
+            let field = if kind == OwnKind::Shortcut {
+                Some(shortcut.clone())
+            } else {
+                self.own_input(kind)
+            };
+            if let Some(field) = field {
+                let value = kind.saved(key.action.as_ref()).unwrap_or_default();
+                field.update(cx, |input, cx| input.set_value(value, window, cx));
+            }
+        }
         let name = key.label.clone().unwrap_or_default();
         let image = key.image.clone().unwrap_or_default();
-        shortcut.update(cx, |input, cx| input.set_value(chord, window, cx));
         label.update(cx, |input, cx| input.set_value(name, window, cx));
         if let Some(input) = &self.image_input {
             input.update(cx, |input, cx| input.set_value(image, window, cx));
@@ -768,6 +828,7 @@ impl Render for ActionRingPanel {
         self.reconcile(&ring, &layout);
         let application_input = editor_input(
             &mut self.application_input,
+            OwnKind::Open,
             tr!("action_ring.path_hint"),
             window,
             cx,
@@ -776,9 +837,9 @@ impl Render for ActionRingPanel {
         let image_input = image_field(&mut self.image_input, window, cx);
         let level = layout.level(&self.folder).unwrap_or_default();
         let entry = self.selected.and_then(|index| level.get(index));
+        let power_user = self.power_user_inputs(window, cx);
         let (shortcut_input, label_input) = self.slot_drafts(label_placeholder(entry), window, cx);
         self.seed_slot_drafts(entry, &shortcut_input, &label_input, window, cx);
-        let power_user = self.power_user_inputs(window, cx);
         let search_input = search_field(&mut self.action_search_input, window, cx);
         let query = search_input.read(cx).value().to_string();
         let view = cx.entity();
@@ -840,6 +901,7 @@ impl Render for ActionRingPanel {
                             confirming_delete: self.confirming_delete,
                             chosen_sections: &self.chosen_sections,
                             more_actions_open: self.more_actions_open,
+                            own_kind: self.own_kind,
                         },
                         &drafts,
                         &power_user,
@@ -1327,6 +1389,7 @@ fn action_ring_editor_state(
 
 fn editor_input(
     state: &mut Option<Entity<InputState>>,
+    kind: OwnKind,
     placeholder: impl Into<SharedString>,
     window: &mut Window,
     cx: &mut Context<ActionRingPanel>,
@@ -1335,12 +1398,17 @@ fn editor_input(
     let state = state
         .get_or_insert_with(|| {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
-            // The field's commit button follows what it holds.
-            cx.subscribe_in(&input, window, |_, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            })
+            // The field's commit button follows what it holds, and Enter
+            // commits it like that button.
+            cx.subscribe_in(
+                &input,
+                window,
+                move |panel, _, event: &InputEvent, _, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => panel.submit_own(kind, cx),
+                    _ => {}
+                },
+            )
             .detach();
             input
         })

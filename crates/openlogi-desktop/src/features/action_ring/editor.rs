@@ -8,7 +8,7 @@ use gpui::{
     div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _,
+    Disableable as _, Icon, IconName, Selectable as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
     input::InputState,
@@ -24,7 +24,6 @@ use crate::features::binding_editor::{
     ActionOffer, Folding, PickFn, ShortcutError, ToggleFn, action_rows_with, fold_header,
     grouped_catalog,
 };
-use crate::features::keyboard::editors::PowerUserKind;
 use crate::ui::action::localized_action_label;
 use crate::ui::components::control_input;
 use crate::ui::section::section_label;
@@ -46,9 +45,8 @@ pub(super) enum EditorTab {
     Look,
 }
 
-/// The three single-field Power User inputs the ring's slot editor exposes.
-/// [`PowerUserKind::Workflow`] needs a multi-step list editor this panel
-/// doesn't have yet, so it stays keyboard-only for now.
+/// The text inputs of the own-value kinds that type free text: what to
+/// type, an AppleScript, a shell command.
 pub(super) struct PowerUserInputs {
     pub(super) type_text: Entity<InputState>,
     pub(super) applescript: Entity<InputState>,
@@ -84,6 +82,8 @@ pub(super) struct EditorParts<'a> {
     pub(super) chosen_sections: &'a [(Category, bool)],
     /// The more actions opened or closed by hand, if they were.
     pub(super) more_actions_open: Option<bool>,
+    /// The kind of own-value action picked by hand, if one was.
+    pub(super) own_kind: Option<OwnKind>,
 }
 
 pub(super) fn action_library(
@@ -331,20 +331,127 @@ fn action_tab(
         .child(catalog(drafts.view, current_action.as_ref(), parts, pal))
 }
 
-/// Whether an action takes a value typed into one of the more actions.
-fn is_more_action(action: &Action) -> bool {
-    matches!(
-        action,
-        Action::CustomShortcut(_)
-            | Action::OpenApplication(_)
-            | Action::TypeText(_)
-            | Action::RunAppleScript(_)
-            | Action::RunShellCommand(_)
-    )
+/// The actions that take a value of the user's own. An item runs one
+/// action, so the editor shows one kind's field at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OwnKind {
+    Shortcut,
+    Open,
+    Text,
+    AppleScript,
+    Command,
+}
+
+impl OwnKind {
+    /// The kinds this platform runs. `openlogi-inject` types text only on
+    /// macOS and Windows and runs AppleScript only on macOS; elsewhere it
+    /// only logs a warning, so those kinds are not offered there rather than
+    /// letting an item be saved that silently never fires.
+    pub(super) fn offered() -> &'static [Self] {
+        if cfg!(target_os = "macos") {
+            &[
+                Self::Shortcut,
+                Self::Open,
+                Self::Text,
+                Self::AppleScript,
+                Self::Command,
+            ]
+        } else if cfg!(target_os = "windows") {
+            &[Self::Shortcut, Self::Open, Self::Text, Self::Command]
+        } else {
+            &[Self::Shortcut, Self::Open, Self::Command]
+        }
+    }
+
+    /// The kind `action` is, if it takes a value of the user's own.
+    pub(super) fn of(action: &Action) -> Option<Self> {
+        match action {
+            Action::CustomShortcut(_) => Some(Self::Shortcut),
+            Action::OpenApplication(_) => Some(Self::Open),
+            Action::TypeText(_) => Some(Self::Text),
+            Action::RunAppleScript(_) => Some(Self::AppleScript),
+            Action::RunShellCommand(_) => Some(Self::Command),
+            _ => None,
+        }
+    }
+
+    /// The value `action` holds for this kind, as its field shows it, or
+    /// `None` when `action` is another kind.
+    pub(super) fn saved(self, action: Option<&Action>) -> Option<String> {
+        match (self, action?) {
+            (Self::Shortcut, Action::CustomShortcut(shortcut)) => {
+                Some(shortcut.combo().rendered_label())
+            }
+            (Self::Open, Action::OpenApplication(target)) => Some(target.path().to_owned()),
+            (Self::Text, Action::TypeText(text))
+            | (Self::AppleScript, Action::RunAppleScript(text))
+            | (Self::Command, Action::RunShellCommand(text)) => Some(text.clone()),
+            _ => None,
+        }
+    }
+
+    /// The action `value` commits as for this kind, or `None` for a blank
+    /// value. A shortcut is parsed by the panel, which reports why one is
+    /// rejected, so it is never built here.
+    pub(super) fn action(self, value: &str) -> Option<Action> {
+        if value.trim().is_empty() {
+            return None;
+        }
+        match self {
+            Self::Shortcut => None,
+            Self::Open => ApplicationTarget::new(value.trim().to_owned(), "")
+                .ok()
+                .map(Action::OpenApplication),
+            Self::Text => Some(Action::TypeText(value.to_owned())),
+            Self::AppleScript => Some(Action::RunAppleScript(value.to_owned())),
+            Self::Command => Some(Action::RunShellCommand(value.trim().to_owned())),
+        }
+    }
+
+    /// The kind the editor shows: the one picked, else the one the item
+    /// runs, else a shortcut, the most common.
+    pub(super) fn showing(picked: Option<Self>, current: Option<&Action>) -> Self {
+        picked
+            .or_else(|| current.and_then(Self::of))
+            .filter(|kind| Self::offered().contains(kind))
+            .unwrap_or(Self::Shortcut)
+    }
+
+    fn selector(self) -> &'static str {
+        match self {
+            Self::Shortcut => "ring-kind-shortcut",
+            Self::Open => "ring-kind-open",
+            Self::Text => "ring-kind-text",
+            Self::AppleScript => "ring-kind-applescript",
+            Self::Command => "ring-kind-command",
+        }
+    }
+
+    fn label(self) -> SharedString {
+        match self {
+            Self::Shortcut => tr!("action_ring.kind_shortcut"),
+            Self::Open => tr!("action_ring.kind_open"),
+            Self::Text => tr!("action_ring.kind_text"),
+            Self::AppleScript => tr!("action_ring.kind_applescript"),
+            Self::Command => tr!("action_ring.kind_command"),
+        }
+    }
+
+    /// What an item of this kind does, said under its field.
+    fn hint(self) -> SharedString {
+        match self {
+            Self::Shortcut => tr!("action_ring.hint_shortcut"),
+            Self::Open => tr!("action_ring.hint_open"),
+            Self::Text => tr!("action_ring.hint_text"),
+            Self::AppleScript => tr!("action_ring.hint_applescript"),
+            Self::Command => tr!("action_ring.hint_command"),
+        }
+    }
 }
 
 /// The actions that take the user's own value, behind one header: open when
-/// the item runs one of them, unless the header was pressed.
+/// the item runs one of them, unless the header was pressed. Inside, the
+/// kinds as a segment and the one field of the kind showing.
 fn more_actions(
     parts: &EditorParts<'_>,
     drafts: &SlotDrafts<'_>,
@@ -354,37 +461,27 @@ fn more_actions(
     cx: &App,
 ) -> impl IntoElement {
     let view = drafts.view;
-    let runs = |kind: fn(&Action) -> bool| current_action.is_some_and(kind);
-    // What a field's commit does, said on its button: a new item is added,
-    // the kind the item runs is saved, and any other kind replaces it, since
-    // an item runs exactly one.
-    let commit = |kind: fn(&Action) -> bool| {
-        if parts.current.is_none() {
-            tr!("common.add")
-        } else if runs(kind) {
-            tr!("common.save")
-        } else {
-            tr!("action_ring.replace")
-        }
-    };
     let open = parts
         .more_actions_open
-        .unwrap_or_else(|| runs(is_more_action));
-    // RunAppleScript has no execution path outside macOS (`openlogi-inject`'s
-    // Linux/Windows backends only log a warning and do nothing) — its editor
-    // is hidden there instead of letting a binding be saved that silently
-    // never fires.
-    let applescript = cfg!(target_os = "macos");
+        .unwrap_or_else(|| current_action.and_then(OwnKind::of).is_some());
+    let kind = OwnKind::showing(parts.own_kind, current_action);
+    let input = match kind {
+        OwnKind::Shortcut => drafts.shortcut,
+        OwnKind::Open => parts.application_input,
+        OwnKind::Text => &power_user.type_text,
+        OwnKind::AppleScript => &power_user.applescript,
+        OwnKind::Command => &power_user.shell_command,
+    };
     let toggle_view = view.clone();
     v_flex()
         .debug_selector(|| "ring-more-actions".into())
-        .gap_4()
+        .gap_3()
         .child(
             // Pulled out by the header's own inset, like the catalog rows.
             div().ml(px(-8.0)).mr(px(-8.0)).child(fold_header(
                 "ring-more-actions-header",
                 tr!("action_ring.more_actions"),
-                if applescript { 5 } else { 4 },
+                OwnKind::offered().len(),
                 open,
                 move |_, cx| {
                     toggle_view.update(cx, |panel, cx| panel.show_more_actions(!open, cx));
@@ -393,51 +490,37 @@ fn more_actions(
             )),
         )
         .when(open, |more| {
-            more.child(shortcut_editor(
-                drafts,
-                current_action,
-                commit(|a| matches!(a, Action::CustomShortcut(_))),
-                pal,
-                cx,
-            ))
-            .child(path_editor(
-                view,
-                parts.application_input,
-                runs(|a| matches!(a, Action::OpenApplication(_))),
-                commit(|a| matches!(a, Action::OpenApplication(_))),
-                pal,
-                cx,
-            ))
-            .child(text_action_editor(
-                view,
-                PowerUserKind::TypeText,
-                &power_user.type_text,
-                runs(|a| matches!(a, Action::TypeText(_))),
-                commit(|a| matches!(a, Action::TypeText(_))),
-                pal,
-                cx,
-            ))
-            .when(applescript, |more| {
-                more.child(text_action_editor(
-                    view,
-                    PowerUserKind::RunAppleScript,
-                    &power_user.applescript,
-                    runs(|a| matches!(a, Action::RunAppleScript(_))),
-                    commit(|a| matches!(a, Action::RunAppleScript(_))),
+            more.child(kind_switch(kind, view, cx))
+                .child(own_action_editor(
+                    kind,
+                    input,
+                    drafts,
+                    parts.current.is_none(),
+                    current_action,
                     pal,
                     cx,
                 ))
-            })
-            .child(text_action_editor(
-                view,
-                PowerUserKind::RunShellCommand,
-                &power_user.shell_command,
-                runs(|a| matches!(a, Action::RunShellCommand(_))),
-                commit(|a| matches!(a, Action::RunShellCommand(_))),
-                pal,
-                cx,
-            ))
         })
+}
+
+/// The kinds of own-value action, one segment each.
+fn kind_switch(kind: OwnKind, view: &Entity<ActionRingPanel>, cx: &App) -> ButtonGroup {
+    ButtonGroup::new("ring-own-kind")
+        .outline()
+        .w_full()
+        .children(OwnKind::offered().iter().map(|&candidate| {
+            let view = view.clone();
+            let id = candidate.selector();
+            Button::new(id)
+                .debug_selector(move || id.into())
+                .flex_1()
+                .label(candidate.label())
+                .selected(kind == candidate)
+                .selected_segment(kind == candidate, cx)
+                .on_click(move |_, window, cx| {
+                    view.update(cx, |panel, cx| panel.pick_own_kind(candidate, window, cx));
+                })
+        }))
 }
 
 /// How the ring draws the item: its name, icon and picture.
@@ -723,26 +806,46 @@ fn name_editor(
         })
 }
 
-/// A custom shortcut, typed or recorded from the next key press. The commit
-/// button (or Enter in the field) makes it the slot's action.
-fn shortcut_editor(
+/// The one field of the kind showing: typed (a shortcut can also be
+/// recorded), committed by its button or Enter. The button stays in place,
+/// disabled while the field is empty or holds what the item already runs,
+/// and says what it does: add a new item, save the kind the item runs, or
+/// replace another action, as the caption below spells out.
+fn own_action_editor(
+    kind: OwnKind,
+    input: &Entity<InputState>,
     drafts: &SlotDrafts<'_>,
+    adding: bool,
     current: Option<&Action>,
-    commit: SharedString,
     pal: Palette,
     cx: &App,
 ) -> impl IntoElement {
-    let add_view = drafts.view.clone();
-    let record_view = drafts.view.clone();
+    let commit_view = drafts.view.clone();
     let recording = drafts.recording;
-    let saved = match current {
-        Some(Action::CustomShortcut(shortcut)) => Some(shortcut.combo().rendered_label()),
-        _ => None,
+    let saved = kind.saved(current);
+    let typed = input.read(cx).value();
+    let typed = if kind == OwnKind::Text {
+        typed.as_ref()
+    } else {
+        typed.trim()
     };
-    let typed = drafts.shortcut.read(cx).value();
-    let ready = !typed.trim().is_empty() && saved.as_deref() != Some(typed.trim());
-    field(tr!("action_ring.custom_shortcut"), saved.is_some(), pal)
-        .debug_selector(|| "ring-custom-shortcut".into())
+    let ready = !typed.is_empty() && saved.as_deref() != Some(typed);
+    let commit = if adding {
+        tr!("common.add")
+    } else if saved.is_some() {
+        tr!("common.save")
+    } else {
+        tr!("action_ring.replace")
+    };
+    let replaced = current
+        .filter(|_| saved.is_none())
+        .map(localized_action_label);
+    v_flex()
+        .gap_1p5()
+        .debug_selector(|| "ring-own-action".into())
+        .when(kind == OwnKind::Shortcut, |editor| {
+            editor.debug_selector(|| "ring-custom-shortcut".into())
+        })
         .child(
             h_flex()
                 .gap_2()
@@ -750,38 +853,22 @@ fn shortcut_editor(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .debug_selector(|| "ring-custom-shortcut-input".into())
-                        .child(control_input(drafts.shortcut).cleanable(true)),
+                        .debug_selector(move || own_input_selector(kind).into())
+                        .child(control_input(input).cleanable(true)),
                 )
+                .when(kind == OwnKind::Shortcut, |row| {
+                    row.child(record_button(drafts))
+                })
                 .child(
-                    div().track_focus(drafts.shortcut_record_focus).child(
-                        Button::new("ring-record-shortcut")
-                            .debug_selector(|| "ring-record-shortcut".into())
-                            .compact()
-                            .selected(recording)
-                            .label(if recording {
-                                tr!("common.cancel")
-                            } else {
-                                tr!("actions.record_shortcut")
-                            })
-                            .on_click(move |_, window, cx| {
-                                record_view.update(cx, |panel, cx| {
-                                    panel.toggle_shortcut_recording(window, cx);
-                                });
-                            }),
-                    ),
-                )
-                .when(ready, |row| {
-                    row.child(
-                        commit_button("ring-add-shortcut", commit)
-                            .debug_selector(|| "ring-add-shortcut".into())
-                            .on_click(move |_, _, cx| {
-                                add_view.update(cx, ActionRingPanel::submit_shortcut);
-                            }),
-                    )
-                }),
+                    commit_button("ring-commit-own", commit)
+                        .debug_selector(|| "ring-commit-own".into())
+                        .disabled(!ready)
+                        .on_click(move |_, _, cx| {
+                            commit_view.update(cx, |panel, cx| panel.submit_own(kind, cx));
+                        }),
+                ),
         )
-        .when(recording, |editor| {
+        .when(recording && kind == OwnKind::Shortcut, |editor| {
             editor.child(
                 div()
                     .debug_selector(|| "ring-custom-shortcut-recording".into())
@@ -790,9 +877,65 @@ fn shortcut_editor(
                     .child(tr!("actions.press_the_shortcut_to_record")),
             )
         })
-        .when_some(drafts.shortcut_error, |editor, error| {
-            editor.child(error_caption("ring-custom-shortcut-error", error, pal))
+        .when_some(
+            drafts.shortcut_error.filter(|_| kind == OwnKind::Shortcut),
+            |editor, error| editor.child(error_caption("ring-custom-shortcut-error", error, pal)),
+        )
+        .child(
+            h_flex()
+                .items_center()
+                .gap_1()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .when(saved.is_some(), |caption| {
+                    caption.child(
+                        Icon::new(IconName::Check)
+                            .size_3()
+                            .text_color(theme::accent()),
+                    )
+                })
+                .child(kind.hint()),
+        )
+        .when_some(replaced, |editor, name| {
+            editor.child(
+                div()
+                    .debug_selector(|| "ring-own-replaces".into())
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(tr!("action_ring.replaces", name => name)),
+            )
         })
+}
+
+/// Record the next key press into the shortcut field, or stop recording.
+fn record_button(drafts: &SlotDrafts<'_>) -> impl IntoElement {
+    let view = drafts.view.clone();
+    let recording = drafts.recording;
+    div().track_focus(drafts.shortcut_record_focus).child(
+        Button::new("ring-record-shortcut")
+            .debug_selector(|| "ring-record-shortcut".into())
+            .compact()
+            .selected(recording)
+            .label(if recording {
+                tr!("common.cancel")
+            } else {
+                tr!("actions.record_shortcut")
+            })
+            .on_click(move |_, window, cx| {
+                view.update(cx, |panel, cx| panel.toggle_shortcut_recording(window, cx));
+            }),
+    )
+}
+
+/// The test selector of each kind's input.
+fn own_input_selector(kind: OwnKind) -> &'static str {
+    match kind {
+        OwnKind::Shortcut => "ring-custom-shortcut-input",
+        OwnKind::Open => "ring-open-input",
+        OwnKind::Text => "ring-text-input",
+        OwnKind::AppleScript => "ring-applescript-input",
+        OwnKind::Command => "ring-command-input",
+    }
 }
 
 fn error_caption(selector: &'static str, error: ShortcutError, pal: Palette) -> impl IntoElement {
@@ -801,96 +944,6 @@ fn error_caption(selector: &'static str, error: ShortcutError, pal: Palette) -> 
         .text_caption()
         .text_color(pal.text_danger)
         .child(error.message())
-}
-
-fn path_editor(
-    view: &Entity<ActionRingPanel>,
-    input: &Entity<InputState>,
-    active: bool,
-    commit: SharedString,
-    pal: Palette,
-    cx: &App,
-) -> impl IntoElement {
-    let submit_input = input.clone();
-    let view = view.clone();
-    let ready = !input.read(cx).value().trim().is_empty();
-    field(tr!("action_ring.open_application_or_folder"), active, pal).child(
-        h_flex()
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(control_input(input).cleanable(true)),
-            )
-            .when(ready, |row| {
-                row.child(
-                    commit_button("ring-add-path", commit).on_click(move |_, _, cx| {
-                        let path = submit_input.read(cx).value().to_string();
-                        if let Ok(target) = ApplicationTarget::new(path, "") {
-                            commit_action(&view, Action::OpenApplication(target), cx);
-                        }
-                    }),
-                )
-            }),
-    )
-}
-
-/// Single-field Power User editor shared by TypeText, RunAppleScript and
-/// RunShellCommand — each is one text field committed as its own [`Action`]
-/// variant, the same shape as [`shortcut_editor`]/[`path_editor`].
-fn text_action_editor(
-    view: &Entity<ActionRingPanel>,
-    kind: PowerUserKind,
-    input: &Entity<InputState>,
-    active: bool,
-    commit: SharedString,
-    pal: Palette,
-    cx: &App,
-) -> impl IntoElement {
-    let submit_input = input.clone();
-    let view = view.clone();
-    let ready = !input.read(cx).value().is_empty();
-    field(tr!(kind.heading_key()), active, pal).child(
-        h_flex()
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(control_input(input).cleanable(true)),
-            )
-            .when(ready, |row| {
-                row.child(
-                    commit_button(("ring-add-power-user", kind as usize), commit).on_click(
-                        move |_, _, cx| {
-                            let text = submit_input.read(cx).value().to_string();
-                            if let Some(action) = power_user_action(kind, text) {
-                                commit_action(&view, action, cx);
-                            }
-                        },
-                    ),
-                )
-            }),
-    )
-}
-
-/// Build the [`Action`] a Power User editor's text commits as, or `None` for
-/// empty input, [`PowerUserKind::Workflow`] (no single-field editor here), or
-/// [`PowerUserKind::OpenApplication`] and [`PowerUserKind::CustomShortcut`]
-/// (the ring has its own path and shortcut editors).
-fn power_user_action(kind: PowerUserKind, text: String) -> Option<Action> {
-    if text.is_empty() {
-        return None;
-    }
-    match kind {
-        PowerUserKind::TypeText => Some(Action::TypeText(text)),
-        PowerUserKind::RunAppleScript => Some(Action::RunAppleScript(text)),
-        PowerUserKind::RunShellCommand => Some(Action::RunShellCommand(text)),
-        PowerUserKind::CustomShortcut
-        | PowerUserKind::OpenApplication
-        | PowerUserKind::Workflow => None,
-    }
 }
 
 fn commit_action(view: &Entity<ActionRingPanel>, action: Action, cx: &mut App) {
@@ -914,40 +967,46 @@ mod tests {
     }
 
     #[test]
-    fn power_user_action_builds_the_matching_variant() {
-        assert_eq!(
-            power_user_action(PowerUserKind::TypeText, "hello".to_string()),
-            Some(Action::TypeText("hello".to_string()))
-        );
-        assert_eq!(
-            power_user_action(PowerUserKind::RunAppleScript, "beep".to_string()),
-            Some(Action::RunAppleScript("beep".to_string()))
-        );
-        assert_eq!(
-            power_user_action(PowerUserKind::RunShellCommand, "echo hi".to_string()),
-            Some(Action::RunShellCommand("echo hi".to_string()))
-        );
+    fn each_kind_commits_its_own_action_and_reads_it_back() {
+        for (kind, value) in [
+            (OwnKind::Open, "C:/Tools/app.exe"),
+            (OwnKind::Text, "hello "),
+            (OwnKind::AppleScript, "beep"),
+            (OwnKind::Command, "echo hi"),
+        ] {
+            let action = kind.action(value).expect("a value commits");
+            assert_eq!(OwnKind::of(&action), Some(kind));
+            assert_eq!(kind.saved(Some(&action)).as_deref(), Some(value));
+        }
     }
 
     #[test]
-    fn power_user_action_rejects_empty_text_and_workflow() {
-        assert_eq!(
-            power_user_action(PowerUserKind::TypeText, String::new()),
-            None
-        );
-        assert_eq!(
-            power_user_action(PowerUserKind::Workflow, "irrelevant".to_string()),
-            None
-        );
+    fn a_blank_value_or_a_shortcut_builds_nothing_here() {
+        assert_eq!(OwnKind::Text.action(""), None);
+        assert_eq!(OwnKind::Command.action("   "), None);
+        assert_eq!(OwnKind::Shortcut.action("Ctrl+Alt+T"), None);
     }
 
-    /// The ring commits custom shortcuts from its own shortcut editor, so
-    /// the Power User text fields never build one.
     #[test]
-    fn power_user_action_leaves_custom_shortcuts_to_the_shortcut_editor() {
+    fn another_kinds_value_is_not_this_kinds() {
+        let text = Action::TypeText("hi".to_owned());
+        assert_eq!(OwnKind::Command.saved(Some(&text)), None);
+        assert_eq!(OwnKind::Text.saved(None), None);
+        assert_eq!(OwnKind::of(&Action::Copy), None);
+    }
+
+    #[test]
+    fn the_kind_shown_follows_the_pick_then_the_item() {
+        let command = Action::RunShellCommand("ls".to_owned());
+        assert_eq!(OwnKind::showing(None, None), OwnKind::Shortcut);
         assert_eq!(
-            power_user_action(PowerUserKind::CustomShortcut, "Ctrl+Alt+T".to_string()),
-            None
+            OwnKind::showing(None, Some(&Action::Copy)),
+            OwnKind::Shortcut
+        );
+        assert_eq!(OwnKind::showing(None, Some(&command)), OwnKind::Command);
+        assert_eq!(
+            OwnKind::showing(Some(OwnKind::Open), Some(&command)),
+            OwnKind::Open
         );
     }
 }

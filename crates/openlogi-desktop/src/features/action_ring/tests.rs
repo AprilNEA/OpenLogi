@@ -309,7 +309,7 @@ fn a_typed_shortcut_is_added_to_the_slot(cx: &mut TestAppContext) {
     );
 
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+Shift+P");
-    click(cx, "ring-add-shortcut");
+    click(cx, "ring-commit-own");
 
     assert_eq!(
         top_entry(cx).map(|e| e.action().cloned().expect("an action item")),
@@ -317,8 +317,17 @@ fn a_typed_shortcut_is_added_to_the_slot(cx: &mut TestAppContext) {
     );
     assert!(cx.debug_bounds("ring-custom-shortcut-error").is_none());
     assert!(
-        cx.debug_bounds("ring-add-shortcut").is_none(),
-        "a saved shortcut leaves nothing to commit"
+        cx.debug_bounds("ring-commit-own").is_some(),
+        "the commit button stays in place"
+    );
+
+    // Disabled while empty: an enabled one would report the blank chord.
+    type_into(cx, "ring-custom-shortcut-input", "");
+    click(cx, "ring-commit-own");
+    assert!(cx.debug_bounds("ring-custom-shortcut-error").is_none());
+    assert_eq!(
+        top_entry(cx).map(|e| e.action().cloned().expect("an action item")),
+        Some(shortcut("Ctrl+Shift+P"))
     );
 }
 
@@ -359,7 +368,7 @@ fn an_unrecognized_shortcut_shows_why_and_changes_nothing(cx: &mut TestAppContex
     let (_, cx) = draw_device_panel(cx);
 
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+Banana");
-    click(cx, "ring-add-shortcut");
+    click(cx, "ring-commit-own");
 
     assert_eq!(
         top_entry(cx).map(|e| e.action().cloned().expect("an action item")),
@@ -405,7 +414,7 @@ fn record_fills_the_field_from_the_pressed_chord(cx: &mut TestAppContext) {
         "recording alone commits nothing"
     );
 
-    click(cx, "ring-add-shortcut");
+    click(cx, "ring-commit-own");
     assert_eq!(
         top_entry(cx).map(|e| e.action().cloned().expect("an action item")),
         Some(shortcut("Ctrl+Shift+P"))
@@ -438,7 +447,7 @@ fn a_slot_name_is_saved_and_cleared(cx: &mut TestAppContext) {
     // The name survives a new action, like the icon does.
     act(cx);
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+K");
-    click(cx, "ring-add-shortcut");
+    click(cx, "ring-commit-own");
     let entry = top_entry(cx).expect("the top slot is populated");
     assert_eq!(entry.custom_label(), Some("Snip"));
 
@@ -487,7 +496,7 @@ fn the_fields_follow_the_selected_slot(cx: &mut TestAppContext) {
     };
 
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+K");
-    click(cx, "ring-add-shortcut");
+    click(cx, "ring-commit-own");
     look(cx);
     type_into(cx, "ring-slot-name-input", "Palette");
     click(cx, "ring-save-name");
@@ -532,7 +541,7 @@ fn drafts_and_recordings_stay_with_the_profile_they_were_made_in(cx: &mut TestAp
     };
 
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+K");
-    click(cx, "ring-add-shortcut");
+    click(cx, "ring-commit-own");
     look(cx);
     type_into(cx, "ring-slot-name-input", "Palette");
     click(cx, "ring-save-name");
@@ -553,7 +562,7 @@ fn drafts_and_recordings_stay_with_the_profile_they_were_made_in(cx: &mut TestAp
 
     // Saved there, the application's shortcut stays in its own layout.
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+L");
-    click(cx, "ring-add-shortcut");
+    click(cx, "ring-commit-own");
     look(cx);
     type_into(cx, "ring-slot-name-input", "Editor");
     open_profile(cx, None);
@@ -581,7 +590,7 @@ fn a_new_chord_keeps_the_name_of_the_shortcut_it_replaces(cx: &mut TestAppContex
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+L");
-    click(cx, "ring-add-shortcut");
+    click(cx, "ring-commit-own");
 
     let Some(Action::CustomShortcut(saved)) =
         top_entry(cx).map(|e| e.action().cloned().expect("an action item"))
@@ -674,7 +683,7 @@ fn add_action_appends_a_ninth_item_and_edits_it(cx: &mut TestAppContext) {
         "the list shows where the new item lands"
     );
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+9");
-    click(cx, "ring-add-shortcut");
+    click(cx, "ring-commit-own");
     assert!(cx.debug_bounds("ring-new-item-row").is_none());
 
     let items = ring_items(cx, None);
@@ -702,7 +711,7 @@ fn a_folder_opens_takes_its_own_items_and_leads_back(cx: &mut TestAppContext) {
 
     click(cx, "ring-add-item");
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+T");
-    click(cx, "ring-add-shortcut");
+    click(cx, "ring-commit-own");
     let folder = ring_items(cx, None)[8].clone();
     assert_eq!(
         folder.children().map(|items| items[0].action().cloned()),
@@ -759,7 +768,7 @@ fn a_named_ring_is_created_edited_on_its_own_and_deleted(cx: &mut TestAppContext
     );
 
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+N");
-    click(cx, "ring-add-shortcut");
+    click(cx, "ring-commit-own");
     assert_eq!(
         ring_items(cx, Some("Browser"))[0].action(),
         Some(&shortcut("Ctrl+N"))
@@ -910,5 +919,79 @@ fn the_preview_takes_the_size_the_ring_opens_at(cx: &mut TestAppContext) {
     assert!(
         (f32::from(large) - expected).abs() < 1.0,
         "{large:?} is the real ring's {expected}px"
+    );
+}
+
+/// What the field of own-value kind `kind` holds.
+fn own_value(panel: &Entity<ActionRingPanel>, kind: OwnKind, cx: &mut VisualTestContext) -> String {
+    panel.read_with(cx, |panel, cx| {
+        panel
+            .own_input(kind)
+            .map_or_else(String::new, |input| input.read(cx).value().to_string())
+    })
+}
+
+/// An item runs one action: the kinds show one field at a time, a field of
+/// another kind says it replaces what the item runs, and committing it does.
+#[gpui::test]
+fn an_own_value_kind_replaces_the_items_one_action(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (panel, cx) = draw_device_panel(cx);
+
+    click(cx, "ring-more-actions-header");
+    assert!(cx.debug_bounds("ring-custom-shortcut-input").is_some());
+    assert!(
+        cx.debug_bounds("ring-command-input").is_none(),
+        "one kind's field at a time"
+    );
+    assert!(
+        cx.debug_bounds("ring-own-replaces").is_some(),
+        "a catalog action is what a new value replaces"
+    );
+
+    click(cx, "ring-kind-command");
+    assert!(cx.debug_bounds("ring-custom-shortcut-input").is_none());
+    type_into(cx, "ring-command-input", "echo hi");
+    click(cx, "ring-commit-own");
+    assert_eq!(
+        top_entry(cx).map(|e| e.action().cloned().expect("an action item")),
+        Some(Action::RunShellCommand("echo hi".to_owned()))
+    );
+    assert!(
+        cx.debug_bounds("ring-own-replaces").is_none(),
+        "the item runs this kind now"
+    );
+    assert_eq!(
+        own_value(&panel, OwnKind::Shortcut, cx),
+        "",
+        "the replaced kind's field holds nothing that looks saved"
+    );
+
+    // Enter commits like the button.
+    type_into(cx, "ring-command-input", "echo bye");
+    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        top_entry(cx).map(|e| e.action().cloned().expect("an action item")),
+        Some(Action::RunShellCommand("echo bye".to_owned()))
+    );
+}
+
+/// A value typed but not committed stays with the item it was typed for.
+#[gpui::test]
+fn an_uncommitted_value_does_not_follow_to_another_item(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (panel, cx) = draw_device_panel(cx);
+
+    click(cx, "ring-more-actions-header");
+    click(cx, "ring-kind-command");
+    type_into(cx, "ring-command-input", "echo draft");
+    click(cx, "ring-item-select-2");
+    click(cx, "ring-item-select-0");
+
+    assert_eq!(own_value(&panel, OwnKind::Command, cx), "");
+    assert!(
+        cx.debug_bounds("ring-command-input").is_none(),
+        "each item opens on its own kind"
     );
 }
