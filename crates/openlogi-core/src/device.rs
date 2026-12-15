@@ -1092,33 +1092,8 @@ mod tests {
         assert_eq!(
             keyboard,
             Capabilities {
-                buttons: false,
-                pointer: false,
                 lighting: true,
-                scroll_inversion: false,
-                hires_wheel: false,
-                thumbwheel: false,
-                haptic_feedback: false,
-                haptic_panel: false,
-                dpi_gestures: false,
-                fn_lock: false,
-                os_layout: false,
-                report_rate: false,
-                backlight: false,
-                easy_switch: false,
-                virtual_thumbwheel: false,
-                pointer_scaling: false,
-                force_sensing: false,
-                disable_keys: false,
-                onboard_profiles: false,
-                button_spy: false,
-                sidetone: false,
-                g_keys: false,
-                m_keys: false,
-                macro_record: false,
-                change_host: false,
-                microphone: false,
-                equalizer: false,
+                ..Capabilities::default()
             }
         );
         // A G713: the gaming-key features and onboard profiles, no
