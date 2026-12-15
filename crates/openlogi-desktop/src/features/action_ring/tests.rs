@@ -1056,6 +1056,13 @@ fn the_own_actions_fit_the_narrowest_card_in_ukrainian(cx: &mut TestAppContext) 
         field.right() >= commit.right() - px(1.) && commit.top() >= field.bottom(),
         "the shortcut field {field:?} must span the row above the buttons {commit:?}"
     );
+    let caption = cx
+        .debug_bounds("ring-own-replaces")
+        .expect("the replace caption renders");
+    assert!(
+        commit.top() >= caption.bottom() + px(8.),
+        "the buttons {commit:?} must stand apart from the field's caption {caption:?}"
+    );
     let first = cx
         .debug_bounds(OwnKind::Shortcut.selector())
         .expect("the first kind renders");

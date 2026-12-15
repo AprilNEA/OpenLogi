@@ -412,6 +412,17 @@ impl OwnKind {
         })
     }
 
+    /// The field's placeholder: the value the item runs when it runs this
+    /// kind, so a cleared field still shows what stays saved, else
+    /// `example`.
+    pub(super) fn placeholder(
+        self,
+        current: Option<&Action>,
+        example: SharedString,
+    ) -> SharedString {
+        self.saved(current).map_or(example, SharedString::from)
+    }
+
     /// Whether `typed` is something to commit: not blank, and not what the
     /// item already runs. The commit button and Enter both ask this.
     pub(super) fn is_new(self, typed: &str, current: Option<&Action>) -> bool {
@@ -923,12 +934,8 @@ fn own_action_editor(
     // commits. Never true for Saved, which has nothing new by definition.
     let ready = kind.is_new(&typed, current);
     let replaced = current.filter(|_| replacing).map(localized_action_label);
-    v_flex()
+    let field = v_flex()
         .gap_1p5()
-        .debug_selector(|| "ring-own-action".into())
-        .when(kind == OwnKind::Shortcut, |editor| {
-            editor.debug_selector(|| "ring-custom-shortcut".into())
-        })
         .child(
             div()
                 .debug_selector(move || kind.input_selector().into())
@@ -972,14 +979,24 @@ fn own_action_editor(
                             .child(tr!("action_ring.replaces", name => name)),
                     )
                 }),
-        )
+        );
+    // The help text belongs to the field; the buttons are the footer. Record
+    // fills the field, so it leads the footer; the commit closes it, at the
+    // same end for every kind.
+    v_flex()
+        .gap_3()
+        .debug_selector(|| "ring-own-action".into())
+        .when(kind == OwnKind::Shortcut, |editor| {
+            editor.debug_selector(|| "ring-custom-shortcut".into())
+        })
+        .child(field)
         .child(
             h_flex()
-                .justify_end()
                 .gap_2()
                 .when(kind == OwnKind::Shortcut, |row| {
                     row.child(record_button(drafts))
                 })
+                .child(div().flex_1())
                 .child(
                     commit_button("ring-commit-own", commit.label())
                         // As wide as its longest label, so it keeps its place
@@ -1095,6 +1112,27 @@ mod tests {
             Commit::of(OwnKind::Command, "ls", Some(&text), false),
             Commit::Replace
         );
+
+        let combo: KeyCombo = "Alt+Shift+O".parse().expect("a valid chord");
+        let shortcut = Action::CustomShortcut(combo.into());
+        assert_eq!(
+            Commit::of(OwnKind::Shortcut, "alt+shift+o", Some(&shortcut), false),
+            Commit::Saved,
+            "a case-only edit of a chord is nothing new"
+        );
+    }
+
+    /// A cleared field shows what the item still runs, not an example.
+    #[test]
+    fn a_cleared_field_shows_the_saved_value() {
+        let text = Action::TypeText("hi".to_owned());
+        assert_eq!(OwnKind::Text.placeholder(Some(&text), "e.g.".into()), "hi");
+        assert_eq!(
+            OwnKind::Command.placeholder(Some(&text), "e.g.".into()),
+            "e.g.",
+            "another kind keeps its example"
+        );
+        assert_eq!(OwnKind::Text.placeholder(None, "e.g.".into()), "e.g.");
     }
 
     #[test]

@@ -141,6 +141,7 @@ impl ActionRingPanel {
     /// to keep it under clippy's line budget.
     fn power_user_inputs(
         &mut self,
+        current: Option<&Action>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PowerUserInputs {
@@ -148,21 +149,24 @@ impl ActionRingPanel {
             type_text: editor_input(
                 &mut self.type_text_input,
                 OwnKind::Text,
-                tr!("action_ring.type_text_example"),
+                OwnKind::Text.placeholder(current, tr!("action_ring.type_text_example")),
                 window,
                 cx,
             ),
             applescript: editor_input(
                 &mut self.applescript_input,
                 OwnKind::AppleScript,
-                text_editor_placeholder(PowerUserKind::RunAppleScript),
+                OwnKind::AppleScript.placeholder(
+                    current,
+                    text_editor_placeholder(PowerUserKind::RunAppleScript),
+                ),
                 window,
                 cx,
             ),
             shell_command: editor_input(
                 &mut self.shell_command_input,
                 OwnKind::Command,
-                tr!("action_ring.shell_example"),
+                OwnKind::Command.placeholder(current, tr!("action_ring.shell_example")),
                 window,
                 cx,
             ),
@@ -736,14 +740,18 @@ impl ActionRingPanel {
     fn slot_drafts(
         &mut self,
         label_placeholder: SharedString,
+        current: Option<&Action>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<InputState>, Entity<InputState>) {
         let shortcut = slot_input(
             &mut self.shortcut_input,
-            tr!(
-                "action_ring.shortcut_hint",
-                example => crate::features::binding_editor::EXAMPLE_SHORTCUT
+            OwnKind::Shortcut.placeholder(
+                current,
+                tr!(
+                    "action_ring.shortcut_hint",
+                    example => crate::features::binding_editor::EXAMPLE_SHORTCUT
+                ),
             ),
             DraftField::Shortcut,
             window,
@@ -846,19 +854,24 @@ impl Render for ActionRingPanel {
         let pal = theme::palette(cx);
         let (ring, layout) = action_ring_editor_state(self.ring.as_deref(), cx);
         self.reconcile(&ring, &layout);
+        let level = layout.level(&self.folder).unwrap_or_default();
+        let entry = self.selected.and_then(|index| level.get(index));
+        let current = entry.and_then(ActionRingItem::action);
         let application_input = editor_input(
             &mut self.application_input,
             OwnKind::Open,
-            tr!("action_ring.path_hint", example => PATH_EXAMPLE),
+            OwnKind::Open.placeholder(
+                current,
+                tr!("action_ring.path_hint", example => PATH_EXAMPLE),
+            ),
             window,
             cx,
         );
         let ring_name_input = ring_name_field(&mut self.ring_name_input, window, cx);
         let image_input = image_field(&mut self.image_input, window, cx);
-        let level = layout.level(&self.folder).unwrap_or_default();
-        let entry = self.selected.and_then(|index| level.get(index));
-        let power_user = self.power_user_inputs(window, cx);
-        let (shortcut_input, label_input) = self.slot_drafts(label_placeholder(entry), window, cx);
+        let power_user = self.power_user_inputs(current, window, cx);
+        let (shortcut_input, label_input) =
+            self.slot_drafts(label_placeholder(entry), current, window, cx);
         self.seed_slot_drafts(entry, &shortcut_input, &label_input, window, cx);
         let search_input = search_field(&mut self.action_search_input, window, cx);
         let query = search_input.read(cx).value().to_string();
