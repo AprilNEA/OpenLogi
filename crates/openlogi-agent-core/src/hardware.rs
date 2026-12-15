@@ -1743,6 +1743,14 @@ mod tests {
     use crate::capture_plan::CapturePublication;
     use openlogi_hid::device_io_channel;
 
+    /// An equalizer write and its read-back give up inside the agent's
+    /// deadline for them, so a slow headset answers with its own timeout
+    /// rather than the agent's.
+    #[test]
+    fn an_equalizer_write_fits_inside_the_write_deadline() {
+        assert!(openlogi_hid::write::EQUALIZER_WRITE_BUDGET < WRITE_TIMEOUT);
+    }
+
     fn device_op(
         capture: &CaptureChannelSlot,
         registry: &ChannelRegistry,

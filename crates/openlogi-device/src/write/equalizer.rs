@@ -34,7 +34,14 @@ const SELECTOR: [u8; 3] = [0; 3];
 const BAND_LEN: usize = 5;
 /// The headset's gain for 0 dB.
 const GAIN_ZERO: i16 = 120;
-const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long resolving the feature's index may take: a ping, then a root
+/// lookup.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
+const REPLY_TIMEOUT: Duration = Duration::from_millis(1500);
+/// The longest a write and its read-back can take: one lookup, then the two
+/// calls. Whoever bounds a write must give it at least this.
+pub const EQUALIZER_WRITE_BUDGET: Duration =
+    LOOKUP_TIMEOUT.saturating_add(REPLY_TIMEOUT.saturating_mul(2));
 
 /// Read the equalizer of the headset `route` reaches.
 pub async fn get_equalizer(
@@ -78,6 +85,14 @@ pub async fn set_equalizer_on(
 
 async fn read(channel: &Arc<HidppChannel>, device_index: u8) -> Result<Equalizer, WriteError> {
     let feature_index = feature_index(channel, device_index).await?;
+    read_at(channel, device_index, feature_index).await
+}
+
+async fn read_at(
+    channel: &HidppChannel,
+    device_index: u8,
+    feature_index: u8,
+) -> Result<Equalizer, WriteError> {
     let reply = call(
         channel,
         device_index,
@@ -124,24 +139,34 @@ async fn write(
         "equalizer written"
     );
     result?;
-    read(channel, device_index).await
+    read_at(channel, device_index, feature_index).await
 }
 
+/// The index of `0x020d` on the headset, within [`LOOKUP_TIMEOUT`].
 async fn feature_index(channel: &Arc<HidppChannel>, device_index: u8) -> Result<u8, WriteError> {
-    let device = Device::new(Arc::clone(channel), device_index)
+    let lookup = async {
+        let device = Device::new(Arc::clone(channel), device_index)
+            .await
+            .map_err(|_| WriteError::DeviceUnreachable {
+                index: device_index,
+            })?;
+        device
+            .root()
+            .get_feature(FEATURE_ID)
+            .await
+            .map_err(|error| {
+                classify_hidpp_error(error, HidppOperation::ResolveFeature, FEATURE_ID)
+            })?
+            .map(|info| info.index)
+            .ok_or(WriteError::FeatureUnsupported {
+                feature_hex: FEATURE_ID,
+            })
+    };
+    tokio::time::timeout(LOOKUP_TIMEOUT, lookup)
         .await
-        .map_err(|_| WriteError::DeviceUnreachable {
-            index: device_index,
-        })?;
-    device
-        .root()
-        .get_feature(FEATURE_ID)
-        .await
-        .map_err(|error| classify_hidpp_error(error, HidppOperation::ResolveFeature, FEATURE_ID))?
-        .map(|info| info.index)
-        .ok_or(WriteError::FeatureUnsupported {
-            feature_hex: FEATURE_ID,
-        })
+        .map_err(|_| WriteError::RequestTimedOut {
+            operation: HidppOperation::ResolveFeature,
+        })?
 }
 
 /// Call `function` of the feature at `feature_index` in a very-long report
