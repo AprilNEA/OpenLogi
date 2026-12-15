@@ -635,6 +635,41 @@ async fn a_direct_device_reopening_at_a_new_node_reports_the_reconnect() {
         .expect("both direct probe cassettes consumed");
 }
 
+/// A direct device that failed a probe and then answers healthy on the same
+/// node is also a reconnect the published snapshot may never show as offline.
+#[tokio::test]
+async fn a_direct_probe_recovering_from_unhealthy_reports_the_reconnect() {
+    let fixture = direct_fixture(OpenOutcome::Hidpp, 1);
+    let expected = fixture.inventory.clone();
+    let node_id = fixture.node_id.clone();
+    let backend = Arc::new(
+        ReplayBackend::new(
+            ReplayTopology {
+                nodes: vec![fixture.node],
+                channels: vec![fixture.channel],
+            },
+            vec![fixture.cassette],
+        )
+        .expect("valid direct-recovery replay"),
+    );
+    let mut enumerator = Enumerator::with_backend(backend.clone());
+    let initial = enumerator.enumerate().await.expect("initial probe");
+    assert_eq!(initial, std::slice::from_ref(&expected));
+    assert!(!enumerator.direct_reconnected_last_tick());
+
+    // The previous pass failed this node's probe (replayed as online).
+    enumerator.unhealthy_probes.insert(node_id);
+    let recovered = enumerator.enumerate().await.expect("recovery probe");
+    assert_eq!(recovered, [expected]);
+    assert!(
+        enumerator.direct_reconnected_last_tick(),
+        "recovering from a failed probe must report the direct reconnect"
+    );
+    backend
+        .require_complete()
+        .expect("initial probe cassette consumed");
+}
+
 /// Capture's liveness ping can find a direct channel dead while inventory
 /// still publishes it and would need two failed probes, each up to its whole
 /// timeout, to notice (#2020). A report retires it on the very next pass.

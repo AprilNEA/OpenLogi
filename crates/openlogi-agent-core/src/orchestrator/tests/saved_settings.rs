@@ -499,6 +499,47 @@ async fn reconnect_reapply_restores_the_saved_fn_lock() {
     wait_for_writes(2).await;
 }
 
+/// A keyboard that disappears overnight and returns to the inventory (a full
+/// power cycle) is a fresh arrival, so the reconnect reapply writes its Fn
+/// lock back without any forced wake event.
+#[tokio::test]
+async fn a_keyboard_returning_after_power_off_gets_its_fn_lock_reapplied() {
+    let mut config = Config::default();
+    config.set_fn_lock("unit:a3000000", true);
+    let mut inventory = direct_inventory(None, [0xa3, 0, 0, 0]);
+    inventory.paired[0].kind = openlogi_core::device::DeviceKind::Keyboard;
+    let route = DeviceRoute::Direct {
+        vendor_id: inventory.receiver.vendor_id,
+        product_id: inventory.receiver.product_id,
+    };
+    let mut orch = orchestrator(config);
+    let writes = publish_fn_lock_keyboard(&orch.shared.channel_registry, route).await;
+
+    let wait_for_writes = |expected: usize| {
+        let writes = Arc::clone(&writes);
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while writes.load(Ordering::SeqCst) < expected {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the reapply Fn-lock write must finish");
+        }
+    };
+
+    orch.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    wait_for_writes(1).await;
+
+    // Powered off overnight: inventory drops the keyboard.
+    orch.refresh_inventory(&[], &[], false);
+    assert!(orch.devices.is_empty());
+
+    // Powered on again: the returning keyboard is a fresh sighting.
+    orch.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    wait_for_writes(2).await;
+}
+
 #[tokio::test]
 async fn an_unknown_route_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();

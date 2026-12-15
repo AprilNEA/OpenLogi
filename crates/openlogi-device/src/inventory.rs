@@ -109,6 +109,10 @@ pub struct Enumerator {
     /// Direct-device reconnect state across passes: whether a completed pass
     /// exists yet, and whether this pass reopened a direct device's HID node.
     direct_reopen: DirectReopen,
+    /// Nodes whose most recent probe was not healthy. A later healthy probe
+    /// for one of these is a device recovery, which for a direct device means
+    /// it may have power-cycled without the inventory ever surfacing offline.
+    unhealthy_probes: HashSet<NodeId>,
     /// Coalesced lifecycle-event sink installed on newly opened channels.
     event_notifier: Option<EventNotifier>,
     /// The timeouts every pass's probes run under.
@@ -148,6 +152,8 @@ struct PreparedNodes {
     retiring: Vec<NodeId>,
     /// Nodes whose HID++ channel this pass opened afresh (not reused).
     opened: HashSet<NodeId>,
+    /// Nodes this pass considered alive (enumerated or cached-live).
+    seen: HashSet<NodeId>,
 }
 
 fn routes_for_inventories(inventories: &[DeviceInventory]) -> Vec<DeviceRoute> {
@@ -427,9 +433,10 @@ impl Enumerator {
         completed_before: bool,
         node: &NodeId,
         opened: &HashSet<NodeId>,
+        recovered: bool,
         inventory: Option<&DeviceInventory>,
     ) {
-        if !completed_before || !opened.contains(node) {
+        if !completed_before || !(opened.contains(node) || recovered) {
             return;
         }
         let direct = inventory.is_some_and(|inventory| {
@@ -439,6 +446,64 @@ impl Enumerator {
         });
         if direct {
             self.direct_reopen = DirectReopen::Reconnected;
+        }
+    }
+
+    /// Record a node's probe health for reconnect detection and answer whether
+    /// it recovered from an unhealthy probe since the last pass.
+    fn note_probe_health(&mut self, node: &NodeId, healthy: bool) -> bool {
+        if healthy {
+            self.unhealthy_probes.remove(node)
+        } else {
+            self.unhealthy_probes.insert(node.clone());
+            false
+        }
+    }
+
+    /// Carry unhealthy node state across a pass: nodes no longer seen are
+    /// forgotten, and nodes already known unhealthy stay so their recovery is
+    /// reported once they answer again.
+    fn carry_probe_health(
+        &mut self,
+        seen: &HashSet<NodeId>,
+        retiring: &[NodeId],
+        open_failures: &[NodeId],
+    ) {
+        self.unhealthy_probes.retain(|node| seen.contains(node));
+        self.unhealthy_probes
+            .extend(retiring.iter().chain(open_failures).cloned());
+    }
+
+    /// Publish or withdraw a settled node's channel routes and retire a failed
+    /// channel when the ledger asks for it.
+    fn apply_settled_channel(
+        &mut self,
+        node: &NodeId,
+        channel: Arc<HidppChannel>,
+        settled: &SettledNode,
+    ) {
+        if let ChannelAction::Retire(retirement) = settled.channel {
+            if let Some(registry) = &self.registry {
+                registry.remove_node(node);
+            }
+            if self.channels.evict(node) {
+                self.ledger.record_eviction(node, retirement);
+                warn!("node probe keeps failing — retiring its channel before reopen");
+            }
+        } else if let Some(registry) = &self.registry {
+            let routes = settled
+                .inventory
+                .as_ref()
+                .map_or_else(Vec::new, |inventory| {
+                    routes_for_inventories(std::slice::from_ref(inventory))
+                });
+            if settled.inventory.is_none() {
+                registry.remove_node(node);
+            } else {
+                // A healthy receiver may have no online slots. Keep its
+                // USB transport published while withdrawing those routes.
+                registry.replace_node(node.clone(), routes, channel);
+            }
         }
     }
 
@@ -460,6 +525,7 @@ impl Enumerator {
             open_failures_last_tick: false,
             retry_needed_last_tick: false,
             direct_reopen: DirectReopen::NotCompleted,
+            unhealthy_probes: HashSet::new(),
             event_notifier: None,
             timeouts: ProbeTimeouts::DEFAULT,
         }
@@ -664,6 +730,7 @@ impl Enumerator {
             open_failures,
             retiring,
             opened: opened_nodes,
+            seen: seen_nodes,
         }
     }
 
@@ -723,8 +790,10 @@ impl Enumerator {
             open_failures,
             retiring: retiring_nodes,
             opened: opened_nodes,
+            seen: seen_nodes,
         } = self.prepare_nodes(&*backend, candidates).await;
         self.open_failures_last_tick = !open_failures.is_empty();
+        self.carry_probe_health(&seen_nodes, &retiring_nodes, &open_failures);
 
         // Probe each open channel concurrently, sharing `&cache` read-only;
         // updates are collected and applied afterwards (no `RefCell`). Each
@@ -762,6 +831,7 @@ impl Enumerator {
         for (node, channel, probe) in results {
             all_complete &= probe.verdict.is_complete();
             all_healthy &= probe.verdict.is_healthy();
+            let recovered = self.note_probe_health(&node, probe.verdict.is_healthy());
             self.hold_or_note_cache_keys(&node, &probe, &mut frozen_keys);
             outcomes.extend(probe.outcomes);
             if let Some(identities) = &self.receiver_identities
@@ -771,14 +841,16 @@ impl Enumerator {
             }
             let settled = settle_probe(&mut self.ledger, &node, probe.verdict, probe.inventory);
             // A direct device whose OS node was opened afresh after an earlier
-            // completed pass may have power-cycled: Bluetooth-direct keyboards
-            // and mice often reconnect at a new node without any snapshot
-            // showing them offline. Flag it so the watcher requests one
-            // settings re-apply before publishing the reopened node.
+            // completed pass — or whose probe recovered from a failed one —
+            // may have power-cycled: Bluetooth-direct keyboards and mice can
+            // reconnect without any snapshot showing them offline. Flag it so
+            // the watcher requests one settings re-apply before publishing the
+            // device.
             self.note_direct_reopen(
                 completed_before,
                 &node,
                 &opened_nodes,
+                recovered,
                 settled.inventory.as_ref(),
             );
             // A replacement whose probe exhausted the replay grace with nothing
@@ -800,29 +872,7 @@ impl Enumerator {
             // really is dead times out again on the repair pass and is replaced
             // then, with the ledger replaying its last-good inventory
             // meanwhile, so nothing disappears from the GUI in between.
-            if let ChannelAction::Retire(retirement) = settled.channel {
-                if let Some(registry) = &self.registry {
-                    registry.remove_node(&node);
-                }
-                if self.channels.evict(&node) {
-                    self.ledger.record_eviction(&node, retirement);
-                    warn!("node probe keeps failing — retiring its channel before reopen");
-                }
-            } else if let Some(registry) = &self.registry {
-                let routes = settled
-                    .inventory
-                    .as_ref()
-                    .map_or_else(Vec::new, |inventory| {
-                        routes_for_inventories(std::slice::from_ref(inventory))
-                    });
-                if settled.inventory.is_none() {
-                    registry.remove_node(&node);
-                } else {
-                    // A healthy receiver may have no online slots. Keep its
-                    // USB transport published while withdrawing those routes.
-                    registry.replace_node(node.clone(), routes, channel);
-                }
-            }
+            self.apply_settled_channel(&node, channel, &settled);
             inventories.extend(settled.inventory);
         }
         // A listed node whose old connection is still retiring, or one that
