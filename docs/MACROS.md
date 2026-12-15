@@ -45,6 +45,10 @@ Keys use the same names as custom shortcuts: `A`, `4`, `F5`, `Left`, `Right`,
 modifiers, as in `tap Ctrl+Shift+P`, which presses and releases the whole
 chord together. A modifier on its own is a key too: `down Shift`, `up Shift`.
 
+A letter, digit or symbol names the key that types it under the keyboard
+layout in use when the macro plays, not a position on the keyboard. There is
+one of each modifier, played as the left one.
+
 ### Durations
 
 A bare number is milliseconds. `100`, `100ms` and `1.5s` are all accepted.
@@ -134,7 +138,8 @@ under a name, to bind in as many places as you like.
   the text is a valid macro.
 - Selecting a saved macro loads it for editing. **Save** updates it, and
   every binding that uses it plays the new steps from then on. Selecting
-  another macro with changes unsaved asks before discarding them.
+  another macro, or closing the window, with changes unsaved asks before
+  discarding them.
 - Changing the name and saving renames the macro in every binding that uses
   it.
 - **Used by** lists each device, application profile and control the macro
@@ -162,8 +167,12 @@ name; if that name is already in the library, the import is saved as
 - Options+ stores the pause before each key and no hold time. The pauses are
   kept as each line's `delay=`, and a delay step ahead of the first key as a
   `wait`; the time before the first key of a recording is dropped. Every tap
-  gets the default 40 ms hold. Adjust
-  the text after importing if a game needs longer holds.
+  gets the default 40 ms hold. Adjust the text after importing if a game needs
+  longer holds.
+- Letters, digits and symbols are imported by their name on a US keyboard.
+  Options+ stores key positions, so under another layout check them after
+  importing. A Smart Action that presses Right Alt (AltGr) cannot be imported,
+  except on a Mac, where it is the same as Left Alt.
 - Button assignments are not imported. Bind the imported macros from each
   control's action picker.
 - Options+ is not changed. OpenLogi reads a private copy of its
@@ -268,4 +277,8 @@ Wheel details:
   mouse offers it.
 - **Wheel Up** and **Wheel Down** are the directions the wheel scrolls, with or
   without Smooth wheel, so reversing the scroll direction swaps them.
+- On macOS, a turn made with Accessibility Zoom's modifiers held zooms the
+  screen, whatever the direction is bound to.
+- On macOS, `tap Ctrl+Left` and `tap Ctrl+Right` may not switch Spaces. Bind
+  **Previous Desktop** or **Next Desktop** for that.
 - Error messages from the macro parser are in English in every language.
