@@ -241,7 +241,17 @@ fn draw_device_panel(cx: &mut TestAppContext) -> (Entity<ActionRingPanel>, &mut 
     (panel, cx)
 }
 
+/// Unfold the more actions (shortcut, path, text, command) if folded.
+fn more(cx: &mut VisualTestContext) {
+    if cx.debug_bounds("ring-custom-shortcut").is_none() {
+        click(cx, "ring-more-actions-header");
+    }
+}
+
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    if selector == "ring-record-shortcut" {
+        more(cx);
+    }
     let bounds = cx.debug_bounds(selector).expect(selector);
     cx.simulate_click(bounds.center(), gpui::Modifiers::default());
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -249,6 +259,9 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
 
 /// Click into the field at `selector`, replace its text with `text`.
 fn type_into(cx: &mut VisualTestContext, selector: &'static str, text: &str) {
+    if selector == "ring-custom-shortcut-input" {
+        more(cx);
+    }
     click(cx, selector);
     cx.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-a backspace"
@@ -582,22 +595,27 @@ fn a_new_chord_keeps_the_name_of_the_shortcut_it_replaces(cx: &mut TestAppContex
     );
 }
 
-/// The action half leads with the custom shortcut, above the catalog, and
-/// the catalog's search narrows it to matching actions.
+/// The action half leads with the more actions, folded for an item that
+/// runs a catalog action, above the catalog; the catalog's search narrows
+/// it to matching actions.
 #[gpui::test]
-fn the_shortcut_leads_and_the_search_narrows_the_catalog(cx: &mut TestAppContext) {
+fn the_more_actions_lead_and_the_search_narrows_the_catalog(cx: &mut TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (_, cx) = draw_device_panel(cx);
 
-    let shortcut = cx
-        .debug_bounds("ring-custom-shortcut")
-        .expect("the custom shortcut editor renders");
+    let header = cx
+        .debug_bounds("ring-more-actions-header")
+        .expect("the more actions header renders");
     let catalog = cx
         .debug_bounds("ring-action-catalog")
         .expect("the catalog renders");
     assert!(
-        shortcut.bottom() <= catalog.top(),
-        "the shortcut comes first"
+        header.bottom() <= catalog.top(),
+        "the more actions come first"
+    );
+    assert!(
+        cx.debug_bounds("ring-custom-shortcut").is_none(),
+        "folded while the item runs a catalog action"
     );
     assert!(cx.debug_bounds("ring-action-Copy").is_some());
 
@@ -609,6 +627,37 @@ fn the_shortcut_leads_and_the_search_narrows_the_catalog(cx: &mut TestAppContext
     assert_eq!(
         top_entry(cx).map(|e| e.action().cloned().expect("an action item")),
         Some(Action::Paste)
+    );
+}
+
+/// The more actions open and close on their header, and fold again when
+/// another catalog item is picked.
+#[gpui::test]
+fn the_more_actions_fold_behind_their_header(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (_, cx) = draw_device_panel(cx);
+
+    click(cx, "ring-more-actions-header");
+    let shortcut = cx
+        .debug_bounds("ring-custom-shortcut")
+        .expect("opening shows the shortcut");
+    let catalog = cx.debug_bounds("ring-action-catalog").expect("catalog");
+    assert!(
+        shortcut.bottom() <= catalog.top(),
+        "the shortcut sits above the catalog"
+    );
+
+    click(cx, "ring-more-actions-header");
+    assert!(
+        cx.debug_bounds("ring-custom-shortcut").is_none(),
+        "closing hides it"
+    );
+
+    click(cx, "ring-more-actions-header");
+    click(cx, "ring-item-select-2");
+    assert!(
+        cx.debug_bounds("ring-custom-shortcut").is_none(),
+        "another catalog item starts folded"
     );
 }
 

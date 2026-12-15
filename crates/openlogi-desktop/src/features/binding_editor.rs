@@ -181,16 +181,17 @@ pub(crate) struct ActionOffer<'a> {
     pub folding: Option<Folding<'a>>,
 }
 
-/// How a picker's sections fold. A section is open when it holds the
-/// current action, unless its header was pressed (`flipped`), which turns
-/// that default around; a search shows every section with a match.
+/// How a picker's sections fold. A section the user opened or closed stays
+/// that way (`chosen`); any other is open when it holds the current action.
+/// A search shows every section with a match.
 #[derive(Clone, Copy)]
 pub(crate) struct Folding<'a> {
-    pub flipped: &'a [Category],
+    pub chosen: &'a [(Category, bool)],
     pub on_toggle: &'a ToggleFn,
 }
 
-pub(crate) type ToggleFn = Rc<dyn Fn(Category, &mut gpui::Window, &mut gpui::App)>;
+/// Called with the section and whether it should now be open.
+pub(crate) type ToggleFn = Rc<dyn Fn(Category, bool, &mut gpui::Window, &mut gpui::App)>;
 
 pub(crate) fn action_rows_with(
     id_prefix: &'static str,
@@ -317,7 +318,11 @@ fn section_header(
     let Some(folding) = folding else {
         return (editor_section(label, pal).into_any_element(), true);
     };
-    let open = holds_current != folding.flipped.contains(&category);
+    let open = folding
+        .chosen
+        .iter()
+        .find(|(chosen, _)| *chosen == category)
+        .map_or(holds_current, |(_, open)| *open);
     let toggle = section_toggle(
         id_prefix,
         category,
@@ -342,8 +347,32 @@ fn section_toggle(
     pal: Palette,
 ) -> impl IntoElement {
     let on_toggle = on_toggle.clone();
-    let button = Button::new((id_prefix, category as usize + 10_000))
-        .debug_selector(move || format!("{id_prefix}-section-{category:?}"))
+    fold_header(
+        format!("{id_prefix}-section-{category:?}"),
+        label,
+        count,
+        open,
+        move |window, cx| on_toggle(category, !open, window, cx),
+        pal,
+    )
+}
+
+/// The header of a part that folds away: a full-width row with a chevron,
+/// the part's name and how many entries it holds. `id` is also its debug
+/// selector.
+pub(crate) fn fold_header(
+    id: impl Into<gpui::SharedString>,
+    label: impl Into<gpui::SharedString>,
+    count: usize,
+    open: bool,
+    on_toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    pal: Palette,
+) -> impl IntoElement {
+    let id: gpui::SharedString = id.into();
+    let label: gpui::SharedString = label.into();
+    let selector = id.clone();
+    let button = Button::new(id.clone())
+        .debug_selector(move || selector.to_string())
         // Text variant: no fill of its own; the row around it takes the
         // same quiet hover as the action rows below.
         .text()
@@ -385,9 +414,9 @@ fn section_toggle(
                         .child(format!("{count}")),
                 ),
         )
-        .on_click(move |_, window, cx| on_toggle(category, window, cx));
+        .on_click(move |_, window, cx| on_toggle(window, cx));
     div()
-        .id((id_prefix, category as usize + 20_000))
+        .id(gpui::SharedString::from(format!("{id}-row")))
         .rounded(pal.control_radius)
         .hover(|row| row.bg(pal.control_hover))
         .child(button)

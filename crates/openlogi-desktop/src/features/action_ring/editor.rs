@@ -21,7 +21,8 @@ use openlogi_core::binding::{
 use super::action_icons::action_icon_path;
 use super::{ActionRingPanel, SlotTarget, entry_caption};
 use crate::features::binding_editor::{
-    ActionOffer, Folding, PickFn, ShortcutError, ToggleFn, action_rows_with, grouped_catalog,
+    ActionOffer, Folding, PickFn, ShortcutError, ToggleFn, action_rows_with, fold_header,
+    grouped_catalog,
 };
 use crate::features::keyboard::editors::PowerUserKind;
 use crate::ui::action::localized_action_label;
@@ -79,8 +80,10 @@ pub(super) struct EditorParts<'a> {
     pub(super) query: &'a str,
     /// Whether Delete waits for a second press to remove a folder.
     pub(super) confirming_delete: bool,
-    /// Catalog sections turned from their default open or closed state.
-    pub(super) flipped_sections: &'a [Category],
+    /// Catalog sections opened or closed by hand.
+    pub(super) chosen_sections: &'a [(Category, bool)],
+    /// The more actions opened or closed by hand, if they were.
+    pub(super) more_actions_open: Option<bool>,
 }
 
 pub(super) fn action_library(
@@ -303,9 +306,9 @@ fn group(pal: Palette) -> gpui::Div {
         .border_color(pal.border)
 }
 
-/// What the item runs: a shortcut first, as the most personal choice, then
-/// the actions that take a typed value, then the whole catalog, which ends
-/// the card so the page, not a box inside it, scrolls through it.
+/// What the item runs: the actions that need a value of the user's own (a
+/// shortcut, a path, text, a command) folded under one header, then the
+/// catalog, which ends the card so the page, not a box inside it, scrolls.
 fn action_tab(
     parts: &EditorParts<'_>,
     drafts: &SlotDrafts<'_>,
@@ -313,9 +316,45 @@ fn action_tab(
     pal: Palette,
     cx: &App,
 ) -> impl IntoElement {
-    let view = drafts.view;
     let current_action = parts.current.and_then(ActionRingItem::action).cloned();
-    let runs = |kind: fn(&Action) -> bool| current_action.as_ref().is_some_and(kind);
+    v_flex()
+        .p(theme::CARD_PAD.rems())
+        .gap_4()
+        .child(more_actions(
+            parts,
+            drafts,
+            power_user,
+            current_action.as_ref(),
+            pal,
+            cx,
+        ))
+        .child(catalog(drafts.view, current_action.as_ref(), parts, pal))
+}
+
+/// Whether an action takes a value typed into one of the more actions.
+fn is_more_action(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::CustomShortcut(_)
+            | Action::OpenApplication(_)
+            | Action::TypeText(_)
+            | Action::RunAppleScript(_)
+            | Action::RunShellCommand(_)
+    )
+}
+
+/// The actions that take the user's own value, behind one header: open when
+/// the item runs one of them, unless the header was pressed.
+fn more_actions(
+    parts: &EditorParts<'_>,
+    drafts: &SlotDrafts<'_>,
+    power_user: &PowerUserInputs,
+    current_action: Option<&Action>,
+    pal: Palette,
+    cx: &App,
+) -> impl IntoElement {
+    let view = drafts.view;
+    let runs = |kind: fn(&Action) -> bool| current_action.is_some_and(kind);
     // What a field's commit does, said on its button: a new item is added,
     // the kind the item runs is saved, and any other kind replaces it, since
     // an item runs exactly one.
@@ -328,61 +367,77 @@ fn action_tab(
             tr!("action_ring.replace")
         }
     };
+    let open = parts
+        .more_actions_open
+        .unwrap_or_else(|| runs(is_more_action));
+    // RunAppleScript has no execution path outside macOS (`openlogi-inject`'s
+    // Linux/Windows backends only log a warning and do nothing) — its editor
+    // is hidden there instead of letting a binding be saved that silently
+    // never fires.
+    let applescript = cfg!(target_os = "macos");
+    let toggle_view = view.clone();
     v_flex()
-        .p(theme::CARD_PAD.rems())
+        .debug_selector(|| "ring-more-actions".into())
         .gap_4()
-        .child(shortcut_editor(
-            drafts,
-            current_action.as_ref(),
-            commit(|a| matches!(a, Action::CustomShortcut(_))),
-            pal,
-            cx,
-        ))
         .child(
-            group(pal)
-                .child(path_editor(
-                    view,
-                    parts.application_input,
-                    runs(|a| matches!(a, Action::OpenApplication(_))),
-                    commit(|a| matches!(a, Action::OpenApplication(_))),
-                    pal,
-                    cx,
-                ))
-                .child(text_action_editor(
-                    view,
-                    PowerUserKind::TypeText,
-                    &power_user.type_text,
-                    runs(|a| matches!(a, Action::TypeText(_))),
-                    commit(|a| matches!(a, Action::TypeText(_))),
-                    pal,
-                    cx,
-                ))
-                // RunAppleScript has no execution path outside macOS
-                // (`openlogi-inject`'s Linux/Windows backends only log a
-                // warning and do nothing) — hide the editor there instead of
-                // letting a binding be saved that silently never fires.
-                .when(cfg!(target_os = "macos"), |more| {
-                    more.child(text_action_editor(
-                        view,
-                        PowerUserKind::RunAppleScript,
-                        &power_user.applescript,
-                        runs(|a| matches!(a, Action::RunAppleScript(_))),
-                        commit(|a| matches!(a, Action::RunAppleScript(_))),
-                        pal,
-                        cx,
-                    ))
-                })
-                .child(text_action_editor(
-                    view,
-                    PowerUserKind::RunShellCommand,
-                    &power_user.shell_command,
-                    runs(|a| matches!(a, Action::RunShellCommand(_))),
-                    commit(|a| matches!(a, Action::RunShellCommand(_))),
-                    pal,
-                    cx,
-                )),
+            // Pulled out by the header's own inset, like the catalog rows.
+            div().ml(px(-8.0)).mr(px(-8.0)).child(fold_header(
+                "ring-more-actions-header",
+                tr!("action_ring.more_actions"),
+                if applescript { 5 } else { 4 },
+                open,
+                move |_, cx| {
+                    toggle_view.update(cx, |panel, cx| panel.show_more_actions(!open, cx));
+                },
+                pal,
+            )),
         )
-        .child(catalog(view, current_action.as_ref(), parts, pal))
+        .when(open, |more| {
+            more.child(shortcut_editor(
+                drafts,
+                current_action,
+                commit(|a| matches!(a, Action::CustomShortcut(_))),
+                pal,
+                cx,
+            ))
+            .child(path_editor(
+                view,
+                parts.application_input,
+                runs(|a| matches!(a, Action::OpenApplication(_))),
+                commit(|a| matches!(a, Action::OpenApplication(_))),
+                pal,
+                cx,
+            ))
+            .child(text_action_editor(
+                view,
+                PowerUserKind::TypeText,
+                &power_user.type_text,
+                runs(|a| matches!(a, Action::TypeText(_))),
+                commit(|a| matches!(a, Action::TypeText(_))),
+                pal,
+                cx,
+            ))
+            .when(applescript, |more| {
+                more.child(text_action_editor(
+                    view,
+                    PowerUserKind::RunAppleScript,
+                    &power_user.applescript,
+                    runs(|a| matches!(a, Action::RunAppleScript(_))),
+                    commit(|a| matches!(a, Action::RunAppleScript(_))),
+                    pal,
+                    cx,
+                ))
+            })
+            .child(text_action_editor(
+                view,
+                PowerUserKind::RunShellCommand,
+                &power_user.shell_command,
+                runs(|a| matches!(a, Action::RunShellCommand(_))),
+                commit(|a| matches!(a, Action::RunShellCommand(_))),
+                pal,
+                cx,
+            ))
+        })
 }
 
 /// How the ring draws the item: its name, icon and picture.
@@ -412,8 +467,8 @@ fn catalog(
     let on_pick: PickFn = Rc::new(move |action, _, cx| commit_action(&pick_view, action, cx));
     let hidden = ring_hidden_actions();
     let toggle_view = view.clone();
-    let on_toggle: ToggleFn = Rc::new(move |category, _, cx| {
-        toggle_view.update(cx, |panel, cx| panel.toggle_section(category, cx));
+    let on_toggle: ToggleFn = Rc::new(move |category, open, _, cx| {
+        toggle_view.update(cx, |panel, cx| panel.show_section(category, open, cx));
     });
     let rows = action_rows_with(
         "ring-action",
@@ -425,7 +480,7 @@ fn catalog(
             // Folded to its headers, the catalog is a short list to scan;
             // the item's own section opens, and a search opens every match.
             folding: Some(Folding {
-                flipped: parts.flipped_sections,
+                chosen: parts.chosen_sections,
                 on_toggle: &on_toggle,
             }),
         },

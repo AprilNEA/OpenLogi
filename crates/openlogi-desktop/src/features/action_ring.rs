@@ -80,10 +80,12 @@ pub struct ActionRingPanel {
     /// Delete was pressed once on a folder or named ring and waits for the
     /// second press that removes it with everything inside.
     confirming_delete: bool,
-    /// Catalog sections whose header was pressed for the item being edited:
-    /// each turns its section's default (open only if it holds the item's
-    /// action) around.
-    flipped_sections: Vec<Category>,
+    /// Catalog sections opened or closed by hand for the item being edited;
+    /// the rest open only if they hold the item's action.
+    chosen_sections: Vec<(Category, bool)>,
+    /// The more actions opened or closed by hand for the item being edited;
+    /// `None` opens them only if the item runs one.
+    more_actions_open: Option<bool>,
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
     state_obs: Subscription,
 }
@@ -115,7 +117,8 @@ impl ActionRingPanel {
             action_search_input: None,
             editor_tab: EditorTab::default(),
             confirming_delete: false,
-            flipped_sections: Vec::new(),
+            chosen_sections: Vec::new(),
+            more_actions_open: None,
             state_obs,
         }
     }
@@ -173,16 +176,21 @@ impl ActionRingPanel {
         // A recording belongs to the item it was started for.
         self.shortcut_recorder = None;
         // Each item opens the catalog at its own action's section.
-        self.flipped_sections.clear();
+        self.chosen_sections.clear();
+        self.more_actions_open = None;
+    }
+
+    /// Open or close the more actions for the item being edited.
+    fn show_more_actions(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.more_actions_open = Some(open);
+        cx.notify();
     }
 
     /// Open or close one catalog section for the item being edited.
-    fn toggle_section(&mut self, category: Category, cx: &mut Context<Self>) {
-        if let Some(at) = self.flipped_sections.iter().position(|c| *c == category) {
-            self.flipped_sections.remove(at);
-        } else {
-            self.flipped_sections.push(category);
-        }
+    fn show_section(&mut self, category: Category, open: bool, cx: &mut Context<Self>) {
+        self.chosen_sections
+            .retain(|(chosen, _)| *chosen != category);
+        self.chosen_sections.push((category, open));
         cx.notify();
     }
 
@@ -364,6 +372,46 @@ impl ActionRingPanel {
     /// Open the ring bar's name field, ready to type.
     /// Where the editor is: the ring, then each folder down to the one
     /// showing.
+    /// The ring's picture with the folder trail above it and the items
+    /// below, beside the editor that edits them.
+    fn preview_column(
+        &self,
+        ring: &ActionRingConfig,
+        layout: &ActionRingLayout,
+        target: SlotTarget,
+        view: &Entity<Self>,
+        pal: Palette,
+    ) -> impl IntoElement {
+        let level = layout.level(&self.folder).unwrap_or_default();
+        let crumbs = self.crumbs(layout);
+        let preview = PreviewGeometry::new(ring.size, level.len());
+        v_flex()
+            .flex_none()
+            .w(px(PREVIEW_SIZE.max(preview.canvas)))
+            .gap_3()
+            .when(crumbs.len() > 1, |column| {
+                column.child(folder_bar(&crumbs, view, pal))
+            })
+            // Off, the picture of the ring fades; the list and editor stay
+            // at full contrast, still editable, and the switch's caption
+            // says why.
+            .child(
+                h_flex()
+                    .justify_center()
+                    .when(!ring.enabled, |ring| ring.opacity(0.55))
+                    .child(ring_preview(
+                        level,
+                        self.selected,
+                        !self.folder.is_empty(),
+                        preview,
+                        view,
+                        pal,
+                    )),
+            )
+            // The items and what adds to them close the column.
+            .child(item_section(level, self.selected, target, view, pal))
+    }
+
     fn crumbs(&self, layout: &ActionRingLayout) -> Vec<SharedString> {
         std::iter::once(
             self.ring
@@ -718,7 +766,6 @@ impl Render for ActionRingPanel {
         let pal = theme::palette(cx);
         let (ring, layout) = action_ring_editor_state(self.ring.as_deref(), cx);
         self.reconcile(&ring, &layout);
-        let haptics_supported = current_device_supports_haptics(cx);
         let application_input = editor_input(
             &mut self.application_input,
             tr!("action_ring.path_hint"),
@@ -750,8 +797,6 @@ impl Render for ActionRingPanel {
             count: level.len(),
             folder_depth: self.folder.len(),
         };
-        let crumbs = self.crumbs(&layout);
-        let preview = PreviewGeometry::new(ring.size, level.len());
 
         v_flex()
             .w_full()
@@ -759,7 +804,12 @@ impl Render for ActionRingPanel {
             .tab_group()
             .track_focus(&self.focus_handle)
             .child(panel_header(pal))
-            .child(shared_settings(&ring, haptics_supported, pal, cx))
+            .child(shared_settings(
+                &ring,
+                current_device_supports_haptics(cx),
+                pal,
+                cx,
+            ))
             .child(ring_bar(
                 &ring,
                 self.ring.as_deref(),
@@ -778,34 +828,7 @@ impl Render for ActionRingPanel {
                     .items_start()
                     .justify_center()
                     .gap_4()
-                    .child(
-                        v_flex()
-                            .flex_none()
-                            .w(px(PREVIEW_SIZE.max(preview.canvas)))
-                            .gap_3()
-                            .when(crumbs.len() > 1, |column| {
-                                column.child(folder_bar(&crumbs, &view, pal))
-                            })
-                            // Off, the picture of the ring fades; the list and
-                            // editor stay at full contrast, still editable,
-                            // and the switch's caption says why.
-                            .child(
-                                h_flex()
-                                    .justify_center()
-                                    .when(!ring.enabled, |ring| ring.opacity(0.55))
-                                    .child(ring_preview(
-                                        level,
-                                        self.selected,
-                                        !self.folder.is_empty(),
-                                        preview,
-                                        &view,
-                                        pal,
-                                    )),
-                            )
-                            // The items and what adds to them close the
-                            // column, beside the editor that edits them.
-                            .child(item_section(level, self.selected, target, &view, pal)),
-                    )
+                    .child(self.preview_column(&ring, &layout, target, &view, pal))
                     .child(action_library(
                         &EditorParts {
                             target,
@@ -815,7 +838,8 @@ impl Render for ActionRingPanel {
                             search: &search_input,
                             query: &query,
                             confirming_delete: self.confirming_delete,
-                            flipped_sections: &self.flipped_sections,
+                            chosen_sections: &self.chosen_sections,
+                            more_actions_open: self.more_actions_open,
                         },
                         &drafts,
                         &power_user,
