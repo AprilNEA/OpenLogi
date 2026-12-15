@@ -232,7 +232,8 @@ impl MacrosView {
 
     /// Add the ticked Smart Actions to the library.
     ///
-    /// When all of them land, the first is shown. Any the library refused
+    /// When all of them land, the first is shown, unless the editor still
+    /// holds unsaved changes, which it then goes back to. Any the library refused
     /// stay in the panel, each with the reason; a write that failed leaves
     /// the panel open with the failure said.
     fn import_chosen(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
@@ -278,6 +279,10 @@ impl MacrosView {
             }
         };
         if imported.refused.is_empty() {
+            if self.is_dirty(cx) {
+                self.set_mode(Mode::editing(back), cx);
+                return;
+            }
             let first = imported.added.into_iter().next().or(back);
             self.select(first, window, cx);
             return;

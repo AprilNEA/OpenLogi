@@ -8,7 +8,8 @@
 //!
 //! What the window is doing is one [`Mode`], changed only by
 //! [`MacrosView::set_mode`]: a macro being written, a saved one being edited,
-//! a deletion waiting to be confirmed, or an import from Logi Options+.
+//! a deletion or the loss of unsaved changes waiting to be confirmed, or an
+//! import from Logi Options+.
 
 mod import;
 #[cfg(test)]
@@ -80,6 +81,14 @@ enum Mode {
     /// Delete was clicked for the macro saved as `name` and waits to be
     /// confirmed.
     ConfirmDelete { name: String },
+    /// Another macro was chosen while the editor held unsaved changes, and
+    /// waits for the user to give them up.
+    ConfirmDiscard {
+        /// The saved macro the changes are to; `None` for an unsaved one.
+        editing: Option<String>,
+        /// The saved macro to show next; `None` for a new one.
+        next: Option<String>,
+    },
     /// Importing from Logi Options+.
     Import {
         panel: import::ImportPanel,
@@ -104,6 +113,7 @@ impl Mode {
     fn saved(&self) -> Option<&str> {
         match self {
             Self::Editing { name, .. } | Self::ConfirmDelete { name } => Some(name),
+            Self::ConfirmDiscard { editing, .. } => editing.as_deref(),
             Self::Import { back, .. } => back.as_deref(),
             Self::New { .. } => None,
         }
@@ -112,7 +122,7 @@ impl Mode {
     fn error(&self) -> Option<&MacroCommitError> {
         match self {
             Self::New { error } | Self::Editing { error, .. } => error.as_ref(),
-            Self::ConfirmDelete { .. } | Self::Import { .. } => None,
+            Self::ConfirmDelete { .. } | Self::ConfirmDiscard { .. } | Self::Import { .. } => None,
         }
     }
 }
@@ -166,6 +176,42 @@ impl MacrosView {
     fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         self.mode = mode;
         cx.notify();
+    }
+
+    /// Show the macro saved as `next`, or an empty new one, asking first when
+    /// that would lose unsaved changes.
+    fn request_select(
+        &mut self,
+        next: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_dirty(cx) {
+            let editing = self.mode.saved().map(str::to_string);
+            self.set_mode(Mode::ConfirmDiscard { editing, next }, cx);
+        } else {
+            self.select(next, window, cx);
+        }
+    }
+
+    /// Give up the unsaved changes and show what was asked for, or a new
+    /// macro if that has been removed meanwhile.
+    fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Mode::ConfirmDiscard { next, .. } = &self.mode else {
+            return;
+        };
+        let next = next.clone().filter(|name| {
+            AppState::try_read(cx).is_some_and(|state| state.saved_macros().contains_key(name))
+        });
+        self.select(next, window, cx);
+    }
+
+    /// Keep the unsaved changes and go on editing them.
+    fn cancel_discard(&mut self, cx: &mut Context<Self>) {
+        if let Mode::ConfirmDiscard { editing, .. } = &self.mode {
+            let editing = editing.clone();
+            self.set_mode(Mode::editing(editing), cx);
+        }
     }
 
     /// Load the macro saved as `saved`, or an empty new one, into the editor
@@ -306,9 +352,10 @@ impl MacrosView {
                 back: None,
                 attempt,
             },
-            Mode::New { .. } | Mode::Editing { .. } | Mode::ConfirmDelete { .. } => {
-                Mode::New { error: None }
-            }
+            Mode::New { .. }
+            | Mode::Editing { .. }
+            | Mode::ConfirmDelete { .. }
+            | Mode::ConfirmDiscard { .. } => Mode::New { error: None },
         };
         self.set_mode(mode, cx);
     }
@@ -391,9 +438,10 @@ impl Render for MacrosView {
                     .child(self.library(&names, pal, cx))
                     .map(|panes| match &self.mode {
                         Mode::Import { panel, .. } => panes.child(import::panel(panel, pal, cx)),
-                        Mode::New { .. } | Mode::Editing { .. } | Mode::ConfirmDelete { .. } => {
-                            panes.child(self.detail(pal, cx))
-                        }
+                        Mode::New { .. }
+                        | Mode::Editing { .. }
+                        | Mode::ConfirmDelete { .. }
+                        | Mode::ConfirmDiscard { .. } => panes.child(self.detail(pal, cx)),
                     }),
             )
     }
@@ -405,6 +453,7 @@ impl MacrosView {
         let view = cx.entity();
         let selected = match &self.mode {
             Mode::Editing { name, .. } | Mode::ConfirmDelete { name } => Some(name.as_str()),
+            Mode::ConfirmDiscard { editing, .. } => editing.as_deref(),
             Mode::New { .. } | Mode::Import { .. } => None,
         };
         v_flex()
@@ -422,7 +471,7 @@ impl MacrosView {
                     .w_full()
                     .label(tr!("macros.new"))
                     .on_click(move |_, window, cx| {
-                        view.update(cx, |this, cx| this.select(None, window, cx));
+                        view.update(cx, |this, cx| this.request_select(None, window, cx));
                     })
             })
             // Options+ runs on Windows and macOS only.
@@ -471,7 +520,7 @@ impl MacrosView {
                             .on_click(move |_, window, cx| {
                                 let pick = pick.clone();
                                 view.update(cx, |this, cx| {
-                                    this.select(Some(pick), window, cx);
+                                    this.request_select(Some(pick), window, cx);
                                 });
                             })
                     })),
@@ -580,6 +629,31 @@ impl MacrosView {
                             )),
                     )
                 })
+            }
+            Mode::ConfirmDiscard { .. } => {
+                let confirm = view.clone();
+                row.child(
+                    control_button("macros-discard-confirm")
+                        .debug_selector(|| "macros-discard-confirm".into())
+                        .danger()
+                        .label(tr!("macros.discard_confirm"))
+                        .on_click(move |_, window, cx| {
+                            confirm.update(cx, |this, cx| this.discard(window, cx));
+                        }),
+                )
+                .child(
+                    control_button("macros-discard-cancel")
+                        .debug_selector(|| "macros-discard-cancel".into())
+                        .label(tr!("common.cancel"))
+                        .on_click(move |_, _, cx| view.update(cx, Self::cancel_discard)),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_caption()
+                        .text_color(pal.text_danger)
+                        .child(tr!("macros.discard_prompt")),
+                )
             }
             Mode::New { .. } | Mode::Editing { .. } | Mode::Import { .. } => {
                 let save = view.clone();

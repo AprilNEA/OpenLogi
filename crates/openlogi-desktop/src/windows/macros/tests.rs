@@ -110,6 +110,7 @@ fn uses(visual: &mut VisualTestContext, name: &str) -> usize {
 fn selected(view: &Entity<MacrosView>, visual: &mut VisualTestContext) -> Option<String> {
     view.read_with(visual, |view, _| match &view.mode {
         Mode::Editing { name, .. } | Mode::ConfirmDelete { name } => Some(name.clone()),
+        Mode::ConfirmDiscard { editing, .. } => editing.clone(),
         Mode::New { .. } | Mode::Import { .. } => None,
     })
 }
@@ -189,6 +190,48 @@ fn renaming_a_macro_keeps_its_bindings(cx: &mut TestAppContext) {
     assert_eq!(uses(visual, "Greet"), 0);
     assert_eq!(uses(visual, "Hello"), 1);
     assert!(visual.debug_bounds("macros-use-0").is_some());
+}
+
+/// Choosing another macro, or a new one, while the editor holds unsaved
+/// changes asks first; Cancel keeps them and confirming gives them up.
+#[gpui::test]
+fn unsaved_changes_are_not_replaced_without_asking(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let mut config = config();
+    config
+        .save_macro(None, "Other", "tap O".parse().unwrap())
+        .unwrap();
+    let (view, visual) = open_window(cx, config);
+    let text = |visual: &mut VisualTestContext| {
+        view.read_with(visual, |view, cx| view.editor.read(cx).text(cx))
+    };
+
+    fill(&view, visual, "Greet", "tap H\ntap I");
+    for other in ["macros-row-Other", "macros-new"] {
+        click(visual, other);
+        assert_eq!(text(visual), "tap H\ntap I");
+        click(visual, "macros-discard-cancel");
+        assert_eq!(text(visual), "tap H\ntap I");
+        assert_eq!(selected(&view, visual).as_deref(), Some("Greet"));
+        assert!(visual.debug_bounds("macros-discard-confirm").is_none());
+    }
+
+    // An import goes back to them too, rather than showing what it added.
+    import(&view, visual, Ok(vec![smart_action("Added", "tap Z")]));
+    click(visual, "macros-import-confirm");
+    assert_eq!(library(visual).len(), 3);
+    assert_eq!(text(visual), "tap H\ntap I");
+
+    click(visual, "macros-row-Other");
+    click(visual, "macros-discard-confirm");
+    assert_eq!(selected(&view, visual).as_deref(), Some("Other"));
+    assert_eq!(text(visual), "tap O");
+
+    // With nothing unsaved there is nothing to ask.
+    click(visual, "macros-row-Greet");
+    assert_eq!(selected(&view, visual).as_deref(), Some("Greet"));
+    assert_eq!(text(visual), "tap H");
 }
 
 /// A name another macro has is refused, with the reason shown.
