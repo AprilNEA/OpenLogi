@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, LockKey};
+use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, DeviceInventory, LockKey};
 use openlogi_fixture::RequestMatch;
 use tokio::sync::mpsc;
 
@@ -418,10 +418,7 @@ async fn reopening_a_channel_the_agent_saw_go_offline_reports_no_replacement() {
     let registry = ChannelRegistry::default();
     let mut enumerator = Enumerator::with_backend(backend.clone()).with_registry(registry.clone());
     enumerator.timeouts.arrival_drain = Duration::ZERO;
-    let initial = enumerator
-        .enumerate()
-        .await
-        .expect("initial probe succeeds");
+    let initial = bounded_pass(&mut enumerator).await;
     assert_eq!(initial, std::slice::from_ref(&expected));
 
     // Two retire/reopen cycles on a dead channel: the first reopen exhausts
@@ -505,10 +502,7 @@ async fn disconnected_direct_channel_replays_last_good_then_opens_a_replacement(
     );
     let registry = ChannelRegistry::default();
     let mut enumerator = Enumerator::with_backend(backend.clone()).with_registry(registry.clone());
-    let initial = enumerator
-        .enumerate()
-        .await
-        .expect("initial probe succeeds");
+    let initial = bounded_pass(&mut enumerator).await;
     assert_eq!(initial, std::slice::from_ref(&expected));
     let stale = registry.lookup(&route).expect("direct route published");
 
@@ -591,10 +585,7 @@ async fn a_direct_device_reopening_at_a_new_node_reports_the_reconnect() {
     );
     let mut enumerator = Enumerator::with_backend(backend.clone());
 
-    let initial = enumerator
-        .enumerate()
-        .await
-        .expect("initial probe succeeds");
+    let initial = bounded_pass(&mut enumerator).await;
     assert_eq!(initial, std::slice::from_ref(&expected));
     assert!(
         !enumerator.direct_reconnected_last_tick(),
@@ -613,10 +604,7 @@ async fn a_direct_device_reopening_at_a_new_node_reports_the_reconnect() {
     backend
         .set_node_presence(&after, NodePresence::Present)
         .expect("known node");
-    let reconnected = enumerator
-        .enumerate()
-        .await
-        .expect("reconnect probe succeeds");
+    let reconnected = bounded_pass(&mut enumerator).await;
     assert_eq!(reconnected, std::slice::from_ref(&expected));
     assert!(
         enumerator.direct_reconnected_last_tick(),
@@ -624,7 +612,7 @@ async fn a_direct_device_reopening_at_a_new_node_reports_the_reconnect() {
     );
     assert_eq!(backend.open_count(&after).expect("known node"), 1);
 
-    let steady = enumerator.enumerate().await.expect("steady probe succeeds");
+    let steady = bounded_pass(&mut enumerator).await;
     assert_eq!(steady, [expected]);
     assert!(
         !enumerator.direct_reconnected_last_tick(),
@@ -655,10 +643,7 @@ async fn a_direct_probe_recovering_from_unhealthy_reports_the_reconnect() {
     );
     let mut enumerator = Enumerator::with_backend(backend.clone());
 
-    let failed = enumerator
-        .enumerate()
-        .await
-        .expect("failed probe still yields a snapshot");
+    let failed = bounded_pass(&mut enumerator).await;
     assert!(
         failed.is_empty(),
         "a node whose very first probe never completed has no last-good inventory to replay"
@@ -668,14 +653,14 @@ async fn a_direct_probe_recovering_from_unhealthy_reports_the_reconnect() {
         "the failed pass must not report a reconnect"
     );
 
-    let recovered = enumerator.enumerate().await.expect("recovery probe");
+    let recovered = bounded_pass(&mut enumerator).await;
     assert_eq!(recovered, std::slice::from_ref(&expected));
     assert!(
         enumerator.direct_reconnected_last_tick(),
         "recovering from a failed probe must report the direct reconnect"
     );
 
-    let steady = enumerator.enumerate().await.expect("steady probe");
+    let steady = bounded_pass(&mut enumerator).await;
     assert_eq!(steady, std::slice::from_ref(&expected));
     assert!(
         !enumerator.direct_reconnected_last_tick(),
@@ -710,10 +695,7 @@ async fn a_direct_channel_capture_reports_dead_retires_on_the_next_pass() {
     );
     let registry = ChannelRegistry::default();
     let mut enumerator = Enumerator::with_backend(backend.clone()).with_registry(registry.clone());
-    let initial = enumerator
-        .enumerate()
-        .await
-        .expect("initial probe succeeds");
+    let initial = bounded_pass(&mut enumerator).await;
     assert_eq!(initial, std::slice::from_ref(&expected));
     let stale = registry.lookup(&route).expect("direct route published");
 
@@ -776,17 +758,17 @@ async fn a_direct_channel_capture_reports_dead_retires_on_the_next_pass() {
         .expect("the initial probe cassette is consumed");
 }
 
-/// Upper bound on one enumeration pass in the channel-replacement tests
-/// below, so a pass that stops returning fails the test instead of hanging
-/// it. A failing pass over the replay backend takes milliseconds.
+/// Upper bound on one enumeration pass, so a pass that stops returning fails
+/// the test instead of hanging it. A failing pass over the replay backend
+/// takes milliseconds.
 const PASS_DEADLINE: Duration = Duration::from_secs(10);
 
-/// One enumeration pass, bounded by [`PASS_DEADLINE`].
-async fn bounded_pass(enumerator: &mut Enumerator) {
+/// One enumeration pass, bounded by [`PASS_DEADLINE`], returning its snapshot.
+async fn bounded_pass(enumerator: &mut Enumerator) -> Vec<DeviceInventory> {
     tokio::time::timeout(PASS_DEADLINE, enumerator.enumerate())
         .await
         .expect("an enumeration pass stalled past its deadline")
-        .expect("a pass still yields a snapshot");
+        .expect("a pass still yields a snapshot")
 }
 
 /// A probed direct node on a replay backend, with its last-good inventory

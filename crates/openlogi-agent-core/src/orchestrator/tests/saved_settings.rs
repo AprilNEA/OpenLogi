@@ -476,7 +476,12 @@ async fn reconnect_reapply_restores_the_saved_fn_lock() {
         product_id: inventory.receiver.product_id,
     };
     let mut orch = orchestrator(config);
-    let writes = publish_fn_lock_keyboard(&orch.shared.channel_registry, route).await;
+    let writes = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        publish_fn_lock_keyboard(&orch.shared.channel_registry, route),
+    )
+    .await
+    .expect("the scripted keyboard must publish inside the deadline");
 
     let wait_for_writes = |expected: usize| {
         let writes = Arc::clone(&writes);
@@ -513,7 +518,12 @@ async fn a_keyboard_returning_after_power_off_gets_its_fn_lock_reapplied() {
         product_id: inventory.receiver.product_id,
     };
     let mut orch = orchestrator(config);
-    let writes = publish_fn_lock_keyboard(&orch.shared.channel_registry, route).await;
+    let writes = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        publish_fn_lock_keyboard(&orch.shared.channel_registry, route),
+    )
+    .await
+    .expect("the scripted keyboard must publish inside the deadline");
 
     let wait_for_writes = |expected: usize| {
         let writes = Arc::clone(&writes);
