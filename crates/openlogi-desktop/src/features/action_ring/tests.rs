@@ -88,6 +88,7 @@ fn draw_narrow_panel(
 
 #[gpui::test]
 fn configured_glyph_matches_ring_preview(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let entry = serde_json::from_value(serde_json::json!({
         "action": "Cut", "icon": "Keyboard", "glyph": "🧠"
     }))
