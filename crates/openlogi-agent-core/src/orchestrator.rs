@@ -2325,6 +2325,7 @@ impl Orchestrator {
             return false;
         }
         let previous = std::mem::replace(&mut self.current_app, id);
+        self.apply_per_app_device_values(previous.as_deref());
         self.publish_hook_maps(self.hook_maps_for(self.current_device()));
         // Capture plans are app-scoped (per-app binding overlays); republish
         // them with the keyboard's effective bindings.
@@ -2341,6 +2342,72 @@ impl Orchestrator {
             })
         };
         overridden(previous.as_deref()) || overridden(self.current_app.as_deref())
+    }
+
+    /// Write the per-application device values — SmartShift wheel mode and
+    /// sensor DPI — to every online, managed mouse whose config asks for them
+    /// on this focus change. [`openlogi_core::config::Config::per_app_wheel_switch`]
+    /// and [`openlogi_core::config::Config::per_app_dpi_switch`] own the
+    /// enter / leave / leave-alone decision; this only writes the outcome.
+    /// Both values go out in one sequential volatile write on the device's
+    /// channel. The saved SmartShift threshold and torque ride along with a
+    /// new mode; a mouse with no saved SmartShift gets no mode write because
+    /// its threshold is unknown here.
+    fn apply_per_app_device_values(&self, previous: Option<&str>) {
+        let current = self.current_app.as_deref();
+        for dev in self
+            .devices
+            .iter()
+            .filter(|dev| dev.online && self.config.device_enabled(&dev.config_key))
+        {
+            let Some(route) = dev.route.clone() else {
+                continue;
+            };
+            let key = dev.config_key.as_str();
+            let route_key = stable_id(dev).route_key();
+            let mode = self
+                .config
+                .per_app_wheel_switch(key, &route_key, previous, current);
+            let dpi = self
+                .config
+                .per_app_dpi_switch(key, &route_key, previous, current);
+            let smartshift = mode.and_then(|mode| {
+                let saved = self
+                    .config
+                    .devices
+                    .get(key)
+                    .and_then(|d| d.effective_smartshift(&route_key));
+                if saved.is_none() {
+                    debug!(device = %key, "per-app wheel mode skipped: no saved SmartShift");
+                }
+                saved.map(|saved| {
+                    openlogi_hid::SmartShiftStatus::from(openlogi_core::config::SmartShift {
+                        mode,
+                        ..saved
+                    })
+                })
+            });
+            let settings = VolatileMouseSettings {
+                dpi,
+                smartshift,
+                ..VolatileMouseSettings::default()
+            };
+            if settings.is_empty() {
+                continue;
+            }
+            debug!(device = %key, ?mode, ?dpi, app = ?current, "per-app device values");
+            if let Some(dpi) = dpi
+                && let Ok(mut cycles) = self.shared.dpi_cycle.write()
+            {
+                cycles.reapplied(key, dpi);
+            }
+            crate::hardware::reapply_mouse_volatile_in_background(
+                &self.shared.device(&route),
+                settings,
+                &self.shared.report_rate_order,
+                &self.shared.capture_plans,
+            );
+        }
     }
 
     /// Publish a pointer-window change separately from keyboard focus. The
