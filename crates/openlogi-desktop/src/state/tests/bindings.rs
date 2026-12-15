@@ -4,6 +4,52 @@ use super::*;
 use openlogi_core::binding::LongPressBinding;
 
 #[test]
+fn desktop_save_preserves_slot_glyph() {
+    use openlogi_core::config::ConfigFile;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    let source = format!(
+        r#"
+schema_version = {}
+[devices."{KNOWN_MOUSE_KEY}".action_ring.default.slots]
+Left = {{ action = "Undo", glyph = "🧠" }}
+"#,
+        openlogi_core::config::SCHEMA_VERSION
+    );
+    std::fs::write(&path, source).unwrap();
+    let (config, file) = ConfigFile::load_from_path(&path).unwrap();
+    let expected = config.action_ring(KNOWN_MOUSE_KEY);
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        persistence: ConfigPersistence::UserFile(file),
+        ..Sources::in_memory(config, &resolver, commands)
+    });
+    let _ = state.commit_action_ring_slot(ActionRingSlot::Right, Some(ring_action(Action::Paste)));
+    let saved = Config::load_from_path(&path)
+        .unwrap()
+        .action_ring(KNOWN_MOUSE_KEY);
+    assert_eq!(
+        saved.default.slots[&ActionRingSlot::Left],
+        expected.default.slots[&ActionRingSlot::Left]
+    );
+    assert_eq!(
+        saved.default.slots[&ActionRingSlot::Left]
+            .clone()
+            .into_parts()
+            .3
+            .as_deref(),
+        Some("🧠")
+    );
+    assert_eq!(
+        saved.default.slots[&ActionRingSlot::Right].action(),
+        &Action::Paste
+    );
+}
+
+#[test]
 fn picking_a_short_action_preserves_the_long_press_binding() {
     use openlogi_core::config::ConfigFile;
 
