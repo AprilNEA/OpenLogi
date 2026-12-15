@@ -311,20 +311,26 @@ fn action_tab(
 ) -> impl IntoElement {
     let view = drafts.view;
     let current_action = parts.current.and_then(ActionRingItem::action).cloned();
-    // A new item is added by the commit; an existing one is changed by it.
-    let commit = if parts.current.is_some() {
-        tr!("common.save")
-    } else {
-        tr!("common.add")
-    };
     let runs = |kind: fn(&Action) -> bool| current_action.as_ref().is_some_and(kind);
+    // What a field's commit does, said on its button: a new item is added,
+    // the kind the item runs is saved, and any other kind replaces it, since
+    // an item runs exactly one.
+    let commit = |kind: fn(&Action) -> bool| {
+        if parts.current.is_none() {
+            tr!("common.add")
+        } else if runs(kind) {
+            tr!("common.save")
+        } else {
+            tr!("action_ring.replace")
+        }
+    };
     v_flex()
         .p(theme::CARD_PAD.rems())
         .gap_4()
         .child(shortcut_editor(
             drafts,
             current_action.as_ref(),
-            commit.clone(),
+            commit(|a| matches!(a, Action::CustomShortcut(_))),
             pal,
             cx,
         ))
@@ -334,7 +340,7 @@ fn action_tab(
                     view,
                     parts.application_input,
                     runs(|a| matches!(a, Action::OpenApplication(_))),
-                    commit.clone(),
+                    commit(|a| matches!(a, Action::OpenApplication(_))),
                     pal,
                     cx,
                 ))
@@ -343,7 +349,7 @@ fn action_tab(
                     PowerUserKind::TypeText,
                     &power_user.type_text,
                     runs(|a| matches!(a, Action::TypeText(_))),
-                    commit.clone(),
+                    commit(|a| matches!(a, Action::TypeText(_))),
                     pal,
                     cx,
                 ))
@@ -357,7 +363,7 @@ fn action_tab(
                         PowerUserKind::RunAppleScript,
                         &power_user.applescript,
                         runs(|a| matches!(a, Action::RunAppleScript(_))),
-                        commit.clone(),
+                        commit(|a| matches!(a, Action::RunAppleScript(_))),
                         pal,
                         cx,
                     ))
@@ -367,7 +373,7 @@ fn action_tab(
                     PowerUserKind::RunShellCommand,
                     &power_user.shell_command,
                     runs(|a| matches!(a, Action::RunShellCommand(_))),
-                    commit,
+                    commit(|a| matches!(a, Action::RunShellCommand(_))),
                     pal,
                     cx,
                 )),

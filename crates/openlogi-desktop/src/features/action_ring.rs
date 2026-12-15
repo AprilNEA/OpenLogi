@@ -8,7 +8,7 @@ use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
-    Styled, Subscription, Window, div, img, prelude::FluentBuilder as _, px, rgb, svg,
+    Styled, Subscription, Window, div, img, prelude::FluentBuilder as _, px, svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::input::InputEvent;
@@ -770,17 +770,13 @@ impl Render for ActionRingPanel {
             ))
             .child(
                 // The editor wraps below the ring when the window is too narrow
-                // for both, rather than clipping them. The ring's own switches
-                // sit under it, beside the taller editor, so the page fits one
-                // screen at the larger interface scales.
+                // for both, rather than clipping them.
                 h_flex()
                     .w_full()
                     .flex_wrap()
                     .items_start()
                     .justify_center()
                     .gap_4()
-                    // Still editable, but plainly not in use while off.
-                    .when(!ring.enabled, |content| content.opacity(0.55))
                     .child(
                         v_flex()
                             .flex_none()
@@ -789,14 +785,22 @@ impl Render for ActionRingPanel {
                             .when(crumbs.len() > 1, |column| {
                                 column.child(folder_bar(&crumbs, &view, pal))
                             })
-                            .child(ring_preview(
-                                level,
-                                self.selected,
-                                !self.folder.is_empty(),
-                                preview,
-                                &view,
-                                pal,
-                            ))
+                            // Off, the picture of the ring fades; the list and
+                            // editor stay at full contrast, still editable,
+                            // and the switch's caption says why.
+                            .child(
+                                h_flex()
+                                    .justify_center()
+                                    .when(!ring.enabled, |ring| ring.opacity(0.55))
+                                    .child(ring_preview(
+                                        level,
+                                        self.selected,
+                                        !self.folder.is_empty(),
+                                        preview,
+                                        &view,
+                                        pal,
+                                    )),
+                            )
                             // The items and what adds to them close the
                             // column, beside the editor that edits them.
                             .child(item_section(level, self.selected, target, &view, pal)),
@@ -1462,9 +1466,12 @@ fn ring_preview(
                 .items_center()
                 .justify_center()
                 .rounded_full()
-                .bg(pal.muted)
+                // Only a folder's centre does something here (back up), so
+                // only it looks like a control; at the top the overlay's
+                // cancel mark is drawn as part of the picture.
                 .when(in_folder, |centre| {
                     centre
+                        .bg(pal.muted)
                         .cursor_pointer()
                         .on_click(move |_, _, cx| back_view.update(cx, ActionRingPanel::close_folder))
                 })
@@ -1544,7 +1551,7 @@ fn slot_button(
         .rounded_full()
         .border_2()
         .border_color(if selected {
-            rgb(theme::ACCENT_BLUE).into()
+            theme::accent()
         } else if folder {
             pal.text_muted
         } else {
