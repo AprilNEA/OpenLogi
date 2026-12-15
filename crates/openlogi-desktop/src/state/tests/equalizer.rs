@@ -1,11 +1,14 @@
-//! Equalizer: a preset writes the headset through the agent, nothing is
-//! saved, and the selection shows the headset's own reading.
+//! Equalizer and mute light: a choice writes the headset through the agent,
+//! nothing is saved, and the selection shows the headset's own reading.
 
 use super::fn_lock::drain;
 use super::*;
-use crate::services::ipc::{Command, ReadEqualizer, ReadMicrophone, SetEqualizer};
+use crate::services::ipc::{Command, ReadEqualizer, ReadMicrophone, SetEqualizer, SetMuteLed};
 use crate::state::EqualizerLoad;
-use openlogi_core::hid::{DeviceRoute, Equalizer, EqualizerPreset};
+use crate::state::MicrophoneLoad;
+use openlogi_core::hid::{
+    DeviceRoute, Equalizer, EqualizerPreset, MicrophoneState, MicrophoneStatus,
+};
 
 pub(crate) use super::pointer_speed::install;
 
@@ -102,6 +105,7 @@ fn a_preset_writes_the_headset_and_saves_nothing() {
             route: written_route,
             equalizer,
             key: written_key,
+            ..
         }),
     ] = commands.as_slice()
     else {
@@ -141,6 +145,9 @@ fn the_choice_shows_at_once_and_a_refusal_reads_the_headset_again(cx: &mut gpui:
             state.commit_equalizer_preset(EqualizerPreset::BassBoost)
         })
     });
+    let [write] = equalizer_writes(&mut receiver)[..] else {
+        panic!("one equalizer write");
+    };
     assert_eq!(
         current_load(cx),
         Load::Ready(Arc::new(bass.clone())),
@@ -149,7 +156,7 @@ fn the_choice_shows_at_once_and_a_refusal_reads_the_headset_again(cx: &mut gpui:
 
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_equalizer_written(&key, Err(WriteError::AgentUnavailable))
+            state.apply_equalizer_written(&key, write, Err(WriteError::AgentUnavailable))
         })
     });
     assert_eq!(events, [StateEvent::EqualizerChanged(key)]);
@@ -161,4 +168,130 @@ fn the_choice_shows_at_once_and_a_refusal_reads_the_headset_again(cx: &mut gpui:
     );
     cx.run_until_parked();
     assert_eq!(current_load(cx), Load::Ready(Arc::new(flat)));
+}
+
+/// The numbers of the equalizer writes queued since the last drain.
+fn equalizer_writes(receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>) -> Vec<u64> {
+    drain(receiver)
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::SetEqualizer(SetEqualizer { write, .. }) => Some(write),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Bass, then Vocal before Bass is answered: Bass's answer must not put
+/// Bass back over the newer choice, and Vocal's answer still shows.
+#[gpui::test]
+fn an_answer_to_a_replaced_preset_does_not_undo_the_newer_choice(cx: &mut gpui::TestAppContext) {
+    let flat = EqualizerPreset::Flat.equalizer();
+    let bass = EqualizerPreset::BassBoost.equalizer();
+    let vocal = EqualizerPreset::Vocal.equalizer();
+    let (state, mut receiver) = headset_state(true);
+    let key = state.current_record().expect("headset").device_key();
+    install(state, cx);
+    let _ = answer_equalizer_read(&mut receiver, &flat);
+    cx.run_until_parked();
+
+    let commit = |preset, cx: &mut gpui::TestAppContext| {
+        let _ =
+            cx.update(|cx| AppState::update(cx, |state, _| state.commit_equalizer_preset(preset)));
+    };
+    commit(EqualizerPreset::BassBoost, cx);
+    commit(EqualizerPreset::Vocal, cx);
+    let [bass_write, vocal_write] = equalizer_writes(&mut receiver)[..] else {
+        panic!("two equalizer writes");
+    };
+
+    let events = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.apply_equalizer_written(&key, bass_write, Ok(bass.clone()))
+        })
+    });
+    assert!(
+        events.is_empty(),
+        "the replaced write's answer changes nothing"
+    );
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(vocal.clone())));
+
+    let events = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.apply_equalizer_written(&key, vocal_write, Ok(vocal.clone()))
+        })
+    });
+    assert_eq!(events, [StateEvent::EqualizerChanged(key)]);
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(vocal)));
+}
+
+fn current_microphone(cx: &gpui::TestAppContext) -> MicrophoneLoad {
+    cx.read(|cx| {
+        AppState::try_read(cx)
+            .expect("state installed")
+            .current_microphone_load()
+    })
+}
+
+/// Off, then on before off is answered: off's answer must not switch the
+/// shown mute light back off.
+#[gpui::test]
+fn an_answer_to_a_replaced_mute_led_write_does_not_undo_the_newer_choice(
+    cx: &mut gpui::TestAppContext,
+) {
+    let status = |mute_led| MicrophoneStatus {
+        state: MicrophoneState::Live,
+        mute_led,
+    };
+    let (state, mut receiver) = headset_with(
+        true,
+        Capabilities {
+            microphone: true,
+            ..Capabilities::default()
+        },
+    );
+    let key = state.current_record().expect("headset").device_key();
+    install(state, cx);
+    cx.run_until_parked();
+    for command in drain(&mut receiver) {
+        if let Command::ReadMicrophone(ReadMicrophone { reply, .. }) = command {
+            let _ = reply.send(Ok(status(true)));
+        }
+    }
+    cx.run_until_parked();
+    assert_eq!(current_microphone(cx), Load::Ready(Arc::new(status(true))));
+
+    let commit = |enabled, cx: &mut gpui::TestAppContext| {
+        let _ = cx.update(|cx| AppState::update(cx, |state, _| state.commit_mute_led(enabled)));
+    };
+    commit(false, cx);
+    commit(true, cx);
+    let writes: Vec<u64> = drain(&mut receiver)
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::SetMuteLed(SetMuteLed { write, .. }) => Some(write),
+            _ => None,
+        })
+        .collect();
+    let [off_write, on_write] = writes[..] else {
+        panic!("two mute-LED writes");
+    };
+
+    let events = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.apply_mute_led_written(&key, off_write, Ok(status(false)))
+        })
+    });
+    assert!(
+        events.is_empty(),
+        "the replaced write's answer changes nothing"
+    );
+    assert_eq!(current_microphone(cx), Load::Ready(Arc::new(status(true))));
+
+    let events = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.apply_mute_led_written(&key, on_write, Ok(status(true)))
+        })
+    });
+    assert_eq!(events, [StateEvent::MicrophoneChanged(key)]);
+    assert_eq!(current_microphone(cx), Load::Ready(Arc::new(status(true))));
 }

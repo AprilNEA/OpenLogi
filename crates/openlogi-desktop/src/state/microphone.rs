@@ -73,21 +73,35 @@ impl AppState {
                 ..shown
             },
         );
+        let write = self.pointer.next_audio_write;
+        self.pointer.next_audio_write = write.saturating_add(1);
+        self.pointer
+            .pending_mute_led_writes
+            .insert(key.clone(), write);
         self.send_ipc(crate::services::ipc::SetMuteLed {
             route,
             enabled,
             key,
+            write,
         });
         events
     }
 
-    /// The headset's answer to a [`Self::commit_mute_led`] write: show the
-    /// microphone it read back, or read it again when the write did not land.
+    /// The headset's answer to [`Self::commit_mute_led`] write `write`: show
+    /// the microphone it read back, or read it again when the write did not
+    /// land. An answer to a write a newer one replaced changes nothing; the
+    /// newer answer will.
     pub fn apply_mute_led_written(
         &mut self,
         key: &DeviceKey,
+        write: u64,
         result: Result<MicrophoneStatus, WriteError>,
     ) -> StateEvents {
+        if self.pointer.pending_mute_led_writes.get(key) != Some(&write) {
+            debug!(key = %key, write, "answer to a replaced mute-LED write ignored");
+            return StateEvents::none();
+        }
+        self.pointer.pending_mute_led_writes.remove(key);
         match result {
             Ok(status) => self.pointer.reads.set_microphone_ready(key, status),
             Err(error) => {

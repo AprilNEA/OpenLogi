@@ -577,6 +577,9 @@ pub struct SetMuteLed {
     pub route: DeviceRoute,
     pub enabled: bool,
     pub key: DeviceKey,
+    /// The number the state gave this write, returned with the answer so it
+    /// is matched to the write it answers.
+    pub write: u64,
 }
 
 impl Request for SetMuteLed {
@@ -591,6 +594,7 @@ impl Request for SetMuteLed {
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::MuteLedWritten {
             key: self.key,
+            write: self.write,
             result: or_unavailable(outcome),
         });
     }
@@ -602,6 +606,9 @@ pub struct SetEqualizer {
     pub route: DeviceRoute,
     pub equalizer: Equalizer,
     pub key: DeviceKey,
+    /// The number the state gave this write, returned with the answer so it
+    /// is matched to the write it answers.
+    pub write: u64,
 }
 
 impl Request for SetEqualizer {
@@ -620,6 +627,7 @@ impl Request for SetEqualizer {
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::EqualizerWritten {
             key: self.key,
+            write: self.write,
             result: or_unavailable(outcome),
         });
     }

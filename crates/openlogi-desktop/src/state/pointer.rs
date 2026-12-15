@@ -29,6 +29,14 @@ pub(super) struct PointerState {
     /// save it.
     pub(super) pending_force_sensing_writes: HashMap<DeviceKey, u64>,
     pub(super) next_force_sensing_write: u64,
+    /// The newest equalizer write sent to each headset whose answer has not
+    /// arrived yet. Only that write's answer may change the shown curve.
+    pub(super) pending_equalizer_writes: HashMap<DeviceKey, u64>,
+    /// The newest mute-LED write sent to each headset whose answer has not
+    /// arrived yet. Only that write's answer may change the shown switch.
+    pub(super) pending_mute_led_writes: HashMap<DeviceKey, u64>,
+    /// Numbers equalizer and mute-LED writes; one counter serves both maps.
+    pub(super) next_audio_write: u64,
 }
 
 impl Default for PointerState {
@@ -43,6 +51,9 @@ impl Default for PointerState {
             refused_force_sensing: HashSet::new(),
             pending_force_sensing_writes: HashMap::new(),
             next_force_sensing_write: 0,
+            pending_equalizer_writes: HashMap::new(),
+            pending_mute_led_writes: HashMap::new(),
+            next_audio_write: 0,
         }
     }
 }

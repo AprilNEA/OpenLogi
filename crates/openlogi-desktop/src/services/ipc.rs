@@ -204,6 +204,8 @@ pub enum GuiUpdate {
     MuteLedWritten {
         /// The headset that was written.
         key: DeviceKey,
+        /// Which write this answers: [`SetMuteLed::write`].
+        write: u64,
         /// The microphone read back, or why the write did not land.
         result: Result<MicrophoneStatus, WriteError>,
     },
@@ -212,6 +214,8 @@ pub enum GuiUpdate {
     EqualizerWritten {
         /// The headset that was written.
         key: DeviceKey,
+        /// Which write this answers: [`SetEqualizer::write`].
+        write: u64,
         /// The equalizer read back, or why the write did not land.
         result: Result<Equalizer, WriteError>,
     },

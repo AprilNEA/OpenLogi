@@ -57,21 +57,34 @@ impl AppState {
         self.pointer
             .reads
             .set_equalizer_ready(&key, equalizer.clone());
+        let write = self.pointer.next_audio_write;
+        self.pointer.next_audio_write = write.saturating_add(1);
+        self.pointer
+            .pending_equalizer_writes
+            .insert(key.clone(), write);
         self.send_ipc(crate::services::ipc::SetEqualizer {
             route,
             equalizer,
             key,
+            write,
         });
         events
     }
 
-    /// The headset's answer to an equalizer write: show the curve it read
-    /// back, or read it again when the write did not land.
+    /// The headset's answer to equalizer write `write`: show the curve it
+    /// read back, or read it again when the write did not land. An answer to
+    /// a write a newer one replaced changes nothing; the newer answer will.
     pub fn apply_equalizer_written(
         &mut self,
         key: &DeviceKey,
+        write: u64,
         result: Result<Equalizer, WriteError>,
     ) -> StateEvents {
+        if self.pointer.pending_equalizer_writes.get(key) != Some(&write) {
+            debug!(key = %key, write, "answer to a replaced equalizer write ignored");
+            return StateEvents::none();
+        }
+        self.pointer.pending_equalizer_writes.remove(key);
         match result {
             Ok(equalizer) => self.pointer.reads.set_equalizer_ready(key, equalizer),
             Err(error) => {
