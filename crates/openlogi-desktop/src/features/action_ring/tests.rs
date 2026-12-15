@@ -148,9 +148,13 @@ fn the_ring_size_segment_shares_a_row_with_its_caption(cx: &mut TestAppContext) 
         "the segment {segment:?} sits on the row {row:?}"
     );
     assert_eq!(segment.right(), row.right(), "the segment ends the row");
+    let chips = cx
+        .debug_bounds("ring-chip-0")
+        .expect("the ring chips render");
     assert!(
-        row.top() > preview.bottom(),
-        "the size {row:?} sits under the preview {preview:?} it changes"
+        row.bottom() < chips.top() && chips.bottom() < preview.top(),
+        "the size {row:?}, shared by every ring, sits above the chips {chips:?} \
+         that pick one, and the preview {preview:?} follows"
     );
 }
 

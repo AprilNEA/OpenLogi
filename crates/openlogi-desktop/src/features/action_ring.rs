@@ -735,6 +735,20 @@ impl Render for ActionRingPanel {
             .tab_group()
             .track_focus(&self.focus_handle)
             .child(panel_header(ring.enabled, pal))
+            // Size and haptics hold for every ring of the device, so they sit
+            // with the page's switch, above the chips that pick a ring.
+            .child(
+                v_flex()
+                    .debug_selector(|| "ring-shared-settings".into())
+                    .gap_3()
+                    .pb_4()
+                    .border_b_1()
+                    .border_color(pal.border)
+                    .child(ring_size_row(ring.size, pal, cx))
+                    .when(haptics_supported, |settings| {
+                        settings.child(haptics_row(&ring, pal))
+                    }),
+            )
             .child(ring_bar(
                 &ring,
                 self.ring.as_deref(),
@@ -773,13 +787,8 @@ impl Render for ActionRingPanel {
                                 &view,
                                 pal,
                             ))
-                            // The ring's own settings stay together under the
-                            // preview; the items and what adds to them close
-                            // the column, beside the editor that edits them.
-                            .child(ring_size_row(ring.size, pal, cx))
-                            .when(haptics_supported, |column| {
-                                column.child(haptics_row(&ring, pal))
-                            })
+                            // The items and what adds to them close the
+                            // column, beside the editor that edits them.
                             .child(item_section(level, self.selected, target, &view, pal)),
                     )
                     .child(action_library(
@@ -1075,7 +1084,8 @@ fn folder_bar(
 /// Add an action or a folder at the end of the showing level, while it has
 /// room: under the list they extend.
 /// `adding` is true while a new item is already waiting for its action: the
-/// dashed row stands for it, so Add action has nothing more to do.
+/// dashed row stands for it, and both buttons wait until it is finished or
+/// cancelled.
 fn add_bar(target: SlotTarget, adding: bool, view: &Entity<ActionRingPanel>) -> impl IntoElement {
     let full = target.count >= MAX_RING_ITEMS;
     let deep = target.folder_depth + 1 >= openlogi_core::binding::MAX_RING_DEPTH;
@@ -1107,7 +1117,7 @@ fn add_bar(target: SlotTarget, adding: bool, view: &Entity<ActionRingPanel>) -> 
                 .outline()
                 .icon(Icon::empty().path("action-icons/folder-plus.svg"))
                 .label(tr!("action_ring.add_folder"))
-                .disabled(full || deep)
+                .disabled(full || deep || adding)
                 .on_click(move |_, _, cx| folder_view.update(cx, ActionRingPanel::add_folder)),
         )
 }
@@ -1199,7 +1209,7 @@ fn image_field(
     input
 }
 
-/// The ring's size, right under the preview that shows it.
+/// The size every ring of the device opens at; the preview follows it.
 fn ring_size_row(size: ActionRingSize, pal: Palette, cx: &App) -> impl IntoElement {
     h_flex()
         .debug_selector(|| "ring-size-row".into())
@@ -1220,7 +1230,7 @@ fn ring_size_row(size: ActionRingSize, pal: Palette, cx: &App) -> impl IntoEleme
         )
 }
 
-/// Haptic feedback, on a device that has it, beside the ring's size.
+/// Haptic feedback, on a device that has it, for every ring.
 fn haptics_row(ring: &ActionRingConfig, pal: Palette) -> impl IntoElement {
     div().child(toggle_row(
         "ring-haptics-row",
@@ -1734,6 +1744,9 @@ fn item_row(
                 .small()
                 .flex_1()
                 .min_w_0()
+                // Pulled out by its own padding, so the caption starts where
+                // the new item's label does and the hover box fills the gap.
+                .ml(px(-8.0))
                 .accessibility_label(caption.clone())
                 .child(
                     div()

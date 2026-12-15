@@ -220,6 +220,9 @@ fn item_tools(
                 .debug_selector(|| "ring-clear-slot".into())
                 .compact()
                 .ghost()
+                // Pulled out by its padding: the label ends on the card's
+                // content edge, over the tab switch.
+                .mr(px(-8.0))
                 .text_color(pal.text_danger)
                 .icon(Icon::new(IconName::Delete).text_color(pal.text_danger))
                 .label(if confirming_delete {
