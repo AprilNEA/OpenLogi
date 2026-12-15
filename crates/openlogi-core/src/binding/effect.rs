@@ -285,6 +285,7 @@ impl Action {
             | Action::EasySwitchChannel2
             | Action::EasySwitchChannel3
             | Action::ShowActionsRing
+            | Action::ShowNamedActionsRing(_)
             | Action::PreviousKeypadPage
             | Action::NextKeypadPage
             | Action::OpenApplication(_)

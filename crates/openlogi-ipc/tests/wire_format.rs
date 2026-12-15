@@ -34,7 +34,7 @@ use std::fmt::Write;
 use bincode::Options;
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{
-    Action, ActionRingIcon, ActionRingSize, ActionRingSlot, ButtonId, GKey, GKeyProfile, GKeySlot,
+    Action, ActionRingIcon, ActionRingSize, ButtonId, GKey, GKeyProfile, GKeySlot,
     GestureDirection, GridKey, GridSlot, KeyCombo, KeypadPage, ModeKey,
 };
 use openlogi_core::config::{
@@ -55,7 +55,7 @@ use openlogi_core::hid::{
     SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
 };
 use openlogi_ipc::{
-    ActionFeedbackObservation, ActionRingCommandError, ActionRingInvocation,
+    ActionFeedbackObservation, ActionRingCommandError, ActionRingInvocation, ActionRingNode,
     ActionRingPresentation, AgentRequest, AgentResponse, AgentSnapshot, AgentStatus,
     BacklightObservation, ChosenLight, ClientKind, ConfigReloadError, FlowIdentity, FlowLinkState,
     FlowPairTarget, FlowPairingCommandError, FlowPairingFailure, FlowPairingPeer, FlowPairingPhase,
@@ -191,16 +191,16 @@ fn request_variant_order() {
     assert_wire(
         &AgentRequest::ActionRingHover {
             session_id: 42,
-            slot: ActionRingSlot::TopRight,
+            path: vec![1, 0],
         },
-        "132a01",
+        "132a020100",
     );
     assert_wire(
         &AgentRequest::ActionRingActivate {
             session_id: 42,
-            slot: ActionRingSlot::TopRight,
+            path: vec![1, 0],
         },
-        "142a01",
+        "142a020100",
     );
     assert_wire(&AgentRequest::ActionRingCancel { session_id: 42 }, "152a");
     assert_wire(&AgentRequest::Identity {}, "16");
@@ -631,20 +631,21 @@ fn action_ring_types() {
     assert_wire(
         &ActionRingInvocation {
             session_id: 42,
-            slots: BTreeMap::from([(
-                ActionRingSlot::Top,
-                ActionRingPresentation {
+            items: vec![ActionRingNode {
+                presentation: ActionRingPresentation {
                     label: "Cut".to_string(),
                     literal: false,
                     icon: ActionRingIcon::Keyboard,
                     template: None,
                 },
-            )]),
+                image: None,
+                children: None,
+            }],
             language: Some("fr".to_string()),
             size: ActionRingSize::Large,
         },
         // The size is one trailing byte after the locale.
-        "2a0100034375740007000102667202",
+        "2a010343757400070000000102667202",
     );
     // The literal flag is one byte between label and icon.
     assert_wire(
@@ -658,8 +659,20 @@ fn action_ring_types() {
     );
     assert_wire(&ActionRingSize::Small, "00");
     assert_wire(&ActionRingSize::Large, "02");
-    assert_wire(&ActionRingSlot::Top, "00");
-    assert_wire(&ActionRingSlot::TopLeft, "07");
+    // A folder carries its items after its picture.
+    assert_wire(
+        &ActionRingNode {
+            presentation: ActionRingPresentation {
+                label: String::new(),
+                literal: true,
+                icon: ActionRingIcon::Folder,
+                template: None,
+            },
+            image: Some("a".to_string()),
+            children: Some(Vec::new()),
+        },
+        "000129000101610100",
+    );
     assert_wire(&ActionRingIcon::Keyboard, "07");
     assert_wire(
         &RingObservation {

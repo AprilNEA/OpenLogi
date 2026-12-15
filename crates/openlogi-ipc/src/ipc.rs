@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{
-    ActionRingIcon, ActionRingSize, ActionRingSlot, GestureDirection, LabelTemplate,
+    ActionRingIcon, ActionRingPath, ActionRingSize, GestureDirection, LabelTemplate,
 };
 use openlogi_core::config::{ConfigRevision, FlowPeerName, FlowPublicKey, Lighting};
 use openlogi_core::device::{
@@ -204,7 +204,10 @@ pub use succession::Identity;
 ///      and [`GestureHint`] appended after them — the gestures of a held
 ///      gesture button, shown around the pointer. [`ActionRingPresentation`]
 ///      gains `template`, so a label with an argument reads in the user's
-///      language.
+///      language. An Actions Ring holds any number of items and folders:
+///      [`ActionRingInvocation::items`] replaces the eight named slots, and
+///      `action_ring_hover`/`action_ring_activate` address an item by its
+///      [`ActionRingPath`]. `Action::ShowNamedActionsRing` appended.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -838,6 +841,39 @@ pub struct ActionRingPresentation {
     pub template: Option<LabelTemplate>,
 }
 
+impl ActionRingInvocation {
+    /// The items of the level `folder` opens: the top level for an empty
+    /// path. `None` when `folder` names no folder.
+    #[must_use]
+    pub fn level(&self, folder: &[u16]) -> Option<&[ActionRingNode]> {
+        let mut items: &[ActionRingNode] = &self.items;
+        for index in folder {
+            items = items.get(usize::from(*index))?.children.as_deref()?;
+        }
+        Some(items)
+    }
+
+    /// The item at `path`, or `None` when nothing is there.
+    #[must_use]
+    pub fn node(&self, path: &[u16]) -> Option<&ActionRingNode> {
+        let (last, folder) = path.split_last()?;
+        self.level(folder)?.get(usize::from(*last))
+    }
+
+    /// The most items any one level holds, which sizes the ring.
+    #[must_use]
+    pub fn widest_level(&self) -> usize {
+        fn widest(items: &[ActionRingNode]) -> usize {
+            items
+                .iter()
+                .filter_map(|node| node.children.as_deref())
+                .map(widest)
+                .fold(items.len(), usize::max)
+        }
+        widest(&self.items)
+    }
+}
+
 impl ActionRingPresentation {
     /// The text to paint: a literal label verbatim, else the template in the
     /// caller's language, where `translate` gives a catalog key's text, else
@@ -851,14 +887,34 @@ impl ActionRingPresentation {
     }
 }
 
+/// One item of a showing Actions Ring, as the overlay draws it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionRingNode {
+    /// Its name and built-in icon.
+    pub presentation: ActionRingPresentation,
+    /// A picture file the user chose, drawn in place of the icon.
+    pub image: Option<String>,
+    /// The items a folder opens, or `None` for an item that runs an action.
+    pub children: Option<Vec<ActionRingNode>>,
+}
+
+impl ActionRingNode {
+    /// Whether this item opens a folder.
+    #[must_use]
+    pub const fn is_folder(&self) -> bool {
+        self.children.is_some()
+    }
+}
+
 /// One request for the overlay helper to display an Actions Ring.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionRingInvocation {
     /// Opaque session identity used by hover/activate/cancel commands.
     pub session_id: u64,
-    /// Read-only presentation snapshots. Executable actions never cross into
-    /// the overlay helper and remain in the agent-owned session.
-    pub slots: BTreeMap<ActionRingSlot, ActionRingPresentation>,
+    /// Read-only presentation snapshots of the top-level items, clockwise
+    /// from twelve o'clock. Executable actions never cross into the overlay
+    /// helper and remain in the agent-owned session.
+    pub items: Vec<ActionRingNode>,
     /// Configured UI locale, or `None` to follow the overlay host's system locale.
     pub language: Option<String>,
     /// How large the overlay draws this ring.
@@ -1116,15 +1172,15 @@ pub trait Agent {
     /// instead of having missed its invocation. The method stays because trait
     /// order is wire format.
     async fn next_action_ring() -> Option<ActionRingInvocation>;
-    /// Report a changed highlighted slot for optional haptic feedback.
+    /// Report a changed highlighted item for optional haptic feedback.
     async fn action_ring_hover(
         session_id: u64,
-        slot: ActionRingSlot,
+        path: ActionRingPath,
     ) -> Result<(), ActionRingCommandError>;
-    /// Execute the snapshotted action in `slot` and consume the session.
+    /// Execute the snapshotted action at `path` and consume the session.
     async fn action_ring_activate(
         session_id: u64,
-        slot: ActionRingSlot,
+        path: ActionRingPath,
     ) -> Result<(), ActionRingCommandError>;
     /// Close a ring without executing an action.
     async fn action_ring_cancel(session_id: u64);

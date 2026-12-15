@@ -71,6 +71,14 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file.
 ///
+/// v13 stores an Actions Ring layout as an ordered `items` list instead of
+/// eight named `slots`, so a ring holds any number of items, spread evenly,
+/// and an item may be a `folder` of further items or carry an `image`. A
+/// device may also hold further named `rings`, opened by
+/// `ShowNamedActionsRing`. A v12 layout's `slots` load in their clockwise
+/// order and save as `items`; the bump makes a v12 build refuse the new shape
+/// at the version check.
+///
 /// v12 lets a `CustomShortcut` carry a user-chosen name, stored as
 /// `{ CustomShortcut = { keys = "...", label = "..." } }`. An unnamed shortcut
 /// keeps the bare chord string, so nothing older needs migrating; the bump makes
@@ -140,7 +148,7 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// next save; [`Config::load_from_path`] accepts supported versions `1` through
 /// [`SCHEMA_VERSION`] so an invalid or forward file fails loudly instead of
 /// silently losing bindings.
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 13;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]

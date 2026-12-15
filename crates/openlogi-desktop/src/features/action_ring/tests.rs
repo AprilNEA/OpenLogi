@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use gpui::{TestAppContext, VisualTestContext, size};
 use openlogi_core::binding::{Action, KeyCombo, RingAction};
 use openlogi_core::config::Config;
@@ -13,11 +11,9 @@ fn shortcut_layout(label: Option<&str>) -> ActionRingLayout {
     let combo: KeyCombo = "Super+K".parse().expect("a valid chord");
     let action =
         RingAction::new(Action::CustomShortcut(combo.into())).expect("a valid ring action");
-    let mut layout = ActionRingLayout {
-        slots: BTreeMap::new(),
-    };
-    layout.set_action(ActionRingSlot::Top, Some(action));
-    layout.set_label(ActionRingSlot::Top, label.map(str::to_owned));
+    let mut layout = ActionRingLayout::empty();
+    layout.push(&[], ActionRingItem::new(action));
+    layout.set_label(&[0], label.map(str::to_owned));
     layout
 }
 
@@ -25,20 +21,14 @@ fn shortcut_layout(label: Option<&str>) -> ActionRingLayout {
 fn preview_names_a_slot_by_its_custom_label() {
     let layout = shortcut_layout(Some("Kitty"));
 
-    assert_eq!(
-        entry_caption(&layout.slots[&ActionRingSlot::Top]).as_ref(),
-        "Kitty"
-    );
+    assert_eq!(entry_caption(&layout.items[0]).as_ref(), "Kitty");
 }
 
 #[test]
 fn preview_names_an_unlabelled_slot_by_its_action() {
     let layout = shortcut_layout(None);
 
-    assert_eq!(
-        entry_caption(&layout.slots[&ActionRingSlot::Top]).as_ref(),
-        "Super+K"
-    );
+    assert_eq!(entry_caption(&layout.items[0]).as_ref(), "Super+K");
 }
 
 /// The panel in a column narrower than the ring and the slot editor side
@@ -162,14 +152,16 @@ fn type_into(cx: &mut VisualTestContext, selector: &'static str, text: &str) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
-fn top_entry(cx: &mut VisualTestContext) -> Option<ActionRingEntry> {
+fn top_entry(cx: &mut VisualTestContext) -> Option<ActionRingItem> {
+    ring_items(cx, None).into_iter().next()
+}
+
+fn ring_items(cx: &mut VisualTestContext, ring: Option<&str>) -> Vec<ActionRingItem> {
     cx.update(|_, cx| {
         AppState::try_read(cx)
             .expect("the state is installed")
-            .current_action_ring_layout()
-            .slots
-            .get(&ActionRingSlot::Top)
-            .cloned()
+            .current_ring_layout(ring)
+            .items
     })
 }
 
@@ -181,13 +173,16 @@ fn shortcut(chord: &str) -> Action {
 fn a_typed_shortcut_is_added_to_the_slot(cx: &mut TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (_, cx) = draw_device_panel(cx);
-    assert_eq!(top_entry(cx).map(|e| e.action().clone()), Some(Action::Cut));
+    assert_eq!(
+        top_entry(cx).map(|e| e.action().cloned().expect("an action item")),
+        Some(Action::Cut)
+    );
 
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+Shift+P");
     click(cx, "ring-add-shortcut");
 
     assert_eq!(
-        top_entry(cx).map(|e| e.action().clone()),
+        top_entry(cx).map(|e| e.action().cloned().expect("an action item")),
         Some(shortcut("Ctrl+Shift+P"))
     );
     assert!(cx.debug_bounds("ring-custom-shortcut-error").is_none());
@@ -203,7 +198,7 @@ fn enter_in_the_shortcut_field_adds_it(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
     assert_eq!(
-        top_entry(cx).map(|e| e.action().clone()),
+        top_entry(cx).map(|e| e.action().cloned().expect("an action item")),
         Some(shortcut("Alt+F4"))
     );
 }
@@ -216,7 +211,10 @@ fn an_unrecognized_shortcut_shows_why_and_changes_nothing(cx: &mut TestAppContex
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+Banana");
     click(cx, "ring-add-shortcut");
 
-    assert_eq!(top_entry(cx).map(|e| e.action().clone()), Some(Action::Cut));
+    assert_eq!(
+        top_entry(cx).map(|e| e.action().cloned().expect("an action item")),
+        Some(Action::Cut)
+    );
     assert!(
         cx.debug_bounds("ring-custom-shortcut-error").is_some(),
         "a rejected shortcut must say so instead of doing nothing"
@@ -252,14 +250,14 @@ fn record_fills_the_field_from_the_pressed_chord(cx: &mut TestAppContext) {
     assert_eq!(field(cx), "Ctrl+Shift+P");
     assert!(cx.debug_bounds("ring-custom-shortcut-recording").is_none());
     assert_eq!(
-        top_entry(cx).map(|e| e.action().clone()),
+        top_entry(cx).map(|e| e.action().cloned().expect("an action item")),
         Some(Action::Cut),
         "recording alone commits nothing"
     );
 
     click(cx, "ring-add-shortcut");
     assert_eq!(
-        top_entry(cx).map(|e| e.action().clone()),
+        top_entry(cx).map(|e| e.action().cloned().expect("an action item")),
         Some(shortcut("Ctrl+Shift+P"))
     );
 
@@ -280,7 +278,11 @@ fn a_slot_name_is_saved_and_cleared(cx: &mut TestAppContext) {
     click(cx, "ring-save-name");
     let entry = top_entry(cx).expect("the top slot is populated");
     assert_eq!(entry.custom_label(), Some("Snip"));
-    assert_eq!(entry.action(), &Action::Cut, "naming keeps the action");
+    assert_eq!(
+        entry.action(),
+        Some(&Action::Cut),
+        "naming keeps the action"
+    );
 
     // The name survives a new action, like the icon does.
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+K");
@@ -412,7 +414,7 @@ fn a_new_chord_keeps_the_name_of_the_shortcut_it_replaces(cx: &mut TestAppContex
     cx.update(|_, cx| {
         let action = RingAction::new(named).expect("a valid ring action");
         AppState::apply(cx, |state| {
-            state.commit_action_ring_slot(ActionRingSlot::Top, Some(action))
+            state.commit_action_ring_action(None, &[0], action)
         });
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -420,7 +422,9 @@ fn a_new_chord_keeps_the_name_of_the_shortcut_it_replaces(cx: &mut TestAppContex
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+L");
     click(cx, "ring-add-shortcut");
 
-    let Some(Action::CustomShortcut(saved)) = top_entry(cx).map(|e| e.action().clone()) else {
+    let Some(Action::CustomShortcut(saved)) =
+        top_entry(cx).map(|e| e.action().cloned().expect("an action item"))
+    else {
         panic!("the top slot holds a custom shortcut");
     };
     assert_eq!(saved.combo().rendered_label(), "Ctrl+L");
@@ -456,4 +460,235 @@ fn custom_shortcut_stays_inside_the_slot_editor(cx: &mut TestAppContext) {
     let scrolled = panel.read_with(cx, |panel, _| panel.library_scroll.offset().y);
     assert!(scrolled < px(0.0), "the library scrolls");
     assert_eq!(cx.debug_bounds("ring-custom-shortcut"), Some(shortcut));
+}
+
+#[gpui::test]
+fn add_action_appends_a_ninth_item_and_edits_it(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (panel, cx) = draw_device_panel(cx);
+    assert_eq!(ring_items(cx, None).len(), 8);
+
+    click(cx, "ring-add-item");
+    type_into(cx, "ring-custom-shortcut-input", "Ctrl+9");
+    click(cx, "ring-add-shortcut");
+
+    let items = ring_items(cx, None);
+    assert_eq!(items.len(), 9, "a ring holds more than eight items");
+    assert_eq!(items[8].action(), Some(&shortcut("Ctrl+9")));
+    assert_eq!(panel.read_with(cx, |panel, _| panel.selected), Some(8));
+    assert!(cx.debug_bounds("ring-slot-8").is_some());
+
+    click(cx, "ring-clear-slot");
+    assert_eq!(ring_items(cx, None).len(), 8);
+}
+
+#[gpui::test]
+fn a_folder_opens_takes_its_own_items_and_leads_back(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (panel, cx) = draw_device_panel(cx);
+
+    click(cx, "ring-add-folder");
+    assert!(ring_items(cx, None)[8].is_folder());
+    click(cx, "ring-open-folder");
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.folder.clone()),
+        vec![8]
+    );
+
+    click(cx, "ring-add-item");
+    type_into(cx, "ring-custom-shortcut-input", "Ctrl+T");
+    click(cx, "ring-add-shortcut");
+    let folder = ring_items(cx, None)[8].clone();
+    assert_eq!(
+        folder.children().map(|items| items[0].action().cloned()),
+        Some(Some(shortcut("Ctrl+T")))
+    );
+
+    click(cx, "ring-folder-back");
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.folder.clone()),
+        Vec::<u16>::new()
+    );
+    assert_eq!(panel.read_with(cx, |panel, _| panel.selected), Some(8));
+}
+
+#[gpui::test]
+fn a_named_ring_is_created_edited_on_its_own_and_deleted(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (panel, cx) = draw_device_panel(cx);
+
+    assert!(
+        cx.debug_bounds("ring-new-name").is_none(),
+        "the name field waits behind the + button"
+    );
+    click(cx, "ring-new");
+    type_into(cx, "ring-new-name", "Scratch");
+    click(cx, "ring-create-cancel");
+    assert!(cx.debug_bounds("ring-new-name").is_none());
+    assert!(
+        cx.update(|_, cx| AppState::try_read(cx)
+            .unwrap()
+            .current_action_ring()
+            .rings
+            .is_empty()),
+        "backing out creates nothing"
+    );
+
+    click(cx, "ring-new");
+    type_into(cx, "ring-new-name", "Browser");
+    click(cx, "ring-create");
+    assert_eq!(
+        panel
+            .read_with(cx, |panel, _| panel.ring.clone())
+            .as_deref(),
+        Some("Browser")
+    );
+    assert!(
+        cx.debug_bounds("ring-new-name").is_none(),
+        "the field closes once the ring exists"
+    );
+    assert!(
+        ring_items(cx, Some("Browser")).is_empty(),
+        "a new ring starts empty"
+    );
+
+    type_into(cx, "ring-custom-shortcut-input", "Ctrl+N");
+    click(cx, "ring-add-shortcut");
+    assert_eq!(
+        ring_items(cx, Some("Browser"))[0].action(),
+        Some(&shortcut("Ctrl+N"))
+    );
+    assert_eq!(ring_items(cx, None).len(), 8, "the main ring is untouched");
+
+    click(cx, "ring-delete");
+    assert_eq!(panel.read_with(cx, |panel, _| panel.ring.clone()), None);
+    assert!(cx.update(|_, cx| {
+        AppState::try_read(cx)
+            .unwrap()
+            .current_action_ring()
+            .rings
+            .is_empty()
+    }));
+}
+
+#[gpui::test]
+fn a_picture_path_is_saved_and_removed(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (_, cx) = draw_device_panel(cx);
+
+    type_into(cx, "ring-slot-picture-input", "C:/icons/cut.png");
+    click(cx, "ring-use-picture");
+    assert_eq!(
+        top_entry(cx)
+            .and_then(|e| e.custom_image().map(str::to_owned))
+            .as_deref(),
+        Some("C:/icons/cut.png")
+    );
+
+    click(cx, "ring-clear-picture");
+    assert_eq!(
+        top_entry(cx).and_then(|e| e.custom_image().map(str::to_owned)),
+        None
+    );
+}
+
+fn top_actions(cx: &mut VisualTestContext) -> Vec<Action> {
+    ring_items(cx, None)
+        .iter()
+        .filter_map(|item| item.action().cloned())
+        .collect()
+}
+
+#[gpui::test]
+fn the_list_arrows_move_an_item_and_keep_editing_it(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (panel, cx) = draw_device_panel(cx);
+    assert_eq!(
+        top_actions(cx)[..3],
+        [Action::Cut, Action::Copy, Action::Paste]
+    );
+
+    click(cx, "ring-item-down-0");
+    assert_eq!(
+        top_actions(cx)[..3],
+        [Action::Copy, Action::Cut, Action::Paste]
+    );
+    assert_eq!(panel.read_with(cx, |panel, _| panel.selected), Some(1));
+
+    click(cx, "ring-item-up-2");
+    assert_eq!(
+        top_actions(cx)[..3],
+        [Action::Copy, Action::Paste, Action::Cut]
+    );
+    assert_eq!(panel.read_with(cx, |panel, _| panel.selected), Some(1));
+
+    // The first row has nowhere further up to go.
+    click(cx, "ring-item-up-0");
+    assert_eq!(top_actions(cx)[0], Action::Copy);
+}
+
+/// Press at `from`, move far enough to start a drag, and release at `to`.
+fn drag(cx: &mut VisualTestContext, from: &'static str, to: &'static str) {
+    use gpui::{Modifiers, MouseButton, point};
+    let start = cx.debug_bounds(from).expect(from).center();
+    let end = cx.debug_bounds(to).expect(to).center();
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(
+        point(start.x + px(12.), start.y + px(12.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui::test]
+fn dragging_a_row_or_a_slot_drops_the_item_in_that_place(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (panel, cx) = draw_device_panel(cx);
+
+    drag(cx, "ring-item-row-0", "ring-item-row-2");
+    assert_eq!(
+        top_actions(cx)[..3],
+        [Action::Copy, Action::Paste, Action::Cut]
+    );
+    assert_eq!(panel.read_with(cx, |panel, _| panel.selected), Some(2));
+
+    drag(cx, "ring-slot-2", "ring-slot-0");
+    assert_eq!(
+        top_actions(cx)[..3],
+        [Action::Cut, Action::Copy, Action::Paste]
+    );
+    assert_eq!(panel.read_with(cx, |panel, _| panel.selected), Some(0));
+}
+
+#[gpui::test]
+fn the_preview_takes_the_size_the_ring_opens_at(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (_, cx) = draw_device_panel(cx);
+    let width = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("ring-preview")
+            .expect("the preview renders")
+            .size
+            .width
+    };
+
+    let medium = width(cx);
+    click(cx, "ring-size-small");
+    let small = width(cx);
+    click(cx, "ring-size-large");
+    let large = width(cx);
+    assert!(
+        small < medium && medium < large,
+        "{small:?} < {medium:?} < {large:?}"
+    );
+    // Drawn at the overlay's own size, to the pixel the layout rounds to.
+    let metrics = ActionRingSize::Large.metrics().for_items(8);
+    let expected = 2.0 * (metrics.radius + metrics.selected_slot / 2.0 + PREVIEW_MARGIN);
+    assert!(
+        (f32::from(large) - expected).abs() < 1.0,
+        "{large:?} is the real ring's {expected}px"
+    );
 }

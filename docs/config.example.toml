@@ -1,5 +1,5 @@
 # OpenLogi configuration example. Copy only the sections you need.
-schema_version = 12
+schema_version = 13
 selected_device = "receiver:aabbccdd:slot:1"
 
 [app_settings]
@@ -101,10 +101,36 @@ Forward = "NextTab"
 enabled = true
 haptics = true
 
-[devices."receiver:aabbccdd:slot:1".action_ring.default.slots]
-Top = { action = "Copy", icon = "Keyboard" }
-Right = { action = { OpenApplication = { path = "/Applications/Safari.app", display_name = "Safari" } }, icon = "Applications" }
-Bottom = { action = "ShowDesktop", label = "Desktop" }
+# Items spread evenly around the ring, clockwise from the top. A `folder`
+# opens a ring of its own items; `image` draws a picture (SVG, PNG or JPEG)
+# in place of the icon.
+[[devices."receiver:aabbccdd:slot:1".action_ring.default.items]]
+action = "Copy"
+icon = "Keyboard"
+
+[[devices."receiver:aabbccdd:slot:1".action_ring.default.items]]
+action = { OpenApplication = { path = "/Applications/Safari.app", display_name = "Safari" } }
+icon = "Applications"
+
+[[devices."receiver:aabbccdd:slot:1".action_ring.default.items]]
+action = "ShowDesktop"
+label = "Desktop"
+
+[[devices."receiver:aabbccdd:slot:1".action_ring.default.items]]
+label = "Browser"
+folder = [
+  { action = "NewTab" },
+  { action = "CloseTab" },
+  { action = "ReopenTab", image = "/Users/me/icons/reopen.png" },
+]
+
+# A ring of its own, opened by a button bound to
+# `{ ShowNamedActionsRing = "Media" }`.
+[[devices."receiver:aabbccdd:slot:1".action_ring.rings.Media.default.items]]
+action = "PlayPause"
+
+[[devices."receiver:aabbccdd:slot:1".action_ring.rings.Media.default.items]]
+action = "NextTrack"
 
 [devices."receiver:aabbccdd:slot:1".lighting]
 enabled = true

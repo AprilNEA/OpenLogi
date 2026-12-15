@@ -105,8 +105,9 @@ struct MouseWorkspaceData<'a> {
     wheel_hold: &'a BTreeSet<ButtonId>,
     editing_app: Option<String>,
     overridden: Option<&'a BTreeMap<ButtonId, Action>>,
-    /// Actions the picker offers beyond the catalog.
-    extra_actions: &'static [Action],
+    /// Actions the picker offers beyond the catalog: the held actions, and
+    /// one per named Actions Ring of the device.
+    extra_actions: Vec<Action>,
     /// Catalog actions the picker leaves out.
     hidden_actions: &'static [Action],
 }
@@ -148,7 +149,19 @@ impl<'a> MouseWorkspaceData<'a> {
             extra_actions: held_actions(
                 state.current_gaming_layout().is_some()
                     && state.binding_layer() == BindingLayer::Normal,
-            ),
+            )
+            .iter()
+            .cloned()
+            .chain(
+                state
+                    .current_record()
+                    .is_none_or(crate::app::offers_actions_ring)
+                    .then(|| state.current_action_ring().rings.into_keys())
+                    .into_iter()
+                    .flatten()
+                    .map(Action::ShowNamedActionsRing),
+            )
+            .collect(),
             hidden_actions: if state
                 .current_record()
                 .is_none_or(crate::app::offers_actions_ring)
@@ -178,7 +191,7 @@ impl<'a> MouseWorkspaceData<'a> {
             wheel_hold: &NO_WHEEL_HOLD,
             editing_app: None,
             overridden: None,
-            extra_actions: &[],
+            extra_actions: Vec::new(),
             hidden_actions: &[],
         }
     }
@@ -676,7 +689,7 @@ impl Render for MouseModelView {
                 editing_app: editing_app.as_deref(),
                 overridden,
                 press_force: PressForce::of(force_sensing.as_ref(), self.press_force()),
-                extra_actions,
+                extra_actions: &extra_actions,
                 hidden_actions,
             },
             self.action_picker_context(&view),

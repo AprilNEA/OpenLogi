@@ -29,6 +29,7 @@ pub fn presentation(action: &Action) -> Option<ActionRingPresentation> {
             | Action::HorizontalScrollLeft
             | Action::HorizontalScrollRight
             | Action::ShowActionsRing
+            | Action::ShowNamedActionsRing(_)
     ) || action.is_held();
     (!silent).then(|| describe(action))
 }

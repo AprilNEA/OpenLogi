@@ -2259,6 +2259,7 @@ impl Orchestrator {
     pub fn action_ring_session(
         &self,
         triggering_device: Option<&str>,
+        ring_name: Option<&str>,
     ) -> Option<ActionRingSessionSpec> {
         let key = triggering_device.or_else(|| self.current_key())?;
         let device = self
@@ -2269,8 +2270,9 @@ impl Orchestrator {
         if !ring.enabled {
             return None;
         }
-        let layout = ring.effective_layout(&self.config.apps, self.current_app.as_deref());
-        if layout.slots.is_empty() {
+        let layout =
+            ring.effective_ring_layout(ring_name, &self.config.apps, self.current_app.as_deref())?;
+        if layout.items.is_empty() {
             return None;
         }
         let haptic_route = (device.online

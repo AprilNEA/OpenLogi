@@ -265,6 +265,10 @@ pub enum Action {
     EasySwitchChannel2,
     /// Move the device to its third Easy-Switch channel.
     EasySwitchChannel3,
+    /// Open the device's Actions Ring of this name
+    /// ([`ActionRingConfig::rings`](super::ActionRingConfig::rings)) at the
+    /// pointer, as [`Action::ShowActionsRing`] opens its main ring.
+    ShowNamedActionsRing(String),
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -424,6 +428,7 @@ macro_rules! derive_action_core {
                         None => format!("Tap {}", combo.rendered_key()),
                     },
                     Action::HoldModifier(mods) => format!("Hold {}", mods.rendered_label()),
+                    Action::ShowNamedActionsRing(name) => format!("Ring: {name}"),
                 }
             }
 
@@ -445,7 +450,8 @@ macro_rules! derive_action_core {
                     | Action::OpenApplication(_)
                     | Action::HoldShortcut(_)
                     | Action::TapKeyHoldingModifiers(_)
-                    | Action::HoldModifier(_) => None,
+                    | Action::HoldModifier(_)
+                    | Action::ShowNamedActionsRing(_) => None,
                 }
             }
 
@@ -478,7 +484,7 @@ macro_rules! derive_action_core {
                     | Action::TapKeyHoldingModifiers(_)
                     | Action::HoldModifier(_) => Category::Editing,
                     Action::SetDpiPreset(_) => Category::Dpi,
-                    Action::OpenApplication(_) => Category::System,
+                    Action::OpenApplication(_) | Action::ShowNamedActionsRing(_) => Category::System,
                 }
             }
 

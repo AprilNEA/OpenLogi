@@ -87,6 +87,9 @@ impl Action {
                     .arg("count", steps.len().to_string()),
                 Self::OpenApplication(target) => LabelTemplate::new("actions.open_named_target")
                     .arg("name", target.display_name()),
+                Self::ShowNamedActionsRing(name) => {
+                    LabelTemplate::new("action_ring.named_ring").arg("name", name.clone())
+                }
                 _ => LabelTemplate::new(
                     self.translation_key()
                         .expect("every other action is payload-free and has a catalog key"),

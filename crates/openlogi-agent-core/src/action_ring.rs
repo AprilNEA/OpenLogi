@@ -10,10 +10,13 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use openlogi_core::action_ring::DISPLAY_LIFETIME;
-use openlogi_core::binding::{Action, ActionRingLayout, ActionRingSize, ActionRingSlot};
+use openlogi_core::binding::{
+    Action, ActionRingItem, ActionRingItemKind, ActionRingLayout, ActionRingPath, ActionRingSize,
+};
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::{
-    ActionRingCommandError, ActionRingInvocation, Generation, OBSERVE_HOLD, RingObservation,
+    ActionRingCommandError, ActionRingInvocation, ActionRingNode, Generation, OBSERVE_HOLD,
+    RingObservation,
 };
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -99,17 +102,21 @@ struct Session {
     invocation: ActionRingInvocation,
     device_key: String,
     haptic_route: Option<DeviceRoute>,
-    actions: BTreeMap<ActionRingSlot, Action>,
-    hovered: Option<ActionRingSlot>,
+    /// Every runnable item, by its path. A folder's path is absent: it opens
+    /// in the overlay and runs nothing.
+    actions: BTreeMap<ActionRingPath, Action>,
+    /// Every item the overlay may highlight, folders included.
+    hoverable: std::collections::BTreeSet<ActionRingPath>,
+    hovered: Option<ActionRingPath>,
     /// The trigger that opened this ring has not been released yet.
     trigger_held: bool,
     opened_at: Instant,
 }
 
 impl Session {
-    /// Close this session on `slot`, or `None` when the slot is empty.
-    fn activate(mut self, slot: ActionRingSlot) -> Option<ActionRingActivation> {
-        let action = self.actions.remove(&slot)?;
+    /// Close this session on `path`, or `None` when it runs nothing.
+    fn activate(mut self, path: &[u16]) -> Option<ActionRingActivation> {
+        let action = self.actions.remove(path)?;
         Some(ActionRingActivation {
             device_key: self.device_key,
             action,
@@ -177,26 +184,16 @@ impl ActionRingManager {
     pub fn begin(&self, spec: ActionRingSessionSpec) -> ActionRingInvocation {
         let session_id = self.next_session.fetch_add(1, Ordering::Relaxed);
         let mut actions = BTreeMap::new();
-        let mut slots = BTreeMap::new();
-        for (slot, entry) in spec.layout.slots {
-            let (action, custom_icon, custom_label) = entry.into_parts();
-            // A slot's own name and icon win; otherwise the slot shows its
-            // action as every indicator does, a named shortcut verbatim.
-            let mut presentation = crate::action_feedback::describe(&action);
-            if let Some(label) = custom_label {
-                presentation.label = label;
-                presentation.literal = true;
-                presentation.template = None;
-            }
-            if let Some(icon) = custom_icon {
-                presentation.icon = icon;
-            }
-            slots.insert(slot, presentation);
-            actions.insert(slot, action);
-        }
+        let mut hoverable = std::collections::BTreeSet::new();
+        let items = snapshot(
+            &spec.layout.items,
+            &mut Vec::new(),
+            &mut actions,
+            &mut hoverable,
+        );
         let invocation = ActionRingInvocation {
             session_id,
-            slots,
+            items,
             language: spec.language,
             size: spec.size,
         };
@@ -206,6 +203,7 @@ impl ActionRingManager {
             device_key: spec.device_key,
             haptic_route: spec.haptic_route,
             actions,
+            hoverable,
             hovered: None,
             trigger_held: true,
             opened_at: Instant::now(),
@@ -286,18 +284,18 @@ impl ActionRingManager {
     pub fn hover(
         &self,
         session_id: u64,
-        slot: ActionRingSlot,
+        path: ActionRingPath,
     ) -> Result<Option<ActionRingHover>, ActionRingCommandError> {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
         let session = state.active_session(session_id)?;
-        if !session.actions.contains_key(&slot) {
+        if !session.hoverable.contains(&path) {
             return Err(ActionRingCommandError::SlotEmpty);
         }
-        if session.hovered == Some(slot) {
+        if session.hovered.as_ref() == Some(&path) {
             return Ok(None);
         }
-        session.hovered = Some(slot);
+        session.hovered = Some(path);
         Ok(Some(ActionRingHover {
             haptic_route: session.haptic_route.clone(),
         }))
@@ -312,19 +310,15 @@ impl ActionRingManager {
         Ok(())
     }
 
-    /// Consume a session and return the snapshotted action for `slot`.
+    /// Consume a session and return the snapshotted action at `path`.
     pub fn activate(
         &self,
         session_id: u64,
-        slot: ActionRingSlot,
+        path: &[u16],
     ) -> Result<ActionRingActivation, ActionRingCommandError> {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
-        if !state
-            .active_session(session_id)?
-            .actions
-            .contains_key(&slot)
-        {
+        if !state.active_session(session_id)?.actions.contains_key(path) {
             return Err(ActionRingCommandError::SlotEmpty);
         }
         let Some(session) = state.active.take() else {
@@ -332,7 +326,7 @@ impl ActionRingManager {
         };
         self.publish(&state);
         session
-            .activate(slot)
+            .activate(path)
             .ok_or(ActionRingCommandError::SlotEmpty)
     }
 
@@ -357,7 +351,8 @@ impl ActionRingManager {
         };
         self.publish(&state);
         let session_id = session.invocation.session_id;
-        match session.hovered.and_then(|slot| session.activate(slot)) {
+        let hovered = session.hovered.clone();
+        match hovered.and_then(|path| session.activate(&path)) {
             Some(activation) => ActionRingRelease::Activated {
                 session_id,
                 activation,
@@ -390,10 +385,61 @@ impl ActionRingManager {
     }
 }
 
+/// The overlay's view of `items`, recording each runnable item's action and
+/// every item's path on the way. `path` is the folder being walked.
+fn snapshot(
+    items: &[ActionRingItem],
+    path: &mut Vec<u16>,
+    actions: &mut BTreeMap<ActionRingPath, Action>,
+    hoverable: &mut std::collections::BTreeSet<ActionRingPath>,
+) -> Vec<ActionRingNode> {
+    let mut nodes = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let Ok(index) = u16::try_from(index) else {
+            break;
+        };
+        path.push(index);
+        hoverable.insert(path.clone());
+        let (mut presentation, children) = match item.kind() {
+            ActionRingItemKind::Action(action) => {
+                actions.insert(path.clone(), action.action().clone());
+                (crate::action_feedback::describe(action.action()), None)
+            }
+            ActionRingItemKind::Folder(inner) => {
+                let children = snapshot(inner, path, actions, hoverable);
+                let presentation = openlogi_ipc::ActionRingPresentation {
+                    label: String::new(),
+                    literal: true,
+                    icon: item.icon(),
+                    template: None,
+                };
+                (presentation, Some(children))
+            }
+        };
+        // An item's own name and icon win; otherwise it shows its action as
+        // every indicator does, a named shortcut verbatim.
+        if let Some(label) = item.custom_label() {
+            label.clone_into(&mut presentation.label);
+            presentation.literal = true;
+            presentation.template = None;
+        }
+        if let Some(icon) = item.custom_icon() {
+            presentation.icon = icon;
+        }
+        nodes.push(ActionRingNode {
+            presentation,
+            image: item.custom_image().map(str::to_owned),
+            children,
+        });
+        path.pop();
+    }
+    nodes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openlogi_core::binding::{ActionRingConfig, ActionRingIcon};
+    use openlogi_core::binding::{ActionRingConfig, ActionRingIcon, RingAction};
     use openlogi_ipc::ActionRingPresentation;
 
     fn spec() -> ActionRingSessionSpec {
@@ -420,13 +466,12 @@ mod tests {
     fn invocation_contains_presentation_but_not_execution_payloads() {
         let manager = ActionRingManager::default();
         let mut spec = spec();
-        spec.layout
-            .set_icon(ActionRingSlot::Top, Some(ActionRingIcon::Keyboard));
+        spec.layout.set_icon(&[0], Some(ActionRingIcon::Keyboard));
         spec.language = Some("fr".to_string());
         spec.size = ActionRingSize::Large;
         let invocation = manager.begin(spec);
         assert_eq!(
-            invocation.slots[&ActionRingSlot::Top],
+            invocation.items[0].presentation,
             ActionRingPresentation {
                 label: "Cut".to_string(),
                 literal: false,
@@ -457,7 +502,7 @@ mod tests {
         // Nothing is showing, so a third press opens again.
         assert_eq!(manager.dismiss_active(), None);
         let reopened = manager.begin(spec());
-        assert!(!reopened.slots.is_empty());
+        assert!(!reopened.items.is_empty());
 
         // A stale Cancel for the dismissed session must not kill the new one.
         manager.cancel(opened.session_id);
@@ -469,12 +514,12 @@ mod tests {
         let manager = ActionRingManager::default();
         let mut spec = spec();
         spec.layout
-            .set_label(ActionRingSlot::Top, Some("Copy Invoice".to_string()));
+            .set_label(&[0], Some("Copy Invoice".to_string()));
         let invocation = manager.begin(spec);
-        assert_eq!(invocation.slots[&ActionRingSlot::Top].label, "Copy Invoice");
+        assert_eq!(invocation.items[0].presentation.label, "Copy Invoice");
         // Custom labels are literal so the overlay renders them verbatim even
         // when they collide with a localization key.
-        assert!(invocation.slots[&ActionRingSlot::Top].literal);
+        assert!(invocation.items[0].presentation.literal);
     }
 
     /// A shortcut's own name is the user's text, so the overlay shows it
@@ -488,11 +533,11 @@ mod tests {
         let named = CustomShortcut::new("Ctrl+Shift+C".parse().expect("valid chord"))
             .with_label(Some(ShortcutLabel::try_new("Copy").expect("valid name")));
         spec.layout.set_action(
-            ActionRingSlot::Top,
-            Some(RingAction::new(Action::CustomShortcut(named)).expect("a ring action")),
+            &[0],
+            RingAction::new(Action::CustomShortcut(named)).expect("a ring action"),
         );
         let invocation = manager.begin(spec);
-        let top = &invocation.slots[&ActionRingSlot::Top];
+        let top = &invocation.items[0].presentation;
         assert_eq!(top.label, "Copy");
         assert!(top.literal);
     }
@@ -502,13 +547,82 @@ mod tests {
         let manager = ActionRingManager::default();
         let invocation = manager.begin(spec());
         let activation = manager
-            .activate(invocation.session_id, ActionRingSlot::Top)
+            .activate(invocation.session_id, &[0])
             .expect("a live session must activate its top slot");
         assert_eq!(activation.device_key, "mouse-a");
         assert_eq!(activation.action, Action::Cut);
         assert!(matches!(
-            manager.activate(invocation.session_id, ActionRingSlot::Top),
+            manager.activate(invocation.session_id, &[0]),
             Err(ActionRingCommandError::SessionNotFound)
+        ));
+    }
+
+    fn folder_spec() -> ActionRingSessionSpec {
+        let mut spec = spec();
+        let folder = spec
+            .layout
+            .push(&[], ActionRingItem::folder("Tabs".into()))
+            .expect("room for a folder");
+        spec.layout.push(
+            &folder,
+            ActionRingItem::new(RingAction::new(Action::NewTab).expect("a ring action")),
+        );
+        spec.layout
+            .set_image(&folder, Some("/icons/tabs.png".into()));
+        spec
+    }
+
+    #[test]
+    fn a_folder_reaches_the_overlay_with_its_items_and_picture() {
+        let manager = ActionRingManager::default();
+        let invocation = manager.begin(folder_spec());
+        let folder = invocation
+            .node(&[8])
+            .expect("the folder after the eight defaults");
+        assert!(folder.is_folder());
+        assert_eq!(folder.presentation.label, "Tabs");
+        assert_eq!(folder.image.as_deref(), Some("/icons/tabs.png"));
+        assert_eq!(
+            invocation
+                .node(&[8, 0])
+                .map(|node| node.presentation.label.as_str()),
+            Some("New Tab")
+        );
+        assert_eq!(invocation.widest_level(), 9);
+    }
+
+    #[test]
+    fn an_item_inside_a_folder_runs_and_the_folder_itself_does_not() {
+        let manager = ActionRingManager::default();
+        let invocation = manager.begin(folder_spec());
+        assert_eq!(
+            manager
+                .hover(invocation.session_id, vec![8])
+                .map(|hover| hover.is_some()),
+            Ok(true),
+            "a folder lights up as it is aimed at"
+        );
+        assert!(matches!(
+            manager.activate(invocation.session_id, &[8]),
+            Err(ActionRingCommandError::SlotEmpty)
+        ));
+        let activation = manager
+            .activate(invocation.session_id, &[8, 0])
+            .expect("the item inside the folder runs");
+        assert_eq!(activation.action, Action::NewTab);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn releasing_a_held_trigger_over_a_folder_cancels() {
+        let manager = ActionRingManager::default();
+        let invocation = manager.begin(folder_spec());
+        manager
+            .hover(invocation.session_id, vec![8])
+            .expect("the folder takes a hover");
+        tokio::time::advance(HOLD_TO_CHOOSE).await;
+        assert!(matches!(
+            manager.release(),
+            ActionRingRelease::Cancelled { .. }
         ));
     }
 
@@ -518,13 +632,10 @@ mod tests {
         let invocation = manager.begin(spec());
         assert!(
             manager
-                .hover(invocation.session_id, ActionRingSlot::Top)
+                .hover(invocation.session_id, vec![0])
                 .is_ok_and(|hover| hover.is_some())
         );
-        assert_eq!(
-            manager.hover(invocation.session_id, ActionRingSlot::Top),
-            Ok(None)
-        );
+        assert_eq!(manager.hover(invocation.session_id, vec![0]), Ok(None));
     }
 
     /// A click on the trigger, even one that ends with the pointer over a
@@ -534,7 +645,7 @@ mod tests {
         let manager = ActionRingManager::default();
         let invocation = manager.begin(spec());
         manager
-            .hover(invocation.session_id, ActionRingSlot::Right)
+            .hover(invocation.session_id, vec![2])
             .expect("the open session must take a hover");
         tokio::time::advance(HOLD_TO_CHOOSE.saturating_sub(Duration::from_millis(1))).await;
 
@@ -554,10 +665,10 @@ mod tests {
         let invocation = manager.begin(spec());
         ring.borrow_and_update();
         manager
-            .hover(invocation.session_id, ActionRingSlot::Top)
+            .hover(invocation.session_id, vec![0])
             .expect("the open session must take a hover");
         manager
-            .hover(invocation.session_id, ActionRingSlot::Right)
+            .hover(invocation.session_id, vec![2])
             .expect("the open session must take a hover");
         tokio::time::advance(HOLD_TO_CHOOSE).await;
 
@@ -579,7 +690,7 @@ mod tests {
         let manager = ActionRingManager::default();
         let invocation = manager.begin(spec());
         manager
-            .hover(invocation.session_id, ActionRingSlot::Top)
+            .hover(invocation.session_id, vec![0])
             .expect("the open session must take a hover");
         manager
             .unhover(invocation.session_id)
@@ -620,7 +731,7 @@ mod tests {
             |manager, session| assert_eq!(manager.dismiss_active(), Some(session)),
             |manager, session| {
                 manager
-                    .activate(session, ActionRingSlot::Top)
+                    .activate(session, &[0])
                     .expect("the open session must be activatable");
             },
             |manager, session| manager.cancel(session),
@@ -641,11 +752,11 @@ mod tests {
         let first = manager.begin(spec());
         let second = manager.begin(spec());
         assert!(matches!(
-            manager.activate(first.session_id, ActionRingSlot::Top),
+            manager.activate(first.session_id, &[0]),
             Err(ActionRingCommandError::SessionNotFound)
         ));
         manager
-            .activate(second.session_id, ActionRingSlot::Top)
+            .activate(second.session_id, &[0])
             .expect("the replacement session must still be activatable");
     }
 
@@ -670,7 +781,7 @@ mod tests {
         tokio::time::advance(SESSION_LIFETIME + Duration::from_secs(1)).await;
 
         assert_eq!(
-            manager.hover(invocation.session_id, ActionRingSlot::Top),
+            manager.hover(invocation.session_id, vec![0]),
             Err(ActionRingCommandError::SessionNotFound)
         );
         assert!(ring.has_changed().unwrap(), "expiration must notify");
@@ -686,7 +797,7 @@ mod tests {
         tokio::time::advance(SESSION_LIFETIME + Duration::from_secs(1)).await;
 
         assert!(matches!(
-            manager.activate(invocation.session_id, ActionRingSlot::Top),
+            manager.activate(invocation.session_id, &[0]),
             Err(ActionRingCommandError::SessionNotFound)
         ));
         assert!(ring.has_changed().unwrap(), "expiration must notify");

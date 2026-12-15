@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::StreamExt as _;
 use openlogi_core::app::ForegroundApp;
-use openlogi_core::binding::ActionRingSlot;
+use openlogi_core::binding::ActionRingPath;
 use openlogi_core::config::Lighting;
 use openlogi_core::device::DeviceInventory;
 use openlogi_core::hid::{
@@ -316,7 +316,7 @@ impl Agent for TestAgent {
         self,
         _: TarpcContext,
         _session_id: u64,
-        _slot: ActionRingSlot,
+        _path: ActionRingPath,
     ) -> Result<(), ActionRingCommandError> {
         unreachable!("profile capture must not drive the Actions Ring")
     }
@@ -325,7 +325,7 @@ impl Agent for TestAgent {
         self,
         _: TarpcContext,
         _session_id: u64,
-        _slot: ActionRingSlot,
+        _path: ActionRingPath,
     ) -> Result<(), ActionRingCommandError> {
         unreachable!("profile capture must not drive the Actions Ring")
     }

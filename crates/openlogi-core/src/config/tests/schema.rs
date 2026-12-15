@@ -138,7 +138,7 @@ fn persisted_numeric_contracts_reject_unsafe_values() {
 
 #[test]
 fn v11_shortcuts_load_unnamed_and_save_as_bare_chords_beside_named_ones() {
-    use crate::binding::{ActionRingSlot, CustomShortcut, ShortcutLabel};
+    use crate::binding::{CustomShortcut, ShortcutLabel};
 
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");
@@ -175,8 +175,8 @@ fn v11_shortcuts_load_unnamed_and_save_as_bare_chords_beside_named_ones() {
         Some(&unnamed("Ctrl+J"))
     );
     assert_eq!(
-        config.action_ring("mouse").default.slots[&ActionRingSlot::Top].action(),
-        &unnamed("Ctrl+L")
+        config.action_ring("mouse").default.items[0].action(),
+        Some(&unnamed("Ctrl+L"))
     );
 
     // Naming one shortcut stores it as a table; the others stay bare strings.

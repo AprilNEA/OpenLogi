@@ -19,7 +19,7 @@ use openlogi_agent_core::event_monitor::SharedEventMonitor;
 use openlogi_agent_core::observable::ObservableState;
 use openlogi_agent_core::orchestrator::{self, Orchestrator, SharedHandles};
 use openlogi_agent_core::runtime::ActionDispatcher;
-use openlogi_core::binding::ActionRingSlot;
+use openlogi_core::binding::ActionRingPath;
 use openlogi_core::config::{ConfigFile, ConfigRevision, Lighting};
 use openlogi_core::device::DeviceInventory;
 use openlogi_hid::{
@@ -551,9 +551,9 @@ impl Agent for AgentServer {
         self,
         _: Context,
         session_id: u64,
-        slot: ActionRingSlot,
+        path: ActionRingPath,
     ) -> Result<(), ActionRingCommandError> {
-        if let Some(hover) = self.action_ring.hover(session_id, slot)? {
+        if let Some(hover) = self.action_ring.hover(session_id, path)? {
             self.ring_haptics
                 .play(hover.haptic_route, HapticWaveform::SubtleCollision, "hover");
         }
@@ -564,9 +564,9 @@ impl Agent for AgentServer {
         self,
         _: Context,
         session_id: u64,
-        slot: ActionRingSlot,
+        path: ActionRingPath,
     ) -> Result<(), ActionRingCommandError> {
-        let activation = self.action_ring.activate(session_id, slot)?;
+        let activation = self.action_ring.activate(session_id, &path)?;
         run_ring_activation(&self.dispatcher, &self.ring_haptics, session_id, activation);
         Ok(())
     }

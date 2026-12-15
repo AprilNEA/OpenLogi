@@ -69,10 +69,13 @@ pub enum PageTurn {
 /// on, when the source knows one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionRequest {
-    /// Open the Actions Ring ([`Action::ShowActionsRing`]).
+    /// Open an Actions Ring ([`Action::ShowActionsRing`],
+    /// [`Action::ShowNamedActionsRing`]).
     ShowActionsRing {
         /// The pressing device.
         device_key: Option<String>,
+        /// The named ring to open, or `None` for the device's main ring.
+        ring: Option<String>,
     },
     /// A button whose press opened the Actions Ring was released.
     ActionsRingTriggerReleased,
@@ -316,7 +319,14 @@ struct ActionExecutor {
 fn agent_request(action: &Action, device_key: Option<&str>) -> Option<ActionRequest> {
     let device_key = device_key.map(str::to_owned);
     match action {
-        Action::ShowActionsRing => Some(ActionRequest::ShowActionsRing { device_key }),
+        Action::ShowActionsRing => Some(ActionRequest::ShowActionsRing {
+            device_key,
+            ring: None,
+        }),
+        Action::ShowNamedActionsRing(name) => Some(ActionRequest::ShowActionsRing {
+            device_key,
+            ring: Some(name.clone()),
+        }),
         Action::PreviousKeypadPage => Some(ActionRequest::TurnKeypadPage {
             device_key,
             turn: PageTurn::Previous,
@@ -851,7 +861,10 @@ impl ButtonEventHandler {
                     if press.captured_by_os_hook() {
                         log_bound_action(press.control(), action);
                     }
-                    if matches!(action, Action::ShowActionsRing) {
+                    if matches!(
+                        action,
+                        Action::ShowActionsRing | Action::ShowNamedActionsRing(_)
+                    ) {
                         self.ring_triggers.insert(press.token().clone());
                     }
                     self.start_action(press.token(), action, press.device_key(), press.target());
@@ -1419,7 +1432,8 @@ mod tests {
         assert_eq!(
             ring_rx.try_recv(),
             Ok(ActionRequest::ShowActionsRing {
-                device_key: Some("mouse".to_owned())
+                device_key: Some("mouse".to_owned()),
+                ring: None,
             })
         );
     }
@@ -1446,7 +1460,10 @@ mod tests {
         .expect("the button worker must start");
         let buttons = runtime.dispatcher().buttons;
         let ring = Binding::Single(Action::ShowActionsRing);
-        let opened = ActionRequest::ShowActionsRing { device_key: None };
+        let opened = ActionRequest::ShowActionsRing {
+            device_key: None,
+            ring: None,
+        };
 
         buttons
             .try_hook_down(ButtonId::MiddleClick, Some(&ring))

@@ -1,8 +1,8 @@
 //! Actions Ring settings and editor scope for the selected device.
 
 use openlogi_core::binding::{
-    ActionRingConfig, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot, RingAction,
-    ShortcutLabel,
+    ActionRingConfig, ActionRingIcon, ActionRingItem, ActionRingLayout, ActionRingPath,
+    ActionRingSize, NamedActionRing, RingAction, ShortcutLabel,
 };
 
 use super::events::StateEvents;
@@ -60,52 +60,175 @@ impl AppState {
         events
     }
 
-    /// Complete layout shown by the Actions Ring editor: the layout saved under
-    /// the profile key it edits. A key with no saved layout shows the default,
-    /// which its first edit copies — never another key's layout that an alias
-    /// or `exe:` key would apply to the same application.
+    /// Complete layout of `ring` (the main ring for `None`) shown by the
+    /// Actions Ring editor: the layout saved under the profile key it edits.
+    /// A key with no saved layout shows the default, which its first edit
+    /// copies — never another key's layout that an alias or `exe:` key would
+    /// apply to the same application.
     #[must_use]
-    pub fn current_action_ring_layout(&self) -> ActionRingLayout {
+    pub fn current_ring_layout(&self, ring: Option<&str>) -> ActionRingLayout {
         self.current_action_ring()
-            .profile_layout(self.editing_action_ring_app())
+            .ring_profile_layout(ring, self.editing_action_ring_app())
     }
 
-    /// Replace or clear one slot in the open Actions Ring layout.
-    pub fn commit_action_ring_slot(
+    /// Make the item at `path` of `ring` run `action`.
+    pub fn commit_action_ring_action(
         &mut self,
-        slot: ActionRingSlot,
-        action: Option<RingAction>,
+        ring: Option<&str>,
+        path: &[u16],
+        action: RingAction,
     ) -> StateEvents {
-        self.edit_action_ring_layout("Actions Ring slot", |layout| {
-            layout.set_action(slot, action);
+        self.edit_action_ring_layout(ring, "Actions Ring item", |layout| {
+            layout.set_action(path, action);
         })
     }
 
-    /// Set or restore the action-derived icon for one slot in the open layout.
+    /// Append `item` to the level `folder` opens in `ring`, and return the
+    /// path it took, or `None` when the level is full or nothing was saved.
+    pub fn add_action_ring_item(
+        &mut self,
+        ring: Option<&str>,
+        folder: &[u16],
+        item: ActionRingItem,
+    ) -> (StateEvents, Option<ActionRingPath>) {
+        let mut added = None;
+        let events = self.edit_action_ring_layout(ring, "Actions Ring item", |layout| {
+            added = layout.push(folder, item);
+        });
+        (events, added)
+    }
+
+    /// Remove the item at `path` of `ring`, with everything inside it.
+    pub fn remove_action_ring_item(&mut self, ring: Option<&str>, path: &[u16]) -> StateEvents {
+        self.edit_action_ring_layout(ring, "Actions Ring item", |layout| {
+            layout.remove(path);
+        })
+    }
+
+    /// Move the item at `path` of `ring` one place clockwise (`later`) or
+    /// back, returning its new path.
+    pub fn shift_action_ring_item(
+        &mut self,
+        ring: Option<&str>,
+        path: &[u16],
+        later: bool,
+    ) -> (StateEvents, Option<ActionRingPath>) {
+        let mut moved = None;
+        let events = self.edit_action_ring_layout(ring, "Actions Ring order", |layout| {
+            moved = layout.shift(path, later);
+        });
+        (events, moved)
+    }
+
+    /// Move the item at `path` of `ring` to position `to` of its level and
+    /// return its new path.
+    pub fn move_action_ring_item(
+        &mut self,
+        ring: Option<&str>,
+        path: &[u16],
+        to: usize,
+    ) -> (StateEvents, Option<ActionRingPath>) {
+        let mut moved = None;
+        let events = self.edit_action_ring_layout(ring, "Actions Ring order", |layout| {
+            moved = layout.move_to(path, to);
+        });
+        (events, moved)
+    }
+
+    /// Set or restore the derived icon of the item at `path` of `ring`.
     pub fn commit_action_ring_icon(
         &mut self,
-        slot: ActionRingSlot,
+        ring: Option<&str>,
+        path: &[u16],
         icon: Option<ActionRingIcon>,
     ) -> StateEvents {
-        self.edit_action_ring_layout("Actions Ring icon", |layout| {
-            layout.set_icon(slot, icon);
+        self.edit_action_ring_layout(ring, "Actions Ring icon", |layout| {
+            layout.set_icon(path, icon);
         })
     }
 
-    /// Name one slot in the open layout, or restore its action-derived name
-    /// with `None`.
+    /// Draw the picture at `image` for the item at `path` of `ring`, or no
+    /// picture with `None`.
+    pub fn commit_action_ring_image(
+        &mut self,
+        ring: Option<&str>,
+        path: &[u16],
+        image: Option<String>,
+    ) -> StateEvents {
+        self.edit_action_ring_layout(ring, "Actions Ring picture", |layout| {
+            layout.set_image(path, image);
+        })
+    }
+
+    /// Name the item at `path` of `ring`, or restore its action-derived name
+    /// with `None`. A folder keeps a name: clearing it names it "Folder".
     pub fn commit_action_ring_label(
         &mut self,
-        slot: ActionRingSlot,
+        ring: Option<&str>,
+        path: &[u16],
         label: Option<ShortcutLabel>,
     ) -> StateEvents {
-        self.edit_action_ring_layout("Actions Ring label", |layout| {
-            layout.set_label(slot, label.map(ShortcutLabel::into_inner));
+        self.edit_action_ring_layout(ring, "Actions Ring label", |layout| {
+            let is_folder = layout.item(path).is_some_and(ActionRingItem::is_folder);
+            let label = label
+                .map(ShortcutLabel::into_inner)
+                .or_else(|| is_folder.then(|| rust_i18n::t!("action_ring.folder").into_owned()));
+            layout.set_label(path, label);
         })
+    }
+
+    /// Add an empty ring named `name` to the active device. False when the
+    /// name is blank or taken, or nothing was saved.
+    pub fn create_action_ring(&mut self, name: &str) -> (StateEvents, bool) {
+        let events = self.for_current_device(StateEvent::BindingsChanged);
+        let name = name.trim();
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return (events, false);
+        };
+        if name.is_empty() || self.current_action_ring().rings.contains_key(name) {
+            return (events, false);
+        }
+        self.config.edit(|config| {
+            config
+                .devices
+                .entry(key)
+                .or_default()
+                .action_ring
+                .rings
+                .insert(name.to_owned(), NamedActionRing::empty());
+        });
+        let saved = self.persist_and_reload("Actions Ring");
+        (events, saved)
+    }
+
+    /// Remove the active device's ring named `name`. Buttons bound to it
+    /// keep their binding, which opens nothing until a ring of that name
+    /// exists again.
+    pub fn delete_action_ring(&mut self, name: &str) -> StateEvents {
+        let events = self.for_current_device(StateEvent::BindingsChanged);
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        self.config.edit(|config| {
+            if let Some(device) = config.devices.get_mut(&key) {
+                device.action_ring.rings.remove(name);
+            }
+        });
+        self.persist_and_reload("Actions Ring");
+        events
     }
 
     fn edit_action_ring_layout(
         &mut self,
+        ring: Option<&str>,
         what: &str,
         edit: impl FnOnce(&mut ActionRingLayout),
     ) -> StateEvents {
@@ -118,18 +241,25 @@ impl AppState {
             return events;
         };
         let app = self.editing_action_ring_app().map(str::to_string);
+        let mut edited = false;
         self.config.edit(|config| {
-            let ring = &mut config.devices.entry(key).or_default().action_ring;
+            let rings = &mut config.devices.entry(key).or_default().action_ring;
+            let Some((default, per_app)) = rings.layouts_mut(ring) else {
+                return;
+            };
             let layout = match app {
                 Some(app) => {
-                    let inherited = ring.default.clone();
-                    ring.per_app.entry(app).or_insert(inherited)
+                    let inherited = default.clone();
+                    per_app.entry(app).or_insert(inherited)
                 }
-                None => &mut ring.default,
+                None => default,
             };
             edit(layout);
+            edited = true;
         });
-        self.persist_and_reload(what);
+        if edited {
+            self.persist_and_reload(what);
+        }
         events
     }
 
@@ -154,17 +284,27 @@ impl AppState {
     }
 
     fn clear_action_ring_profile(&mut self, key: &str, app: &str) -> bool {
+        let holds = |ring: &ActionRingConfig| {
+            ring.per_app.contains_key(app)
+                || ring
+                    .rings
+                    .values()
+                    .any(|named| named.per_app.contains_key(app))
+        };
         if !self
             .config
             .devices
             .get(key)
-            .is_some_and(|device| device.action_ring.per_app.contains_key(app))
+            .is_some_and(|device| holds(&device.action_ring))
         {
             return true;
         }
         self.config.edit(|config| {
             if let Some(device) = config.devices.get_mut(key) {
                 device.action_ring.per_app.remove(app);
+                for named in device.action_ring.rings.values_mut() {
+                    named.per_app.remove(app);
+                }
             }
         });
         self.persist_and_reload("Actions Ring application profile")

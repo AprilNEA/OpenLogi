@@ -179,7 +179,7 @@ fn present_ring_invocation(
     let session_id = invocation.session_id;
     let timeout_commands = commands.clone();
     let prepared = cx.update(|cx| {
-        let edge = gpui::px(Geometry::of(invocation.size).window);
+        let edge = gpui::px(Geometry::for_invocation(invocation).window);
         let mut placement = match RingPlacement::capture(cx, edge) {
             Ok(placement) => placement,
             Err(error) => {
@@ -238,7 +238,7 @@ fn present_ring_invocation(
 ) {
     cx.update(|cx| {
         close_all_ring_windows(cx);
-        let edge = gpui::px(Geometry::of(invocation.size).window);
+        let edge = gpui::px(Geometry::for_invocation(invocation).window);
         #[cfg_attr(
             windows,
             expect(unused_mut, reason = "only the Wayland placement drains its openings")

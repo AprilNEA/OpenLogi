@@ -59,7 +59,7 @@ use openlogi_agent_core::gesture_hint::{GestureHintIndicator, GestureHoldId};
 use openlogi_agent_core::lock_keys::LockKeyIndicator;
 use openlogi_agent_core::notices::{LowBatteryWatch, NoticeBoard};
 use openlogi_core::app::ForegroundApp;
-use openlogi_core::binding::ActionRingSlot;
+use openlogi_core::binding::ActionRingPath;
 use openlogi_core::config::{AppSettings, Config, Lighting};
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceInventory, DeviceKind, LockKey,
@@ -1071,7 +1071,7 @@ impl Agent for MockAgent {
         self,
         _: Context,
         _session_id: u64,
-        _slot: ActionRingSlot,
+        _path: ActionRingPath,
     ) -> Result<(), ActionRingCommandError> {
         Err(ActionRingCommandError::SessionNotFound)
     }
@@ -1080,7 +1080,7 @@ impl Agent for MockAgent {
         self,
         _: Context,
         _session_id: u64,
-        _slot: ActionRingSlot,
+        _path: ActionRingPath,
     ) -> Result<(), ActionRingCommandError> {
         Err(ActionRingCommandError::SessionNotFound)
     }

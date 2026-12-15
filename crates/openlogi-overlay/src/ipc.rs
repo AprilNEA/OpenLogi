@@ -15,7 +15,7 @@ use std::{
 };
 
 use openlogi_core::action_ring::DISPLAY_LIFETIME;
-use openlogi_core::binding::ActionRingSlot;
+use openlogi_core::binding::ActionRingPath;
 use openlogi_ipc::client::{self, ConnectError, Observer, Stamped};
 use openlogi_ipc::{
     ActionFeedbackObservation, ActionRingInvocation, AgentClient, BacklightObservation, ClientKind,
@@ -28,16 +28,17 @@ use tracing::{debug, info, warn};
 
 use crate::session::allegiance;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OverlayCommand {
-    /// The pointer moved onto `slot`, or off every slot when `None`.
+    /// The pointer moved onto the item at `path`, or off every item when
+    /// `None`.
     Hover {
         session_id: u64,
-        slot: Option<ActionRingSlot>,
+        path: Option<ActionRingPath>,
     },
     Activate {
         session_id: u64,
-        slot: ActionRingSlot,
+        path: ActionRingPath,
     },
     Cancel {
         session_id: u64,
@@ -45,7 +46,7 @@ pub(crate) enum OverlayCommand {
 }
 
 impl OverlayCommand {
-    pub(crate) const fn is_terminal(self) -> bool {
+    pub(crate) const fn is_terminal(&self) -> bool {
         matches!(self, Self::Activate { .. } | Self::Cancel { .. })
     }
 }
@@ -508,17 +509,14 @@ async fn observe<T: Stamped>(
 /// hover when the hovered slot changes, so swallowing the new ring's first
 /// hover loses it for as long as the pointer stays where it is.
 fn coalesce_command(current: OverlayCommand, next: OverlayCommand) -> OverlayCommand {
-    match (next, current) {
-        (
-            OverlayCommand::Hover { session_id, .. },
-            OverlayCommand::Activate {
-                session_id: closing,
-                ..
-            }
-            | OverlayCommand::Cancel {
-                session_id: closing,
-            },
-        ) if session_id == closing => current,
+    let closing = match &current {
+        OverlayCommand::Activate { session_id, .. } | OverlayCommand::Cancel { session_id } => {
+            Some(*session_id)
+        }
+        OverlayCommand::Hover { .. } => None,
+    };
+    match &next {
+        OverlayCommand::Hover { session_id, .. } if Some(*session_id) == closing => current,
         _ => next,
     }
 }
@@ -530,17 +528,17 @@ async fn send_command(client: &AgentClient, command: OverlayCommand) -> bool {
     match command {
         OverlayCommand::Hover {
             session_id,
-            slot: Some(slot),
+            path: Some(path),
         } => client
-            .action_ring_hover(ctx, session_id, slot)
+            .action_ring_hover(ctx, session_id, path)
             .await
             .is_ok(),
         OverlayCommand::Hover {
             session_id,
-            slot: None,
+            path: None,
         } => client.action_ring_unhover(ctx, session_id).await.is_ok(),
-        OverlayCommand::Activate { session_id, slot } => client
-            .action_ring_activate(ctx, session_id, slot)
+        OverlayCommand::Activate { session_id, path } => client
+            .action_ring_activate(ctx, session_id, path)
             .await
             .is_ok(),
         OverlayCommand::Cancel { session_id } => {
@@ -578,27 +576,34 @@ async fn send_commands_with<C>(
         while let Ok(next) = rx.try_recv() {
             command = coalesce_command(command, next);
         }
-        let mut deadline = command_deadline(command);
+        let mut deadline = command_deadline(&command);
         loop {
             while let Ok(next) = rx.try_recv() {
-                (command, deadline) = merge_pending(command, deadline, next);
+                (command, deadline) = merge_pending(&command, deadline, next);
             }
-            let (conn_id, active) =
-                match await_command_attempt(rx, command, deadline, acquire_client(failed_id)).await
-                {
-                    CommandAttempt::Completed(Some(connected)) => {
-                        failed_id = None;
-                        connected
-                    }
-                    CommandAttempt::Completed(None) | CommandAttempt::Closed => return,
-                    CommandAttempt::Superseded(next, next_deadline) => {
-                        command = next;
-                        deadline = next_deadline;
-                        continue;
-                    }
-                    CommandAttempt::Expired => break,
-                };
-            match await_command_attempt(rx, command, deadline, send(&active, command)).await {
+            let (conn_id, active) = match await_command_attempt(
+                rx,
+                &command,
+                deadline,
+                acquire_client(failed_id),
+            )
+            .await
+            {
+                CommandAttempt::Completed(Some(connected)) => {
+                    failed_id = None;
+                    connected
+                }
+                CommandAttempt::Completed(None) | CommandAttempt::Closed => return,
+                CommandAttempt::Superseded(next, next_deadline) => {
+                    command = next;
+                    deadline = next_deadline;
+                    continue;
+                }
+                CommandAttempt::Expired => break,
+            };
+            match await_command_attempt(rx, &command, deadline, send(&active, command.clone()))
+                .await
+            {
                 CommandAttempt::Completed(false) => {
                     on_failed(conn_id);
                     failed_id = Some(conn_id);
@@ -630,7 +635,7 @@ enum CommandAttempt<T> {
 
 async fn await_command_attempt<T>(
     rx: &mut mpsc::UnboundedReceiver<OverlayCommand>,
-    command: OverlayCommand,
+    command: &OverlayCommand,
     deadline: Option<Instant>,
     attempt: impl Future<Output = T>,
 ) -> CommandAttempt<T> {
@@ -644,9 +649,9 @@ async fn await_command_attempt<T>(
                 };
                 let mut pending = merge_pending(command, deadline, next);
                 while let Ok(next) = rx.try_recv() {
-                    pending = merge_pending(pending.0, pending.1, next);
+                    pending = merge_pending(&pending.0, pending.1, next);
                 }
-                if pending.0 != command {
+                if pending.0 != *command {
                     return CommandAttempt::Superseded(pending.0, pending.1);
                 }
             }
@@ -663,22 +668,22 @@ async fn deadline_elapsed(deadline: Option<Instant>) {
     }
 }
 
-fn command_deadline(command: OverlayCommand) -> Option<Instant> {
+fn command_deadline(command: &OverlayCommand) -> Option<Instant> {
     command
         .is_terminal()
         .then(|| Instant::now() + DISPLAY_LIFETIME)
 }
 
 fn merge_pending(
-    command: OverlayCommand,
+    command: &OverlayCommand,
     deadline: Option<Instant>,
     next: OverlayCommand,
 ) -> (OverlayCommand, Option<Instant>) {
-    let pending = coalesce_command(command, next);
-    let deadline = if pending == command {
+    let pending = coalesce_command(command.clone(), next);
+    let deadline = if pending == *command {
         deadline
     } else {
-        command_deadline(pending)
+        command_deadline(&pending)
     };
     (pending, deadline)
 }
@@ -694,9 +699,9 @@ async fn wait_for_retry(
     tokio::select! {
         () = tokio::time::sleep(Duration::from_millis(100)) => Some((command, deadline)),
         next = rx.recv() => {
-            let mut pending = merge_pending(command, deadline, next?);
+            let mut pending = merge_pending(&command, deadline, next?);
             while let Ok(next) = rx.try_recv() {
-                pending = merge_pending(pending.0, pending.1, next);
+                pending = merge_pending(&pending.0, pending.1, next);
             }
             Some(pending)
         }
