@@ -104,8 +104,11 @@ impl Geometry {
 }
 
 /// How long the pointer rests on a folder before it opens, or on the centre
-/// of an open folder before it closes back to the level above.
-const FOLDER_DWELL: std::time::Duration = std::time::Duration::from_millis(450);
+/// of an open folder before it closes back to the level above. A click does
+/// either at once; the wait is for a held trigger, which cannot click, and is
+/// long enough that sweeping across a folder on the way to another slot does
+/// not open it.
+const FOLDER_DWELL: std::time::Duration = std::time::Duration::from_millis(1000);
 
 /// Space between a hovered slot and its label.
 const LABEL_GAP: f32 = 6.0;
