@@ -743,9 +743,9 @@ impl Render for ActionRingPanel {
             .gap_4()
             .tab_group()
             .track_focus(&self.focus_handle)
-            .child(panel_header(ring.enabled, pal))
-            // Size and haptics hold for every ring of the device, so they sit
-            // with the page's switch, above the chips that pick a ring.
+            .child(panel_header(pal))
+            // On/off, size and haptics hold for every ring of the device, so
+            // they sit together above the chips that pick a ring.
             .child(
                 v_flex()
                     .debug_selector(|| "ring-shared-settings".into())
@@ -753,6 +753,7 @@ impl Render for ActionRingPanel {
                     .pb_4()
                     .border_b_1()
                     .border_color(pal.border)
+                    .child(enabled_row(ring.enabled, pal))
                     .child(ring_size_row(ring.size, pal, cx))
                     .when(haptics_supported, |settings| {
                         settings.child(haptics_row(&ring, pal))
@@ -821,48 +822,42 @@ impl Render for ActionRingPanel {
 
 /// The page title and what the ring does, with the switch that turns every
 /// ring of the device on or off beside it.
-fn panel_header(enabled: bool, pal: Palette) -> impl IntoElement {
-    h_flex()
-        .items_start()
-        .justify_between()
-        .gap_4()
+fn panel_header(pal: Palette) -> impl IntoElement {
+    v_flex()
+        .gap_1()
+        .min_w_0()
         .child(
-            v_flex()
-                .gap_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_subheading()
-                        .child(tr!("action_ring.actions_ring")),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "ring-page-caption".into())
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        // Off, every ring on the page is inert: say so where
-                        // the switch is.
-                        .child(if enabled {
-                            tr!("action_ring.action_ring_description")
-                        } else {
-                            tr!("action_ring.rings_off")
-                        }),
-                ),
+            div()
+                .text_subheading()
+                .child(tr!("action_ring.actions_ring")),
         )
         .child(
             div()
-                .debug_selector(|| "ring-enabled-row".into())
-                .flex_none()
-                .child(
-                    Toggle::new("ring-enabled-toggle")
-                        .label(tr!("action_ring.enable_ring"))
-                        .accessibility_label(tr!("action_ring.enable_ring"))
-                        .selected(enabled)
-                        .on_change(|enabled, _, cx| {
-                            AppState::apply(cx, |state| state.commit_action_ring_enabled(*enabled));
-                        }),
-                ),
+                .debug_selector(|| "ring-page-caption".into())
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("action_ring.action_ring_description")),
         )
+}
+
+/// The switch for every ring of the device, first of the page's settings;
+/// its caption says what off means.
+fn enabled_row(enabled: bool, pal: Palette) -> impl IntoElement {
+    toggle_row(
+        "ring-enabled-row",
+        pal,
+        tr!("action_ring.enable_ring"),
+        if enabled {
+            tr!("action_ring.rings_on")
+        } else {
+            tr!("action_ring.rings_off")
+        },
+        Toggle::new("ring-enabled-toggle")
+            .selected(enabled)
+            .on_change(|enabled, _, cx| {
+                AppState::apply(cx, |state| state.commit_action_ring_enabled(*enabled));
+            }),
+    )
 }
 
 /// Where the item being edited sits: what the slot editor's buttons may do.

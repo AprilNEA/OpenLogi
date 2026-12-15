@@ -112,7 +112,12 @@ pub(super) fn action_library(
             pal,
         ))
         .when(current.is_some() && !is_folder, |card| {
-            card.child(div().px_3().pt_3().child(tab_switch(tab, view, cx)))
+            card.child(
+                div()
+                    .px(theme::CARD_PAD.rems())
+                    .pt(theme::CARD_PAD.rems())
+                    .child(tab_switch(tab, view, cx)),
+            )
         })
         .map(|card| match (tab, current) {
             (EditorTab::Look, Some(item)) => card.child(look_tab(item, drafts, pal, cx)),
@@ -159,7 +164,7 @@ fn editor_header(
         .items_center()
         .justify_between()
         .gap_2()
-        .p_3()
+        .p(theme::CARD_PAD.rems())
         .border_b_1()
         .border_color(pal.border)
         .child(
@@ -314,7 +319,7 @@ fn action_tab(
     };
     let runs = |kind: fn(&Action) -> bool| current_action.as_ref().is_some_and(kind);
     v_flex()
-        .p_3()
+        .p(theme::CARD_PAD.rems())
         .gap_4()
         .child(shortcut_editor(
             drafts,
@@ -378,7 +383,7 @@ fn look_tab(
     cx: &App,
 ) -> impl IntoElement {
     v_flex()
-        .p_3()
+        .p(theme::CARD_PAD.rems())
         .gap_4()
         .child(name_editor(drafts, item, pal, cx))
         .child(icon_editor(drafts.view, item, pal))

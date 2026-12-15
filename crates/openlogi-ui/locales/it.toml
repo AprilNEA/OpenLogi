@@ -845,6 +845,7 @@ shell_example = "e.g. echo hello"
 item_runs = "%{position} · %{action}"
 confirm_delete = "Delete for good?"
 rings_off = "Rings are off: buttons set to a ring open nothing."
+rings_on = "Buttons set to the ring open it at the cursor."
 
 [keyboard]
 disabled_keys = "Tasti disattivati"

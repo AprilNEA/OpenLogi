@@ -845,6 +845,7 @@ shell_example = "Напр. echo hello"
 item_runs = "%{position} · %{action}"
 confirm_delete = "Точно видалити?"
 rings_off = "Кільця вимкнено: кнопки з дією кільця нічого не відкривають."
+rings_on = "Кнопки з дією кільця відкривають його біля курсора."
 
 [keyboard]
 disabled_keys = "Вимкнені клавіші"
