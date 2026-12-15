@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, LockKey};
+use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, DeviceInventory, LockKey};
 use openlogi_fixture::RequestMatch;
 use tokio::sync::mpsc;
 
@@ -11,11 +11,11 @@ use super::events::{HidppEventSource, event_channel, observed_event_channel};
 use super::replay_test_support::{
     BOLT_CHANNEL, BOLT_UID, BoltSlot, DIRECT_CHANNEL, HEADSET_CHANNEL, HEADSET_PRODUCT_ID,
     adc_error, adc_reading, battery_only_fixture, bolt_fixture, connection_notification,
-    direct_fixture, headset_fixture, lock_key_fixture, malformed_dpi_fixture, setting_fixture,
-    short, voltage_reading,
+    direct_fixture, direct_recovery_fixture, headset_fixture, lock_key_fixture,
+    malformed_dpi_fixture, setting_fixture, short, voltage_reading,
 };
 use crate::replay::{ChannelConnection, NodePresence, OpenOutcome, ReplayBackend, ReplayTopology};
-use crate::{ChannelRegistry, get_dpi};
+use crate::{ChannelRegistry, NodeId, get_dpi};
 
 #[tokio::test]
 async fn empty_receiver_inventory_preserves_its_selected_open_error_after_channels_close() {
@@ -418,10 +418,7 @@ async fn reopening_a_channel_the_agent_saw_go_offline_reports_no_replacement() {
     let registry = ChannelRegistry::default();
     let mut enumerator = Enumerator::with_backend(backend.clone()).with_registry(registry.clone());
     enumerator.timeouts.arrival_drain = Duration::ZERO;
-    let initial = enumerator
-        .enumerate()
-        .await
-        .expect("initial probe succeeds");
+    let initial = bounded_pass(&mut enumerator).await;
     assert_eq!(initial, std::slice::from_ref(&expected));
 
     // Two retire/reopen cycles on a dead channel: the first reopen exhausts
@@ -505,10 +502,7 @@ async fn disconnected_direct_channel_replays_last_good_then_opens_a_replacement(
     );
     let registry = ChannelRegistry::default();
     let mut enumerator = Enumerator::with_backend(backend.clone()).with_registry(registry.clone());
-    let initial = enumerator
-        .enumerate()
-        .await
-        .expect("initial probe succeeds");
+    let initial = bounded_pass(&mut enumerator).await;
     assert_eq!(initial, std::slice::from_ref(&expected));
     let stale = registry.lookup(&route).expect("direct route published");
 
@@ -566,6 +560,117 @@ async fn disconnected_direct_channel_replays_last_good_then_opens_a_replacement(
         .expect("the initial probe cassette is consumed");
 }
 
+/// A Bluetooth-direct device can power-cycle and return under a new OS node
+/// faster than a snapshot ever shows it offline. The reopened node is a
+/// fresh direct channel after an earlier completed pass, so the enumerator
+/// must report it even though the route and online state look unchanged.
+#[tokio::test]
+async fn a_direct_device_reopening_at_a_new_node_reports_the_reconnect() {
+    let fixture = direct_fixture(OpenOutcome::Hidpp, 2);
+    let expected = fixture.inventory.clone();
+    let before = fixture.node_id.clone();
+    let after = NodeId::from("scenario-direct-after".to_string());
+    let mut woken = fixture.node.clone();
+    woken.info.id = after.clone();
+    woken.presence = NodePresence::Absent;
+    let backend = Arc::new(
+        ReplayBackend::new(
+            ReplayTopology {
+                nodes: vec![fixture.node, woken],
+                channels: vec![fixture.channel],
+            },
+            vec![fixture.cassette],
+        )
+        .expect("valid direct-reconnect replay"),
+    );
+    let mut enumerator = Enumerator::with_backend(backend.clone());
+
+    let initial = bounded_pass(&mut enumerator).await;
+    assert_eq!(initial, std::slice::from_ref(&expected));
+    assert!(
+        !enumerator.direct_reconnected_last_tick(),
+        "the first open is a first sighting, not a reconnect"
+    );
+
+    backend
+        .set_node_presence(&before, NodePresence::Absent)
+        .expect("known node");
+    backend
+        .set_channel_connection(DIRECT_CHANNEL, ChannelConnection::Disconnected)
+        .expect("known channel");
+    backend
+        .set_channel_connection(DIRECT_CHANNEL, ChannelConnection::Connected)
+        .expect("known channel");
+    backend
+        .set_node_presence(&after, NodePresence::Present)
+        .expect("known node");
+    let reconnected = bounded_pass(&mut enumerator).await;
+    assert_eq!(reconnected, std::slice::from_ref(&expected));
+    assert!(
+        enumerator.direct_reconnected_last_tick(),
+        "a new direct node after a completed pass must report the reconnect"
+    );
+    assert_eq!(backend.open_count(&after).expect("known node"), 1);
+
+    let steady = bounded_pass(&mut enumerator).await;
+    assert_eq!(steady, [expected]);
+    assert!(
+        !enumerator.direct_reconnected_last_tick(),
+        "only the pass that opens the direct node reports the reconnect"
+    );
+    backend
+        .require_complete()
+        .expect("both direct probe cassettes consumed");
+}
+
+/// A direct device that failed a probe and then answers healthy on the same
+/// node is also a reconnect the published snapshot may never show as offline.
+/// The failure must come from the probe itself, not a seeded health set, or
+/// the test would pass even if probes stopped recording failures.
+#[tokio::test]
+async fn a_direct_probe_recovering_from_unhealthy_reports_the_reconnect() {
+    let fixture = direct_recovery_fixture();
+    let expected = fixture.inventory.clone();
+    let backend = Arc::new(
+        ReplayBackend::new(
+            ReplayTopology {
+                nodes: vec![fixture.node],
+                channels: vec![fixture.channel],
+            },
+            vec![fixture.cassette],
+        )
+        .expect("valid direct-recovery replay"),
+    );
+    let mut enumerator = Enumerator::with_backend(backend.clone());
+
+    let failed = bounded_pass(&mut enumerator).await;
+    assert!(
+        failed.is_empty(),
+        "a node whose very first probe never completed has no last-good inventory to replay"
+    );
+    assert!(
+        !enumerator.direct_reconnected_last_tick(),
+        "the failed pass must not report a reconnect"
+    );
+
+    let recovered = bounded_pass(&mut enumerator).await;
+    assert_eq!(recovered, std::slice::from_ref(&expected));
+    assert!(
+        enumerator.direct_reconnected_last_tick(),
+        "recovering from a failed probe must report the direct reconnect"
+    );
+
+    let steady = bounded_pass(&mut enumerator).await;
+    assert_eq!(steady, std::slice::from_ref(&expected));
+    assert!(
+        !enumerator.direct_reconnected_last_tick(),
+        "only the recovery pass reports the reconnect"
+    );
+    backend
+        .require_complete()
+        .expect("both direct probe cassettes consumed");
+}
+
 /// Capture's liveness ping can find a direct channel dead while inventory
 /// still publishes it and would need two failed probes, each up to its whole
 /// timeout, to notice (#2020). A report retires it on the very next pass.
@@ -590,10 +695,7 @@ async fn a_direct_channel_capture_reports_dead_retires_on_the_next_pass() {
     );
     let registry = ChannelRegistry::default();
     let mut enumerator = Enumerator::with_backend(backend.clone()).with_registry(registry.clone());
-    let initial = enumerator
-        .enumerate()
-        .await
-        .expect("initial probe succeeds");
+    let initial = bounded_pass(&mut enumerator).await;
     assert_eq!(initial, std::slice::from_ref(&expected));
     let stale = registry.lookup(&route).expect("direct route published");
 
@@ -656,17 +758,17 @@ async fn a_direct_channel_capture_reports_dead_retires_on_the_next_pass() {
         .expect("the initial probe cassette is consumed");
 }
 
-/// Upper bound on one enumeration pass in the channel-replacement tests
-/// below, so a pass that stops returning fails the test instead of hanging
-/// it. A failing pass over the replay backend takes milliseconds.
+/// Upper bound on one enumeration pass, so a pass that stops returning fails
+/// the test instead of hanging it. A failing pass over the replay backend
+/// takes milliseconds.
 const PASS_DEADLINE: Duration = Duration::from_secs(10);
 
-/// One enumeration pass, bounded by [`PASS_DEADLINE`].
-async fn bounded_pass(enumerator: &mut Enumerator) {
+/// One enumeration pass, bounded by [`PASS_DEADLINE`], returning its snapshot.
+async fn bounded_pass(enumerator: &mut Enumerator) -> Vec<DeviceInventory> {
     tokio::time::timeout(PASS_DEADLINE, enumerator.enumerate())
         .await
         .expect("an enumeration pass stalled past its deadline")
-        .expect("a pass still yields a snapshot");
+        .expect("a pass still yields a snapshot")
 }
 
 /// A probed direct node on a replay backend, with its last-good inventory
