@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
 use openlogi_hid::{Equalizer, EqualizerPreset};
 
-use crate::cmd::diag::select_device;
+use crate::cmd::diag::{exclude_agent, select_device};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum Preset {
@@ -40,6 +40,7 @@ pub struct EqualizerArgs {
 }
 
 pub async fn run(args: EqualizerArgs) -> Result<()> {
+    let _agent_lock = exclude_agent().await?;
     let (route, name) = select_device(args.device.as_deref(), &[0x020d]).await?;
     println!("device: {name} ({route})");
 

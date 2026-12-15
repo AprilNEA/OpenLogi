@@ -8,10 +8,12 @@
 //! the agent owns the device's HID channel and the device leaves this
 //! computer's radio link after the write.
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use clap::Subcommand;
 use openlogi_core::device::DeviceInventory;
+use openlogi_core::single_instance::{self, InstanceGuard, Role};
 use openlogi_hid::{DeviceRoute, dump_features};
+use openlogi_ipc::client::ConnectError;
 
 pub mod battery;
 pub mod controls;
@@ -222,6 +224,25 @@ fn no_match_err(devices: &[Candidate], query: Option<&str>) -> anyhow::Error {
              pass --device <name> to choose one."
         ),
     }
+}
+
+/// Keeps the agent off the device for as long as the returned guard lives.
+///
+/// The agent holds the device's channel and may write to it at any time. It
+/// takes this lock before any HID I/O, so holding it to the end keeps one
+/// from starting mid-command; the endpoint check catches an agent that is
+/// already up.
+pub(crate) async fn exclude_agent() -> Result<InstanceGuard> {
+    let lock = single_instance::acquire(Role::Agent).context(
+        "could not take the agent's instance lock; quit the OpenLogi agent, then run this again",
+    )?;
+    if !matches!(
+        crate::agent::connect().await,
+        Err(ConnectError::Endpoint(_))
+    ) {
+        bail!("the OpenLogi agent is running; quit it, then run this again");
+    }
+    Ok(lock)
 }
 
 /// Pick the device a diag should run against.
@@ -512,5 +533,97 @@ mod tests {
             settings_revision: 0,
             hidpp10: false,
         }
+    }
+
+    /// The headset diags refuse before any HID access while an agent owns
+    /// the lock or answers on its endpoint, and keep the lock to the end.
+    #[test]
+    fn headset_diags_refuse_a_live_agent() {
+        use openlogi_core::single_instance::{self, InstanceError, Role};
+
+        use super::{equalizer, exclude_agent, microphone};
+
+        const TEST: &str = "cmd::diag::tests::headset_diags_refuse_a_live_agent";
+        const MODE: &str = "OPENLOGI_DIAG_EXCLUSION_TEST";
+        let child = |mode: &str| {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", TEST, "--nocapture"])
+                .env(MODE, mode);
+            command
+        };
+        match std::env::var(MODE).as_deref() {
+            Ok("contender") => {
+                assert!(matches!(
+                    single_instance::acquire(Role::Agent),
+                    Err(InstanceError::AlreadyRunning { .. })
+                ));
+                return;
+            }
+            Ok("exercise") => {}
+            _ => {
+                let home = tempfile::tempdir().unwrap();
+                let output = child("exercise")
+                    .env("XDG_CONFIG_HOME", home.path())
+                    .env_remove("XDG_RUNTIME_DIR")
+                    .env(
+                        openlogi_core::env::PROFILE,
+                        openlogi_core::paths::Profile::Production.env_value(),
+                    )
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                return;
+            }
+        }
+
+        let refused_by_lock = |error: anyhow::Error| {
+            matches!(
+                error.downcast_ref::<InstanceError>(),
+                Some(InstanceError::AlreadyRunning { .. })
+            )
+        };
+        openlogi_core::worker::runtime().unwrap().block_on(async {
+            {
+                let _agent = single_instance::acquire(Role::Agent).unwrap();
+                let error = equalizer::run(equalizer::EqualizerArgs {
+                    preset: Some(equalizer::Preset::Flat),
+                    device: None,
+                })
+                .await
+                .expect_err("an agent holding the lock must refuse the equalizer diag");
+                assert!(refused_by_lock(error));
+                let error = microphone::run(microphone::MicrophoneArgs {
+                    mute_led: Some(microphone::Switch::Off),
+                    device: None,
+                })
+                .await
+                .expect_err("an agent holding the lock must refuse the microphone diag");
+                assert!(refused_by_lock(error));
+            }
+            {
+                let _held = exclude_agent().await.unwrap();
+                let output = child("contender").output().unwrap();
+                assert!(
+                    output.status.success(),
+                    "the agent must stay excluded while a diag runs: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            drop(single_instance::acquire(Role::Agent).unwrap());
+
+            // An agent already serving its endpoint: the lock alone is free.
+            let _listener = openlogi_ipc::transport::bind().unwrap();
+            let Err(error) = exclude_agent().await else {
+                panic!("an answering endpoint must refuse a direct diag");
+            };
+            assert!(!refused_by_lock(error));
+            drop(single_instance::acquire(Role::Agent).unwrap());
+        });
     }
 }
