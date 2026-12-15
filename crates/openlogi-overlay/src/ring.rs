@@ -103,13 +103,6 @@ impl Geometry {
     }
 }
 
-/// How long the pointer rests on a folder before it opens, or on the centre
-/// of an open folder before it closes back to the level above. A click does
-/// either at once; the wait is for a held trigger, which cannot click, and is
-/// long enough that sweeping across a folder on the way to another slot does
-/// not open it.
-const FOLDER_DWELL: std::time::Duration = std::time::Duration::from_millis(1000);
-
 /// Space between a hovered slot and its label.
 const LABEL_GAP: f32 = 6.0;
 /// Space a label keeps from the window edge, where its shadow would be cut off.
@@ -657,9 +650,6 @@ pub(crate) struct RingView {
     pointer: Entity<RingPointer>,
     /// Redraws this window when the panel moves, whichever window took it.
     _pointer_changes: Subscription,
-    /// Opens the hovered folder, or closes the open one, once the pointer
-    /// has rested long enough. Replacing or dropping it cancels the wait.
-    dwell: Option<gpui::Task<()>>,
 }
 
 fn observe_pointer(
@@ -700,7 +690,6 @@ impl RingView {
             placement,
             pointer,
             _pointer_changes: pointer_changes,
-            dwell: None,
         }
     }
 
@@ -718,7 +707,6 @@ impl RingView {
             placement,
             pointer,
             _pointer_changes: pointer_changes,
-            dwell: None,
         }
     }
 
@@ -736,7 +724,6 @@ impl RingView {
             placement: Placement::Window,
             pointer,
             _pointer_changes: pointer_changes,
-            dwell: None,
         }
     }
 
@@ -767,7 +754,6 @@ impl RingView {
         // the old session id with the new ring.
         let showing = live.showing(invocation.session_id);
         self.state = RingState::Active(ActiveRing::new(invocation, commands, showing));
-        self.dwell = None;
         window.set_window_title(&window_title());
         cx.notify();
     }
@@ -780,7 +766,6 @@ impl RingView {
             return false;
         }
         self.state = RingState::Parked;
-        self.dwell = None;
         cx.notify();
         true
     }
@@ -826,47 +811,6 @@ impl RingView {
         }
     }
 
-    /// Point at item `index` of the showing level, or at the centre with
-    /// `None`, and start or stop the wait that opens a folder there, or
-    /// closes the open folder from the centre.
-    fn aim(&mut self, index: Option<usize>, cx: &mut Context<Self>) -> bool {
-        let RingState::Active(active) = &mut self.state else {
-            return false;
-        };
-        let changed = active.hover(index);
-        if !changed && (self.dwell.is_some() || index.is_some()) {
-            return false;
-        }
-        let waits = match index {
-            Some(index) => active.is_folder(index),
-            None => !active.folder.is_empty(),
-        };
-        let target = active.folder.clone();
-        self.dwell = waits.then(|| {
-            cx.spawn(async move |view, cx| {
-                cx.background_executor().timer(FOLDER_DWELL).await;
-                let _ = view.update(cx, |view, cx| {
-                    view.dwell = None;
-                    let RingState::Active(active) = &mut view.state else {
-                        return;
-                    };
-                    // Only if the pointer is still where the wait began.
-                    if active.folder != target || active.hovered != index {
-                        return;
-                    }
-                    let moved = match index {
-                        Some(index) => active.open_folder(index),
-                        None => active.close_folder(),
-                    };
-                    if moved {
-                        cx.notify();
-                    }
-                });
-            })
-        });
-        changed
-    }
-
     /// What a click at item `index` of the showing level, or at the centre,
     /// does: a folder opens and the centre of an open folder goes back up,
     /// so the ring stays; anything else closes it with this command.
@@ -875,7 +819,6 @@ impl RingView {
             return None;
         };
         let session_id = active.invocation.session_id;
-        self.dwell = None;
         match index {
             Some(index) if active.is_folder(index) => {
                 active.open_folder(index);
@@ -1101,7 +1044,9 @@ impl Render for RingView {
                     return;
                 };
                 let aimed = aimed_item(active.level().len(), geometry, x, y);
-                if this.aim(aimed, cx) {
+                // Pointing only highlights: a folder opens, and an open one
+                // goes back up, on a click, never on a passing pointer.
+                if this.hover(aimed) {
                     cx.notify();
                 }
             }))
@@ -1700,10 +1645,11 @@ mod tests {
         );
     }
 
-    /// Resting on a folder opens it, and resting on the centre of an open
-    /// folder closes it, so a held trigger reaches every item.
+    /// Pointing at a folder, however long, only highlights it: the pointer
+    /// sweeps the folder's whole wedge on its way out from the centre, so
+    /// only a click opens it, and only a click on the centre goes back up.
     #[gpui::test]
-    fn resting_on_a_folder_opens_it_and_on_the_centre_closes_it(cx: &mut TestAppContext) {
+    fn resting_on_a_folder_does_not_open_it(cx: &mut TestAppContext) {
         let (ring, _sent) = folder_ring(cx);
         let mut ring_cx = VisualTestContext::from_window(ring.into(), cx);
         let centre = MEDIUM.window / 2.0;
@@ -1714,17 +1660,24 @@ mod tests {
         };
 
         ring_cx.simulate_mouse_move(at(0.0, MEDIUM.radius), None, Modifiers::default());
-        ring_cx.executor().advance_clock(FOLDER_DWELL / 2);
+        ring_cx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(5));
         ring_cx.run_until_parked();
-        assert_eq!(folder(&mut ring_cx), Some(vec![]), "not yet");
-        ring_cx.executor().advance_clock(FOLDER_DWELL);
-        ring_cx.run_until_parked();
-        assert_eq!(folder(&mut ring_cx), Some(vec![1]));
+        assert_eq!(folder(&mut ring_cx), Some(vec![]), "a rest opens nothing");
 
+        ring_cx.simulate_click(at(0.0, MEDIUM.radius), Modifiers::default());
+        assert_eq!(folder(&mut ring_cx), Some(vec![1]), "a click opens it");
         ring_cx.simulate_mouse_move(at(0.0, 1.0), None, Modifiers::default());
-        ring_cx.executor().advance_clock(FOLDER_DWELL * 2);
+        ring_cx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(5));
         ring_cx.run_until_parked();
-        assert_eq!(folder(&mut ring_cx), Some(vec![]));
+        assert_eq!(
+            folder(&mut ring_cx),
+            Some(vec![1]),
+            "a rest on the centre stays"
+        );
     }
 
     /// A ring with many items widens so its slots keep apart.
