@@ -489,9 +489,15 @@ fn add_action_appends_a_ninth_item_and_edits_it(cx: &mut TestAppContext) {
     let (panel, cx) = draw_device_panel(cx);
     assert_eq!(ring_items(cx, None).len(), 8);
 
+    assert!(cx.debug_bounds("ring-new-item-row").is_none());
     click(cx, "ring-add-item");
+    assert!(
+        cx.debug_bounds("ring-new-item-row").is_some(),
+        "the list shows where the new item lands"
+    );
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+9");
     click(cx, "ring-add-shortcut");
+    assert!(cx.debug_bounds("ring-new-item-row").is_none());
 
     let items = ring_items(cx, None);
     assert_eq!(items.len(), 9, "a ring holds more than eight items");
@@ -603,7 +609,8 @@ fn a_picture_path_is_saved_and_removed(cx: &mut TestAppContext) {
         "there is no picture to remove yet"
     );
     type_into(cx, "ring-slot-picture-input", "C:/icons/cut.png");
-    click(cx, "ring-use-picture");
+    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(
         top_entry(cx)
             .and_then(|e| e.custom_image().map(str::to_owned))

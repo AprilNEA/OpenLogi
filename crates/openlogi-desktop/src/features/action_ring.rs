@@ -536,7 +536,10 @@ impl ActionRingPanel {
     ) -> (Entity<InputState>, Entity<InputState>) {
         let shortcut = slot_input(
             &mut self.shortcut_input,
-            crate::features::binding_editor::shortcut_placeholder(),
+            tr!(
+                "action_ring.shortcut_hint",
+                example => crate::features::binding_editor::EXAMPLE_SHORTCUT
+            ),
             DraftField::Shortcut,
             window,
             cx,
@@ -606,15 +609,14 @@ fn slot_input(
         &input,
         window,
         move |panel, _, event: &InputEvent, _, cx| match (event, field) {
+            // Every edit repaints: the commit button follows the field.
             (InputEvent::Change, DraftField::Shortcut) => {
-                if panel.shortcut_error.take().is_some() {
-                    cx.notify();
-                }
+                panel.shortcut_error = None;
+                cx.notify();
             }
             (InputEvent::Change, DraftField::Label) => {
-                if panel.label_error.take().is_some() {
-                    cx.notify();
-                }
+                panel.label_error = None;
+                cx.notify();
             }
             (InputEvent::PressEnter { .. }, DraftField::Shortcut) => panel.submit_shortcut(cx),
             (InputEvent::PressEnter { .. }, DraftField::Label) => panel.submit_label(cx),
@@ -640,7 +642,7 @@ impl Render for ActionRingPanel {
         let haptics_supported = current_device_supports_haptics(cx);
         let application_input = editor_input(
             &mut self.application_input,
-            tr!("action_ring.application_folder_path_or_url"),
+            tr!("action_ring.path_hint"),
             window,
             cx,
         );
@@ -687,7 +689,7 @@ impl Render for ActionRingPanel {
             .gap_4()
             .tab_group()
             .track_focus(&self.focus_handle)
-            .child(panel_header(pal))
+            .child(panel_header(ring.enabled, pal))
             .child(ring_bar(
                 &ring,
                 self.ring.as_deref(),
@@ -724,7 +726,9 @@ impl Render for ActionRingPanel {
                             ))
                             .child(ring_size_row(ring.size, pal, cx))
                             .child(item_section(level, self.selected, target, &view, pal))
-                            .child(ring_switches(&ring, haptics_supported, pal)),
+                            .when(haptics_supported, |column| {
+                                column.child(haptics_row(&ring, pal))
+                            }),
                     )
                     .child(action_library(
                         &EditorParts {
@@ -744,20 +748,42 @@ impl Render for ActionRingPanel {
     }
 }
 
-/// The page title and what the ring does.
-fn panel_header(pal: Palette) -> impl IntoElement {
-    v_flex()
-        .gap_1()
+/// The page title and what the ring does, with the switch that turns every
+/// ring of the device on or off beside it.
+fn panel_header(enabled: bool, pal: Palette) -> impl IntoElement {
+    h_flex()
+        .items_start()
+        .justify_between()
+        .gap_4()
         .child(
-            div()
-                .text_subheading()
-                .child(tr!("action_ring.actions_ring")),
+            v_flex()
+                .gap_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_subheading()
+                        .child(tr!("action_ring.actions_ring")),
+                )
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!("action_ring.action_ring_description")),
+                ),
         )
         .child(
             div()
-                .text_caption()
-                .text_color(pal.text_muted)
-                .child(tr!("action_ring.action_ring_description")),
+                .debug_selector(|| "ring-enabled-row".into())
+                .flex_none()
+                .child(
+                    Toggle::new("ring-enabled-toggle")
+                        .label(tr!("action_ring.enable_ring"))
+                        .accessibility_label(tr!("action_ring.enable_ring"))
+                        .selected(enabled)
+                        .on_change(|enabled, _, cx| {
+                            AppState::apply(cx, |state| state.commit_action_ring_enabled(*enabled));
+                        }),
+                ),
         )
 }
 
@@ -1003,11 +1029,20 @@ fn item_section(
                     div()
                         .debug_selector(|| "ring-item-count".into())
                         .text_caption()
-                        .text_color(pal.text_muted)
+                        // A full level can take no more: say so where the
+                        // add buttons stop working.
+                        .text_color(if target.count >= MAX_RING_ITEMS {
+                            pal.text_danger
+                        } else {
+                            pal.text_muted
+                        })
                         .child(format!("{}/{MAX_RING_ITEMS}", target.count)),
                 ),
         )
         .child(item_list(items, selected, view, pal))
+        .when(selected.is_none(), |section| {
+            section.child(new_item_row(target.count, pal))
+        })
         .child(add_bar(target, view))
 }
 
@@ -1078,43 +1113,23 @@ fn ring_size_row(size: ActionRingSize, pal: Palette, cx: &App) -> impl IntoEleme
         )
 }
 
-/// The switches that apply to every ring of the device: whether a ring
-/// action opens one at all, and haptics on a device that has them. The size
-/// sits under the preview, which shows it.
-fn ring_switches(
-    ring: &ActionRingConfig,
-    haptics_supported: bool,
-    pal: Palette,
-) -> impl IntoElement {
-    v_flex()
-        .gap_3()
+/// Haptic feedback, on a device that has it, under the items it plays for.
+fn haptics_row(ring: &ActionRingConfig, pal: Palette) -> impl IntoElement {
+    div()
         .pt_4()
         .border_t_1()
         .border_color(pal.border)
         .child(toggle_row(
-            "ring-enabled-row",
+            "ring-haptics-row",
             pal,
-            tr!("action_ring.enable_ring"),
-            tr!("action_ring.open_at_the_current_cursor_position"),
-            Toggle::new("ring-enabled-toggle")
-                .selected(ring.enabled)
-                .on_change(|enabled, _, cx| {
-                    AppState::apply(cx, |state| state.commit_action_ring_enabled(*enabled));
+            tr!("action_ring.haptic_feedback"),
+            tr!("action_ring.action_ring_haptic_description"),
+            Toggle::new("ring-haptics-toggle")
+                .selected(ring.haptics)
+                .on_change(|haptics, _, cx| {
+                    AppState::apply(cx, |state| state.commit_action_ring_haptics(*haptics));
                 }),
         ))
-        .when(haptics_supported, |switches| {
-            switches.child(toggle_row(
-                "ring-haptics-row",
-                pal,
-                tr!("action_ring.haptic_feedback"),
-                tr!("action_ring.action_ring_haptic_description"),
-                Toggle::new("ring-haptics-toggle")
-                    .selected(ring.haptics)
-                    .on_change(|haptics, _, cx| {
-                        AppState::apply(cx, |state| state.commit_action_ring_haptics(*haptics));
-                    }),
-            ))
-        })
 }
 
 fn action_ring_editor_state(
@@ -1140,7 +1155,15 @@ fn editor_input(
     let placeholder = placeholder.into();
     let state = state
         .get_or_insert_with(|| {
-            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()))
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
+            // The field's commit button follows what it holds.
+            cx.subscribe_in(&input, window, |_, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            })
+            .detach();
+            input
         })
         .clone();
     // Callers pass a per-render `tr!` string, so a cached input follows a live
@@ -1439,6 +1462,44 @@ fn slot_button(
 
 /// The showing level as a list, in ring order clockwise from the top: drag
 /// a row by its handle, or use its arrows, to move an item.
+/// Where an action picked for a new item lands: after the last row,
+/// selected like the row it is about to become.
+fn new_item_row(count: usize, pal: Palette) -> impl IntoElement {
+    h_flex()
+        .debug_selector(|| "ring-new-item-row".into())
+        .h(px(32.0))
+        .pl_1()
+        .pr_1()
+        .gap_2()
+        .items_center()
+        .rounded(pal.control_radius)
+        .border_1()
+        .border_dashed()
+        .border_color(theme::accent())
+        .bg(theme::accent_tint())
+        .child(div().flex_none().w(px(16.0)))
+        .child(
+            div()
+                .flex_none()
+                .w(px(18.0))
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(format!("{}", count + 1)),
+        )
+        .child(
+            Icon::new(IconName::Plus)
+                .size_4()
+                .flex_none()
+                .text_color(pal.text_primary),
+        )
+        .child(
+            div()
+                .text_body()
+                .text_color(pal.text_primary)
+                .child(tr!("action_ring.new_item")),
+        )
+}
+
 fn item_list(
     items: &[ActionRingItem],
     selected: Option<usize>,
@@ -1544,7 +1605,7 @@ fn item_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_caption()
+                .text_body()
                 .text_color(pal.text_primary)
                 .child(caption),
         )
@@ -1569,7 +1630,7 @@ fn move_buttons(index: usize, count: usize, view: &Entity<ActionRingPanel>) -> i
             Button::new(("ring-item-up", index))
                 .debug_selector(move || format!("ring-item-up-{index}"))
                 .ghost()
-                .xsmall()
+                .small()
                 .icon(Icon::new(IconName::ChevronUp))
                 .tooltip(tr!("action_ring.move_earlier"))
                 .disabled(index == 0)
@@ -1582,7 +1643,7 @@ fn move_buttons(index: usize, count: usize, view: &Entity<ActionRingPanel>) -> i
             Button::new(("ring-item-down", index))
                 .debug_selector(move || format!("ring-item-down-{index}"))
                 .ghost()
-                .xsmall()
+                .small()
                 .icon(Icon::new(IconName::ChevronDown))
                 .tooltip(tr!("action_ring.move_later"))
                 .disabled(index + 1 >= count)

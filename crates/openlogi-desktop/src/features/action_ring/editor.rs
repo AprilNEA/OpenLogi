@@ -8,7 +8,7 @@ use gpui::{
     div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _,
+    Disableable as _, Icon, IconName, Selectable as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
     input::InputState,
@@ -21,12 +21,16 @@ use openlogi_core::binding::{
 use super::action_icons::action_icon_path;
 use super::{ActionRingPanel, SlotTarget, entry_caption};
 use crate::features::binding_editor::{
-    ActionOffer, PickFn, ShortcutError, action_rows_with, editor_scroll_list, grouped_catalog,
+    ActionOffer, PickFn, ShortcutError, action_rows_with, grouped_catalog,
 };
 use crate::features::keyboard::editors::PowerUserKind;
 use crate::ui::components::control_input;
 use crate::ui::section::section_label;
-use crate::ui::theme::{Palette, SelectableStyle as _, Typography as _};
+use crate::ui::theme::{self, Palette, SelectableStyle as _, Typography as _};
+
+/// Columns of the icon grid: as many 32 px icons as the card's narrowest
+/// width holds, so the grid spans the same width as the fields above it.
+const ICON_COLUMNS: u16 = 8;
 
 /// Which half of an action item's editor shows: what it runs, or how the
 /// ring draws it. A folder runs nothing and a new item has no look yet, so
@@ -87,7 +91,6 @@ pub(super) fn action_library(
         Some(_) if is_folder => EditorTab::Look,
         Some(_) => parts.tab,
     };
-    let subtitle = current.map_or_else(|| tr!("action_ring.pick_an_action"), entry_caption);
 
     v_flex()
         .debug_selector(|| "ring-slot-editor".into())
@@ -98,24 +101,44 @@ pub(super) fn action_library(
         .border_1()
         .border_color(pal.border)
         .bg(pal.panel)
-        .child(editor_header(parts.target, is_folder, subtitle, view, pal))
+        .child(editor_header(parts.target, current, view, pal))
         .when(current.is_some() && !is_folder, |card| {
             card.child(div().px_3().pt_3().child(tab_switch(tab, view, cx)))
         })
         .map(|card| match (tab, current) {
-            (EditorTab::Look, Some(item)) => card.child(look_tab(item, drafts, pal)),
-            _ => card.child(action_tab(parts, drafts, power_user, pal)),
+            (EditorTab::Look, Some(item)) => card.child(look_tab(item, drafts, pal, cx)),
+            _ => card.child(action_tab(parts, drafts, power_user, pal, cx)),
         })
 }
 
-/// What the card edits, the item's current name, and its tools.
+/// The item's name, where it sits, and its tools.
 fn editor_header(
     target: SlotTarget,
-    is_folder: bool,
-    subtitle: SharedString,
+    current: Option<&ActionRingItem>,
     view: &Entity<ActionRingPanel>,
     pal: Palette,
 ) -> impl IntoElement {
+    let is_folder = current.is_some_and(ActionRingItem::is_folder);
+    let (title, subtitle) = match (current, target.index) {
+        (Some(item), Some(index)) => (
+            entry_caption(item),
+            if is_folder {
+                tr!("action_ring.folder")
+            } else {
+                rust_i18n::t!(
+                    "action_ring.item_of",
+                    number = (index + 1).to_string(),
+                    count = target.count.to_string()
+                )
+                .into_owned()
+                .into()
+            },
+        ),
+        _ => (
+            tr!("action_ring.new_item"),
+            tr!("action_ring.pick_an_action"),
+        ),
+    };
     h_flex()
         .items_center()
         .justify_between()
@@ -127,7 +150,13 @@ fn editor_header(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(div().text_subheading().child(slot_title(target, is_folder)))
+                .child(
+                    div()
+                        .debug_selector(|| "ring-editor-title".into())
+                        .text_subheading()
+                        .truncate()
+                        .child(title),
+                )
                 .child(
                     div()
                         .text_caption()
@@ -137,24 +166,13 @@ fn editor_header(
                 ),
         )
         .when(target.index.is_some(), |header| {
-            header.child(item_tools(is_folder, view))
+            header.child(item_tools(is_folder, view, pal))
         })
-}
-
-/// The card title: which item is being edited.
-fn slot_title(target: SlotTarget, is_folder: bool) -> SharedString {
-    match target.index {
-        None => tr!("action_ring.new_item"),
-        Some(_) if is_folder => tr!("action_ring.folder"),
-        Some(index) => rust_i18n::t!("action_ring.item_number", number = (index + 1).to_string())
-            .into_owned()
-            .into(),
-    }
 }
 
 /// Open the item when it is a folder, or remove it. Moving lives on the
 /// list rows and the preview, beside the order it changes.
-fn item_tools(is_folder: bool, view: &Entity<ActionRingPanel>) -> impl IntoElement {
+fn item_tools(is_folder: bool, view: &Entity<ActionRingPanel>, pal: Palette) -> impl IntoElement {
     let (open, remove) = (view.clone(), view.clone());
     h_flex()
         .flex_none()
@@ -180,7 +198,8 @@ fn item_tools(is_folder: bool, view: &Entity<ActionRingPanel>) -> impl IntoEleme
                 .debug_selector(|| "ring-clear-slot".into())
                 .compact()
                 .ghost()
-                .icon(Icon::new(IconName::Delete))
+                .text_color(pal.text_danger)
+                .icon(Icon::new(IconName::Delete).text_color(pal.text_danger))
                 .label(tr!("action_ring.remove_item"))
                 .on_click(move |_, _, cx| remove.update(cx, ActionRingPanel::remove_selected)),
         )
@@ -219,18 +238,42 @@ fn tab_switch(tab: EditorTab, view: &Entity<ActionRingPanel>, cx: &App) -> Butto
         )
 }
 
-/// A field's caption, above the control it names.
-fn field(label: SharedString, pal: Palette) -> gpui::Div {
-    v_flex().gap_1p5().child(section_label(label, pal))
+/// A field's caption, above the control it names, with a check when the
+/// item's action is the kind this field sets.
+fn field(label: SharedString, active: bool, pal: Palette) -> gpui::Div {
+    v_flex().gap_1p5().child(
+        h_flex()
+            .items_center()
+            .gap_1()
+            .child(section_label(label, pal))
+            .when(active, |caption| {
+                caption.child(
+                    Icon::new(IconName::Check)
+                        .size_3()
+                        .text_color(theme::accent()),
+                )
+            }),
+    )
+}
+
+/// A group of fields, set off from the one above it by a hairline.
+fn group(pal: Palette) -> gpui::Div {
+    v_flex()
+        .gap_3()
+        .pt_4()
+        .border_t_1()
+        .border_color(pal.border)
 }
 
 /// What the item runs: a shortcut first, as the most personal choice, then
-/// the catalog, then the actions that take a typed value.
+/// the actions that take a typed value, then the whole catalog, which ends
+/// the card so the page, not a box inside it, scrolls through it.
 fn action_tab(
     parts: &EditorParts<'_>,
     drafts: &SlotDrafts<'_>,
     power_user: &PowerUserInputs,
     pal: Palette,
+    cx: &App,
 ) -> impl IntoElement {
     let view = drafts.view;
     let current_action = parts.current.and_then(ActionRingItem::action).cloned();
@@ -240,22 +283,35 @@ fn action_tab(
     } else {
         tr!("common.add")
     };
+    let runs = |kind: fn(&Action) -> bool| current_action.as_ref().is_some_and(kind);
     v_flex()
         .p_3()
         .gap_4()
-        .child(shortcut_editor(drafts, commit.clone(), pal))
-        .child(catalog(view, current_action.as_ref(), parts, pal))
+        .child(shortcut_editor(
+            drafts,
+            current_action.as_ref(),
+            commit.clone(),
+            pal,
+            cx,
+        ))
         .child(
-            v_flex()
-                .gap_3()
-                .child(div().text_body().child(tr!("action_ring.more_actions")))
-                .child(path_editor(view, parts.application_input, commit.clone(), pal))
+            group(pal)
+                .child(path_editor(
+                    view,
+                    parts.application_input,
+                    runs(|a| matches!(a, Action::OpenApplication(_))),
+                    commit.clone(),
+                    pal,
+                    cx,
+                ))
                 .child(text_action_editor(
                     view,
                     PowerUserKind::TypeText,
                     &power_user.type_text,
+                    runs(|a| matches!(a, Action::TypeText(_))),
                     commit.clone(),
                     pal,
+                    cx,
                 ))
                 // RunAppleScript has no execution path outside macOS
                 // (`openlogi-inject`'s Linux/Windows backends only log a
@@ -266,31 +322,41 @@ fn action_tab(
                         view,
                         PowerUserKind::RunAppleScript,
                         &power_user.applescript,
+                        runs(|a| matches!(a, Action::RunAppleScript(_))),
                         commit.clone(),
                         pal,
+                        cx,
                     ))
                 })
                 .child(text_action_editor(
                     view,
                     PowerUserKind::RunShellCommand,
                     &power_user.shell_command,
+                    runs(|a| matches!(a, Action::RunShellCommand(_))),
                     commit,
                     pal,
+                    cx,
                 )),
         )
+        .child(catalog(view, current_action.as_ref(), parts, pal))
 }
 
 /// How the ring draws the item: its name, icon and picture.
-fn look_tab(item: &ActionRingItem, drafts: &SlotDrafts<'_>, pal: Palette) -> impl IntoElement {
+fn look_tab(
+    item: &ActionRingItem,
+    drafts: &SlotDrafts<'_>,
+    pal: Palette,
+    cx: &App,
+) -> impl IntoElement {
     v_flex()
         .p_3()
         .gap_4()
-        .child(name_editor(drafts, pal))
+        .child(name_editor(drafts, item, pal, cx))
         .child(icon_editor(drafts.view, item, pal))
         .child(image_editor(drafts.view, drafts.image, item, pal))
 }
 
-/// The catalog under a search field, in a capped list of its own.
+/// The catalog under its search field, at full length.
 fn catalog(
     view: &Entity<ActionRingPanel>,
     current: Option<&Action>,
@@ -312,7 +378,7 @@ fn catalog(
         pal,
     );
     let empty = rows.is_empty();
-    v_flex()
+    group(pal)
         .debug_selector(|| "ring-action-catalog".into())
         .gap_1p5()
         .child(
@@ -322,26 +388,19 @@ fn catalog(
                     .cleanable(true),
             ),
         )
-        .child(
-            div()
-                .rounded(pal.control_radius)
-                .border_1()
-                .border_color(pal.border)
-                .p_1()
-                .map(|list| {
-                    if empty {
-                        list.child(
-                            div()
-                                .p_3()
-                                .text_caption()
-                                .text_color(pal.text_muted)
-                                .child(tr!("action_ring.no_matching_actions")),
-                        )
-                    } else {
-                        list.child(editor_scroll_list("ring-action-list", rows))
-                    }
-                }),
-        )
+        .map(|list| {
+            if empty {
+                list.child(
+                    div()
+                        .p_3()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!("action_ring.no_matching_actions")),
+                )
+            } else {
+                list.child(v_flex().children(rows))
+            }
+        })
 }
 
 /// Catalog actions a ring item cannot run, such as opening a ring.
@@ -374,89 +433,95 @@ fn icon_editor(
     .on_click(move |_, _, cx| commit_icon(&default_view, None, cx));
     let view = view.clone();
 
-    field(tr!("action_ring.icon"), pal).child(
-        h_flex().flex_wrap().gap_1().child(default).children(
-            ActionRingIcon::ALL
-                .into_iter()
-                .enumerate()
-                .map(move |(index, icon)| {
-                    let view = view.clone();
-                    icon_button(
-                        ("ring-custom-icon", index),
-                        icon.asset_path(),
-                        rust_i18n::t!(icon.translation_key()),
-                        current == Some(icon),
-                        pal,
-                    )
-                    .on_click(move |_, _, cx| commit_icon(&view, Some(icon), cx))
-                }),
-        ),
+    field(tr!("action_ring.icon"), false, pal).child(
+        div()
+            .debug_selector(|| "ring-icon-grid".into())
+            .grid()
+            .grid_cols(ICON_COLUMNS)
+            .gap_y_1()
+            .child(icon_cell(default))
+            .children(
+                ActionRingIcon::ALL
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(index, icon)| {
+                        let view = view.clone();
+                        icon_cell(
+                            icon_button(
+                                ("ring-custom-icon", index),
+                                icon.asset_path(),
+                                rust_i18n::t!(icon.translation_key()),
+                                current == Some(icon),
+                                pal,
+                            )
+                            .on_click(move |_, _, cx| commit_icon(&view, Some(icon), cx)),
+                        )
+                    }),
+            ),
     )
 }
 
+/// One grid cell, its icon centred in the column.
+fn icon_cell(button: Button) -> impl IntoElement {
+    h_flex().justify_center().child(button)
+}
+
 /// A picture of the user's own (SVG, PNG or JPEG) drawn in place of the
-/// icon: chosen from the system file dialog or typed as a path.
+/// icon: chosen from the system file dialog, or a path typed and committed
+/// with Enter.
 fn image_editor(
     view: &Entity<ActionRingPanel>,
     input: &Entity<InputState>,
     item: &ActionRingItem,
     pal: Palette,
 ) -> impl IntoElement {
-    let (browse, use_path, clear) = (view.clone(), view.clone(), view.clone());
-    field(tr!("action_ring.own_picture"), pal)
-        .debug_selector(|| "ring-slot-picture".into())
-        .child(
-            h_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .debug_selector(|| "ring-slot-picture-input".into())
-                        .child(control_input(input).cleanable(true)),
-                )
-                .child(
-                    Button::new("ring-use-picture")
-                        .debug_selector(|| "ring-use-picture".into())
+    let (browse, clear) = (view.clone(), view.clone());
+    field(
+        tr!("action_ring.own_picture"),
+        item.custom_image().is_some(),
+        pal,
+    )
+    .debug_selector(|| "ring-slot-picture".into())
+    .child(
+        div()
+            .text_caption()
+            .text_color(pal.text_muted)
+            .child(tr!("action_ring.own_picture_description")),
+    )
+    .child(
+        h_flex()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .debug_selector(|| "ring-slot-picture-input".into())
+                    .child(control_input(input).cleanable(true)),
+            )
+            .child(
+                Button::new("ring-browse-picture")
+                    .debug_selector(|| "ring-browse-picture".into())
+                    .compact()
+                    .icon(Icon::new(IconName::FolderOpen))
+                    .label(tr!("action_ring.browse"))
+                    .on_click(move |_, window, cx| {
+                        browse.update(cx, |_, cx| ActionRingPanel::browse_image(window, cx));
+                    }),
+            )
+            .when(item.custom_image().is_some(), |row| {
+                row.child(
+                    Button::new("ring-clear-picture")
+                        .debug_selector(|| "ring-clear-picture".into())
                         .compact()
-                        .label(tr!("common.save"))
+                        .ghost()
+                        .icon(Icon::new(IconName::Close))
+                        .tooltip(tr!("action_ring.remove_picture"))
                         .on_click(move |_, _, cx| {
-                            use_path.update(cx, ActionRingPanel::submit_image);
-                        }),
-                ),
-        )
-        .child(
-            h_flex()
-                .gap_2()
-                .child(
-                    Button::new("ring-browse-picture")
-                        .debug_selector(|| "ring-browse-picture".into())
-                        .compact()
-                        .icon(Icon::new(IconName::FolderOpen))
-                        .label(tr!("action_ring.browse"))
-                        .on_click(move |_, window, cx| {
-                            browse.update(cx, |_, cx| ActionRingPanel::browse_image(window, cx));
+                            clear.update(cx, |panel, cx| panel.commit_image(None, cx));
                         }),
                 )
-                .when(item.custom_image().is_some(), |row| {
-                    row.child(
-                        Button::new("ring-clear-picture")
-                            .debug_selector(|| "ring-clear-picture".into())
-                            .compact()
-                            .ghost()
-                            .label(tr!("action_ring.remove_picture"))
-                            .on_click(move |_, _, cx| {
-                                clear.update(cx, |panel, cx| panel.commit_image(None, cx));
-                            }),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .text_caption()
-                .text_color(pal.text_muted)
-                .child(tr!("action_ring.own_picture_description")),
-        )
+            }),
+    )
 }
 
 fn icon_button(
@@ -470,17 +535,40 @@ fn icon_button(
         .size(px(32.0))
         .rounded(px(16.0))
         .selected(selected)
-        .icon(Icon::empty().path(path).text_color(pal.text_muted))
+        .when(selected, |button| {
+            button
+                .border_1()
+                .border_color(theme::accent())
+                .bg(theme::accent_tint())
+        })
+        .icon(Icon::empty().path(path).text_color(if selected {
+            pal.text_primary
+        } else {
+            pal.text_muted
+        }))
         .tooltip(label)
+}
+
+/// A field's commit button. It waits while there is nothing to commit, so a
+/// value already saved never looks unsaved.
+fn commit_button(id: impl Into<gpui::ElementId>, label: SharedString, ready: bool) -> Button {
+    Button::new(id).compact().label(label).disabled(!ready)
 }
 
 /// The slot's name: what the ring and its preview show in place of the
 /// action's own name. A blank field restores the action's name.
 /// Its placeholder is the action's own name, which a blank field falls back
 /// to.
-fn name_editor(drafts: &SlotDrafts<'_>, pal: Palette) -> impl IntoElement {
+fn name_editor(
+    drafts: &SlotDrafts<'_>,
+    item: &ActionRingItem,
+    pal: Palette,
+    cx: &App,
+) -> impl IntoElement {
     let view = drafts.view.clone();
-    field(tr!("action_ring.slot_name"), pal)
+    let typed = drafts.label.read(cx).value();
+    let ready = typed.trim() != item.custom_label().unwrap_or_default();
+    field(tr!("action_ring.slot_name"), false, pal)
         .debug_selector(|| "ring-slot-name".into())
         .child(
             h_flex()
@@ -493,10 +581,8 @@ fn name_editor(drafts: &SlotDrafts<'_>, pal: Palette) -> impl IntoElement {
                         .child(control_input(drafts.label).cleanable(true)),
                 )
                 .child(
-                    Button::new("ring-save-name")
+                    commit_button("ring-save-name", tr!("common.save"), ready)
                         .debug_selector(|| "ring-save-name".into())
-                        .compact()
-                        .label(tr!("common.save"))
                         .on_click(move |_, _, cx| {
                             view.update(cx, ActionRingPanel::submit_label);
                         }),
@@ -511,13 +597,21 @@ fn name_editor(drafts: &SlotDrafts<'_>, pal: Palette) -> impl IntoElement {
 /// button (or Enter in the field) makes it the slot's action.
 fn shortcut_editor(
     drafts: &SlotDrafts<'_>,
+    current: Option<&Action>,
     commit: SharedString,
     pal: Palette,
+    cx: &App,
 ) -> impl IntoElement {
     let add_view = drafts.view.clone();
     let record_view = drafts.view.clone();
     let recording = drafts.recording;
-    field(tr!("action_ring.custom_shortcut"), pal)
+    let saved = match current {
+        Some(Action::CustomShortcut(shortcut)) => Some(shortcut.combo().rendered_label()),
+        _ => None,
+    };
+    let typed = drafts.shortcut.read(cx).value();
+    let ready = !typed.trim().is_empty() && saved.as_deref() != Some(typed.trim());
+    field(tr!("action_ring.custom_shortcut"), saved.is_some(), pal)
         .debug_selector(|| "ring-custom-shortcut".into())
         .child(
             h_flex()
@@ -548,11 +642,8 @@ fn shortcut_editor(
                     ),
                 )
                 .child(
-                    Button::new("ring-add-shortcut")
+                    commit_button("ring-add-shortcut", commit, ready)
                         .debug_selector(|| "ring-add-shortcut".into())
-                        .compact()
-                        .primary()
-                        .label(commit)
                         .on_click(move |_, _, cx| {
                             add_view.update(cx, ActionRingPanel::submit_shortcut);
                         }),
@@ -583,12 +674,15 @@ fn error_caption(selector: &'static str, error: ShortcutError, pal: Palette) -> 
 fn path_editor(
     view: &Entity<ActionRingPanel>,
     input: &Entity<InputState>,
+    active: bool,
     commit: SharedString,
     pal: Palette,
+    cx: &App,
 ) -> impl IntoElement {
     let submit_input = input.clone();
     let view = view.clone();
-    field(tr!("action_ring.open_application_or_folder"), pal).child(
+    let ready = !input.read(cx).value().trim().is_empty();
+    field(tr!("action_ring.open_application_or_folder"), active, pal).child(
         h_flex()
             .gap_2()
             .child(
@@ -598,15 +692,12 @@ fn path_editor(
                     .child(control_input(input).cleanable(true)),
             )
             .child(
-                Button::new("ring-add-path")
-                    .compact()
-                    .label(commit)
-                    .on_click(move |_, _, cx| {
-                        let path = submit_input.read(cx).value().to_string();
-                        if let Ok(target) = ApplicationTarget::new(path, "") {
-                            commit_action(&view, Action::OpenApplication(target), cx);
-                        }
-                    }),
+                commit_button("ring-add-path", commit, ready).on_click(move |_, _, cx| {
+                    let path = submit_input.read(cx).value().to_string();
+                    if let Ok(target) = ApplicationTarget::new(path, "") {
+                        commit_action(&view, Action::OpenApplication(target), cx);
+                    }
+                }),
             ),
     )
 }
@@ -618,12 +709,15 @@ fn text_action_editor(
     view: &Entity<ActionRingPanel>,
     kind: PowerUserKind,
     input: &Entity<InputState>,
+    active: bool,
     commit: SharedString,
     pal: Palette,
+    cx: &App,
 ) -> impl IntoElement {
     let submit_input = input.clone();
     let view = view.clone();
-    field(tr!(kind.heading_key()), pal).child(
+    let ready = !input.read(cx).value().is_empty();
+    field(tr!(kind.heading_key()), active, pal).child(
         h_flex()
             .gap_2()
             .child(
@@ -633,15 +727,14 @@ fn text_action_editor(
                     .child(control_input(input).cleanable(true)),
             )
             .child(
-                Button::new(("ring-add-power-user", kind as usize))
-                    .compact()
-                    .label(commit)
-                    .on_click(move |_, _, cx| {
+                commit_button(("ring-add-power-user", kind as usize), commit, ready).on_click(
+                    move |_, _, cx| {
                         let text = submit_input.read(cx).value().to_string();
                         if let Some(action) = power_user_action(kind, text) {
                             commit_action(&view, action, cx);
                         }
-                    }),
+                    },
+                ),
             ),
     )
 }

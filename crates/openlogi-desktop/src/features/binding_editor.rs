@@ -32,7 +32,7 @@ pub(crate) type PickFn = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 /// The chord the custom shortcut fields show as an example, written with the
 /// primary modifier this platform's recorder produces: Command on macOS,
 /// Control elsewhere.
-const EXAMPLE_SHORTCUT: &str = if cfg!(target_os = "macos") {
+pub(crate) const EXAMPLE_SHORTCUT: &str = if cfg!(target_os = "macos") {
     "Cmd+Shift+P"
 } else {
     "Ctrl+Shift+P"
