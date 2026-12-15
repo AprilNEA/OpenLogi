@@ -1051,6 +1051,13 @@ reading_equalizer = "Reading equalizer…"
 equalizer_unsupported = "This headset does not report an adjustable equalizer."
 couldnt_read_equalizer_click_to_retry = "Couldn't read the equalizer. Click to retry."
 device_offline_equalizer_is_unavailable = "The equalizer is unavailable while the headset is offline."
+mic_gain = "Microphone gain"
+mic_gain_db = "%{db} dB"
+mic_gain_description = "How loud the headset sends your voice. The headset keeps the gain when it turns off."
+reading_mic_gain = "Reading microphone gain…"
+couldnt_read_mic_gain_click_to_retry = "Couldn't read the microphone gain. Click to retry."
+device_offline_mic_gain_is_unavailable = "Microphone gain is unavailable while the headset is offline."
+mic_gain_unsupported = "This headset does not report an adjustable microphone gain."
 
 [tray]
 accessibility_needed = "Toegankelijkheidstoestemming nodig"

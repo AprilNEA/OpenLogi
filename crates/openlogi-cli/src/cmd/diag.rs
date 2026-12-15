@@ -62,7 +62,8 @@ pub enum DiagCmd {
     Sidetone(sidetone::SidetoneArgs),
     /// Light each HID++ 0x8081 zone of a keyboard alone and record its key.
     Zones(zones::ZonesArgs),
-    /// Read a headset's HID++ 0x0601 microphone state, or set its mute LED.
+    /// Read a headset's HID++ 0x0601 microphone state and 0x0611 gain, or set
+    /// its mute LED and gain.
     Microphone(microphone::MicrophoneArgs),
     /// Read a headset's HID++ 0x020d playback equalizer, or set a preset.
     Equalizer(equalizer::EqualizerArgs),
@@ -600,6 +601,7 @@ mod tests {
                 assert!(refused_by_lock(error));
                 let error = microphone::run(microphone::MicrophoneArgs {
                     mute_led: Some(microphone::Switch::Off),
+                    gain: None,
                     device: None,
                 })
                 .await

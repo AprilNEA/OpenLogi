@@ -35,7 +35,12 @@ pub(super) struct PointerState {
     /// The newest mute-LED write sent to each headset whose answer has not
     /// arrived yet. Only that write's answer may change the shown switch.
     pub(super) pending_mute_led_writes: HashMap<DeviceKey, u64>,
-    /// Numbers equalizer and mute-LED writes; one counter serves both maps.
+    /// The newest microphone-gain write sent to each headset whose answer
+    /// has not arrived yet. Only that write's answer may change the shown
+    /// gain.
+    pub(super) pending_mic_gain_writes: HashMap<DeviceKey, u64>,
+    /// Numbers equalizer, mute-LED and microphone-gain writes; one counter
+    /// serves every map.
     pub(super) next_audio_write: u64,
 }
 
@@ -53,6 +58,7 @@ impl Default for PointerState {
             next_force_sensing_write: 0,
             pending_equalizer_writes: HashMap::new(),
             pending_mute_led_writes: HashMap::new(),
+            pending_mic_gain_writes: HashMap::new(),
             next_audio_write: 0,
         }
     }

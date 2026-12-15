@@ -27,7 +27,7 @@ use openlogi_device::inventory::{Enumerator, InventoryError};
 use openlogi_device::pairing::PairingReceiver;
 use openlogi_device::write::{
     self as device, Dpi, DpiInfo, Equalizer, FeatureEntry, FirmwareEntity, HapticWaveform,
-    LightingMethod, LitraModel, MicrophoneStatus, PointerScaling, ReprogControlEntry,
+    LightingMethod, LitraModel, MicGain, MicrophoneStatus, PointerScaling, ReprogControlEntry,
     ScrollResolution, ScrollWheelMode, SidetoneLevel,
 };
 use openlogi_device::{ButtonSpyError, ButtonSpyWatch, LightWatch};
@@ -97,6 +97,17 @@ pub async fn set_mute_led(
     enabled: bool,
 ) -> Result<MicrophoneStatus, WriteError> {
     device::set_mute_led(&*native_backend(), route, enabled).await
+}
+
+/// Read the microphone gain of the headset `route` reaches.
+pub async fn get_mic_gain(route: &DeviceRoute) -> Result<MicGain, WriteError> {
+    device::get_mic_gain(&*native_backend(), route).await
+}
+
+/// Set the microphone gain of the headset `route` reaches, and return the
+/// gain the headset then reads back.
+pub async fn set_mic_gain(route: &DeviceRoute, gain: i8) -> Result<MicGain, WriteError> {
+    device::set_mic_gain(&*native_backend(), route, gain).await
 }
 
 /// Read the sidetone level of the headset `route` reaches.

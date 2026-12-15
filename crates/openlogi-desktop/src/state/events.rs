@@ -75,6 +75,8 @@ pub(crate) enum StateEvent {
     MicrophoneChanged(DeviceKey),
     /// The headset's equalizer read landed or changed.
     EqualizerChanged(DeviceKey),
+    /// The headset's microphone-gain read landed or changed.
+    MicGainChanged(DeviceKey),
     /// The device's press-force read landed or changed.
     ForceSensingChanged(DeviceKey),
     /// The keyboard's backlight read landed or changed.
@@ -124,6 +126,7 @@ impl StateEvent {
             | Self::SidetoneChanged(key)
             | Self::MicrophoneChanged(key)
             | Self::EqualizerChanged(key)
+            | Self::MicGainChanged(key)
             | Self::ForceSensingChanged(key)
             | Self::BacklightChanged(key)
             | Self::EasySwitchChanged(key)
@@ -287,6 +290,7 @@ impl AppState {
             | StateEvent::SidetoneChanged(_)
             | StateEvent::MicrophoneChanged(_)
             | StateEvent::EqualizerChanged(_)
+            | StateEvent::MicGainChanged(_)
             | StateEvent::ForceSensingChanged(_)
             | StateEvent::BacklightChanged(_)
             | StateEvent::EasySwitchChanged(_)

@@ -44,8 +44,8 @@ use std::time::{Duration, Instant};
 
 use openlogi_core::hid::{
     BacklightState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, Equalizer, FnLockState,
-    ForceSensingInfo, LightCommand, MicrophoneStatus, PointerSpeed, ReportRateInfo, SidetoneLevel,
-    WriteError,
+    ForceSensingInfo, LightCommand, MicGain, MicrophoneStatus, PointerSpeed, ReportRateInfo,
+    SidetoneLevel, WriteError,
 };
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{
@@ -74,12 +74,12 @@ pub use request::PollEventMonitor;
 pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig, PairDevice,
     PairFlowPeer, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadEqualizer,
-    ReadFnLock, ReadForceSensing, ReadMicrophone, ReadOnboard, ReadPointerSpeed, ReadReportRate,
-    ReadSidetone, ReadSmartShift, ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt,
-    RetryConnection, SetBacklight, SetDisableKeys, SetDpi, SetEqualizer, SetFnLock,
-    SetForceSensing, SetLight, SetLightManualPower, SetLighting, SetMuteLed, SetPointerSpeed,
-    SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing, StartPairing, StopFlowPairing,
-    UnpairDevice,
+    ReadFnLock, ReadForceSensing, ReadMicGain, ReadMicrophone, ReadOnboard, ReadPointerSpeed,
+    ReadReportRate, ReadSidetone, ReadSmartShift, ReloadConfig, RenameEasySwitchHost,
+    RequestAccessibilityPrompt, RetryConnection, SetBacklight, SetDisableKeys, SetDpi,
+    SetEqualizer, SetFnLock, SetForceSensing, SetLight, SetLightManualPower, SetLighting,
+    SetMicGain, SetMuteLed, SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift,
+    StartFlowPairing, StartPairing, StopFlowPairing, UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -218,6 +218,16 @@ pub enum GuiUpdate {
         write: u64,
         /// The equalizer read back, or why the write did not land.
         result: Result<Equalizer, WriteError>,
+    },
+    /// What a headset reads back after a microphone-gain write the GUI asked
+    /// for, or the typed refusal. Answers [`SetMicGain`].
+    MicGainWritten {
+        /// The headset that was written.
+        key: DeviceKey,
+        /// Which write this answers: [`SetMicGain::write`].
+        write: u64,
+        /// The gain read back, or why the write did not land.
+        result: Result<MicGain, WriteError>,
     },
     /// What a force-sensing button reports after a press-force write the GUI
     /// asked for: the force it took, or the typed refusal. Answers

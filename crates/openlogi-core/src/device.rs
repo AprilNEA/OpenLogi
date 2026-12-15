@@ -259,6 +259,11 @@ pub struct Capabilities {
     /// and the persisted identity.
     #[serde(default)]
     pub equalizer: bool,
+    /// A headset's microphone gain can be read and set — HID++ `0x0611
+    /// HeadsetMicGain`. Appended after `equalizer`: crosses the IPC and the
+    /// persisted identity.
+    #[serde(default)]
+    pub mic_gain: bool,
 }
 
 impl Capabilities {
@@ -321,6 +326,7 @@ impl Capabilities {
             change_host: ids.contains(&0x1814),
             microphone: ids.contains(&0x0601),
             equalizer: ids.contains(&0x020d),
+            mic_gain: ids.contains(&0x0611),
         }
     }
 
@@ -953,6 +959,7 @@ mod tests {
                     change_host: false,
                     microphone: false,
                     equalizer: false,
+                    mic_gain: false,
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -1084,6 +1091,7 @@ mod tests {
                 change_host: false,
                 microphone: false,
                 equalizer: false,
+                mic_gain: false,
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);

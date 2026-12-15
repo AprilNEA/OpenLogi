@@ -31,7 +31,7 @@ use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDevice
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, Equalizer,
-    FnLockState, ForceSensingInfo, GamingWanted, HidppOperation, HostOs, MicrophoneStatus,
+    FnLockState, ForceSensingInfo, GamingWanted, HidppOperation, HostOs, MicGain, MicrophoneStatus,
     PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
     commands_for_light_settings, is_reserved_keyboard_control, key_display_for,
 };
@@ -202,6 +202,7 @@ pub struct SharedHandles {
     sidetone_order: WriteOrder,
     /// Orders the GUI's mute-LED writes per headset.
     mute_led_order: WriteOrder,
+    mic_gain_order: WriteOrder,
     /// Orders the GUI's equalizer writes per headset.
     equalizer_order: WriteOrder,
     /// Orders the GUI's backlight writes per keyboard.
@@ -507,6 +508,21 @@ impl SharedHandles {
                 &ticket,
                 |c| async move { openlogi_hid::set_equalizer_on(&c, &equalizer).await },
                 |c| async move { openlogi_hid::get_equalizer_on(&c).await },
+            )
+            .await
+    }
+
+    /// Write `gain` to the headset microphone at `route` and return the gain
+    /// it reads back. A write superseded before its turn reads the headset
+    /// instead.
+    pub async fn set_mic_gain(&self, route: &DeviceRoute, gain: i8) -> Result<MicGain, WriteError> {
+        let ticket = self.mic_gain_order.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteMicGain,
+                &ticket,
+                |c| async move { openlogi_hid::set_mic_gain_on(&c, gain).await },
+                |c| async move { openlogi_hid::get_mic_gain_on(&c).await },
             )
             .await
     }
@@ -965,6 +981,7 @@ impl Orchestrator {
             force_sensing_order: WriteOrder::default(),
             sidetone_order: WriteOrder::default(),
             mute_led_order: WriteOrder::default(),
+            mic_gain_order: WriteOrder::default(),
             equalizer_order: WriteOrder::default(),
             backlight_order: WriteOrder::default(),
             host_name_order: WriteOrder::default(),

@@ -50,10 +50,10 @@ use openlogi_core::hid::{
     BacklightStatus, Click, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiCapabilities,
     DpiInfo, EasySwitchHosts, EasySwitchSlot, Equalizer, EqualizerBand, FnLockState,
     ForceSensingInfo, HidppFeatureErrorKind, HidppOperation, HostConnection, HostOsInfo,
-    HostOsKind, LightCommand, MicrophoneState, MicrophoneStatus, OnboardMode, OnboardProfile,
-    OnboardState, PasskeyMethod, ProfileIndex, ReceiverSelector, ReportRate, ReportRateInfo,
-    ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage, SmartShiftMode,
-    SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
+    HostOsKind, LightCommand, MicGain, MicrophoneState, MicrophoneStatus, OnboardMode,
+    OnboardProfile, OnboardState, PasskeyMethod, ProfileIndex, ReceiverSelector, ReportRate,
+    ReportRateInfo, ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage,
+    SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
 };
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
@@ -474,6 +474,35 @@ fn equalizer_calls() {
         &AgentResponse::SetEqualizer(Ok(equalizer)),
         "3d0001fbe8032d27",
     );
+}
+
+/// The microphone-gain calls follow the equalizer calls; a gain is three
+/// signed bytes, zigzag-encoded.
+#[test]
+fn mic_gain_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b18,
+    };
+    let gain = MicGain {
+        gain: 8,
+        min: -12,
+        max: 15,
+    };
+    assert_wire(&HidppOperation::ReadMicGain, "25");
+    assert_wire(&HidppOperation::WriteMicGain, "26");
+    assert_wire(&gain, "08f40f");
+    assert_wire(
+        &AgentRequest::ReadMicGain {
+            route: route.clone(),
+        },
+        "3e02fb6d04fb180b",
+    );
+    assert_wire(
+        &AgentRequest::SetMicGain { route, gain: -3 },
+        "3f02fb6d04fb180bfd",
+    );
+    assert_wire(&AgentResponse::SetMicGain(Ok(gain)), "3f0008f40f");
 }
 
 /// The overlay long-polls the backlight indicator by generation, like
@@ -1047,6 +1076,7 @@ fn device_inventory() {
                 change_host: false,
                 microphone: false,
                 equalizer: false,
+                mic_gain: false,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -1054,7 +1084,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b010101000001010101010001010101010101000000010000000000000700",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b01010100000101010101000101010101010100000001000000000000000700",
     );
 }
 

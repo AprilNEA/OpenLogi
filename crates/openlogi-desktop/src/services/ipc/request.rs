@@ -19,9 +19,9 @@ use std::future::Future;
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, Equalizer, FnLockState, ForceSensingInfo, LightCommand, MicrophoneStatus,
-    OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel,
-    SmartShiftStatus, WriteError,
+    EasySwitchHosts, Equalizer, FnLockState, ForceSensingInfo, LightCommand, MicGain,
+    MicrophoneStatus, OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
+    SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::{
     AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
@@ -653,6 +653,55 @@ impl Request for ReadEqualizer {
     }
 }
 
+/// Set a headset's microphone gain, answered as
+/// [`GuiUpdate::MicGainWritten`] with the gain the headset reads back.
+pub struct SetMicGain {
+    pub route: DeviceRoute,
+    pub gain: i8,
+    pub key: DeviceKey,
+    /// The number the state gave this write, returned with the answer so it
+    /// is matched to the write it answers.
+    pub write: u64,
+}
+
+impl Request for SetMicGain {
+    type Answer = Result<MicGain, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mic_gain(context::current(), self.route.clone(), self.gain)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::MicGainWritten {
+            key: self.key,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read a headset's microphone gain; the answer goes back over `reply`.
+pub struct ReadMicGain {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<MicGain, WriteError>>,
+}
+
+impl Request for ReadMicGain {
+    type Answer = Result<MicGain, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_mic_gain(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
 /// Read a headset's microphone; the answer goes back over `reply`.
 pub struct ReadMicrophone {
     pub route: DeviceRoute,
@@ -1255,6 +1304,7 @@ commands! {
     SetSidetone,
     SetMuteLed,
     SetEqualizer,
+    SetMicGain,
     SetForceSensing,
     SetBacklight,
     RenameEasySwitchHost,
@@ -1266,6 +1316,7 @@ commands! {
     ReadSidetone,
     ReadMicrophone,
     ReadEqualizer,
+    ReadMicGain,
     ReadForceSensing,
     ReadBacklight,
     ReadEasySwitchHosts,

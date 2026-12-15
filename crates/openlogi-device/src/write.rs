@@ -95,15 +95,18 @@ pub use litra::{
     encode_command as encode_litra_command, find_litra, litra_model_for_route, matches_litra,
     read_state as read_litra_state, watch as watch_litra,
 };
-pub use microphone::{get_microphone, get_microphone_on, set_mute_led, set_mute_led_on};
+pub use microphone::{
+    get_mic_gain, get_mic_gain_on, get_microphone, get_microphone_on, set_mic_gain,
+    set_mic_gain_on, set_mute_led, set_mute_led_on,
+};
 pub use onboard::{get_onboard, get_onboard_on};
 pub use openlogi_core::hid::{DisableKeysMask, DisableKeysState};
 pub use openlogi_core::hid::{
     EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind,
 };
 pub use openlogi_core::hid::{
-    Equalizer, EqualizerBand, EqualizerPreset, ForceSensingInfo, MicrophoneState, MicrophoneStatus,
-    PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel,
+    Equalizer, EqualizerBand, EqualizerPreset, ForceSensingInfo, MicGain, MicrophoneState,
+    MicrophoneStatus, PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel,
 };
 pub use os_layout::{HostOs, OsLayoutOutcome, OsVersion, keep_os_layout_on};
 pub use pointer_scaling::{

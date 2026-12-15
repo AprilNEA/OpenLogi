@@ -68,9 +68,9 @@ use openlogi_core::single_instance::{self, InstanceError, Role};
 use openlogi_fixture::{DeviceProfile, FixtureError, ProfileDeviceSettings, ProfileSetting};
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, Equalizer,
-    FnLockState, ForceSensingInfo, LightCommand, MicrophoneStatus, OnboardState, PasskeyMethod,
-    PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel,
-    SmartShiftStatus, WriteError,
+    FnLockState, ForceSensingInfo, LightCommand, MicGain, MicrophoneStatus, OnboardState,
+    PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
+    SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
@@ -1316,6 +1316,22 @@ impl Agent for MockAgent {
     ) -> Result<Equalizer, WriteError> {
         Err(WriteError::FeatureUnsupported {
             feature_hex: 0x020d,
+        })
+    }
+    // Nor a microphone gain.
+    async fn read_mic_gain(self, _: Context, _route: DeviceRoute) -> Result<MicGain, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0611,
+        })
+    }
+    async fn set_mic_gain(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _gain: i8,
+    ) -> Result<MicGain, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0611,
         })
     }
     async fn set_backlight(

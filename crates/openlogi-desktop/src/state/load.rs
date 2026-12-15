@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use openlogi_core::hid::{
     BacklightState, DisableKeysState, DpiInfo, EasySwitchHosts, Equalizer, FnLockState,
-    ForceSensingInfo, MicrophoneStatus, OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel,
-    SmartShiftStatus,
+    ForceSensingInfo, MicGain, MicrophoneStatus, OnboardState, PointerSpeed, ReportRateInfo,
+    SidetoneLevel, SmartShiftStatus,
 };
 
 /// State projected from an swr-backed device query: unqueried, in flight,
@@ -61,6 +61,11 @@ pub type MicrophoneLoad = Load<Arc<MicrophoneStatus>>;
 /// Per-headset playback equalizer (`0x020d`) load state. See [`Load`]. The
 /// headset stores the equalizer itself, so the read is the only record.
 pub type EqualizerLoad = Load<Arc<Equalizer>>;
+
+/// Per-headset microphone gain (`0x0611`) load state. See [`Load`]. The
+/// headset stores the gain itself, so the read is the only record.
+pub type MicGainLoad = Load<Arc<MicGain>>;
+
 /// Per-device press-force (`0x19c0`) load state. See [`Load`]. The read is
 /// the force the button clicks at now, the range the device accepts, and
 /// whether software may change it.

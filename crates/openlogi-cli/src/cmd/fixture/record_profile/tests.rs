@@ -10,9 +10,9 @@ use openlogi_core::device::DeviceInventory;
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightMode, BacklightState, BacklightStatus,
     DisableKeysMask, DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, EasySwitchSlot, Equalizer,
-    FnLockState, ForceSensingInfo, HostConnection, LightCommand, MicrophoneStatus, PasskeyMethod,
-    PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel,
-    SmartShiftStatus,
+    FnLockState, ForceSensingInfo, HostConnection, LightCommand, MicGain, MicrophoneStatus,
+    PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
+    SidetoneLevel, SmartShiftStatus,
 };
 use openlogi_fixture::{
     CANONICAL_DEVICE_PROFILE_JSON, SyntheticIdentityKind, classify_synthetic_identity_bytes,
@@ -560,6 +560,23 @@ impl Agent for TestAgent {
         _equalizer: Equalizer,
     ) -> Result<Equalizer, WriteError> {
         unreachable!("profile capture must never write the equalizer")
+    }
+
+    async fn read_mic_gain(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<MicGain, WriteError> {
+        unreachable!("profile capture records no microphone gain")
+    }
+
+    async fn set_mic_gain(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _gain: i8,
+    ) -> Result<MicGain, WriteError> {
+        unreachable!("profile capture must never write the microphone gain")
     }
 
     async fn read_disable_keys(

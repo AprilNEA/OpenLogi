@@ -10,7 +10,8 @@
 //!
 //! The microphone row shows whether it is live, muted or detached — only the
 //! headset's own control mutes it — and switches the mute LED, which the
-//! headset also keeps.
+//! headset also keeps. The microphone-gain row sets the gain in dB within the
+//! range the headset reports, written on release like sidetone.
 //!
 //! The equalizer row picks one of OpenLogi's presets; a curve set elsewhere
 //! (G HUB) shows as custom until a preset replaces it.
@@ -27,9 +28,11 @@ use gpui_kit::component::{
     switch::Switch,
     v_flex,
 };
-use openlogi_core::hid::{EqualizerPreset, MicrophoneState, SidetoneLevel};
+use openlogi_core::hid::{EqualizerPreset, MicGain, MicrophoneState, SidetoneLevel};
 
-use crate::state::{AppState, DeviceKey, EqualizerLoad, MicrophoneLoad, SidetoneLoad, StateEvent};
+use crate::state::{
+    AppState, DeviceKey, EqualizerLoad, MicGainLoad, MicrophoneLoad, SidetoneLoad, StateEvent,
+};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{self, Palette, SelectableStyle as _, Typography as _};
@@ -40,6 +43,7 @@ pub const AUDIO_ICON: &str = "action-icons/volume-2.svg";
 /// The Audio tab's body, kept across frames for its slider.
 pub struct AudioPanel {
     sidetone: Option<SidetoneSlider>,
+    mic_gain: Option<MicGainSlider>,
     _state_obs: Subscription,
 }
 
@@ -51,10 +55,12 @@ impl AudioPanel {
                 StateEvent::SidetoneChanged(_)
                     | StateEvent::MicrophoneChanged(_)
                     | StateEvent::EqualizerChanged(_)
+                    | StateEvent::MicGainChanged(_)
             )
         });
         Self {
             sidetone: None,
+            mic_gain: None,
             _state_obs: state_obs,
         }
     }
@@ -68,9 +74,15 @@ impl Render for AudioPanel {
             Some(facts) => SidetoneSlider::sync(&mut self.sidetone, facts, window, cx),
             None => self.sidetone = None,
         }
+        let mic_gain = MicGainFacts::current(cx);
+        match &mic_gain {
+            Some(facts) => MicGainSlider::sync(&mut self.mic_gain, facts, window, cx),
+            None => self.mic_gain = None,
+        }
         let sections: Vec<AnyElement> = [
             sidetone.map(|facts| sidetone_section(facts, self.sidetone.as_ref(), pal)),
             MicrophoneFacts::current(cx).map(|facts| microphone_section(facts, pal)),
+            mic_gain.map(|facts| mic_gain_section(facts, self.mic_gain.as_ref(), pal)),
             EqualizerFacts::current(cx).map(|facts| equalizer_section(facts, pal, cx)),
         ]
         .into_iter()
@@ -439,6 +451,146 @@ fn sidetone_section(
                 .text_caption()
                 .text_color(pal.text_muted)
                 .child(tr!("audio.sidetone_description")),
+        )
+        .into_any_element()
+}
+
+/// What the microphone-gain row needs about the selected headset.
+struct MicGainFacts {
+    key: DeviceKey,
+    load: MicGainLoad,
+    reachable: bool,
+}
+
+impl MicGainFacts {
+    /// The selected headset's facts, or `None` when nothing is selected or
+    /// the device has no `0x0611`.
+    fn current(cx: &App) -> Option<Self> {
+        let state = AppState::try_read(cx)?;
+        if !state.current_mic_gain_supported() {
+            return None;
+        }
+        let record = state.current_record()?;
+        Some(Self {
+            key: record.device_key(),
+            load: state.current_mic_gain_load(),
+            reachable: state.current_mic_gain_route().is_some(),
+        })
+    }
+
+    /// The gain and range to put the slider on, or `None` while the slider
+    /// must not show: the headset is offline, or its reading has not landed.
+    fn slider_gain(&self) -> Option<MicGain> {
+        match &self.load {
+            MicGainLoad::Ready(gain) if self.reachable => Some(**gain),
+            _ => None,
+        }
+    }
+}
+
+/// The microphone-gain slider, kept across frames, with the headset and the
+/// range it was built for.
+struct MicGainSlider {
+    key: DeviceKey,
+    range: (i8, i8),
+    slider: CommitSlider<i8>,
+}
+
+impl MicGainSlider {
+    /// Keep `current` in step with `facts`, as [`SidetoneSlider::sync`] does.
+    fn sync<V: 'static>(
+        current: &mut Option<Self>,
+        facts: &MicGainFacts,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        let Some(gain) = facts.slider_gain() else {
+            *current = None;
+            return;
+        };
+        let range = (gain.min, gain.max);
+        if let Some(existing) = current
+            .as_ref()
+            .filter(|existing| existing.key == facts.key && existing.range == range)
+        {
+            existing.slider.sync(gain.gain, window, cx);
+            return;
+        }
+        let slider = CommitSlider::new(
+            SliderRange::new(gain.min, gain.max),
+            gain.gain,
+            cx,
+            |_, gain, cx| AppState::apply(cx, |state| state.commit_mic_gain(gain)),
+        );
+        *current = Some(Self {
+            key: facts.key.clone(),
+            range,
+            slider,
+        });
+    }
+}
+
+/// The row: a header with the gain in dB, the slider or a status line, and
+/// what the setting does.
+fn mic_gain_section(
+    facts: MicGainFacts,
+    slider: Option<&MicGainSlider>,
+    pal: Palette,
+) -> AnyElement {
+    let shown = facts
+        .slider_gain()
+        .map(|gain| slider.map_or(gain.gain, |slider| slider.slider.shown(gain.gain)));
+    let MicGainFacts {
+        key,
+        load,
+        reachable,
+    } = facts;
+    let body: AnyElement = match (load, slider) {
+        _ if !reachable => {
+            status_line(tr!("audio.device_offline_mic_gain_is_unavailable"), pal).into_any_element()
+        }
+        (MicGainLoad::Ready(_), Some(slider)) => Slider::new(slider.slider.slider())
+            .horizontal()
+            .into_any_element(),
+        (MicGainLoad::Ready(_), None) | (MicGainLoad::Unknown | MicGainLoad::Loading, _) => {
+            status_line(tr!("audio.reading_mic_gain"), pal).into_any_element()
+        }
+        (MicGainLoad::Failed(_), _) => retry_line(
+            "mic-gain-retry",
+            tr!("audio.couldnt_read_mic_gain_click_to_retry"),
+            move |cx| AppState::apply(cx, |state| state.retry_mic_gain_read(&key)),
+        )
+        .into_any_element(),
+        (MicGainLoad::Unsupported(_), _) => {
+            status_line(tr!("audio.mic_gain_unsupported"), pal).into_any_element()
+        }
+    };
+    v_flex()
+        .gap_3()
+        .w_full()
+        .child(
+            h_flex()
+                .justify_between()
+                .items_baseline()
+                .child(
+                    div()
+                        .text_body()
+                        .text_color(pal.text_muted)
+                        .child(tr!("audio.mic_gain")),
+                )
+                .children(shown.map(|gain| {
+                    div()
+                        .text_body()
+                        .text_color(pal.text_primary)
+                        .child(tr!("audio.mic_gain_db", db => gain))
+                })),
+        )
+        .child(body)
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("audio.mic_gain_description")),
         )
         .into_any_element()
 }

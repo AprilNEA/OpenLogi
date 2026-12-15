@@ -25,8 +25,9 @@ use openlogi_core::device::DeviceInventory;
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, Equalizer,
     FnLockState, ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform,
-    HidppOperation, LightCommand, MicrophoneStatus, OnboardState, PointerSpeed, ReceiverSelector,
-    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
+    HidppOperation, LightCommand, MicGain, MicrophoneStatus, OnboardState, PointerSpeed,
+    ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
+    WriteError,
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
@@ -502,6 +503,24 @@ impl Agent for AgentServer {
         equalizer: Equalizer,
     ) -> Result<Equalizer, WriteError> {
         self.shared.set_equalizer(&route, equalizer).await
+    }
+
+    async fn read_mic_gain(self, _: Context, route: DeviceRoute) -> Result<MicGain, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadMicGain, |c| async move {
+                openlogi_hid::get_mic_gain_on(&c).await
+            })
+            .await
+    }
+
+    async fn set_mic_gain(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        gain: i8,
+    ) -> Result<MicGain, WriteError> {
+        self.shared.set_mic_gain(&route, gain).await
     }
 
     async fn observe_notices(self, _: Context, since: Generation) -> NoticeObservation {

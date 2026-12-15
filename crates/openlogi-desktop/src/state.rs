@@ -42,8 +42,8 @@ pub use light::LightCommandStatus;
 pub(crate) use load::Load;
 pub use load::{
     BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, EqualizerLoad, FnLockLoad,
-    ForceSensingLoad, MicrophoneLoad, OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad,
-    SmartShiftLoad,
+    ForceSensingLoad, MicGainLoad, MicrophoneLoad, OnboardLoad, PointerSpeedLoad, ReportRateLoad,
+    SidetoneLoad, SmartShiftLoad,
 };
 pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 
@@ -103,6 +103,7 @@ mod inventory;
 mod light;
 mod lighting;
 mod load;
+mod mic_gain;
 mod microphone;
 mod onboard;
 mod os_layout;
@@ -269,6 +270,7 @@ impl AppState {
             state.load_current_sidetone(cx);
             state.load_current_microphone(cx);
             state.load_current_equalizer(cx);
+            state.load_current_mic_gain(cx);
             state.load_current_force_sensing(cx);
             state.load_current_backlight(cx);
             state.load_current_easy_switch(cx);

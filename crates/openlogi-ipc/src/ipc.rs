@@ -20,9 +20,9 @@ use openlogi_core::device::{
 };
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, Equalizer, FnLockState, ForceSensingInfo, LightCommand, MicrophoneStatus,
-    OnboardState, PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate,
-    ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
+    EasySwitchHosts, Equalizer, FnLockState, ForceSensingInfo, LightCommand, MicGain,
+    MicrophoneStatus, OnboardState, PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector,
+    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use serde::{Deserialize, Serialize};
 pub use succession::Identity;
@@ -201,7 +201,11 @@ pub use succession::Identity;
 ///      `Capabilities::equalizer`,
 ///      `HidppOperation::{ReadEqualizer, WriteEqualizer}` and
 ///      `Agent::{read_equalizer, set_equalizer}` appended after them — a
-///      headset's HID++ `0x020d` playback equalizer, as an [`Equalizer`].
+///      headset's HID++ `0x020d` playback equalizer, as an [`Equalizer`];
+///      `Capabilities::mic_gain`, `HidppOperation::{ReadMicGain,
+///      WriteMicGain}` and `Agent::{read_mic_gain, set_mic_gain}` appended
+///      after them — a headset's HID++ `0x0611` microphone gain, as a
+///      [`MicGain`].
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -1292,4 +1296,11 @@ pub trait Agent {
         route: DeviceRoute,
         equalizer: Equalizer,
     ) -> Result<Equalizer, WriteError>;
+    /// Read the microphone gain of the headset on `route` and the range it
+    /// takes (HID++ `0x0611`).
+    async fn read_mic_gain(route: DeviceRoute) -> Result<MicGain, WriteError>;
+    /// Set the microphone gain of the headset on `route` now, and answer with
+    /// the gain the headset then reads back. The headset keeps it, so nothing
+    /// is saved to the config.
+    async fn set_mic_gain(route: DeviceRoute, gain: i8) -> Result<MicGain, WriteError>;
 }
