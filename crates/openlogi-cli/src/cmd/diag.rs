@@ -541,7 +541,7 @@ mod tests {
     fn headset_diags_refuse_a_live_agent() {
         use openlogi_core::single_instance::{self, InstanceError, Role};
 
-        use super::{equalizer, exclude_agent, microphone};
+        use super::{equalizer, microphone};
 
         const TEST: &str = "cmd::diag::tests::headset_diags_refuse_a_live_agent";
         const MODE: &str = "OPENLOGI_DIAG_EXCLUSION_TEST";
@@ -606,23 +606,31 @@ mod tests {
                 .expect_err("an agent holding the lock must refuse the microphone diag");
                 assert!(refused_by_lock(error));
             }
+            // The rest checks the endpoint. Unix socket paths honor
+            // XDG_CONFIG_HOME; Windows uses a fixed pipe name, so a running
+            // OpenLogi would answer there.
+            #[cfg(unix)]
             {
-                let _held = exclude_agent().await.unwrap();
-                let output = child("contender").output().unwrap();
-                assert!(
-                    output.status.success(),
-                    "the agent must stay excluded while a diag runs: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-            }
-            drop(single_instance::acquire(Role::Agent).unwrap());
+                use super::exclude_agent;
 
-            // An agent already serving its endpoint: the lock alone is free.
-            let _listener = openlogi_ipc::transport::bind().unwrap();
-            let Err(error) = exclude_agent().await else {
-                panic!("an answering endpoint must refuse a direct diag");
-            };
-            assert!(!refused_by_lock(error));
+                {
+                    let _held = exclude_agent().await.unwrap();
+                    let output = child("contender").output().unwrap();
+                    assert!(
+                        output.status.success(),
+                        "the agent must stay excluded while a diag runs: {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                }
+                drop(single_instance::acquire(Role::Agent).unwrap());
+
+                // An agent already serving its endpoint: the lock alone is free.
+                let _listener = openlogi_ipc::transport::bind().unwrap();
+                let Err(error) = exclude_agent().await else {
+                    panic!("an answering endpoint must refuse a direct diag");
+                };
+                assert!(!refused_by_lock(error));
+            }
             drop(single_instance::acquire(Role::Agent).unwrap());
         });
     }
