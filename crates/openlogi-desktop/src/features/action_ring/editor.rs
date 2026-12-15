@@ -382,7 +382,8 @@ fn look_tab(
         .gap_4()
         .child(name_editor(drafts, item, pal, cx))
         .child(icon_editor(drafts.view, item, pal))
-        .child(image_editor(drafts.view, drafts.image, item, pal))
+        // Another way to set the look: its own group, as on the Action tab.
+        .child(group(pal).child(image_editor(drafts.view, drafts.image, item, pal)))
 }
 
 /// The catalog under its search field, at full length.

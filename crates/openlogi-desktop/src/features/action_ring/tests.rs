@@ -103,6 +103,14 @@ fn a_new_item_can_be_backed_out_of(cx: &mut TestAppContext) {
         "backing out lands on the last row"
     );
     assert_eq!(ring_items(cx, None).len(), 8, "nothing was added");
+
+    click(cx, "ring-add-item");
+    click(cx, "ring-new");
+    assert!(
+        cx.debug_bounds("ring-new-item-row").is_none(),
+        "naming a new ring backs out of the pending item"
+    );
+    assert_eq!(panel.read_with(cx, |panel, _| panel.selected), Some(7));
 }
 
 #[gpui::test]

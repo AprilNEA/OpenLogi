@@ -344,7 +344,16 @@ impl ActionRingPanel {
     }
 
     /// Open the ring bar's name field, ready to type.
+    /// One creation at a time: a new item still waiting for its action is
+    /// backed out of first, as its own cancel button would.
     fn start_naming_ring(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected.is_none() {
+            let (_, layout) = action_ring_editor_state(self.ring.as_deref(), cx);
+            let count = layout.level(&self.folder).map_or(0, <[_]>::len);
+            if count > 0 {
+                self.select(Some(count - 1));
+            }
+        }
         self.naming_ring = true;
         if let Some(input) = &self.ring_name_input {
             input.update(cx, |input, cx| input.focus(window, cx));
