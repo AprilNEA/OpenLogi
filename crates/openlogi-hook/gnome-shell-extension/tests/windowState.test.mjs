@@ -578,3 +578,57 @@ test('tracker save phases retry failed writes and refuse saves after disable', (
     assert.equal(harness.timers.size, 0);
     assert.equal(harness.writes.length, 1);
 });
+
+test('poll retries a failed save without moving the window', () => {
+    const main = makeWindow({mapped: true});
+    const harness = makeHarness([main], null);
+    harness.tracker.enable(harness.display);
+
+    main.setFrame({x: 160, y: 180, width: 1200, height: 780});
+    main.emit('position-changed');
+    assert.equal(harness.tracker.savePhase, SavePhase.SAVE_SCHEDULED);
+
+    harness.setWriteResult(false);
+    harness.runTimers(300);
+    assert.equal(harness.tracker.savePhase, SavePhase.RETRY_PENDING);
+    assert.equal(harness.writes.length, 0);
+
+    // Poll while writes still fail stays in RetryPending.
+    harness.runTimers(1000);
+    assert.equal(harness.tracker.savePhase, SavePhase.RETRY_PENDING);
+    assert.equal(harness.writes.length, 0);
+
+    // Restore write access and poll without moving the window.
+    harness.setWriteResult(true);
+    harness.runTimers(1000);
+    assert.equal(harness.tracker.savePhase, SavePhase.CLEAN);
+    assert.equal(harness.writes.length, 1);
+    assert.deepEqual(parseState(harness.writes[0]), {
+        main: {x: 160, y: 180, width: 1200, height: 780},
+    });
+
+    // Subsequent polls stay quiet while Clean.
+    harness.runTimers(1000);
+    assert.equal(harness.tracker.savePhase, SavePhase.CLEAN);
+    assert.equal(harness.writes.length, 1);
+});
+
+test('poll retries a failed save after the window closes', () => {
+    const main = makeWindow({mapped: true});
+    const harness = makeHarness([main], null);
+    harness.tracker.enable(harness.display);
+
+    main.setFrame({x: 200, y: 210, width: 1180, height: 760});
+    harness.setWriteResult(false);
+    main.emit('unmanaged');
+    assert.equal(harness.tracker.savePhase, SavePhase.RETRY_PENDING);
+    assert.equal(harness.writes.length, 0);
+
+    harness.setWriteResult(true);
+    harness.runTimers(1000);
+    assert.equal(harness.tracker.savePhase, SavePhase.CLEAN);
+    assert.equal(harness.writes.length, 1);
+    assert.deepEqual(parseState(harness.writes[0]), {
+        main: {x: 200, y: 210, width: 1180, height: 760},
+    });
+});

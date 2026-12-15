@@ -623,18 +623,26 @@ export class WindowStateTracker {
     }
 
     _poll() {
-        if (!this._main || !isVisible(this._main.lifecycle))
+        if (!this._main || !isVisible(this._main.lifecycle)) {
+            if (this._saveState.phase === SavePhase.RETRY_PENDING)
+                this._transitionSave({type: 'flush'});
             return;
+        }
         const {window, lastFrame} = this._main;
         let frame;
         try {
             frame = window.get_frame_rect();
         } catch {
+            if (this._saveState.phase === SavePhase.RETRY_PENDING)
+                this._transitionSave({type: 'flush'});
             return;
         }
         if (lastFrame && lastFrame.x === frame.x && lastFrame.y === frame.y &&
-            lastFrame.width === frame.width && lastFrame.height === frame.height)
+            lastFrame.width === frame.width && lastFrame.height === frame.height) {
+            if (this._saveState.phase === SavePhase.RETRY_PENDING)
+                this._transitionSave({type: 'flush'});
             return;
+        }
         this._main.lastFrame = {
             x: frame.x,
             y: frame.y,
@@ -644,6 +652,8 @@ export class WindowStateTracker {
         const normal = this._normalFrame(window, frame);
         if (normal)
             this._transitionSave({type: 'flush', main: normal});
+        else if (this._saveState.phase === SavePhase.RETRY_PENDING)
+            this._transitionSave({type: 'flush'});
     }
 
     _onUnmanaged(window) {
