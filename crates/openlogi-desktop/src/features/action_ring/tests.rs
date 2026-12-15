@@ -325,6 +325,11 @@ fn a_typed_shortcut_is_added_to_the_slot(cx: &mut TestAppContext) {
     type_into(cx, "ring-custom-shortcut-input", "");
     click(cx, "ring-commit-own");
     assert!(cx.debug_bounds("ring-custom-shortcut-error").is_none());
+    // Enter follows the same rule as the button.
+    click(cx, "ring-custom-shortcut-input");
+    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("ring-custom-shortcut-error").is_none());
     assert_eq!(
         top_entry(cx).map(|e| e.action().cloned().expect("an action item")),
         Some(shortcut("Ctrl+Shift+P"))

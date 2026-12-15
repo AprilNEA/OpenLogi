@@ -350,7 +350,7 @@ fn section_toggle(
     fold_header(
         format!("{id_prefix}-section-{category:?}"),
         label,
-        count,
+        Some(count),
         open,
         move |window, cx| on_toggle(category, !open, window, cx),
         pal,
@@ -363,7 +363,7 @@ fn section_toggle(
 pub(crate) fn fold_header(
     id: impl Into<gpui::SharedString>,
     label: impl Into<gpui::SharedString>,
-    count: usize,
+    count: Option<usize>,
     open: bool,
     on_toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     pal: Palette,
@@ -406,13 +406,15 @@ pub(crate) fn fold_header(
                         .text_color(pal.text_primary)
                         .child(label),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        .child(format!("{count}")),
-                ),
+                .when_some(count, |row, count| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .text_caption()
+                            .text_color(pal.text_muted)
+                            .child(format!("{count}")),
+                    )
+                }),
         )
         .on_click(move |_, window, cx| on_toggle(window, cx));
     div()

@@ -38,6 +38,16 @@ use crate::ui::action::localized_action_label;
 use crate::ui::components::{Toggle, control_input, toggle_row};
 use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
 
+/// A program the Open kind's placeholder offers as an example, one this OS
+/// has at that path.
+const PATH_EXAMPLE: &str = if cfg!(target_os = "windows") {
+    r"C:\Windows\notepad.exe"
+} else if cfg!(target_os = "macos") {
+    "/Applications/Safari.app"
+} else {
+    "firefox"
+};
+
 /// Stateful Actions Ring editor. Ring configuration itself lives in
 /// [`AppState`]; this entity owns selection and editor input state.
 pub struct ActionRingPanel {
@@ -213,13 +223,21 @@ impl ActionRingPanel {
     /// Commit kind `kind`'s field as the item's one action. A shortcut is
     /// parsed first and says why when it cannot be.
     fn submit_own(&mut self, kind: OwnKind, cx: &mut Context<Self>) {
+        let Some(input) = self.own_input(kind) else {
+            return;
+        };
+        let (_, layout) = action_ring_editor_state(self.ring.as_deref(), cx);
+        let current = self
+            .selected_path()
+            .and_then(|path| layout.item(&path).and_then(ActionRingItem::action).cloned());
+        // Enter follows the commit button: nothing blank or unchanged.
+        if !kind.is_new(&input.read(cx).value(), current.as_ref()) {
+            return;
+        }
         if kind == OwnKind::Shortcut {
             self.submit_shortcut(cx);
             return;
         }
-        let Some(input) = self.own_input(kind) else {
-            return;
-        };
         let value = input.read(cx).value().to_string();
         if let Some(action) = kind.action(&value) {
             self.commit_action(action, cx);
@@ -805,7 +823,9 @@ fn slot_input(
                 panel.label_error = None;
                 cx.notify();
             }
-            (InputEvent::PressEnter { .. }, DraftField::Shortcut) => panel.submit_shortcut(cx),
+            (InputEvent::PressEnter { .. }, DraftField::Shortcut) => {
+                panel.submit_own(OwnKind::Shortcut, cx);
+            }
             (InputEvent::PressEnter { .. }, DraftField::Label) => panel.submit_label(cx),
             _ => {}
         },
@@ -829,7 +849,7 @@ impl Render for ActionRingPanel {
         let application_input = editor_input(
             &mut self.application_input,
             OwnKind::Open,
-            tr!("action_ring.path_hint"),
+            tr!("action_ring.path_hint", example => PATH_EXAMPLE),
             window,
             cx,
         );

@@ -15,7 +15,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::binding::{
-    Action, ActionRingIcon, ActionRingItem, ApplicationTarget, Category, RingAction,
+    Action, ActionRingIcon, ActionRingItem, ApplicationTarget, Category, KeyCombo, RingAction,
 };
 
 use super::action_icons::action_icon_path;
@@ -32,6 +32,8 @@ use crate::ui::theme::{self, Palette, SelectableStyle as _, Typography as _};
 /// Columns of the icon grid: as many 32 px icons as the card's narrowest
 /// width holds, so the grid spans the same width as the fields above it.
 const ICON_COLUMNS: usize = 8;
+/// The own-value commit button's width: room for Add, Save or Replace.
+const COMMIT_MIN_W: f32 = 84.0;
 /// One icon button's side; the grid's spacer cells match it.
 const ICON_CELL: f32 = 32.0;
 
@@ -390,21 +392,44 @@ impl OwnKind {
         }
     }
 
-    /// The action `value` commits as for this kind, or `None` for a blank
-    /// value. A shortcut is parsed by the panel, which reports why one is
-    /// rejected, so it is never built here.
-    pub(super) fn action(self, value: &str) -> Option<Action> {
-        if value.trim().is_empty() {
+    /// What a typed value means for this kind, in the form [`Self::saved`]
+    /// gives, or `None` for a blank one. Text and scripts keep their spaces;
+    /// a shortcut that parses takes its canonical spelling, and one that
+    /// does not stays as typed so committing it reports why.
+    fn normalized(self, typed: &str) -> Option<String> {
+        if typed.trim().is_empty() {
             return None;
         }
+        Some(match self {
+            Self::Shortcut => typed
+                .trim()
+                .parse::<KeyCombo>()
+                .map_or_else(|_| typed.trim().to_owned(), |combo| combo.rendered_label()),
+            Self::Text | Self::AppleScript => typed.to_owned(),
+            Self::Open | Self::Command => typed.trim().to_owned(),
+        })
+    }
+
+    /// Whether `typed` is something to commit: not blank, and not what the
+    /// item already runs. The commit button and Enter both ask this.
+    pub(super) fn is_new(self, typed: &str, current: Option<&Action>) -> bool {
+        self.normalized(typed)
+            .is_some_and(|value| Some(value) != self.saved(current))
+    }
+
+    /// The action `typed` commits as for this kind, or `None` for a blank
+    /// value. A shortcut is parsed by the panel, which reports why one is
+    /// rejected, so it is never built here.
+    pub(super) fn action(self, typed: &str) -> Option<Action> {
+        let value = self.normalized(typed)?;
         match self {
             Self::Shortcut => None,
-            Self::Open => ApplicationTarget::new(value.trim().to_owned(), "")
+            Self::Open => ApplicationTarget::new(value, "")
                 .ok()
                 .map(Action::OpenApplication),
-            Self::Text => Some(Action::TypeText(value.to_owned())),
-            Self::AppleScript => Some(Action::RunAppleScript(value.to_owned())),
-            Self::Command => Some(Action::RunShellCommand(value.trim().to_owned())),
+            Self::Text => Some(Action::TypeText(value)),
+            Self::AppleScript => Some(Action::RunAppleScript(value)),
+            Self::Command => Some(Action::RunShellCommand(value)),
         }
     }
 
@@ -481,7 +506,7 @@ fn more_actions(
             div().ml(px(-8.0)).mr(px(-8.0)).child(fold_header(
                 "ring-more-actions-header",
                 tr!("action_ring.more_actions"),
-                OwnKind::offered().len(),
+                None,
                 open,
                 move |_, cx| {
                     toggle_view.update(cx, |panel, cx| panel.show_more_actions(!open, cx));
@@ -490,21 +515,34 @@ fn more_actions(
             )),
         )
         .when(open, |more| {
-            more.child(kind_switch(kind, view, cx))
-                .child(own_action_editor(
-                    kind,
-                    input,
-                    drafts,
-                    parts.current.is_none(),
-                    current_action,
-                    pal,
-                    cx,
-                ))
+            more.child(kind_switch(
+                kind,
+                current_action.and_then(OwnKind::of),
+                view,
+                pal,
+            ))
+            .child(own_action_editor(
+                kind,
+                input,
+                drafts,
+                parts.current.is_none(),
+                current_action,
+                pal,
+                cx,
+            ))
         })
 }
 
-/// The kinds of own-value action, one segment each.
-fn kind_switch(kind: OwnKind, view: &Entity<ActionRingPanel>, cx: &App) -> ButtonGroup {
+/// The kinds of own-value action, one segment each. The segment showing
+/// takes a quiet fill, so the Action / Appearance tabs above keep the accent
+/// as the card's main switch; the kind the item runs carries a check, even
+/// while another kind shows.
+fn kind_switch(
+    kind: OwnKind,
+    runs: Option<OwnKind>,
+    view: &Entity<ActionRingPanel>,
+    pal: Palette,
+) -> ButtonGroup {
     ButtonGroup::new("ring-own-kind")
         .outline()
         .w_full()
@@ -515,8 +553,19 @@ fn kind_switch(kind: OwnKind, view: &Entity<ActionRingPanel>, cx: &App) -> Butto
                 .debug_selector(move || id.into())
                 .flex_1()
                 .label(candidate.label())
+                .when(runs == Some(candidate), |segment| {
+                    segment.icon(
+                        Icon::new(IconName::Check)
+                            .size_3()
+                            .text_color(theme::accent()),
+                    )
+                })
                 .selected(kind == candidate)
-                .selected_segment(kind == candidate, cx)
+                .when(kind == candidate, |segment| {
+                    segment
+                        .bg(theme::accent_tint())
+                        .text_color(pal.text_primary)
+                })
                 .on_click(move |_, window, cx| {
                     view.update(cx, |panel, cx| panel.pick_own_kind(candidate, window, cx));
                 })
@@ -823,13 +872,8 @@ fn own_action_editor(
     let commit_view = drafts.view.clone();
     let recording = drafts.recording;
     let saved = kind.saved(current);
-    let typed = input.read(cx).value();
-    let typed = if kind == OwnKind::Text {
-        typed.as_ref()
-    } else {
-        typed.trim()
-    };
-    let ready = !typed.is_empty() && saved.as_deref() != Some(typed);
+    let replacing = current.is_some() && saved.is_none();
+    let ready = kind.is_new(&input.read(cx).value(), current);
     let commit = if adding {
         tr!("common.add")
     } else if saved.is_some() {
@@ -861,6 +905,9 @@ fn own_action_editor(
                 })
                 .child(
                     commit_button("ring-commit-own", commit)
+                        // As wide as its longest label, so the field keeps
+                        // its width as the label changes.
+                        .min_w(px(COMMIT_MIN_W))
                         .debug_selector(|| "ring-commit-own".into())
                         .disabled(!ready)
                         .on_click(move |_, _, cx| {
@@ -882,29 +929,28 @@ fn own_action_editor(
             |editor, error| editor.child(error_caption("ring-custom-shortcut-error", error, pal)),
         )
         .child(
+            // What the kind does, and what committing it would replace: an
+            // item runs one action, which the Replace button also says.
             h_flex()
-                .items_center()
-                .gap_1()
+                .flex_wrap()
+                .gap_x_1()
+                .debug_selector(move || {
+                    if replacing { "ring-own-replaces" } else { "ring-own-hint" }.into()
+                })
                 .text_caption()
                 .text_color(pal.text_muted)
-                .when(saved.is_some(), |caption| {
+                .child(kind.hint())
+                // Whole, never broken inside the action's name, and a shade
+                // stronger: it is what committing changes.
+                .when_some(replaced, |caption, name| {
                     caption.child(
-                        Icon::new(IconName::Check)
-                            .size_3()
-                            .text_color(theme::accent()),
+                        div()
+                            .whitespace_nowrap()
+                            .text_color(pal.text_primary)
+                            .child(tr!("action_ring.replaces", name => name)),
                     )
-                })
-                .child(kind.hint()),
+                }),
         )
-        .when_some(replaced, |editor, name| {
-            editor.child(
-                div()
-                    .debug_selector(|| "ring-own-replaces".into())
-                    .text_caption()
-                    .text_color(pal.text_muted)
-                    .child(tr!("action_ring.replaces", name => name)),
-            )
-        })
 }
 
 /// Record the next key press into the shortcut field, or stop recording.
@@ -978,6 +1024,37 @@ mod tests {
             assert_eq!(OwnKind::of(&action), Some(kind));
             assert_eq!(kind.saved(Some(&action)).as_deref(), Some(value));
         }
+    }
+
+    #[test]
+    fn only_a_new_value_is_something_to_commit() {
+        let text = Action::TypeText("hi".to_owned());
+        assert!(!OwnKind::Text.is_new("hi", Some(&text)), "unchanged");
+        assert!(!OwnKind::Text.is_new("   ", None), "blank");
+        assert!(
+            OwnKind::Text.is_new("hi ", Some(&text)),
+            "text keeps its spaces"
+        );
+        let command = Action::RunShellCommand("ls".to_owned());
+        assert!(
+            !OwnKind::Command.is_new(" ls ", Some(&command)),
+            "commands trim"
+        );
+        assert!(
+            OwnKind::Command.is_new("ls", Some(&text)),
+            "another kind replaces"
+        );
+
+        let combo: KeyCombo = "Ctrl+K".parse().expect("a valid chord");
+        let shortcut = Action::CustomShortcut(combo.into());
+        assert!(
+            !OwnKind::Shortcut.is_new("ctrl+k", Some(&shortcut)),
+            "a shortcut compares as a chord, not as text"
+        );
+        assert!(
+            OwnKind::Shortcut.is_new("not a chord", Some(&shortcut)),
+            "an unparsable one is committed so the panel can say why"
+        );
     }
 
     #[test]
