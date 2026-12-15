@@ -250,9 +250,7 @@ impl BrowseScope {
     /// opened from is still on screen, showing the same device.
     fn is_current(&self, cx: &App) -> bool {
         self.editor.upgrade().is_some()
-            && AppState::try_read(cx)
-                .and_then(AppState::current_record)
-                .is_some_and(|record| record.device_key() == self.device)
+            && AppState::try_read(cx).is_some_and(|state| state.is_current_device(&self.device))
     }
 }
 

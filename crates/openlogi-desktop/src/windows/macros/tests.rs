@@ -605,6 +605,59 @@ fn every_control_is_reachable_at_125_percent_in_the_minimum_window(cx: &mut Test
     assert_eq!(library(visual).len(), 69);
 }
 
+/// The lines "Used by" shows for a saved macro.
+fn use_texts(cx: &mut TestAppContext, name: &str) -> Vec<String> {
+    cx.update(|cx| {
+        let state = AppState::try_read(cx).unwrap();
+        state
+            .macro_uses(name)
+            .iter()
+            .map(|row| use_text(state, row).to_string())
+            .collect()
+    })
+}
+
+/// "Used by" calls an application what its profile tab does: the alias's
+/// name, or for an executable its name without path or extension.
+#[gpui::test]
+fn macro_uses_name_applications_as_the_profile_tabs_do(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    std::fs::write(
+        &path,
+        "schema_version = 9\n[apps.editor]\nname = \"Studio\"\nwindows = \"editor-id\"\n",
+    )
+    .unwrap();
+    let mut config = Config::load_from_path(&path).unwrap();
+    config
+        .save_macro(None, "Greet", "tap H".parse().unwrap())
+        .unwrap();
+    for app in ["app:editor", r"c:\tools\sharex.exe"] {
+        config.set_per_app_binding(
+            DEVICE,
+            app,
+            ButtonId::Back,
+            Some(Action::SavedMacro("Greet".into())),
+        );
+    }
+    install_state(cx, config, false);
+
+    let texts = use_texts(cx, "Greet");
+    assert_eq!(texts.len(), 2);
+    assert!(
+        texts.iter().any(|text| text.contains("Studio")),
+        "{texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("sharex") && !text.contains(".exe")),
+        "{texts:?}"
+    );
+}
+
 /// "Used by" names a control in the interface language, not in English.
 #[gpui::test]
 fn macro_uses_localize_control_names(cx: &mut TestAppContext) {
@@ -621,10 +674,9 @@ fn macro_uses_localize_control_names(cx: &mut TestAppContext) {
         Some(Action::SavedMacro("Greet".into())),
     );
     install_state(cx, config, false);
-    let rows = cx.update(|cx| AppState::try_read(cx).unwrap().macro_uses("Greet"));
-    assert_eq!(rows.len(), 2);
-    for row in &rows {
-        let text = use_text(row).to_string();
+    let texts = use_texts(cx, "Greet");
+    assert_eq!(texts.len(), 2);
+    for text in &texts {
         assert!(text.contains(&german), "{text}");
         assert!(!text.contains(&english), "{text}");
     }

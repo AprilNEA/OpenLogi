@@ -29,6 +29,7 @@ use gpui_kit::component::{
 use openlogi_core::config::{Config, MacroLibraryError, MacroUseControl};
 
 use crate::features::binding_editor::MacroEditor;
+use crate::features::profiles::profile_name;
 use crate::state::{AppState, MacroCommitError, MacroUseRow};
 use crate::ui::components::{MenuRow, control_button, control_input};
 use crate::ui::theme::{self, Palette, Typography as _};
@@ -339,7 +340,7 @@ fn library_error_text(error: &MacroLibraryError) -> SharedString {
 
 /// One line saying where a macro is bound: the device, the application
 /// profile when there is one, and the control.
-fn use_text(row: &MacroUseRow) -> SharedString {
+fn use_text(state: &AppState, row: &MacroUseRow) -> SharedString {
     let control: SharedString = match &row.usage.control {
         MacroUseControl::Button(button) => tr!(button.translation_key()),
         MacroUseControl::GShift(button) => {
@@ -357,7 +358,7 @@ fn use_text(row: &MacroUseRow) -> SharedString {
             "macros.use_in_app",
             device => device.to_string(),
             control => control.to_string(),
-            app => app_name(app)
+            app => profile_name(state, app)
         ),
         None => tr!(
             "macros.use_on_device",
@@ -365,17 +366,6 @@ fn use_text(row: &MacroUseRow) -> SharedString {
             control => control.to_string()
         ),
     }
-}
-
-/// A short name for an application profile key: an alias as written, or the
-/// file name of an executable path.
-fn app_name(app: &str) -> String {
-    let app = app.strip_prefix("app:").unwrap_or(app);
-    app.rsplit(['\\', '/'])
-        .next()
-        .filter(|name| !name.is_empty())
-        .unwrap_or(app)
-        .to_string()
 }
 
 impl Render for MacrosView {
@@ -491,10 +481,15 @@ impl MacrosView {
     /// The macro being written or edited: its name, its text and where it is
     /// bound, above a footer that stays in view with Save and Delete.
     fn detail(&self, pal: Palette, cx: &Context<Self>) -> impl IntoElement {
-        let uses = self
-            .mode
-            .saved()
-            .map(|name| AppState::try_read(cx).map_or_default(|state| state.macro_uses(name)));
+        let uses: Option<Vec<SharedString>> = self.mode.saved().map(|name| {
+            AppState::try_read(cx).map_or_default(|state| {
+                state
+                    .macro_uses(name)
+                    .iter()
+                    .map(|row| use_text(state, row))
+                    .collect()
+            })
+        });
         let in_use = uses.as_ref().map_or(0, Vec::len);
         v_flex()
             .flex_1()
@@ -612,8 +607,8 @@ impl MacrosView {
     }
 }
 
-/// Where the selected macro is bound.
-fn used_by(uses: &[MacroUseRow], pal: Palette) -> impl IntoElement {
+/// Where the selected macro is bound, one line per use.
+fn used_by(uses: &[SharedString], pal: Palette) -> impl IntoElement {
     v_flex()
         .gap_1()
         .pt_2()
@@ -632,10 +627,10 @@ fn used_by(uses: &[MacroUseRow], pal: Palette) -> impl IntoElement {
                     .child(tr!("macros.unused")),
             )
         })
-        .children(uses.iter().enumerate().map(|(index, row)| {
+        .children(uses.iter().enumerate().map(|(index, text)| {
             div()
                 .debug_selector(move || format!("macros-use-{index}"))
                 .text_body()
-                .child(use_text(row))
+                .child(text.clone())
         }))
 }
