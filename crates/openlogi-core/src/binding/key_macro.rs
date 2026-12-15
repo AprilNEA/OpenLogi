@@ -70,6 +70,19 @@ impl FromStr for MacroKey {
     }
 }
 
+impl MacroKey {
+    /// Whether this key cannot be pressed while `held` is down: it is the
+    /// same key, or a chord of the same ordinary key under other modifiers.
+    /// That key is already down, so pressing it again would post nothing.
+    /// Modifiers may overlap: `tap Ctrl+A` inside `down Ctrl` is fine.
+    fn is_blocked_by(&self, held: &Self) -> bool {
+        match (self, held) {
+            (Self::Chord(new), Self::Chord(held)) => new.key() == held.key(),
+            _ => self == held,
+        }
+    }
+}
+
 impl fmt::Display for MacroKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -179,14 +192,22 @@ impl KeyMacro {
     /// line; keys that overlap become separate `down` and `up` lines. Every
     /// line carries the timing that was recorded, so the text plays back what
     /// was pressed and can then be tidied by hand. The time before the first
-    /// press is dropped, a repeated press of a key already down (keyboard
-    /// auto-repeat) is ignored, and a key still down when the recording ends
-    /// is released at its last edge.
+    /// press is dropped, and a repeated press of a key already down (keyboard
+    /// auto-repeat) is ignored. A key still down is released at `end`, when
+    /// the recording stopped, on the same clock as the edges. A pause or hold
+    /// longer than one step may name is split across `wait` lines.
     ///
     /// Returns an empty string for a recording with no usable press.
     #[must_use]
-    pub fn text_from_recording(edges: &[RecordedEdge]) -> String {
-        recording::to_text(edges)
+    pub fn text_from_recording(edges: &[RecordedEdge], end: Duration) -> String {
+        recording::to_text(edges, Some(end))
+    }
+
+    /// [`Self::text_from_recording`] for a recording still running: a key
+    /// that is still down stays a `down` line with no release.
+    #[must_use]
+    pub fn text_from_unfinished_recording(edges: &[RecordedEdge]) -> String {
+        recording::to_text(edges, None)
     }
 }
 
@@ -588,8 +609,8 @@ mod parse {
                 "tap" => {
                     let (token, key, rest) = key(command, "tap", rest)?;
                     let options = options(rest, TAP)?;
-                    if held.contains(&key) {
-                        return Err(token.error(MacroErrorKind::AlreadyHeld(key.to_string())));
+                    if let Some(held) = held.iter().find(|held| key.is_blocked_by(held)) {
+                        return Err(token.error(MacroErrorKind::AlreadyHeld(held.to_string())));
                     }
                     let tap_hold = options.hold.unwrap_or(default_hold);
                     let repeat = options.repeat.unwrap_or(1);
@@ -608,8 +629,8 @@ mod parse {
                 "down" => {
                     let (token, key, rest) = key(command, "down", rest)?;
                     let options = options(rest, DOWN)?;
-                    if held.contains(&key) {
-                        return Err(token.error(MacroErrorKind::AlreadyHeld(key.to_string())));
+                    if let Some(held) = held.iter().find(|held| key.is_blocked_by(held)) {
+                        return Err(token.error(MacroErrorKind::AlreadyHeld(held.to_string())));
                     }
                     count(1)?;
                     held.push(key.clone());
@@ -741,17 +762,18 @@ mod recording {
 
     use super::{KeyEdge, MAX_STEP_DURATION, MacroKey, RecordedEdge};
 
-    /// Whole milliseconds, rounded to nearest and capped at what the syntax
-    /// accepts for one duration.
+    /// The longest duration the syntax accepts in one place.
+    const MAX_STEP_MILLIS: u128 = MAX_STEP_DURATION.as_millis();
+
+    /// Whole milliseconds, rounded to nearest.
     fn millis(duration: Duration) -> u128 {
-        let rounded = (duration.as_micros() + 500) / 1000;
-        rounded.min(MAX_STEP_DURATION.as_millis())
+        (duration.as_micros() + 500) / 1000
     }
 
     /// `edges` in time order with the edges a macro cannot express removed:
     /// a press of a key already down, a release of a key that is not down.
-    /// Keys still down at the end get a release at the last edge's time.
-    fn balanced(edges: &[RecordedEdge]) -> Vec<RecordedEdge> {
+    /// Keys still down get a release at `end`, or none while there is no end.
+    fn balanced(edges: &[RecordedEdge], end: Option<Duration>) -> Vec<RecordedEdge> {
         let mut ordered: Vec<&RecordedEdge> = edges.iter().collect();
         ordered.sort_by_key(|edge| edge.at);
         let mut held: Vec<MacroKey> = Vec::new();
@@ -767,7 +789,8 @@ mod recording {
             }
             kept.push(edge.clone());
         }
-        if let Some(end) = kept.last().map(|edge| edge.at) {
+        if let (Some(end), Some(last)) = (end, kept.last().map(|edge| edge.at)) {
+            let end = end.max(last);
             for key in held.into_iter().rev() {
                 kept.push(RecordedEdge {
                     at: end,
@@ -779,17 +802,19 @@ mod recording {
         kept
     }
 
-    pub(super) fn to_text(edges: &[RecordedEdge]) -> String {
-        let edges = balanced(edges);
+    pub(super) fn to_text(edges: &[RecordedEdge], end: Option<Duration>) -> String {
+        let edges = balanced(edges, end);
         let mut text = String::new();
         let mut index = 0;
         while let Some(edge) = edges.get(index) {
-            // A press whose own release is the very next edge is a tap.
-            let release = edges
+            // A press whose own release is the very next edge is a tap, unless
+            // the hold is longer than one `hold=` can say.
+            let tap = edges
                 .get(index + 1)
-                .filter(|next| edge.edge == KeyEdge::Down && next.key == edge.key);
-            let (line, end, consumed) = if let Some(release) = release {
-                let hold = millis(release.at.saturating_sub(edge.at)).max(1);
+                .filter(|next| edge.edge == KeyEdge::Down && next.key == edge.key)
+                .map(|release| (release, millis(release.at.saturating_sub(edge.at)).max(1)))
+                .filter(|(_, hold)| *hold <= MAX_STEP_MILLIS);
+            let (line, end, consumed) = if let Some((release, hold)) = tap {
                 (format!("tap {} hold={hold}", edge.key), release.at, 2)
             } else {
                 let command = match edge.edge {
@@ -802,10 +827,20 @@ mod recording {
             text.push_str(&line);
             // The gap to the next step is always written, zero included: an
             // unwritten delay would play back as the default instead.
+            // What one `delay=` cannot hold goes on in `wait` lines.
+            let mut rest = 0;
             if let Some(next) = edges.get(index) {
-                let _ = write!(text, " delay={}", millis(next.at.saturating_sub(end)));
+                let gap = millis(next.at.saturating_sub(end));
+                let delay = gap.min(MAX_STEP_MILLIS);
+                let _ = write!(text, " delay={delay}");
+                rest = gap - delay;
             }
             text.push('\n');
+            while rest > 0 {
+                let wait = rest.min(MAX_STEP_MILLIS);
+                let _ = writeln!(text, "wait {wait}");
+                rest -= wait;
+            }
         }
         text
     }
@@ -855,6 +890,11 @@ mod tests {
 
     fn up(at: u64, key: &str) -> (u64, String, KeyEdge) {
         (at, key.to_string(), KeyEdge::Up)
+    }
+
+    /// The text of a recording that stopped at its last edge.
+    fn text_of(edges: &[RecordedEdge]) -> String {
+        KeyMacro::text_from_recording(edges, Duration::ZERO)
     }
 
     fn duration_ms(source: &str) -> u128 {
@@ -1168,7 +1208,7 @@ tap Up x4
     #[test]
     fn a_recording_of_separate_presses_becomes_taps_with_their_timings() {
         use KeyEdge::{Down, Up};
-        let text = KeyMacro::text_from_recording(&[
+        let text = text_of(&[
             // The clock's starting point is arbitrary: only gaps are kept.
             recorded(5_000_000, "4", Down),
             recorded(5_041_400, "4", Up),
@@ -1186,7 +1226,7 @@ tap Up x4
     #[test]
     fn overlapping_keys_are_recorded_as_down_and_up() {
         use KeyEdge::{Down, Up};
-        let text = KeyMacro::text_from_recording(&[
+        let text = text_of(&[
             recorded(0, "Shift", Down),
             recorded(20_000, "A", Down),
             recorded(60_000, "A", Up),
@@ -1203,7 +1243,7 @@ tap Up x4
     #[test]
     fn a_recording_drops_auto_repeat_and_stray_releases_and_releases_what_is_left() {
         use KeyEdge::{Down, Up};
-        let text = KeyMacro::text_from_recording(&[
+        let text = text_of(&[
             recorded(0, "B", Up),
             recorded(10_000, "A", Down),
             recorded(510_000, "A", Down),
@@ -1212,20 +1252,62 @@ tap Up x4
             recorded(700_000, "Ctrl", Down),
         ]);
         assert_eq!(text, "tap A hold=590 delay=100\ntap Ctrl hold=1\n");
-        assert_eq!(KeyMacro::text_from_recording(&[]), "");
-        assert_eq!(KeyMacro::text_from_recording(&[recorded(0, "A", Up)]), "");
+        assert_eq!(text_of(&[]), "");
+        assert_eq!(text_of(&[recorded(0, "A", Up)]), "");
     }
 
     #[test]
-    fn a_recording_is_sorted_and_long_gaps_are_capped_to_what_the_syntax_takes() {
+    fn a_key_still_down_is_released_when_the_recording_stops_and_not_before() {
+        let edges = [recorded(1_000_000, "A", KeyEdge::Down)];
+        assert_eq!(KeyMacro::text_from_unfinished_recording(&edges), "down A\n");
+        assert_eq!(
+            KeyMacro::text_from_recording(&edges, Duration::from_secs(3)),
+            "tap A hold=2000\n"
+        );
+    }
+
+    #[test]
+    fn a_recording_is_sorted_and_long_gaps_and_holds_are_split() {
         use KeyEdge::{Down, Up};
-        let text = KeyMacro::text_from_recording(&[
-            recorded(90_000_000, "B", Down),
+        let text = text_of(&[
+            recorded(150_000_000, "B", Down),
             recorded(30_000, "A", Up),
             recorded(0, "A", Down),
-            recorded(90_030_000, "B", Up),
+            recorded(220_000_000, "B", Up),
         ]);
-        assert_eq!(text, "tap A hold=30 delay=60000\ntap B hold=30\n");
+        assert_eq!(
+            text,
+            "tap A hold=30 delay=60000\nwait 60000\nwait 29970\n\
+             down B delay=60000\nwait 10000\nup B\n"
+        );
+        assert_eq!(
+            rows(&text),
+            [
+                down(0, "A"),
+                up(30, "A"),
+                down(150_000, "B"),
+                up(220_000, "B")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_key_already_down_cannot_be_pressed_again_under_other_modifiers() {
+        for source in [
+            "down A\ntap Ctrl+A",
+            "down A\ndown Ctrl+A",
+            "down Ctrl+A\ntap A",
+        ] {
+            assert_matches!(
+                error(source).kind,
+                MacroErrorKind::AlreadyHeld(_),
+                "{source}"
+            );
+        }
+        // Sharing a modifier is what `down Ctrl` is for.
+        parse("down Ctrl\ntap Ctrl+A\ntap A");
+        parse("down Ctrl+A\ntap Ctrl+B");
+        parse("down A\nup A\ntap Ctrl+A");
     }
 
     /// The property that makes "one format" true: text written from a
@@ -1243,7 +1325,7 @@ tap Up x4
             recorded(1_230_000, "Shift", Up),
             recorded(1_260_000, "Left", Up),
         ];
-        let text = KeyMacro::text_from_recording(&recording);
+        let text = text_of(&recording);
         let timeline: Vec<_> = parse(&text)
             .timeline()
             .edges()

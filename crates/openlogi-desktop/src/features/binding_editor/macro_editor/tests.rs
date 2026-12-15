@@ -24,6 +24,16 @@ fn recorded_taps_become_macro_text_that_parses() {
     assert_eq!(recorder.skipped(), 0);
 }
 
+/// Stopping while a key is down keeps the time it was really held; until
+/// then the key shows as a `down` line.
+#[test]
+fn a_key_held_when_recording_stops_keeps_its_hold() {
+    let mut recorder = Recorder::new(Modifiers::default());
+    recorder.key("a", KeyEdge::Down, ms(500));
+    assert_eq!(recorder.text(), "down A\n");
+    assert_eq!(recorder.finished_text(ms(2500)), "tap A hold=2000\n");
+}
+
 #[test]
 fn modifier_changes_are_recorded_as_held_keys() {
     let mut recorder = Recorder::new(Modifiers::default());

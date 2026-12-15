@@ -148,9 +148,16 @@ impl Recorder {
         }
     }
 
-    /// The recording as macro text; empty when no usable key was pressed.
+    /// The recording so far as macro text; empty when no usable key was
+    /// pressed. A key still held is a `down` line with no release.
     pub(super) fn text(&self) -> String {
-        KeyMacro::text_from_recording(&self.edges)
+        KeyMacro::text_from_unfinished_recording(&self.edges)
+    }
+
+    /// The recording as macro text once it stopped at `end`, which is when a
+    /// key still held is released.
+    pub(super) fn finished_text(&self, end: Duration) -> String {
+        KeyMacro::text_from_recording(&self.edges, end)
     }
 
     /// How many pressed keys the macro syntax could not name.
@@ -373,7 +380,7 @@ impl MacroEditor {
         let EditorMode::Recording(capture) = &self.mode else {
             return;
         };
-        let text = capture.recorder.text();
+        let text = capture.recorder.finished_text(capture.started.elapsed());
         let skipped = capture.recorder.skipped();
         if !text.is_empty() {
             self.set_text(&text, window, cx);
