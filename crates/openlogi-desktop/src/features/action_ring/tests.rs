@@ -131,6 +131,30 @@ fn the_items_come_after_the_rings_own_settings(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_icon_grid_spans_the_fields_edge_to_edge(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (_, cx) = draw_device_panel(cx);
+    look(cx);
+    let name = cx.debug_bounds("ring-slot-name-input").expect("name field");
+    let first = cx.debug_bounds("ring-default-icon").expect("first icon");
+    // The default icon leads, so the seventh custom one ends the first row.
+    let last = cx
+        .debug_bounds("ring-custom-icon-6")
+        .expect("last icon of the row");
+    assert_eq!(
+        first.left(),
+        name.left(),
+        "the first column starts on the field edge"
+    );
+    assert_eq!(
+        last.right(),
+        name.right(),
+        "the last column ends on the field edge"
+    );
+    assert_eq!(first.top(), last.top(), "both sit on the first row");
+}
+
+#[gpui::test]
 fn a_rows_caption_selects_its_item(cx: &mut TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (panel, cx) = draw_device_panel(cx);

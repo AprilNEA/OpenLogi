@@ -31,7 +31,9 @@ use crate::ui::theme::{self, Palette, SelectableStyle as _, Typography as _};
 
 /// Columns of the icon grid: as many 32 px icons as the card's narrowest
 /// width holds, so the grid spans the same width as the fields above it.
-const ICON_COLUMNS: u16 = 8;
+const ICON_COLUMNS: usize = 8;
+/// One icon button's side; the grid's spacer cells match it.
+const ICON_CELL: f32 = 32.0;
 
 /// Which half of an action item's editor shows: what it runs, or how the
 /// ring draws it. A folder runs nothing and a new item has no look yet, so
@@ -473,40 +475,49 @@ fn icon_editor(
         current.is_none(),
         pal,
     )
+    .debug_selector(|| "ring-default-icon".into())
     .on_click(move |_, _, cx| commit_icon(&default_view, None, cx));
     let view = view.clone();
+    let cells: Vec<gpui::AnyElement> = std::iter::once(default.into_any_element())
+        .chain(
+            ActionRingIcon::ALL
+                .into_iter()
+                .enumerate()
+                .map(move |(index, icon)| {
+                    let view = view.clone();
+                    icon_button(
+                        ("ring-custom-icon", index),
+                        icon.asset_path(),
+                        rust_i18n::t!(icon.translation_key()),
+                        current == Some(icon),
+                        pal,
+                    )
+                    .debug_selector(move || format!("ring-custom-icon-{index}"))
+                    .on_click(move |_, _, cx| commit_icon(&view, Some(icon), cx))
+                    .into_any_element()
+                }),
+        )
+        .collect();
+
+    // Rows spread edge to edge, so the first and last columns sit on the
+    // fields' edges; a short last row is filled out with empty cells to
+    // keep its icons in their columns.
+    let mut cells = cells.into_iter().peekable();
+    let mut rows = Vec::new();
+    while cells.peek().is_some() {
+        let mut row: Vec<gpui::AnyElement> = cells.by_ref().take(ICON_COLUMNS).collect();
+        while row.len() < ICON_COLUMNS {
+            row.push(div().size(px(ICON_CELL)).flex_none().into_any_element());
+        }
+        rows.push(h_flex().justify_between().children(row));
+    }
 
     field(tr!("action_ring.icon"), false, pal).child(
-        div()
+        v_flex()
             .debug_selector(|| "ring-icon-grid".into())
-            .grid()
-            .grid_cols(ICON_COLUMNS)
-            .gap_y_1()
-            .child(icon_cell(default))
-            .children(
-                ActionRingIcon::ALL
-                    .into_iter()
-                    .enumerate()
-                    .map(move |(index, icon)| {
-                        let view = view.clone();
-                        icon_cell(
-                            icon_button(
-                                ("ring-custom-icon", index),
-                                icon.asset_path(),
-                                rust_i18n::t!(icon.translation_key()),
-                                current == Some(icon),
-                                pal,
-                            )
-                            .on_click(move |_, _, cx| commit_icon(&view, Some(icon), cx)),
-                        )
-                    }),
-            ),
+            .gap_1()
+            .children(rows),
     )
-}
-
-/// One grid cell, its icon centred in the column.
-fn icon_cell(button: Button) -> impl IntoElement {
-    h_flex().justify_center().child(button)
 }
 
 /// A picture of the user's own (SVG, PNG or JPEG) drawn in place of the
@@ -575,17 +586,20 @@ fn icon_button(
     pal: Palette,
 ) -> Button {
     Button::new(id)
-        .size(px(32.0))
-        .rounded(px(16.0))
+        .size(px(ICON_CELL))
+        .rounded(px(ICON_CELL / 2.0))
         .selected(selected)
         // Only the chosen icon is outlined, so the grid reads as a palette
         // with one pick rather than a wall of buttons.
-        .when(!selected, |button| button.ghost())
-        .when(selected, |button| {
-            button
-                .border_1()
-                .border_color(theme::accent())
-                .bg(theme::accent_tint())
+        .map(|button| {
+            if selected {
+                button
+                    .border_1()
+                    .border_color(theme::accent())
+                    .bg(theme::accent_tint())
+            } else {
+                button.ghost()
+            }
         })
         .icon(Icon::empty().path(path).text_color(if selected {
             pal.text_primary

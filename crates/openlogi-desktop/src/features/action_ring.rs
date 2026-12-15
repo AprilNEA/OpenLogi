@@ -344,6 +344,21 @@ impl ActionRingPanel {
     }
 
     /// Open the ring bar's name field, ready to type.
+    /// Where the editor is: the ring, then each folder down to the one
+    /// showing.
+    fn crumbs(&self, layout: &ActionRingLayout) -> Vec<SharedString> {
+        std::iter::once(
+            self.ring
+                .clone()
+                .map_or_else(|| tr!("action_ring.main_ring"), SharedString::from),
+        )
+        .chain(
+            (1..=self.folder.len())
+                .filter_map(|depth| layout.item(&self.folder[..depth]).map(entry_caption)),
+        )
+        .collect()
+    }
+
     /// One creation at a time: a new item still waiting for its action is
     /// backed out of first, as its own cancel button would.
     fn start_naming_ring(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -696,15 +711,7 @@ impl Render for ActionRingPanel {
         let image_input = image_field(&mut self.image_input, window, cx);
         let level = layout.level(&self.folder).unwrap_or_default();
         let entry = self.selected.and_then(|index| level.get(index));
-        // The name field previews the name a blank field falls back to.
-        let label_placeholder = entry.map_or_else(
-            || tr!("action_ring.slot_name"),
-            |entry| match entry.action() {
-                Some(action) => localized_action_label(action),
-                None => tr!("action_ring.folder"),
-            },
-        );
-        let (shortcut_input, label_input) = self.slot_drafts(label_placeholder, window, cx);
+        let (shortcut_input, label_input) = self.slot_drafts(label_placeholder(entry), window, cx);
         self.seed_slot_drafts(entry, &shortcut_input, &label_input, window, cx);
         let power_user = self.power_user_inputs(window, cx);
         let search_input = search_field(&mut self.action_search_input, window, cx);
@@ -725,17 +732,7 @@ impl Render for ActionRingPanel {
             count: level.len(),
             folder_depth: self.folder.len(),
         };
-        // The ring, then each folder down to the one showing.
-        let crumbs: Vec<SharedString> = std::iter::once(
-            self.ring
-                .clone()
-                .map_or_else(|| tr!("action_ring.main_ring"), SharedString::from),
-        )
-        .chain(
-            (1..=self.folder.len())
-                .filter_map(|depth| layout.item(&self.folder[..depth]).map(entry_caption)),
-        )
-        .collect();
+        let crumbs = self.crumbs(&layout);
         let preview = PreviewGeometry::new(ring.size, level.len());
 
         v_flex()
@@ -744,21 +741,7 @@ impl Render for ActionRingPanel {
             .tab_group()
             .track_focus(&self.focus_handle)
             .child(panel_header(pal))
-            // On/off, size and haptics hold for every ring of the device, so
-            // they sit together above the chips that pick a ring.
-            .child(
-                v_flex()
-                    .debug_selector(|| "ring-shared-settings".into())
-                    .gap_3()
-                    .pb_4()
-                    .border_b_1()
-                    .border_color(pal.border)
-                    .child(enabled_row(ring.enabled, pal))
-                    .child(ring_size_row(ring.size, pal, cx))
-                    .when(haptics_supported, |settings| {
-                        settings.child(haptics_row(&ring, pal))
-                    }),
-            )
+            .child(shared_settings(&ring, haptics_supported, pal, cx))
             .child(ring_bar(
                 &ring,
                 self.ring.as_deref(),
@@ -842,6 +825,38 @@ fn panel_header(pal: Palette) -> impl IntoElement {
                 .text_color(pal.text_muted)
                 .child(tr!("action_ring.action_ring_description")),
         )
+}
+
+/// The name field's placeholder: the name a blank field falls back to.
+fn label_placeholder(entry: Option<&ActionRingItem>) -> SharedString {
+    entry.map_or_else(
+        || tr!("action_ring.slot_name"),
+        |entry| match entry.action() {
+            Some(action) => localized_action_label(action),
+            None => tr!("action_ring.folder"),
+        },
+    )
+}
+
+/// On/off, size and haptics hold for every ring of the device, so they sit
+/// together above the chips that pick a ring.
+fn shared_settings(
+    ring: &ActionRingConfig,
+    haptics_supported: bool,
+    pal: Palette,
+    cx: &App,
+) -> impl IntoElement {
+    v_flex()
+        .debug_selector(|| "ring-shared-settings".into())
+        .gap_3()
+        .pb_4()
+        .border_b_1()
+        .border_color(pal.border)
+        .child(enabled_row(ring.enabled, pal))
+        .child(ring_size_row(ring.size, pal, cx))
+        .when(haptics_supported, |settings| {
+            settings.child(haptics_row(ring, pal))
+        })
 }
 
 /// The switch for every ring of the device, first of the page's settings;
