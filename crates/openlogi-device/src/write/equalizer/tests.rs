@@ -34,7 +34,7 @@ fn decodes_the_bands_a_g522_reads_back() {
 }
 
 #[test]
-fn a_write_encodes_the_selector_and_the_read_back_layout() {
+fn a_write_encodes_the_slot_and_the_read_back_layout() {
     let mut reply = READ_BACK.to_vec();
     reply.resize(60, 0);
     let equalizer = decode(&reply).expect("ten bands");

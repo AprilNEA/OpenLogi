@@ -7,7 +7,13 @@
 //! wider than a HID++ long report, so they travel as very-long (`0x12`)
 //! messages.
 //!
-//! The headset keeps the equalizer itself, so nothing is saved to the config.
+//! G HUB names function 1 `getCustomEQ` and function 3 `getActiveEQ`, so the
+//! leading `00 00 00` addresses the custom equalizer in slot 0, the slot a
+//! G522 reports active (reverse-engineered from G HUB, not a spec).
+//!
+//! The headset keeps the equalizer itself across power cycles, so nothing is
+//! saved to the config. A running G HUB writes its own equalizer back when the
+//! headset reconnects.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,8 +35,9 @@ use crate::channel::route::DeviceRoute;
 const FEATURE_ID: u16 = 0x020d;
 const READ_FUNCTION: u8 = 1;
 const WRITE_FUNCTION: u8 = 2;
-/// The selector both functions take ahead of the bands.
-const SELECTOR: [u8; 3] = [0; 3];
+/// The custom-equalizer slot both functions take ahead of the bands: slot 0,
+/// the active one.
+const CUSTOM_SLOT: [u8; 3] = [0; 3];
 const BAND_LEN: usize = 5;
 /// The headset's gain for 0 dB.
 const GAIN_ZERO: i16 = 120;
@@ -98,7 +105,7 @@ async fn read_at(
         device_index,
         feature_index,
         READ_FUNCTION,
-        &SELECTOR,
+        &CUSTOM_SLOT,
         HidppOperation::ReadEqualizer,
     )
     .await?;
@@ -282,7 +289,7 @@ fn gain_in_range(gain_x20: i16) -> bool {
 /// Function 2's parameters for `equalizer`, or `None` when a band is out of
 /// the headset's range.
 fn encode(equalizer: &Equalizer) -> Option<Vec<u8>> {
-    let mut params = SELECTOR.to_vec();
+    let mut params = CUSTOM_SLOT.to_vec();
     for band in &equalizer.bands {
         if !gain_in_range(band.gain_x20) || band.q_x32 == 0 {
             return None;
