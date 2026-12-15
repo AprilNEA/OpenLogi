@@ -74,12 +74,13 @@ pub use request::PollEventMonitor;
 pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig, PairDevice,
     PairFlowPeer, ReadAutoSleep, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts,
-    ReadEqualizer, ReadFnLock, ReadForceSensing, ReadHeadsetTones, ReadMicGain, ReadMicrophone,
-    ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift, ReloadConfig,
-    RenameEasySwitchHost, RequestAccessibilityPrompt, RetryConnection, SetAutoSleep, SetBacklight,
-    SetDisableKeys, SetDpi, SetEqualizer, SetFnLock, SetForceSensing, SetHeadsetTones, SetLight,
-    SetLightManualPower, SetLighting, SetMicGain, SetMuteLed, SetPointerSpeed, SetReportRate,
-    SetSidetone, SetSmartShift, StartFlowPairing, StartPairing, StopFlowPairing, UnpairDevice,
+    ReadEcoMode, ReadEqualizer, ReadFnLock, ReadForceSensing, ReadHeadsetTones, ReadMicGain,
+    ReadMicrophone, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
+    ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt, RetryConnection, SetAutoSleep,
+    SetBacklight, SetDisableKeys, SetDpi, SetEcoMode, SetEqualizer, SetFnLock, SetForceSensing,
+    SetHeadsetTones, SetLight, SetLightManualPower, SetLighting, SetMicGain, SetMuteLed,
+    SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing, StartPairing,
+    StopFlowPairing, UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -247,6 +248,16 @@ pub enum GuiUpdate {
         /// Which write this answers: [`SetHeadsetTones::write`].
         write: u64,
         /// Whether the tones read back on, or why the write did not land.
+        result: Result<bool, WriteError>,
+    },
+    /// The eco-mode state a headset accepted, or the typed refusal. Answers
+    /// [`SetEcoMode`].
+    EcoModeWritten {
+        /// The headset that was written.
+        key: DeviceKey,
+        /// Which write this answers: [`SetEcoMode::write`].
+        write: u64,
+        /// The accepted state, or why the write did not land.
         result: Result<bool, WriteError>,
     },
     /// What a force-sensing button reports after a press-force write the GUI

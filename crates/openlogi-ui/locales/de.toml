@@ -1072,6 +1072,12 @@ reading_headset_tones = "Reading headset tones…"
 couldnt_read_headset_tones_click_to_retry = "Couldn't read the headset tones. Click to retry."
 device_offline_headset_tones_are_unavailable = "Headset tones are unavailable while the headset is offline."
 headset_tones_unsupported = "This headset does not report switchable tones."
+eco_mode = "Eco mode"
+eco_mode_description = "Logitech G HUB calls this battery protection: it limits charging to spare the battery. The headset restarts when you switch it, and keeps the setting when it turns off."
+reading_eco_mode = "Reading eco mode…"
+couldnt_read_eco_mode_click_to_retry = "Couldn't read eco mode. Click to retry."
+device_offline_eco_mode_is_unavailable = "Eco mode is unavailable while the headset is offline."
+eco_mode_unsupported = "This headset does not report a switchable eco mode."
 
 [tray]
 accessibility_needed = "Bedienungshilfen-Berechtigung erforderlich"

@@ -41,6 +41,7 @@ pub mod gaming_m_keys;
 pub mod gestures2;
 pub mod haptic_feedback;
 pub mod headset_audio_sidetone;
+pub mod headset_battery_saver;
 pub mod headset_lighting;
 pub mod headset_mic_gain;
 pub mod headset_mic_mute;

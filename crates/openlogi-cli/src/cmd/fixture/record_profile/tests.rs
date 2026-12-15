@@ -613,6 +613,19 @@ impl Agent for TestAgent {
         unreachable!("profile capture must never switch the headset tones")
     }
 
+    async fn read_eco_mode(self, _: TarpcContext, _route: DeviceRoute) -> Result<bool, WriteError> {
+        unreachable!("profile capture records no eco mode")
+    }
+
+    async fn set_eco_mode(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _enabled: bool,
+    ) -> Result<bool, WriteError> {
+        unreachable!("profile capture must never switch eco mode")
+    }
+
     async fn read_disable_keys(
         self,
         _: TarpcContext,

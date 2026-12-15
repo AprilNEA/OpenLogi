@@ -20,15 +20,15 @@ use swr_gpui::Query;
 use tokio::sync::mpsc;
 
 use super::ipc::{
-    Command, ReadAutoSleep, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadEqualizer, ReadFnLock,
-    ReadForceSensing, ReadHeadsetTones, ReadMicGain, ReadMicrophone, ReadOnboard, ReadPointerSpeed,
-    ReadReportRate, ReadSidetone, ReadSmartShift,
+    Command, ReadAutoSleep, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadEcoMode,
+    ReadEqualizer, ReadFnLock, ReadForceSensing, ReadHeadsetTones, ReadMicGain, ReadMicrophone,
+    ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
 };
 use crate::state::{
-    AppState, AutoSleepLoad, BacklightLoad, DeviceKey, DpiLoad, EasySwitchLoad, EqualizerLoad,
-    FnLockLoad, ForceSensingLoad, HeadsetTonesLoad, HostRenameRefusal, Load, MicGainLoad,
-    MicrophoneLoad, OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
-    StateEvent,
+    AppState, AutoSleepLoad, BacklightLoad, DeviceKey, DpiLoad, EasySwitchLoad, EcoModeLoad,
+    EqualizerLoad, FnLockLoad, ForceSensingLoad, HeadsetTonesLoad, HostRenameRefusal, Load,
+    MicGainLoad, MicrophoneLoad, OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad,
+    SmartShiftLoad, StateEvent,
 };
 
 const ROOT: &str = "device-read";
@@ -43,6 +43,7 @@ const EQUALIZER: &str = "equalizer";
 const MIC_GAIN: &str = "mic_gain";
 const AUTO_SLEEP: &str = "auto_sleep";
 const HEADSET_TONES: &str = "headset_tones";
+const ECO_MODE: &str = "eco_mode";
 const FORCE_SENSING: &str = "force-sensing";
 const BACKLIGHT: &str = "backlight";
 const EASY_SWITCH: &str = "easy-switch";
@@ -94,6 +95,7 @@ pub(crate) struct DeviceReads {
     mic_gain: BTreeMap<DeviceKey, DeviceRead<MicGain>>,
     auto_sleep: BTreeMap<DeviceKey, DeviceRead<AutoSleep>>,
     headset_tones: BTreeMap<DeviceKey, DeviceRead<bool>>,
+    eco_mode: BTreeMap<DeviceKey, DeviceRead<bool>>,
     force_sensing: BTreeMap<DeviceKey, DeviceRead<ForceSensingInfo>>,
     backlight: BTreeMap<DeviceKey, DeviceRead<BacklightState>>,
     /// The backlight changes sent per keyboard, for the read on the route
@@ -1356,12 +1358,116 @@ impl DeviceReads {
         self.headset_tones.get(key).map(|read| &read.load)
     }
 
+    /// Start the eco-mode query unless the same headset route is already
+    /// subscribed. A write answers through [`Self::set_eco_mode_ready`], or
+    /// [`Self::refresh_eco_mode`] when the headset refused it.
+    pub(crate) fn ensure_eco_mode(
+        &mut self,
+        key: DeviceKey,
+        route: DeviceRoute,
+        commands: mpsc::UnboundedSender<Command>,
+        cx: &mut Context<AppState>,
+    ) {
+        if self
+            .eco_mode
+            .get(&key)
+            .is_some_and(|read| read.route == route)
+        {
+            return;
+        }
+        self.remove_eco_mode(&key);
+        let Some((client, runtime)) = self.cache() else {
+            return;
+        };
+        let flight = self.take_flight();
+        let fetch_route = route.clone();
+        let fetcher = Retry::new(
+            runtime,
+            move |_| {
+                let commands = commands.clone();
+                let route = fetch_route.clone();
+                read_ipc(move |reply| ReadEcoMode { route, reply }.into(), commands)
+            },
+            READ_RETRY_POLICY,
+        )
+        .retry_if(|error| !unsupported_error_is_permanent(error));
+        let handle = client.subscribe(
+            query_key(ECO_MODE, &key),
+            fetcher,
+            QueryOptions::immutable(),
+        );
+        read_through(&client, ECO_MODE, &key, &handle);
+        let query = Query::new(&client, handle, cx);
+        let load = project_load(query.read(cx), unsupported_error_is_permanent);
+        let observed_key = key.clone();
+        let observer = cx.observe(query.state(), move |state, query_state, cx| {
+            let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
+            if state
+                .device_reads_mut()
+                .update_eco_mode(&observed_key, flight, load)
+            {
+                cx.emit(StateEvent::EcoModeChanged(observed_key.clone()));
+            }
+        });
+        self.eco_mode.insert(
+            key,
+            DeviceRead {
+                route,
+                flight,
+                load,
+                query,
+                _observer: observer,
+            },
+        );
+    }
+
+    /// Show `eco_mode` as `key`'s eco mode reading now: the switch the GUI
+    /// just flipped, as the headset accepted it, then what the headset read back.
+    pub(crate) fn set_eco_mode_ready(&mut self, key: &DeviceKey, eco_mode: bool) {
+        let value = Arc::new(eco_mode);
+        if let Some(client) = &self.client {
+            client
+                .set::<_, Cached<bool>, WriteError>(query_key(ECO_MODE, key), Some(value.clone()));
+        }
+        if let Some(read) = self.eco_mode.get_mut(key) {
+            read.load = Load::Ready(value);
+        }
+    }
+
+    /// Re-read `key`'s eco mode, keeping the last value on screen while it
+    /// answers.
+    pub(crate) fn refresh_eco_mode(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.eco_mode.get_mut(key) {
+            read.query.revalidate();
+        }
+    }
+
+    /// Retry an exhausted eco-mode query.
+    pub(crate) fn retry_eco_mode(&mut self, key: &DeviceKey) {
+        let Some(read) = self.eco_mode.get_mut(key) else {
+            return;
+        };
+        if !matches!(read.load, Load::Ready(_)) {
+            read.load = Load::Loading;
+        }
+        read.query.revalidate();
+    }
+
+    /// `key`'s eco mode load, or `None` while nothing has subscribed to it.
+    #[must_use]
+    pub(crate) fn eco_mode_load(&self, key: &DeviceKey) -> Option<&EcoModeLoad> {
+        self.eco_mode.get(key).map(|read| &read.load)
+    }
+
     /// Re-read what `key`'s headset stores of its microphone gain,
-    /// auto-sleep timeout and tones, keeping the last values on screen.
+    /// auto-sleep timeout, tones and eco mode, keeping the last values on
+    /// screen. An eco-mode switch is confirmed here: the headset restarts
+    /// after it, so its state is read once the headset is back.
     pub(crate) fn refresh_headset_settings(&mut self, key: &DeviceKey) {
         self.refresh_mic_gain(key);
         self.refresh_auto_sleep(key);
         self.refresh_headset_tones(key);
+        self.refresh_eco_mode(key);
     }
 
     /// Drop every microphone query but `keep`'s, so only the headset on
@@ -2008,6 +2114,7 @@ impl DeviceReads {
         self.remove_mic_gain(key);
         self.remove_auto_sleep(key);
         self.remove_headset_tones(key);
+        self.remove_eco_mode(key);
         self.remove_force_sensing(key);
         self.remove_backlight(key);
         self.remove_easy_switch(key);
@@ -2098,6 +2205,13 @@ impl DeviceReads {
         }
     }
 
+    fn remove_eco_mode(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.eco_mode.remove(key) {
+            drop(read);
+            self.clear::<bool>(ECO_MODE, key);
+        }
+    }
+
     fn remove_force_sensing(&mut self, key: &DeviceKey) {
         if let Some(read) = self.force_sensing.remove(key) {
             drop(read);
@@ -2136,6 +2250,7 @@ impl DeviceReads {
             .chain(self.mic_gain.keys())
             .chain(self.auto_sleep.keys())
             .chain(self.headset_tones.keys())
+            .chain(self.eco_mode.keys())
             .chain(self.force_sensing.keys())
             .chain(self.backlight.keys())
             .chain(self.easy_switch.keys())
@@ -2320,6 +2435,21 @@ impl DeviceReads {
     ) -> bool {
         let Some(read) = self
             .headset_tones
+            .get_mut(key)
+            .filter(|read| read.flight == flight)
+        else {
+            return false;
+        };
+        if read.load == load {
+            return false;
+        }
+        read.load = load;
+        true
+    }
+
+    fn update_eco_mode(&mut self, key: &DeviceKey, flight: u64, load: EcoModeLoad) -> bool {
+        let Some(read) = self
+            .eco_mode
             .get_mut(key)
             .filter(|read| read.flight == flight)
         else {

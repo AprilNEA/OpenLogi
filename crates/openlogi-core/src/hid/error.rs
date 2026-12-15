@@ -392,9 +392,15 @@ pub enum HidppOperation {
     /// Read whether a headset plays its `0x060B` tones. Appended after
     /// `WriteAutoSleep` — variant order is wire format.
     ReadHeadsetTones,
-    /// Switch a headset's `0x060B` tones. Appended last — variant order is
-    /// wire format.
+    /// Switch a headset's `0x060B` tones. Appended after `ReadHeadsetTones`
+    /// — variant order is wire format.
     WriteHeadsetTones,
+    /// Read whether a headset's `0x0618` eco mode is on. Appended after
+    /// `WriteHeadsetTones` — variant order is wire format.
+    ReadEcoMode,
+    /// Switch a headset's `0x0618` eco mode. Appended last — variant order is
+    /// wire format.
+    WriteEcoMode,
 }
 
 /// HID++ feature error kind in a serializable wire-safe form.

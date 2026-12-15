@@ -205,6 +205,7 @@ pub struct SharedHandles {
     mic_gain_order: WriteOrder,
     auto_sleep_order: WriteOrder,
     headset_tones_order: WriteOrder,
+    eco_mode_order: WriteOrder,
     /// Orders the GUI's equalizer writes per headset.
     equalizer_order: WriteOrder,
     /// Orders the GUI's backlight writes per keyboard.
@@ -563,6 +564,25 @@ impl SharedHandles {
                 &ticket,
                 |c| async move { openlogi_hid::set_headset_tones_on(&c, enabled).await },
                 |c| async move { openlogi_hid::get_headset_tones_on(&c).await },
+            )
+            .await
+    }
+
+    /// Switch eco mode in the headset at `route` and return the state it
+    /// accepted; the headset restarts after the switch. A write superseded
+    /// before its turn reads the headset instead.
+    pub async fn set_eco_mode(
+        &self,
+        route: &DeviceRoute,
+        enabled: bool,
+    ) -> Result<bool, WriteError> {
+        let ticket = self.eco_mode_order.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteEcoMode,
+                &ticket,
+                |c| async move { openlogi_hid::set_eco_mode_on(&c, enabled).await },
+                |c| async move { openlogi_hid::get_eco_mode_on(&c).await },
             )
             .await
     }
@@ -1024,6 +1044,7 @@ impl Orchestrator {
             mic_gain_order: WriteOrder::default(),
             auto_sleep_order: WriteOrder::default(),
             headset_tones_order: WriteOrder::default(),
+            eco_mode_order: WriteOrder::default(),
             equalizer_order: WriteOrder::default(),
             backlight_order: WriteOrder::default(),
             host_name_order: WriteOrder::default(),

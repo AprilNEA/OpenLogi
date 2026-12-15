@@ -274,6 +274,11 @@ pub struct Capabilities {
     /// persisted identity.
     #[serde(default)]
     pub headset_tones: bool,
+    /// A headset's eco mode (G HUB's battery protection) can be switched —
+    /// HID++ `0x0618 HeadsetBatterySaverMode`. Appended after
+    /// `headset_tones`: crosses the IPC and the persisted identity.
+    #[serde(default)]
+    pub eco_mode: bool,
 }
 
 impl Capabilities {
@@ -339,6 +344,7 @@ impl Capabilities {
             mic_gain: ids.contains(&0x0611),
             auto_sleep: ids.contains(&0x0108),
             headset_tones: ids.contains(&0x060b),
+            eco_mode: ids.contains(&0x0618),
         }
     }
 
@@ -974,6 +980,7 @@ mod tests {
                     mic_gain: false,
                     auto_sleep: false,
                     headset_tones: false,
+                    eco_mode: false,
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -1108,6 +1115,7 @@ mod tests {
                 mic_gain: false,
                 auto_sleep: false,
                 headset_tones: false,
+                eco_mode: false,
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);

@@ -561,6 +561,31 @@ fn headset_tones_calls() {
     assert_wire(&AgentResponse::SetHeadsetTones(Ok(true)), "430001");
 }
 
+/// The eco-mode calls follow the headset-tones calls.
+#[test]
+fn eco_mode_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b18,
+    };
+    assert_wire(&HidppOperation::ReadEcoMode, "2b");
+    assert_wire(&HidppOperation::WriteEcoMode, "2c");
+    assert_wire(
+        &AgentRequest::ReadEcoMode {
+            route: route.clone(),
+        },
+        "4402fb6d04fb180b",
+    );
+    assert_wire(
+        &AgentRequest::SetEcoMode {
+            route,
+            enabled: true,
+        },
+        "4502fb6d04fb180b01",
+    );
+    assert_wire(&AgentResponse::SetEcoMode(Ok(false)), "450000");
+}
+
 /// The overlay long-polls the backlight indicator by generation, like
 /// the other observe calls.
 #[test]
@@ -1135,6 +1160,7 @@ fn device_inventory() {
                 mic_gain: false,
                 auto_sleep: false,
                 headset_tones: false,
+                eco_mode: false,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -1142,7 +1168,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b010101000001010101010001010101010101000000010000000000000000000700",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b01010100000101010101000101010101010100000001000000000000000000000700",
     );
 }
 

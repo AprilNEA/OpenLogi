@@ -563,6 +563,24 @@ impl Agent for AgentServer {
         self.shared.set_headset_tones(&route, enabled).await
     }
 
+    async fn read_eco_mode(self, _: Context, route: DeviceRoute) -> Result<bool, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadEcoMode, |c| async move {
+                openlogi_hid::get_eco_mode_on(&c).await
+            })
+            .await
+    }
+
+    async fn set_eco_mode(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        enabled: bool,
+    ) -> Result<bool, WriteError> {
+        self.shared.set_eco_mode(&route, enabled).await
+    }
+
     async fn observe_notices(self, _: Context, since: Generation) -> NoticeObservation {
         self.observable.notices().observe(since).await
     }

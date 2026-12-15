@@ -99,6 +99,17 @@ pub async fn set_mute_led(
     device::set_mute_led(&*native_backend(), route, enabled).await
 }
 
+/// Read whether eco mode is on in the headset `route` reaches.
+pub async fn get_eco_mode(route: &DeviceRoute) -> Result<bool, WriteError> {
+    device::get_eco_mode(&*native_backend(), route).await
+}
+
+/// Switch eco mode in the headset `route` reaches, and return the state the
+/// headset accepted. The headset then restarts.
+pub async fn set_eco_mode(route: &DeviceRoute, enabled: bool) -> Result<bool, WriteError> {
+    device::set_eco_mode(&*native_backend(), route, enabled).await
+}
+
 /// Read whether the headset `route` reaches plays its tones.
 pub async fn get_headset_tones(route: &DeviceRoute) -> Result<bool, WriteError> {
     device::get_headset_tones(&*native_backend(), route).await

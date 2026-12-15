@@ -370,6 +370,13 @@ impl Runtime {
                     AppState::apply(cx, |state| state.apply_pointer_speed_written(&key, result));
                 });
             }
+            ipc::GuiUpdate::EcoModeWritten { key, write, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_eco_mode_written(&key, write, result)
+                    });
+                });
+            }
             ipc::GuiUpdate::HeadsetTonesWritten { key, write, result } => {
                 cx.update(|cx| {
                     AppState::apply(cx, |state| {

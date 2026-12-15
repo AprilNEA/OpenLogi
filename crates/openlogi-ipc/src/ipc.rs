@@ -211,7 +211,10 @@ pub use succession::Identity;
 ///      an [`AutoSleep`]; `Capabilities::headset_tones`,
 ///      `HidppOperation::{ReadHeadsetTones, WriteHeadsetTones}` and
 ///      `Agent::{read_headset_tones, set_headset_tones}` appended after them —
-///      whether a headset plays its HID++ `0x060B` status tones.
+///      whether a headset plays its HID++ `0x060B` status tones;
+///      `Capabilities::eco_mode`, `HidppOperation::{ReadEcoMode, WriteEcoMode}`
+///      and `Agent::{read_eco_mode, set_eco_mode}` appended after them — a
+///      headset's HID++ `0x0618` eco mode.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -1326,4 +1329,12 @@ pub trait Agent {
     /// what the headset then reads back. The headset keeps it, so nothing is
     /// saved to the config.
     async fn set_headset_tones(route: DeviceRoute, enabled: bool) -> Result<bool, WriteError>;
+    /// Read whether eco mode (G HUB's battery protection) is on in the
+    /// headset on `route` (HID++ `0x0618`).
+    async fn read_eco_mode(route: DeviceRoute) -> Result<bool, WriteError>;
+    /// Switch eco mode in the headset on `route`, and answer with the state
+    /// the headset accepted. The headset restarts after the switch, so the
+    /// answer is not a read-back; read again once it returns. The headset
+    /// keeps it, so nothing is saved to the config.
+    async fn set_eco_mode(route: DeviceRoute, enabled: bool) -> Result<bool, WriteError>;
 }

@@ -801,6 +801,56 @@ impl Request for ReadHeadsetTones {
     }
 }
 
+/// Switch a headset's eco mode, answered as [`GuiUpdate::EcoModeWritten`]
+/// with the state the headset accepted.
+pub struct SetEcoMode {
+    pub route: DeviceRoute,
+    pub enabled: bool,
+    pub key: DeviceKey,
+    /// The number the state gave this write, returned with the answer so it
+    /// is matched to the write it answers.
+    pub write: u64,
+}
+
+impl Request for SetEcoMode {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_eco_mode(context::current(), self.route.clone(), self.enabled)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::EcoModeWritten {
+            key: self.key,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read whether a headset's eco mode is on; the answer goes back over
+/// `reply`.
+pub struct ReadEcoMode {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<bool, WriteError>>,
+}
+
+impl Request for ReadEcoMode {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_eco_mode(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
 /// Read a headset's microphone; the answer goes back over `reply`.
 pub struct ReadMicrophone {
     pub route: DeviceRoute,
@@ -1406,6 +1456,7 @@ commands! {
     SetMicGain,
     SetAutoSleep,
     SetHeadsetTones,
+    SetEcoMode,
     SetForceSensing,
     SetBacklight,
     RenameEasySwitchHost,
@@ -1420,6 +1471,7 @@ commands! {
     ReadMicGain,
     ReadAutoSleep,
     ReadHeadsetTones,
+    ReadEcoMode,
     ReadForceSensing,
     ReadBacklight,
     ReadEasySwitchHosts,

@@ -1370,6 +1370,22 @@ impl Agent for MockAgent {
             feature_hex: 0x060b,
         })
     }
+    // Nor an eco mode.
+    async fn read_eco_mode(self, _: Context, _route: DeviceRoute) -> Result<bool, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0618,
+        })
+    }
+    async fn set_eco_mode(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _enabled: bool,
+    ) -> Result<bool, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0618,
+        })
+    }
     async fn set_backlight(
         self,
         _: Context,

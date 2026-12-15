@@ -75,6 +75,10 @@ pub type AutoSleepLoad = Load<Arc<AutoSleep>>;
 /// record.
 pub type HeadsetTonesLoad = Load<Arc<bool>>;
 
+/// Per-headset eco mode (`0x0618`) load state: whether it is on. See
+/// [`Load`]. The headset stores the switch itself, so the read is the only
+/// record.
+pub type EcoModeLoad = Load<Arc<bool>>;
 /// Per-device press-force (`0x19c0`) load state. See [`Load`]. The read is
 /// the force the button clicks at now, the range the device accepts, and
 /// whether software may change it.

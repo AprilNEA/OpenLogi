@@ -27,6 +27,7 @@ mod disable_keys;
 mod dpi;
 mod dpi_led;
 mod easy_switch;
+mod eco_mode;
 mod equalizer;
 mod error;
 mod fn_lock;
@@ -68,6 +69,7 @@ pub use easy_switch::{
     get_easy_switch_hosts, get_easy_switch_hosts_on, rename_easy_switch_host,
     rename_easy_switch_host_on,
 };
+pub use eco_mode::{get_eco_mode, get_eco_mode_on, set_eco_mode, set_eco_mode_on};
 pub use equalizer::{
     EQUALIZER_WRITE_BUDGET, get_equalizer, get_equalizer_on, set_equalizer, set_equalizer_on,
 };

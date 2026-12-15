@@ -18,7 +18,8 @@
 //!
 //! The auto-sleep row picks how long the idle headset stays on; a timeout set
 //! elsewhere that is not one of the choices shows in the header only. The
-//! tones row switches the headset's own status tones.
+//! tones row switches the headset's own status tones, and the eco-mode row
+//! G HUB's battery protection, which restarts the headset.
 
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Render,
@@ -35,7 +36,7 @@ use gpui_kit::component::{
 use openlogi_core::hid::{AutoSleep, EqualizerPreset, MicGain, MicrophoneState, SidetoneLevel};
 
 use crate::state::{
-    AppState, AutoSleepLoad, DeviceKey, EqualizerLoad, HeadsetTonesLoad, MicGainLoad,
+    AppState, AutoSleepLoad, DeviceKey, EcoModeLoad, EqualizerLoad, HeadsetTonesLoad, MicGainLoad,
     MicrophoneLoad, SidetoneLoad, StateEvent,
 };
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
@@ -63,6 +64,7 @@ impl AudioPanel {
                     | StateEvent::MicGainChanged(_)
                     | StateEvent::AutoSleepChanged(_)
                     | StateEvent::HeadsetTonesChanged(_)
+                    | StateEvent::EcoModeChanged(_)
             )
         });
         Self {
@@ -93,6 +95,7 @@ impl Render for AudioPanel {
             EqualizerFacts::current(cx).map(|facts| equalizer_section(facts, pal, cx)),
             AutoSleepFacts::current(cx).map(|facts| auto_sleep_section(facts, pal, cx)),
             HeadsetTonesFacts::current(cx).map(|facts| headset_tones_section(facts, pal)),
+            EcoModeFacts::current(cx).map(|facts| eco_mode_section(facts, pal)),
         ]
         .into_iter()
         .flatten()
@@ -540,6 +543,84 @@ fn headset_tones_section(facts: HeadsetTonesFacts, pal: Palette) -> AnyElement {
                 .text_caption()
                 .text_color(pal.text_muted)
                 .child(tr!("audio.headset_tones_description")),
+        )
+        .into_any_element()
+}
+
+/// What the eco-mode row needs about the selected headset.
+struct EcoModeFacts {
+    key: DeviceKey,
+    load: EcoModeLoad,
+    reachable: bool,
+}
+
+impl EcoModeFacts {
+    /// The selected headset's facts, or `None` when nothing is selected or
+    /// the device has no `0x0618`.
+    fn current(cx: &App) -> Option<Self> {
+        let state = AppState::try_read(cx)?;
+        if !state.current_eco_mode_supported() {
+            return None;
+        }
+        let record = state.current_record()?;
+        Some(Self {
+            key: record.device_key(),
+            load: state.current_eco_mode_load(),
+            reachable: state.current_eco_mode_route().is_some(),
+        })
+    }
+}
+
+/// The row: the eco-mode switch or a status line, and what it does.
+fn eco_mode_section(facts: EcoModeFacts, pal: Palette) -> AnyElement {
+    let EcoModeFacts {
+        key,
+        load,
+        reachable,
+    } = facts;
+    let ready = match &load {
+        EcoModeLoad::Ready(enabled) if reachable => Some(**enabled),
+        _ => None,
+    };
+    let body: AnyElement = match (ready, load) {
+        _ if !reachable => {
+            status_line(tr!("audio.device_offline_eco_mode_is_unavailable"), pal).into_any_element()
+        }
+        (Some(enabled), _) => h_flex()
+            .justify_between()
+            .items_center()
+            .gap_4()
+            .child(div().text_body().child(tr!("audio.eco_mode")))
+            .child(
+                Switch::new("eco-mode")
+                    .accessibility_label(tr!("audio.eco_mode"))
+                    .checked(enabled)
+                    .on_click(|enabled: &bool, _, cx| {
+                        let enabled = *enabled;
+                        AppState::apply(cx, |state| state.commit_eco_mode(enabled));
+                    }),
+            )
+            .into_any_element(),
+        (None, EcoModeLoad::Failed(_)) => retry_line(
+            "eco-mode-retry",
+            tr!("audio.couldnt_read_eco_mode_click_to_retry"),
+            move |cx| AppState::apply(cx, |state| state.retry_eco_mode_read(&key)),
+        )
+        .into_any_element(),
+        (None, EcoModeLoad::Unsupported(_)) => {
+            status_line(tr!("audio.eco_mode_unsupported"), pal).into_any_element()
+        }
+        (None, _) => status_line(tr!("audio.reading_eco_mode"), pal).into_any_element(),
+    };
+    v_flex()
+        .gap_3()
+        .w_full()
+        .child(body)
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("audio.eco_mode_description")),
         )
         .into_any_element()
 }

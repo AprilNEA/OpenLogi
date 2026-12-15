@@ -19,6 +19,7 @@ pub mod auto_sleep;
 pub mod battery;
 pub mod controls;
 pub mod dpi;
+pub mod eco_mode;
 pub mod equalizer;
 pub mod features;
 pub mod hidpp;
@@ -74,6 +75,8 @@ pub enum DiagCmd {
     /// Read whether a headset plays its HID++ 0x060B status tones, or switch
     /// them.
     Tones(tones::TonesArgs),
+    /// Read whether a headset's HID++ 0x0618 eco mode is on, or switch it.
+    EcoMode(eco_mode::EcoModeArgs),
 }
 
 impl DiagCmd {
@@ -102,6 +105,7 @@ impl DiagCmd {
             Self::Equalizer(args) => equalizer::run(args).await,
             Self::AutoSleep(args) => auto_sleep::run(args).await,
             Self::Tones(args) => tones::run(args).await,
+            Self::EcoMode(args) => eco_mode::run(args).await,
         }
     }
 
