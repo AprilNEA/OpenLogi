@@ -563,8 +563,8 @@ fn a_missing_options_plus_is_reported(cx: &mut TestAppContext) {
 }
 
 /// At 125% scale in the smallest window the Macros window opens at, every
-/// control is still reachable: Save, the delete confirmation, the last row of
-/// a long library and the import footer are all inside the window.
+/// control is still reachable: Save, the delete and discard confirmations, the
+/// last row of a long library and the import footer are all inside the window.
 #[gpui::test]
 fn every_control_is_reachable_at_125_percent_in_the_minimum_window(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -612,6 +612,15 @@ fn every_control_is_reachable_at_125_percent_in_the_minimum_window(cx: &mut Test
     fill(&view, visual, "Macro 00", "tap A\ntap B");
     click_inside(visual, "macros-save");
     assert_eq!(library(visual)[0].1, "tap A\ntap B");
+
+    // The prompt before unsaved changes are lost, and its Cancel.
+    fill(&view, visual, "Macro 00", "tap C");
+    click_inside(visual, "macros-new");
+    click_inside(visual, "macros-discard-cancel");
+    assert_eq!(selected(&view, visual).as_deref(), Some("Macro 00"));
+    click_inside(visual, "macros-row-Macro 01");
+    click_inside(visual, "macros-discard-confirm");
+    assert_eq!(selected(&view, visual).as_deref(), Some("Macro 01"));
 
     // The delete confirmation and its Cancel.
     click_inside(visual, "macros-delete");
