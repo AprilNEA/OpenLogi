@@ -36,8 +36,6 @@ const ICON_COLUMNS: usize = 8;
 const COMMIT_MIN_W: f32 = 84.0;
 /// The Record button's width: room for Record or Cancel.
 const RECORD_MIN_W: f32 = 84.0;
-/// The narrowest an own-value field gets before its buttons wrap below it.
-pub(super) const FIELD_MIN_W: f32 = 120.0;
 /// One icon button's side; the grid's spacer cells match it.
 const ICON_CELL: f32 = 32.0;
 
@@ -862,11 +860,51 @@ fn name_editor(
         })
 }
 
-/// The one field of the kind showing: typed (a shortcut can also be
-/// recorded), committed by its button or Enter. The button stays in place,
-/// disabled while the field is empty or holds what the item already runs,
-/// and says what it does: add a new item, save the kind the item runs, or
-/// replace another action, as the caption below spells out.
+/// What the own-value commit button does and says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Commit {
+    /// A new item: the value becomes its action.
+    Add,
+    /// The item runs this kind and the field holds a new value.
+    Save,
+    /// The item runs this kind and there is nothing new: the field shows
+    /// the saved value or was cleared, and the item still runs it.
+    Saved,
+    /// The item runs another action, which the value would replace.
+    Replace,
+}
+
+impl Commit {
+    /// The button for `kind` with `typed` in its field on an item running
+    /// `current`, or a new item when `adding`.
+    pub(super) fn of(kind: OwnKind, typed: &str, current: Option<&Action>, adding: bool) -> Self {
+        let saved = kind.saved(current).is_some();
+        if adding {
+            Self::Add
+        } else if !saved {
+            Self::Replace
+        } else if kind.is_new(typed, current) {
+            Self::Save
+        } else {
+            Self::Saved
+        }
+    }
+
+    fn label(self) -> SharedString {
+        match self {
+            Self::Add => tr!("common.add"),
+            Self::Save => tr!("common.save"),
+            Self::Saved => tr!("action_ring.saved"),
+            Self::Replace => tr!("action_ring.replace"),
+        }
+    }
+}
+
+/// The one field of the kind showing, full width so a chord, a path or a
+/// command gets the whole row; under it what the kind does and what a commit
+/// would replace; then the buttons, at the row's end like a form's. The
+/// commit button stays in place, disabled while there is nothing new, and
+/// says what it does.
 fn own_action_editor(
     kind: OwnKind,
     input: &Entity<InputState>,
@@ -878,24 +916,13 @@ fn own_action_editor(
 ) -> impl IntoElement {
     let commit_view = drafts.view.clone();
     let recording = drafts.recording;
-    let saved = kind.saved(current);
-    let replacing = current.is_some() && saved.is_none();
+    let replacing = current.is_some() && kind.saved(current).is_none();
     let typed = input.read(cx).value();
+    let commit = Commit::of(kind, &typed, current, adding);
+    // Something to commit: the button is enabled and primary, and Enter
+    // commits. Never true for Saved, which has nothing new by definition.
     let ready = kind.is_new(&typed, current);
-    let commit = if adding {
-        tr!("common.add")
-    } else if saved.is_some() && !ready {
-        // Nothing new to commit, and the item still runs its saved value,
-        // whether the field shows it or was cleared.
-        tr!("action_ring.saved")
-    } else if saved.is_some() {
-        tr!("common.save")
-    } else {
-        tr!("action_ring.replace")
-    };
-    let replaced = current
-        .filter(|_| saved.is_none())
-        .map(localized_action_label);
+    let replaced = current.filter(|_| replacing).map(localized_action_label);
     v_flex()
         .gap_1p5()
         .debug_selector(|| "ring-own-action".into())
@@ -903,43 +930,11 @@ fn own_action_editor(
             editor.debug_selector(|| "ring-custom-shortcut".into())
         })
         .child(
-            // The buttons drop below the field when the card is too narrow
-            // for both, so the field never shrinks past a whole chord.
-            h_flex()
-                .flex_wrap()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(FIELD_MIN_W))
-                        .debug_selector(move || kind.input_selector().into())
-                        // A chord needs every pixel of the field, and Record
-                        // already replaces it; a typed value keeps its clear.
-                        .child(control_input(input).cleanable(kind != OwnKind::Shortcut)),
-                )
-                // One group, so both buttons drop below the field together.
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .when(kind == OwnKind::Shortcut, |row| {
-                            row.child(record_button(drafts))
-                        })
-                        .child(
-                            commit_button("ring-commit-own", commit)
-                                // As wide as its longest label, so the field
-                                // keeps its width as the label changes.
-                                .min_w(px(COMMIT_MIN_W))
-                                .debug_selector(|| "ring-commit-own".into())
-                                .disabled(!ready)
-                                // The section's one consequential action takes
-                                // the accent once there is something to commit.
-                                .when(ready, ButtonVariants::primary)
-                                .on_click(move |_, _, cx| {
-                                    commit_view
-                                        .update(cx, |panel, cx| panel.submit_own(kind, cx));
-                                }),
-                        ),
-                ),
+            div()
+                .debug_selector(move || kind.input_selector().into())
+                // Record already replaces a chord; a typed value keeps its
+                // clear.
+                .child(control_input(input).cleanable(kind != OwnKind::Shortcut)),
         )
         .when(recording && kind == OwnKind::Shortcut, |editor| {
             editor.child(
@@ -977,6 +972,28 @@ fn own_action_editor(
                             .child(tr!("action_ring.replaces", name => name)),
                     )
                 }),
+        )
+        .child(
+            h_flex()
+                .justify_end()
+                .gap_2()
+                .when(kind == OwnKind::Shortcut, |row| {
+                    row.child(record_button(drafts))
+                })
+                .child(
+                    commit_button("ring-commit-own", commit.label())
+                        // As wide as its longest label, so it keeps its place
+                        // as the label changes.
+                        .min_w(px(COMMIT_MIN_W))
+                        .debug_selector(|| "ring-commit-own".into())
+                        .disabled(!ready)
+                        // The section's one consequential action takes the
+                        // accent once there is something to commit.
+                        .when(ready, ButtonVariants::primary)
+                        .on_click(move |_, _, cx| {
+                            commit_view.update(cx, |panel, cx| panel.submit_own(kind, cx));
+                        }),
+                ),
         )
 }
 
@@ -1042,6 +1059,42 @@ mod tests {
             assert_eq!(OwnKind::of(&action), Some(kind));
             assert_eq!(kind.saved(Some(&action)).as_deref(), Some(value));
         }
+    }
+
+    /// The commit button over every state an item can be in: it says what
+    /// a click does, and it is enabled exactly when there is something new.
+    #[test]
+    fn the_commit_button_says_what_it_does() {
+        let text = Action::TypeText("hi".to_owned());
+        let cases = [
+            // (typed, item runs, adding, says, enabled)
+            ("", None, true, Commit::Add, false),
+            ("hi", None, true, Commit::Add, true),
+            ("hi", Some(&text), false, Commit::Saved, false),
+            ("", Some(&text), false, Commit::Saved, false),
+            ("bye", Some(&text), false, Commit::Save, true),
+        ];
+        for (typed, current, adding, says, enabled) in cases {
+            assert_eq!(
+                Commit::of(OwnKind::Text, typed, current, adding),
+                says,
+                "{typed:?} on {current:?}"
+            );
+            assert_eq!(
+                OwnKind::Text.is_new(typed, current),
+                enabled,
+                "{typed:?} on {current:?}"
+            );
+        }
+        assert_eq!(
+            Commit::of(OwnKind::Command, "", Some(&text), false),
+            Commit::Replace,
+            "another kind replaces, empty or not"
+        );
+        assert_eq!(
+            Commit::of(OwnKind::Command, "ls", Some(&text), false),
+            Commit::Replace
+        );
     }
 
     #[test]

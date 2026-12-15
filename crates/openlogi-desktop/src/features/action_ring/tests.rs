@@ -1004,7 +1004,7 @@ fn an_uncommitted_value_does_not_follow_to_another_item(cx: &mut TestAppContext)
 /// In the narrowest card and the longer Ukrainian labels, every kind this
 /// platform offers, the field's buttons and a replace caption naming a long
 /// typed value all stay inside the card, the kinds keep one row, and the
-/// shortcut field keeps room for a chord.
+/// shortcut field spans the row.
 #[gpui::test]
 fn the_own_actions_fit_the_narrowest_card_in_ukrainian(cx: &mut TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -1044,12 +1044,17 @@ fn the_own_actions_fit_the_narrowest_card_in_ukrainian(cx: &mut TestAppContext) 
             "{selector} {bounds:?} must stay inside the card {card:?}"
         );
     }
+    // The field takes the whole row and the buttons sit under it, so a
+    // long chord, path or command is never squeezed by them.
     let field = cx
         .debug_bounds(OwnKind::Shortcut.input_selector())
         .expect("the shortcut field renders");
+    let commit = cx
+        .debug_bounds("ring-commit-own")
+        .expect("the commit button renders");
     assert!(
-        field.size.width >= px(editor::FIELD_MIN_W),
-        "the shortcut field {field:?} must keep room for a chord"
+        field.right() >= commit.right() - px(1.) && commit.top() >= field.bottom(),
+        "the shortcut field {field:?} must span the row above the buttons {commit:?}"
     );
     let first = cx
         .debug_bounds(OwnKind::Shortcut.selector())
