@@ -36,17 +36,51 @@ impl CenturionBatterySocFeature {
     /// Function 0 reply format: [percentage, duplicate_percentage, status, ...]
     pub async fn get_battery_info(&self) -> Result<CenturionBatteryInfo, Hidpp20Error> {
         let reply = self.endpoint.call(0, [0; 3]).await?;
-        let payload = reply.extend_payload();
+        Ok(parse_battery_info(&reply.extend_payload()))
+    }
+}
 
-        let percentage = payload.first().copied().unwrap_or(0);
-        let charging_byte = payload.get(2).copied().unwrap_or(0);
+/// Decode function 0's reply. Every status byte has a meaning, so none is
+/// refused.
+///
+/// No spec covers `0x0104`. The status mapping is reverse-engineered from
+/// G HUB's handler (`feature_c0104_battery_soc::onBatteryStatusChange`):
+/// zero is on battery, any other value is on external power, and 3 is full.
+/// Measured on a G522: `00` discharging, `02` charging.
+fn parse_battery_info(payload: &[u8; 16]) -> CenturionBatteryInfo {
+    let status = match payload[2] {
+        0 => CenturionChargingStatus::Discharging,
+        3 => CenturionChargingStatus::Full,
+        _ => CenturionChargingStatus::Recharging,
+    };
+    CenturionBatteryInfo {
+        percentage: payload[0],
+        status,
+    }
+}
 
-        let status = match charging_byte {
-            1 | 2 => CenturionChargingStatus::Recharging,
-            3 => CenturionChargingStatus::Full,
-            _ => CenturionChargingStatus::Discharging,
-        };
+#[cfg(test)]
+mod tests {
+    use super::{CenturionChargingStatus, parse_battery_info};
 
-        Ok(CenturionBatteryInfo { percentage, status })
+    fn status(byte: u8) -> CenturionChargingStatus {
+        let mut payload = [0; 16];
+        payload[..3].copy_from_slice(&[61, 60, byte]);
+        let info = parse_battery_info(&payload);
+        assert_eq!(info.percentage, 61);
+        info.status
+    }
+
+    #[test]
+    fn zero_is_on_battery_three_is_full_and_any_other_status_is_charging() {
+        assert_eq!(status(0), CenturionChargingStatus::Discharging);
+        assert_eq!(status(3), CenturionChargingStatus::Full);
+        for byte in [1, 2, 4, 0x80, 0xff] {
+            assert_eq!(
+                status(byte),
+                CenturionChargingStatus::Recharging,
+                "{byte:#04x}"
+            );
+        }
     }
 }
