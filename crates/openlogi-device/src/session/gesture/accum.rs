@@ -40,8 +40,15 @@ enum HoldState {
         /// panel a contact jump (see
         /// [`crate::reprog_controls::HAPTIC_PANEL_CID`]).
         skip_first_raw_xy: bool,
+        /// Cumulative position after each kept raw-XY sample, starting at the
+        /// origin, for shape recognition on release. Capped at
+        /// [`MAX_PATH_POINTS`]; a longer hold keeps its first points.
+        path: Vec<(i32, i32)>,
     },
 }
+
+/// Most raw-XY positions one hold records for shape recognition.
+const MAX_PATH_POINTS: usize = 2048;
 
 /// Begin a hold for `cid`, its swipe accumulator started fresh.
 fn begin_hold(cid: u16, button: ButtonId, overlap: bool, skip_first_raw_xy: bool) -> HoldState {
@@ -53,6 +60,7 @@ fn begin_hold(cid: u16, button: ButtonId, overlap: bool, skip_first_raw_xy: bool
         swipe,
         overlap,
         skip_first_raw_xy,
+        path: vec![(0, 0)],
     }
 }
 
@@ -146,6 +154,7 @@ impl CaptureAccum {
                         button,
                         swipe,
                         skip_first_raw_xy,
+                        path,
                         ..
                     } if cids.contains(&cid) => HoldState::Holding {
                         cid,
@@ -153,18 +162,29 @@ impl CaptureAccum {
                         swipe,
                         overlap: held.len() > 1,
                         skip_first_raw_xy,
+                        path,
                     },
                     previous => {
                         // No holder, or the holder released: a released hold that
                         // never committed a direction is a plain click...
+                        // A drawn shape replaces the click (or the swipes it
+                        // committed on the way) as the hold's final gesture.
                         if let HoldState::Holding {
-                            button, mut swipe, ..
+                            button,
+                            mut swipe,
+                            path,
+                            ..
                         } = previous
-                            && swipe.end()
                         {
-                            debug!(%button, "gesture click");
-                            let _ =
-                                sink.send(CapturedInput::Gesture(button, GestureDirection::Click));
+                            let click = swipe.end();
+                            if let Some(shape) = openlogi_core::binding::recognize_shape(&path) {
+                                debug!(%button, ?shape, "gesture shape");
+                                let _ = sink.send(CapturedInput::Gesture(button, shape));
+                            } else if click {
+                                debug!(%button, "gesture click");
+                                let _ = sink
+                                    .send(CapturedInput::Gesture(button, GestureDirection::Click));
+                            }
                         }
                         // ...and the first still-held source begins (or takes
                         // over) the hold. A source not down in the previous event
@@ -234,6 +254,7 @@ impl CaptureAccum {
             swipe,
             overlap,
             skip_first_raw_xy,
+            path,
             ..
         } = &mut self.hold
         else {
@@ -251,6 +272,14 @@ impl CaptureAccum {
         // control — drop it rather than miscommit a swipe through the holder's map.
         if *overlap {
             return;
+        }
+        if path.len() < MAX_PATH_POINTS
+            && let Some(&(x, y)) = path.last()
+        {
+            path.push((
+                x.saturating_add(i32::from(dx)),
+                y.saturating_add(i32::from(dy)),
+            ));
         }
         // Commit the instant a clean direction emerges (mid-swipe, repeatable per hold);
         // the accumulator gates on hold duration internally and drops travel that
