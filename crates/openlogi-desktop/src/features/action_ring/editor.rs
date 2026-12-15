@@ -285,7 +285,7 @@ fn field(label: SharedString, active: bool, pal: Palette) -> gpui::Div {
 /// A group of fields, set off from the one above it by a hairline.
 fn group(pal: Palette) -> gpui::Div {
     v_flex()
-        .gap_3()
+        .gap_4()
         .pt_4()
         .border_t_1()
         .border_color(pal.border)
@@ -563,6 +563,9 @@ fn icon_button(
         .size(px(32.0))
         .rounded(px(16.0))
         .selected(selected)
+        // Only the chosen icon is outlined, so the grid reads as a palette
+        // with one pick rather than a wall of buttons.
+        .when(!selected, |button| button.ghost())
         .when(selected, |button| {
             button
                 .border_1()

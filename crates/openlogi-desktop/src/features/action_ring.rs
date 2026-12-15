@@ -773,11 +773,14 @@ impl Render for ActionRingPanel {
                                 &view,
                                 pal,
                             ))
+                            // The ring's own settings stay together under the
+                            // preview; the items and what adds to them close
+                            // the column, beside the editor that edits them.
                             .child(ring_size_row(ring.size, pal, cx))
-                            .child(item_section(level, self.selected, target, &view, pal))
                             .when(haptics_supported, |column| {
                                 column.child(haptics_row(&ring, pal))
-                            }),
+                            })
+                            .child(item_section(level, self.selected, target, &view, pal)),
                     )
                     .child(action_library(
                         &EditorParts {
@@ -1071,7 +1074,9 @@ fn folder_bar(
 
 /// Add an action or a folder at the end of the showing level, while it has
 /// room: under the list they extend.
-fn add_bar(target: SlotTarget, view: &Entity<ActionRingPanel>) -> impl IntoElement {
+/// `adding` is true while a new item is already waiting for its action: the
+/// dashed row stands for it, so Add action has nothing more to do.
+fn add_bar(target: SlotTarget, adding: bool, view: &Entity<ActionRingPanel>) -> impl IntoElement {
     let full = target.count >= MAX_RING_ITEMS;
     let deep = target.folder_depth + 1 >= openlogi_core::binding::MAX_RING_DEPTH;
     let action_view = view.clone();
@@ -1086,7 +1091,7 @@ fn add_bar(target: SlotTarget, view: &Entity<ActionRingPanel>) -> impl IntoEleme
                 .outline()
                 .icon(Icon::new(IconName::Plus))
                 .label(tr!("action_ring.add_action"))
-                .disabled(full)
+                .disabled(full || adding)
                 .on_click(move |_, _, cx| {
                     action_view.update(cx, |panel, cx| {
                         panel.select(None);
@@ -1118,6 +1123,9 @@ fn item_section(
 ) -> impl IntoElement {
     v_flex()
         .gap_2()
+        .pt_4()
+        .border_t_1()
+        .border_color(pal.border)
         .child(
             h_flex()
                 .items_baseline()
@@ -1138,10 +1146,11 @@ fn item_section(
                 ),
         )
         .child(item_list(items, selected, view, pal))
-        .when(selected.is_none(), |section| {
-            section.child(new_item_row(target.count, pal))
-        })
-        .child(add_bar(target, view))
+        .when(
+            selected.is_none() && target.count < MAX_RING_ITEMS,
+            |section| section.child(new_item_row(target.count, view, pal)),
+        )
+        .child(add_bar(target, selected.is_none(), view))
 }
 
 /// Get-or-create the catalog's search field; typing filters the catalog.
@@ -1211,23 +1220,19 @@ fn ring_size_row(size: ActionRingSize, pal: Palette, cx: &App) -> impl IntoEleme
         )
 }
 
-/// Haptic feedback, on a device that has it, under the items it plays for.
+/// Haptic feedback, on a device that has it, beside the ring's size.
 fn haptics_row(ring: &ActionRingConfig, pal: Palette) -> impl IntoElement {
-    div()
-        .pt_4()
-        .border_t_1()
-        .border_color(pal.border)
-        .child(toggle_row(
-            "ring-haptics-row",
-            pal,
-            tr!("action_ring.haptic_feedback"),
-            tr!("action_ring.action_ring_haptic_description"),
-            Toggle::new("ring-haptics-toggle")
-                .selected(ring.haptics)
-                .on_change(|haptics, _, cx| {
-                    AppState::apply(cx, |state| state.commit_action_ring_haptics(*haptics));
-                }),
-        ))
+    div().child(toggle_row(
+        "ring-haptics-row",
+        pal,
+        tr!("action_ring.haptic_feedback"),
+        tr!("action_ring.action_ring_haptic_description"),
+        Toggle::new("ring-haptics-toggle")
+            .selected(ring.haptics)
+            .on_change(|haptics, _, cx| {
+                AppState::apply(cx, |state| state.commit_action_ring_haptics(*haptics));
+            }),
+    ))
 }
 
 fn action_ring_editor_state(
@@ -1562,7 +1567,8 @@ fn slot_button(
 /// a row by its handle, or use its arrows, to move an item.
 /// Where an action picked for a new item lands: after the last row,
 /// selected like the row it is about to become.
-fn new_item_row(count: usize, pal: Palette) -> impl IntoElement {
+fn new_item_row(count: usize, view: &Entity<ActionRingPanel>, pal: Palette) -> impl IntoElement {
+    let cancel_view = view.clone();
     h_flex()
         .debug_selector(|| "ring-new-item-row".into())
         .h(px(32.0))
@@ -1592,10 +1598,31 @@ fn new_item_row(count: usize, pal: Palette) -> impl IntoElement {
         )
         .child(
             div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
                 .text_body()
                 .text_color(pal.text_primary)
                 .child(tr!("action_ring.new_item")),
         )
+        // Backing out selects the last row; an empty level has nothing else
+        // to show, so there the new item simply stays.
+        .when(count > 0, |row| {
+            row.child(
+                Button::new("ring-new-item-cancel")
+                    .debug_selector(|| "ring-new-item-cancel".into())
+                    .xsmall()
+                    .ghost()
+                    .icon(Icon::new(IconName::Close))
+                    .tooltip(tr!("common.cancel"))
+                    .on_click(move |_, _, cx| {
+                        cancel_view.update(cx, |panel, cx| {
+                            panel.select(Some(count - 1));
+                            cx.notify();
+                        });
+                    }),
+            )
+        })
 }
 
 fn item_list(
@@ -1638,7 +1665,7 @@ fn item_row(
     let folder = entry.is_folder();
     let caption = entry_caption(entry);
     let dragged = DraggedRingItem::new(index, entry, pal);
-    let (click_view, drop_view) = (view.clone(), view.clone());
+    let (click_view, drop_view, select_view) = (view.clone(), view.clone(), view.clone());
     let glyph = if selected {
         pal.text_primary
     } else {
@@ -1698,14 +1725,29 @@ fn item_row(
             16.0,
             glyph,
         ))
+        // The caption is the row's tab stop: Tab reaches it and Enter or
+        // Space selects the item, as a click anywhere on the row does.
         .child(
-            div()
+            Button::new(("ring-item-select", index))
+                .debug_selector(move || format!("ring-item-select-{index}"))
+                .ghost()
+                .small()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_body()
-                .text_color(pal.text_primary)
-                .child(caption),
+                .accessibility_label(caption.clone())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_body()
+                        .text_color(pal.text_primary)
+                        .child(caption),
+                )
+                .on_click(move |event, _, cx| {
+                    let opens = folder && event.click_count() > 1;
+                    select_view.update(cx, |panel, cx| panel.click_item(index, opens, cx));
+                }),
         )
         .when(folder, |row| {
             row.child(

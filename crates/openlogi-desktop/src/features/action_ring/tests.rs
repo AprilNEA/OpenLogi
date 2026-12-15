@@ -83,6 +83,54 @@ fn the_slot_editor_wraps_below_the_ring_in_a_narrow_column(cx: &mut TestAppConte
 /// The Small / Medium / Large segment sits on the Ring size row, beside
 /// its caption, and stays inside the preview column.
 #[gpui::test]
+fn a_new_item_can_be_backed_out_of(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (panel, cx) = draw_device_panel(cx);
+
+    click(cx, "ring-add-item");
+    assert_eq!(panel.read_with(cx, |panel, _| panel.selected), None);
+    click(cx, "ring-add-item");
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.selected),
+        None,
+        "a pending new item leaves Add action with nothing to do"
+    );
+    click(cx, "ring-new-item-cancel");
+    assert!(cx.debug_bounds("ring-new-item-row").is_none());
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.selected),
+        Some(7),
+        "backing out lands on the last row"
+    );
+    assert_eq!(ring_items(cx, None).len(), 8, "nothing was added");
+}
+
+#[gpui::test]
+fn the_items_come_after_the_rings_own_settings(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (_, cx) = draw_device_panel(cx);
+    let size = cx.debug_bounds("ring-size-row").expect("size row");
+    let list = cx.debug_bounds("ring-item-list").expect("item list");
+    let add = cx.debug_bounds("ring-add-item").expect("add button");
+    assert!(
+        size.bottom() < list.top(),
+        "the size {size:?} leads the list {list:?}"
+    );
+    assert!(
+        add.top() > list.bottom(),
+        "the add buttons {add:?} close the list {list:?}"
+    );
+}
+
+#[gpui::test]
+fn a_rows_caption_selects_its_item(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (panel, cx) = draw_device_panel(cx);
+    click(cx, "ring-item-select-2");
+    assert_eq!(panel.read_with(cx, |panel, _| panel.selected), Some(2));
+}
+
+#[gpui::test]
 fn the_ring_size_segment_shares_a_row_with_its_caption(cx: &mut TestAppContext) {
     let cx = draw_narrow_panel(cx);
 
