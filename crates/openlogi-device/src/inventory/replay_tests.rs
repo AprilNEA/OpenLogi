@@ -11,8 +11,8 @@ use super::events::{HidppEventSource, event_channel, observed_event_channel};
 use super::replay_test_support::{
     BOLT_CHANNEL, BOLT_UID, BoltSlot, DIRECT_CHANNEL, HEADSET_CHANNEL, HEADSET_PRODUCT_ID,
     adc_error, adc_reading, battery_only_fixture, bolt_fixture, connection_notification,
-    direct_fixture, headset_fixture, lock_key_fixture, malformed_dpi_fixture, setting_fixture,
-    short, voltage_reading,
+    direct_fixture, direct_recovery_fixture, headset_fixture, lock_key_fixture,
+    malformed_dpi_fixture, setting_fixture, short, voltage_reading,
 };
 use crate::replay::{ChannelConnection, NodePresence, OpenOutcome, ReplayBackend, ReplayTopology};
 use crate::{ChannelRegistry, NodeId, get_dpi};
@@ -637,11 +637,12 @@ async fn a_direct_device_reopening_at_a_new_node_reports_the_reconnect() {
 
 /// A direct device that failed a probe and then answers healthy on the same
 /// node is also a reconnect the published snapshot may never show as offline.
+/// The failure must come from the probe itself, not a seeded health set, or
+/// the test would pass even if probes stopped recording failures.
 #[tokio::test]
 async fn a_direct_probe_recovering_from_unhealthy_reports_the_reconnect() {
-    let fixture = direct_fixture(OpenOutcome::Hidpp, 1);
+    let fixture = direct_recovery_fixture();
     let expected = fixture.inventory.clone();
-    let node_id = fixture.node_id.clone();
     let backend = Arc::new(
         ReplayBackend::new(
             ReplayTopology {
@@ -653,21 +654,36 @@ async fn a_direct_probe_recovering_from_unhealthy_reports_the_reconnect() {
         .expect("valid direct-recovery replay"),
     );
     let mut enumerator = Enumerator::with_backend(backend.clone());
-    let initial = enumerator.enumerate().await.expect("initial probe");
-    assert_eq!(initial, std::slice::from_ref(&expected));
-    assert!(!enumerator.direct_reconnected_last_tick());
 
-    // The previous pass failed this node's probe (replayed as online).
-    enumerator.unhealthy_probes.insert(node_id);
+    let failed = enumerator
+        .enumerate()
+        .await
+        .expect("failed probe still yields a snapshot");
+    assert!(
+        failed.is_empty(),
+        "a node whose very first probe never completed has no last-good inventory to replay"
+    );
+    assert!(
+        !enumerator.direct_reconnected_last_tick(),
+        "the failed pass must not report a reconnect"
+    );
+
     let recovered = enumerator.enumerate().await.expect("recovery probe");
-    assert_eq!(recovered, [expected]);
+    assert_eq!(recovered, std::slice::from_ref(&expected));
     assert!(
         enumerator.direct_reconnected_last_tick(),
         "recovering from a failed probe must report the direct reconnect"
     );
+
+    let steady = enumerator.enumerate().await.expect("steady probe");
+    assert_eq!(steady, std::slice::from_ref(&expected));
+    assert!(
+        !enumerator.direct_reconnected_last_tick(),
+        "only the recovery pass reports the reconnect"
+    );
     backend
         .require_complete()
-        .expect("initial probe cassette consumed");
+        .expect("both direct probe cassettes consumed");
 }
 
 /// Capture's liveness ping can find a direct channel dead while inventory
