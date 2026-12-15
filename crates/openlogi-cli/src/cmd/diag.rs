@@ -30,6 +30,7 @@ pub mod onboard;
 pub mod pointer_speed;
 pub mod sidetone;
 pub mod smartshift;
+pub mod tones;
 pub mod wheel;
 pub mod zones;
 
@@ -70,6 +71,9 @@ pub enum DiagCmd {
     Equalizer(equalizer::EqualizerArgs),
     /// Read a headset's HID++ 0x0108 auto-sleep timeout, or set it.
     AutoSleep(auto_sleep::AutoSleepArgs),
+    /// Read whether a headset plays its HID++ 0x060B status tones, or switch
+    /// them.
+    Tones(tones::TonesArgs),
 }
 
 impl DiagCmd {
@@ -97,6 +101,7 @@ impl DiagCmd {
             Self::Microphone(args) => microphone::run(args).await,
             Self::Equalizer(args) => equalizer::run(args).await,
             Self::AutoSleep(args) => auto_sleep::run(args).await,
+            Self::Tones(args) => tones::run(args).await,
         }
     }
 

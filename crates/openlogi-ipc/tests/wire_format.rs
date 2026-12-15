@@ -536,6 +536,31 @@ fn auto_sleep_calls() {
     );
 }
 
+/// The headset-tones calls follow the auto-sleep calls.
+#[test]
+fn headset_tones_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b18,
+    };
+    assert_wire(&HidppOperation::ReadHeadsetTones, "29");
+    assert_wire(&HidppOperation::WriteHeadsetTones, "2a");
+    assert_wire(
+        &AgentRequest::ReadHeadsetTones {
+            route: route.clone(),
+        },
+        "4202fb6d04fb180b",
+    );
+    assert_wire(
+        &AgentRequest::SetHeadsetTones {
+            route,
+            enabled: false,
+        },
+        "4302fb6d04fb180b00",
+    );
+    assert_wire(&AgentResponse::SetHeadsetTones(Ok(true)), "430001");
+}
+
 /// The overlay long-polls the backlight indicator by generation, like
 /// the other observe calls.
 #[test]
@@ -1109,6 +1134,7 @@ fn device_inventory() {
                 equalizer: false,
                 mic_gain: false,
                 auto_sleep: false,
+                headset_tones: false,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -1116,7 +1142,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b0101010000010101010100010101010101010000000100000000000000000700",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b010101000001010101010001010101010101000000010000000000000000000700",
     );
 }
 

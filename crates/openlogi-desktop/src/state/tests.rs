@@ -59,6 +59,7 @@ pub(crate) mod equalizer;
 mod flow;
 mod fn_lock;
 pub(crate) mod force_sensing;
+mod headset_tones;
 pub(crate) mod keypad_pages;
 mod light_adoption;
 mod lighting;

@@ -370,6 +370,13 @@ impl Runtime {
                     AppState::apply(cx, |state| state.apply_pointer_speed_written(&key, result));
                 });
             }
+            ipc::GuiUpdate::HeadsetTonesWritten { key, write, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_headset_tones_written(&key, write, result)
+                    });
+                });
+            }
             ipc::GuiUpdate::AutoSleepWritten { key, write, result } => {
                 cx.update(|cx| {
                     AppState::apply(cx, |state| {

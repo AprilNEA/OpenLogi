@@ -751,6 +751,56 @@ impl Request for ReadAutoSleep {
     }
 }
 
+/// Switch a headset's status tones, answered as
+/// [`GuiUpdate::HeadsetTonesWritten`] with what the headset reads back.
+pub struct SetHeadsetTones {
+    pub route: DeviceRoute,
+    pub enabled: bool,
+    pub key: DeviceKey,
+    /// The number the state gave this write, returned with the answer so it
+    /// is matched to the write it answers.
+    pub write: u64,
+}
+
+impl Request for SetHeadsetTones {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_headset_tones(context::current(), self.route.clone(), self.enabled)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::HeadsetTonesWritten {
+            key: self.key,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read whether a headset plays its status tones; the answer goes back over
+/// `reply`.
+pub struct ReadHeadsetTones {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<bool, WriteError>>,
+}
+
+impl Request for ReadHeadsetTones {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_headset_tones(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
 /// Read a headset's microphone; the answer goes back over `reply`.
 pub struct ReadMicrophone {
     pub route: DeviceRoute,
@@ -1355,6 +1405,7 @@ commands! {
     SetEqualizer,
     SetMicGain,
     SetAutoSleep,
+    SetHeadsetTones,
     SetForceSensing,
     SetBacklight,
     RenameEasySwitchHost,
@@ -1368,6 +1419,7 @@ commands! {
     ReadEqualizer,
     ReadMicGain,
     ReadAutoSleep,
+    ReadHeadsetTones,
     ReadForceSensing,
     ReadBacklight,
     ReadEasySwitchHosts,

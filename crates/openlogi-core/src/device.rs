@@ -269,6 +269,11 @@ pub struct Capabilities {
     /// persisted identity.
     #[serde(default)]
     pub auto_sleep: bool,
+    /// A headset's own status tones can be switched — HID++ `0x060B
+    /// HeadsetTones`. Appended after `auto_sleep`: crosses the IPC and the
+    /// persisted identity.
+    #[serde(default)]
+    pub headset_tones: bool,
 }
 
 impl Capabilities {
@@ -333,6 +338,7 @@ impl Capabilities {
             equalizer: ids.contains(&0x020d),
             mic_gain: ids.contains(&0x0611),
             auto_sleep: ids.contains(&0x0108),
+            headset_tones: ids.contains(&0x060b),
         }
     }
 
@@ -967,6 +973,7 @@ mod tests {
                     equalizer: false,
                     mic_gain: false,
                     auto_sleep: false,
+                    headset_tones: false,
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -1100,6 +1107,7 @@ mod tests {
                 equalizer: false,
                 mic_gain: false,
                 auto_sleep: false,
+                headset_tones: false,
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);

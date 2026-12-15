@@ -386,9 +386,15 @@ pub enum HidppOperation {
     /// Read a headset's `0x0108` auto-sleep timeout. Appended after
     /// `WriteMicGain` — variant order is wire format.
     ReadAutoSleep,
-    /// Write a headset's `0x0108` auto-sleep timeout. Appended last — variant
-    /// order is wire format.
+    /// Write a headset's `0x0108` auto-sleep timeout. Appended after
+    /// `ReadAutoSleep` — variant order is wire format.
     WriteAutoSleep,
+    /// Read whether a headset plays its `0x060B` tones. Appended after
+    /// `WriteAutoSleep` — variant order is wire format.
+    ReadHeadsetTones,
+    /// Switch a headset's `0x060B` tones. Appended last — variant order is
+    /// wire format.
+    WriteHeadsetTones,
 }
 
 /// HID++ feature error kind in a serializable wire-safe form.

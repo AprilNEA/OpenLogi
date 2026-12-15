@@ -1354,6 +1354,22 @@ impl Agent for MockAgent {
             feature_hex: 0x0108,
         })
     }
+    // Nor headset tones.
+    async fn read_headset_tones(self, _: Context, _route: DeviceRoute) -> Result<bool, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x060b,
+        })
+    }
+    async fn set_headset_tones(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _enabled: bool,
+    ) -> Result<bool, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x060b,
+        })
+    }
     async fn set_backlight(
         self,
         _: Context,

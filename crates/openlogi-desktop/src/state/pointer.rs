@@ -42,8 +42,11 @@ pub(super) struct PointerState {
     /// The newest auto-sleep write sent to each headset whose answer has not
     /// arrived yet. Only that write's answer may change the shown timeout.
     pub(super) pending_auto_sleep_writes: HashMap<DeviceKey, u64>,
-    /// Numbers equalizer, mute-LED, microphone-gain and auto-sleep writes;
-    /// one counter serves every map.
+    /// The newest status-tones write sent to each headset whose answer has
+    /// not arrived yet. Only that write's answer may change the shown switch.
+    pub(super) pending_headset_tones_writes: HashMap<DeviceKey, u64>,
+    /// Numbers equalizer, mute-LED, microphone-gain, auto-sleep and tones
+    /// writes; one counter serves every map.
     pub(super) next_audio_write: u64,
 }
 
@@ -63,6 +66,7 @@ impl Default for PointerState {
             pending_mute_led_writes: HashMap::new(),
             pending_mic_gain_writes: HashMap::new(),
             pending_auto_sleep_writes: HashMap::new(),
+            pending_headset_tones_writes: HashMap::new(),
             next_audio_write: 0,
         }
     }

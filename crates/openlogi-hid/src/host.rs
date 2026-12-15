@@ -99,6 +99,17 @@ pub async fn set_mute_led(
     device::set_mute_led(&*native_backend(), route, enabled).await
 }
 
+/// Read whether the headset `route` reaches plays its tones.
+pub async fn get_headset_tones(route: &DeviceRoute) -> Result<bool, WriteError> {
+    device::get_headset_tones(&*native_backend(), route).await
+}
+
+/// Switch the tones of the headset `route` reaches, and return what the
+/// headset then reads back.
+pub async fn set_headset_tones(route: &DeviceRoute, enabled: bool) -> Result<bool, WriteError> {
+    device::set_headset_tones(&*native_backend(), route, enabled).await
+}
+
 /// Read the auto-sleep timeout of the headset `route` reaches.
 pub async fn get_auto_sleep(route: &DeviceRoute) -> Result<AutoSleep, WriteError> {
     device::get_auto_sleep(&*native_backend(), route).await

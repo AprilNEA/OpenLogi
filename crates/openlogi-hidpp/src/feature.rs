@@ -44,6 +44,7 @@ pub mod headset_audio_sidetone;
 pub mod headset_lighting;
 pub mod headset_mic_gain;
 pub mod headset_mic_mute;
+pub mod headset_tones;
 pub mod hires_wheel;
 pub mod hosts_info;
 pub mod illumination;

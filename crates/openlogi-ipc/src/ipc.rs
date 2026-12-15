@@ -208,7 +208,10 @@ pub use succession::Identity;
 ///      [`MicGain`]; `Capabilities::auto_sleep`, `HidppOperation::{ReadAutoSleep,
 ///      WriteAutoSleep}` and `Agent::{read_auto_sleep, set_auto_sleep}`
 ///      appended after them — a headset's HID++ `0x0108` shutdown timeout, as
-///      an [`AutoSleep`].
+///      an [`AutoSleep`]; `Capabilities::headset_tones`,
+///      `HidppOperation::{ReadHeadsetTones, WriteHeadsetTones}` and
+///      `Agent::{read_headset_tones, set_headset_tones}` appended after them —
+///      whether a headset plays its HID++ `0x060B` status tones.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -1316,4 +1319,11 @@ pub trait Agent {
         route: DeviceRoute,
         timeout: AutoSleep,
     ) -> Result<AutoSleep, WriteError>;
+    /// Read whether the headset on `route` plays its own status tones (HID++
+    /// `0x060B`).
+    async fn read_headset_tones(route: DeviceRoute) -> Result<bool, WriteError>;
+    /// Switch the status tones of the headset on `route`, and answer with
+    /// what the headset then reads back. The headset keeps it, so nothing is
+    /// saved to the config.
+    async fn set_headset_tones(route: DeviceRoute, enabled: bool) -> Result<bool, WriteError>;
 }

@@ -596,6 +596,23 @@ impl Agent for TestAgent {
         unreachable!("profile capture must never write the auto-sleep timeout")
     }
 
+    async fn read_headset_tones(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<bool, WriteError> {
+        unreachable!("profile capture records no headset tones")
+    }
+
+    async fn set_headset_tones(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _enabled: bool,
+    ) -> Result<bool, WriteError> {
+        unreachable!("profile capture must never switch the headset tones")
+    }
+
     async fn read_disable_keys(
         self,
         _: TarpcContext,

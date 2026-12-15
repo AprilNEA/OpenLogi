@@ -1066,6 +1066,12 @@ reading_auto_sleep = "Reading auto sleep…"
 couldnt_read_auto_sleep_click_to_retry = "Couldn't read the auto sleep timeout. Click to retry."
 device_offline_auto_sleep_is_unavailable = "Auto sleep is unavailable while the headset is offline."
 auto_sleep_unsupported = "This headset does not report an adjustable auto sleep timeout."
+headset_tones = "Headset tones"
+headset_tones_description = "Plays the headset's own status sounds. The headset keeps the setting when it turns off."
+reading_headset_tones = "Reading headset tones…"
+couldnt_read_headset_tones_click_to_retry = "Couldn't read the headset tones. Click to retry."
+device_offline_headset_tones_are_unavailable = "Headset tones are unavailable while the headset is offline."
+headset_tones_unsupported = "This headset does not report switchable tones."
 
 [tray]
 accessibility_needed = "Wymagane uprawnienie Dostępność"

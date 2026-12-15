@@ -1066,6 +1066,12 @@ reading_auto_sleep = "자동 절전 읽는 중…"
 couldnt_read_auto_sleep_click_to_retry = "자동 절전 시간을 읽지 못했습니다. 클릭하여 다시 시도하세요."
 device_offline_auto_sleep_is_unavailable = "헤드셋이 오프라인이어서 자동 절전을 사용할 수 없습니다."
 auto_sleep_unsupported = "이 헤드셋은 자동 절전 시간 조절 지원 여부를 보고하지 않았습니다."
+headset_tones = "헤드셋 알림음"
+headset_tones_description = "헤드셋 자체의 상태 알림음을 재생합니다. 헤드셋 전원이 꺼져도 이 설정이 유지됩니다."
+reading_headset_tones = "헤드셋 알림음 읽는 중…"
+couldnt_read_headset_tones_click_to_retry = "헤드셋 알림음을 읽지 못했습니다. 클릭하여 다시 시도하세요."
+device_offline_headset_tones_are_unavailable = "헤드셋이 오프라인이어서 헤드셋 알림음을 사용할 수 없습니다."
+headset_tones_unsupported = "이 헤드셋은 알림음 전환 지원 여부를 보고하지 않았습니다."
 
 [tray]
 accessibility_needed = "손쉬운 사용 권한이 필요합니다"

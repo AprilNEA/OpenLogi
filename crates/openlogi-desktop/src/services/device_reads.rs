@@ -21,13 +21,14 @@ use tokio::sync::mpsc;
 
 use super::ipc::{
     Command, ReadAutoSleep, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadEqualizer, ReadFnLock,
-    ReadForceSensing, ReadMicGain, ReadMicrophone, ReadOnboard, ReadPointerSpeed, ReadReportRate,
-    ReadSidetone, ReadSmartShift,
+    ReadForceSensing, ReadHeadsetTones, ReadMicGain, ReadMicrophone, ReadOnboard, ReadPointerSpeed,
+    ReadReportRate, ReadSidetone, ReadSmartShift,
 };
 use crate::state::{
     AppState, AutoSleepLoad, BacklightLoad, DeviceKey, DpiLoad, EasySwitchLoad, EqualizerLoad,
-    FnLockLoad, ForceSensingLoad, HostRenameRefusal, Load, MicGainLoad, MicrophoneLoad,
-    OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad, StateEvent,
+    FnLockLoad, ForceSensingLoad, HeadsetTonesLoad, HostRenameRefusal, Load, MicGainLoad,
+    MicrophoneLoad, OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
+    StateEvent,
 };
 
 const ROOT: &str = "device-read";
@@ -41,6 +42,7 @@ const MICROPHONE: &str = "microphone";
 const EQUALIZER: &str = "equalizer";
 const MIC_GAIN: &str = "mic_gain";
 const AUTO_SLEEP: &str = "auto_sleep";
+const HEADSET_TONES: &str = "headset_tones";
 const FORCE_SENSING: &str = "force-sensing";
 const BACKLIGHT: &str = "backlight";
 const EASY_SWITCH: &str = "easy-switch";
@@ -91,6 +93,7 @@ pub(crate) struct DeviceReads {
     equalizer: BTreeMap<DeviceKey, DeviceRead<Equalizer>>,
     mic_gain: BTreeMap<DeviceKey, DeviceRead<MicGain>>,
     auto_sleep: BTreeMap<DeviceKey, DeviceRead<AutoSleep>>,
+    headset_tones: BTreeMap<DeviceKey, DeviceRead<bool>>,
     force_sensing: BTreeMap<DeviceKey, DeviceRead<ForceSensingInfo>>,
     backlight: BTreeMap<DeviceKey, DeviceRead<BacklightState>>,
     /// The backlight changes sent per keyboard, for the read on the route
@@ -1247,11 +1250,118 @@ impl DeviceReads {
         self.auto_sleep.get(key).map(|read| &read.load)
     }
 
-    /// Re-read what `key`'s headset stores of its microphone gain and
-    /// auto-sleep timeout, keeping the last values on screen.
+    /// Start the headset-tones query unless the same headset route is already
+    /// subscribed. A write answers through [`Self::set_headset_tones_ready`], or
+    /// [`Self::refresh_headset_tones`] when the headset refused it.
+    pub(crate) fn ensure_headset_tones(
+        &mut self,
+        key: DeviceKey,
+        route: DeviceRoute,
+        commands: mpsc::UnboundedSender<Command>,
+        cx: &mut Context<AppState>,
+    ) {
+        if self
+            .headset_tones
+            .get(&key)
+            .is_some_and(|read| read.route == route)
+        {
+            return;
+        }
+        self.remove_headset_tones(&key);
+        let Some((client, runtime)) = self.cache() else {
+            return;
+        };
+        let flight = self.take_flight();
+        let fetch_route = route.clone();
+        let fetcher = Retry::new(
+            runtime,
+            move |_| {
+                let commands = commands.clone();
+                let route = fetch_route.clone();
+                read_ipc(
+                    move |reply| ReadHeadsetTones { route, reply }.into(),
+                    commands,
+                )
+            },
+            READ_RETRY_POLICY,
+        )
+        .retry_if(|error| !unsupported_error_is_permanent(error));
+        let handle = client.subscribe(
+            query_key(HEADSET_TONES, &key),
+            fetcher,
+            QueryOptions::immutable(),
+        );
+        read_through(&client, HEADSET_TONES, &key, &handle);
+        let query = Query::new(&client, handle, cx);
+        let load = project_load(query.read(cx), unsupported_error_is_permanent);
+        let observed_key = key.clone();
+        let observer = cx.observe(query.state(), move |state, query_state, cx| {
+            let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
+            if state
+                .device_reads_mut()
+                .update_headset_tones(&observed_key, flight, load)
+            {
+                cx.emit(StateEvent::HeadsetTonesChanged(observed_key.clone()));
+            }
+        });
+        self.headset_tones.insert(
+            key,
+            DeviceRead {
+                route,
+                flight,
+                load,
+                query,
+                _observer: observer,
+            },
+        );
+    }
+
+    /// Show `headset_tones` as `key`'s tones reading now: the switch the GUI
+    /// just flipped, then what the headset read back.
+    pub(crate) fn set_headset_tones_ready(&mut self, key: &DeviceKey, headset_tones: bool) {
+        let value = Arc::new(headset_tones);
+        if let Some(client) = &self.client {
+            client.set::<_, Cached<bool>, WriteError>(
+                query_key(HEADSET_TONES, key),
+                Some(value.clone()),
+            );
+        }
+        if let Some(read) = self.headset_tones.get_mut(key) {
+            read.load = Load::Ready(value);
+        }
+    }
+
+    /// Re-read `key`'s tones, keeping the last value on screen while it
+    /// answers.
+    pub(crate) fn refresh_headset_tones(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.headset_tones.get_mut(key) {
+            read.query.revalidate();
+        }
+    }
+
+    /// Retry an exhausted headset-tones query.
+    pub(crate) fn retry_headset_tones(&mut self, key: &DeviceKey) {
+        let Some(read) = self.headset_tones.get_mut(key) else {
+            return;
+        };
+        if !matches!(read.load, Load::Ready(_)) {
+            read.load = Load::Loading;
+        }
+        read.query.revalidate();
+    }
+
+    /// `key`'s tones load, or `None` while nothing has subscribed to it.
+    #[must_use]
+    pub(crate) fn headset_tones_load(&self, key: &DeviceKey) -> Option<&HeadsetTonesLoad> {
+        self.headset_tones.get(key).map(|read| &read.load)
+    }
+
+    /// Re-read what `key`'s headset stores of its microphone gain,
+    /// auto-sleep timeout and tones, keeping the last values on screen.
     pub(crate) fn refresh_headset_settings(&mut self, key: &DeviceKey) {
         self.refresh_mic_gain(key);
         self.refresh_auto_sleep(key);
+        self.refresh_headset_tones(key);
     }
 
     /// Drop every microphone query but `keep`'s, so only the headset on
@@ -1897,6 +2007,7 @@ impl DeviceReads {
         self.remove_equalizer(key);
         self.remove_mic_gain(key);
         self.remove_auto_sleep(key);
+        self.remove_headset_tones(key);
         self.remove_force_sensing(key);
         self.remove_backlight(key);
         self.remove_easy_switch(key);
@@ -1980,6 +2091,13 @@ impl DeviceReads {
         }
     }
 
+    fn remove_headset_tones(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.headset_tones.remove(key) {
+            drop(read);
+            self.clear::<bool>(HEADSET_TONES, key);
+        }
+    }
+
     fn remove_force_sensing(&mut self, key: &DeviceKey) {
         if let Some(read) = self.force_sensing.remove(key) {
             drop(read);
@@ -2017,6 +2135,7 @@ impl DeviceReads {
             .chain(self.equalizer.keys())
             .chain(self.mic_gain.keys())
             .chain(self.auto_sleep.keys())
+            .chain(self.headset_tones.keys())
             .chain(self.force_sensing.keys())
             .chain(self.backlight.keys())
             .chain(self.easy_switch.keys())
@@ -2181,6 +2300,26 @@ impl DeviceReads {
     fn update_auto_sleep(&mut self, key: &DeviceKey, flight: u64, load: AutoSleepLoad) -> bool {
         let Some(read) = self
             .auto_sleep
+            .get_mut(key)
+            .filter(|read| read.flight == flight)
+        else {
+            return false;
+        };
+        if read.load == load {
+            return false;
+        }
+        read.load = load;
+        true
+    }
+
+    fn update_headset_tones(
+        &mut self,
+        key: &DeviceKey,
+        flight: u64,
+        load: HeadsetTonesLoad,
+    ) -> bool {
+        let Some(read) = self
+            .headset_tones
             .get_mut(key)
             .filter(|read| read.flight == flight)
         else {

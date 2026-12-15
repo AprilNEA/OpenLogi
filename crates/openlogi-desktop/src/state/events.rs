@@ -79,6 +79,8 @@ pub(crate) enum StateEvent {
     MicGainChanged(DeviceKey),
     /// The headset's auto-sleep read landed or changed.
     AutoSleepChanged(DeviceKey),
+    /// The headset's status-tones read landed or changed.
+    HeadsetTonesChanged(DeviceKey),
     /// The device's press-force read landed or changed.
     ForceSensingChanged(DeviceKey),
     /// The keyboard's backlight read landed or changed.
@@ -130,6 +132,7 @@ impl StateEvent {
             | Self::EqualizerChanged(key)
             | Self::MicGainChanged(key)
             | Self::AutoSleepChanged(key)
+            | Self::HeadsetTonesChanged(key)
             | Self::ForceSensingChanged(key)
             | Self::BacklightChanged(key)
             | Self::EasySwitchChanged(key)
@@ -295,6 +298,7 @@ impl AppState {
             | StateEvent::EqualizerChanged(_)
             | StateEvent::MicGainChanged(_)
             | StateEvent::AutoSleepChanged(_)
+            | StateEvent::HeadsetTonesChanged(_)
             | StateEvent::ForceSensingChanged(_)
             | StateEvent::BacklightChanged(_)
             | StateEvent::EasySwitchChanged(_)

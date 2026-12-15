@@ -17,7 +17,8 @@
 //! (G HUB) shows as custom until a preset replaces it.
 //!
 //! The auto-sleep row picks how long the idle headset stays on; a timeout set
-//! elsewhere that is not one of the choices shows in the header only.
+//! elsewhere that is not one of the choices shows in the header only. The
+//! tones row switches the headset's own status tones.
 
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Render,
@@ -34,8 +35,8 @@ use gpui_kit::component::{
 use openlogi_core::hid::{AutoSleep, EqualizerPreset, MicGain, MicrophoneState, SidetoneLevel};
 
 use crate::state::{
-    AppState, AutoSleepLoad, DeviceKey, EqualizerLoad, MicGainLoad, MicrophoneLoad, SidetoneLoad,
-    StateEvent,
+    AppState, AutoSleepLoad, DeviceKey, EqualizerLoad, HeadsetTonesLoad, MicGainLoad,
+    MicrophoneLoad, SidetoneLoad, StateEvent,
 };
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::status::{retry_line, status_line};
@@ -61,6 +62,7 @@ impl AudioPanel {
                     | StateEvent::EqualizerChanged(_)
                     | StateEvent::MicGainChanged(_)
                     | StateEvent::AutoSleepChanged(_)
+                    | StateEvent::HeadsetTonesChanged(_)
             )
         });
         Self {
@@ -90,6 +92,7 @@ impl Render for AudioPanel {
             mic_gain.map(|facts| mic_gain_section(facts, self.mic_gain.as_ref(), pal)),
             EqualizerFacts::current(cx).map(|facts| equalizer_section(facts, pal, cx)),
             AutoSleepFacts::current(cx).map(|facts| auto_sleep_section(facts, pal, cx)),
+            HeadsetTonesFacts::current(cx).map(|facts| headset_tones_section(facts, pal)),
         ]
         .into_iter()
         .flatten()
@@ -457,6 +460,86 @@ fn sidetone_section(
                 .text_caption()
                 .text_color(pal.text_muted)
                 .child(tr!("audio.sidetone_description")),
+        )
+        .into_any_element()
+}
+
+/// What the tones row needs about the selected headset.
+struct HeadsetTonesFacts {
+    key: DeviceKey,
+    load: HeadsetTonesLoad,
+    reachable: bool,
+}
+
+impl HeadsetTonesFacts {
+    /// The selected headset's facts, or `None` when nothing is selected or
+    /// the device has no `0x060B`.
+    fn current(cx: &App) -> Option<Self> {
+        let state = AppState::try_read(cx)?;
+        if !state.current_headset_tones_supported() {
+            return None;
+        }
+        let record = state.current_record()?;
+        Some(Self {
+            key: record.device_key(),
+            load: state.current_headset_tones_load(),
+            reachable: state.current_headset_tones_route().is_some(),
+        })
+    }
+}
+
+/// The row: the tones switch or a status line, and what it does.
+fn headset_tones_section(facts: HeadsetTonesFacts, pal: Palette) -> AnyElement {
+    let HeadsetTonesFacts {
+        key,
+        load,
+        reachable,
+    } = facts;
+    let ready = match &load {
+        HeadsetTonesLoad::Ready(enabled) if reachable => Some(**enabled),
+        _ => None,
+    };
+    let body: AnyElement = match (ready, load) {
+        _ if !reachable => status_line(
+            tr!("audio.device_offline_headset_tones_are_unavailable"),
+            pal,
+        )
+        .into_any_element(),
+        (Some(enabled), _) => h_flex()
+            .justify_between()
+            .items_center()
+            .gap_4()
+            .child(div().text_body().child(tr!("audio.headset_tones")))
+            .child(
+                Switch::new("headset-tones")
+                    .accessibility_label(tr!("audio.headset_tones"))
+                    .checked(enabled)
+                    .on_click(|enabled: &bool, _, cx| {
+                        let enabled = *enabled;
+                        AppState::apply(cx, |state| state.commit_headset_tones(enabled));
+                    }),
+            )
+            .into_any_element(),
+        (None, HeadsetTonesLoad::Failed(_)) => retry_line(
+            "headset-tones-retry",
+            tr!("audio.couldnt_read_headset_tones_click_to_retry"),
+            move |cx| AppState::apply(cx, |state| state.retry_headset_tones_read(&key)),
+        )
+        .into_any_element(),
+        (None, HeadsetTonesLoad::Unsupported(_)) => {
+            status_line(tr!("audio.headset_tones_unsupported"), pal).into_any_element()
+        }
+        (None, _) => status_line(tr!("audio.reading_headset_tones"), pal).into_any_element(),
+    };
+    v_flex()
+        .gap_3()
+        .w_full()
+        .child(body)
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("audio.headset_tones_description")),
         )
         .into_any_element()
 }

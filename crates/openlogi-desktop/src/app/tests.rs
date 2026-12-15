@@ -1321,6 +1321,7 @@ fn tabs_prefer_buttons_when_a_keyboard_kind_measures_a_pointer() {
         equalizer: false,
         mic_gain: false,
         auto_sleep: false,
+        headset_tones: false,
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1368,6 +1369,7 @@ fn tabs_follow_capabilities_not_kind() {
         equalizer: false,
         mic_gain: false,
         auto_sleep: false,
+        headset_tones: false,
     });
     // After 0x0005 kind-correction the record has kind=Mouse, not Keyboard.
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, caps));
@@ -1462,6 +1464,7 @@ fn keyboard_without_asset_hides_buttons_tab() {
         equalizer: false,
         mic_gain: false,
         auto_sleep: false,
+        headset_tones: false,
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1503,6 +1506,7 @@ fn keyboard_with_buttons_shows_keys_tab() {
         equalizer: false,
         mic_gain: false,
         auto_sleep: false,
+        headset_tones: false,
     });
     let keyboard = record(DeviceKind::Keyboard, caps);
     let tabs = DetailTab::tabs_for(&keyboard);
@@ -1592,6 +1596,7 @@ fn a_sidetone_headset_opens_on_the_audio_tab() {
         equalizer: false,
         mic_gain: false,
         auto_sleep: false,
+        headset_tones: false,
         ..Capabilities::default()
     });
     let headset = record(DeviceKind::Headset, caps);
@@ -1611,6 +1616,7 @@ fn a_lit_headset_opens_on_audio_and_offers_lighting() {
         equalizer: true,
         mic_gain: false,
         auto_sleep: false,
+        headset_tones: false,
         lighting: true,
         ..Capabilities::default()
     });

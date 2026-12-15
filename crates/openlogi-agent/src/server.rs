@@ -545,6 +545,24 @@ impl Agent for AgentServer {
         self.shared.set_auto_sleep(&route, timeout).await
     }
 
+    async fn read_headset_tones(self, _: Context, route: DeviceRoute) -> Result<bool, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadHeadsetTones, |c| async move {
+                openlogi_hid::get_headset_tones_on(&c).await
+            })
+            .await
+    }
+
+    async fn set_headset_tones(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        enabled: bool,
+    ) -> Result<bool, WriteError> {
+        self.shared.set_headset_tones(&route, enabled).await
+    }
+
     async fn observe_notices(self, _: Context, since: Generation) -> NoticeObservation {
         self.observable.notices().observe(since).await
     }

@@ -42,6 +42,7 @@ fn device_identity_roundtrips_and_is_iterable() {
             equalizer: false,
             mic_gain: false,
             auto_sleep: false,
+            headset_tones: false,
         },
         light_capabilities: None,
         driver_id: None,
