@@ -14,7 +14,8 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Mutex, PoisonError, RwLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use openlogi_core::binding::{HeldKeys, KeyEdge, KeyMacro, MacroKey, MacroTimeline};
@@ -56,6 +57,10 @@ trait Clock {
     /// Wait about `duration`. Waking early or late are both fine: the player
     /// reads [`Self::now`] again.
     fn sleep(&mut self, duration: Duration);
+    /// Whether the macro must end now, with edges still to come.
+    fn stopped(&self) -> bool {
+        false
+    }
 }
 
 /// Where the player posts key edges.
@@ -70,19 +75,34 @@ trait Output {
 /// the previous edge, so the time an edge takes to post is not added to
 /// every edge after it. An edge whose deadline has already passed is posted
 /// at once, and edges are never reordered.
+///
+/// A clock that reports [`Clock::stopped`] ends the run before the next edge;
+/// releasing the keys still down is then up to the `output`'s owner.
 fn run(timeline: &MacroTimeline, clock: &mut impl Clock, output: &mut impl Output) {
     for edge in timeline.edges() {
-        wait_until(clock, edge.at);
+        if wait_until(clock, edge.at) == Waited::Stopped {
+            return;
+        }
         output.post(&edge.key, edge.edge);
     }
     wait_until(clock, timeline.duration());
 }
 
-fn wait_until(clock: &mut impl Clock, deadline: Duration) {
+/// How a wait for a deadline ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Waited {
+    Reached,
+    Stopped,
+}
+
+fn wait_until(clock: &mut impl Clock, deadline: Duration) -> Waited {
     loop {
+        if clock.stopped() {
+            return Waited::Stopped;
+        }
         let remaining = deadline.saturating_sub(clock.now());
         if remaining.is_zero() {
-            return;
+            return Waited::Reached;
         }
         clock.sleep(remaining);
     }
@@ -93,8 +113,15 @@ fn wait_until(clock: &mut impl Clock, deadline: Duration) {
 /// within a fraction of a millisecond of its offset.
 const SPIN_WINDOW: Duration = Duration::from_millis(1);
 
+/// The longest single sleep, and so about how long a stop can take to be
+/// noticed. A timed wait on a condition variable would notice at once, but
+/// on Windows it is only as precise as the 15.6 ms system tick, which
+/// `thread::sleep` is not bound to.
+const STOP_POLL: Duration = Duration::from_millis(50);
+
 struct SystemClock {
     start: Instant,
+    stop: &'static AtomicBool,
 }
 
 impl Clock for SystemClock {
@@ -104,9 +131,13 @@ impl Clock for SystemClock {
 
     fn sleep(&mut self, duration: Duration) {
         match duration.checked_sub(SPIN_WINDOW) {
-            Some(coarse) if !coarse.is_zero() => std::thread::sleep(coarse),
+            Some(coarse) if !coarse.is_zero() => std::thread::sleep(coarse.min(STOP_POLL)),
             _ => std::hint::spin_loop(),
         }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
     }
 }
 
@@ -138,12 +169,39 @@ impl Output for HeldOutputs {
     }
 }
 
+/// Set once, by [`stop`]: ends the macro in progress and refuses later ones.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// The latest player thread. Held while starting one, so [`stop`] cannot miss
+/// a player that is just being spawned.
+static PLAYER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+/// End the macro in progress, wait until the keys it holds are released, and
+/// play no macro from here on. For a process about to exit: `process::exit`
+/// ends the player thread without running the destructors that release keys.
+pub(super) fn stop() {
+    let player = {
+        let mut player = PLAYER.lock().unwrap_or_else(PoisonError::into_inner);
+        STOP.store(true, Ordering::Release);
+        player.take()
+    };
+    if let Some(player) = player
+        && player.join().is_err()
+    {
+        tracing::warn!("the macro player had panicked");
+    }
+}
+
 /// Start playing `key_macro` on its own thread and return at once.
 ///
 /// The caller is the action worker behind the input hook or a HID++ capture
 /// session, and a macro can run for minutes. While a macro is playing, this
 /// does nothing: see the module docs.
 pub(super) fn play(key_macro: &KeyMacro) {
+    let mut player = PLAYER.lock().unwrap_or_else(PoisonError::into_inner);
+    if STOP.load(Ordering::Acquire) {
+        return;
+    }
     let Some(playing) = GATE.try_begin() else {
         tracing::debug!(
             label = key_macro.label(),
@@ -158,14 +216,19 @@ pub(super) fn play(key_macro: &KeyMacro) {
             // Held for the whole run; unwinding drops it after the keys.
             let _playing = playing;
             let mut output = HeldOutputs::default();
+            // Before the clock starts: what the output spends getting ready
+            // must not come out of the first key's hold.
+            super::prepare_key_output();
             let mut clock = SystemClock {
                 start: Instant::now(),
+                stop: &STOP,
             };
             run(key_macro.timeline(), &mut clock, &mut output);
         });
-    if let Err(error) = spawned {
+    match spawned {
+        Ok(handle) => *player = Some(handle),
         // The closure, and the claim inside it, were dropped with the error.
-        tracing::warn!(%error, "could not start the macro player thread");
+        Err(error) => tracing::warn!(%error, "could not start the macro player thread"),
     }
 }
 
@@ -437,9 +500,10 @@ mod tests {
 
     #[test]
     fn the_real_clock_keeps_edges_close_to_their_offsets() {
+        static STOP: AtomicBool = AtomicBool::new(false);
         let key_macro = timeline("tap A hold=15 delay=20\ntap B hold=15 delay=20\ntap C hold=15");
         let start = Instant::now();
-        let mut clock = SystemClock { start };
+        let mut clock = SystemClock { start, stop: &STOP };
         let mut output = Stamps {
             start,
             at: Vec::new(),
@@ -454,6 +518,27 @@ mod tests {
                 edge.at
             );
         }
+    }
+
+    #[test]
+    fn a_stop_ends_a_long_wait_without_posting_the_edges_after_it() {
+        static STOP: AtomicBool = AtomicBool::new(false);
+        let player = std::thread::spawn(|| {
+            let key_macro = timeline("down Shift\nwait 60s\nup Shift");
+            let start = Instant::now();
+            let mut clock = SystemClock { start, stop: &STOP };
+            let mut output = Stamps {
+                start,
+                at: Vec::new(),
+            };
+            run(key_macro.timeline(), &mut clock, &mut output);
+            (output.at.len(), start.elapsed())
+        });
+        std::thread::sleep(ms(100));
+        STOP.store(true, Ordering::Release);
+        let (posted, took) = player.join().expect("the player ends");
+        assert_eq!(posted, 1, "only the press was posted");
+        assert!(took < Duration::from_secs(10), "stopped after {took:?}");
     }
 
     #[test]

@@ -517,7 +517,39 @@ pub enum DesktopSwitch {
 /// The library is empty until a host calls this; a macro already playing
 /// finishes as it started.
 pub fn set_macro_library(library: BTreeMap<String, KeyMacro>) {
-    key_macro::set_library(library);
+    cfg_select! {
+        any(target_os = "linux", target_os = "macos", target_os = "windows") => {
+            key_macro::set_library(library);
+        }
+        _ => {
+            let _ = library;
+        }
+    }
+}
+
+/// End the macro in progress, releasing the keys it holds, and play no macro
+/// from here on. A host calls this before it ends the process; it returns
+/// once the keys are released.
+pub fn stop_macros() {
+    cfg_select! {
+        any(target_os = "linux", target_os = "macos", target_os = "windows") => {
+            key_macro::stop();
+        }
+        _ => {}
+    }
+}
+
+/// Get the platform's key output ready, so the first key posted after this
+/// returns is not held up. Only Linux has anything to wait for: creating its
+/// virtual input device and letting the desktop pick it up.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn prepare_key_output() {
+    cfg_select! {
+        target_os = "linux" => {
+            linux::prepare_key_output();
+        }
+        _ => {}
+    }
 }
 
 /// Choose how later [`Action::PreviousDesktop`] and [`Action::NextDesktop`]
