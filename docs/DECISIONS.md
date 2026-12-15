@@ -16,8 +16,10 @@ directly instead of asking the user to export each Smart Action to a file.
   only reliable way in. `bundled` compiles SQLite into the settings app, so
   no platform needs a system library. The agent does not link it.
 - **A private copy is read, never the live file.** The file and its `-wal`
-  and `-shm` companions are copied to a temporary directory first. Options+
-  may have the original open, and opening a WAL database can write to it.
+  companion are copied to a temporary directory first. Options+ may have the
+  original open, and opening a WAL database can write to it, which also rules
+  out SQLite's online backup. The pair is read until two reads in a row agree,
+  so a checkpoint between the two files cannot split the copy.
 - **The format is undocumented.** It was read from an installed Options+ in
   2026-12. Field names appear in both camel and snake case (the document is
   proto3 JSON), so the reader accepts either, skips step kinds it does not

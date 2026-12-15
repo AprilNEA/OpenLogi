@@ -9,9 +9,12 @@
 //!
 //! The file may be open in a running Options+, so it is never opened where
 //! it lives: it is copied, with its write-ahead log, into a temporary
-//! directory and read there.
+//! directory and read there. The two files are read until they stop changing
+//! between reads, so the copy is one state of the library and not halves of
+//! two.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use openlogi_core::binding::{KeyMacro, KeyboardUsage};
 use rusqlite::{Connection, OpenFlags};
@@ -19,6 +22,12 @@ use serde_json::Value;
 
 /// The Smart Action library's file name inside the Options+ data directory.
 const LIBRARY_FILE: &str = "macros.db";
+
+/// How many times the library is read while waiting for two equal reads.
+const SNAPSHOT_READS: usize = 20;
+
+/// The pause before reading the library again after it changed.
+const SNAPSHOT_PAUSE: Duration = Duration::from_millis(50);
 
 /// First and last HID keyboard usages that are modifier keys (Left Control
 /// to Right GUI).
@@ -54,6 +63,9 @@ pub(crate) enum ReadError {
     NotFound,
     #[error("could not copy the Options+ library: {0}")]
     Copy(#[from] std::io::Error),
+    /// Options+ wrote to it during every attempt to copy it.
+    #[error("Options+ is changing its library; try again in a moment")]
+    Busy,
     #[error("could not read the Options+ library: {0}")]
     Database(#[from] rusqlite::Error),
     #[error("the Options+ library is not in a format this version reads: {0}")]
@@ -90,17 +102,10 @@ pub(crate) fn installed_smart_actions() -> Result<Vec<SmartAction>, ReadError> {
 fn smart_actions_in(path: &Path) -> Result<Vec<SmartAction>, ReadError> {
     let scratch = tempfile::tempdir()?;
     let copy = scratch.path().join(LIBRARY_FILE);
-    std::fs::copy(path, &copy)?;
-    // Recent writes may still sit in the write-ahead log beside the file.
-    for suffix in ["-wal", "-shm"] {
-        let mut name = path.as_os_str().to_owned();
-        name.push(suffix);
-        let sidecar = PathBuf::from(name);
-        if sidecar.exists() {
-            let mut target = copy.as_os_str().to_owned();
-            target.push(suffix);
-            std::fs::copy(&sidecar, PathBuf::from(target))?;
-        }
+    let snapshot = settled(|| Snapshot::read(path), SNAPSHOT_PAUSE)?;
+    std::fs::write(&copy, &snapshot.database)?;
+    if let Some(log) = &snapshot.log {
+        std::fs::write(write_ahead_log(&copy), log)?;
     }
     let connection = Connection::open_with_flags(
         &copy,
@@ -114,6 +119,56 @@ fn smart_actions_in(path: &Path) -> Result<Vec<SmartAction>, ReadError> {
     let document = String::from_utf8(document)
         .map_err(|_| ReadError::Format("the stored document is not text".into()))?;
     smart_actions_from_json(&document)
+}
+
+/// The library's bytes: the database and the write-ahead log beside it,
+/// where recent writes may still sit. The `-shm` file is left out: it is only
+/// an index into the log, which SQLite rebuilds.
+#[derive(PartialEq, Eq)]
+struct Snapshot {
+    database: Vec<u8>,
+    log: Option<Vec<u8>>,
+}
+
+impl Snapshot {
+    fn read(path: &Path) -> std::io::Result<Self> {
+        let database = std::fs::read(path)?;
+        let log = match std::fs::read(write_ahead_log(path)) {
+            Ok(log) => Some(log),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        Ok(Self { database, log })
+    }
+}
+
+/// The write-ahead log SQLite keeps beside the database at `path`.
+fn write_ahead_log(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push("-wal");
+    PathBuf::from(name)
+}
+
+/// What `read` returns once two reads in a row agree.
+///
+/// Options+ can move its log into the database between the reads of the two
+/// files, which would pair an old database with an emptied log and lose the
+/// newest Smart Actions. A log that is the same before and after the database
+/// was read still covers everything moved meanwhile, so that pair is whole.
+fn settled<T: PartialEq>(
+    mut read: impl FnMut() -> std::io::Result<T>,
+    pause: Duration,
+) -> Result<T, ReadError> {
+    let mut last = read()?;
+    for _ in 1..SNAPSHOT_READS {
+        let next = read()?;
+        if next == last {
+            return Ok(next);
+        }
+        last = next;
+        std::thread::sleep(pause);
+    }
+    Err(ReadError::Busy)
 }
 
 /// The Smart Actions in the library document `json`.
@@ -195,6 +250,10 @@ fn duration(delay: Option<&Value>) -> u64 {
 
 /// The key edges and delays of a recorded sequence. A release is a keyboard
 /// component without `isDown`: the format omits false fields.
+///
+/// The delays ahead of the action's first key are how long the user took to
+/// start pressing after Record, not a pause they asked for, and are left out.
+/// A `DELAY` card is asked for wherever it stands.
 fn input_sequence(step: &Value, steps: &mut Vec<Step>, skipped: &mut Vec<String>) {
     let lists = field(step, &["inputSequence", "input_sequence"])
         .and_then(|sequence| field(sequence, &["componentLists", "component_lists"]))
@@ -203,6 +262,9 @@ fn input_sequence(step: &Value, steps: &mut Vec<Step>, skipped: &mut Vec<String>
         let components = list.get("components").and_then(Value::as_array);
         for component in components.into_iter().flatten() {
             if let Some(delay) = component.get("delay") {
+                if steps.iter().all(|step| matches!(step, Step::Delay(_))) {
+                    continue;
+                }
                 steps.push(Step::Delay(duration(Some(delay))));
             } else if let Some(key) = component.get("keyboard") {
                 match field(key, &["hidUsage", "hid_usage"]).and_then(Value::as_u64) {
@@ -265,7 +327,7 @@ enum Line {
 /// Options+ stores the pause before each key and no hold time, so every
 /// key line carries the pause that follows it as an explicit `delay=`, and
 /// taps keep the macro syntax's default hold. A pause before the first key
-/// only delays the whole macro and is dropped.
+/// has no line to go on and becomes a `wait` of its own.
 fn macro_from(steps: &[Step]) -> Result<KeyMacro, Unusable> {
     let mut lines: Vec<Line> = Vec::new();
     let mut index = 0;
@@ -301,14 +363,22 @@ fn macro_from(steps: &[Step]) -> Result<KeyMacro, Unusable> {
         }
     }
 
+    if !lines.iter().any(|line| matches!(line, Line::Key(_))) {
+        return Err(Unusable::NoKeys);
+    }
     let mut text = String::new();
-    let mut lines = lines
-        .into_iter()
-        .skip_while(|line| matches!(line, Line::Wait(_)))
-        .peekable();
+    let mut lines = lines.into_iter().peekable();
     while let Some(line) = lines.next() {
-        let Line::Key(key) = line else {
-            continue;
+        let key = match line {
+            Line::Key(key) => key,
+            // Every later pause is taken by the key line before it.
+            Line::Wait(0) => continue,
+            Line::Wait(millis) => {
+                text.push_str("wait ");
+                text.push_str(&millis.to_string());
+                text.push('\n');
+                continue;
+            }
         };
         let mut pause = 0u64;
         while let Some(Line::Wait(millis)) = lines.peek() {
@@ -325,9 +395,6 @@ fn macro_from(steps: &[Step]) -> Result<KeyMacro, Unusable> {
             text.push_str(&pause.to_string());
         }
         text.push('\n');
-    }
-    if text.is_empty() {
-        return Err(Unusable::NoKeys);
     }
     text.trim_end()
         .parse()
@@ -393,8 +460,8 @@ mod tests {
         let actions = smart_actions_from_json(LIBRARY).unwrap();
         let slot = &actions[0];
         assert_eq!(slot.name, "Slot four");
-        // The pause before the first key is dropped; each later pause is the
-        // delay of the key before it.
+        // The time before the first recorded key is dropped; each later pause
+        // is the delay of the key before it.
         assert_eq!(text(slot), "tap 4 delay=100\ntap Up delay=50\ntap Right");
         assert!(slot.skipped.is_empty());
         // 40 ms default hold per tap, plus the two pauses.
@@ -422,6 +489,66 @@ mod tests {
             action.outcome.as_ref().unwrap().timeline().duration(),
             std::time::Duration::from_millis(40 + 500)
         );
+    }
+
+    #[test]
+    fn a_delay_card_before_the_first_key_is_kept() {
+        let actions = smart_actions_from_json(
+            r#"{ "macro_infos": { "macroInfos": [
+              { "id": "a", "name": "Wait then paste", "cards": [
+                { "macro": { "type": "DELAY", "delay": { "durationMs": 1000 } } },
+                { "macro": { "type": "INPUT_SEQUENCE", "inputSequence": { "componentLists": [
+                  { "components": [
+                    { "delay": { "durationMs": 21 } },
+                    { "keyboard": { "hidUsage": 25, "isDown": true } },
+                    { "keyboard": { "hidUsage": 25 } } ] } ] } } } ] },
+              { "id": "b", "name": "Only a pause", "cards": [
+                { "macro": { "type": "DELAY", "delay": { "durationMs": 1000 } } } ] }
+            ] } }"#,
+        )
+        .unwrap();
+        // The card's wait stays; the recording's own 21 ms start does not.
+        assert_eq!(text(&actions[0]), "wait 1000\ntap V");
+        assert_eq!(actions[1].outcome, Err(Unusable::NoKeys));
+    }
+
+    /// Two reads that differ are halves of different states; only a pair of
+    /// equal ones is used, and a library that never settles is an error.
+    #[test]
+    fn a_library_is_read_until_it_stops_changing() {
+        let mut reads = [1, 2, 3, 3, 4].into_iter();
+        let read = settled(|| Ok(reads.next().unwrap()), Duration::ZERO);
+        assert_eq!(read.unwrap(), 3);
+
+        let mut count = 0;
+        let never = settled(
+            || {
+                count += 1;
+                Ok(count)
+            },
+            Duration::ZERO,
+        );
+        assert!(matches!(never, Err(ReadError::Busy)));
+    }
+
+    /// A write Options+ has not moved out of its log yet is still found.
+    #[test]
+    fn a_write_still_in_the_log_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LIBRARY_FILE);
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+                 CREATE TABLE data(_id INTEGER PRIMARY KEY, _date_created, file BLOB NOT NULL);",
+            )
+            .unwrap();
+        connection
+            .execute("INSERT INTO data(file) VALUES (?1)", [LIBRARY.as_bytes()])
+            .unwrap();
+        assert!(write_ahead_log(&path).exists());
+        // Still open, as it is in a running Options+.
+        assert_eq!(smart_actions_in(&path).unwrap().len(), 4);
     }
 
     #[test]
