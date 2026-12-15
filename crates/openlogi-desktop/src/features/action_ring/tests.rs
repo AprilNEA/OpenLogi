@@ -80,11 +80,10 @@ fn the_slot_editor_wraps_below_the_ring_in_a_narrow_column(cx: &mut TestAppConte
     );
 }
 
-/// The Small / Medium / Large segment sits under the Ring size caption, at
-/// the row's leading edge, instead of beside the text where it would leave
-/// the caption a few words per line.
+/// The Small / Medium / Large segment sits on the Ring size row, beside
+/// its caption, and stays inside the preview column.
 #[gpui::test]
-fn the_ring_size_segment_sits_under_its_caption(cx: &mut TestAppContext) {
+fn the_ring_size_segment_shares_a_row_with_its_caption(cx: &mut TestAppContext) {
     let cx = draw_narrow_panel(cx);
 
     let row = cx
@@ -93,18 +92,17 @@ fn the_ring_size_segment_sits_under_its_caption(cx: &mut TestAppContext) {
     let segment = cx
         .debug_bounds("ring-size-row-control")
         .expect("the ring size segment renders");
-    assert_eq!(
-        segment.left(),
-        row.left(),
-        "the segment {segment:?} starts at the row's leading edge {row:?}"
-    );
+    let preview = cx
+        .debug_bounds("ring-preview")
+        .expect("the preview renders");
     assert!(
-        segment.top() > row.top() && segment.bottom() <= row.bottom(),
-        "the segment {segment:?} is the row's last line {row:?}"
+        segment.top() >= row.top() && segment.bottom() <= row.bottom(),
+        "the segment {segment:?} sits on the row {row:?}"
     );
+    assert_eq!(segment.right(), row.right(), "the segment ends the row");
     assert!(
-        segment.right() <= row.right(),
-        "the segment {segment:?} stays inside the row {row:?}"
+        row.top() > preview.bottom(),
+        "the size {row:?} sits under the preview {preview:?} it changes"
     );
 }
 
@@ -150,6 +148,16 @@ fn type_into(cx: &mut VisualTestContext, selector: &'static str, text: &str) {
     });
     cx.simulate_input(text);
     cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+/// Show the editor's appearance half: name, icon and picture.
+fn look(cx: &mut VisualTestContext) {
+    click(cx, "ring-tab-look");
+}
+
+/// Show the editor's action half: shortcut, catalog and typed actions.
+fn act(cx: &mut VisualTestContext) {
+    click(cx, "ring-tab-action");
 }
 
 fn top_entry(cx: &mut VisualTestContext) -> Option<ActionRingItem> {
@@ -274,6 +282,7 @@ fn a_slot_name_is_saved_and_cleared(cx: &mut TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (_, cx) = draw_device_panel(cx);
 
+    look(cx);
     type_into(cx, "ring-slot-name-input", "  Snip  ");
     click(cx, "ring-save-name");
     let entry = top_entry(cx).expect("the top slot is populated");
@@ -285,12 +294,14 @@ fn a_slot_name_is_saved_and_cleared(cx: &mut TestAppContext) {
     );
 
     // The name survives a new action, like the icon does.
+    act(cx);
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+K");
     click(cx, "ring-add-shortcut");
     let entry = top_entry(cx).expect("the top slot is populated");
     assert_eq!(entry.custom_label(), Some("Snip"));
 
     // A blank name restores the action's own.
+    look(cx);
     type_into(cx, "ring-slot-name-input", "");
     click(cx, "ring-save-name");
     assert_eq!(
@@ -304,6 +315,7 @@ fn a_name_longer_than_the_limit_is_rejected(cx: &mut TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (_, cx) = draw_device_panel(cx);
 
+    look(cx);
     type_into(cx, "ring-slot-name-input", &"x".repeat(65));
     click(cx, "ring-save-name");
 
@@ -334,10 +346,12 @@ fn the_fields_follow_the_selected_slot(cx: &mut TestAppContext) {
 
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+K");
     click(cx, "ring-add-shortcut");
+    look(cx);
     type_into(cx, "ring-slot-name-input", "Palette");
     click(cx, "ring-save-name");
 
     // Another slot starts blank, and a half-typed draft stays behind.
+    act(cx);
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+J");
     click(cx, "ring-slot-2");
     assert_eq!(fields(cx), (String::new(), String::new()));
@@ -377,14 +391,18 @@ fn drafts_and_recordings_stay_with_the_profile_they_were_made_in(cx: &mut TestAp
 
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+K");
     click(cx, "ring-add-shortcut");
+    look(cx);
     type_into(cx, "ring-slot-name-input", "Palette");
     click(cx, "ring-save-name");
 
     // An application's layout shows what its own slot holds (an unsaved one
     // inherits the default), not drafts typed for the default layout, and a
     // recording started for the default layout stops.
+    act(cx);
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+J");
+    look(cx);
     type_into(cx, "ring-slot-name-input", "Draft");
+    act(cx);
     click(cx, "ring-record-shortcut");
     assert!(cx.debug_bounds("ring-custom-shortcut-recording").is_some());
     open_profile(cx, Some("com.example.editor"));
@@ -394,6 +412,7 @@ fn drafts_and_recordings_stay_with_the_profile_they_were_made_in(cx: &mut TestAp
     // Saved there, the application's shortcut stays in its own layout.
     type_into(cx, "ring-custom-shortcut-input", "Ctrl+L");
     click(cx, "ring-add-shortcut");
+    look(cx);
     type_into(cx, "ring-slot-name-input", "Editor");
     open_profile(cx, None);
     assert_eq!(fields(cx), ("Ctrl+K".to_string(), "Palette".to_string()));
@@ -434,32 +453,34 @@ fn a_new_chord_keeps_the_name_of_the_shortcut_it_replaces(cx: &mut TestAppContex
     );
 }
 
+/// The action half leads with the custom shortcut, above the catalog, and
+/// the catalog's search narrows it to matching actions.
 #[gpui::test]
-fn custom_shortcut_stays_inside_the_slot_editor(cx: &mut TestAppContext) {
+fn the_shortcut_leads_and_the_search_narrows_the_catalog(cx: &mut TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
-    let (panel, cx) = draw_device_panel(cx);
+    let (_, cx) = draw_device_panel(cx);
 
-    let card = cx
-        .debug_bounds("ring-slot-editor")
-        .expect("the slot editor renders");
     let shortcut = cx
         .debug_bounds("ring-custom-shortcut")
         .expect("the custom shortcut editor renders");
+    let catalog = cx
+        .debug_bounds("ring-action-catalog")
+        .expect("the catalog renders");
     assert!(
-        shortcut.top() >= card.top() && shortcut.bottom() <= card.bottom(),
-        "custom shortcut {shortcut:?} is cut off by the slot editor {card:?}"
+        shortcut.bottom() <= catalog.top(),
+        "the shortcut comes first"
     );
+    assert!(cx.debug_bounds("ring-action-Copy").is_some());
 
-    // Scrolling the library leaves the shortcut field where it was.
-    cx.simulate_event(gpui::ScrollEvent {
-        position: card.center(),
-        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-200.0))),
-        ..Default::default()
-    });
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    let scrolled = panel.read_with(cx, |panel, _| panel.library_scroll.offset().y);
-    assert!(scrolled < px(0.0), "the library scrolls");
-    assert_eq!(cx.debug_bounds("ring-custom-shortcut"), Some(shortcut));
+    type_into(cx, "ring-action-search", "past");
+    assert!(cx.debug_bounds("ring-action-Paste").is_some());
+    assert!(cx.debug_bounds("ring-action-Copy").is_none());
+
+    click(cx, "ring-action-Paste");
+    assert_eq!(
+        top_entry(cx).map(|e| e.action().cloned().expect("an action item")),
+        Some(Action::Paste)
+    );
 }
 
 #[gpui::test]
@@ -576,6 +597,11 @@ fn a_picture_path_is_saved_and_removed(cx: &mut TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (_, cx) = draw_device_panel(cx);
 
+    look(cx);
+    assert!(
+        cx.debug_bounds("ring-clear-picture").is_none(),
+        "there is no picture to remove yet"
+    );
     type_into(cx, "ring-slot-picture-input", "C:/icons/cut.png");
     click(cx, "ring-use-picture");
     assert_eq!(

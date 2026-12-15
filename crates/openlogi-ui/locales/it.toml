@@ -831,6 +831,12 @@ browse = "Browse…"
 remove_picture = "Remove picture"
 create_ring = "Add"
 order_hint = "Drag a row or a ring slot to reorder. The first sits at the top, the rest follow clockwise."
+tab_action = "Action"
+tab_look = "Appearance"
+items = "Items"
+search_actions = "Search actions"
+no_matching_actions = "No actions match"
+more_actions = "More actions"
 
 [keyboard]
 disabled_keys = "Tasti disattivati"

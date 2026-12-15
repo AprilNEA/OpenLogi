@@ -831,6 +831,12 @@ browse = "Огляд…"
 remove_picture = "Прибрати картинку"
 create_ring = "Додати"
 order_hint = "Перетягни рядок або слот у кільці, щоб змінити порядок. Перший стоїть угорі, далі за годинниковою стрілкою."
+tab_action = "Дія"
+tab_look = "Вигляд"
+items = "Елементи"
+search_actions = "Пошук дій"
+no_matching_actions = "Немає дій з такою назвою"
+more_actions = "Інші дії"
 
 [keyboard]
 disabled_keys = "Вимкнені клавіші"

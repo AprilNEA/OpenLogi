@@ -105,21 +105,6 @@ impl AppState {
         })
     }
 
-    /// Move the item at `path` of `ring` one place clockwise (`later`) or
-    /// back, returning its new path.
-    pub fn shift_action_ring_item(
-        &mut self,
-        ring: Option<&str>,
-        path: &[u16],
-        later: bool,
-    ) -> (StateEvents, Option<ActionRingPath>) {
-        let mut moved = None;
-        let events = self.edit_action_ring_layout(ring, "Actions Ring order", |layout| {
-            moved = layout.shift(path, later);
-        });
-        (events, moved)
-    }
-
     /// Move the item at `path` of `ring` to position `to` of its level and
     /// return its new path.
     pub fn move_action_ring_item(

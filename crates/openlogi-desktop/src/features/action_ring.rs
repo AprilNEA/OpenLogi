@@ -7,9 +7,8 @@ mod editor;
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, div, img,
-    prelude::FluentBuilder as _, px, rgb, svg,
+    ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
+    Styled, Subscription, Window, div, img, prelude::FluentBuilder as _, px, rgb, svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::input::InputEvent;
@@ -28,14 +27,14 @@ use openlogi_core::binding::{
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 
 use self::action_icons::action_icon_path;
-use self::editor::{PowerUserInputs, SlotDrafts, action_library};
+use self::editor::{EditorParts, EditorTab, PowerUserInputs, SlotDrafts, action_library};
 use crate::features::binding_editor::{
     Recording, RecordsShortcut, ShortcutError, ShortcutRecorder,
 };
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::state::{AppState, StateEvent};
 use crate::ui::action::localized_action_label;
-use crate::ui::components::{Toggle, control_input, stacked_row, toggle_row};
+use crate::ui::components::{Toggle, control_input, toggle_row};
 use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
 
 /// Stateful Actions Ring editor. Ring configuration itself lives in
@@ -73,7 +72,10 @@ pub struct ActionRingPanel {
     type_text_input: Option<Entity<InputState>>,
     applescript_input: Option<Entity<InputState>>,
     shell_command_input: Option<Entity<InputState>>,
-    library_scroll: ScrollHandle,
+    /// The action catalog's search field.
+    action_search_input: Option<Entity<InputState>>,
+    /// Which half of an action item's editor shows.
+    editor_tab: EditorTab,
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
     state_obs: Subscription,
 }
@@ -102,7 +104,8 @@ impl ActionRingPanel {
             type_text_input: None,
             applescript_input: None,
             shell_command_input: None,
-            library_scroll: ScrollHandle::new(),
+            action_search_input: None,
+            editor_tab: EditorTab::default(),
             state_obs,
         }
     }
@@ -273,21 +276,9 @@ impl ActionRingPanel {
         cx.notify();
     }
 
-    /// Move the item being edited one place clockwise (`later`) or back.
-    fn shift_selected(&mut self, later: bool, cx: &mut Context<Self>) {
-        let Some(path) = self.selected_path() else {
-            return;
-        };
-        let ring = self.ring.clone();
-        let mut moved = None;
-        AppState::apply(cx, |state| {
-            let (events, path) = state.shift_action_ring_item(ring.as_deref(), &path, later);
-            moved = path;
-            events
-        });
-        if let Some(index) = moved.and_then(|path| path.last().copied()) {
-            self.selected = Some(usize::from(index));
-        }
+    /// Show the action or the appearance half of the item editor.
+    fn show_tab(&mut self, tab: EditorTab, cx: &mut Context<Self>) {
+        self.editor_tab = tab;
         cx.notify();
     }
 
@@ -668,6 +659,8 @@ impl Render for ActionRingPanel {
         let (shortcut_input, label_input) = self.slot_drafts(label_placeholder, window, cx);
         self.seed_slot_drafts(entry, &shortcut_input, &label_input, window, cx);
         let power_user = self.power_user_inputs(window, cx);
+        let search_input = search_field(&mut self.action_search_input, window, cx);
+        let query = search_input.read(cx).value().to_string();
         let view = cx.entity();
         let drafts = SlotDrafts {
             view: &view,
@@ -730,18 +723,22 @@ impl Render for ActionRingPanel {
                                 pal,
                             ))
                             .child(ring_size_row(ring.size, pal, cx))
-                            .child(add_bar(target, &view))
-                            .child(item_list(level, self.selected, &view, pal))
+                            .child(item_section(level, self.selected, target, &view, pal))
                             .child(ring_switches(&ring, haptics_supported, pal)),
                     )
                     .child(action_library(
-                        target,
-                        entry,
-                        &application_input,
+                        &EditorParts {
+                            target,
+                            current: entry,
+                            tab: self.editor_tab,
+                            application_input: &application_input,
+                            search: &search_input,
+                            query: &query,
+                        },
                         &drafts,
                         &power_user,
-                        &self.library_scroll,
                         pal,
+                        cx,
                     )),
             )
     }
@@ -947,7 +944,8 @@ fn folder_bar(
         .child(div().text_caption().text_color(pal.text_muted).child(name))
 }
 
-/// Add an action or a folder to the showing level, while it has room.
+/// Add an action or a folder at the end of the showing level, while it has
+/// room: under the list they extend.
 fn add_bar(target: SlotTarget, view: &Entity<ActionRingPanel>) -> impl IntoElement {
     let full = target.count >= MAX_RING_ITEMS;
     let deep = target.folder_depth + 1 >= openlogi_core::binding::MAX_RING_DEPTH;
@@ -955,11 +953,12 @@ fn add_bar(target: SlotTarget, view: &Entity<ActionRingPanel>) -> impl IntoEleme
     let folder_view = view.clone();
     h_flex()
         .gap_2()
-        .items_center()
         .child(
             Button::new("ring-add-item")
                 .debug_selector(|| "ring-add-item".into())
+                .flex_1()
                 .compact()
+                .outline()
                 .icon(Icon::new(IconName::Plus))
                 .label(tr!("action_ring.add_action"))
                 .selected(target.index.is_none())
@@ -974,16 +973,65 @@ fn add_bar(target: SlotTarget, view: &Entity<ActionRingPanel>) -> impl IntoEleme
         .child(
             Button::new("ring-add-folder")
                 .debug_selector(|| "ring-add-folder".into())
+                .flex_1()
                 .compact()
+                .outline()
+                .icon(Icon::empty().path("action-icons/folder-plus.svg"))
                 .label(tr!("action_ring.add_folder"))
                 .disabled(full || deep)
                 .on_click(move |_, _, cx| folder_view.update(cx, ActionRingPanel::add_folder)),
         )
+}
+
+/// The showing level's items: a heading with how full the level is, how to
+/// reorder, the rows, and the buttons that add to them.
+fn item_section(
+    items: &[ActionRingItem],
+    selected: Option<usize>,
+    target: SlotTarget,
+    view: &Entity<ActionRingPanel>,
+    pal: Palette,
+) -> impl IntoElement {
+    v_flex()
+        .gap_2()
         .child(
-            div()
-                .text_caption()
-                .child(format!("{}/{MAX_RING_ITEMS}", target.count)),
+            h_flex()
+                .items_baseline()
+                .justify_between()
+                .child(div().text_body().child(tr!("action_ring.items")))
+                .child(
+                    div()
+                        .debug_selector(|| "ring-item-count".into())
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(format!("{}/{MAX_RING_ITEMS}", target.count)),
+                ),
         )
+        .child(item_list(items, selected, view, pal))
+        .child(add_bar(target, view))
+}
+
+/// Get-or-create the catalog's search field; typing filters the catalog.
+fn search_field(
+    state: &mut Option<Entity<InputState>>,
+    window: &mut Window,
+    cx: &mut Context<ActionRingPanel>,
+) -> Entity<InputState> {
+    let placeholder = tr!("action_ring.search_actions");
+    if let Some(input) = state {
+        let input = input.clone();
+        crate::ui::components::localize_placeholder(&input, placeholder, window, cx);
+        return input;
+    }
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+    cx.subscribe_in(&input, window, |_, _, event: &InputEvent, _, cx| {
+        if matches!(event, InputEvent::Change) {
+            cx.notify();
+        }
+    })
+    .detach();
+    *state = Some(input.clone());
+    input
 }
 
 /// Get-or-create the picture path field; Enter uses the path.
@@ -1009,17 +1057,25 @@ fn image_field(
     input
 }
 
-/// The ring's size, under the preview that shows it. Three segments beside
-/// the caption would leave it a few words per line in this column, so the
-/// segment goes under the text instead.
+/// The ring's size, right under the preview that shows it.
 fn ring_size_row(size: ActionRingSize, pal: Palette, cx: &App) -> impl IntoElement {
-    stacked_row(
-        "ring-size-row",
-        pal,
-        tr!("action_ring.ring_size"),
-        tr!("action_ring.ring_size_description"),
-        size_segment(size, cx),
-    )
+    h_flex()
+        .debug_selector(|| "ring-size-row".into())
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .text_body()
+                .text_color(pal.text_primary)
+                .child(tr!("action_ring.ring_size")),
+        )
+        .child(
+            div()
+                .debug_selector(|| "ring-size-row-control".into())
+                .flex_none()
+                .child(size_segment(size, cx)),
+        )
 }
 
 /// The switches that apply to every ring of the device: whether a ring
@@ -1032,6 +1088,9 @@ fn ring_switches(
 ) -> impl IntoElement {
     v_flex()
         .gap_3()
+        .pt_4()
+        .border_t_1()
+        .border_color(pal.border)
         .child(toggle_row(
             "ring-enabled-row",
             pal,
@@ -1461,7 +1520,7 @@ fn item_row(
         })
         .child(
             Icon::empty()
-                .path("icons/grip-vertical.svg")
+                .path("action-icons/grip-vertical.svg")
                 .size_4()
                 .flex_none()
                 .text_color(pal.text_muted),
