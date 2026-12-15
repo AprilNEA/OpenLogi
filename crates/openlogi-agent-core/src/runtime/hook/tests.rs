@@ -1359,6 +1359,7 @@ fn a_bound_wheel_direction_fires_once_per_notch_and_swallows_the_turn() {
             &hooks,
             &actions,
             || Some(417),
+            || false,
             now + Duration::from_millis(after_ms),
         )
     };
@@ -1404,6 +1405,7 @@ fn wheel_reversal_with_one_bound_direction() {
             &hooks,
             &actions,
             || None,
+            || false,
             now + Duration::from_millis(after_ms),
         )
     };
@@ -1441,6 +1443,7 @@ fn a_wheel_bound_to_its_own_scroll_or_to_a_held_action_scrolls_natively() {
                 &hooks,
                 &actions,
                 || None,
+                || false,
                 now,
             ),
             None
@@ -1452,7 +1455,7 @@ fn a_wheel_bound_to_its_own_scroll_or_to_a_held_action_scrolls_natively() {
         ScrollDelta::pixels(0.0, 30.0),
     ] {
         assert_eq!(
-            handle_wheel_turn(delta, &hooks, &actions, || None, now),
+            handle_wheel_turn(delta, &hooks, &actions, || None, || false, now),
             None,
             "{delta:?} is not a turn of the main wheel"
         );
@@ -1476,6 +1479,7 @@ fn wheel_queue_failure_passes_through() {
             &hooks,
             &actions,
             || None,
+            || false,
             Instant::now(),
         )
     };
@@ -1506,9 +1510,33 @@ fn a_wheel_burst_never_blocks_on_a_full_action_queue() {
             &hooks,
             &actions,
             || None,
+            || false,
             Instant::now(),
         ),
         Some(EventDisposition::Suppress)
     );
     assert_eq!(queued.try_iter().count(), 2);
+}
+
+/// Accessibility Zoom takes a turn made with its modifiers held: the bound
+/// action must not run in its place.
+#[test]
+fn a_turn_that_zooms_the_screen_is_left_alone() {
+    let hooks = wheel_maps([(ButtonId::WheelScrollUp, Binding::Single(Action::VolumeUp))]);
+    let (actions, queued) = mpsc::sync_channel(8);
+    WHEEL_NOTCHES.with_borrow_mut(wheel::WheelNotches::clear);
+    let turn = |zooming: bool| {
+        handle_wheel_turn(
+            ScrollDelta::wheel_ticks(0.0, 1.0),
+            &hooks,
+            &actions,
+            || None,
+            || zooming,
+            Instant::now(),
+        )
+    };
+    assert_eq!(turn(true), None);
+    queued.try_recv().expect_err("the turn zooms instead");
+    assert_eq!(turn(false), Some(EventDisposition::Suppress));
+    assert_eq!(queued.try_iter().count(), 1);
 }

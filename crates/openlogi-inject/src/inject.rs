@@ -22,7 +22,7 @@ use openlogi_core::scroll::ScrollDelta;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{VirtualKeyboard, is_virtual_keyboard_product, zoom_gesture_engaged};
+pub use macos::{VirtualKeyboard, is_virtual_keyboard_product};
 
 #[cfg(any(target_os = "macos", test))]
 mod space_switch;
@@ -1049,6 +1049,22 @@ pub fn natural_scrolling() -> bool {
     cfg_select! {
         target_os = "macos" => {
             objc2::rc::autoreleasepool(|_| macos::natural_scrolling())
+        }
+        _ => {
+            false
+        }
+    }
+}
+
+/// Whether the keys held right now make a wheel turn zoom the screen: macOS
+/// Accessibility Zoom's scroll gesture is on and its modifiers are down. A
+/// caller that would do something else with the turn leaves it alone. Always
+/// `false` on Windows and Linux.
+#[must_use]
+pub fn zoom_gesture_engaged() -> bool {
+    cfg_select! {
+        target_os = "macos" => {
+            objc2::rc::autoreleasepool(|_| macos::zoom_gesture_engaged())
         }
         _ => {
             false

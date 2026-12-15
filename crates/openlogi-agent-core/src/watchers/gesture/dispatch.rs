@@ -98,8 +98,8 @@ struct WheelProgress {
 #[derive(Default)]
 struct MainWheel {
     notches: WheelNotches,
-    /// Whether its last turn scrolled, so easing or a momentum glide may
-    /// still be running.
+    /// Whether it scrolled and that has not been ended since, so easing or a
+    /// momentum glide may still be running.
     scrolled: bool,
 }
 
@@ -113,7 +113,7 @@ enum MainWheelTurn<'a> {
     Fire {
         action: &'a Action,
         notches: u32,
-        /// The turn before this one scrolled, and that scrolling must end.
+        /// Scrolling from an earlier turn may still run, and must end.
         ends_scroll: bool,
     },
 }
@@ -137,7 +137,7 @@ impl MainWheel {
         MainWheelTurn::Fire {
             action,
             notches: self.notches.advance(button, ticks, now),
-            ends_scroll: std::mem::take(&mut self.scrolled),
+            ends_scroll: self.scrolled,
         }
     }
 }
@@ -416,6 +416,8 @@ impl InputDispatcher {
         };
         let key = session.device_key();
         let (binding, pointer) = self.binding_for(session, plan, button, false);
+        // A turn that zooms the screen is posted, and zooms there.
+        let binding = binding.filter(|_| !openlogi_inject::zoom_gesture_engaged());
         let wheel = &mut self.wheels.for_session(session).main;
         match wheel.turn(binding, button, ticks, Instant::now()) {
             MainWheelTurn::Scroll => {
@@ -427,8 +429,8 @@ impl InputDispatcher {
                 notches,
                 ends_scroll,
             } => {
-                if ends_scroll {
-                    self.outputs.scroll.cancel_hidpp_session(session);
+                if ends_scroll && self.outputs.scroll.try_end_main_wheel_scroll(session) {
+                    wheel.scrolled = false;
                 }
                 if notches > 0 {
                     debug!(key, ?button, action = %action.label(), notches, "main wheel → action");

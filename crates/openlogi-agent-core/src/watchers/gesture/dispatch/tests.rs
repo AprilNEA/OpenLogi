@@ -191,9 +191,11 @@ fn a_bound_main_wheel_direction_fires_per_notch_and_the_other_scrolls() {
     assert_eq!(
         up(&mut wheel, 0.5),
         (0, true),
-        "scrolling dropped the half notch, and is itself ended, once"
+        "scrolling dropped the half notch, and is itself to be ended"
     );
-    assert_eq!(up(&mut wheel, 0.5), (1, false));
+    assert_eq!(up(&mut wheel, 0.5), (1, true), "until that succeeded");
+    wheel.scrolled = false;
+    assert_eq!(up(&mut wheel, 1.0), (1, false));
 }
 
 #[test]

@@ -677,7 +677,8 @@ fn handle_moved(
 ///
 /// `None` when the wheel scrolls natively in that direction, or when the
 /// action queue is full and nothing could be queued, so the caller goes on
-/// to the ordinary scroll path. A bound direction swallows every
+/// to the ordinary scroll path. So does a turn that is `zooming` the screen,
+/// which is asked only of a bound direction. A bound direction swallows every
 /// event of the turn, including the ones that only add up towards the next
 /// notch: letting those through would scroll the page between actions.
 fn handle_wheel_turn(
@@ -685,6 +686,7 @@ fn handle_wheel_turn(
     hooks: &SharedHookMaps,
     action_tx: &mpsc::SyncSender<QueuedAction>,
     capture_safari_pid: impl FnOnce() -> Option<i32>,
+    zooming: impl FnOnce() -> bool,
     now: Instant,
 ) -> Option<EventDisposition> {
     let (button, ticks) = wheel::vertical_turn(delta)?;
@@ -698,7 +700,8 @@ fn handle_wheel_turn(
             Some((action, maps.pointer_press(button)))
         })
         // The hook cannot say which mouse turned, as for a key.
-        .filter(|(action, _)| !action.needs_firing_device());
+        .filter(|(action, _)| !action.needs_firing_device())
+        .filter(|_| !zooming());
     let Some((action, pointer)) = bound else {
         // A turn that scrolls natively ends any notch the other direction
         // had begun: a reversal must not leave distance behind to complete
@@ -861,6 +864,7 @@ pub fn start(
                             &hooks,
                             &wheel_tx,
                             openlogi_hook::frontmost_safari_pid,
+                            openlogi_inject::zoom_gesture_engaged,
                             Instant::now(),
                         ) {
                             return disposition;

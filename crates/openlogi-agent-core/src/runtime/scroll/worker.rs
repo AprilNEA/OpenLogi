@@ -171,6 +171,8 @@ enum ScrollCommand {
     Input(ScrollInput),
     /// Cancel both wheels of a HID++ capture session.
     CancelSession(HidppSessionId),
+    /// End the motion of one source, whose later input is still accepted.
+    CancelMotion(ScrollSource),
     Wake,
 }
 
@@ -403,6 +405,24 @@ impl ScrollInputHandle {
         }
     }
 
+    /// End the scrolling `session`'s main wheel has under way, easing and
+    /// glide included. The session goes on: its later input, and its thumb
+    /// wheel, scroll as before.
+    ///
+    /// Queued behind the input it ends, so it cannot overtake any of it.
+    /// `false` when the queue is full and nothing was ended; the caller may
+    /// ask again with the wheel's next report. It must not fall back to
+    /// [`Self::cancel_hidpp_session`], which refuses the session's later
+    /// input when the queue is full.
+    #[must_use]
+    pub(crate) fn try_end_main_wheel_scroll(&self, session: &HidppSessionId) -> bool {
+        let source = ScrollSource::Hidpp(session.clone(), HidppWheel::Main);
+        !matches!(
+            self.commands.try_send(ScrollCommand::CancelMotion(source)),
+            Err(mpsc::TrySendError::Full(_))
+        )
+    }
+
     fn cancel_all(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.wake();
@@ -603,6 +623,9 @@ fn run_worker(
             }
             Ok(ScrollCommand::CancelSession(session)) => {
                 engine.cancel_session(&session, emit_smooth);
+            }
+            Ok(ScrollCommand::CancelMotion(source)) => {
+                engine.cancel_source(&source, emit_smooth);
             }
             Ok(ScrollCommand::Input(_) | ScrollCommand::Wake) => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -1218,6 +1241,42 @@ mod tests {
         };
         assert_eq!(cancelled, session);
         assert_eq!(input.generation.load(Ordering::Acquire), 0);
+    }
+
+    /// Ending the main wheel's scroll for a bound turn leaves the session
+    /// alive, also when the queue has no room for it: nothing reaches the
+    /// control channel, whose overflow cancellation would refuse the
+    /// session's later input.
+    #[test]
+    fn bound_wheel_overflow_cancel_keeps_future_scroll() {
+        let (input, commands, controls) = standalone_input(1, preferences(true, 14));
+        let session = HidppSessionId::with_epoch("mouse-a", 7);
+        let notch = ScrollDelta::wheel_ticks(0.0, 1.0);
+        input
+            .try_hidpp_wheel_scroll(&session, notch, None)
+            .expect("room for the first notch");
+
+        assert!(!input.try_end_main_wheel_scroll(&session), "no room");
+        assert!(
+            matches!(controls.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "the session must not be retired"
+        );
+
+        let queued = queued_input(&commands);
+        assert!(input.try_end_main_wheel_scroll(&session));
+        let ScrollCommand::CancelMotion(source) = commands.recv().expect("queued") else {
+            panic!("expected the end of one motion");
+        };
+        assert_eq!(source, queued.source, "the main wheel's own motion");
+        assert_ne!(
+            source,
+            ScrollSource::Hidpp(session.clone(), HidppWheel::Thumb)
+        );
+        input
+            .try_hidpp_wheel_scroll(&session, notch, None)
+            .expect("the session scrolls on");
+        let cancellations = OverflowCancellations::new(0);
+        assert!(cancellations.accepts(&queued_input(&commands)));
     }
 
     #[test]
