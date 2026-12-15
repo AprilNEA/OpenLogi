@@ -857,7 +857,7 @@ hint_open = "Opens an app, file, folder or link."
 hint_text = "Types this text where the cursor is."
 hint_applescript = "Runs this AppleScript."
 hint_command = "Runs this command in the background."
-replaces = "Replaces “%{name}”."
+replaces = "Will replace “%{name}”."
 
 [keyboard]
 disabled_keys = "Disabled keys"

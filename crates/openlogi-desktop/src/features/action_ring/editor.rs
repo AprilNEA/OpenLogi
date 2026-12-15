@@ -34,6 +34,8 @@ use crate::ui::theme::{self, Palette, SelectableStyle as _, Typography as _};
 const ICON_COLUMNS: usize = 8;
 /// The own-value commit button's width: room for Add, Save or Replace.
 const COMMIT_MIN_W: f32 = 84.0;
+/// The Record button's width: room for Record or Cancel.
+const RECORD_MIN_W: f32 = 84.0;
 /// One icon button's side; the grid's spacer cells match it.
 const ICON_CELL: f32 = 32.0;
 
@@ -515,34 +517,24 @@ fn more_actions(
             )),
         )
         .when(open, |more| {
-            more.child(kind_switch(
-                kind,
-                current_action.and_then(OwnKind::of),
-                view,
-                pal,
-            ))
-            .child(own_action_editor(
-                kind,
-                input,
-                drafts,
-                parts.current.is_none(),
-                current_action,
-                pal,
-                cx,
-            ))
+            more.child(kind_switch(kind, view, pal))
+                .child(own_action_editor(
+                    kind,
+                    input,
+                    drafts,
+                    parts.current.is_none(),
+                    current_action,
+                    pal,
+                    cx,
+                ))
         })
 }
 
 /// The kinds of own-value action, one segment each. The segment showing
-/// takes a quiet fill, so the Action / Appearance tabs above keep the accent
-/// as the card's main switch; the kind the item runs carries a check, even
-/// while another kind shows.
-fn kind_switch(
-    kind: OwnKind,
-    runs: Option<OwnKind>,
-    view: &Entity<ActionRingPanel>,
-    pal: Palette,
-) -> ButtonGroup {
+/// takes a quiet fill and an accent edge, so the Action / Appearance tabs
+/// above keep the solid accent as the card's main switch. What the item runs
+/// is the card header's line and the caption's to say, not the switch's.
+fn kind_switch(kind: OwnKind, view: &Entity<ActionRingPanel>, pal: Palette) -> ButtonGroup {
     ButtonGroup::new("ring-own-kind")
         .outline()
         .w_full()
@@ -551,20 +543,23 @@ fn kind_switch(
             let id = candidate.selector();
             Button::new(id)
                 .debug_selector(move || id.into())
-                .flex_1()
+                // Sized by its label and tighter than a stock segment, so
+                // four Ukrainian labels fit the narrowest card;
+                // a longer translation shrinks rather than leave the card.
+                .flex_auto()
+                .min_w_0()
+                .px_1p5()
                 .label(candidate.label())
-                .when(runs == Some(candidate), |segment| {
-                    segment.icon(
-                        Icon::new(IconName::Check)
-                            .size_3()
-                            .text_color(theme::accent()),
-                    )
-                })
                 .selected(kind == candidate)
-                .when(kind == candidate, |segment| {
-                    segment
-                        .bg(theme::accent_tint())
-                        .text_color(pal.text_primary)
+                .map(|segment| {
+                    if kind == candidate {
+                        segment
+                            .bg(theme::accent_tint())
+                            .border_color(theme::accent())
+                            .text_color(pal.text_primary)
+                    } else {
+                        segment.text_color(pal.text_muted)
+                    }
                 })
                 .on_click(move |_, window, cx| {
                     view.update(cx, |panel, cx| panel.pick_own_kind(candidate, window, cx));
@@ -931,21 +926,22 @@ fn own_action_editor(
         .child(
             // What the kind does, and what committing it would replace: an
             // item runs one action, which the Replace button also says.
-            h_flex()
-                .flex_wrap()
-                .gap_x_1()
+            v_flex()
+                .gap_0p5()
                 .debug_selector(move || {
                     if replacing { "ring-own-replaces" } else { "ring-own-hint" }.into()
                 })
                 .text_caption()
                 .text_color(pal.text_muted)
                 .child(kind.hint())
-                // Whole, never broken inside the action's name, and a shade
-                // stronger: it is what committing changes.
+                // Its own line, so the height follows the state, not the
+                // hint's length; a stronger shade, as it is what committing
+                // changes; one line, as the name may be a whole typed text.
                 .when_some(replaced, |caption, name| {
                     caption.child(
                         div()
-                            .whitespace_nowrap()
+                            .min_w_0()
+                            .truncate()
                             .text_color(pal.text_primary)
                             .child(tr!("action_ring.replaces", name => name)),
                     )
@@ -961,6 +957,8 @@ fn record_button(drafts: &SlotDrafts<'_>) -> impl IntoElement {
         Button::new("ring-record-shortcut")
             .debug_selector(|| "ring-record-shortcut".into())
             .compact()
+            // As wide as its longer label, so Cancel does not move the field.
+            .min_w(px(RECORD_MIN_W))
             .selected(recording)
             .label(if recording {
                 tr!("common.cancel")

@@ -1000,3 +1000,44 @@ fn an_uncommitted_value_does_not_follow_to_another_item(cx: &mut TestAppContext)
         "each item opens on its own kind"
     );
 }
+
+/// In the narrowest card and the longer Ukrainian labels, the kinds, the
+/// field's buttons and a replace caption naming a long typed text all stay
+/// inside the card.
+#[gpui::test]
+fn the_own_actions_fit_the_narrowest_card_in_ukrainian(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (_, cx) = draw_device_panel(cx);
+    rust_i18n::set_locale("uk");
+    click(cx, "ring-more-actions-header");
+    click(cx, "ring-kind-text");
+    type_into(
+        cx,
+        "ring-text-input",
+        "Дякую за лист, відповім детальніше трохи пізніше сьогодні ввечері",
+    );
+    click(cx, "ring-commit-own");
+    click(cx, "ring-kind-shortcut");
+    cx.simulate_resize(size(px(300.), px(1600.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let card = cx
+        .debug_bounds("ring-slot-editor")
+        .expect("the card renders");
+    for selector in [
+        "ring-kind-shortcut",
+        "ring-kind-open",
+        "ring-kind-text",
+        "ring-kind-command",
+        "ring-record-shortcut",
+        "ring-commit-own",
+        "ring-own-replaces",
+    ] {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        assert!(
+            bounds.left() >= card.left() && bounds.right() <= card.right(),
+            "{selector} {bounds:?} must stay inside the card {card:?}"
+        );
+    }
+    rust_i18n::set_locale("en");
+}
