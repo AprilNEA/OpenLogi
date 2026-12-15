@@ -123,6 +123,38 @@ fn desktop_switches_follow_the_animation_setting() {
 }
 
 /// The published capture plan's Back binding for the first device, if any.
+/// The capture plans `orch` publishes for a lone online headset with
+/// `capabilities`.
+fn headset_plans(capabilities: Option<Capabilities>) -> usize {
+    let mut device = dev("headset", 1, true);
+    device.kind = openlogi_core::device::DeviceKind::Headset;
+    device.capabilities = capabilities;
+    let mut orch = orchestrator(Config::default());
+    orch.devices = vec![device];
+    orch.rebuild();
+    orch.shared.capture_plans.borrow().plans().len()
+}
+
+/// Capture follows the headset's measured controls, not its kind: one with
+/// only audio and lighting is left alone, one with reprogrammable buttons is
+/// captured like any other device.
+#[test]
+fn a_headset_is_captured_only_for_the_controls_it_measures() {
+    let audio_only = Capabilities {
+        sidetone: true,
+        microphone: true,
+        equalizer: true,
+        lighting: true,
+        ..Capabilities::default()
+    };
+    assert_eq!(headset_plans(Some(audio_only)), 0);
+    let with_buttons = Capabilities {
+        buttons: true,
+        ..audio_only
+    };
+    assert_eq!(headset_plans(Some(with_buttons)), 1);
+}
+
 fn published_back_binding(orch: &Orchestrator) -> Option<Action> {
     let published = orch.shared.capture_plans.borrow();
     published.plans().first().and_then(|plan| {

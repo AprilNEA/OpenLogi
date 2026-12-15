@@ -43,7 +43,7 @@ use tracing::{debug, info, warn};
 
 use crate::action_ring::ActionRingSessionSpec;
 use crate::capture_plan::{
-    CapturePublication, PlanDevice, SharedCapturePlans, buttons_unlike_focus,
+    CapturePublication, PlanDevice, SharedCapturePlans, buttons_unlike_focus, has_capture_controls,
     hidpp_side_gesture_maps_for, plan_for_device, shift_bindings_for,
 };
 use crate::flow::{FlowController, InventoryDevice};
@@ -1586,8 +1586,12 @@ impl Orchestrator {
             if !self.config.device_enabled(&dev.config_key) {
                 continue;
             }
-            // A headset has no buttons or pointer to capture.
-            if dev.kind == DeviceKind::Headset {
+            // Measured capabilities with nothing to capture: a headset with
+            // only audio and lighting. Unknown capabilities keep the plan.
+            if dev
+                .capabilities
+                .is_some_and(|capabilities| !has_capture_controls(&capabilities))
+            {
                 continue;
             }
             let rearm_generation = self
