@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use hidpp::channel::HidppChannel;
 use openlogi_core::device::{DeviceInventory, DeviceModelInfo, PairedDevice, ReceiverInfo};
+use tokio::time::timeout;
 use tracing::debug;
 
 use super::{NodeProbe, PassContext, ProbeVerdict};
@@ -270,12 +271,29 @@ fn returned_outcome(
 /// walk. The table's head, two more, proves the table is the one walked: a
 /// unit returning over another transport — Bluetooth, then a cable — or
 /// after a firmware update lists another. `None` when no walk is known, the
-/// device does not answer, or neither matches: the node then gets a full
-/// probe.
+/// device does not answer within the pass's `returning_check` timeout, or neither
+/// matches: the node then gets a full probe.
 async fn returning_walk(channel: &Arc<HidppChannel>, pass: PassContext<'_>) -> Option<Cached> {
     if !pass.direct_walks().any() {
         return None;
     }
+    let budget = pass.timeouts.returning_check;
+    timeout(budget, check_returning_walk(channel, pass))
+        .await
+        .unwrap_or_else(|_| {
+            debug!(
+                ?budget,
+                "direct device's return check ran past its budget — walking it"
+            );
+            None
+        })
+}
+
+/// [`returning_walk`]'s reads, with no bound of their own.
+async fn check_returning_walk(
+    channel: &Arc<HidppChannel>,
+    pass: PassContext<'_>,
+) -> Option<Cached> {
     let identity = UnitIdentity::read(channel, DIRECT_DEVICE_INDEX).await?;
     let walk = pass.direct_walks().of_unit(identity)?;
     let table = KnownTable {
@@ -313,15 +331,20 @@ fn failed_probe(info: &NodeInfo) -> NodeProbe {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
+    use std::collections::HashMap;
+    use std::time::{Duration, Instant};
+
+    use hidpp::channel::SEND_RESPONSE_TIMEOUT;
 
     use openlogi_core::device::{DeviceModelInfo, DeviceTransports};
 
     use super::*;
     use crate::backend::NodeId;
-    use crate::inventory::cache::Cached;
+    use crate::channel::scripted::{ScriptedRawHidChannel, ping_reply, scripted_channel};
+    use crate::inventory::cache::{Cached, DepartedUnits};
     use crate::inventory::events::EventFeatureIndices;
     use crate::inventory::features::ProbedFeatures;
+    use crate::inventory::probe::ProbeTimeouts;
 
     fn sample_model(serial: Option<&str>, unit_id: [u8; 4]) -> DeviceModelInfo {
         DeviceModelInfo {
@@ -345,6 +368,46 @@ mod tests {
             probed_at: Instant::now(),
             walked_at: Instant::now(),
         }
+    }
+
+    /// A returning device that goes quiet mid-check hands its node to the full
+    /// probe at the check's own timeout, instead of spending the direct probe's
+    /// budget on requests the walk after them needs: the first request alone
+    /// could wait out `SEND_RESPONSE_TIMEOUT`.
+    #[tokio::test]
+    async fn a_return_check_on_a_quiet_device_ends_at_its_timeout() {
+        let (raw, _) = ScriptedRawHidChannel::with_responder(ping_reply);
+        let channel = scripted_channel(raw).await;
+        let mut departed = DepartedUnits::default();
+        departed.keep(sample_cached(Some(sample_model(
+            Some("serial"),
+            [1, 2, 3, 4],
+        ))));
+        let cache = HashMap::new();
+        let timeouts = ProbeTimeouts {
+            returning_check: Duration::from_millis(100),
+            ..ProbeTimeouts::DEFAULT
+        };
+        let pass = PassContext {
+            cache: &cache,
+            departed: &departed,
+            now: Instant::now(),
+            subscriptions: None,
+            timeouts: &timeouts,
+        };
+
+        let started = Instant::now();
+        let walk = returning_walk(&channel, pass).await;
+        let took = started.elapsed();
+
+        assert!(
+            walk.is_none(),
+            "a device that never answers returns no walk"
+        );
+        assert!(
+            took < SEND_RESPONSE_TIMEOUT,
+            "the check ended at its own timeout, not a request's: took {took:?}"
+        );
     }
 
     // Regression: direct peripherals with no HID++ serial and an all-zero unit id
