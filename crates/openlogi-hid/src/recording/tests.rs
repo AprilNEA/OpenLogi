@@ -10,7 +10,7 @@ use hidpp::channel::{
     ChannelObservation, HidppChannel, HidppMessage, LONG_REPORT_LENGTH, RawHidChannel,
     RequestOutcome,
 };
-use openlogi_device::backend::{BackendError, NodeId, NodeInfo, RawWriter};
+use openlogi_device::backend::{BackendError, NodeId, NodeInfo, RawIo, RawWriter};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use super::*;
@@ -172,6 +172,38 @@ async fn cancelled_standalone_raw_write_retains_its_terminal_outcome() {
         RecordedRawWriteOutcome::Cancelled
     );
     assert!(raw_writer.closed_at.is_some());
+}
+
+#[tokio::test]
+async fn raw_io_channel_records_its_writes_and_passes_reads_through() {
+    let recorder = NativeRecorder::new(16).unwrap();
+    let sink = recorder.sink();
+    let mut capture = sink.begin_raw_writer(test_node()).unwrap();
+    capture.complete(RecordedRawWriterOpenOutcome::Opened);
+    let mut io = RecordingRawIo::new(Box::new(FakeRawIo), capture);
+
+    io.write_output_report(&[0x50, 0x23]).await.unwrap();
+    let failure = io.write_output_report(&[0xee, 0x33]).await.unwrap_err();
+    assert_eq!(failure.to_string(), "fake raw write failed");
+    let mut buf = [0u8; 64];
+    assert_eq!(io.read_input_report(&mut buf).await.unwrap(), 3);
+    assert_eq!(&buf[..3], &[0x50, 0x23, 0x06]);
+    drop(io);
+
+    let recording = recorder.finish().unwrap();
+    assert_eq!(recording.raw_writers.len(), 1);
+    let raw_writer = &recording.raw_writers[0];
+    assert_eq!(raw_writer.writes.len(), 2);
+    assert_eq!(raw_writer.writes[0].report.as_ref(), [0x50, 0x23]);
+    assert_eq!(
+        raw_writer.writes[0].outcome,
+        RecordedRawWriteOutcome::Succeeded
+    );
+    assert_eq!(raw_writer.writes[1].report.as_ref(), [0xee, 0x33]);
+    assert_eq!(
+        raw_writer.writes[1].outcome,
+        RecordedRawWriteOutcome::Failed("fake raw write failed".into())
+    );
 }
 
 #[tokio::test]
@@ -533,5 +565,26 @@ struct PendingRawWriter;
 impl RawWriter for PendingRawWriter {
     async fn write_output_report(&mut self, _report: &[u8]) -> Result<(), BackendError> {
         std::future::pending().await
+    }
+}
+
+struct FakeRawIo;
+
+#[async_trait]
+impl RawWriter for FakeRawIo {
+    async fn write_output_report(&mut self, report: &[u8]) -> Result<(), BackendError> {
+        if report.first() == Some(&0xee) {
+            Err(BackendError::Backend("fake raw write failed".into()))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[async_trait]
+impl RawIo for FakeRawIo {
+    async fn read_input_report(&mut self, buf: &mut [u8]) -> Result<usize, BackendError> {
+        buf[..3].copy_from_slice(&[0x50, 0x23, 0x06]);
+        Ok(3)
     }
 }

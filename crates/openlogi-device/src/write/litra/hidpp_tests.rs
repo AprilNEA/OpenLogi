@@ -16,7 +16,7 @@ use super::{
     LightChange, LightCommand, LightControls, LightWatch, LitraModel, apply, encode_command,
     read_state, watch,
 };
-use crate::backend::{BackendError, HidBackend, HotplugStream, NodeId, NodeInfo, RawWriter};
+use crate::backend::{BackendError, HidBackend, HotplugStream, NodeId, NodeInfo, RawIo, RawWriter};
 use crate::channel::route::DeviceRoute;
 use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
 use crate::write::{HidppFeatureErrorKind, HidppOperation, WriteError};
@@ -347,6 +347,12 @@ impl HidBackend for LitraBackend {
 
     async fn open_raw_writer(&self, _node: &NodeInfo) -> Result<Box<dyn RawWriter>, BackendError> {
         Ok(Box::new(CapturingWriter(Arc::clone(&self.raw_reports))))
+    }
+
+    async fn open_raw_io(&self, _node: &NodeInfo) -> Result<Box<dyn RawIo>, BackendError> {
+        Err(BackendError::Backend(
+            "litra test backend has no raw IO channel".into(),
+        ))
     }
 
     fn watch(&self) -> Result<HotplugStream, BackendError> {

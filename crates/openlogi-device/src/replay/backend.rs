@@ -663,6 +663,15 @@ impl HidBackend for ReplayBackend {
         )))
     }
 
+    async fn open_raw_io(
+        &self,
+        _node: &NodeInfo,
+    ) -> Result<Box<dyn crate::backend::RawIo>, BackendError> {
+        Err(BackendError::Backend(
+            "replay backend has no raw IO channel".to_string(),
+        ))
+    }
+
     fn watch(&self) -> Result<HotplugStream, BackendError> {
         let (sender, mut receiver) = mpsc::unbounded_channel();
         self.watchers
