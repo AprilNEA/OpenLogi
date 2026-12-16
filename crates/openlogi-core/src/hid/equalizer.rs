@@ -1,4 +1,4 @@
-//! A headset's parametric playback equalizer — pure data, no I/O.
+//! A headset's parametric equalizers — pure data, no I/O.
 //!
 //! The HID++ reads and writes that carry an [`Equalizer`] live in
 //! `openlogi_device::write::equalizer`.
@@ -25,6 +25,27 @@ pub struct EqualizerBand {
 pub struct Equalizer {
     /// The bands, as many as the headset has.
     pub bands: Vec<EqualizerBand>,
+}
+
+/// Which of a headset's equalizers a read or write addresses. Both share
+/// one band layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EqualizerKind {
+    /// What the headset plays: HID++ `0x020d HeadsetAdvancedParaEQ`.
+    Playback,
+    /// What the microphone sends, as a LOGI VOICE stage: HID++ `0x0908`.
+    Microphone,
+}
+
+impl EqualizerKind {
+    /// The HID++ feature that carries this equalizer.
+    #[must_use]
+    pub const fn feature_id(self) -> u16 {
+        match self {
+            Self::Playback => 0x020d,
+            Self::Microphone => 0x0908,
+        }
+    }
 }
 
 /// The equalizer curves OpenLogi offers, on the ten ISO octave bands.

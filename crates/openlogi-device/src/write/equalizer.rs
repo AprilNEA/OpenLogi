@@ -1,4 +1,6 @@
-//! A headset's playback equalizer over HID++ `0x020d HeadsetAdvancedParaEQ`.
+//! A headset's equalizers: playback over HID++ `0x020d
+//! HeadsetAdvancedParaEQ`, and the microphone's LOGI VOICE stage over
+//! `0x0908`.
 //!
 //! Measured on a G522 (`046d:0b18`): function 1 with `00 00 00` reads the
 //! equalizer as one header byte and ten bands of five bytes — frequency
@@ -9,7 +11,9 @@
 //!
 //! G HUB names function 1 `getCustomEQ` and function 3 `getActiveEQ`, so the
 //! leading `00 00 00` addresses the custom equalizer in slot 0, the slot a
-//! G522 reports active (reverse-engineered from G HUB, not a spec).
+//! G522 reports active (reverse-engineered from G HUB, not a spec). G HUB's
+//! `0x0908` class derives from its `0x020d` one, and a G522's microphone
+//! equalizer reads back in the same layout, so both share this codec.
 //!
 //! The headset keeps the equalizer itself across power cycles, so nothing is
 //! saved to the config. A running G HUB writes its own equalizer back when the
@@ -24,7 +28,7 @@ use hidpp::channel::{
 };
 use hidpp::device::Device;
 use hidpp::protocol::v20::{ErrorType, Hidpp20Error};
-use openlogi_core::hid::{EQUALIZER_GAIN_LIMIT_X20, Equalizer, EqualizerBand};
+use openlogi_core::hid::{EQUALIZER_GAIN_LIMIT_X20, Equalizer, EqualizerBand, EqualizerKind};
 use tracing::debug;
 
 use super::{HidppOperation, WriteError, classify_hidpp_error, with_route};
@@ -32,7 +36,6 @@ use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
 
-const FEATURE_ID: u16 = 0x020d;
 const READ_FUNCTION: u8 = 1;
 const WRITE_FUNCTION: u8 = 2;
 /// The custom-equalizer slot both functions take ahead of the bands: slot 0,
@@ -50,60 +53,74 @@ const REPLY_TIMEOUT: Duration = Duration::from_millis(1500);
 pub const EQUALIZER_WRITE_BUDGET: Duration =
     LOOKUP_TIMEOUT.saturating_add(REPLY_TIMEOUT.saturating_mul(2));
 
-/// Read the equalizer of the headset `route` reaches.
+/// Read the `kind` equalizer of the headset `route` reaches.
 pub async fn get_equalizer(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
+    kind: EqualizerKind,
 ) -> Result<Equalizer, WriteError> {
     let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        read(&channel, index).await
+        read(&channel, index, kind).await
     })
     .await
 }
 
-/// Set the equalizer of the headset `route` reaches, and return it as the
-/// headset then reads it back.
+/// Set the `kind` equalizer of the headset `route` reaches, and return it as
+/// the headset then reads it back.
 pub async fn set_equalizer(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
+    kind: EqualizerKind,
     equalizer: &Equalizer,
 ) -> Result<Equalizer, WriteError> {
     let index = route.device_index();
     let equalizer = equalizer.clone();
     with_route(backend, route, move |channel| async move {
-        write(&channel, index, &equalizer).await
+        write(&channel, index, kind, &equalizer).await
     })
     .await
 }
 
 /// [`get_equalizer`] on an already-open [`SharedChannel`].
-pub async fn get_equalizer_on(shared: &SharedChannel) -> Result<Equalizer, WriteError> {
-    read(shared.channel(), shared.device_index()).await
+pub async fn get_equalizer_on(
+    shared: &SharedChannel,
+    kind: EqualizerKind,
+) -> Result<Equalizer, WriteError> {
+    read(shared.channel(), shared.device_index(), kind).await
 }
 
 /// [`set_equalizer`] on an already-open [`SharedChannel`].
 pub async fn set_equalizer_on(
     shared: &SharedChannel,
+    kind: EqualizerKind,
     equalizer: &Equalizer,
 ) -> Result<Equalizer, WriteError> {
-    write(shared.channel(), shared.device_index(), equalizer).await
+    write(shared.channel(), shared.device_index(), kind, equalizer).await
 }
 
-async fn read(channel: &Arc<HidppChannel>, device_index: u8) -> Result<Equalizer, WriteError> {
-    let feature_index = feature_index(channel, device_index).await?;
-    read_at(channel, device_index, feature_index).await
-}
-
-async fn read_at(
-    channel: &HidppChannel,
+/// Where a call goes: the headset, its equalizer feature and that feature's
+/// index.
+#[derive(Clone, Copy)]
+struct Target {
     device_index: u8,
+    feature_id: u16,
     feature_index: u8,
+}
+
+async fn read(
+    channel: &Arc<HidppChannel>,
+    device_index: u8,
+    kind: EqualizerKind,
 ) -> Result<Equalizer, WriteError> {
+    let target = resolve(channel, device_index, kind).await?;
+    read_at(channel, target).await
+}
+
+async fn read_at(channel: &HidppChannel, target: Target) -> Result<Equalizer, WriteError> {
     let reply = call(
         channel,
-        device_index,
-        feature_index,
+        target,
         READ_FUNCTION,
         &CUSTOM_SLOT,
         HidppOperation::ReadEqualizer,
@@ -111,7 +128,7 @@ async fn read_at(
     .await?;
     decode(&reply).ok_or(WriteError::UnsupportedResponse {
         operation: HidppOperation::ReadEqualizer,
-        feature_hex: FEATURE_ID,
+        feature_hex: target.feature_id,
     })
 }
 
@@ -120,20 +137,20 @@ async fn read_at(
 async fn write(
     channel: &Arc<HidppChannel>,
     device_index: u8,
+    kind: EqualizerKind,
     equalizer: &Equalizer,
 ) -> Result<Equalizer, WriteError> {
     let params = encode(equalizer).ok_or_else(|| {
         WriteError::Hidpp("equalizer band out of range: gain beyond ±6 dB or Q of 0".to_owned())
     })?;
-    let feature_index = feature_index(channel, device_index).await?;
+    let target = resolve(channel, device_index, kind).await?;
     // A headset was once seen dropping its link after quick preset changes;
     // timing each write tells a refused or slow write from a link that fell
     // away on its own.
     let started = Instant::now();
     let result = call(
         channel,
-        device_index,
-        feature_index,
+        target,
         WRITE_FUNCTION,
         &params,
         HidppOperation::WriteEqualizer,
@@ -141,16 +158,22 @@ async fn write(
     .await;
     debug!(
         device_index,
+        ?kind,
         elapsed_ms = started.elapsed().as_millis(),
         ?result,
         "equalizer written"
     );
     result?;
-    read_at(channel, device_index, feature_index).await
+    read_at(channel, target).await
 }
 
-/// The index of `0x020d` on the headset, within [`LOOKUP_TIMEOUT`].
-async fn feature_index(channel: &Arc<HidppChannel>, device_index: u8) -> Result<u8, WriteError> {
+/// The index of `kind`'s feature on the headset, within [`LOOKUP_TIMEOUT`].
+async fn resolve(
+    channel: &Arc<HidppChannel>,
+    device_index: u8,
+    kind: EqualizerKind,
+) -> Result<Target, WriteError> {
+    let feature_id = kind.feature_id();
     let lookup = async {
         let device = Device::new(Arc::clone(channel), device_index)
             .await
@@ -159,14 +182,18 @@ async fn feature_index(channel: &Arc<HidppChannel>, device_index: u8) -> Result<
             })?;
         device
             .root()
-            .get_feature(FEATURE_ID)
+            .get_feature(feature_id)
             .await
             .map_err(|error| {
-                classify_hidpp_error(error, HidppOperation::ResolveFeature, FEATURE_ID)
+                classify_hidpp_error(error, HidppOperation::ResolveFeature, feature_id)
             })?
-            .map(|info| info.index)
+            .map(|info| Target {
+                device_index,
+                feature_id,
+                feature_index: info.index,
+            })
             .ok_or(WriteError::FeatureUnsupported {
-                feature_hex: FEATURE_ID,
+                feature_hex: feature_id,
             })
     };
     tokio::time::timeout(LOOKUP_TIMEOUT, lookup)
@@ -176,20 +203,24 @@ async fn feature_index(channel: &Arc<HidppChannel>, device_index: u8) -> Result<
         })?
 }
 
-/// Call `function` of the feature at `feature_index` in a very-long report
-/// and return the reply's parameters.
+/// Call `function` of `target` in a very-long report and return the reply's
+/// parameters.
 ///
 /// The call goes through the channel's request tracking, so a reply to an
 /// earlier call that timed out cannot answer this one: every call of a
 /// function carries the same header.
 async fn call(
     channel: &HidppChannel,
-    device_index: u8,
-    feature_index: u8,
+    target: Target,
     function: u8,
     params: &[u8],
     operation: HidppOperation,
 ) -> Result<Vec<u8>, WriteError> {
+    let Target {
+        device_index,
+        feature_id,
+        feature_index,
+    } = target;
     let function_byte = function << 4 | channel.get_sw_id().to_lo();
     let mut payload = [0_u8; VERY_LONG_REPORT_LENGTH - 1];
     payload[..3].copy_from_slice(&[device_index, feature_index, function_byte]);
@@ -218,7 +249,7 @@ async fn call(
         .map_err(|code| {
             let error = ErrorType::try_from(code)
                 .map_or(Hidpp20Error::UnsupportedResponse, Hidpp20Error::Feature);
-            classify_hidpp_error(error, operation, FEATURE_ID)
+            classify_hidpp_error(error, operation, feature_id)
         })
 }
 

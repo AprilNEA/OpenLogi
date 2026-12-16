@@ -26,10 +26,10 @@ use openlogi_device::inventory::hid_only::HidOnlyProduct;
 use openlogi_device::inventory::{Enumerator, InventoryError};
 use openlogi_device::pairing::PairingReceiver;
 use openlogi_device::write::{
-    self as device, AutoSleep, Dpi, DpiInfo, Equalizer, FeatureEntry, FirmwareEntity,
-    HapticWaveform, LightingMethod, LitraModel, LogiVoiceEffect, LogiVoiceEffects, MicGain,
-    MicrophoneStatus, PointerScaling, ReprogControlEntry, ScrollResolution, ScrollWheelMode,
-    SidetoneLevel,
+    self as device, AutoSleep, Dpi, DpiInfo, Equalizer, EqualizerKind, FeatureEntry,
+    FirmwareEntity, HapticWaveform, LightingMethod, LitraModel, LogiVoiceEffect, LogiVoiceEffects,
+    MicGain, MicrophoneStatus, PointerScaling, ReprogControlEntry, ScrollResolution,
+    ScrollWheelMode, SidetoneLevel,
 };
 use openlogi_device::{ButtonSpyError, ButtonSpyWatch, LightWatch};
 use openlogi_device::{DeviceIoGate, DeviceIoSignal, DeviceRoute};
@@ -72,18 +72,22 @@ pub async fn set_dpi(route: &DeviceRoute, dpi: Dpi) -> Result<(), WriteError> {
     device::set_dpi(&*native_backend(), route, dpi).await
 }
 
-/// Read the playback equalizer of the headset `route` reaches.
-pub async fn get_equalizer(route: &DeviceRoute) -> Result<Equalizer, WriteError> {
-    device::get_equalizer(&*native_backend(), route).await
+/// Read the `kind` equalizer of the headset `route` reaches.
+pub async fn get_equalizer(
+    route: &DeviceRoute,
+    kind: EqualizerKind,
+) -> Result<Equalizer, WriteError> {
+    device::get_equalizer(&*native_backend(), route, kind).await
 }
 
-/// Set the playback equalizer of the headset `route` reaches, and return it
-/// as the headset then reads it back.
+/// Set the `kind` equalizer of the headset `route` reaches, and return it as
+/// the headset then reads it back.
 pub async fn set_equalizer(
     route: &DeviceRoute,
+    kind: EqualizerKind,
     equalizer: &Equalizer,
 ) -> Result<Equalizer, WriteError> {
-    device::set_equalizer(&*native_backend(), route, equalizer).await
+    device::set_equalizer(&*native_backend(), route, kind, equalizer).await
 }
 
 /// Read the microphone of the headset `route` reaches.

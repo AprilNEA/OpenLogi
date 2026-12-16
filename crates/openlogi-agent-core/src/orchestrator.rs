@@ -31,9 +31,10 @@ use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDevice
 use openlogi_hid::{
     AutoSleep, BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, Equalizer,
-    FnLockState, ForceSensingInfo, GamingWanted, HidppOperation, HostOs, LogiVoiceEffect, MicGain,
-    MicrophoneStatus, PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
-    WriteError, commands_for_light_settings, is_reserved_keyboard_control, key_display_for,
+    EqualizerKind, FnLockState, ForceSensingInfo, GamingWanted, HidppOperation, HostOs,
+    LogiVoiceEffect, MicGain, MicrophoneStatus, PointerSpeed, ReportRate, ReportRateInfo,
+    SidetoneLevel, SmartShiftStatus, WriteError, commands_for_light_settings,
+    is_reserved_keyboard_control, key_display_for,
 };
 #[cfg(test)]
 use openlogi_ipc::ChosenLight;
@@ -513,8 +514,8 @@ impl SharedHandles {
             .run_in_turn(
                 HidppOperation::WriteEqualizer,
                 &ticket,
-                |c| async move { openlogi_hid::set_equalizer_on(&c, &equalizer).await },
-                |c| async move { openlogi_hid::get_equalizer_on(&c).await },
+                |c| async move { openlogi_hid::set_equalizer_on(&c, EqualizerKind::Playback, &equalizer).await },
+                |c| async move { openlogi_hid::get_equalizer_on(&c, EqualizerKind::Playback).await },
             )
             .await
     }

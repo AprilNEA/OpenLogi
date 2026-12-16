@@ -17,6 +17,7 @@ const READ_BACK: [u8; 51] = [
 
 /// The `0x020d` index on a G522.
 const EQ_INDEX: u8 = 0x0f;
+const PLAYBACK: EqualizerKind = EqualizerKind::Playback;
 
 #[test]
 fn decodes_the_bands_a_g522_reads_back() {
@@ -93,8 +94,10 @@ fn only_the_matching_reply_or_error_answers_a_call() {
     );
 }
 
-/// A G522 that keeps the bands it is written and reads them back.
+/// A G522 that keeps the bands it is written and reads them back, on the
+/// one equalizer feature `kind` names.
 struct Headset {
+    kind: EqualizerKind,
     params: Vec<u8>,
 }
 
@@ -109,7 +112,7 @@ impl Headset {
         match (request.first()?, request.get(2)?, request.get(3)? >> 4) {
             (0x10 | 0x11, 0x00, 0x01) => reply(0x11, &[1, 1]),
             (0x10 | 0x11, 0x00, 0x00) => {
-                if u16::from_be_bytes([request[4], request[5]]) == FEATURE_ID {
+                if u16::from_be_bytes([request[4], request[5]]) == self.kind.feature_id() {
                     reply(0x11, &[EQ_INDEX, 0, 0])
                 } else {
                     reply(0x11, &[0, 0, 0])
@@ -133,6 +136,7 @@ impl Headset {
 #[tokio::test]
 async fn a_written_preset_reads_back_through_very_long_reports() {
     let headset = Arc::new(Mutex::new(Headset {
+        kind: PLAYBACK,
         params: READ_BACK[1..].to_vec(),
     }));
     let responder = Arc::clone(&headset);
@@ -146,8 +150,44 @@ async fn a_written_preset_reads_back_through_very_long_reports() {
     let shared = SharedChannel::new(scripted_channel(raw).await, route);
 
     let bass = EqualizerPreset::BassBoost.equalizer();
-    assert_eq!(set_equalizer_on(&shared, &bass).await.unwrap(), bass);
-    assert_eq!(get_equalizer_on(&shared).await.unwrap(), bass);
+    assert_eq!(
+        set_equalizer_on(&shared, PLAYBACK, &bass).await.unwrap(),
+        bass
+    );
+    assert_eq!(get_equalizer_on(&shared, PLAYBACK).await.unwrap(), bass);
+}
+
+/// The microphone equalizer travels over `0x0908` in the playback layout,
+/// and asking a headset without it names the feature it lacks.
+#[tokio::test]
+async fn the_microphone_equalizer_goes_to_its_own_feature() {
+    let headset = Arc::new(Mutex::new(Headset {
+        kind: EqualizerKind::Microphone,
+        params: READ_BACK[1..].to_vec(),
+    }));
+    let responder = Arc::clone(&headset);
+    let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+        responder.lock().expect("headset lock").respond(request)
+    });
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b18,
+    };
+    let shared = SharedChannel::new(scripted_channel(raw).await, route);
+
+    let vocal = EqualizerPreset::Vocal.equalizer();
+    assert_eq!(
+        set_equalizer_on(&shared, EqualizerKind::Microphone, &vocal)
+            .await
+            .unwrap(),
+        vocal
+    );
+    assert!(matches!(
+        get_equalizer_on(&shared, PLAYBACK).await,
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x020d
+        })
+    ));
 }
 
 /// A read the headset answers too late — after the call gave up, but inside
@@ -157,6 +197,7 @@ async fn a_written_preset_reads_back_through_very_long_reports() {
 #[tokio::test]
 async fn a_late_reply_to_a_timed_out_read_does_not_answer_the_read_back() {
     let headset = Arc::new(Mutex::new(Headset {
+        kind: PLAYBACK,
         params: READ_BACK[1..].to_vec(),
     }));
     // The first read's reply, held back until it is sent late.
@@ -194,7 +235,7 @@ async fn a_late_reply_to_a_timed_out_read_does_not_answer_the_read_back() {
     let shared = SharedChannel::new(scripted_channel(raw).await, route);
 
     assert!(matches!(
-        get_equalizer_on(&shared).await,
+        get_equalizer_on(&shared, PLAYBACK).await,
         Err(WriteError::RequestTimedOut { .. })
     ));
     // The late reply lands a moment after the timeout, unless a read-back
@@ -209,5 +250,8 @@ async fn a_late_reply_to_a_timed_out_read_does_not_answer_the_read_back() {
         }
     });
     let bass = EqualizerPreset::BassBoost.equalizer();
-    assert_eq!(set_equalizer_on(&shared, &bass).await.unwrap(), bass);
+    assert_eq!(
+        set_equalizer_on(&shared, PLAYBACK, &bass).await.unwrap(),
+        bass
+    );
 }

@@ -24,10 +24,10 @@ use openlogi_core::config::{ConfigFile, ConfigRevision, Lighting};
 use openlogi_core::device::DeviceInventory;
 use openlogi_hid::{
     AutoSleep, BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts,
-    Equalizer, FnLockState, ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform,
-    HidppOperation, LightCommand, LogiVoiceEffect, LogiVoiceEffects, MicGain, MicrophoneStatus,
-    OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
-    SidetoneLevel, SmartShiftStatus, WriteError,
+    Equalizer, EqualizerKind, FnLockState, ForceSensingInfo, HapticRestore, HapticRestoreOutcome,
+    HapticWaveform, HidppOperation, LightCommand, LogiVoiceEffect, LogiVoiceEffects, MicGain,
+    MicrophoneStatus, OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
+    ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
@@ -491,7 +491,7 @@ impl Agent for AgentServer {
         self.shared
             .device(&route)
             .run(HidppOperation::ReadEqualizer, |c| async move {
-                openlogi_hid::get_equalizer_on(&c).await
+                openlogi_hid::get_equalizer_on(&c, EqualizerKind::Playback).await
             })
             .await
     }

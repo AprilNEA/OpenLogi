@@ -118,9 +118,9 @@ pub use microphone::{
 };
 pub use onboard::{get_onboard, get_onboard_on};
 pub use openlogi_core::hid::{
-    AutoSleep, Equalizer, EqualizerBand, EqualizerPreset, ForceSensingInfo, LogiVoiceEffect,
-    LogiVoiceEffects, MicGain, MicrophoneState, MicrophoneStatus, PointerSpeed, ReportRate,
-    ReportRateInfo, SidetoneLevel,
+    AutoSleep, Equalizer, EqualizerBand, EqualizerKind, EqualizerPreset, ForceSensingInfo,
+    LogiVoiceEffect, LogiVoiceEffects, MicGain, MicrophoneState, MicrophoneStatus, PointerSpeed,
+    ReportRate, ReportRateInfo, SidetoneLevel,
 };
 pub use openlogi_core::hid::{DisableKeysMask, DisableKeysState};
 pub use openlogi_core::hid::{

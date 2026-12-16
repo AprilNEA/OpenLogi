@@ -1,9 +1,10 @@
 //! `openlogi diag equalizer` — read a headset's HID++ 0x020d playback
-//! equalizer, or set it to one of OpenLogi's presets.
+//! equalizer or, with `--mic`, its 0x0908 microphone equalizer, or set it to
+//! one of OpenLogi's presets.
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
-use openlogi_hid::{Equalizer, EqualizerPreset};
+use openlogi_hid::{Equalizer, EqualizerKind, EqualizerPreset};
 
 use crate::cmd::diag::{exclude_agent, select_device};
 
@@ -33,6 +34,11 @@ pub struct EqualizerArgs {
     #[arg(long, value_name = "PRESET")]
     pub preset: Option<Preset>,
 
+    /// Address the microphone's LOGI VOICE equalizer (0x0908) instead of
+    /// the playback one.
+    #[arg(long)]
+    pub mic: bool,
+
     /// Run against the device whose name contains this string
     /// (case-insensitive) instead of auto-selecting.
     #[arg(long, value_name = "NAME")]
@@ -41,10 +47,15 @@ pub struct EqualizerArgs {
 
 pub async fn run(args: EqualizerArgs) -> Result<()> {
     let _agent_lock = exclude_agent().await?;
-    let (route, name) = select_device(args.device.as_deref(), &[0x020d]).await?;
-    println!("device: {name} ({route})");
+    let kind = if args.mic {
+        EqualizerKind::Microphone
+    } else {
+        EqualizerKind::Playback
+    };
+    let (route, name) = select_device(args.device.as_deref(), &[kind.feature_id()]).await?;
+    println!("device: {name} ({route}), {kind:?} equalizer");
 
-    let before = openlogi_hid::get_equalizer(&route)
+    let before = openlogi_hid::get_equalizer(&route, kind)
         .await
         .context("read equalizer")?;
     print_equalizer(&before);
@@ -53,7 +64,7 @@ pub async fn run(args: EqualizerArgs) -> Result<()> {
         return Ok(());
     };
     let requested = EqualizerPreset::from(preset).equalizer();
-    let after = openlogi_hid::set_equalizer(&route, &requested)
+    let after = openlogi_hid::set_equalizer(&route, kind, &requested)
         .await
         .context("set equalizer")?;
     if after != requested {

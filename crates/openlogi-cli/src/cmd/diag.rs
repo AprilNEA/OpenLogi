@@ -69,7 +69,8 @@ pub enum DiagCmd {
     /// Read a headset's HID++ 0x0601 microphone state and 0x0611 gain, or set
     /// its mute LED and gain.
     Microphone(microphone::MicrophoneArgs),
-    /// Read a headset's HID++ 0x020d playback equalizer, or set a preset.
+    /// Read a headset's HID++ 0x020d playback equalizer (or, with `--mic`,
+    /// its 0x0908 microphone equalizer), or set a preset.
     Equalizer(equalizer::EqualizerArgs),
     /// Read a headset's HID++ 0x0108 auto-sleep timeout, or set it.
     AutoSleep(auto_sleep::AutoSleepArgs),
@@ -611,6 +612,7 @@ mod tests {
                 let _agent = single_instance::acquire(Role::Agent).unwrap();
                 let error = equalizer::run(equalizer::EqualizerArgs {
                     preset: Some(equalizer::Preset::Flat),
+                    mic: false,
                     device: None,
                 })
                 .await
