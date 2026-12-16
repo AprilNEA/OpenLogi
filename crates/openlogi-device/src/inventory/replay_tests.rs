@@ -195,11 +195,16 @@ async fn receiver_slots_interleave_on_one_channel_and_lifecycle_events_coalesce(
     let mut enumerator = Enumerator::with_backend(backend.clone()).with_event_notifier(notifier);
     enumerator.timeouts.arrival_drain = Duration::ZERO;
 
-    let (inventory, ()) = tokio::join!(enumerator.enumerate(), async {
-        tokio::join!(slot_one.request_written(), slot_two.request_written());
-        slot_two.release();
-        slot_one.release();
-    });
+    let replay_timeout = Duration::from_secs(2);
+    let (inventory, ()) = tokio::time::timeout(replay_timeout, async {
+        tokio::join!(enumerator.enumerate(), async {
+            tokio::join!(slot_one.request_written(), slot_two.request_written());
+            slot_two.release();
+            slot_one.release();
+        })
+    })
+    .await
+    .expect("interleaved Bolt slot probes timed out");
     let inventory = inventory.expect("receiver probe succeeds");
 
     assert_eq!(inventory, [expected]);
@@ -225,19 +230,13 @@ async fn receiver_slots_interleave_on_one_channel_and_lifecycle_events_coalesce(
         .expect("all interleaved receiver exchanges consumed");
 
     let notification = connection_notification(1);
-    assert_eq!(
-        backend
-            .emit_channel_report(BOLT_CHANNEL, &notification)
-            .expect("known channel"),
-        1
-    );
-    assert_eq!(
-        backend
-            .emit_channel_report(BOLT_CHANNEL, &notification)
-            .expect("known channel"),
-        1
-    );
-    observed.wait_for(2).await;
+    for _ in 0..2 {
+        let delivery = backend.emit_channel_report(BOLT_CHANNEL, &notification);
+        assert_eq!(delivery.expect("known channel"), 1);
+    }
+    tokio::time::timeout(replay_timeout, observed.wait_for(2))
+        .await
+        .expect("waiting for two Bolt connection notifications timed out");
     assert_eq!(events.try_recv(), Ok(HidppEventSource::ReceiverConnection));
     assert_eq!(events.try_recv(), Err(mpsc::error::TryRecvError::Empty));
 }
