@@ -1023,6 +1023,9 @@ mod tests {
         );
     }
 
+    /// Regression for #2852. Counter-proof: keeping the requested host in the
+    /// recovery slot and queueing it from `handle_restore_completion` on
+    /// `Restored`, as before the fix, leaves a transition to host 1 here.
     #[test]
     fn a_key_press_whose_restore_is_owed_is_not_replayed_when_the_keyboard_returns() {
         // The keyboard left before its host keys were handed back, and its
