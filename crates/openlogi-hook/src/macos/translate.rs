@@ -81,8 +81,7 @@ fn refresh_attribution(event: &CGEvent) {
 
 /// Build a [`MouseEvent::Button`]. A nonzero HID sender keeps master's
 /// press/release cache. Sender id 0 (macOS 27) is resolved by polling which
-/// mouse holds the button. No HID backing, or a sender whose registry walk is
-/// still out, falls back to the last attribution.
+/// mouse holds the button. No HID backing falls back to the last attribution.
 fn button_event(
     id: ButtonId,
     pressed: bool,
@@ -103,9 +102,14 @@ fn button_event(
             remember_attribution(sender_id, &device);
             (resolve_button_source(Some(device), id, pressed), Vec::new())
         }
-        ButtonSender::Posted | ButtonSender::Pending => {
-            (resolve_button_source(None, id, pressed), Vec::new())
-        }
+        ButtonSender::Posted => (resolve_button_source(None, id, pressed), Vec::new()),
+        // A sender whose registry walk is still out is some device, just not
+        // one known yet: it borrows no other device's identity, so its click
+        // passes through as from a device that is not remappable.
+        ButtonSender::Pending => (
+            resolve_button_source(Some(crate::EventDevice::default()), id, pressed),
+            Vec::new(),
+        ),
         ButtonSender::Unidentified => (None, Vec::new()),
     };
     MouseEvent::Button {
@@ -185,9 +189,13 @@ pub(super) fn translate_key(etype: CGEventType, event: &CGEvent) -> Option<KeyEv
 /// Whether `event` came from OpenLogi's virtual HID keyboard. Its keys
 /// carry no source user data, because the HID event system, not OpenLogi,
 /// creates their `CGEvent`s; the device's product name identifies them.
+///
+/// A sender whose registry walk is still out may be that keyboard, so it is
+/// treated as one: its keys pass through unremapped rather than risk a
+/// shortcut OpenLogi typed firing a binding.
 fn from_virtual_keyboard(event: &CGEvent) -> bool {
     event_sender_id(event).is_some_and(|sender| {
-        sender_device_info(sender).is_some_and(|info| {
+        sender_device_info(sender).is_none_or(|info| {
             info.event_device
                 .product_name
                 .as_deref()
