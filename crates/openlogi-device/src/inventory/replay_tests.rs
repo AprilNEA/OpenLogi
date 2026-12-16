@@ -150,8 +150,21 @@ async fn receiver_slots_interleave_on_one_channel_and_lifecycle_events_coalesce(
             slot: 3,
             online: false,
         },
+        BoltSlot {
+            slot: 4,
+            online: false,
+        },
     ];
-    let fixture = bolt_fixture("interleaved-slots", &slots, 1);
+    let mut fixture = bolt_fixture("interleaved-slots", &slots, 1);
+    let zero_wpid = fixture
+        .cassette
+        .exchanges
+        .iter_mut()
+        .find(|exchange| exchange.request == [0x10, 0xff, 0x83, 0xb5, 0x54, 0, 0])
+        .and_then(|exchange| exchange.response.as_mut())
+        .expect("pairing register response for slot 4");
+    zero_wpid[6..8].fill(0);
+    fixture.inventory.paired[3].wpid = None;
     let expected = fixture.inventory.clone();
     let node_id = fixture.node_id.clone();
     let backend = Arc::new(
@@ -204,8 +217,8 @@ async fn receiver_slots_interleave_on_one_channel_and_lifecycle_events_coalesce(
             .expect("known channel")
             .written_reports
             .iter()
-            .all(|report| report.get(1) != Some(&3)),
-        "the sleeping slot must surface from pairing registers without feature probes"
+            .all(|report| !matches!(report.get(1), Some(3 | 4))),
+        "sleeping slots must surface from pairing registers without feature probes"
     );
     backend
         .require_complete()
