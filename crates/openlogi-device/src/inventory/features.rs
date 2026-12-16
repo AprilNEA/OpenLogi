@@ -54,7 +54,6 @@ use super::mappings::{
 /// device doesn't expose that feature or the read failed.
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct ProbedFeatures {
-    pub(super) battery: Option<BatteryInfo>,
     pub(super) model_info: Option<DeviceModelInfo>,
     /// Marketing type from HID++ `0x0005` — an identity hint only.
     pub(super) kind: Option<DeviceKind>,
@@ -70,42 +69,114 @@ pub(super) struct ProbedFeatures {
     /// means only the serial-number read failed, while `true` with `None` means
     /// the whole device-information read failed.
     pub(super) identity_incomplete: bool,
-    /// The battery feature answered that the battery-powered end is not
-    /// linked: a headset dongle whose headset is switched off. Volatile like
-    /// `battery`, so never persisted. The cache resolves both fields from
-    /// [`BatteryRead`]; `true` implies `battery` is `None`.
+    /// Whether these fields answer for the device now, and what its
+    /// battery-powered end reported. Volatile, so never persisted (see
+    /// [`Self::forget_link`]).
     #[serde(skip)]
-    pub(super) unlinked: bool,
-    /// Whether these fields answer for the device now. Only the cache marks a
-    /// stand-in, so this is never persisted.
-    #[serde(skip)]
-    pub(super) refresh: Refresh,
+    pub(super) link: ProbeLink,
 }
 
-/// Whether a probe's data is the device's answer or the cache's stand-in for
-/// a device that did not answer its refresh.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Refresh {
+/// Whether a probe's data is the device's answer or the cache's stand-in for a
+/// device that did not answer its refresh, with the link it reports. One
+/// value, so a probe cannot be unlinked yet carry a battery; the cache and the
+/// probes change it only through [`ProbedFeatures`]' transitions.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum ProbeLink {
     /// The data comes from a probe the device completed: this one, or the one
     /// behind a cache entry that is still fresh, or whose due refresh the
     /// device answered without finishing the re-read (see
     /// [`refresh_features`]).
-    #[default]
-    Answered,
+    Answered(Link),
     /// The device did not answer a due refresh's ping, so the cache's
-    /// last-known answer stands in. Callers keep publishing its identity, but
-    /// must not take it as evidence that the device is reachable.
-    Failed,
+    /// last-known answer stands in. Callers keep publishing its identity and
+    /// last battery, but must not take it as evidence that the device is
+    /// reachable.
+    StandIn(Link),
+}
+
+impl Default for ProbeLink {
+    fn default() -> Self {
+        Self::Answered(Link::Linked { battery: None })
+    }
+}
+
+/// What a device's battery-powered end last reported.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Link {
+    /// It is linked, with its battery when one was read.
+    Linked { battery: Option<BatteryInfo> },
+    /// The battery feature answered that it is not linked: a headset dongle
+    /// whose headset is switched off. There is no battery to report.
+    Unlinked,
 }
 
 impl ProbedFeatures {
+    /// The battery last read, live or standing in.
+    pub(super) fn battery(&self) -> Option<&BatteryInfo> {
+        match &self.link {
+            ProbeLink::Answered(Link::Linked { battery })
+            | ProbeLink::StandIn(Link::Linked { battery }) => battery.as_ref(),
+            ProbeLink::Answered(Link::Unlinked) | ProbeLink::StandIn(Link::Unlinked) => None,
+        }
+    }
+
+    /// Whether a battery feature answered at all: with a reading, or that the
+    /// battery-powered end is not linked.
+    pub(super) fn battery_answered(&self) -> bool {
+        self.battery().is_some() || self.unlinked()
+    }
+
+    /// Whether the battery-powered end last reported itself not linked.
+    pub(super) fn unlinked(&self) -> bool {
+        matches!(
+            self.link,
+            ProbeLink::Answered(Link::Unlinked) | ProbeLink::StandIn(Link::Unlinked)
+        )
+    }
+
+    /// Whether these fields answer for the device now rather than standing in
+    /// for one that did not answer its refresh.
+    pub(super) fn answered(&self) -> bool {
+        matches!(self.link, ProbeLink::Answered(_))
+    }
+
+    /// The link these fields last reported, live or standing in.
+    pub(super) fn link(&self) -> &Link {
+        match &self.link {
+            ProbeLink::Answered(link) | ProbeLink::StandIn(link) => link,
+        }
+    }
+
+    /// Settle these fields on a live answer about the link: linked with the
+    /// battery read, or not linked, whatever stale data they held before.
+    pub(super) fn settle_link(&mut self, link: Link) {
+        self.link = ProbeLink::Answered(link);
+    }
+
+    /// These fields settled on `link`, for a test that builds a probe whole.
+    #[cfg(test)]
+    pub(super) fn with_link(mut self, link: Link) -> Self {
+        self.settle_link(link);
+        self
+    }
+
     /// Settle these fields on a live answer that the battery-powered end is
-    /// not linked: offline, no battery, and an answer rather than a stand-in,
-    /// whatever stale data they held before.
+    /// not linked: offline, no battery, and an answer rather than a stand-in.
     pub(super) fn mark_unlinked(&mut self) {
-        self.unlinked = true;
-        self.battery = None;
-        self.refresh = Refresh::Answered;
+        self.settle_link(Link::Unlinked);
+    }
+
+    /// Drop what the link last reported, as a restart does: an answer with no
+    /// battery until it is re-read live.
+    pub(super) fn forget_link(&mut self) {
+        self.link = ProbeLink::default();
+    }
+
+    /// Mark these last-known fields as standing in for a device that did not
+    /// answer its refresh, keeping the link they last reported.
+    pub(super) fn stand_in(&mut self) {
+        let link = self.link().clone();
+        self.link = ProbeLink::StandIn(link);
     }
 
     /// The capabilities a completed HID++ 2.0 feature walk measured. `None`
@@ -552,9 +623,10 @@ async fn probe_hidpp10_held(
 /// answer, so the channel is healthy, but nothing about the device behind it.
 fn unlinked() -> FeatureProbe {
     (
-        ProbedFeatures {
-            unlinked: true,
-            ..ProbedFeatures::default()
+        {
+            let mut probe = ProbedFeatures::default();
+            probe.mark_unlinked();
+            probe
         },
         None,
         EventFeatureIndices::default(),
@@ -662,7 +734,6 @@ async fn probe_hidpp20(
 
     (
         ProbedFeatures {
-            battery: None,
             model_info,
             kind,
             marketing_name,
@@ -673,8 +744,7 @@ async fn probe_hidpp20(
                 }
             }),
             identity_incomplete,
-            unlinked: false,
-            refresh: Refresh::Answered,
+            link: ProbeLink::default(),
         },
         battery_probe,
         event_features,
@@ -957,7 +1027,7 @@ mod tests {
     use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
 
     use super::{
-        BatteryProbe, BatteryRead, ProbedFeatures, ProbedProtocol, Refreshed,
+        BatteryProbe, BatteryRead, Link, ProbedFeatures, ProbedProtocol, Refreshed,
         battery_feature_index, probe_features, read_battery, refresh_features,
     };
     use crate::channel::scripted::{
@@ -993,6 +1063,89 @@ mod tests {
         (request[2] == 0x00 && request[3] >> 4 == 1).then(|| register_error(request, 0x09))
     }
 
+    fn battery(percentage: u8) -> BatteryInfo {
+        BatteryInfo {
+            percentage: Some(percentage),
+            level: BatteryLevel::Good,
+            status: BatteryStatus::Discharging,
+        }
+    }
+
+    /// A stand-in keeps the link it last reported, battery included, but is
+    /// no evidence that the device answers.
+    #[test]
+    fn a_stand_in_keeps_the_last_link_but_is_no_answer() {
+        let mut probe = ProbedFeatures::default();
+        probe.settle_link(Link::Linked {
+            battery: Some(battery(78)),
+        });
+        probe.stand_in();
+        assert!(!probe.answered());
+        assert!(!probe.unlinked());
+        assert_eq!(probe.battery(), Some(&battery(78)));
+
+        probe.stand_in();
+        assert!(!probe.answered(), "standing in again changes nothing");
+        assert_eq!(probe.battery(), Some(&battery(78)));
+    }
+
+    /// The receiver's live "unlinked" settles a stale online stand-in: an
+    /// answer, offline, with no battery left over.
+    #[test]
+    fn an_unlinked_answer_settles_a_stale_online_stand_in() {
+        let mut probe = ProbedFeatures::default();
+        probe.settle_link(Link::Linked {
+            battery: Some(battery(78)),
+        });
+        probe.stand_in();
+        probe.mark_unlinked();
+        assert!(probe.answered());
+        assert!(probe.unlinked());
+        assert_eq!(probe.battery(), None);
+    }
+
+    /// An unlinked probe has no battery to carry: the type cannot hold one.
+    /// A later reading links it again and replaces the state whole.
+    #[test]
+    fn a_reading_after_unlinked_links_the_device_again() {
+        let mut probe = ProbedFeatures::default();
+        probe.mark_unlinked();
+        assert_eq!(probe.battery(), None);
+        probe.settle_link(Link::Linked {
+            battery: Some(battery(40)),
+        });
+        assert!(probe.answered());
+        assert!(!probe.unlinked());
+        assert_eq!(probe.battery(), Some(&battery(40)));
+    }
+
+    /// An unlinked stand-in stays offline: standing in never revives a
+    /// headset that was last reported off.
+    #[test]
+    fn standing_in_for_an_unlinked_device_stays_offline() {
+        let mut probe = ProbedFeatures::default();
+        probe.mark_unlinked();
+        probe.stand_in();
+        assert!(!probe.answered());
+        assert!(probe.unlinked());
+        assert_eq!(probe.battery(), None);
+    }
+
+    /// Forgetting the link, as a restart does, leaves an answer with no
+    /// battery to re-read.
+    #[test]
+    fn forgetting_the_link_drops_the_reading() {
+        let mut probe = ProbedFeatures::default();
+        probe.settle_link(Link::Linked {
+            battery: Some(battery(78)),
+        });
+        probe.stand_in();
+        probe.forget_link();
+        assert!(probe.answered());
+        assert!(!probe.unlinked());
+        assert_eq!(probe.battery(), None);
+    }
+
     #[tokio::test]
     async fn a_direct_ping_answered_as_unreachable_is_unlinked() {
         let (raw, _) = ScriptedRawHidChannel::with_responder(unreachable_ping);
@@ -1000,7 +1153,7 @@ mod tests {
         let refreshed = refresh_features(&channel, 0xff, None, None, Duration::from_secs(1)).await;
         assert!(matches!(refreshed, Refreshed::Unlinked));
         let (probe, battery, _) = probe_features(&channel, 0xff, None, None).await;
-        assert!(probe.unlinked, "an answered ping is a live answer");
+        assert!(probe.unlinked(), "an answered ping is a live answer");
         assert!(!probe.completed(), "but nothing about the device itself");
         assert!(battery.is_none());
     }

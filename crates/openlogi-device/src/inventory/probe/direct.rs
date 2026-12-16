@@ -15,7 +15,7 @@ use super::{NodeProbe, PassContext, ProbeVerdict};
 use crate::backend::NodeInfo;
 use crate::channel::route::DIRECT_DEVICE_INDEX;
 use crate::inventory::cache::{CacheKey, CacheOutcome, ProbeTarget, probe_or_reuse, seen};
-use crate::inventory::features::{ProbedFeatures, Refresh, centurion_headset_linked};
+use crate::inventory::features::{ProbedFeatures, centurion_headset_linked};
 use crate::inventory::mappings::{
     direct_identity_kind, normalize_serial_number, resolve_device_kind, unit_id_is_physical,
 };
@@ -143,12 +143,11 @@ pub(super) async fn probe_direct(
     // answered but did not finish re-reading still counts: its cached walk is
     // complete, and the ping shows the channel works (#2107).
     let capabilities = probe.capabilities();
-    let walk_succeeded = capabilities.is_some() && probe.refresh == Refresh::Answered;
+    let walk_succeeded = capabilities.is_some() && probe.answered();
     let caps = capabilities.unwrap_or_default();
     // An unlinked answer came from a battery feature too: a headset dongle
     // whose headset is off.
-    let is_peripheral =
-        probe.battery.is_some() || probe.unlinked || caps.buttons || caps.pointer || caps.lighting;
+    let is_peripheral = probe.battery_answered() || caps.buttons || caps.pointer || caps.lighting;
     if let Some(headset) = find_centurion_headset(info.vendor_id, info.product_id) {
         let mut probe = probe;
         // A headset that is off or in Bluetooth mode leaves the probe
@@ -216,8 +215,8 @@ pub(super) async fn probe_direct(
             ),
             // The HID node is present, but for a headset dongle that says
             // nothing about the headset: its battery feature does.
-            online: !probe.unlinked,
-            battery: probe.battery,
+            online: !probe.unlinked(),
+            battery: probe.battery().cloned(),
             model_info: probe.model_info,
             capabilities,
             settings_revision: pass.settings_revision(DIRECT_DEVICE_INDEX),
@@ -268,7 +267,7 @@ fn assemble_centurion_headset_probe(
     let capabilities = probe.capabilities();
     // An unlinked answer is an answer too: the receiver said the headset is
     // off, which is authoritative even before any walk of its features.
-    let answered = probe.refresh == Refresh::Answered && (capabilities.is_some() || probe.unlinked);
+    let answered = probe.answered() && (capabilities.is_some() || probe.unlinked());
     let inventory = DeviceInventory {
         receiver: ReceiverInfo {
             name: headset.name.to_string(),
@@ -283,8 +282,8 @@ fn assemble_centurion_headset_probe(
             kind: DeviceKind::Headset,
             // The receiver is present; whether the headset answers is the
             // battery feature's answer, as for other headset dongles.
-            online: !probe.unlinked,
-            battery: probe.battery,
+            online: !probe.unlinked(),
+            battery: probe.battery().cloned(),
             model_info: probe.model_info.or(Some(DeviceModelInfo {
                 entity_count: 1,
                 serial_number: None,
@@ -326,7 +325,7 @@ mod tests {
     use crate::backend::NodeId;
     use crate::inventory::cache::Cached;
     use crate::inventory::events::EventFeatureIndices;
-    use crate::inventory::features::{ProbedFeatures, ProbedProtocol, Refresh};
+    use crate::inventory::features::{Link, ProbedFeatures, ProbedProtocol};
 
     fn sample_model(serial: Option<&str>, unit_id: [u8; 4]) -> DeviceModelInfo {
         DeviceModelInfo {
@@ -583,10 +582,8 @@ mod tests {
         // The receiver answered that the headset is off: no feature walk, but
         // an authoritative answer, so it is healthy and offline rather than a
         // failed probe whose last-good (online) inventory would be replayed.
-        let probe = ProbedFeatures {
-            unlinked: true,
-            ..ProbedFeatures::default()
-        };
+        let mut probe = ProbedFeatures::default();
+        probe.mark_unlinked();
         let result = assemble_centurion_headset_probe(
             pro_x_2(),
             &centurion_info(),
@@ -611,14 +608,16 @@ mod tests {
                 capabilities: Capabilities::default(),
                 incomplete: false,
             },
+            ..ProbedFeatures::default()
+        };
+        probe.settle_link(Link::Linked {
             battery: Some(BatteryInfo {
                 percentage: Some(78),
                 level: BatteryLevel::Good,
                 status: BatteryStatus::Discharging,
             }),
-            refresh: Refresh::Failed,
-            ..ProbedFeatures::default()
-        };
+        });
+        probe.stand_in();
         probe.mark_unlinked();
         let result = assemble_centurion_headset_probe(
             pro_x_2(),

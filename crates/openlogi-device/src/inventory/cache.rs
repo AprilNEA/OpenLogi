@@ -6,7 +6,7 @@ use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
 
 use super::events::{EventFeatureIndices, EventSubscriptionHandle};
 use super::features::{
-    BatteryProbe, BatteryRead, ProbedFeatures, ProbedProtocol, Refresh, Refreshed, probe_features,
+    BatteryProbe, BatteryRead, Link, ProbedFeatures, ProbedProtocol, Refreshed, probe_features,
     read_battery, refresh_features,
 };
 use crate::backend::NodeId;
@@ -144,20 +144,19 @@ async fn refresh_battery(
     probe: BatteryProbe,
     registers: Option<&ReceiverRegisterPhase>,
     previous: Option<&ProbedFeatures>,
-) -> (Option<BatteryInfo>, bool) {
+) -> Link {
     match read_battery(channel, index, probe, registers).await {
-        BatteryRead::Reading(battery) => (
-            Some(hold_percentage_while_charging(
+        BatteryRead::Reading(battery) => Link::Linked {
+            battery: Some(hold_percentage_while_charging(
                 battery,
-                previous.and_then(|known| known.battery.as_ref()),
+                previous.and_then(ProbedFeatures::battery),
                 probe,
             )),
-            false,
-        ),
-        BatteryRead::Unlinked => (None, true),
-        BatteryRead::Unavailable => previous.map_or((None, false), |known| {
-            (known.battery.clone(), known.unlinked)
-        }),
+        },
+        BatteryRead::Unlinked => Link::Unlinked,
+        BatteryRead::Unavailable => {
+            previous.map_or(Link::Linked { battery: None }, |known| known.link().clone())
+        }
     }
 }
 
@@ -214,7 +213,7 @@ pub(super) fn is_stale(cached: &Cached, now: Instant) -> bool {
 /// A stale entry's re-probe is a [`refresh_features`]. If the device answers
 /// its ping, the last-known data is a live answer even when the re-read does
 /// not finish. Only a device that does not answer the ping gets a stand-in
-/// marked [`Refresh::Failed`].
+/// marked [`ProbeLink::StandIn`](super::features::ProbeLink::StandIn).
 ///
 /// Also keeps the device's lock-key state for the on-screen indicator: an
 /// online device has it read once per connection, after its feature indexes
@@ -277,7 +276,7 @@ async fn probe_or_reuse_registered(
         };
         let (mut fresh, battery, events) = probed;
         if let Some(probe) = battery {
-            (fresh.battery, fresh.unlinked) = refresh_battery(
+            let link = refresh_battery(
                 channel,
                 index,
                 probe,
@@ -285,6 +284,7 @@ async fn probe_or_reuse_registered(
                 cached.map(|known| &known.probe),
             )
             .await;
+            fresh.settle_link(link);
         }
         // Only a completed probe is worth caching.
         if fresh.completed() {
@@ -343,8 +343,8 @@ async fn probe_or_reuse_registered(
                 && let Some(key) = id.clone()
             {
                 let mut entry = c.clone();
-                (entry.probe.battery, entry.probe.unlinked) =
-                    refresh_battery(channel, index, probe, registers, Some(&c.probe)).await;
+                let link = refresh_battery(channel, index, probe, registers, Some(&c.probe)).await;
+                entry.probe.settle_link(link);
                 return (entry.probe.clone(), CacheOutcome::Update(key, entry));
             }
             (c.probe.clone(), seen(id))
@@ -358,13 +358,13 @@ async fn probe_or_reuse_registered(
 /// which would report an unreachable device healthy.
 fn unreachable_stand_in(cached: &Cached) -> ProbedFeatures {
     let mut last_known = cached.probe.clone();
-    last_known.refresh = Refresh::Failed;
+    last_known.stand_in();
     last_known
 }
 
 /// The last-known data standing in for a known direct device whose dongle
-/// answered its refresh ping as unreachable. The answer is live, so it stays
-/// [`Refresh::Answered`]; the device is unlinked and its battery unknown.
+/// answered its refresh ping as unreachable. The answer is live, so it is not
+/// a stand-in; the device is unlinked and its battery unknown.
 fn unlinked_stand_in(cached: &Cached) -> ProbedFeatures {
     let mut last_known = cached.probe.clone();
     last_known.mark_unlinked();
