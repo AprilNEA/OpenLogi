@@ -385,7 +385,6 @@ mod tests {
             report.resize(20, 0);
             Some(report)
         });
-        let bolt = BoltReceiver::new(scripted_channel(raw.presenting_as(0xc548)).await).unwrap();
         let mut payload = [0; 17];
         payload[..4].copy_from_slice(&[0, 0x41, 0x6a, 0xb3]);
         let event = Message::Long(
@@ -399,10 +398,16 @@ mod tests {
             panic!("expected a Bolt connection event");
         };
 
-        let paired = read_bolt_slot_identity(&bolt, Some(&event), 1)
-            .await
-            .unwrap();
-        assert_eq!(paired.wpid, Some(0xb36a));
-        assert!(!paired.online);
+        timeout(Duration::from_secs(2), async {
+            let bolt = BoltReceiver::new(scripted_channel(raw.presenting_as(0xc548)).await)
+                .expect("open scripted Bolt receiver");
+            let paired = read_bolt_slot_identity(&bolt, Some(&event), 1)
+                .await
+                .expect("read scripted Bolt slot identity");
+            assert_eq!(paired.wpid, Some(0xb36a));
+            assert!(!paired.online);
+        })
+        .await
+        .expect("Bolt event precedence replay timed out");
     }
 }
