@@ -213,6 +213,7 @@ fn quick_timeouts() -> ProbeTimeouts {
         register_lock: Duration::from_secs(2),
         receiver: Duration::from_millis(900),
         direct: Duration::from_millis(900),
+        returning_check: Duration::from_millis(100),
         arrival_drain: Duration::from_millis(100),
         bolt_slot_probe: Duration::from_millis(400),
         unifying_slot_probe: Duration::from_millis(400),

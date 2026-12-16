@@ -32,7 +32,8 @@ use crate::host_lock::ReceiverRegisterPhase;
 pub(super) const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 /// How long a due refresh may re-read a known device after the device answered
-/// its ping (see [`refresh_features`]).
+/// its ping (see [`refresh_features`]): the comparison of its table head and
+/// unit with the cached walk, and the walk itself when they differ, together.
 ///
 /// Cutting the re-read short costs only a deferred self-heal, because the cache
 /// already holds the data. The budget must end inside the direct probe's own

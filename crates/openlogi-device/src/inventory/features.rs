@@ -495,57 +495,64 @@ pub(super) enum Refreshed {
 }
 
 /// [`probe_features`] for a device the cache already knows, with the work
-/// after the protocol ping bounded by `walk_budget`.
+/// after the protocol ping bounded by `reread_budget`.
 ///
-/// The ping shows whether the device is reachable. The walk after it re-reads
-/// immutable data that the cache already holds, with one request per feature
-/// and per reprogrammable control among others. A control-table read is not
-/// retried. A Bluetooth link that drops a few replies can make the walk outlast
-/// the whole probe budget while the device keeps answering (#2107). A probe
-/// cut off by that budget counts as a failure, and two failures retire the
-/// channel. With its own budget, the walk ends first, and the caller still
-/// learns that the device answered.
+/// The ping shows whether the device is reachable. What follows it re-reads
+/// immutable data that the cache already holds: first, when `known` names the
+/// walk behind the cache, a comparison of the device's table head and unit
+/// with it, and when they differ, the walk itself, with one request per
+/// feature and per reprogrammable control among others. A control-table read
+/// is not retried. A Bluetooth link that drops a few replies can make the
+/// re-read outlast the whole probe budget while the device keeps answering
+/// (#2107). A probe cut off by that budget counts as a failure, and two
+/// failures retire the channel. With its own budget, covering the comparison
+/// and the walk together, the re-read ends first, and the caller still learns
+/// that the device answered.
 pub(super) async fn refresh_features(
     channel: &Arc<HidppChannel>,
     slot: u8,
     subscriptions: Option<&EventSubscriptionHandle>,
     registers: Option<&ReceiverRegisterPhase>,
-    walk_budget: Duration,
+    reread_budget: Duration,
     known: Option<KnownTable>,
 ) -> Refreshed {
-    let walk = match Device::new(Arc::clone(channel), slot).await {
+    let reread = match Device::new(Arc::clone(channel), slot).await {
         Ok(device) => {
-            if let Some(known) = known
-                && known.still_listed(channel, slot).await
-            {
-                debug!(
-                    slot,
-                    "feature table and unit unchanged — keeping the cached walk"
-                );
-                return Refreshed::Unchanged;
-            }
-            timeout(
-                walk_budget,
-                probe_hidpp20(device, channel, slot, subscriptions),
-            )
+            timeout(reread_budget, async {
+                if let Some(known) = known
+                    && known.still_listed(channel, slot).await
+                {
+                    debug!(
+                        slot,
+                        "feature table and unit unchanged — keeping the cached walk"
+                    );
+                    return Refreshed::Unchanged;
+                }
+                Refreshed::Answered(Some(
+                    probe_hidpp20(device, channel, slot, subscriptions).await,
+                ))
+            })
             .await
         }
         Err(DeviceError::UnsupportedProtocolVersion) => {
-            timeout(walk_budget, probe_hidpp10_held(channel, slot, registers)).await
+            timeout(reread_budget, async {
+                Refreshed::Answered(Some(probe_hidpp10_held(channel, slot, registers).await))
+            })
+            .await
         }
         Err(e) => {
             debug!(slot, error = ?e, "Device::new failed");
             return Refreshed::Unreachable;
         }
     };
-    if walk.is_err() {
+    reread.unwrap_or_else(|_| {
         debug!(
             slot,
-            ?walk_budget,
-            "refresh walk ran past its budget after the device answered its ping"
+            ?reread_budget,
+            "refresh re-read ran past its budget after the device answered its ping"
         );
-    }
-    Refreshed::Answered(walk.ok())
+        Refreshed::Answered(None)
+    })
 }
 
 /// [`probe_hidpp10`] when the caller holds the receiver's register phase.
@@ -977,6 +984,36 @@ mod tests {
         assert!(
             matches!(refreshed, Refreshed::Answered(None)),
             "the ping was answered, and the walk did not finish"
+        );
+    }
+
+    /// The comparison with the cached walk runs inside the re-read budget, not
+    /// ahead of it: a link that answers the ping and then goes quiet spends the
+    /// budget once, however many requests the comparison makes. Each of them
+    /// alone could wait out `SEND_RESPONSE_TIMEOUT`, and the probe budget the
+    /// refresh must end inside (asserted beside `PROBE_TIMEOUT`) only has room
+    /// for the re-read's own.
+    #[tokio::test]
+    async fn refresh_comparison_fits_probe_budget() {
+        let (raw, _) = ScriptedRawHidChannel::with_responder(ping_reply);
+        let channel = scripted_channel(raw).await;
+        let budget = Duration::from_millis(100);
+        let known = KnownTable {
+            head: HEAD,
+            unit: UnitIdentity::new([1, 2, 3, 4], [0xb023, 0, 0]),
+        };
+
+        let started = std::time::Instant::now();
+        let refreshed = refresh_features(&channel, 0xff, None, None, budget, Some(known)).await;
+        let took = started.elapsed();
+
+        assert!(
+            matches!(refreshed, Refreshed::Answered(None)),
+            "the ping was answered, and the re-read did not finish"
+        );
+        assert!(
+            took < hidpp::channel::SEND_RESPONSE_TIMEOUT,
+            "the comparison and the walk share one budget, not a request's: took {took:?}"
         );
     }
 
