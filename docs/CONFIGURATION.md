@@ -39,10 +39,11 @@ is saved and the device's submenu says so; choose the change again. The agent
 then reloads the file, and an open GUI picks up the change without a relaunch.
 A sleeping mouse's DPI preset and wheel mode, and whether OpenLogi manages a
 device, are saved and applied when the device reconnects; the other menu
-controls need the device online. The backlight and sidetone stay on the device
-and are not saved. The sidetone submenu offers fixed steps; a level the app set
-between them, such as 40%, shows checked in its place but greyed out, because
-choosing the level the headset already holds would change nothing.
+controls need the device online. The backlight, the sidetone and a headset's
+automatic power-off timeout stay on the device and are not saved. The sidetone
+and power-off submenus offer fixed steps; a value the app set between them, such
+as 40% or 20 min, shows checked in its place but greyed out, because choosing
+the value the headset already holds would change nothing.
 
 Schema versions newer than the running build are rejected before their fields
 are parsed. v1 binding maps and the v2–v3 gesture-owner layout migrate on load.
