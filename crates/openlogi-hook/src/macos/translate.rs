@@ -74,8 +74,8 @@ fn refresh_attribution(event: &CGEvent) {
     };
     let unchanged =
         LAST_ATTRIBUTION.with_borrow(|slot| slot.as_ref().is_some_and(|(id, _)| *id == sender));
-    if !unchanged {
-        remember_attribution(sender, &sender_device_info(sender).event_device);
+    if !unchanged && let Some(info) = sender_device_info(sender) {
+        remember_attribution(sender, &info.event_device);
     }
 }
 
@@ -90,7 +90,7 @@ fn button_event(
     resolver: &mut SenderlessButtonResolver,
 ) -> MouseEvent {
     let sender = ButtonSender::from_sender_id(event_sender_id(event), |sender_id| {
-        sender_device_info(sender_id).event_device
+        Some(sender_device_info(sender_id)?.event_device)
     });
     let (device, invalidated_sources) = match sender {
         // Primary clicks are never remapped, so they are not worth a poll.
@@ -103,6 +103,13 @@ fn button_event(
             (resolve_button_source(Some(device), id, pressed), Vec::new())
         }
         ButtonSender::Posted => (resolve_button_source(None, id, pressed), Vec::new()),
+        // A sender whose registry walk is still out is some device, just not
+        // one known yet: it borrows no other device's identity, so its click
+        // passes through as from a device that is not remappable.
+        ButtonSender::Pending => (
+            resolve_button_source(Some(crate::EventDevice::default()), id, pressed),
+            Vec::new(),
+        ),
         ButtonSender::Unidentified => (None, Vec::new()),
     };
     MouseEvent::Button {
@@ -182,13 +189,18 @@ pub(super) fn translate_key(etype: CGEventType, event: &CGEvent) -> Option<KeyEv
 /// Whether `event` came from OpenLogi's virtual HID keyboard. Its keys
 /// carry no source user data, because the HID event system, not OpenLogi,
 /// creates their `CGEvent`s; the device's product name identifies them.
+///
+/// A sender whose registry walk is still out may be that keyboard, so it is
+/// treated as one: its keys pass through unremapped rather than risk a
+/// shortcut OpenLogi typed firing a binding.
 fn from_virtual_keyboard(event: &CGEvent) -> bool {
     event_sender_id(event).is_some_and(|sender| {
-        sender_device_info(sender)
-            .event_device
-            .product_name
-            .as_deref()
-            .is_some_and(openlogi_inject::is_virtual_keyboard_product)
+        sender_device_info(sender).is_none_or(|info| {
+            info.event_device
+                .product_name
+                .as_deref()
+                .is_some_and(openlogi_inject::is_virtual_keyboard_product)
+        })
     })
 }
 
@@ -268,7 +280,7 @@ pub(super) fn translate(
                 || event.get_integer_value_field(MOMENTUM_PHASE) != 0
                 || event.get_integer_value_field(SCROLL_COUNT) != 0;
             let sender = event_sender_id(event);
-            let device_info = sender.map(sender_device_info);
+            let device_info = sender.and_then(sender_device_info);
             let from_trackpad = device_info.as_ref().map_or(phase, |info| info.is_trackpad);
             Some(MouseEvent::Scroll {
                 delta,

@@ -1939,6 +1939,24 @@ impl Orchestrator {
         self.forced_reapply = self.forced_reapply.device_reconnected();
     }
 
+    /// Direct devices came back on a new OS node, which the snapshot about to
+    /// follow may show online throughout: a quick power cycle swaps a
+    /// Bluetooth device's node between two reconciliations. The connection
+    /// the last snapshot knew them by is gone, so they are taken offline
+    /// here. Their sighting in that snapshot is then the offline→online
+    /// transition every reconnect re-applies device-RAM settings on.
+    pub fn devices_returned(&mut self, routes: &[DeviceRoute]) {
+        for dev in &mut self.devices {
+            if dev
+                .route
+                .as_ref()
+                .is_some_and(|route| routes.contains(route))
+            {
+                dev.online = false;
+            }
+        }
+    }
+
     /// Push the persisted volatile settings (lighting, sensor DPI, SmartShift,
     /// native wheel mode) to one device. Mouse settings run on one background
     /// thread and one HID++ channel so concurrent multi-open of the same

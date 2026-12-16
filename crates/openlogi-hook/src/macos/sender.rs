@@ -6,12 +6,16 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use core_foundation::base::{CFTypeRef, TCFType as _};
 use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::event::CGEvent;
 use foreign_types_shared::ForeignType as _;
+
+use tracing::{debug, warn};
 
 use crate::EventDevice;
 
@@ -113,52 +117,460 @@ pub(super) struct SenderDeviceInfo {
     pub(super) is_trackpad: bool,
 }
 
-/// Device facts for the registry id `sender_id`. A trackpad presents a *mouse*
-/// HID interface for scrolling, so usage can't separate it from a real wheel;
-/// product identity stays stable across wheel modes, unlike CGEvent phase.
-/// Cached per id because the registry walk is slow and identity never changes.
-pub(super) fn sender_device_info(sender_id: u64) -> SenderDeviceInfo {
-    thread_local! {
-        static CACHE: RefCell<HashMap<u64, SenderDeviceInfo>> = RefCell::new(HashMap::new());
-    }
-    CACHE.with_borrow_mut(|cache| {
-        cache
-            .entry(sender_id)
-            .or_insert_with(|| {
-                let Some(service) = open_service(sender_id) else {
-                    return SenderDeviceInfo::default();
-                };
-                let string_prop = |k| {
-                    // SAFETY: a String property is a +1 CFString; wrap takes ownership.
-                    service_property(service, k)
-                        .map(|p| unsafe { CFString::wrap_under_create_rule(p.cast()) }.to_string())
-                };
-                let num_prop = |k| {
-                    service_property(service, k)
-                        .and_then(|p| {
-                            // SAFETY: `service_property` only yields a non-null, +1 CF
-                            // value, and every key passed below is published by IOKit as
-                            // a CFNumber, so the cast keeps the type; the create rule
-                            // hands that retain to the wrapper, which releases it on drop.
-                            unsafe { CFNumber::wrap_under_create_rule(p.cast()) }.to_i64()
-                        })
-                        .and_then(|n| u32::try_from(n).ok())
-                };
-                let product_name = string_prop("Product");
-                let info = SenderDeviceInfo {
-                    is_trackpad: product_name
-                        .as_deref()
-                        .is_some_and(|p| p.to_lowercase().contains("trackpad")),
-                    event_device: EventDevice {
-                        vendor_id: num_prop("VendorID").or_else(|| num_prop("idVendor")),
-                        product_id: num_prop("ProductID").or_else(|| num_prop("idProduct")),
-                        product_name,
-                    },
-                };
-                // SAFETY: `service` is a live io_object_t we own.
-                unsafe { IOObjectRelease(service) };
-                info
+/// Device facts for the registry id `sender_id`, read from the IOKit registry.
+/// A trackpad presents a *mouse* HID interface for scrolling, so usage can't
+/// separate it from a real wheel; product identity stays stable across wheel
+/// modes, unlike CGEvent phase.
+fn read_sender_device_info(sender_id: u64) -> SenderDeviceInfo {
+    let Some(service) = open_service(sender_id) else {
+        return SenderDeviceInfo::default();
+    };
+    let string_prop = |k| {
+        // SAFETY: a String property is a +1 CFString; wrap takes ownership.
+        service_property(service, k)
+            .map(|p| unsafe { CFString::wrap_under_create_rule(p.cast()) }.to_string())
+    };
+    let num_prop = |k| {
+        service_property(service, k)
+            .and_then(|p| {
+                // SAFETY: `service_property` only yields a non-null, +1 CF
+                // value, and every key passed below is published by IOKit as
+                // a CFNumber, so the cast keeps the type; the create rule
+                // hands that retain to the wrapper, which releases it on drop.
+                unsafe { CFNumber::wrap_under_create_rule(p.cast()) }.to_i64()
             })
-            .clone()
+            .and_then(|n| u32::try_from(n).ok())
+    };
+    let product_name = string_prop("Product");
+    let info = SenderDeviceInfo {
+        is_trackpad: product_name
+            .as_deref()
+            .is_some_and(|p| p.to_lowercase().contains("trackpad")),
+        event_device: EventDevice {
+            vendor_id: num_prop("VendorID").or_else(|| num_prop("idVendor")),
+            product_id: num_prop("ProductID").or_else(|| num_prop("idProduct")),
+            product_name,
+        },
+    };
+    // SAFETY: `service` is a live io_object_t we own.
+    unsafe { IOObjectRelease(service) };
+    info
+}
+
+/// How long the tap callback waits for a sender it has not seen before.
+/// Long enough for the registry walk on a settled device, far inside the
+/// callback watchdog's budget.
+const NEW_SENDER_WAIT: Duration = Duration::from_millis(25);
+
+/// A registry walk slower than this is logged: it is what the tap would have
+/// stalled for had it walked the registry itself.
+const SLOW_LOOKUP: Duration = Duration::from_millis(50);
+
+/// Device facts for the registry id `sender_id`, or `None` while its registry
+/// walk has not answered.
+///
+/// Called from the tap callback, which must never block, so the walk runs on
+/// a resolver thread. A device that reconnects comes back under a new sender
+/// id, and IOKit is still publishing it then: the walk has taken past the
+/// callback watchdog's budget there, and the watchdog exited the agent. The
+/// callback waits [`NEW_SENDER_WAIT`] for a new sender, and while the walk is
+/// still out treats its events as unattributed. Cached per id, because
+/// identity never changes under one id.
+pub(super) fn sender_device_info(sender_id: u64) -> Option<SenderDeviceInfo> {
+    thread_local! {
+        static SENDERS: RefCell<Option<Senders>> = const { RefCell::new(None) };
+    }
+    SENDERS.with_borrow_mut(|senders| {
+        senders
+            .get_or_insert_with(|| Senders::spawn(read_sender_device_info))
+            .get(sender_id, NEW_SENDER_WAIT)
     })
+}
+
+type Lookup = fn(u64) -> SenderDeviceInfo;
+
+/// Where one sender's lookup stands. A sender has exactly one state, so it
+/// cannot be waiting and answered at once.
+enum SenderState {
+    /// The resolver was asked and has not answered. Its events go through
+    /// unattributed, and nothing asks again.
+    Pending,
+    Known(SenderDeviceInfo),
+}
+
+/// A change to what the tap knows of the senders. [`Senders::transition`]
+/// applies every one, so it is the only writer of the sender states and of the
+/// resolver's presence.
+enum Transition {
+    /// The resolver was asked for a sender it had not been asked about.
+    Asked(u64),
+    /// A sender's device facts arrived, from the resolver or from a walk on
+    /// the calling thread.
+    Answered(u64, SenderDeviceInfo),
+    /// The resolver is gone: it could not be started, or its thread ended. It
+    /// will never answer the senders it was asked about, so they are dropped
+    /// back to unknown and the next event resolves them on the calling thread.
+    ResolverLost,
+}
+
+/// What the tap thread knows of each sender, and the resolver thread that
+/// walks the registry for the ones it does not.
+struct Senders {
+    states: HashMap<u64, SenderState>,
+    /// `None` when the resolver could not be started or was lost: the walk
+    /// then runs on the calling thread, as it did before there was one.
+    resolver: Option<Resolver>,
+    lookup: Lookup,
+}
+
+struct Resolver {
+    requests: mpsc::Sender<u64>,
+    results: mpsc::Receiver<(u64, SenderDeviceInfo)>,
+}
+
+impl Senders {
+    fn spawn(lookup: Lookup) -> Self {
+        let (requests, request_rx) = mpsc::channel::<u64>();
+        let (result_tx, results) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("openlogi-hook-senders".into())
+            .spawn(move || {
+                for sender in request_rx {
+                    let started = Instant::now();
+                    let info = lookup(sender);
+                    let elapsed = started.elapsed();
+                    if elapsed >= SLOW_LOOKUP {
+                        debug!(sender, ?elapsed, "slow IOKit sender lookup");
+                    }
+                    if result_tx.send((sender, info)).is_err() {
+                        return;
+                    }
+                }
+            });
+        let resolver = match spawned {
+            Ok(_) => Some(Resolver { requests, results }),
+            Err(error) => {
+                warn!(%error, "sender resolver thread failed to start — resolving on the tap");
+                None
+            }
+        };
+        Self {
+            states: HashMap::new(),
+            resolver,
+            lookup,
+        }
+    }
+
+    /// Apply `change`: the only place the states and the resolver change.
+    fn transition(&mut self, change: Transition) {
+        match change {
+            Transition::Asked(sender) => {
+                self.states.entry(sender).or_insert(SenderState::Pending);
+            }
+            Transition::Answered(sender, info) => {
+                self.states.insert(sender, SenderState::Known(info));
+            }
+            Transition::ResolverLost => {
+                self.resolver = None;
+                self.states
+                    .retain(|_, state| matches!(state, SenderState::Known(_)));
+            }
+        }
+    }
+
+    /// Take the answers the resolver has ready, and notice it ending.
+    fn drain(&mut self) {
+        while let Some(received) = self
+            .resolver
+            .as_ref()
+            .map(|resolver| resolver.results.try_recv())
+        {
+            match received {
+                Ok((sender, info)) => self.transition(Transition::Answered(sender, info)),
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.transition(Transition::ResolverLost);
+                }
+            }
+        }
+    }
+
+    /// Walk the registry for `sender` on the calling thread.
+    fn resolve_here(&mut self, sender: u64) -> SenderDeviceInfo {
+        let info = (self.lookup)(sender);
+        self.transition(Transition::Answered(sender, info.clone()));
+        info
+    }
+
+    fn known(&self, sender: u64) -> Option<SenderDeviceInfo> {
+        match self.states.get(&sender) {
+            Some(SenderState::Known(info)) => Some(info.clone()),
+            Some(SenderState::Pending) | None => None,
+        }
+    }
+
+    /// The device facts behind `sender`, waiting up to `wait` for a sender
+    /// the resolver was just asked about. `None` while the walk is out.
+    fn get(&mut self, sender: u64, wait: Duration) -> Option<SenderDeviceInfo> {
+        self.drain();
+        match self.states.get(&sender) {
+            Some(SenderState::Known(info)) => return Some(info.clone()),
+            // Asked already: an earlier event waited for it once.
+            Some(SenderState::Pending) => return None,
+            None => {}
+        }
+        let asked = self
+            .resolver
+            .as_ref()
+            .is_some_and(|resolver| resolver.requests.send(sender).is_ok());
+        if !asked {
+            self.transition(Transition::ResolverLost);
+            return Some(self.resolve_here(sender));
+        }
+        self.transition(Transition::Asked(sender));
+        let deadline = Instant::now() + wait;
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            let Some(received) = self
+                .resolver
+                .as_ref()
+                .map(|resolver| resolver.results.recv_timeout(left))
+            else {
+                break;
+            };
+            match received {
+                Ok((id, info)) => {
+                    self.transition(Transition::Answered(id, info));
+                    if id == sender {
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    self.transition(Transition::ResolverLost);
+                    return Some(self.resolve_here(sender));
+                }
+            }
+        }
+        self.known(sender)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    /// Senders `>= SLOW` answer only once the test opens the gate.
+    const SLOW: u64 = 100;
+    static GATE: Mutex<()> = Mutex::new(());
+    /// Every sender a lookup ran for, in order.
+    static WALKED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+    fn lookup(sender: u64) -> SenderDeviceInfo {
+        if sender >= SLOW {
+            drop(GATE.lock());
+        }
+        WALKED.lock().expect("walked").push(sender);
+        info_of(sender)
+    }
+
+    fn info_of(sender: u64) -> SenderDeviceInfo {
+        SenderDeviceInfo {
+            event_device: EventDevice {
+                vendor_id: Some(0x046d),
+                product_id: u32::try_from(sender).ok(),
+                product_name: None,
+            },
+            is_trackpad: false,
+        }
+    }
+
+    fn walks_of(sender: u64) -> usize {
+        WALKED
+            .lock()
+            .expect("walked")
+            .iter()
+            .filter(|walked| **walked == sender)
+            .count()
+    }
+
+    fn state_of(senders: &Senders, sender: u64) -> &'static str {
+        match senders.states.get(&sender) {
+            None => "unknown",
+            Some(SenderState::Pending) => "pending",
+            Some(SenderState::Known(_)) => "known",
+        }
+    }
+
+    #[test]
+    fn a_new_sender_is_resolved_within_the_wait_and_then_cached() {
+        let mut senders = Senders::spawn(lookup);
+        let info = senders.get(1, Duration::from_secs(5)).expect("resolved");
+        assert_eq!(info.event_device.product_id, Some(1));
+        assert_eq!(state_of(&senders, 1), "known");
+        assert_eq!(senders.states.len(), 1);
+        assert!(senders.get(1, Duration::ZERO).is_some());
+        assert_eq!(walks_of(1), 1, "an answered sender is not walked again");
+    }
+
+    /// A walk that outlasts the wait leaves the event unattributed, and later
+    /// events from that sender do not wait again: the tap stalls once, for a
+    /// bounded time, however long IOKit takes.
+    #[test]
+    fn a_slow_walk_never_holds_the_tap_past_one_bounded_wait() {
+        let gate = GATE.lock().expect("gate");
+        let mut senders = Senders::spawn(lookup);
+        assert!(senders.get(SLOW, Duration::from_millis(20)).is_none());
+        assert_eq!(state_of(&senders, SLOW), "pending");
+
+        let started = Instant::now();
+        assert!(senders.get(SLOW, Duration::from_secs(5)).is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "a pending sender is not waited for again"
+        );
+
+        drop(gate);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let info = loop {
+            if let Some(info) = senders.get(SLOW, Duration::ZERO) {
+                break info;
+            }
+            assert!(Instant::now() < deadline, "the walk's answer is picked up");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(
+            info.event_device.product_id,
+            Some(u32::try_from(SLOW).expect("u32"))
+        );
+        assert_eq!(state_of(&senders, SLOW), "known");
+        assert_eq!(senders.states.len(), 1, "pending became known, not both");
+    }
+
+    /// Events from a sender whose walk is out ask the resolver once, not once
+    /// per event.
+    #[test]
+    fn a_pending_sender_is_requested_once() {
+        let sender = SLOW + 1;
+        let gate = GATE.lock().expect("gate");
+        let mut senders = Senders::spawn(lookup);
+        for _ in 0..5 {
+            assert!(senders.get(sender, Duration::from_millis(5)).is_none());
+        }
+        drop(gate);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while senders.get(sender, Duration::ZERO).is_none() {
+            assert!(Instant::now() < deadline, "the walk's answer is picked up");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(walks_of(sender), 1);
+    }
+
+    /// The ends of a resolver's channels that the test keeps alive: dropping
+    /// `requests` makes the next request fail, and dropping `answers` ends the
+    /// resolver's answers.
+    struct Ends {
+        #[expect(dead_code, reason = "held so the resolver's request end stays open")]
+        requests: Option<mpsc::Receiver<u64>>,
+        answers: Option<mpsc::Sender<(u64, SenderDeviceInfo)>>,
+    }
+
+    /// Senders over a resolver whose request end is `taking_requests` and
+    /// whose answer end is `answering`, with the live ends in [`Ends`].
+    fn senders_over(taking_requests: bool, answering: bool) -> (Senders, Ends) {
+        let (requests, request_rx) = mpsc::channel();
+        let (result_tx, results) = mpsc::channel();
+        let senders = Senders {
+            states: HashMap::new(),
+            resolver: Some(Resolver { requests, results }),
+            lookup,
+        };
+        let ends = Ends {
+            requests: taking_requests.then_some(request_rx),
+            answers: answering.then_some(result_tx),
+        };
+        (senders, ends)
+    }
+
+    /// A resolver that cannot be asked is lost, and the sender is walked on
+    /// the calling thread, as when no resolver could be started.
+    #[test]
+    fn a_resolver_that_refuses_a_request_is_lost_and_the_sender_walked_here() {
+        let sender = 7;
+        let (mut senders, _ends) = senders_over(false, true);
+        let started = Instant::now();
+        let info = senders.get(sender, Duration::from_secs(5)).expect("walked");
+        assert_eq!(info.event_device.product_id, Some(7));
+        assert!(started.elapsed() < Duration::from_secs(1), "no wait");
+        assert!(senders.resolver.is_none());
+        assert_eq!(state_of(&senders, sender), "known");
+        assert_eq!(walks_of(sender), 1);
+    }
+
+    /// A sender asked about whose resolver then ends is not left pending
+    /// forever: the loss is noticed on the next event, which walks it here.
+    #[test]
+    fn a_pending_sender_is_walked_here_once_the_resolver_is_lost() {
+        let sender = 8;
+        let (mut senders, _ends) = senders_over(true, false);
+        senders.transition(Transition::Asked(sender));
+        assert_eq!(state_of(&senders, sender), "pending");
+
+        let started = Instant::now();
+        let info = senders.get(sender, Duration::from_secs(5)).expect("walked");
+        assert_eq!(info.event_device.product_id, Some(8));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "a lost resolver is not waited for"
+        );
+        assert!(senders.resolver.is_none());
+        assert_eq!(state_of(&senders, sender), "known");
+        assert_eq!(walks_of(sender), 1);
+    }
+
+    /// The wait for a resolver that ends during it stops at once, instead of
+    /// holding the tap for the rest of the wait.
+    #[test]
+    fn a_resolver_lost_during_the_wait_ends_it() {
+        let sender = 9;
+        let (mut senders, mut ends) = senders_over(true, true);
+        let answers = ends.answers.take().expect("answer end");
+        let ending = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(answers);
+        });
+        let started = Instant::now();
+        let info = senders.get(sender, Duration::from_secs(5)).expect("walked");
+        assert_eq!(info.event_device.product_id, Some(9));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the wait ended with the resolver"
+        );
+        assert!(senders.resolver.is_none());
+        assert_eq!(state_of(&senders, sender), "known");
+        ending.join().expect("ending thread");
+    }
+
+    /// Losing the resolver forgets what it was asked and keeps what it
+    /// answered.
+    #[test]
+    fn losing_the_resolver_keeps_known_senders_and_drops_pending_ones() {
+        let (mut senders, _ends) = senders_over(true, false);
+        senders.transition(Transition::Answered(1, info_of(1)));
+        senders.transition(Transition::Asked(2));
+        senders.transition(Transition::ResolverLost);
+        assert_eq!(state_of(&senders, 1), "known");
+        assert_eq!(state_of(&senders, 2), "unknown");
+        assert!(senders.resolver.is_none());
+    }
+
+    /// Asking again about a sender never undoes its answer.
+    #[test]
+    fn asking_about_a_known_sender_leaves_it_known() {
+        let (mut senders, _ends) = senders_over(true, false);
+        senders.transition(Transition::Answered(3, info_of(3)));
+        senders.transition(Transition::Asked(3));
+        assert_eq!(state_of(&senders, 3), "known");
+    }
 }
