@@ -350,9 +350,9 @@ pub(crate) fn legacy_battery_info(
     }
 }
 
-/// Derive a coarse [`BatteryLevel`] from a discharge percentage. The legacy
-/// `0x1000` feature reports a percentage but, unlike `0x1004`, no level bitmask,
-/// so the bucket is ours to pick.
+/// Derive a coarse [`BatteryLevel`] from a discharge percentage. Devices that
+/// report a percentage but no level bitmask — the legacy `0x1000` feature and
+/// Centurion's state-of-charge — leave the bucket to us.
 ///
 /// Fixed display buckets, not device thresholds: a `0x1000` mileage reading
 /// and the voltage estimates come with none. A `0x1000` device without

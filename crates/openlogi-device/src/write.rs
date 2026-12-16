@@ -23,6 +23,7 @@ use crate::channel::route::{DeviceRoute, open_route_channel};
 
 mod backlight;
 mod button_spy;
+mod centurion;
 mod diagnostics;
 mod disable_keys;
 mod dpi;
@@ -46,6 +47,10 @@ mod unit_id;
 
 pub use backlight::{get_backlight, get_backlight_on, update_backlight, update_backlight_on};
 pub use button_spy::{ButtonSpyError, ButtonSpyWatch, watch_button_spy};
+pub use centurion::{
+    read_centurion_battery, read_centurion_inactive_time, read_centurion_sidetone,
+    write_centurion_inactive_time, write_centurion_sidetone,
+};
 pub use diagnostics::{
     FeatureEntry, FirmwareEntity, FirmwareEntityInfo, RAW_BATTERY_FEATURES, RAW_FEATURE_PARAMS,
     RawFeatureAnswers, RawFeatureCall, RawFeatureReply, ReprogControlEntry, dump_features,
