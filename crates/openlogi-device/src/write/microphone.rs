@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use hidpp::{
     channel::HidppChannel,
-    device::Device,
     feature::{
         CreatableFeature,
         headset_mic_gain::HeadsetMicGainFeature,
@@ -19,7 +18,7 @@ use hidpp::{
 };
 use openlogi_core::hid::{HidppFeatureErrorKind, MicGain, MicrophoneState, MicrophoneStatus};
 
-use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
+use super::{HidppOperation, WriteError, headset_steps, with_route};
 use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
@@ -71,21 +70,21 @@ async fn open(
     channel: &Arc<HidppChannel>,
     index: u8,
 ) -> Result<Arc<HeadsetMicMuteFeature>, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    open_feature::<HeadsetMicMuteFeature>(&mut device).await
+    headset_steps::open(channel, index).await
 }
 
 async fn read(feature: &HeadsetMicMuteFeature) -> Result<MicrophoneStatus, WriteError> {
     let operation = HidppOperation::ReadMicrophone;
-    let classify = |error| classify_hidpp_error(error, operation, HeadsetMicMuteFeature::ID);
-    let state = match feature.get_state().await.map_err(classify)? {
-        MicMuteState::Live => MicrophoneState::Live,
-        MicMuteState::Muted => MicrophoneState::Muted,
-        MicMuteState::Detached => MicrophoneState::Detached,
-    };
-    let mute_led = feature.get_mute_led().await.map_err(classify)?;
+    let state =
+        match headset_steps::call::<HeadsetMicMuteFeature, _>(operation, feature.get_state())
+            .await?
+        {
+            MicMuteState::Live => MicrophoneState::Live,
+            MicMuteState::Muted => MicrophoneState::Muted,
+            MicMuteState::Detached => MicrophoneState::Detached,
+        };
+    let mute_led =
+        headset_steps::call::<HeadsetMicMuteFeature, _>(operation, feature.get_mute_led()).await?;
     Ok(MicrophoneStatus { state, mute_led })
 }
 
@@ -95,13 +94,11 @@ async fn write_led(
     feature: &HeadsetMicMuteFeature,
     enabled: bool,
 ) -> Result<MicrophoneStatus, WriteError> {
-    feature.set_mute_led(enabled).await.map_err(|error| {
-        classify_hidpp_error(
-            error,
-            HidppOperation::WriteMuteLed,
-            HeadsetMicMuteFeature::ID,
-        )
-    })?;
+    headset_steps::call::<HeadsetMicMuteFeature, _>(
+        HidppOperation::WriteMuteLed,
+        feature.set_mute_led(enabled),
+    )
+    .await?;
     read(feature).await
 }
 
@@ -149,28 +146,21 @@ async fn open_gain(
     channel: &Arc<HidppChannel>,
     index: u8,
 ) -> Result<Arc<HeadsetMicGainFeature>, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    open_feature::<HeadsetMicGainFeature>(&mut device).await
+    headset_steps::open(channel, index).await
 }
 
 async fn read_gain(feature: &HeadsetMicGainFeature) -> Result<MicGain, WriteError> {
-    let classify = |error| {
-        classify_hidpp_error(
-            error,
-            HidppOperation::ReadMicGain,
-            HeadsetMicGainFeature::ID,
-        )
-    };
-    let (min, max) = feature.get_range().await.map_err(classify)?;
-    let gain = feature.get_gain().await.map_err(classify)?;
+    let operation = HidppOperation::ReadMicGain;
+    let (min, max) =
+        headset_steps::call::<HeadsetMicGainFeature, _>(operation, feature.get_range()).await?;
+    let gain =
+        headset_steps::call::<HeadsetMicGainFeature, _>(operation, feature.get_gain()).await?;
     Ok(MicGain { gain, min, max })
 }
 
 /// A gain outside the headset's range is refused before it is sent: a G522
 /// leaves such a write unanswered. The gain read back after the write is the
-/// confirmation.
+/// confirmation; the range it was checked against does not change.
 async fn write_gain(feature: &HeadsetMicGainFeature, gain: i8) -> Result<MicGain, WriteError> {
     let operation = HidppOperation::WriteMicGain;
     let current = read_gain(feature).await?;
@@ -181,11 +171,13 @@ async fn write_gain(feature: &HeadsetMicGainFeature, gain: i8) -> Result<MicGain
             kind: HidppFeatureErrorKind::OutOfRange,
         });
     }
-    feature
-        .set_gain(gain)
-        .await
-        .map_err(|error| classify_hidpp_error(error, operation, HeadsetMicGainFeature::ID))?;
-    read_gain(feature).await
+    headset_steps::call::<HeadsetMicGainFeature, _>(operation, feature.set_gain(gain)).await?;
+    let gain = headset_steps::call::<HeadsetMicGainFeature, _>(
+        HidppOperation::ReadMicGain,
+        feature.get_gain(),
+    )
+    .await?;
+    Ok(MicGain { gain, ..current })
 }
 
 #[cfg(test)]

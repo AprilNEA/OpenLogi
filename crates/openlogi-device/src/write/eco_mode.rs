@@ -8,13 +8,9 @@
 
 use std::sync::Arc;
 
-use hidpp::{
-    channel::HidppChannel,
-    device::Device,
-    feature::{CreatableFeature, headset_battery_saver::HeadsetBatterySaverFeature},
-};
+use hidpp::{channel::HidppChannel, feature::headset_battery_saver::HeadsetBatterySaverFeature};
 
-use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
+use super::{HidppOperation, WriteError, headset_steps, with_route};
 use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
@@ -63,32 +59,24 @@ async fn open(
     channel: &Arc<HidppChannel>,
     index: u8,
 ) -> Result<Arc<HeadsetBatterySaverFeature>, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    open_feature::<HeadsetBatterySaverFeature>(&mut device).await
+    headset_steps::open(channel, index).await
 }
 
 async fn read(
     feature: &HeadsetBatterySaverFeature,
     operation: HidppOperation,
 ) -> Result<bool, WriteError> {
-    feature
-        .get_enabled()
-        .await
-        .map_err(|error| classify_hidpp_error(error, operation, HeadsetBatterySaverFeature::ID))
+    headset_steps::call::<HeadsetBatterySaverFeature, _>(operation, feature.get_enabled()).await
 }
 
 /// The headset's answer is the confirmation: it restarts right after, so a
 /// read-back would wait out its silence.
 async fn write(feature: &HeadsetBatterySaverFeature, enabled: bool) -> Result<bool, WriteError> {
-    feature.set_enabled(enabled).await.map_err(|error| {
-        classify_hidpp_error(
-            error,
-            HidppOperation::WriteEcoMode,
-            HeadsetBatterySaverFeature::ID,
-        )
-    })?;
+    headset_steps::call::<HeadsetBatterySaverFeature, _>(
+        HidppOperation::WriteEcoMode,
+        feature.set_enabled(enabled),
+    )
+    .await?;
     Ok(enabled)
 }
 

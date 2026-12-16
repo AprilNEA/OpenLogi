@@ -5,13 +5,9 @@
 
 use std::sync::Arc;
 
-use hidpp::{
-    channel::HidppChannel,
-    device::Device,
-    feature::{CreatableFeature, logi_voice::LogiVoiceFeature},
-};
+use hidpp::{channel::HidppChannel, feature::logi_voice::LogiVoiceFeature};
 
-use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
+use super::{HidppOperation, WriteError, headset_steps, with_route};
 use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
@@ -57,26 +53,17 @@ pub async fn set_logi_voice_on(shared: &SharedChannel, enabled: bool) -> Result<
 }
 
 async fn open(channel: &Arc<HidppChannel>, index: u8) -> Result<Arc<LogiVoiceFeature>, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    open_feature::<LogiVoiceFeature>(&mut device).await
+    headset_steps::open(channel, index).await
 }
 
 async fn read(feature: &LogiVoiceFeature, operation: HidppOperation) -> Result<bool, WriteError> {
-    feature
-        .get_enabled()
-        .await
-        .map_err(|error| classify_hidpp_error(error, operation, LogiVoiceFeature::ID))
+    headset_steps::call::<LogiVoiceFeature, _>(operation, feature.get_enabled()).await
 }
 
 /// The state read back after the write is the confirmation.
 async fn write(feature: &LogiVoiceFeature, enabled: bool) -> Result<bool, WriteError> {
     let operation = HidppOperation::WriteLogiVoice;
-    feature
-        .set_enabled(enabled)
-        .await
-        .map_err(|error| classify_hidpp_error(error, operation, LogiVoiceFeature::ID))?;
+    headset_steps::call::<LogiVoiceFeature, _>(operation, feature.set_enabled(enabled)).await?;
     read(feature, operation).await
 }
 

@@ -5,13 +5,9 @@
 
 use std::sync::Arc;
 
-use hidpp::{
-    channel::HidppChannel,
-    device::Device,
-    feature::{CreatableFeature, headset_tones::HeadsetTonesFeature},
-};
+use hidpp::{channel::HidppChannel, feature::headset_tones::HeadsetTonesFeature};
 
-use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
+use super::{HidppOperation, WriteError, headset_steps, with_route};
 use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
@@ -63,29 +59,20 @@ async fn open(
     channel: &Arc<HidppChannel>,
     index: u8,
 ) -> Result<Arc<HeadsetTonesFeature>, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    open_feature::<HeadsetTonesFeature>(&mut device).await
+    headset_steps::open(channel, index).await
 }
 
 async fn read(
     feature: &HeadsetTonesFeature,
     operation: HidppOperation,
 ) -> Result<bool, WriteError> {
-    feature
-        .get_enabled()
-        .await
-        .map_err(|error| classify_hidpp_error(error, operation, HeadsetTonesFeature::ID))
+    headset_steps::call::<HeadsetTonesFeature, _>(operation, feature.get_enabled()).await
 }
 
 /// The state read back after the write is the confirmation.
 async fn write(feature: &HeadsetTonesFeature, enabled: bool) -> Result<bool, WriteError> {
     let operation = HidppOperation::WriteHeadsetTones;
-    feature
-        .set_enabled(enabled)
-        .await
-        .map_err(|error| classify_hidpp_error(error, operation, HeadsetTonesFeature::ID))?;
+    headset_steps::call::<HeadsetTonesFeature, _>(operation, feature.set_enabled(enabled)).await?;
     read(feature, operation).await
 }
 

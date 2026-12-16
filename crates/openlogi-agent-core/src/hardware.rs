@@ -1751,6 +1751,13 @@ mod tests {
         assert!(openlogi_hid::write::EQUALIZER_WRITE_BUDGET < WRITE_TIMEOUT);
     }
 
+    /// The same for the headset settings — microphone gain and mute light,
+    /// auto-sleep, tones, eco mode and LOGI VOICE.
+    #[test]
+    fn a_headset_setting_write_fits_inside_the_write_deadline() {
+        assert!(openlogi_hid::write::HEADSET_SETTING_WRITE_BUDGET < WRITE_TIMEOUT);
+    }
+
     fn device_op(
         capture: &CaptureChannelSlot,
         registry: &ChannelRegistry,

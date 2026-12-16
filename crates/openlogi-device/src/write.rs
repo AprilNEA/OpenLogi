@@ -33,6 +33,7 @@ mod error;
 mod fn_lock;
 mod force_sensing;
 mod haptic;
+mod headset_steps;
 mod headset_tones;
 mod hires_wheel;
 mod key_display;
@@ -81,6 +82,7 @@ pub use haptic::{
     HapticRestore, HapticRestoreOutcome, ensure_haptics_armed_on, play_haptic, play_haptic_on,
     restore_haptics_on,
 };
+pub use headset_steps::HEADSET_SETTING_WRITE_BUDGET;
 pub use headset_tones::{
     get_headset_tones, get_headset_tones_on, set_headset_tones, set_headset_tones_on,
 };

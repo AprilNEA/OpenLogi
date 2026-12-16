@@ -9,15 +9,11 @@ use std::sync::Arc;
 
 use hidpp::{
     channel::HidppChannel,
-    device::Device,
-    feature::{
-        CreatableFeature,
-        auto_sleep::{AutoSleepFeature, SleepTimer},
-    },
+    feature::auto_sleep::{AutoSleepFeature, SleepTimer},
 };
 use openlogi_core::hid::AutoSleep;
 
-use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
+use super::{HidppOperation, WriteError, headset_steps, with_route};
 use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
@@ -70,33 +66,28 @@ pub async fn set_auto_sleep_on(
 }
 
 async fn open(channel: &Arc<HidppChannel>, index: u8) -> Result<Arc<AutoSleepFeature>, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    open_feature::<AutoSleepFeature>(&mut device).await
+    headset_steps::open(channel, index).await
 }
 
 async fn read(
     feature: &AutoSleepFeature,
     operation: HidppOperation,
 ) -> Result<SleepTimer, WriteError> {
-    feature
-        .get_sleep_timer()
-        .await
-        .map_err(|error| classify_hidpp_error(error, operation, AutoSleepFeature::ID))
+    headset_steps::call::<AutoSleepFeature, _>(operation, feature.get_sleep_timer()).await
 }
 
 /// The timeout read back after the write is the confirmation.
 async fn write(feature: &AutoSleepFeature, timeout: AutoSleep) -> Result<AutoSleep, WriteError> {
     let operation = HidppOperation::WriteAutoSleep;
     let current = read(feature, operation).await?;
-    feature
-        .set_sleep_timer(SleepTimer {
+    headset_steps::call::<AutoSleepFeature, _>(
+        operation,
+        feature.set_sleep_timer(SleepTimer {
             shutdown: timeout.minutes(),
             ..current
-        })
-        .await
-        .map_err(|error| classify_hidpp_error(error, operation, AutoSleepFeature::ID))?;
+        }),
+    )
+    .await?;
     read(feature, operation)
         .await
         .map(|timer| AutoSleep::from_minutes(timer.shutdown))

@@ -11,6 +11,8 @@ const VOICE_INDEX: u8 = 0x06;
 struct Headset {
     /// The raw state byte function 0 answers.
     state: u8,
+    /// Whether the headset takes a write without ever answering it.
+    silent_write: bool,
 }
 
 impl Headset {
@@ -27,6 +29,10 @@ impl Headset {
                 }
             }
             (VOICE_INDEX, 0x00) => payload[0] = self.state,
+            (VOICE_INDEX, 0x01) if self.silent_write => {
+                self.state = request[4];
+                return None;
+            }
             (VOICE_INDEX, 0x01) => self.state = request[4],
             _ => return None,
         }
@@ -52,7 +58,10 @@ async fn headset_channel(headset: &Arc<Mutex<Headset>>) -> SharedChannel {
 
 #[tokio::test]
 async fn a_write_answers_with_the_state_read_back() {
-    let headset = Arc::new(Mutex::new(Headset { state: 1 }));
+    let headset = Arc::new(Mutex::new(Headset {
+        state: 1,
+        silent_write: false,
+    }));
     let shared = headset_channel(&headset).await;
 
     assert!(get_logi_voice_on(&shared).await.unwrap());
@@ -63,7 +72,10 @@ async fn a_write_answers_with_the_state_read_back() {
 /// Only 0 and 1 are measured; anything else is an answer this does not know.
 #[tokio::test]
 async fn an_unknown_state_is_an_error() {
-    let headset = Arc::new(Mutex::new(Headset { state: 2 }));
+    let headset = Arc::new(Mutex::new(Headset {
+        state: 2,
+        silent_write: false,
+    }));
     let shared = headset_channel(&headset).await;
 
     assert!(matches!(
@@ -73,4 +85,27 @@ async fn an_unknown_state_is_an_error() {
             ..
         })
     ));
+}
+
+/// A write the headset never answers gives up on its own, well inside the
+/// time the agent allows a headset setting's write, so the agent hears the
+/// headset's timeout rather than its own.
+#[tokio::test]
+async fn an_unanswered_write_gives_up_inside_the_budget() {
+    let headset = Arc::new(Mutex::new(Headset {
+        state: 1,
+        silent_write: true,
+    }));
+    let shared = headset_channel(&headset).await;
+    let _ = get_logi_voice_on(&shared).await.unwrap();
+
+    let started = std::time::Instant::now();
+    let result = set_logi_voice_on(&shared, false).await;
+    assert!(matches!(
+        result,
+        Err(WriteError::RequestTimedOut {
+            operation: HidppOperation::WriteLogiVoice
+        })
+    ));
+    assert!(started.elapsed() < crate::write::HEADSET_SETTING_WRITE_BUDGET);
 }
