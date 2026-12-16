@@ -1658,3 +1658,34 @@ fn page_turns_need_pages_and_a_removed_page_falls_back_to_the_first() {
     orch.config.set_keypad_pages("keypad", page(1));
     assert_eq!(orch.keypad_page("keypad"), page(1));
 }
+
+/// A quick power cycle swaps a Bluetooth device's node between two
+/// reconciliations, so every snapshot shows it online. Reported as returned,
+/// its next sighting re-applies its settings like any reconnect — and a
+/// return not reported leaves a steady snapshot steady.
+#[test]
+fn a_device_returned_on_a_new_node_reapplies_though_never_seen_offline() {
+    let mut orch = orchestrator(Config::default());
+    let online = [keypad_inventory(true)];
+    orch.refresh_inventory(&online, &[], false);
+    let first = panel_generation(&orch);
+    let route = DeviceRoute::Direct {
+        vendor_id: online[0].receiver.vendor_id,
+        product_id: online[0].receiver.product_id,
+    };
+
+    orch.devices_returned(&[DeviceRoute::Direct {
+        vendor_id: online[0].receiver.vendor_id,
+        product_id: 0xb023,
+    }]);
+    orch.refresh_inventory(&online, &[], false);
+    assert_eq!(
+        panel_generation(&orch),
+        first,
+        "another device's return leaves the keypad alone"
+    );
+
+    orch.devices_returned(&[route]);
+    orch.refresh_inventory(&online, &[], false);
+    assert_ne!(panel_generation(&orch), first, "its own return re-applies");
+}
