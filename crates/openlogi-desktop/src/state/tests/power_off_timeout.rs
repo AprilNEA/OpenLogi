@@ -252,6 +252,33 @@ fn an_answer_to_a_superseded_write_does_not_move_the_slider(cx: &mut gpui::TestA
     assert_eq!(current_load(cx), pending, "the newest answer lands");
 }
 
+/// A write that never left the GUI gets no answer, so nothing would ever take
+/// an optimistic timeout back: the slider must stay on the headset's own.
+#[gpui::test]
+fn a_release_that_cannot_be_sent_keeps_the_headsets_timeout(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = headset_state(true);
+    let key = state.current_record().expect("headset").device_key();
+    install(state, cx);
+    answer_read(&mut receiver, &Ok(minutes(15)));
+    cx.run_until_parked();
+    drop(receiver);
+
+    let events = with_state(cx, |state| state.commit_power_off_timeout(minutes(30)));
+
+    assert_eq!(
+        events,
+        [StateEvent::PowerOffTimeoutChanged(key)],
+        "the panel repaints, which puts the thumb back"
+    );
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(minutes(15))));
+    with_state(cx, |state| {
+        assert!(
+            state.pointer.pending_power_off_timeout_writes.is_empty(),
+            "no write is left waiting for an answer"
+        );
+    });
+}
+
 /// Some headsets list `0x1F20` for the battery but refuse the timeout
 /// functions. That answer is final: the row says so instead of offering a
 /// retry that can never succeed.

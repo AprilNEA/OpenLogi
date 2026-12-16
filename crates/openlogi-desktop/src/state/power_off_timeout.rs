@@ -59,8 +59,9 @@ impl AppState {
 
     /// Write `timeout` to the active headset through the agent. The slider
     /// shows `timeout` at once; the headset's confirmation arrives as
-    /// [`Self::apply_power_off_timeout_written`]. No-op when no device is
-    /// selected, it has no `0x1F20`, or it is offline.
+    /// [`Self::apply_power_off_timeout_written`]. A write that cannot be sent
+    /// gets no answer, so the slider goes back to the last known timeout.
+    /// No-op when no device is selected, it has no `0x1F20`, or it is offline.
     pub fn commit_power_off_timeout(&mut self, timeout: PowerOffTimeout) -> StateEvents {
         let events = self.for_current_device(StateEvent::PowerOffTimeoutChanged);
         let Some((key, route)) = self
@@ -69,20 +70,22 @@ impl AppState {
         else {
             return events;
         };
+        let write = self.pointer.next_power_off_timeout_write;
+        if !self.send_ipc(crate::services::ipc::SetPowerOffTimeout {
+            route,
+            timeout,
+            key: key.clone(),
+            write,
+        }) {
+            return events;
+        }
+        self.pointer.next_power_off_timeout_write = write.saturating_add(1);
         self.pointer
             .reads
             .set_power_off_timeout_ready(&key, timeout);
-        let write = self.pointer.next_power_off_timeout_write;
-        self.pointer.next_power_off_timeout_write = write.saturating_add(1);
         self.pointer
             .pending_power_off_timeout_writes
-            .insert(key.clone(), write);
-        self.send_ipc(crate::services::ipc::SetPowerOffTimeout {
-            route,
-            timeout,
-            key,
-            write,
-        });
+            .insert(key, write);
         events
     }
 
