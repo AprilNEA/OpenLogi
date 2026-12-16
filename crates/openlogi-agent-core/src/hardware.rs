@@ -1752,10 +1752,17 @@ mod tests {
     }
 
     /// The same for the headset settings — microphone gain and mute light,
-    /// auto-sleep, tones, eco mode and LOGI VOICE.
+    /// auto-sleep, tones, eco mode, LOGI VOICE and each of its effects.
     #[test]
     fn a_headset_setting_write_fits_inside_the_write_deadline() {
         assert!(openlogi_hid::write::HEADSET_SETTING_WRITE_BUDGET < WRITE_TIMEOUT);
+    }
+
+    /// Reading every LOGI VOICE effect looks up and reads up to seven
+    /// features; the whole read gives up inside the agent's deadline too.
+    #[test]
+    fn reading_the_logi_voice_effects_fits_inside_the_deadline() {
+        assert!(openlogi_hid::write::LOGI_VOICE_EFFECTS_READ_BUDGET < WRITE_TIMEOUT);
     }
 
     fn device_op(

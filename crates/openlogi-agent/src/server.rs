@@ -25,9 +25,9 @@ use openlogi_core::device::DeviceInventory;
 use openlogi_hid::{
     AutoSleep, BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts,
     Equalizer, FnLockState, ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform,
-    HidppOperation, LightCommand, MicGain, MicrophoneStatus, OnboardState, PointerSpeed,
-    ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
-    WriteError,
+    HidppOperation, LightCommand, LogiVoiceEffect, LogiVoiceEffects, MicGain, MicrophoneStatus,
+    OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
+    SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
@@ -597,6 +597,31 @@ impl Agent for AgentServer {
         enabled: bool,
     ) -> Result<bool, WriteError> {
         self.shared.set_logi_voice(&route, enabled).await
+    }
+
+    async fn read_logi_voice_effects(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<LogiVoiceEffects, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadLogiVoiceEffects, |c| async move {
+                openlogi_hid::get_logi_voice_effects_on(&c).await
+            })
+            .await
+    }
+
+    async fn set_logi_voice_effect(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        effect: LogiVoiceEffect,
+        enabled: bool,
+    ) -> Result<bool, WriteError> {
+        self.shared
+            .set_logi_voice_effect(&route, effect, enabled)
+            .await
     }
 
     async fn observe_notices(self, _: Context, since: Generation) -> NoticeObservation {

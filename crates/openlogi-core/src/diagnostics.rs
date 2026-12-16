@@ -703,6 +703,7 @@ mod tests {
                         headset_tones: false,
                         eco_mode: false,
                         logi_voice: false,
+                        logi_voice_effects: false,
                     }),
                     dpi: Some("1600 dpi (range 200–8000, 5 steps)".to_string()),
                     config_key: "4082d".to_string(),

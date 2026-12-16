@@ -9,8 +9,8 @@ use std::time::Duration;
 use gpui::{Context, Subscription};
 use openlogi_core::hid::{
     AutoSleep, BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts,
-    Equalizer, FnLockState, ForceSensingInfo, MicGain, MicrophoneStatus, OnboardState,
-    PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
+    Equalizer, FnLockState, ForceSensingInfo, LogiVoiceEffects, MicGain, MicrophoneStatus,
+    OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use swr_core::{
     MaybeSend, MaybeSync, QueryHandle, QueryOptions, QueryState, Retry, RetryPolicy, Runtime,
@@ -21,14 +21,15 @@ use tokio::sync::mpsc;
 
 use super::ipc::{
     Command, ReadAutoSleep, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadEcoMode,
-    ReadEqualizer, ReadFnLock, ReadForceSensing, ReadHeadsetTones, ReadLogiVoice, ReadMicGain,
-    ReadMicrophone, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
+    ReadEqualizer, ReadFnLock, ReadForceSensing, ReadHeadsetTones, ReadLogiVoice,
+    ReadLogiVoiceEffects, ReadMicGain, ReadMicrophone, ReadOnboard, ReadPointerSpeed,
+    ReadReportRate, ReadSidetone, ReadSmartShift,
 };
 use crate::state::{
     AppState, AutoSleepLoad, BacklightLoad, DeviceKey, DpiLoad, EasySwitchLoad, EcoModeLoad,
     EqualizerLoad, FnLockLoad, ForceSensingLoad, HeadsetTonesLoad, HostRenameRefusal, Load,
-    LogiVoiceLoad, MicGainLoad, MicrophoneLoad, OnboardLoad, PointerSpeedLoad, ReportRateLoad,
-    SidetoneLoad, SmartShiftLoad, StateEvent,
+    LogiVoiceEffectsLoad, LogiVoiceLoad, MicGainLoad, MicrophoneLoad, OnboardLoad,
+    PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad, StateEvent,
 };
 
 const ROOT: &str = "device-read";
@@ -45,6 +46,7 @@ const AUTO_SLEEP: &str = "auto_sleep";
 const HEADSET_TONES: &str = "headset_tones";
 const ECO_MODE: &str = "eco_mode";
 const LOGI_VOICE: &str = "logi_voice";
+const LOGI_VOICE_EFFECTS: &str = "logi_voice_effects";
 const FORCE_SENSING: &str = "force-sensing";
 const BACKLIGHT: &str = "backlight";
 const EASY_SWITCH: &str = "easy-switch";
@@ -98,6 +100,7 @@ pub(crate) struct DeviceReads {
     headset_tones: BTreeMap<DeviceKey, DeviceRead<bool>>,
     eco_mode: BTreeMap<DeviceKey, DeviceRead<bool>>,
     logi_voice: BTreeMap<DeviceKey, DeviceRead<bool>>,
+    logi_voice_effects: BTreeMap<DeviceKey, DeviceRead<LogiVoiceEffects>>,
     force_sensing: BTreeMap<DeviceKey, DeviceRead<ForceSensingInfo>>,
     backlight: BTreeMap<DeviceKey, DeviceRead<BacklightState>>,
     /// The backlight changes sent per keyboard, for the read on the route
@@ -1564,9 +1567,119 @@ impl DeviceReads {
         self.logi_voice.get(key).map(|read| &read.load)
     }
 
+    /// Start the LOGI VOICE effects query unless the same headset route is already
+    /// subscribed. A write answers through [`Self::set_logi_voice_effects_ready`], or
+    /// [`Self::refresh_logi_voice_effects`] when the headset refused it.
+    pub(crate) fn ensure_logi_voice_effects(
+        &mut self,
+        key: DeviceKey,
+        route: DeviceRoute,
+        commands: mpsc::UnboundedSender<Command>,
+        cx: &mut Context<AppState>,
+    ) {
+        if self
+            .logi_voice_effects
+            .get(&key)
+            .is_some_and(|read| read.route == route)
+        {
+            return;
+        }
+        self.remove_logi_voice_effects(&key);
+        let Some((client, runtime)) = self.cache() else {
+            return;
+        };
+        let flight = self.take_flight();
+        let fetch_route = route.clone();
+        let fetcher = Retry::new(
+            runtime,
+            move |_| {
+                let commands = commands.clone();
+                let route = fetch_route.clone();
+                read_ipc(
+                    move |reply| ReadLogiVoiceEffects { route, reply }.into(),
+                    commands,
+                )
+            },
+            READ_RETRY_POLICY,
+        )
+        .retry_if(|error| !unsupported_error_is_permanent(error));
+        let handle = client.subscribe(
+            query_key(LOGI_VOICE_EFFECTS, &key),
+            fetcher,
+            QueryOptions::immutable(),
+        );
+        read_through(&client, LOGI_VOICE_EFFECTS, &key, &handle);
+        let query = Query::new(&client, handle, cx);
+        let load = project_load(query.read(cx), unsupported_error_is_permanent);
+        let observed_key = key.clone();
+        let observer = cx.observe(query.state(), move |state, query_state, cx| {
+            let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
+            if state
+                .device_reads_mut()
+                .update_logi_voice_effects(&observed_key, flight, load)
+            {
+                cx.emit(StateEvent::LogiVoiceEffectsChanged(observed_key.clone()));
+            }
+        });
+        self.logi_voice_effects.insert(
+            key,
+            DeviceRead {
+                route,
+                flight,
+                load,
+                query,
+                _observer: observer,
+            },
+        );
+    }
+
+    /// Show `logi_voice_effects` as `key`'s LOGI VOICE effects reading now:
+    /// the switch the GUI just flipped, then what the headset read back.
+    pub(crate) fn set_logi_voice_effects_ready(
+        &mut self,
+        key: &DeviceKey,
+        logi_voice_effects: LogiVoiceEffects,
+    ) {
+        let value = Arc::new(logi_voice_effects);
+        if let Some(client) = &self.client {
+            client.set::<_, Cached<LogiVoiceEffects>, WriteError>(
+                query_key(LOGI_VOICE_EFFECTS, key),
+                Some(value.clone()),
+            );
+        }
+        if let Some(read) = self.logi_voice_effects.get_mut(key) {
+            read.load = Load::Ready(value);
+        }
+    }
+
+    /// Re-read `key`'s LOGI VOICE effects, keeping the last values on screen
+    /// while it answers.
+    pub(crate) fn refresh_logi_voice_effects(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.logi_voice_effects.get_mut(key) {
+            read.query.revalidate();
+        }
+    }
+
+    /// Retry an exhausted LOGI VOICE effects query.
+    pub(crate) fn retry_logi_voice_effects(&mut self, key: &DeviceKey) {
+        let Some(read) = self.logi_voice_effects.get_mut(key) else {
+            return;
+        };
+        if !matches!(read.load, Load::Ready(_)) {
+            read.load = Load::Loading;
+        }
+        read.query.revalidate();
+    }
+
+    /// `key`'s LOGI VOICE effects load, or `None` while nothing has subscribed to it.
+    #[must_use]
+    pub(crate) fn logi_voice_effects_load(&self, key: &DeviceKey) -> Option<&LogiVoiceEffectsLoad> {
+        self.logi_voice_effects.get(key).map(|read| &read.load)
+    }
+
     /// Re-read what `key`'s headset stores of its microphone gain,
-    /// auto-sleep timeout, tones, eco mode and LOGI VOICE, keeping the last values on
-    /// screen. An eco-mode switch is confirmed here: the headset restarts
+    /// auto-sleep timeout, tones, eco mode, LOGI VOICE and its effects,
+    /// keeping the last values on screen. An eco-mode switch is confirmed here: the headset restarts
     /// after it, so its state is read once the headset is back.
     pub(crate) fn refresh_headset_settings(&mut self, key: &DeviceKey) {
         self.refresh_mic_gain(key);
@@ -1574,6 +1687,7 @@ impl DeviceReads {
         self.refresh_headset_tones(key);
         self.refresh_eco_mode(key);
         self.refresh_logi_voice(key);
+        self.refresh_logi_voice_effects(key);
     }
 
     /// Drop every microphone query but `keep`'s, so only the headset on
@@ -2222,6 +2336,7 @@ impl DeviceReads {
         self.remove_headset_tones(key);
         self.remove_eco_mode(key);
         self.remove_logi_voice(key);
+        self.remove_logi_voice_effects(key);
         self.remove_force_sensing(key);
         self.remove_backlight(key);
         self.remove_easy_switch(key);
@@ -2326,6 +2441,13 @@ impl DeviceReads {
         }
     }
 
+    fn remove_logi_voice_effects(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.logi_voice_effects.remove(key) {
+            drop(read);
+            self.clear::<LogiVoiceEffects>(LOGI_VOICE_EFFECTS, key);
+        }
+    }
+
     fn remove_force_sensing(&mut self, key: &DeviceKey) {
         if let Some(read) = self.force_sensing.remove(key) {
             drop(read);
@@ -2366,6 +2488,7 @@ impl DeviceReads {
             .chain(self.headset_tones.keys())
             .chain(self.eco_mode.keys())
             .chain(self.logi_voice.keys())
+            .chain(self.logi_voice_effects.keys())
             .chain(self.force_sensing.keys())
             .chain(self.backlight.keys())
             .chain(self.easy_switch.keys())
@@ -2580,6 +2703,26 @@ impl DeviceReads {
     fn update_logi_voice(&mut self, key: &DeviceKey, flight: u64, load: LogiVoiceLoad) -> bool {
         let Some(read) = self
             .logi_voice
+            .get_mut(key)
+            .filter(|read| read.flight == flight)
+        else {
+            return false;
+        };
+        if read.load == load {
+            return false;
+        }
+        read.load = load;
+        true
+    }
+
+    fn update_logi_voice_effects(
+        &mut self,
+        key: &DeviceKey,
+        flight: u64,
+        load: LogiVoiceEffectsLoad,
+    ) -> bool {
+        let Some(read) = self
+            .logi_voice_effects
             .get_mut(key)
             .filter(|read| read.flight == flight)
         else {

@@ -85,6 +85,8 @@ pub(crate) enum StateEvent {
     EcoModeChanged(DeviceKey),
     /// The headset's logi-voice read landed or changed.
     LogiVoiceChanged(DeviceKey),
+    /// The headset's LOGI VOICE effects read landed or changed.
+    LogiVoiceEffectsChanged(DeviceKey),
     /// The device's press-force read landed or changed.
     ForceSensingChanged(DeviceKey),
     /// The keyboard's backlight read landed or changed.
@@ -139,6 +141,7 @@ impl StateEvent {
             | Self::HeadsetTonesChanged(key)
             | Self::EcoModeChanged(key)
             | Self::LogiVoiceChanged(key)
+            | Self::LogiVoiceEffectsChanged(key)
             | Self::ForceSensingChanged(key)
             | Self::BacklightChanged(key)
             | Self::EasySwitchChanged(key)
@@ -307,6 +310,7 @@ impl AppState {
             | StateEvent::HeadsetTonesChanged(_)
             | StateEvent::EcoModeChanged(_)
             | StateEvent::LogiVoiceChanged(_)
+            | StateEvent::LogiVoiceEffectsChanged(_)
             | StateEvent::ForceSensingChanged(_)
             | StateEvent::BacklightChanged(_)
             | StateEvent::EasySwitchChanged(_)

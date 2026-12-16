@@ -10,9 +10,9 @@ use openlogi_core::device::DeviceInventory;
 use openlogi_core::hid::{
     AutoSleep, BacklightChange, BacklightControls, BacklightMode, BacklightState, BacklightStatus,
     DisableKeysMask, DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, EasySwitchSlot, Equalizer,
-    FnLockState, ForceSensingInfo, HostConnection, LightCommand, MicGain, MicrophoneStatus,
-    PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
-    SidetoneLevel, SmartShiftStatus,
+    FnLockState, ForceSensingInfo, HostConnection, LightCommand, LogiVoiceEffect, LogiVoiceEffects,
+    MicGain, MicrophoneStatus, PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate,
+    ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
 };
 use openlogi_fixture::{
     CANONICAL_DEVICE_PROFILE_JSON, SyntheticIdentityKind, classify_synthetic_identity_bytes,
@@ -641,6 +641,24 @@ impl Agent for TestAgent {
         _enabled: bool,
     ) -> Result<bool, WriteError> {
         unreachable!("profile capture must never switch LOGI VOICE")
+    }
+
+    async fn read_logi_voice_effects(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<LogiVoiceEffects, WriteError> {
+        unreachable!("profile capture records no LOGI VOICE effects")
+    }
+
+    async fn set_logi_voice_effect(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _effect: LogiVoiceEffect,
+        _enabled: bool,
+    ) -> Result<bool, WriteError> {
+        unreachable!("profile capture must never switch a LOGI VOICE effect")
     }
 
     async fn read_disable_keys(

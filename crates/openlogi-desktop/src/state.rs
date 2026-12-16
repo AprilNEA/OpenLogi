@@ -42,8 +42,9 @@ pub use light::LightCommandStatus;
 pub(crate) use load::Load;
 pub use load::{
     AutoSleepLoad, BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, EcoModeLoad,
-    EqualizerLoad, FnLockLoad, ForceSensingLoad, HeadsetTonesLoad, LogiVoiceLoad, MicGainLoad,
-    MicrophoneLoad, OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
+    EqualizerLoad, FnLockLoad, ForceSensingLoad, HeadsetTonesLoad, LogiVoiceEffectsLoad,
+    LogiVoiceLoad, MicGainLoad, MicrophoneLoad, OnboardLoad, PointerSpeedLoad, ReportRateLoad,
+    SidetoneLoad, SmartShiftLoad,
 };
 pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 
@@ -107,6 +108,7 @@ mod light;
 mod lighting;
 mod load;
 mod logi_voice;
+mod logi_voice_effects;
 mod mic_gain;
 mod microphone;
 mod onboard;
@@ -279,6 +281,7 @@ impl AppState {
             state.load_current_headset_tones(cx);
             state.load_current_eco_mode(cx);
             state.load_current_logi_voice(cx);
+            state.load_current_logi_voice_effects(cx);
             state.load_current_force_sensing(cx);
             state.load_current_backlight(cx);
             state.load_current_easy_switch(cx);

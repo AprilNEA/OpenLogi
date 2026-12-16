@@ -384,6 +384,18 @@ impl Runtime {
                     });
                 });
             }
+            ipc::GuiUpdate::LogiVoiceEffectsWritten {
+                key,
+                effect,
+                write,
+                result,
+            } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_logi_voice_effect_written(&key, effect, write, result)
+                    });
+                });
+            }
             ipc::GuiUpdate::HeadsetTonesWritten { key, write, result } => {
                 cx.update(|cx| {
                     AppState::apply(cx, |state| {

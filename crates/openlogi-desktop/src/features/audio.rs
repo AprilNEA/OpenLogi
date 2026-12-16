@@ -20,7 +20,9 @@
 //! elsewhere that is not one of the choices shows in the header only. The
 //! tones row switches the headset's own status tones, the eco-mode row
 //! G HUB's battery protection, which restarts the headset, and the LOGI VOICE
-//! row the headset's microphone voice processing as a whole.
+//! row the headset's microphone voice processing as a whole. The LOGI VOICE
+//! effects row switches each stage of that processing; the stages' own
+//! settings stay as G HUB set them.
 
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Render,
@@ -34,11 +36,13 @@ use gpui_kit::component::{
     switch::Switch,
     v_flex,
 };
-use openlogi_core::hid::{AutoSleep, EqualizerPreset, MicGain, MicrophoneState, SidetoneLevel};
+use openlogi_core::hid::{
+    AutoSleep, EqualizerPreset, LogiVoiceEffect, MicGain, MicrophoneState, SidetoneLevel,
+};
 
 use crate::state::{
     AppState, AutoSleepLoad, DeviceKey, EcoModeLoad, EqualizerLoad, HeadsetTonesLoad,
-    LogiVoiceLoad, MicGainLoad, MicrophoneLoad, SidetoneLoad, StateEvent,
+    LogiVoiceEffectsLoad, LogiVoiceLoad, MicGainLoad, MicrophoneLoad, SidetoneLoad, StateEvent,
 };
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::status::{retry_line, status_line};
@@ -67,6 +71,7 @@ impl AudioPanel {
                     | StateEvent::HeadsetTonesChanged(_)
                     | StateEvent::EcoModeChanged(_)
                     | StateEvent::LogiVoiceChanged(_)
+                    | StateEvent::LogiVoiceEffectsChanged(_)
             )
         });
         Self {
@@ -99,6 +104,7 @@ impl Render for AudioPanel {
             HeadsetTonesFacts::current(cx).map(|facts| headset_tones_section(facts, pal)),
             EcoModeFacts::current(cx).map(|facts| eco_mode_section(facts, pal)),
             LogiVoiceFacts::current(cx).map(|facts| logi_voice_section(facts, pal)),
+            LogiVoiceEffectsFacts::current(cx).map(|facts| logi_voice_effects_section(facts, pal)),
         ]
         .into_iter()
         .flatten()
@@ -701,6 +707,114 @@ fn logi_voice_section(facts: LogiVoiceFacts, pal: Palette) -> AnyElement {
                 .text_caption()
                 .text_color(pal.text_muted)
                 .child(tr!("audio.logi_voice_description")),
+        )
+        .into_any_element()
+}
+
+/// What the LOGI VOICE effects row needs about the selected headset.
+struct LogiVoiceEffectsFacts {
+    key: DeviceKey,
+    load: LogiVoiceEffectsLoad,
+    reachable: bool,
+}
+
+impl LogiVoiceEffectsFacts {
+    /// The selected headset's facts, or `None` when nothing is selected or
+    /// the device has none of `0x0901`–`0x0907`.
+    fn current(cx: &App) -> Option<Self> {
+        let state = AppState::try_read(cx)?;
+        if !state.current_logi_voice_effects_supported() {
+            return None;
+        }
+        let record = state.current_record()?;
+        Some(Self {
+            key: record.device_key(),
+            load: state.current_logi_voice_effects_load(),
+            reachable: state.current_logi_voice_effects_route().is_some(),
+        })
+    }
+}
+
+fn logi_voice_effect_label(effect: LogiVoiceEffect) -> SharedString {
+    match effect {
+        LogiVoiceEffect::NoiseReduction => tr!("audio.logi_voice_noise_reduction"),
+        LogiVoiceEffect::NoiseGate => tr!("audio.logi_voice_noise_gate"),
+        LogiVoiceEffect::Compressor => tr!("audio.logi_voice_compressor"),
+        LogiVoiceEffect::DeEsser => tr!("audio.logi_voice_de_esser"),
+        LogiVoiceEffect::DePopper => tr!("audio.logi_voice_de_popper"),
+        LogiVoiceEffect::Limiter => tr!("audio.logi_voice_limiter"),
+        LogiVoiceEffect::HighPassFilter => tr!("audio.logi_voice_high_pass_filter"),
+    }
+}
+
+/// The row: a switch per effect the headset has, or a status line, and what
+/// they do.
+fn logi_voice_effects_section(facts: LogiVoiceEffectsFacts, pal: Palette) -> AnyElement {
+    let LogiVoiceEffectsFacts {
+        key,
+        load,
+        reachable,
+    } = facts;
+    let body: AnyElement =
+        match load {
+            _ if !reachable => status_line(
+                tr!("audio.device_offline_logi_voice_effects_are_unavailable"),
+                pal,
+            )
+            .into_any_element(),
+            LogiVoiceEffectsLoad::Ready(effects) => {
+                v_flex()
+                    .gap_2()
+                    .child(div().text_body().child(tr!("audio.logi_voice_effects")))
+                    .children(effects.effects.iter().enumerate().map(
+                        |(slot, &(effect, enabled))| {
+                            h_flex()
+                                .justify_between()
+                                .items_center()
+                                .gap_4()
+                                .child(
+                                    div()
+                                        .text_body()
+                                        .text_color(pal.text_muted)
+                                        .child(logi_voice_effect_label(effect)),
+                                )
+                                .child(
+                                    Switch::new(("logi-voice-effect", slot))
+                                        .accessibility_label(logi_voice_effect_label(effect))
+                                        .checked(enabled)
+                                        .on_click(move |enabled: &bool, _, cx| {
+                                            let enabled = *enabled;
+                                            AppState::apply(cx, |state| {
+                                                state.commit_logi_voice_effect(effect, enabled)
+                                            });
+                                        }),
+                                )
+                        },
+                    ))
+                    .into_any_element()
+            }
+            LogiVoiceEffectsLoad::Failed(_) => retry_line(
+                "logi-voice-effects-retry",
+                tr!("audio.couldnt_read_logi_voice_effects_click_to_retry"),
+                move |cx| AppState::apply(cx, |state| state.retry_logi_voice_effects_read(&key)),
+            )
+            .into_any_element(),
+            LogiVoiceEffectsLoad::Unsupported(_) => {
+                status_line(tr!("audio.logi_voice_effects_unsupported"), pal).into_any_element()
+            }
+            LogiVoiceEffectsLoad::Unknown | LogiVoiceEffectsLoad::Loading => {
+                status_line(tr!("audio.reading_logi_voice_effects"), pal).into_any_element()
+            }
+        };
+    v_flex()
+        .gap_3()
+        .w_full()
+        .child(body)
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("audio.logi_voice_effects_description")),
         )
         .into_any_element()
 }

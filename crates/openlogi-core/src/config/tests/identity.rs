@@ -45,6 +45,7 @@ fn device_identity_roundtrips_and_is_iterable() {
             headset_tones: false,
             eco_mode: false,
             logi_voice: false,
+            logi_voice_effects: false,
         },
         light_capabilities: None,
         driver_id: None,

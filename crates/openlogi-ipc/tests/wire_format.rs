@@ -50,10 +50,11 @@ use openlogi_core::hid::{
     BacklightState, BacklightStatus, Click, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi,
     DpiCapabilities, DpiInfo, EasySwitchHosts, EasySwitchSlot, Equalizer, EqualizerBand,
     FnLockState, ForceSensingInfo, HidppFeatureErrorKind, HidppOperation, HostConnection,
-    HostOsInfo, HostOsKind, LightCommand, MicGain, MicrophoneState, MicrophoneStatus, OnboardMode,
-    OnboardProfile, OnboardState, PasskeyMethod, ProfileIndex, ReceiverSelector, ReportRate,
-    ReportRateInfo, ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage,
-    SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
+    HostOsInfo, HostOsKind, LightCommand, LogiVoiceEffect, LogiVoiceEffects, MicGain,
+    MicrophoneState, MicrophoneStatus, OnboardMode, OnboardProfile, OnboardState, PasskeyMethod,
+    ProfileIndex, ReceiverSelector, ReportRate, ReportRateInfo, ScrollReportingTarget,
+    ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus,
+    SmartShiftThreshold, TunableTorque, WriteError,
 };
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
@@ -609,6 +610,42 @@ fn logi_voice_calls() {
         "4702fb6d04fb180b01",
     );
     assert_wire(&AgentResponse::SetLogiVoice(Ok(false)), "470000");
+}
+
+/// The LOGI VOICE effects calls follow the LOGI VOICE calls; an effect is
+/// its place in [`LogiVoiceEffect::ALL`].
+#[test]
+fn logi_voice_effects_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b18,
+    };
+    assert_wire(&HidppOperation::ReadLogiVoiceEffects, "2f");
+    assert_wire(&HidppOperation::WriteLogiVoiceEffect, "30");
+    assert_wire(
+        &AgentRequest::ReadLogiVoiceEffects {
+            route: route.clone(),
+        },
+        "4802fb6d04fb180b",
+    );
+    assert_wire(
+        &AgentRequest::SetLogiVoiceEffect {
+            route,
+            effect: LogiVoiceEffect::HighPassFilter,
+            enabled: true,
+        },
+        "4902fb6d04fb180b0601",
+    );
+    assert_wire(
+        &AgentResponse::ReadLogiVoiceEffects(Ok(LogiVoiceEffects {
+            effects: vec![
+                (LogiVoiceEffect::Compressor, true),
+                (LogiVoiceEffect::HighPassFilter, false),
+            ],
+        })),
+        "48000202010600",
+    );
+    assert_wire(&AgentResponse::SetLogiVoiceEffect(Ok(true)), "490001");
 }
 
 /// The overlay long-polls the backlight indicator by generation, like
@@ -1187,6 +1224,7 @@ fn device_inventory() {
                 headset_tones: false,
                 eco_mode: false,
                 logi_voice: false,
+                logi_voice_effects: false,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -1194,7 +1232,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b0101010000010101010100010101010101010000000100000000000000000000000700",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b010101000001010101010001010101010101000000010000000000000000000000000700",
     );
 }
 

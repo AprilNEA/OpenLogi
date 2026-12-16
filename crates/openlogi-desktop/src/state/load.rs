@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use openlogi_core::hid::{
     AutoSleep, BacklightState, DisableKeysState, DpiInfo, EasySwitchHosts, Equalizer, FnLockState,
-    ForceSensingInfo, MicGain, MicrophoneStatus, OnboardState, PointerSpeed, ReportRateInfo,
-    SidetoneLevel, SmartShiftStatus,
+    ForceSensingInfo, LogiVoiceEffects, MicGain, MicrophoneStatus, OnboardState, PointerSpeed,
+    ReportRateInfo, SidetoneLevel, SmartShiftStatus,
 };
 
 /// State projected from an swr-backed device query: unqueried, in flight,
@@ -83,6 +83,10 @@ pub type EcoModeLoad = Load<Arc<bool>>;
 /// [`Load`]. The headset stores the switch itself, so the read is the only
 /// record.
 pub type LogiVoiceLoad = Load<Arc<bool>>;
+/// Per-headset LOGI VOICE effects (`0x0901`–`0x0907`) load state: which the
+/// headset has and whether each is on. See [`Load`]. The headset stores the
+/// switches itself, so the read is the only record.
+pub type LogiVoiceEffectsLoad = Load<Arc<LogiVoiceEffects>>;
 /// Per-device press-force (`0x19c0`) load state. See [`Load`]. The read is
 /// the force the button clicks at now, the range the device accepts, and
 /// whether software may change it.

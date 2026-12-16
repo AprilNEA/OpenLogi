@@ -20,9 +20,10 @@ use openlogi_core::device::{
 };
 use openlogi_core::hid::{
     AutoSleep, BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState,
-    Dpi, DpiInfo, EasySwitchHosts, Equalizer, FnLockState, ForceSensingInfo, LightCommand, MicGain,
-    MicrophoneStatus, OnboardState, PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector,
-    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
+    Dpi, DpiInfo, EasySwitchHosts, Equalizer, FnLockState, ForceSensingInfo, LightCommand,
+    LogiVoiceEffect, LogiVoiceEffects, MicGain, MicrophoneStatus, OnboardState, PairingError,
+    PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
+    SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use serde::{Deserialize, Serialize};
 pub use succession::Identity;
@@ -217,7 +218,12 @@ pub use succession::Identity;
 ///      headset's HID++ `0x0618` eco mode; `Capabilities::logi_voice`,
 ///      `HidppOperation::{ReadLogiVoice, WriteLogiVoice}` and
 ///      `Agent::{read_logi_voice, set_logi_voice}` appended after them —
-///      whether a headset's HID++ `0x0900` LOGI VOICE is on.
+///      whether a headset's HID++ `0x0900` LOGI VOICE is on;
+///      `Capabilities::logi_voice_effects`,
+///      `HidppOperation::{ReadLogiVoiceEffects, WriteLogiVoiceEffect}` and
+///      `Agent::{read_logi_voice_effects, set_logi_voice_effect}` appended
+///      after them — a headset's HID++ `0x0901`–`0x0907` LOGI VOICE effects,
+///      as [`LogiVoiceEffects`].
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -1347,4 +1353,15 @@ pub trait Agent {
     /// headset then reads back. The headset keeps it, so nothing is saved to
     /// the config.
     async fn set_logi_voice(route: DeviceRoute, enabled: bool) -> Result<bool, WriteError>;
+    /// Read which LOGI VOICE effects the headset on `route` has and whether
+    /// each is on (HID++ `0x0901`–`0x0907`).
+    async fn read_logi_voice_effects(route: DeviceRoute) -> Result<LogiVoiceEffects, WriteError>;
+    /// Switch one LOGI VOICE effect in the headset on `route`, and answer with
+    /// whether the headset then reads it back as on. The headset keeps it, so
+    /// nothing is saved to the config.
+    async fn set_logi_voice_effect(
+        route: DeviceRoute,
+        effect: LogiVoiceEffect,
+        enabled: bool,
+    ) -> Result<bool, WriteError>;
 }

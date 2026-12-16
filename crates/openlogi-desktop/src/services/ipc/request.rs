@@ -19,9 +19,9 @@ use std::future::Future;
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
     AutoSleep, BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState,
-    Dpi, DpiInfo, EasySwitchHosts, Equalizer, FnLockState, ForceSensingInfo, LightCommand, MicGain,
-    MicrophoneStatus, OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
-    SidetoneLevel, SmartShiftStatus, WriteError,
+    Dpi, DpiInfo, EasySwitchHosts, Equalizer, FnLockState, ForceSensingInfo, LightCommand,
+    LogiVoiceEffect, LogiVoiceEffects, MicGain, MicrophoneStatus, OnboardState, PointerSpeed,
+    ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::{
     AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
@@ -901,6 +901,63 @@ impl Request for ReadLogiVoice {
     }
 }
 
+/// Switch one of a headset's LOGI VOICE effects, answered as
+/// [`GuiUpdate::LogiVoiceEffectsWritten`] with whether the headset then
+/// reads it back as on.
+pub struct SetLogiVoiceEffect {
+    pub route: DeviceRoute,
+    pub effect: LogiVoiceEffect,
+    pub enabled: bool,
+    pub key: DeviceKey,
+    /// The number the state gave this write, returned with the answer so it
+    /// is matched to the write it answers.
+    pub write: u64,
+}
+
+impl Request for SetLogiVoiceEffect {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_logi_voice_effect(
+                context::current(),
+                self.route.clone(),
+                self.effect,
+                self.enabled,
+            )
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::LogiVoiceEffectsWritten {
+            key: self.key,
+            effect: self.effect,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read a headset's LOGI VOICE effects; the answer goes back over `reply`.
+pub struct ReadLogiVoiceEffects {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<LogiVoiceEffects, WriteError>>,
+}
+
+impl Request for ReadLogiVoiceEffects {
+    type Answer = Result<LogiVoiceEffects, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_logi_voice_effects(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
 /// Read a headset's microphone; the answer goes back over `reply`.
 pub struct ReadMicrophone {
     pub route: DeviceRoute,
@@ -1508,6 +1565,7 @@ commands! {
     SetHeadsetTones,
     SetEcoMode,
     SetLogiVoice,
+    SetLogiVoiceEffect,
     SetForceSensing,
     SetBacklight,
     RenameEasySwitchHost,
@@ -1524,6 +1582,7 @@ commands! {
     ReadHeadsetTones,
     ReadEcoMode,
     ReadLogiVoice,
+    ReadLogiVoiceEffects,
     ReadForceSensing,
     ReadBacklight,
     ReadEasySwitchHosts,

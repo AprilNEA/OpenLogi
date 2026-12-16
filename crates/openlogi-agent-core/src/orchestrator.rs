@@ -31,9 +31,9 @@ use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDevice
 use openlogi_hid::{
     AutoSleep, BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, Equalizer,
-    FnLockState, ForceSensingInfo, GamingWanted, HidppOperation, HostOs, MicGain, MicrophoneStatus,
-    PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
-    commands_for_light_settings, is_reserved_keyboard_control, key_display_for,
+    FnLockState, ForceSensingInfo, GamingWanted, HidppOperation, HostOs, LogiVoiceEffect, MicGain,
+    MicrophoneStatus, PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
+    WriteError, commands_for_light_settings, is_reserved_keyboard_control, key_display_for,
 };
 #[cfg(test)]
 use openlogi_ipc::ChosenLight;
@@ -207,6 +207,9 @@ pub struct SharedHandles {
     headset_tones_order: WriteOrder,
     eco_mode_order: WriteOrder,
     logi_voice_order: WriteOrder,
+    /// One order per LOGI VOICE effect, in [`LogiVoiceEffect::ALL`] order: a
+    /// newer switch of one effect supersedes only that effect's older switch.
+    logi_voice_effect_orders: [WriteOrder; LogiVoiceEffect::ALL.len()],
     /// Orders the GUI's equalizer writes per headset.
     equalizer_order: WriteOrder,
     /// Orders the GUI's backlight writes per keyboard.
@@ -602,6 +605,26 @@ impl SharedHandles {
                 &ticket,
                 |c| async move { openlogi_hid::set_logi_voice_on(&c, enabled).await },
                 |c| async move { openlogi_hid::get_logi_voice_on(&c).await },
+            )
+            .await
+    }
+
+    /// Switch one LOGI VOICE effect in the headset at `route` and return what
+    /// it reads back. A write superseded by a newer switch of the same effect
+    /// before its turn reads that effect instead.
+    pub async fn set_logi_voice_effect(
+        &self,
+        route: &DeviceRoute,
+        effect: LogiVoiceEffect,
+        enabled: bool,
+    ) -> Result<bool, WriteError> {
+        let ticket = self.logi_voice_effect_orders[effect.slot()].request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteLogiVoiceEffect,
+                &ticket,
+                |c| async move { openlogi_hid::set_logi_voice_effect_on(&c, effect, enabled).await },
+                |c| async move { openlogi_hid::get_logi_voice_effect_on(&c, effect).await },
             )
             .await
     }
@@ -1010,6 +1033,10 @@ impl Orchestrator {
     /// for replay and alternate backends; every backend-dependent shared handle
     /// is derived from `hardware`.
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one field per shared handle, each built where it is declared"
+    )]
     pub fn with_hardware(
         config: Config,
         observable: Arc<ObservableState>,
@@ -1065,6 +1092,7 @@ impl Orchestrator {
             headset_tones_order: WriteOrder::default(),
             eco_mode_order: WriteOrder::default(),
             logi_voice_order: WriteOrder::default(),
+            logi_voice_effect_orders: Default::default(),
             equalizer_order: WriteOrder::default(),
             backlight_order: WriteOrder::default(),
             host_name_order: WriteOrder::default(),

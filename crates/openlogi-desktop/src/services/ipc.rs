@@ -44,8 +44,8 @@ use std::time::{Duration, Instant};
 
 use openlogi_core::hid::{
     AutoSleep, BacklightState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, Equalizer,
-    FnLockState, ForceSensingInfo, LightCommand, MicGain, MicrophoneStatus, PointerSpeed,
-    ReportRateInfo, SidetoneLevel, WriteError,
+    FnLockState, ForceSensingInfo, LightCommand, LogiVoiceEffect, MicGain, MicrophoneStatus,
+    PointerSpeed, ReportRateInfo, SidetoneLevel, WriteError,
 };
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{
@@ -75,12 +75,13 @@ pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig, PairDevice,
     PairFlowPeer, ReadAutoSleep, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts,
     ReadEcoMode, ReadEqualizer, ReadFnLock, ReadForceSensing, ReadHeadsetTones, ReadLogiVoice,
-    ReadMicGain, ReadMicrophone, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone,
-    ReadSmartShift, ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt,
-    RetryConnection, SetAutoSleep, SetBacklight, SetDisableKeys, SetDpi, SetEcoMode, SetEqualizer,
-    SetFnLock, SetForceSensing, SetHeadsetTones, SetLight, SetLightManualPower, SetLighting,
-    SetLogiVoice, SetMicGain, SetMuteLed, SetPointerSpeed, SetReportRate, SetSidetone,
-    SetSmartShift, StartFlowPairing, StartPairing, StopFlowPairing, UnpairDevice,
+    ReadLogiVoiceEffects, ReadMicGain, ReadMicrophone, ReadOnboard, ReadPointerSpeed,
+    ReadReportRate, ReadSidetone, ReadSmartShift, ReloadConfig, RenameEasySwitchHost,
+    RequestAccessibilityPrompt, RetryConnection, SetAutoSleep, SetBacklight, SetDisableKeys,
+    SetDpi, SetEcoMode, SetEqualizer, SetFnLock, SetForceSensing, SetHeadsetTones, SetLight,
+    SetLightManualPower, SetLighting, SetLogiVoice, SetLogiVoiceEffect, SetMicGain, SetMuteLed,
+    SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing, StartPairing,
+    StopFlowPairing, UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -268,6 +269,19 @@ pub enum GuiUpdate {
         /// Which write this answers: [`SetLogiVoice::write`].
         write: u64,
         /// The accepted state, or why the write did not land.
+        result: Result<bool, WriteError>,
+    },
+    /// The logi-voice-effects state a headset accepted, or the typed refusal. Answers
+    /// [`SetLogiVoiceEffect`].
+    LogiVoiceEffectsWritten {
+        /// The headset that was written.
+        key: DeviceKey,
+        /// The effect that was switched.
+        effect: LogiVoiceEffect,
+        /// Which write this answers: [`SetLogiVoiceEffect::write`].
+        write: u64,
+        /// Whether the headset read the effect back as on, or why the write
+        /// did not land.
         result: Result<bool, WriteError>,
     },
     /// What a force-sensing button reports after a press-force write the GUI

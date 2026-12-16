@@ -27,8 +27,9 @@ use openlogi_device::inventory::{Enumerator, InventoryError};
 use openlogi_device::pairing::PairingReceiver;
 use openlogi_device::write::{
     self as device, AutoSleep, Dpi, DpiInfo, Equalizer, FeatureEntry, FirmwareEntity,
-    HapticWaveform, LightingMethod, LitraModel, MicGain, MicrophoneStatus, PointerScaling,
-    ReprogControlEntry, ScrollResolution, ScrollWheelMode, SidetoneLevel,
+    HapticWaveform, LightingMethod, LitraModel, LogiVoiceEffect, LogiVoiceEffects, MicGain,
+    MicrophoneStatus, PointerScaling, ReprogControlEntry, ScrollResolution, ScrollWheelMode,
+    SidetoneLevel,
 };
 use openlogi_device::{ButtonSpyError, ButtonSpyWatch, LightWatch};
 use openlogi_device::{DeviceIoGate, DeviceIoSignal, DeviceRoute};
@@ -119,6 +120,22 @@ pub async fn get_logi_voice(route: &DeviceRoute) -> Result<bool, WriteError> {
 /// then reads back.
 pub async fn set_logi_voice(route: &DeviceRoute, enabled: bool) -> Result<bool, WriteError> {
     device::set_logi_voice(&*native_backend(), route, enabled).await
+}
+
+/// Read which LOGI VOICE effects the headset `route` reaches has, and
+/// whether each is on.
+pub async fn get_logi_voice_effects(route: &DeviceRoute) -> Result<LogiVoiceEffects, WriteError> {
+    device::get_logi_voice_effects(&*native_backend(), route).await
+}
+
+/// Switch one LOGI VOICE effect in the headset `route` reaches, and return
+/// whether it then reads back as on.
+pub async fn set_logi_voice_effect(
+    route: &DeviceRoute,
+    effect: LogiVoiceEffect,
+    enabled: bool,
+) -> Result<bool, WriteError> {
+    device::set_logi_voice_effect(&*native_backend(), route, effect, enabled).await
 }
 
 /// Read whether the headset `route` reaches plays its tones.

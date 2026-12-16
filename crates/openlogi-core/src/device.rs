@@ -281,9 +281,14 @@ pub struct Capabilities {
     pub eco_mode: bool,
     /// A headset's LOGI VOICE microphone processing can be switched —
     /// HID++ `0x0900 LogiVoice`. Appended after
-    /// `headset_tones`: crosses the IPC and the persisted identity.
+    /// `eco_mode`: crosses the IPC and the persisted identity.
     #[serde(default)]
     pub logi_voice: bool,
+    /// A headset's LOGI VOICE effects can each be switched — any of HID++
+    /// `0x0901`–`0x0907`. Appended after `logi_voice`: crosses the IPC and the
+    /// persisted identity.
+    #[serde(default)]
+    pub logi_voice_effects: bool,
 }
 
 impl Capabilities {
@@ -351,6 +356,7 @@ impl Capabilities {
             headset_tones: ids.contains(&0x060b),
             eco_mode: ids.contains(&0x0618),
             logi_voice: ids.contains(&0x0900),
+            logi_voice_effects: ids.iter().any(|id| (0x0901..=0x0907).contains(id)),
         }
     }
 
@@ -988,6 +994,7 @@ mod tests {
                     headset_tones: false,
                     eco_mode: false,
                     logi_voice: false,
+                    logi_voice_effects: false,
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -1124,6 +1131,7 @@ mod tests {
                 headset_tones: false,
                 eco_mode: false,
                 logi_voice: false,
+                logi_voice_effects: false,
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);

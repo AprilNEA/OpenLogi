@@ -68,9 +68,9 @@ use openlogi_core::single_instance::{self, InstanceError, Role};
 use openlogi_fixture::{DeviceProfile, FixtureError, ProfileDeviceSettings, ProfileSetting};
 use openlogi_hid::{
     AutoSleep, BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts,
-    Equalizer, FnLockState, ForceSensingInfo, LightCommand, MicGain, MicrophoneStatus,
-    OnboardState, PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
-    ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
+    Equalizer, FnLockState, ForceSensingInfo, LightCommand, LogiVoiceEffect, LogiVoiceEffects,
+    MicGain, MicrophoneStatus, OnboardState, PasskeyMethod, PointerSpeed, ReceiverSelector,
+    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
@@ -1400,6 +1400,27 @@ impl Agent for MockAgent {
     ) -> Result<bool, WriteError> {
         Err(WriteError::FeatureUnsupported {
             feature_hex: 0x0900,
+        })
+    }
+    // Nor LOGI VOICE effects.
+    async fn read_logi_voice_effects(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<LogiVoiceEffects, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0901,
+        })
+    }
+    async fn set_logi_voice_effect(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        effect: LogiVoiceEffect,
+        _enabled: bool,
+    ) -> Result<bool, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: effect.feature_id(),
         })
     }
     async fn set_backlight(

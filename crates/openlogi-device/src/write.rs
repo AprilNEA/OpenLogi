@@ -40,6 +40,7 @@ mod key_display;
 mod lighting;
 mod litra;
 mod logi_voice;
+mod logi_voice_effects;
 mod microphone;
 mod onboard;
 mod os_layout;
@@ -107,14 +108,19 @@ pub use litra::{
     read_state as read_litra_state, watch as watch_litra,
 };
 pub use logi_voice::{get_logi_voice, get_logi_voice_on, set_logi_voice, set_logi_voice_on};
+pub use logi_voice_effects::{
+    LOGI_VOICE_EFFECTS_READ_BUDGET, get_logi_voice_effect_on, get_logi_voice_effects,
+    get_logi_voice_effects_on, set_logi_voice_effect, set_logi_voice_effect_on,
+};
 pub use microphone::{
     get_mic_gain, get_mic_gain_on, get_microphone, get_microphone_on, set_mic_gain,
     set_mic_gain_on, set_mute_led, set_mute_led_on,
 };
 pub use onboard::{get_onboard, get_onboard_on};
 pub use openlogi_core::hid::{
-    AutoSleep, Equalizer, EqualizerBand, EqualizerPreset, ForceSensingInfo, MicGain,
-    MicrophoneState, MicrophoneStatus, PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel,
+    AutoSleep, Equalizer, EqualizerBand, EqualizerPreset, ForceSensingInfo, LogiVoiceEffect,
+    LogiVoiceEffects, MicGain, MicrophoneState, MicrophoneStatus, PointerSpeed, ReportRate,
+    ReportRateInfo, SidetoneLevel,
 };
 pub use openlogi_core::hid::{DisableKeysMask, DisableKeysState};
 pub use openlogi_core::hid::{

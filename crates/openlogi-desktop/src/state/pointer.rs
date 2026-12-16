@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use openlogi_core::hid::Dpi;
+use openlogi_core::hid::{Dpi, LogiVoiceEffect};
 use swr_core::{Runtime, SwrClient};
 
 use crate::services::device_reads::DeviceReads;
@@ -51,8 +51,13 @@ pub(super) struct PointerState {
     /// The newest LOGI VOICE write sent to each headset whose answer has not
     /// arrived yet. Only that write's answer may change the shown switch.
     pub(super) pending_logi_voice_writes: HashMap<DeviceKey, u64>,
+    /// The newest switch of each LOGI VOICE effect sent to each headset whose
+    /// answer has not arrived yet. Only that write's answer may change the
+    /// effect's shown switch.
+    pub(super) pending_logi_voice_effect_writes: HashMap<(DeviceKey, LogiVoiceEffect), u64>,
     /// Numbers equalizer, mute-LED, microphone-gain, auto-sleep, tones,
-    /// eco-mode and LOGI VOICE writes; one counter serves every map.
+    /// eco-mode, LOGI VOICE and LOGI VOICE effect writes; one counter serves
+    /// every map.
     pub(super) next_audio_write: u64,
 }
 
@@ -75,6 +80,7 @@ impl Default for PointerState {
             pending_headset_tones_writes: HashMap::new(),
             pending_eco_mode_writes: HashMap::new(),
             pending_logi_voice_writes: HashMap::new(),
+            pending_logi_voice_effect_writes: HashMap::new(),
             next_audio_write: 0,
         }
     }

@@ -38,9 +38,7 @@ pub(super) async fn open<F: CreatableFeature + 'static>(
     index: u8,
 ) -> Result<Arc<F>, WriteError> {
     let lookup = async {
-        let mut device = Device::new(Arc::clone(channel), index)
-            .await
-            .map_err(|_| WriteError::DeviceUnreachable { index })?;
+        let mut device = connect(channel, index).await?;
         open_feature::<F>(&mut device).await
     };
     tokio::time::timeout(LOOKUP_TIMEOUT, lookup)
@@ -48,6 +46,22 @@ pub(super) async fn open<F: CreatableFeature + 'static>(
         .map_err(|_| WriteError::RequestTimedOut {
             operation: HidppOperation::ResolveFeature,
         })?
+}
+
+/// The headset at `index`, within [`LOOKUP_TIMEOUT`], for a caller that
+/// looks up several features itself, each lookup a [`call`].
+pub(super) async fn device(channel: &Arc<HidppChannel>, index: u8) -> Result<Device, WriteError> {
+    tokio::time::timeout(LOOKUP_TIMEOUT, connect(channel, index))
+        .await
+        .map_err(|_| WriteError::RequestTimedOut {
+            operation: HidppOperation::ResolveFeature,
+        })?
+}
+
+async fn connect(channel: &Arc<HidppChannel>, index: u8) -> Result<Device, WriteError> {
+    Device::new(Arc::clone(channel), index)
+        .await
+        .map_err(|_| WriteError::DeviceUnreachable { index })
 }
 
 /// Run one call of feature `F` as part of `operation`, within

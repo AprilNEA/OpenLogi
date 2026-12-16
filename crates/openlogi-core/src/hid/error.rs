@@ -404,9 +404,16 @@ pub enum HidppOperation {
     /// Read whether a headset's `0x0900` LOGI VOICE is on. Appended after
     /// `WriteEcoMode` — variant order is wire format.
     ReadLogiVoice,
-    /// Switch a headset's `0x0900` LOGI VOICE. Appended last — variant order
-    /// is wire format.
+    /// Switch a headset's `0x0900` LOGI VOICE. Appended after `ReadLogiVoice`
+    /// — variant order is wire format.
     WriteLogiVoice,
+    /// Read which `0x0901`–`0x0907` LOGI VOICE effects a headset has and
+    /// whether each is on. Appended after `WriteLogiVoice` — variant order is
+    /// wire format.
+    ReadLogiVoiceEffects,
+    /// Switch one of a headset's `0x0901`–`0x0907` LOGI VOICE effects.
+    /// Appended last — variant order is wire format.
+    WriteLogiVoiceEffect,
 }
 
 /// HID++ feature error kind in a serializable wire-safe form.
