@@ -186,7 +186,6 @@ enum RestorePhase {
 struct Recovery {
     link: HostSwitchLink,
     epoch: SessionEpoch,
-    requested_host: Option<u8>,
     restore: RestorePhase,
 }
 
@@ -316,8 +315,8 @@ impl HostSwitchManagerState {
     }
 
     /// Whether a linked switch for `keyboard` is queued. It was asked for
-    /// after the session or restore that ends now began, so the host that one
-    /// asked for (a key press) loses to it: the newest request wins.
+    /// after the session that ends now began, so the host that one asked for
+    /// (a key press) loses to it: the newest request wins.
     fn switch_queued_for(&self, keyboard: &DeviceRoute) -> bool {
         matches!(
             &self.transition,
@@ -426,9 +425,6 @@ impl HostSwitchManagerState {
             let HostSwitchSlot::Recovering(recovery) = slot else {
                 continue;
             };
-            if !published.contains(&recovery.link) {
-                recovery.requested_host = None;
-            }
             let RestorePhase::Ready { retry_at, .. } = &recovery.restore else {
                 continue;
             };
@@ -515,6 +511,12 @@ impl HostSwitchManagerState {
         .filter(|_| !self.switch_queued_for(&session.link.keyboard));
         let departing = result.follow_up == HostSwitchFollowUp::AwaitDeparture;
         if let Some(token) = result.pending_restore {
+            // A press whose restore is still owed is dropped, not kept for
+            // when the restore lands: that may be after the keyboard left and
+            // came back, and would undo the host the user chose since (#2852).
+            if let Some(host) = requested_host {
+                debug!(route = %session.link.keyboard, host, "host keys not restored — switch request dropped");
+            }
             // A keyboard that is leaving cannot answer a restore write. The
             // first retry waits for it to go, unless inventory changes first.
             let first_retry = if departing {
@@ -525,7 +527,6 @@ impl HostSwitchManagerState {
             self.slots.push(HostSwitchSlot::Recovering(Recovery {
                 link: session.link,
                 epoch: session.epoch,
-                requested_host,
                 restore: RestorePhase::Ready {
                     token,
                     retry_at: Instant::now() + first_retry,
@@ -549,12 +550,7 @@ impl HostSwitchManagerState {
         }
     }
 
-    fn handle_restore_completion(
-        &mut self,
-        completion: RestoreCompletion,
-        published: &[HostSwitchLink],
-        terminal: bool,
-    ) {
+    fn handle_restore_completion(&mut self, completion: RestoreCompletion) {
         let Some(index) = self.slots.iter().position(|slot| {
             matches!(slot, HostSwitchSlot::Recovering(recovery) if recovery.epoch == completion.epoch)
         }) else {
@@ -571,19 +567,7 @@ impl HostSwitchManagerState {
                 };
                 self.slots.push(HostSwitchSlot::Recovering(recovery));
             }
-            Ok(HostSwitchRestoreOutcome::Restored) => {
-                let request_is_current = !terminal && published.contains(&recovery.link);
-                let superseded = self.switch_queued_for(&recovery.link.keyboard);
-                if let Some(host) = recovery
-                    .requested_host
-                    .filter(|_| request_is_current && !superseded)
-                {
-                    self.transition = Some(TransitionPhase::Waiting(TransitionIntent {
-                        link: recovery.link,
-                        host,
-                    }));
-                }
-            }
+            Ok(HostSwitchRestoreOutcome::Restored) => {}
             Err(error) => {
                 warn!(%error, route = %recovery.link.keyboard, "host switch restore task failed");
                 self.task_failed = true;
@@ -699,7 +683,7 @@ fn handle_manager_event(
             state.handle_session_completion(completion, published, terminal);
         }
         ManagerEvent::Restore(completion) => {
-            state.handle_restore_completion(completion, published, terminal);
+            state.handle_restore_completion(completion);
         }
         ManagerEvent::Transition(result) => {
             if let Err(error) = result {
@@ -995,12 +979,7 @@ mod tests {
         // A key press asked for host 1 and the session is still restoring the
         // keyboard's host keys when an action asks for host 2.
         let mut state = HostSwitchManagerState::new();
-        state.slots.push(HostSwitchSlot::Recovering(Recovery {
-            link: link(2),
-            epoch: SessionEpoch(1),
-            requested_host: Some(1),
-            restore: RestorePhase::Restoring,
-        }));
+        pressed_with_restore_owed(&mut state, 1);
         state.request_switch(
             &[link(2)],
             &LinkedSwitchRequest {
@@ -1009,14 +988,10 @@ mod tests {
             },
         );
 
-        state.handle_restore_completion(
-            RestoreCompletion {
-                epoch: SessionEpoch(1),
-                result: Ok(HostSwitchRestoreOutcome::Restored),
-            },
-            &[link(2)],
-            false,
-        );
+        state.handle_restore_completion(RestoreCompletion {
+            epoch: SessionEpoch(1),
+            result: Ok(HostSwitchRestoreOutcome::Restored),
+        });
 
         assert_eq!(
             state.begin_transition(false).map(|intent| intent.host),
@@ -1025,38 +1000,68 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_restore_that_began_after_a_newer_request_does_not_replace_it() {
-        // The session ended on a key press for host 1 after an action had
-        // already queued host 2, so the restore it left carries host 1.
-        let mut state = HostSwitchManagerState::new();
-        state.request_switch(
-            &[link(2)],
-            &LinkedSwitchRequest {
-                route: route(2),
-                host: 2,
-            },
-        );
-        state.slots.push(HostSwitchSlot::Recovering(Recovery {
+    /// End the session of `link(2)` on a key press for `host` that leaves the
+    /// keyboard's host keys unrestored, as when the keyboard already left.
+    fn pressed_with_restore_owed(state: &mut HostSwitchManagerState, host: u8) {
+        let (stop, _stop_rx) = oneshot::channel();
+        state.slots.push(HostSwitchSlot::Running(RunningSession {
             link: link(2),
             epoch: SessionEpoch(1),
-            requested_host: Some(1),
-            restore: RestorePhase::Restoring,
+            phase: SessionPhase::Active(stop),
         }));
-
-        state.handle_restore_completion(
-            RestoreCompletion {
+        state.handle_session_completion(
+            SessionCompletion {
                 epoch: SessionEpoch(1),
-                result: Ok(HostSwitchRestoreOutcome::Restored),
+                result: Ok(SessionResult {
+                    follow_up: HostSwitchFollowUp::Switch(host),
+                    pending_restore: Some(PendingHostSwitchRestore::detached(route(1))),
+                    failed: false,
+                }),
             },
             &[link(2)],
             false,
         );
+    }
 
-        assert_eq!(
-            state.begin_transition(false).map(|intent| intent.host),
-            Some(2),
-            "the key press does not replace the queued request"
+    #[test]
+    fn a_key_press_whose_restore_is_owed_is_not_replayed_when_the_keyboard_returns() {
+        // The keyboard left before its host keys were handed back, and its
+        // receiver slot stays published all along (#2852).
+        let mut state = HostSwitchManagerState::new();
+        pressed_with_restore_owed(&mut state, 1);
+        assert!(
+            state.owns_keyboard(&route(1)),
+            "the owed restore still precedes any successor"
+        );
+
+        // Retries fail while the keyboard is away, then land once it is back.
+        let HostSwitchSlot::Recovering(recovery) = state.slots.remove(0) else {
+            panic!("a session that owes firmware keeps it");
+        };
+        let RestorePhase::Ready { token, .. } = recovery.restore else {
+            panic!("the owed restore is ready to retry");
+        };
+        state.slots.push(HostSwitchSlot::Recovering(Recovery {
+            restore: RestorePhase::Restoring,
+            ..recovery
+        }));
+        state.handle_restore_completion(RestoreCompletion {
+            epoch: SessionEpoch(1),
+            result: Ok(HostSwitchRestoreOutcome::RestorePending(token)),
+        });
+        assert!(state.has_pending_restores());
+        state.handle_restore_completion(RestoreCompletion {
+            epoch: SessionEpoch(1),
+            result: Ok(HostSwitchRestoreOutcome::Restored),
+        });
+
+        assert!(
+            state.transition.is_none(),
+            "the returning keyboard is not sent back to the host of the old press"
+        );
+        assert!(
+            !state.owns_keyboard(&route(1)),
+            "a fresh session arms on the returned keyboard"
         );
     }
 
@@ -1179,7 +1184,6 @@ mod tests {
         state.slots.push(HostSwitchSlot::Recovering(Recovery {
             link: link(2),
             epoch: SessionEpoch(1),
-            requested_host: None,
             restore: RestorePhase::Restoring,
         }));
 
@@ -1195,31 +1199,22 @@ mod tests {
         state.slots.push(HostSwitchSlot::Recovering(Recovery {
             link: link(2),
             epoch: SessionEpoch(1),
-            requested_host: None,
             restore: RestorePhase::Restoring,
         }));
 
         assert!(state.terminal_completion(true).is_none());
-        state.handle_restore_completion(
-            RestoreCompletion {
-                epoch: SessionEpoch(0),
-                result: Ok(HostSwitchRestoreOutcome::Restored),
-            },
-            &[],
-            true,
-        );
+        state.handle_restore_completion(RestoreCompletion {
+            epoch: SessionEpoch(0),
+            result: Ok(HostSwitchRestoreOutcome::Restored),
+        });
         assert!(
             state.terminal_completion(true).is_none(),
             "stale completion cannot discard recovery"
         );
-        state.handle_restore_completion(
-            RestoreCompletion {
-                epoch: SessionEpoch(1),
-                result: Ok(HostSwitchRestoreOutcome::Restored),
-            },
-            &[],
-            true,
-        );
+        state.handle_restore_completion(RestoreCompletion {
+            epoch: SessionEpoch(1),
+            result: Ok(HostSwitchRestoreOutcome::Restored),
+        });
         assert!(matches!(
             state.terminal_completion(true),
             Some(ManagerCompletion::Graceful)
@@ -1232,7 +1227,6 @@ mod tests {
         state.slots.push(HostSwitchSlot::Recovering(Recovery {
             link: link(2),
             epoch: SessionEpoch(1),
-            requested_host: None,
             restore: RestorePhase::Restoring,
         }));
         state.transition = Some(TransitionPhase::Waiting(TransitionIntent {
@@ -1245,14 +1239,10 @@ mod tests {
             Some(TransitionPhase::Waiting(_))
         ));
 
-        state.handle_restore_completion(
-            RestoreCompletion {
-                epoch: SessionEpoch(1),
-                result: Ok(HostSwitchRestoreOutcome::Restored),
-            },
-            &[link(2)],
-            false,
-        );
+        state.handle_restore_completion(RestoreCompletion {
+            epoch: SessionEpoch(1),
+            result: Ok(HostSwitchRestoreOutcome::Restored),
+        });
         assert_eq!(state.begin_transition(false).unwrap().host, 2);
         // Another manager wake while switching must not remove Running.
         assert!(state.begin_transition(false).is_none());
@@ -1403,7 +1393,6 @@ mod tests {
         departed(&mut state, Some(PendingHostSwitchRestore::detached(route)));
 
         let Some(HostSwitchSlot::Recovering(Recovery {
-            requested_host: None,
             restore: RestorePhase::Ready { retry_at, .. },
             ..
         })) = state.slots.first()
