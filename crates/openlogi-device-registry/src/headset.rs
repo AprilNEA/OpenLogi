@@ -2,11 +2,12 @@
 //!
 //! These headsets don't speak the eQuad HID++ receiver protocol mice and
 //! keyboards use. Their dongle exposes a proprietary vendor collection
-//! instead, and no publicly documented reverse-engineering of that protocol
-//! is known yet (checked against the `HeadsetControl` project's Logitech
-//! drivers, none of which match this family's usage page). So, like Litra,
-//! these are surfaced as standalone raw-HID devices for identity only: no
-//! battery, mute, or sidetone control until the wire protocol is worked out.
+//! instead, and OpenLogi has not implemented that wire protocol for any of
+//! them yet — though the G PRO X3's `0xffa0` control channel does have
+//! public reverse-engineering (the `HeadsetControl` driver reads its battery
+//! state from it). So, like Litra, these are surfaced as standalone raw-HID
+//! devices for identity only: no battery, mute, or sidetone control until
+//! the wire protocol is implemented.
 
 use crate::LOGITECH_VENDOR_ID;
 
@@ -58,6 +59,19 @@ pub const GAMING_HEADSETS: &[GamingHeadsetDescriptor] = &[
     // the stable identity node, matching the precedent of the older G533/G930
     // vendor page. Identity only — no control protocol implemented.
     GamingHeadsetDescriptor::logitech(0x0ad8, 0xff00, 0x0001, "G735 Gaming Headset", "0ad8"),
+    // G PRO X3 LIGHTSPEED. Its dongle (046D:0B45) exposes a consumer-control
+    // collection (0x000c/0x0001, hardware media keys) plus two vendor
+    // channels, 0xff13/0x0001 and 0xffa0/0x0001. The 0xffa0 collection is
+    // the control channel — the `HeadsetControl` driver reads battery state
+    // from it — so it is used here as the stable identity node. Identity
+    // only — OpenLogi has not implemented that wire protocol yet.
+    GamingHeadsetDescriptor::logitech(
+        0x0b45,
+        0xffa0,
+        0x0001,
+        "G PRO X3 LIGHTSPEED Gaming Headset",
+        "0b45",
+    ),
 ];
 
 /// Finds a gaming-headset descriptor by its complete raw-HID identity.
@@ -114,6 +128,17 @@ mod tests {
 
         assert_eq!(g735.name, "G735 Gaming Headset");
         assert!(find_gaming_headset(LOGITECH_VENDOR_ID, 0x0ad8, 0xff03, 0x0001).is_none());
+    }
+
+    #[test]
+    fn complete_identity_selects_pro_x3_metadata() {
+        let pro_x3 = find_gaming_headset(LOGITECH_VENDOR_ID, 0x0b45, 0xffa0, 0x0001)
+            .expect("G PRO X3 LIGHTSPEED identity");
+
+        assert_eq!(pro_x3.name, "G PRO X3 LIGHTSPEED Gaming Headset");
+        // Sibling collections of the same dongle are not the identity node.
+        assert!(find_gaming_headset(LOGITECH_VENDOR_ID, 0x0b45, 0xff13, 0x0001).is_none());
+        assert!(find_gaming_headset(LOGITECH_VENDOR_ID, 0x0b45, 0x000c, 0x0001).is_none());
     }
 
     #[test]
