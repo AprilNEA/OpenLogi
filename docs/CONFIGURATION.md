@@ -321,7 +321,14 @@ Common device fields are:
   again, the agent writes the cookie changes that it skipped. The agent
   remembers each keyboard's cookie while it runs, so it can also write or
   clear a link when the keyboard is asleep or its receiver is unplugged. After
-  a restart, the agent knows the cookie again once the keyboard reports it
+  a restart, the agent knows the cookie again once the keyboard reports it.
+  A press of a host key moves the link only when the agent can hand the host
+  keys back to the keyboard first. When it cannot, as when the keyboard has
+  already left this computer or a write to it fails while it is still here,
+  the agent drops the press and the linked devices stay where they are: press
+  the key again. The agent does not keep the press to act on it once the keys
+  are handed back, because by then the keyboard may have been moved to another
+  computer
 - `fn_lock` for compatible keyboards
 - `disabled_keys` for keyboards with HID++ `0x4521`: the keys the keyboard
   suppresses in hardware (see [Disabled keys](#disabled-keys)). Absent leaves
