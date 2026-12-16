@@ -46,7 +46,7 @@ mod tests;
 pub use error::ChannelError;
 pub use message::{
     HidppMessage, LONG_REPORT_ID, LONG_REPORT_LENGTH, SHORT_REPORT_ID, SHORT_REPORT_LENGTH,
-    is_hidpp_report_id,
+    VERY_LONG_REPORT_ID, VERY_LONG_REPORT_LENGTH, is_hidpp_report_id,
 };
 pub use observation::{ChannelObservation, ChannelObserver, ObservedReport, RequestOutcome};
 pub use raw::RawHidChannel;
@@ -468,10 +468,15 @@ impl HidppChannel {
     }
 
     /// Checks whether the channel supports the given HID++ message.
+    ///
+    /// No report descriptor this channel reads declares the very-long report,
+    /// so a channel that carries long reports is taken to carry it: only a
+    /// device whose feature calls for one is sent one, and a transport that
+    /// cannot frame it refuses the write.
     pub fn supports_msg(&self, msg: &HidppMessage) -> bool {
         match msg {
             HidppMessage::Short(_) => self.supports_short,
-            HidppMessage::Long(_) => self.supports_long,
+            HidppMessage::Long(_) | HidppMessage::VeryLong(_) => self.supports_long,
         }
     }
 
@@ -682,7 +687,7 @@ impl HidppChannel {
         msg: HidppMessage,
         request_id: Option<u64>,
     ) -> Result<(), ChannelError> {
-        let mut buf = [0u8; LONG_REPORT_LENGTH];
+        let mut buf = [0u8; VERY_LONG_REPORT_LENGTH];
         let len = msg.write_raw(&mut buf);
         emit_report(self.observer.as_deref(), &buf[..len], |report| {
             ChannelObservation::OutgoingReport { request_id, report }

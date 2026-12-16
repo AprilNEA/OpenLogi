@@ -141,7 +141,8 @@ pub struct Capabilities {
     /// Adjustable pointer resolution — HID++ `0x2201` / `0x2202` (AdjustableDpi).
     pub pointer: bool,
     /// Solid-colour RGB the lighting panel can drive — HID++ effect engines
-    /// (`0x8070` / `0x8071`) or per-zone lighting (`0x8080` / `0x8081`).
+    /// (`0x8070` / `0x8071`), per-zone lighting (`0x8080` / `0x8081`), or a
+    /// Centurion headset's lighting (`0x0621`).
     /// Backlight-only families aren't driven by the panel, so they don't earn
     /// an inert Lighting tab.
     pub lighting: bool,
@@ -224,8 +225,9 @@ pub struct Capabilities {
     #[serde(default)]
     pub button_spy: bool,
     /// A headset's sidetone level can be read and changed — HID++ `0x8300
-    /// Sidetone`. Appended after `button_spy`: crosses the IPC and the
-    /// persisted identity.
+    /// Sidetone`, or `0x0604 HeadsetAudioSidetone` on the PRO X 2 LIGHTSPEED.
+    /// Appended after `button_spy`: crosses the IPC and the persisted
+    /// identity.
     #[serde(default)]
     pub sidetone: bool,
     /// A G-series keyboard's G-key column can be handed to software — HID++
@@ -247,6 +249,46 @@ pub struct Capabilities {
     /// identity.
     #[serde(default)]
     pub change_host: bool,
+    /// A headset reports its microphone's mute state and lets its mute LED be
+    /// set — HID++ `0x0601 HeadsetMicMute`. Appended after `change_host`: crosses
+    /// the IPC and the persisted identity.
+    #[serde(default)]
+    pub microphone: bool,
+    /// A headset's playback equalizer can be read and set — HID++ `0x020d
+    /// HeadsetAdvancedParaEQ`. Appended after `microphone`: crosses the IPC
+    /// and the persisted identity.
+    #[serde(default)]
+    pub equalizer: bool,
+    /// A headset's microphone gain can be read and set — HID++ `0x0611
+    /// HeadsetMicGain`. Appended after `equalizer`: crosses the IPC and the
+    /// persisted identity.
+    #[serde(default)]
+    pub mic_gain: bool,
+    /// An idle device's auto-sleep timeout can be read and set — HID++
+    /// `0x0108 AutoSleep`. Appended after `mic_gain`: crosses the IPC and the
+    /// persisted identity.
+    #[serde(default)]
+    pub auto_sleep: bool,
+    /// A headset's own status tones can be switched — HID++ `0x060B
+    /// HeadsetTones`. Appended after `auto_sleep`: crosses the IPC and the
+    /// persisted identity.
+    #[serde(default)]
+    pub headset_tones: bool,
+    /// A headset's eco mode (G HUB's battery protection) can be switched —
+    /// HID++ `0x0618 HeadsetBatterySaverMode`. Appended after
+    /// `headset_tones`: crosses the IPC and the persisted identity.
+    #[serde(default)]
+    pub eco_mode: bool,
+    /// A headset's LOGI VOICE microphone processing can be switched —
+    /// HID++ `0x0900 LogiVoice`. Appended after
+    /// `eco_mode`: crosses the IPC and the persisted identity.
+    #[serde(default)]
+    pub logi_voice: bool,
+    /// A headset's LOGI VOICE effects can each be switched — any of HID++
+    /// `0x0901`–`0x0907`. Appended after `logi_voice`: crosses the IPC and the
+    /// persisted identity.
+    #[serde(default)]
+    pub logi_voice_effects: bool,
 }
 
 impl Capabilities {
@@ -272,7 +314,7 @@ impl Capabilities {
         // Every family here is driven by `set_keyboard_color`, which tries
         // effect engines before per-zone paths. The 0x198x backlight is not
         // lighting: `backlight` below covers 0x1982.
-        const LIGHTING: [u16; 4] = [0x8070, 0x8071, 0x8081, 0x8080];
+        const LIGHTING: [u16; 5] = [0x8070, 0x8071, 0x8081, 0x8080, 0x0621];
         let has = |family: &[u16]| ids.iter().any(|id| family.contains(id));
         let pointer = has(&POINTER);
         Self {
@@ -302,11 +344,19 @@ impl Capabilities {
             disable_keys: ids.contains(&0x4521),
             onboard_profiles: ids.contains(&0x8100),
             button_spy: ids.contains(&0x8110),
-            sidetone: ids.contains(&0x8300),
+            sidetone: ids.contains(&0x8300) || ids.contains(&0x0604),
             g_keys: ids.contains(&0x8010),
             m_keys: ids.contains(&0x8020),
             macro_record: ids.contains(&0x8030),
             change_host: ids.contains(&0x1814),
+            microphone: ids.contains(&0x0601),
+            equalizer: ids.contains(&0x020d),
+            mic_gain: ids.contains(&0x0611),
+            auto_sleep: ids.contains(&0x0108),
+            headset_tones: ids.contains(&0x060b),
+            eco_mode: ids.contains(&0x0618),
+            logi_voice: ids.contains(&0x0900),
+            logi_voice_effects: ids.iter().any(|id| (0x0901..=0x0907).contains(id)),
         }
     }
 
@@ -937,6 +987,14 @@ mod tests {
                     m_keys: false,
                     macro_record: false,
                     change_host: false,
+                    microphone: false,
+                    equalizer: false,
+                    mic_gain: false,
+                    auto_sleep: false,
+                    headset_tones: false,
+                    eco_mode: false,
+                    logi_voice: false,
+                    logi_voice_effects: false,
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -1066,6 +1124,14 @@ mod tests {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                microphone: false,
+                equalizer: false,
+                mic_gain: false,
+                auto_sleep: false,
+                headset_tones: false,
+                eco_mode: false,
+                logi_voice: false,
+                logi_voice_effects: false,
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);
@@ -1074,31 +1140,8 @@ mod tests {
         assert_eq!(
             keyboard,
             Capabilities {
-                buttons: false,
-                pointer: false,
                 lighting: true,
-                scroll_inversion: false,
-                hires_wheel: false,
-                thumbwheel: false,
-                haptic_feedback: false,
-                haptic_panel: false,
-                dpi_gestures: false,
-                fn_lock: false,
-                os_layout: false,
-                report_rate: false,
-                backlight: false,
-                easy_switch: false,
-                virtual_thumbwheel: false,
-                pointer_scaling: false,
-                force_sensing: false,
-                disable_keys: false,
-                onboard_profiles: false,
-                button_spy: false,
-                sidetone: false,
-                g_keys: false,
-                m_keys: false,
-                macro_record: false,
-                change_host: false,
+                ..Capabilities::default()
             }
         );
         // A G713: the gaming-key features and onboard profiles, no

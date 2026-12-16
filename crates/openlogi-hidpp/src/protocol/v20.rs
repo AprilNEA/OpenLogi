@@ -134,6 +134,7 @@ impl From<HidppMessage> for Message {
                     rest,
                 )
             }
+            very_long @ HidppMessage::VeryLong(_) => Self::from(very_long.narrowed()),
         }
     }
 }
@@ -270,6 +271,10 @@ pub enum ErrorType {
     Busy = 8,
     /// Operation is unsupported.
     Unsupported = 9,
+    /// The function is unavailable in the device's current state. Not in the
+    /// HID++ 2.0 table: the G522 answers it on `0x0601` while its microphone
+    /// is detached, and to a request to mute it.
+    Unavailable = 10,
 }
 
 /// Represents an error that may occur when calling a HID++2.0 feature function.

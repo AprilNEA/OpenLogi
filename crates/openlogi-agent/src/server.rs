@@ -23,9 +23,10 @@ use openlogi_core::binding::ActionRingSlot;
 use openlogi_core::config::{ConfigFile, ConfigRevision, Lighting};
 use openlogi_core::device::DeviceInventory;
 use openlogi_hid::{
-    BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform, HidppOperation,
-    LightCommand, OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
+    AutoSleep, BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts,
+    Equalizer, EqualizerKind, FnLockState, ForceSensingInfo, HapticRestore, HapticRestoreOutcome,
+    HapticWaveform, HidppOperation, LightCommand, LogiVoiceEffect, LogiVoiceEffects, MicGain,
+    MicrophoneStatus, OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
     ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::transport;
@@ -462,6 +463,165 @@ impl Agent for AgentServer {
         level: SidetoneLevel,
     ) -> Result<SidetoneLevel, WriteError> {
         self.shared.set_sidetone(&route, level).await
+    }
+
+    async fn read_microphone(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<MicrophoneStatus, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadMicrophone, |c| async move {
+                openlogi_hid::get_microphone_on(&c).await
+            })
+            .await
+    }
+
+    async fn set_mute_led(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        enabled: bool,
+    ) -> Result<MicrophoneStatus, WriteError> {
+        self.shared.set_mute_led(&route, enabled).await
+    }
+
+    async fn read_equalizer(self, _: Context, route: DeviceRoute) -> Result<Equalizer, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadEqualizer, |c| async move {
+                openlogi_hid::get_equalizer_on(&c, EqualizerKind::Playback).await
+            })
+            .await
+    }
+
+    async fn set_equalizer(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        equalizer: Equalizer,
+    ) -> Result<Equalizer, WriteError> {
+        self.shared.set_equalizer(&route, equalizer).await
+    }
+
+    async fn read_mic_gain(self, _: Context, route: DeviceRoute) -> Result<MicGain, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadMicGain, |c| async move {
+                openlogi_hid::get_mic_gain_on(&c).await
+            })
+            .await
+    }
+
+    async fn set_mic_gain(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        gain: i8,
+    ) -> Result<MicGain, WriteError> {
+        self.shared.set_mic_gain(&route, gain).await
+    }
+
+    async fn read_auto_sleep(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<AutoSleep, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadAutoSleep, |c| async move {
+                openlogi_hid::get_auto_sleep_on(&c).await
+            })
+            .await
+    }
+
+    async fn set_auto_sleep(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        timeout: AutoSleep,
+    ) -> Result<AutoSleep, WriteError> {
+        self.shared.set_auto_sleep(&route, timeout).await
+    }
+
+    async fn read_headset_tones(self, _: Context, route: DeviceRoute) -> Result<bool, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadHeadsetTones, |c| async move {
+                openlogi_hid::get_headset_tones_on(&c).await
+            })
+            .await
+    }
+
+    async fn set_headset_tones(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        enabled: bool,
+    ) -> Result<bool, WriteError> {
+        self.shared.set_headset_tones(&route, enabled).await
+    }
+
+    async fn read_eco_mode(self, _: Context, route: DeviceRoute) -> Result<bool, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadEcoMode, |c| async move {
+                openlogi_hid::get_eco_mode_on(&c).await
+            })
+            .await
+    }
+
+    async fn set_eco_mode(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        enabled: bool,
+    ) -> Result<bool, WriteError> {
+        self.shared.set_eco_mode(&route, enabled).await
+    }
+
+    async fn read_logi_voice(self, _: Context, route: DeviceRoute) -> Result<bool, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadLogiVoice, |c| async move {
+                openlogi_hid::get_logi_voice_on(&c).await
+            })
+            .await
+    }
+
+    async fn set_logi_voice(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        enabled: bool,
+    ) -> Result<bool, WriteError> {
+        self.shared.set_logi_voice(&route, enabled).await
+    }
+
+    async fn read_logi_voice_effects(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<LogiVoiceEffects, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadLogiVoiceEffects, |c| async move {
+                openlogi_hid::get_logi_voice_effects_on(&c).await
+            })
+            .await
+    }
+
+    async fn set_logi_voice_effect(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        effect: LogiVoiceEffect,
+        enabled: bool,
+    ) -> Result<bool, WriteError> {
+        self.shared
+            .set_logi_voice_effect(&route, effect, enabled)
+            .await
     }
 
     async fn observe_notices(self, _: Context, since: Generation) -> NoticeObservation {

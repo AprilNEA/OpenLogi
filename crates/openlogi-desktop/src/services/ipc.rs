@@ -44,8 +44,9 @@
 use std::time::{Duration, Instant};
 
 use openlogi_core::hid::{
-    BacklightState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, LightCommand, PointerSpeed, ReportRateInfo, SidetoneLevel, WriteError,
+    AutoSleep, BacklightState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, Equalizer,
+    FnLockState, ForceSensingInfo, LightCommand, LogiVoiceEffect, MicGain, MicrophoneStatus,
+    PointerSpeed, ReportRateInfo, SidetoneLevel, WriteError,
 };
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{
@@ -72,10 +73,13 @@ use request::LinkLost;
 pub use request::PollEventMonitor;
 pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig, PairDevice,
-    PairFlowPeer, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock,
-    ReadForceSensing, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
-    ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt, RetryConnection, SetBacklight,
-    SetDisableKeys, SetDpi, SetFnLock, SetForceSensing, SetLight, SetLightManualPower, SetLighting,
+    PairFlowPeer, ReadAutoSleep, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts,
+    ReadEcoMode, ReadEqualizer, ReadFnLock, ReadForceSensing, ReadHeadsetTones, ReadLogiVoice,
+    ReadLogiVoiceEffects, ReadMicGain, ReadMicrophone, ReadOnboard, ReadPointerSpeed,
+    ReadReportRate, ReadSidetone, ReadSmartShift, ReloadConfig, RenameEasySwitchHost,
+    RequestAccessibilityPrompt, RetryConnection, SetAutoSleep, SetBacklight, SetDisableKeys,
+    SetDpi, SetEcoMode, SetEqualizer, SetFnLock, SetForceSensing, SetHeadsetTones, SetLight,
+    SetLightManualPower, SetLighting, SetLogiVoice, SetLogiVoiceEffect, SetMicGain, SetMuteLed,
     SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing, StartPairing,
     StopFlowPairing, UnpairDevice,
 };
@@ -195,6 +199,90 @@ pub enum GuiUpdate {
         key: DeviceKey,
         /// The confirmed level, or why the write did not land.
         result: Result<SidetoneLevel, WriteError>,
+    },
+    /// What a headset reports after a mute-LED write the GUI asked for: its
+    /// microphone with the LED it took, or the typed refusal. Answers
+    /// [`SetMuteLed`].
+    MuteLedWritten {
+        /// The headset that was written.
+        key: DeviceKey,
+        /// Which write this answers: [`SetMuteLed::write`].
+        write: u64,
+        /// The microphone read back, or why the write did not land.
+        result: Result<MicrophoneStatus, WriteError>,
+    },
+    /// What a headset reads back after an equalizer write the GUI asked
+    /// for, or the typed refusal. Answers [`SetEqualizer`].
+    EqualizerWritten {
+        /// The headset that was written.
+        key: DeviceKey,
+        /// Which write this answers: [`SetEqualizer::write`].
+        write: u64,
+        /// The equalizer read back, or why the write did not land.
+        result: Result<Equalizer, WriteError>,
+    },
+    /// What a headset reads back after a microphone-gain write the GUI asked
+    /// for, or the typed refusal. Answers [`SetMicGain`].
+    MicGainWritten {
+        /// The headset that was written.
+        key: DeviceKey,
+        /// Which write this answers: [`SetMicGain::write`].
+        write: u64,
+        /// The gain read back, or why the write did not land.
+        result: Result<MicGain, WriteError>,
+    },
+    /// What a headset reads back after an auto-sleep write the GUI asked
+    /// for, or the typed refusal. Answers [`SetAutoSleep`].
+    AutoSleepWritten {
+        /// The headset that was written.
+        key: DeviceKey,
+        /// Which write this answers: [`SetAutoSleep::write`].
+        write: u64,
+        /// The timeout read back, or why the write did not land.
+        result: Result<AutoSleep, WriteError>,
+    },
+    /// What a headset reads back after a status-tones write the GUI asked
+    /// for, or the typed refusal. Answers [`SetHeadsetTones`].
+    HeadsetTonesWritten {
+        /// The headset that was written.
+        key: DeviceKey,
+        /// Which write this answers: [`SetHeadsetTones::write`].
+        write: u64,
+        /// Whether the tones read back on, or why the write did not land.
+        result: Result<bool, WriteError>,
+    },
+    /// The eco-mode state a headset accepted, or the typed refusal. Answers
+    /// [`SetEcoMode`].
+    EcoModeWritten {
+        /// The headset that was written.
+        key: DeviceKey,
+        /// Which write this answers: [`SetEcoMode::write`].
+        write: u64,
+        /// The accepted state, or why the write did not land.
+        result: Result<bool, WriteError>,
+    },
+    /// The logi-voice state a headset accepted, or the typed refusal. Answers
+    /// [`SetLogiVoice`].
+    LogiVoiceWritten {
+        /// The headset that was written.
+        key: DeviceKey,
+        /// Which write this answers: [`SetLogiVoice::write`].
+        write: u64,
+        /// The accepted state, or why the write did not land.
+        result: Result<bool, WriteError>,
+    },
+    /// The logi-voice-effects state a headset accepted, or the typed refusal. Answers
+    /// [`SetLogiVoiceEffect`].
+    LogiVoiceEffectsWritten {
+        /// The headset that was written.
+        key: DeviceKey,
+        /// The effect that was switched.
+        effect: LogiVoiceEffect,
+        /// Which write this answers: [`SetLogiVoiceEffect::write`].
+        write: u64,
+        /// Whether the headset read the effect back as on, or why the write
+        /// did not land.
+        result: Result<bool, WriteError>,
     },
     /// What a force-sensing button reports after a press-force write the GUI
     /// asked for: the force it took, or the typed refusal. Answers

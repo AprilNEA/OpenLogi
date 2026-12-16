@@ -8,23 +8,31 @@
 //! the agent owns the device's HID channel and the device leaves this
 //! computer's radio link after the write.
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use clap::Subcommand;
 use openlogi_core::device::DeviceInventory;
+use openlogi_core::single_instance::{self, InstanceGuard, Role};
 use openlogi_hid::{DeviceRoute, dump_features};
+use openlogi_ipc::client::ConnectError;
 
+pub mod auto_sleep;
 pub mod battery;
 pub mod controls;
 pub mod dpi;
+pub mod eco_mode;
+pub mod equalizer;
 pub mod features;
 pub mod hidpp;
 pub mod host_switch;
 pub mod lighting;
+pub mod logi_voice;
+pub mod microphone;
 pub mod mouse_buttons;
 pub mod onboard;
 pub mod pointer_speed;
 pub mod sidetone;
 pub mod smartshift;
+pub mod tones;
 pub mod wheel;
 pub mod zones;
 
@@ -54,10 +62,25 @@ pub enum DiagCmd {
     MouseButtons(mouse_buttons::MouseButtonsArgs),
     /// Switch a multi-host device through the running agent (HID++ 0x1814).
     HostSwitch(host_switch::HostSwitchArgs),
-    /// Read a headset's HID++ 0x8300 sidetone level, or set it.
+    /// Read a headset's HID++ 0x8300 or 0x0604 sidetone level, or set it.
     Sidetone(sidetone::SidetoneArgs),
     /// Light each HID++ 0x8081 zone of a keyboard alone and record its key.
     Zones(zones::ZonesArgs),
+    /// Read a headset's HID++ 0x0601 microphone state and 0x0611 gain, or set
+    /// its mute LED and gain.
+    Microphone(microphone::MicrophoneArgs),
+    /// Read a headset's HID++ 0x020d playback equalizer (or, with `--mic`,
+    /// its 0x0908 microphone equalizer), or set a preset.
+    Equalizer(equalizer::EqualizerArgs),
+    /// Read a headset's HID++ 0x0108 auto-sleep timeout, or set it.
+    AutoSleep(auto_sleep::AutoSleepArgs),
+    /// Read whether a headset plays its HID++ 0x060B status tones, or switch
+    /// them.
+    Tones(tones::TonesArgs),
+    /// Read whether a headset's HID++ 0x0618 eco mode is on, or switch it.
+    EcoMode(eco_mode::EcoModeArgs),
+    /// Read whether a headset's HID++ 0x0900 LOGI VOICE is on, or switch it.
+    LogiVoice(logi_voice::LogiVoiceArgs),
 }
 
 impl DiagCmd {
@@ -82,6 +105,12 @@ impl DiagCmd {
             Self::HostSwitch(args) => host_switch::run(args).await,
             Self::Sidetone(args) => sidetone::run(args).await,
             Self::Zones(args) => zones::run(args).await,
+            Self::Microphone(args) => microphone::run(args).await,
+            Self::Equalizer(args) => equalizer::run(args).await,
+            Self::AutoSleep(args) => auto_sleep::run(args).await,
+            Self::Tones(args) => tones::run(args).await,
+            Self::EcoMode(args) => eco_mode::run(args).await,
+            Self::LogiVoice(args) => logi_voice::run(args).await,
         }
     }
 
@@ -214,6 +243,25 @@ fn no_match_err(devices: &[Candidate], query: Option<&str>) -> anyhow::Error {
              pass --device <name> to choose one."
         ),
     }
+}
+
+/// Keeps the agent off the device for as long as the returned guard lives.
+///
+/// The agent holds the device's channel and may write to it at any time. It
+/// takes this lock before any HID I/O, so holding it to the end keeps one
+/// from starting mid-command; the endpoint check catches an agent that is
+/// already up.
+pub(crate) async fn exclude_agent() -> Result<InstanceGuard> {
+    let lock = single_instance::acquire(Role::Agent).context(
+        "could not take the agent's instance lock; quit the OpenLogi agent, then run this again",
+    )?;
+    if !matches!(
+        crate::agent::connect().await,
+        Err(ConnectError::Endpoint(_))
+    ) {
+        bail!("the OpenLogi agent is running; quit it, then run this again");
+    }
+    Ok(lock)
 }
 
 /// Pick the device a diag should run against.
@@ -504,5 +552,107 @@ mod tests {
             settings_revision: 0,
             hidpp10: false,
         }
+    }
+
+    /// The headset diags refuse before any HID access while an agent owns
+    /// the lock or answers on its endpoint, and keep the lock to the end.
+    #[test]
+    fn headset_diags_refuse_a_live_agent() {
+        use openlogi_core::single_instance::{self, InstanceError, Role};
+
+        use super::{equalizer, microphone};
+
+        const TEST: &str = "cmd::diag::tests::headset_diags_refuse_a_live_agent";
+        const MODE: &str = "OPENLOGI_DIAG_EXCLUSION_TEST";
+        let child = |mode: &str| {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", TEST, "--nocapture"])
+                .env(MODE, mode);
+            command
+        };
+        match std::env::var(MODE).as_deref() {
+            Ok("contender") => {
+                assert!(matches!(
+                    single_instance::acquire(Role::Agent),
+                    Err(InstanceError::AlreadyRunning { .. })
+                ));
+                return;
+            }
+            Ok("exercise") => {}
+            _ => {
+                let home = tempfile::tempdir().unwrap();
+                let output = child("exercise")
+                    .env("XDG_CONFIG_HOME", home.path())
+                    .env_remove("XDG_RUNTIME_DIR")
+                    .env(
+                        openlogi_core::env::PROFILE,
+                        openlogi_core::paths::Profile::Production.env_value(),
+                    )
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                return;
+            }
+        }
+
+        let refused_by_lock = |error: anyhow::Error| {
+            matches!(
+                error.downcast_ref::<InstanceError>(),
+                Some(InstanceError::AlreadyRunning { .. })
+            )
+        };
+        openlogi_core::worker::runtime().unwrap().block_on(async {
+            {
+                let _agent = single_instance::acquire(Role::Agent).unwrap();
+                let error = equalizer::run(equalizer::EqualizerArgs {
+                    preset: Some(equalizer::Preset::Flat),
+                    mic: false,
+                    device: None,
+                })
+                .await
+                .expect_err("an agent holding the lock must refuse the equalizer diag");
+                assert!(refused_by_lock(error));
+                let error = microphone::run(microphone::MicrophoneArgs {
+                    mute_led: Some(microphone::Switch::Off),
+                    gain: None,
+                    device: None,
+                })
+                .await
+                .expect_err("an agent holding the lock must refuse the microphone diag");
+                assert!(refused_by_lock(error));
+            }
+            // The rest checks the endpoint. Unix socket paths honor
+            // XDG_CONFIG_HOME; Windows uses a fixed pipe name, so a running
+            // OpenLogi would answer there.
+            #[cfg(unix)]
+            {
+                use super::exclude_agent;
+
+                {
+                    let _held = exclude_agent().await.unwrap();
+                    let output = child("contender").output().unwrap();
+                    assert!(
+                        output.status.success(),
+                        "the agent must stay excluded while a diag runs: {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                }
+                drop(single_instance::acquire(Role::Agent).unwrap());
+
+                // An agent already serving its endpoint: the lock alone is free.
+                let _listener = openlogi_ipc::transport::bind().unwrap();
+                let Err(error) = exclude_agent().await else {
+                    panic!("an answering endpoint must refuse a direct diag");
+                };
+                assert!(!refused_by_lock(error));
+            }
+            drop(single_instance::acquire(Role::Agent).unwrap());
+        });
     }
 }

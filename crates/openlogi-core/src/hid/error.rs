@@ -362,9 +362,58 @@ pub enum HidppOperation {
     /// Read the `0x8300` sidetone level. Appended after `ChangeHost` —
     /// variant order is wire format.
     ReadSidetone,
-    /// Write the `0x8300` sidetone level. Appended last — variant order is
-    /// wire format.
+    /// Write the `0x8300` sidetone level. Appended after `ReadSidetone` —
+    /// variant order is wire format.
     WriteSidetone,
+    /// Read a headset's `0x0601` microphone state and mute LED. Appended
+    /// after `WriteSidetone` — variant order is wire format.
+    ReadMicrophone,
+    /// Write a headset's `0x0601` mute LED. Appended after `ReadMicrophone`
+    /// — variant order is wire format.
+    WriteMuteLed,
+    /// Read a headset's `0x020d` playback equalizer. Appended after
+    /// `WriteMuteLed` — variant order is wire format.
+    ReadEqualizer,
+    /// Write a headset's `0x020d` playback equalizer. Appended after
+    /// `ReadEqualizer` — variant order is wire format.
+    WriteEqualizer,
+    /// Read a headset's `0x0611` microphone gain and its range. Appended
+    /// after `WriteEqualizer` — variant order is wire format.
+    ReadMicGain,
+    /// Write a headset's `0x0611` microphone gain. Appended after
+    /// `ReadMicGain` — variant order is wire format.
+    WriteMicGain,
+    /// Read a headset's `0x0108` auto-sleep timeout. Appended after
+    /// `WriteMicGain` — variant order is wire format.
+    ReadAutoSleep,
+    /// Write a headset's `0x0108` auto-sleep timeout. Appended after
+    /// `ReadAutoSleep` — variant order is wire format.
+    WriteAutoSleep,
+    /// Read whether a headset plays its `0x060B` tones. Appended after
+    /// `WriteAutoSleep` — variant order is wire format.
+    ReadHeadsetTones,
+    /// Switch a headset's `0x060B` tones. Appended after `ReadHeadsetTones`
+    /// — variant order is wire format.
+    WriteHeadsetTones,
+    /// Read whether a headset's `0x0618` eco mode is on. Appended after
+    /// `WriteHeadsetTones` — variant order is wire format.
+    ReadEcoMode,
+    /// Switch a headset's `0x0618` eco mode. Appended after `ReadEcoMode` —
+    /// variant order is wire format.
+    WriteEcoMode,
+    /// Read whether a headset's `0x0900` LOGI VOICE is on. Appended after
+    /// `WriteEcoMode` — variant order is wire format.
+    ReadLogiVoice,
+    /// Switch a headset's `0x0900` LOGI VOICE. Appended after `ReadLogiVoice`
+    /// — variant order is wire format.
+    WriteLogiVoice,
+    /// Read which `0x0901`–`0x0907` LOGI VOICE effects a headset has and
+    /// whether each is on. Appended after `WriteLogiVoice` — variant order is
+    /// wire format.
+    ReadLogiVoiceEffects,
+    /// Switch one of a headset's `0x0901`–`0x0907` LOGI VOICE effects.
+    /// Appended last — variant order is wire format.
+    WriteLogiVoiceEffect,
 }
 
 /// HID++ feature error kind in a serializable wire-safe form.

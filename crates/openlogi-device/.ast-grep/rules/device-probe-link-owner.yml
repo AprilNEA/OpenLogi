@@ -1,0 +1,21 @@
+# Owner: inventory::features::ProbedFeatures owns every change of a probe's
+# link: settle_link, mark_unlinked, stand_in and forget_link.
+id: device-probe-link-owner
+language: rust
+severity: error
+message: Change a probe's link only through the ProbedFeatures transitions in inventory::features.
+note: |
+  Whether a probe is an answer or a stand-in, and whether its device is
+  linked, were once three fields set apart; a stale stand-in then kept its
+  battery after the receiver reported the headset off, and the probe still
+  counted as unanswered.
+files:
+  - crates/openlogi-device/src/**/*.rs
+ignores:
+  - crates/openlogi-device/src/inventory/features.rs
+rule:
+  any:
+    - pattern: $PROBE.link = $VALUE
+    - all:
+        - kind: scoped_identifier
+        - regex: '^ProbeLink::'

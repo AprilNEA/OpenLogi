@@ -46,13 +46,15 @@ use openlogi_core::device::{
     LightValueUnit, LockKey, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
 };
 use openlogi_core::hid::{
-    BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
-    BacklightStatus, Click, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiCapabilities,
-    DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState, ForceSensingInfo, HidppFeatureErrorKind,
-    HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand, OnboardMode,
-    OnboardProfile, OnboardState, PasskeyMethod, ProfileIndex, ReceiverSelector, ReportRate,
-    ReportRateInfo, ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage,
-    SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
+    AutoSleep, BacklightChange, BacklightControls, BacklightDuration, BacklightMode,
+    BacklightState, BacklightStatus, Click, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi,
+    DpiCapabilities, DpiInfo, EasySwitchHosts, EasySwitchSlot, Equalizer, EqualizerBand,
+    FnLockState, ForceSensingInfo, HidppFeatureErrorKind, HidppOperation, HostConnection,
+    HostOsInfo, HostOsKind, LightCommand, LogiVoiceEffect, LogiVoiceEffects, MicGain,
+    MicrophoneState, MicrophoneStatus, OnboardMode, OnboardProfile, OnboardState, PasskeyMethod,
+    ProfileIndex, ReceiverSelector, ReportRate, ReportRateInfo, ScrollReportingTarget,
+    ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus,
+    SmartShiftThreshold, TunableTorque, WriteError,
 };
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
@@ -119,7 +121,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 46);
+    assert_eq!(PROTOCOL_VERSION, 47);
 }
 
 #[test]
@@ -404,6 +406,246 @@ fn sidetone_calls() {
         "3202fb6d04fbc40a28",
     );
     assert_wire(&AgentResponse::SetSidetone(Ok(level)), "320028");
+}
+
+/// The microphone calls follow the sidetone calls; a status is its state's
+/// variant index and the LED as one byte each.
+#[test]
+fn microphone_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b18,
+    };
+    let status = MicrophoneStatus {
+        state: MicrophoneState::Muted,
+        mute_led: true,
+    };
+    assert_wire(&HidppOperation::ReadMicrophone, "21");
+    assert_wire(&HidppOperation::WriteMuteLed, "22");
+    assert_wire(&MicrophoneState::Detached, "02");
+    assert_wire(&Ok::<MicrophoneStatus, WriteError>(status), "000101");
+    assert_wire(
+        &AgentRequest::ReadMicrophone {
+            route: route.clone(),
+        },
+        "3a02fb6d04fb180b",
+    );
+    assert_wire(
+        &AgentRequest::SetMuteLed {
+            route,
+            enabled: false,
+        },
+        "3b02fb6d04fb180b00",
+    );
+    assert_wire(&AgentResponse::SetMuteLed(Ok(status)), "3b000101");
+}
+
+/// The equalizer calls follow the microphone calls; a band is its
+/// frequency, Q and gain.
+#[test]
+fn equalizer_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b18,
+    };
+    let equalizer = Equalizer {
+        bands: vec![EqualizerBand {
+            frequency_hz: 1000,
+            q_x32: 45,
+            gain_x20: -20,
+        }],
+    };
+    assert_wire(&HidppOperation::ReadEqualizer, "23");
+    assert_wire(&HidppOperation::WriteEqualizer, "24");
+    assert_wire(&equalizer, "01fbe8032d27");
+    assert_wire(
+        &AgentRequest::ReadEqualizer {
+            route: route.clone(),
+        },
+        "3c02fb6d04fb180b",
+    );
+    assert_wire(
+        &AgentRequest::SetEqualizer {
+            route,
+            equalizer: equalizer.clone(),
+        },
+        "3d02fb6d04fb180b01fbe8032d27",
+    );
+    assert_wire(
+        &AgentResponse::SetEqualizer(Ok(equalizer)),
+        "3d0001fbe8032d27",
+    );
+}
+
+/// The microphone-gain calls follow the equalizer calls; a gain is three
+/// signed bytes, zigzag-encoded.
+#[test]
+fn mic_gain_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b18,
+    };
+    let gain = MicGain {
+        gain: 8,
+        min: -12,
+        max: 15,
+    };
+    assert_wire(&HidppOperation::ReadMicGain, "25");
+    assert_wire(&HidppOperation::WriteMicGain, "26");
+    assert_wire(&gain, "08f40f");
+    assert_wire(
+        &AgentRequest::ReadMicGain {
+            route: route.clone(),
+        },
+        "3e02fb6d04fb180b",
+    );
+    assert_wire(
+        &AgentRequest::SetMicGain { route, gain: -3 },
+        "3f02fb6d04fb180bfd",
+    );
+    assert_wire(&AgentResponse::SetMicGain(Ok(gain)), "3f0008f40f");
+}
+
+/// The auto-sleep calls follow the microphone-gain calls; never is variant
+/// 0, a timeout variant 1 with its minutes.
+#[test]
+fn auto_sleep_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b18,
+    };
+    assert_wire(&HidppOperation::ReadAutoSleep, "27");
+    assert_wire(&HidppOperation::WriteAutoSleep, "28");
+    assert_wire(&AutoSleep::Never, "00");
+    assert_wire(&AutoSleep::from_minutes(30), "011e");
+    assert_wire(
+        &AgentRequest::ReadAutoSleep {
+            route: route.clone(),
+        },
+        "4002fb6d04fb180b",
+    );
+    assert_wire(
+        &AgentRequest::SetAutoSleep {
+            route,
+            timeout: AutoSleep::Never,
+        },
+        "4102fb6d04fb180b00",
+    );
+    assert_wire(
+        &AgentResponse::SetAutoSleep(Ok(AutoSleep::from_minutes(30))),
+        "4100011e",
+    );
+}
+
+/// The headset-tones calls follow the auto-sleep calls.
+#[test]
+fn headset_tones_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b18,
+    };
+    assert_wire(&HidppOperation::ReadHeadsetTones, "29");
+    assert_wire(&HidppOperation::WriteHeadsetTones, "2a");
+    assert_wire(
+        &AgentRequest::ReadHeadsetTones {
+            route: route.clone(),
+        },
+        "4202fb6d04fb180b",
+    );
+    assert_wire(
+        &AgentRequest::SetHeadsetTones {
+            route,
+            enabled: false,
+        },
+        "4302fb6d04fb180b00",
+    );
+    assert_wire(&AgentResponse::SetHeadsetTones(Ok(true)), "430001");
+}
+
+/// The eco-mode calls follow the headset-tones calls.
+#[test]
+fn eco_mode_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b18,
+    };
+    assert_wire(&HidppOperation::ReadEcoMode, "2b");
+    assert_wire(&HidppOperation::WriteEcoMode, "2c");
+    assert_wire(
+        &AgentRequest::ReadEcoMode {
+            route: route.clone(),
+        },
+        "4402fb6d04fb180b",
+    );
+    assert_wire(
+        &AgentRequest::SetEcoMode {
+            route,
+            enabled: true,
+        },
+        "4502fb6d04fb180b01",
+    );
+    assert_wire(&AgentResponse::SetEcoMode(Ok(false)), "450000");
+}
+
+/// The LOGI VOICE calls follow the eco-mode calls.
+#[test]
+fn logi_voice_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b18,
+    };
+    assert_wire(&HidppOperation::ReadLogiVoice, "2d");
+    assert_wire(&HidppOperation::WriteLogiVoice, "2e");
+    assert_wire(
+        &AgentRequest::ReadLogiVoice {
+            route: route.clone(),
+        },
+        "4602fb6d04fb180b",
+    );
+    assert_wire(
+        &AgentRequest::SetLogiVoice {
+            route,
+            enabled: true,
+        },
+        "4702fb6d04fb180b01",
+    );
+    assert_wire(&AgentResponse::SetLogiVoice(Ok(false)), "470000");
+}
+
+/// The LOGI VOICE effects calls follow the LOGI VOICE calls; an effect is
+/// its place in [`LogiVoiceEffect::ALL`].
+#[test]
+fn logi_voice_effects_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b18,
+    };
+    assert_wire(&HidppOperation::ReadLogiVoiceEffects, "2f");
+    assert_wire(&HidppOperation::WriteLogiVoiceEffect, "30");
+    assert_wire(
+        &AgentRequest::ReadLogiVoiceEffects {
+            route: route.clone(),
+        },
+        "4802fb6d04fb180b",
+    );
+    assert_wire(
+        &AgentRequest::SetLogiVoiceEffect {
+            route,
+            effect: LogiVoiceEffect::HighPassFilter,
+            enabled: true,
+        },
+        "4902fb6d04fb180b0601",
+    );
+    assert_wire(
+        &AgentResponse::ReadLogiVoiceEffects(Ok(LogiVoiceEffects {
+            effects: vec![
+                (LogiVoiceEffect::Compressor, true),
+                (LogiVoiceEffect::HighPassFilter, false),
+            ],
+        })),
+        "48000202010600",
+    );
+    assert_wire(&AgentResponse::SetLogiVoiceEffect(Ok(true)), "490001");
 }
 
 /// The overlay long-polls the backlight indicator by generation, like
@@ -975,6 +1217,14 @@ fn device_inventory() {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                microphone: false,
+                equalizer: false,
+                mic_gain: false,
+                auto_sleep: false,
+                headset_tones: false,
+                eco_mode: false,
+                logi_voice: false,
+                logi_voice_effects: false,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -982,7 +1232,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b01010100000101010101000101010101010100000001000000000700",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b010101000001010101010001010101010101000000010000000000000000000000000700",
     );
 }
 

@@ -10,6 +10,8 @@ use hidpp::{
         adc_measurement::{AdcMeasurement, AdcMeasurementFeature},
         battery_status::BatteryStatusFeature,
         battery_voltage::BatteryVoltageFeature,
+        centurion_battery_soc::{CenturionBatterySocFeature, CenturionChargingStatus},
+        centurion_bridge::CenturionBridgeFeature,
         device_information::{DeviceInformationFeature, DeviceTransport},
         device_type_and_name::DeviceTypeAndNameFeature,
         disable_keys::DisableKeysFeature,
@@ -28,10 +30,14 @@ use hidpp::{
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, Capabilities, DeviceKind, DeviceModelInfo, DeviceTransports,
 };
+use openlogi_device_registry::centurion::{
+    CENTURION_BRIDGE_INDEX, CENTURION_RECEIVER_INDEX, find_centurion_headset,
+};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 use tracing::debug;
 
+use crate::channel::route::DIRECT_DEVICE_INDEX;
 use crate::host_lock::ReceiverRegisterPhase;
 use crate::reprog_controls::{BACK_CIDS, DPI_MODE_SHIFT_CIDS, FORWARD_CIDS};
 use crate::write::{force_button_is_changeable, panel_button};
@@ -48,7 +54,6 @@ use super::mappings::{
 /// device doesn't expose that feature or the read failed.
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct ProbedFeatures {
-    pub(super) battery: Option<BatteryInfo>,
     pub(super) model_info: Option<DeviceModelInfo>,
     /// Marketing type from HID++ `0x0005` — an identity hint only.
     pub(super) kind: Option<DeviceKind>,
@@ -64,35 +69,116 @@ pub(super) struct ProbedFeatures {
     /// means only the serial-number read failed, while `true` with `None` means
     /// the whole device-information read failed.
     pub(super) identity_incomplete: bool,
-    /// The battery feature answered that the battery-powered end is not
-    /// linked: a headset dongle whose headset is switched off. Volatile like
-    /// `battery`, so never persisted. The cache resolves both fields from
-    /// [`BatteryRead`]; `true` implies `battery` is `None`.
+    /// Whether these fields answer for the device now, and what its
+    /// battery-powered end reported. Volatile, so never persisted (see
+    /// [`Self::forget_link`]).
     #[serde(skip)]
-    pub(super) unlinked: bool,
-    /// Whether these fields answer for the device now. Only the cache marks a
-    /// stand-in, so this is never persisted.
-    #[serde(skip)]
-    pub(super) refresh: Refresh,
+    pub(super) link: ProbeLink,
 }
 
-/// Whether a probe's data is the device's answer or the cache's stand-in for
-/// a device that did not answer its refresh.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Refresh {
+/// Whether a probe's data is the device's answer or the cache's stand-in for a
+/// device that did not answer its refresh, with the link it reports. One
+/// value, so a probe cannot be unlinked yet carry a battery; the cache and the
+/// probes change it only through [`ProbedFeatures`]' transitions.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum ProbeLink {
     /// The data comes from a probe the device completed: this one, or the one
     /// behind a cache entry that is still fresh, or whose due refresh the
     /// device answered without finishing the re-read (see
     /// [`refresh_features`]).
-    #[default]
-    Answered,
+    Answered(Link),
     /// The device did not answer a due refresh's ping, so the cache's
-    /// last-known answer stands in. Callers keep publishing its identity, but
-    /// must not take it as evidence that the device is reachable.
-    Failed,
+    /// last-known answer stands in. Callers keep publishing its identity and
+    /// last battery, but must not take it as evidence that the device is
+    /// reachable.
+    StandIn(Link),
+}
+
+impl Default for ProbeLink {
+    fn default() -> Self {
+        Self::Answered(Link::Linked { battery: None })
+    }
+}
+
+/// What a device's battery-powered end last reported.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Link {
+    /// It is linked, with its battery when one was read.
+    Linked { battery: Option<BatteryInfo> },
+    /// The battery feature answered that it is not linked: a headset dongle
+    /// whose headset is switched off. There is no battery to report.
+    Unlinked,
 }
 
 impl ProbedFeatures {
+    /// The battery last read, live or standing in.
+    pub(super) fn battery(&self) -> Option<&BatteryInfo> {
+        match &self.link {
+            ProbeLink::Answered(Link::Linked { battery })
+            | ProbeLink::StandIn(Link::Linked { battery }) => battery.as_ref(),
+            ProbeLink::Answered(Link::Unlinked) | ProbeLink::StandIn(Link::Unlinked) => None,
+        }
+    }
+
+    /// Whether a battery feature answered at all: with a reading, or that the
+    /// battery-powered end is not linked.
+    pub(super) fn battery_answered(&self) -> bool {
+        self.battery().is_some() || self.unlinked()
+    }
+
+    /// Whether the battery-powered end last reported itself not linked.
+    pub(super) fn unlinked(&self) -> bool {
+        matches!(
+            self.link,
+            ProbeLink::Answered(Link::Unlinked) | ProbeLink::StandIn(Link::Unlinked)
+        )
+    }
+
+    /// Whether these fields answer for the device now rather than standing in
+    /// for one that did not answer its refresh.
+    pub(super) fn answered(&self) -> bool {
+        matches!(self.link, ProbeLink::Answered(_))
+    }
+
+    /// The link these fields last reported, live or standing in.
+    pub(super) fn link(&self) -> &Link {
+        match &self.link {
+            ProbeLink::Answered(link) | ProbeLink::StandIn(link) => link,
+        }
+    }
+
+    /// Settle these fields on a live answer about the link: linked with the
+    /// battery read, or not linked, whatever stale data they held before.
+    pub(super) fn settle_link(&mut self, link: Link) {
+        self.link = ProbeLink::Answered(link);
+    }
+
+    /// These fields settled on `link`, for a test that builds a probe whole.
+    #[cfg(test)]
+    pub(super) fn with_link(mut self, link: Link) -> Self {
+        self.settle_link(link);
+        self
+    }
+
+    /// Settle these fields on a live answer that the battery-powered end is
+    /// not linked: offline, no battery, and an answer rather than a stand-in.
+    pub(super) fn mark_unlinked(&mut self) {
+        self.settle_link(Link::Unlinked);
+    }
+
+    /// Drop what the link last reported, as a restart does: an answer with no
+    /// battery until it is re-read live.
+    pub(super) fn forget_link(&mut self) {
+        self.link = ProbeLink::default();
+    }
+
+    /// Mark these last-known fields as standing in for a device that did not
+    /// answer its refresh, keeping the link they last reported.
+    pub(super) fn stand_in(&mut self) {
+        let link = self.link().clone();
+        self.link = ProbeLink::StandIn(link);
+    }
+
     /// The capabilities a completed HID++ 2.0 feature walk measured. `None`
     /// for a HID++ 1.0 device too: it has no table to measure, so the UI keeps
     /// its kind-based fallback.
@@ -192,6 +278,9 @@ pub(super) enum BatteryProbe {
     StatusRegister,
     /// HID++ 1.0 register `0x0D`: a percentage.
     ChargeRegister,
+    /// Centurion `0x0104` at `index`: a percentage and a charging state, from
+    /// headsets such as the PRO X 2 LIGHTSPEED.
+    Centurion(u8),
 }
 
 /// Read just the battery by addressing its feature at the known runtime index,
@@ -274,6 +363,39 @@ pub(super) async fn read_battery(
             .await
             .ok()
             .map(charge_register_battery_info),
+        BatteryProbe::Centurion(feature_index) => {
+            let feature = CenturionBatterySocFeature::new(Arc::clone(channel), slot, feature_index);
+            let info = match feature.get_battery_info().await {
+                Ok(info) => info,
+                // The PRO X 2's receiver answers this for a headset that is
+                // off, as headset dongles do for `0x1F20` (see
+                // `AdcMeasurement`).
+                Err(Hidpp20Error::Feature(ErrorType::LogitechInternal)) => {
+                    return BatteryRead::Unlinked;
+                }
+                // The G522's receiver acknowledges a request for an absent
+                // headset and never answers it, so ask the receiver which it is.
+                Err(_) => {
+                    return match centurion_headset_linked(channel).await {
+                        Some(false) => BatteryRead::Unlinked,
+                        _ => BatteryRead::Unavailable,
+                    };
+                }
+            };
+            Some(info).map(|info| BatteryInfo {
+                percentage: Some(info.percentage),
+                level: legacy_battery_level_from_percentage(info.percentage),
+                status: match info.status {
+                    CenturionChargingStatus::Discharging => {
+                        openlogi_core::device::BatteryStatus::Discharging
+                    }
+                    CenturionChargingStatus::Recharging => {
+                        openlogi_core::device::BatteryStatus::Charging
+                    }
+                    CenturionChargingStatus::Full => openlogi_core::device::BatteryStatus::Full,
+                },
+            })
+        }
     };
     reading.map_or(BatteryRead::Unavailable, BatteryRead::Reading)
 }
@@ -304,6 +426,9 @@ pub(super) fn battery_feature_index(ids: impl IntoIterator<Item = u16>) -> Optio
                 index,
                 state_of_charge: true,
             });
+        }
+        if id == CenturionBatterySocFeature::ID {
+            return Some(BatteryProbe::Centurion(index));
         }
         if id == BatteryStatusFeature::ID && legacy.is_none() {
             legacy = Some(BatteryProbe::Legacy {
@@ -382,6 +507,13 @@ pub(super) async fn probe_features(
         Err(DeviceError::UnsupportedProtocolVersion) => {
             probe_hidpp10_held(channel, slot, registers).await
         }
+        Err(DeviceError::DeviceNotFound) if slot == DIRECT_DEVICE_INDEX => {
+            debug!(
+                slot,
+                "direct device answered its ping as unreachable — unlinked"
+            );
+            unlinked()
+        }
         Err(e) => {
             debug!(slot, error = ?e, "Device::new failed");
             unanswered()
@@ -401,6 +533,11 @@ pub(super) enum Refreshed {
     /// The device answered the ping, so its channel delivers replies. The
     /// probe after the ping is `None` when it ran past its budget.
     Answered(Option<FeatureProbe>),
+    /// A direct device's ping was answered, with an error saying no device
+    /// is there: a dongle whose device is off or out of range, such as the
+    /// PRO X 2 LIGHTSPEED receiver with its headset off. The channel works;
+    /// the device behind it is unlinked.
+    Unlinked,
 }
 
 /// [`probe_features`] for a device the cache already knows, with the work
@@ -431,6 +568,13 @@ pub(super) async fn refresh_features(
         }
         Err(DeviceError::UnsupportedProtocolVersion) => {
             timeout(walk_budget, probe_hidpp10_held(channel, slot, registers)).await
+        }
+        Err(DeviceError::DeviceNotFound) if slot == DIRECT_DEVICE_INDEX => {
+            debug!(
+                slot,
+                "direct device answered its ping as unreachable — unlinked"
+            );
+            return Refreshed::Unlinked;
         }
         Err(e) => {
             debug!(slot, error = ?e, "Device::new failed");
@@ -473,6 +617,20 @@ async fn probe_hidpp10_held(
             EventFeatureIndices::default(),
         )
     }
+}
+
+/// The probe of a direct device whose ping was answered as unreachable: an
+/// answer, so the channel is healthy, but nothing about the device behind it.
+fn unlinked() -> FeatureProbe {
+    (
+        {
+            let mut probe = ProbedFeatures::default();
+            probe.mark_unlinked();
+            probe
+        },
+        None,
+        EventFeatureIndices::default(),
+    )
 }
 
 /// The probe of a device that gave no usable answer.
@@ -576,7 +734,6 @@ async fn probe_hidpp20(
 
     (
         ProbedFeatures {
-            battery: None,
             model_info,
             kind,
             marketing_name,
@@ -587,12 +744,29 @@ async fn probe_hidpp20(
                 }
             }),
             identity_incomplete,
-            unlinked: false,
-            refresh: Refresh::Answered,
+            link: ProbeLink::default(),
         },
         battery_probe,
         event_features,
     )
+}
+
+/// Whether a Centurion receiver reaches its headset; `None` when the channel
+/// is not a Centurion receiver or the receiver did not answer.
+pub(super) async fn centurion_headset_linked(channel: &Arc<HidppChannel>) -> Option<bool> {
+    find_centurion_headset(channel.vendor_id, channel.product_id)?;
+    let bridge = CenturionBridgeFeature::new(
+        Arc::clone(channel),
+        CENTURION_RECEIVER_INDEX,
+        CENTURION_BRIDGE_INDEX,
+    );
+    match bridge.linked_headsets().await {
+        Ok(count) => Some(count > 0),
+        Err(e) => {
+            debug!(error = ?e, "Centurion bridge status read failed");
+            None
+        }
+    }
 }
 
 /// Probe a HID++ 1.0 device. With no feature table there are no capabilities
@@ -853,7 +1027,7 @@ mod tests {
     use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
 
     use super::{
-        BatteryProbe, BatteryRead, ProbedFeatures, ProbedProtocol, Refreshed,
+        BatteryProbe, BatteryRead, Link, ProbedFeatures, ProbedProtocol, Refreshed,
         battery_feature_index, probe_features, read_battery, refresh_features,
     };
     use crate::channel::scripted::{
@@ -881,6 +1055,129 @@ mod tests {
         let channel = scripted_channel(raw).await;
         let refreshed = refresh_features(&channel, 0xff, None, None, Duration::from_secs(8)).await;
         assert!(matches!(refreshed, Refreshed::Unreachable));
+    }
+
+    /// A direct device's ping answered with HID++ 1.0 resource error `0x09`:
+    /// what the PRO X 2 LIGHTSPEED transport reports for a headset that is off.
+    fn unreachable_ping(request: &[u8]) -> Option<Vec<u8>> {
+        (request[2] == 0x00 && request[3] >> 4 == 1).then(|| register_error(request, 0x09))
+    }
+
+    fn battery(percentage: u8) -> BatteryInfo {
+        BatteryInfo {
+            percentage: Some(percentage),
+            level: BatteryLevel::Good,
+            status: BatteryStatus::Discharging,
+        }
+    }
+
+    /// A stand-in keeps the link it last reported, battery included, but is
+    /// no evidence that the device answers.
+    #[test]
+    fn a_stand_in_keeps_the_last_link_but_is_no_answer() {
+        let mut probe = ProbedFeatures::default();
+        probe.settle_link(Link::Linked {
+            battery: Some(battery(78)),
+        });
+        probe.stand_in();
+        assert!(!probe.answered());
+        assert!(!probe.unlinked());
+        assert_eq!(probe.battery(), Some(&battery(78)));
+
+        probe.stand_in();
+        assert!(!probe.answered(), "standing in again changes nothing");
+        assert_eq!(probe.battery(), Some(&battery(78)));
+    }
+
+    /// The receiver's live "unlinked" settles a stale online stand-in: an
+    /// answer, offline, with no battery left over.
+    #[test]
+    fn an_unlinked_answer_settles_a_stale_online_stand_in() {
+        let mut probe = ProbedFeatures::default();
+        probe.settle_link(Link::Linked {
+            battery: Some(battery(78)),
+        });
+        probe.stand_in();
+        probe.mark_unlinked();
+        assert!(probe.answered());
+        assert!(probe.unlinked());
+        assert_eq!(probe.battery(), None);
+    }
+
+    /// An unlinked probe has no battery to carry: the type cannot hold one.
+    /// A later reading links it again and replaces the state whole.
+    #[test]
+    fn a_reading_after_unlinked_links_the_device_again() {
+        let mut probe = ProbedFeatures::default();
+        probe.mark_unlinked();
+        assert_eq!(probe.battery(), None);
+        probe.settle_link(Link::Linked {
+            battery: Some(battery(40)),
+        });
+        assert!(probe.answered());
+        assert!(!probe.unlinked());
+        assert_eq!(probe.battery(), Some(&battery(40)));
+    }
+
+    /// An unlinked stand-in stays offline: standing in never revives a
+    /// headset that was last reported off.
+    #[test]
+    fn standing_in_for_an_unlinked_device_stays_offline() {
+        let mut probe = ProbedFeatures::default();
+        probe.mark_unlinked();
+        probe.stand_in();
+        assert!(!probe.answered());
+        assert!(probe.unlinked());
+        assert_eq!(probe.battery(), None);
+    }
+
+    /// Forgetting the link, as a restart does, leaves an answer with no
+    /// battery to re-read.
+    #[test]
+    fn forgetting_the_link_drops_the_reading() {
+        let mut probe = ProbedFeatures::default();
+        probe.settle_link(Link::Linked {
+            battery: Some(battery(78)),
+        });
+        probe.stand_in();
+        probe.forget_link();
+        assert!(probe.answered());
+        assert!(!probe.unlinked());
+        assert_eq!(probe.battery(), None);
+    }
+
+    #[tokio::test]
+    async fn a_direct_ping_answered_as_unreachable_is_unlinked() {
+        let (raw, _) = ScriptedRawHidChannel::with_responder(unreachable_ping);
+        let channel = scripted_channel(raw).await;
+        let refreshed = refresh_features(&channel, 0xff, None, None, Duration::from_secs(1)).await;
+        assert!(matches!(refreshed, Refreshed::Unlinked));
+        let (probe, battery, _) = probe_features(&channel, 0xff, None, None).await;
+        assert!(probe.unlinked(), "an answered ping is a live answer");
+        assert!(!probe.completed(), "but nothing about the device itself");
+        assert!(battery.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_receiver_slot_ping_answered_as_unreachable_stays_unreachable() {
+        // A receiver slot's link state comes from the receiver, not the ping.
+        let (raw, _) = ScriptedRawHidChannel::with_responder(unreachable_ping);
+        let channel = scripted_channel(raw).await;
+        let refreshed = refresh_features(&channel, 0x01, None, None, Duration::from_secs(1)).await;
+        assert!(matches!(refreshed, Refreshed::Unreachable));
+    }
+
+    #[tokio::test]
+    async fn a_centurion_battery_answering_logitech_internal_is_unlinked() {
+        let (raw, _) = ScriptedRawHidChannel::with_dynamic_responder(|request| {
+            assert_eq!((request[2], request[3] >> 4), (4, 0));
+            Some(feature_error(request, 0x05))
+        });
+        let channel = scripted_channel(raw).await;
+        assert_eq!(
+            read_battery(&channel, 0xff, BatteryProbe::Centurion(4), None).await,
+            BatteryRead::Unlinked
+        );
     }
 
     /// A HID++ 1.0 mouse at slot 1 with register `0x07` (a Performance MX, per
@@ -1666,6 +1963,36 @@ mod tests {
         // Neither is a busy device.
         assert_eq!(
             adc_battery([0x08, 0, 0], true).await,
+            BatteryRead::Unavailable
+        );
+    }
+
+    /// Reads the battery of a scripted G522 whose headset never answers, while
+    /// its receiver reports `linked` headsets behind the bridge.
+    async fn centurion_battery_without_an_answer(linked: u8) -> BatteryRead {
+        let (raw, _) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+            // Only the receiver's bridge status answers.
+            if (request[1], request[2], request[3] >> 4) != (0x00, 0x03, 0) {
+                return None;
+            }
+            let mut response = vec![0; 20];
+            response[..4].copy_from_slice(&request[..4]);
+            response[0] = 0x11;
+            response[4..9].copy_from_slice(&[0x03, 0xe8, 0x00, linked, 0x01]);
+            Some(response)
+        });
+        let channel = scripted_channel(raw.presenting_as(0x0b18)).await;
+        read_battery(&channel, 0xff, BatteryProbe::Centurion(5), None).await
+    }
+
+    #[tokio::test]
+    async fn centurion_battery_asks_the_receiver_why_the_headset_is_silent() {
+        assert_eq!(
+            centurion_battery_without_an_answer(0).await,
+            BatteryRead::Unlinked
+        );
+        assert_eq!(
+            centurion_battery_without_an_answer(1).await,
             BatteryRead::Unavailable
         );
     }

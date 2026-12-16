@@ -32,6 +32,9 @@ use openlogi_device::backend::{BackendError, NodeId, NodeInfo};
 use openlogi_device::host_lock;
 use openlogi_device::write::matches_litra;
 use openlogi_device::{DeviceIoGate, DeviceIoSignal, device_io_channel};
+use openlogi_device_registry::centurion::{
+    CENTURION_USAGE_ID, CENTURION_USAGE_PAGE, find_centurion_headset,
+};
 
 /// Collapses `async-hid`'s error taxonomy into the backend-agnostic
 /// [`BackendError`] every caller above this module sees.
@@ -222,6 +225,7 @@ impl Drop for SwIdLease {
 /// the condition is per-host, not per-open.
 static SW_ID_LOCK_FALLBACK_REPORTED: AtomicBool = AtomicBool::new(false);
 
+mod centurion;
 mod hotplug;
 mod native;
 pub(crate) use native::{native_backend, recording_backend};
@@ -250,6 +254,9 @@ use windows::normalize_collection_path;
 /// - `0xFF43 / 0x0602` — wired G-series gaming keyboards (e.g. the G513): a
 ///   distinct vendor collection on the same `0xFF43` page. Carries both report
 ///   widths, so it is not long-only.
+/// - `0xFFA0 / 0x0001` — Centurion headset receivers (the PRO X 2 and G522
+///   LIGHTSPEED). A long-only vendor collection that carries HID++ in
+///   Centurion frames.
 ///
 /// `long_only` marks a transport that exposes *only* the long report — no
 /// short-report (`0x10`) collection — so short HID++ requests must be
@@ -263,7 +270,7 @@ use windows::normalize_collection_path;
 /// Filtering on these pairs gives us one HID node per physical HID++ device on
 /// every supported OS, without reading report descriptors (`async-hid 0.4`
 /// only exposes those on Linux).
-const HIDPP_LONG_COLLECTIONS: [(u16, u16, bool); 4] = [
+const HIDPP_LONG_COLLECTIONS: [(u16, u16, bool); 5] = [
     (0xff00, 0x0002, false),
     (0xff43, 0x0202, true),
     (0xff43, 0x0602, false),
@@ -275,6 +282,8 @@ const HIDPP_LONG_COLLECTIONS: [(u16, u16, bool); 4] = [
     // collections 0x1a08 and 0x1a10, which `windows::WindowsHidppChannel`
     // pairs by usage (#2281).
     (0xff43, 0x1a02, false),
+    // Centurion headset receivers: HID++ wrapped in Centurion frames.
+    (CENTURION_USAGE_PAGE, CENTURION_USAGE_ID, true),
 ];
 
 /// Whether `(usage_page, usage_id)` is one of the HID++ long-report collections.
@@ -393,6 +402,11 @@ fn is_hidpp_candidate(
     usage_id: u16,
     receiver_child: bool,
 ) -> bool {
+    if find_centurion_headset(vendor_id, product_id).is_some() {
+        // Only the Centurion collection carries HID++ on these receivers.
+        return usage_page == CENTURION_USAGE_PAGE && usage_id == CENTURION_USAGE_ID;
+    }
+
     vendor_id == LOGITECH_VENDOR_ID
         && is_hidpp_long_collection(usage_page, usage_id)
         && !matches_litra(vendor_id, product_id, usage_page, usage_id)
@@ -725,6 +739,8 @@ pub(crate) struct AsyncHidChannel {
     /// peripheral on macOS). Reported via `supports_short_long_hidpp` so the
     /// `hidpp` channel up-converts outgoing short messages to long.
     long_only: bool,
+    /// The bridge state of a Centurion headset receiver; unused otherwise.
+    centurion: centurion::CenturionBridge,
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -743,6 +759,7 @@ impl AsyncHidChannel {
             connected: AtomicBool::new(true),
             device_io,
             long_only,
+            centurion: centurion::CenturionBridge::default(),
         }
     }
 
@@ -768,8 +785,18 @@ impl RawHidChannel for AsyncHidChannel {
         self.device_io.ensure_allowed()?;
         let mut w = self.writer.lock().await;
         self.device_io.ensure_allowed()?;
+        // The caller wrote its HID++ report, whatever the wire frame's size.
+        let written = src.len();
+        let framed;
+        let src = match find_centurion_headset(self.info.vendor_id, self.info.product_id) {
+            Some(headset) => {
+                framed = self.centurion.wrap(headset, src)?;
+                &framed[..]
+            }
+            None => src,
+        };
         match w.write_output_report(src).await {
-            Ok(()) => Ok(src.len()),
+            Ok(()) => Ok(written),
             Err(e) => {
                 if matches!(e, async_hid::HidError::Disconnected) {
                     self.mark_disconnected();
@@ -780,8 +807,21 @@ impl RawHidChannel for AsyncHidChannel {
     }
 
     async fn read_report(&self, buf: &mut [u8]) -> Result<usize, Box<dyn Error + Send + Sync>> {
-        let result = {
+        let result = 'read: {
             let mut r = self.reader.lock().await;
+            if let Some(headset) = find_centurion_headset(self.info.vendor_id, self.info.product_id)
+            {
+                let mut frame = [0_u8; centurion::FRAME_LEN];
+                loop {
+                    let len = match r.read_input_report(&mut frame).await {
+                        Ok(len) => len,
+                        Err(error) => break 'read Err(error),
+                    };
+                    if let Some(n) = self.centurion.unwrap(headset, &frame[..len], buf) {
+                        break 'read Ok(n);
+                    }
+                }
+            }
             r.read_input_report(buf).await
         };
         match result {

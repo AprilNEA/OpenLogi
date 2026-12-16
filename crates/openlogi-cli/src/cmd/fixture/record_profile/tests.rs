@@ -8,10 +8,11 @@ use openlogi_core::binding::ActionRingSlot;
 use openlogi_core::config::Lighting;
 use openlogi_core::device::DeviceInventory;
 use openlogi_core::hid::{
-    BacklightChange, BacklightControls, BacklightMode, BacklightState, BacklightStatus,
-    DisableKeysMask, DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState,
-    ForceSensingInfo, HostConnection, LightCommand, PasskeyMethod, PointerSpeed, ReceiverSelector,
-    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
+    AutoSleep, BacklightChange, BacklightControls, BacklightMode, BacklightState, BacklightStatus,
+    DisableKeysMask, DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, EasySwitchSlot, Equalizer,
+    FnLockState, ForceSensingInfo, HostConnection, LightCommand, LogiVoiceEffect, LogiVoiceEffects,
+    MicGain, MicrophoneStatus, PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate,
+    ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
 };
 use openlogi_fixture::{
     CANONICAL_DEVICE_PROFILE_JSON, SyntheticIdentityKind, classify_synthetic_identity_bytes,
@@ -525,6 +526,139 @@ impl Agent for TestAgent {
         _level: SidetoneLevel,
     ) -> Result<SidetoneLevel, WriteError> {
         unreachable!("profile capture must never write the sidetone")
+    }
+
+    async fn read_microphone(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<MicrophoneStatus, WriteError> {
+        unreachable!("profile capture records no microphone")
+    }
+
+    async fn set_mute_led(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _enabled: bool,
+    ) -> Result<MicrophoneStatus, WriteError> {
+        unreachable!("profile capture must never write the mute LED")
+    }
+
+    async fn read_equalizer(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<Equalizer, WriteError> {
+        unreachable!("profile capture records no equalizer")
+    }
+
+    async fn set_equalizer(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _equalizer: Equalizer,
+    ) -> Result<Equalizer, WriteError> {
+        unreachable!("profile capture must never write the equalizer")
+    }
+
+    async fn read_mic_gain(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<MicGain, WriteError> {
+        unreachable!("profile capture records no microphone gain")
+    }
+
+    async fn set_mic_gain(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _gain: i8,
+    ) -> Result<MicGain, WriteError> {
+        unreachable!("profile capture must never write the microphone gain")
+    }
+
+    async fn read_auto_sleep(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<AutoSleep, WriteError> {
+        unreachable!("profile capture records no auto-sleep timeout")
+    }
+
+    async fn set_auto_sleep(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _timeout: AutoSleep,
+    ) -> Result<AutoSleep, WriteError> {
+        unreachable!("profile capture must never write the auto-sleep timeout")
+    }
+
+    async fn read_headset_tones(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<bool, WriteError> {
+        unreachable!("profile capture records no headset tones")
+    }
+
+    async fn set_headset_tones(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _enabled: bool,
+    ) -> Result<bool, WriteError> {
+        unreachable!("profile capture must never switch the headset tones")
+    }
+
+    async fn read_eco_mode(self, _: TarpcContext, _route: DeviceRoute) -> Result<bool, WriteError> {
+        unreachable!("profile capture records no eco mode")
+    }
+
+    async fn set_eco_mode(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _enabled: bool,
+    ) -> Result<bool, WriteError> {
+        unreachable!("profile capture must never switch eco mode")
+    }
+
+    async fn read_logi_voice(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<bool, WriteError> {
+        unreachable!("profile capture records no LOGI VOICE")
+    }
+
+    async fn set_logi_voice(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _enabled: bool,
+    ) -> Result<bool, WriteError> {
+        unreachable!("profile capture must never switch LOGI VOICE")
+    }
+
+    async fn read_logi_voice_effects(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<LogiVoiceEffects, WriteError> {
+        unreachable!("profile capture records no LOGI VOICE effects")
+    }
+
+    async fn set_logi_voice_effect(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _effect: LogiVoiceEffect,
+        _enabled: bool,
+    ) -> Result<bool, WriteError> {
+        unreachable!("profile capture must never switch a LOGI VOICE effect")
     }
 
     async fn read_disable_keys(

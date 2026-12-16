@@ -26,9 +26,10 @@ use openlogi_device::inventory::hid_only::HidOnlyProduct;
 use openlogi_device::inventory::{Enumerator, InventoryError};
 use openlogi_device::pairing::PairingReceiver;
 use openlogi_device::write::{
-    self as device, Dpi, DpiInfo, FeatureEntry, FirmwareEntity, HapticWaveform, LightingMethod,
-    LitraModel, PointerScaling, ReprogControlEntry, ScrollResolution, ScrollWheelMode,
-    SidetoneLevel,
+    self as device, AutoSleep, Dpi, DpiInfo, Equalizer, EqualizerKind, FeatureEntry,
+    FirmwareEntity, HapticWaveform, LightingMethod, LitraModel, LogiVoiceEffect, LogiVoiceEffects,
+    MicGain, MicrophoneStatus, PointerScaling, ReprogControlEntry, ScrollResolution,
+    ScrollWheelMode, SidetoneLevel,
 };
 use openlogi_device::{ButtonSpyError, ButtonSpyWatch, LightWatch};
 use openlogi_device::{DeviceIoGate, DeviceIoSignal, DeviceRoute};
@@ -69,6 +70,112 @@ pub async fn get_dpi_info(route: &DeviceRoute) -> Result<DpiInfo, WriteError> {
 /// Write a new sensor DPI to the device `route` reaches.
 pub async fn set_dpi(route: &DeviceRoute, dpi: Dpi) -> Result<(), WriteError> {
     device::set_dpi(&*native_backend(), route, dpi).await
+}
+
+/// Read the `kind` equalizer of the headset `route` reaches.
+pub async fn get_equalizer(
+    route: &DeviceRoute,
+    kind: EqualizerKind,
+) -> Result<Equalizer, WriteError> {
+    device::get_equalizer(&*native_backend(), route, kind).await
+}
+
+/// Set the `kind` equalizer of the headset `route` reaches, and return it as
+/// the headset then reads it back.
+pub async fn set_equalizer(
+    route: &DeviceRoute,
+    kind: EqualizerKind,
+    equalizer: &Equalizer,
+) -> Result<Equalizer, WriteError> {
+    device::set_equalizer(&*native_backend(), route, kind, equalizer).await
+}
+
+/// Read the microphone of the headset `route` reaches.
+pub async fn get_microphone(route: &DeviceRoute) -> Result<MicrophoneStatus, WriteError> {
+    device::get_microphone(&*native_backend(), route).await
+}
+
+/// Set whether the mute LED of the headset `route` reaches lights, and return
+/// the microphone as the headset then reports it.
+pub async fn set_mute_led(
+    route: &DeviceRoute,
+    enabled: bool,
+) -> Result<MicrophoneStatus, WriteError> {
+    device::set_mute_led(&*native_backend(), route, enabled).await
+}
+
+/// Read whether eco mode is on in the headset `route` reaches.
+pub async fn get_eco_mode(route: &DeviceRoute) -> Result<bool, WriteError> {
+    device::get_eco_mode(&*native_backend(), route).await
+}
+
+/// Switch eco mode in the headset `route` reaches, and return the state the
+/// headset accepted. The headset then restarts.
+pub async fn set_eco_mode(route: &DeviceRoute, enabled: bool) -> Result<bool, WriteError> {
+    device::set_eco_mode(&*native_backend(), route, enabled).await
+}
+
+/// Read whether LOGI VOICE is on in the headset `route` reaches.
+pub async fn get_logi_voice(route: &DeviceRoute) -> Result<bool, WriteError> {
+    device::get_logi_voice(&*native_backend(), route).await
+}
+
+/// Switch LOGI VOICE in the headset `route` reaches, and return what it
+/// then reads back.
+pub async fn set_logi_voice(route: &DeviceRoute, enabled: bool) -> Result<bool, WriteError> {
+    device::set_logi_voice(&*native_backend(), route, enabled).await
+}
+
+/// Read which LOGI VOICE effects the headset `route` reaches has, and
+/// whether each is on.
+pub async fn get_logi_voice_effects(route: &DeviceRoute) -> Result<LogiVoiceEffects, WriteError> {
+    device::get_logi_voice_effects(&*native_backend(), route).await
+}
+
+/// Switch one LOGI VOICE effect in the headset `route` reaches, and return
+/// whether it then reads back as on.
+pub async fn set_logi_voice_effect(
+    route: &DeviceRoute,
+    effect: LogiVoiceEffect,
+    enabled: bool,
+) -> Result<bool, WriteError> {
+    device::set_logi_voice_effect(&*native_backend(), route, effect, enabled).await
+}
+
+/// Read whether the headset `route` reaches plays its tones.
+pub async fn get_headset_tones(route: &DeviceRoute) -> Result<bool, WriteError> {
+    device::get_headset_tones(&*native_backend(), route).await
+}
+
+/// Switch the tones of the headset `route` reaches, and return what the
+/// headset then reads back.
+pub async fn set_headset_tones(route: &DeviceRoute, enabled: bool) -> Result<bool, WriteError> {
+    device::set_headset_tones(&*native_backend(), route, enabled).await
+}
+
+/// Read the auto-sleep timeout of the headset `route` reaches.
+pub async fn get_auto_sleep(route: &DeviceRoute) -> Result<AutoSleep, WriteError> {
+    device::get_auto_sleep(&*native_backend(), route).await
+}
+
+/// Set the auto-sleep timeout of the headset `route` reaches, and return the
+/// timeout the headset then reads back.
+pub async fn set_auto_sleep(
+    route: &DeviceRoute,
+    timeout: AutoSleep,
+) -> Result<AutoSleep, WriteError> {
+    device::set_auto_sleep(&*native_backend(), route, timeout).await
+}
+
+/// Read the microphone gain of the headset `route` reaches.
+pub async fn get_mic_gain(route: &DeviceRoute) -> Result<MicGain, WriteError> {
+    device::get_mic_gain(&*native_backend(), route).await
+}
+
+/// Set the microphone gain of the headset `route` reaches, and return the
+/// gain the headset then reads back.
+pub async fn set_mic_gain(route: &DeviceRoute, gain: i8) -> Result<MicGain, WriteError> {
+    device::set_mic_gain(&*native_backend(), route, gain).await
 }
 
 /// Read the sidetone level of the headset `route` reaches.

@@ -190,6 +190,10 @@ impl AppState {
         for key in &reconnected {
             self.pointer_speed_reconnected(key);
             self.sidetone_reconnected(key);
+            self.microphone_reconnected(key);
+            self.equalizer_reconnected(key);
+            // Another host may have changed what the headset stores.
+            self.pointer.reads.refresh_headset_settings(key);
             self.force_sensing_reconnected(key);
         }
         for key in &disable_keys_invalidated {

@@ -19,8 +19,9 @@ use std::pin::Pin;
 
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
-    BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PointerSpeed,
+    AutoSleep, BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState,
+    Dpi, DpiInfo, EasySwitchHosts, Equalizer, FnLockState, ForceSensingInfo, LightCommand,
+    LogiVoiceEffect, LogiVoiceEffects, MicGain, MicrophoneStatus, OnboardState, PointerSpeed,
     ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::{
@@ -676,6 +677,413 @@ impl Request for ReadPointerSpeed {
     }
 }
 
+/// Set whether a headset's mute LED lights, answered as
+/// [`GuiUpdate::MuteLedWritten`] with the microphone the headset then reports.
+pub struct SetMuteLed {
+    pub route: DeviceRoute,
+    pub enabled: bool,
+    pub key: DeviceKey,
+    /// The number the state gave this write, returned with the answer so it
+    /// is matched to the write it answers.
+    pub write: u64,
+}
+
+impl Request for SetMuteLed {
+    type Answer = Result<MicrophoneStatus, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mute_led(context::current(), self.route.clone(), self.enabled)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::MuteLedWritten {
+            key: self.key,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Set a headset's playback equalizer, answered as
+/// [`GuiUpdate::EqualizerWritten`] with the equalizer the headset reads back.
+pub struct SetEqualizer {
+    pub route: DeviceRoute,
+    pub equalizer: Equalizer,
+    pub key: DeviceKey,
+    /// The number the state gave this write, returned with the answer so it
+    /// is matched to the write it answers.
+    pub write: u64,
+}
+
+impl Request for SetEqualizer {
+    type Answer = Result<Equalizer, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_equalizer(
+                context::current(),
+                self.route.clone(),
+                self.equalizer.clone(),
+            )
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::EqualizerWritten {
+            key: self.key,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read a headset's playback equalizer; the answer goes back over `reply`.
+pub struct ReadEqualizer {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<Equalizer, WriteError>>,
+}
+
+impl Request for ReadEqualizer {
+    type Answer = Result<Equalizer, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_equalizer(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Set a headset's microphone gain, answered as
+/// [`GuiUpdate::MicGainWritten`] with the gain the headset reads back.
+pub struct SetMicGain {
+    pub route: DeviceRoute,
+    pub gain: i8,
+    pub key: DeviceKey,
+    /// The number the state gave this write, returned with the answer so it
+    /// is matched to the write it answers.
+    pub write: u64,
+}
+
+impl Request for SetMicGain {
+    type Answer = Result<MicGain, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mic_gain(context::current(), self.route.clone(), self.gain)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::MicGainWritten {
+            key: self.key,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read a headset's microphone gain; the answer goes back over `reply`.
+pub struct ReadMicGain {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<MicGain, WriteError>>,
+}
+
+impl Request for ReadMicGain {
+    type Answer = Result<MicGain, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_mic_gain(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Set a headset's auto-sleep timeout, answered as
+/// [`GuiUpdate::AutoSleepWritten`] with the timeout the headset reads back.
+pub struct SetAutoSleep {
+    pub route: DeviceRoute,
+    pub timeout: AutoSleep,
+    pub key: DeviceKey,
+    /// The number the state gave this write, returned with the answer so it
+    /// is matched to the write it answers.
+    pub write: u64,
+}
+
+impl Request for SetAutoSleep {
+    type Answer = Result<AutoSleep, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_auto_sleep(context::current(), self.route.clone(), self.timeout)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::AutoSleepWritten {
+            key: self.key,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read a headset's auto-sleep timeout; the answer goes back over `reply`.
+pub struct ReadAutoSleep {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<AutoSleep, WriteError>>,
+}
+
+impl Request for ReadAutoSleep {
+    type Answer = Result<AutoSleep, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_auto_sleep(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Switch a headset's status tones, answered as
+/// [`GuiUpdate::HeadsetTonesWritten`] with what the headset reads back.
+pub struct SetHeadsetTones {
+    pub route: DeviceRoute,
+    pub enabled: bool,
+    pub key: DeviceKey,
+    /// The number the state gave this write, returned with the answer so it
+    /// is matched to the write it answers.
+    pub write: u64,
+}
+
+impl Request for SetHeadsetTones {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_headset_tones(context::current(), self.route.clone(), self.enabled)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::HeadsetTonesWritten {
+            key: self.key,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read whether a headset plays its status tones; the answer goes back over
+/// `reply`.
+pub struct ReadHeadsetTones {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<bool, WriteError>>,
+}
+
+impl Request for ReadHeadsetTones {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_headset_tones(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Switch a headset's eco mode, answered as [`GuiUpdate::EcoModeWritten`]
+/// with the state the headset accepted.
+pub struct SetEcoMode {
+    pub route: DeviceRoute,
+    pub enabled: bool,
+    pub key: DeviceKey,
+    /// The number the state gave this write, returned with the answer so it
+    /// is matched to the write it answers.
+    pub write: u64,
+}
+
+impl Request for SetEcoMode {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_eco_mode(context::current(), self.route.clone(), self.enabled)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::EcoModeWritten {
+            key: self.key,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read whether a headset's eco mode is on; the answer goes back over
+/// `reply`.
+pub struct ReadEcoMode {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<bool, WriteError>>,
+}
+
+impl Request for ReadEcoMode {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_eco_mode(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Switch a headset's LOGI VOICE, answered as [`GuiUpdate::LogiVoiceWritten`]
+/// with the state the headset accepted.
+pub struct SetLogiVoice {
+    pub route: DeviceRoute,
+    pub enabled: bool,
+    pub key: DeviceKey,
+    /// The number the state gave this write, returned with the answer so it
+    /// is matched to the write it answers.
+    pub write: u64,
+}
+
+impl Request for SetLogiVoice {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_logi_voice(context::current(), self.route.clone(), self.enabled)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::LogiVoiceWritten {
+            key: self.key,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read whether a headset's LOGI VOICE is on; the answer goes back over
+/// `reply`.
+pub struct ReadLogiVoice {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<bool, WriteError>>,
+}
+
+impl Request for ReadLogiVoice {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_logi_voice(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Switch one of a headset's LOGI VOICE effects, answered as
+/// [`GuiUpdate::LogiVoiceEffectsWritten`] with whether the headset then
+/// reads it back as on.
+pub struct SetLogiVoiceEffect {
+    pub route: DeviceRoute,
+    pub effect: LogiVoiceEffect,
+    pub enabled: bool,
+    pub key: DeviceKey,
+    /// The number the state gave this write, returned with the answer so it
+    /// is matched to the write it answers.
+    pub write: u64,
+}
+
+impl Request for SetLogiVoiceEffect {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_logi_voice_effect(
+                context::current(),
+                self.route.clone(),
+                self.effect,
+                self.enabled,
+            )
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::LogiVoiceEffectsWritten {
+            key: self.key,
+            effect: self.effect,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read a headset's LOGI VOICE effects; the answer goes back over `reply`.
+pub struct ReadLogiVoiceEffects {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<LogiVoiceEffects, WriteError>>,
+}
+
+impl Request for ReadLogiVoiceEffects {
+    type Answer = Result<LogiVoiceEffects, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_logi_voice_effects(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Read a headset's microphone; the answer goes back over `reply`.
+pub struct ReadMicrophone {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<MicrophoneStatus, WriteError>>,
+}
+
+impl Request for ReadMicrophone {
+    type Answer = Result<MicrophoneStatus, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_microphone(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
 /// Read a headset's sidetone level; the answer goes back over `reply`.
 pub struct ReadSidetone {
     pub route: DeviceRoute,
@@ -1269,6 +1677,14 @@ commands! {
     SetReportRate,
     SetPointerSpeed,
     SetSidetone,
+    SetMuteLed,
+    SetEqualizer,
+    SetMicGain,
+    SetAutoSleep,
+    SetHeadsetTones,
+    SetEcoMode,
+    SetLogiVoice,
+    SetLogiVoiceEffect,
     SetForceSensing,
     SetBacklight,
     RenameEasySwitchHost,
@@ -1278,6 +1694,14 @@ commands! {
     ReadReportRate,
     ReadPointerSpeed,
     ReadSidetone,
+    ReadMicrophone,
+    ReadEqualizer,
+    ReadMicGain,
+    ReadAutoSleep,
+    ReadHeadsetTones,
+    ReadEcoMode,
+    ReadLogiVoice,
+    ReadLogiVoiceEffects,
     ReadForceSensing,
     ReadBacklight,
     ReadEasySwitchHosts,

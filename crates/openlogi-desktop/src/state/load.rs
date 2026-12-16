@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use openlogi_core::hid::{
-    BacklightState, DisableKeysState, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo,
-    OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
+    AutoSleep, BacklightState, DisableKeysState, DpiInfo, EasySwitchHosts, Equalizer, FnLockState,
+    ForceSensingInfo, LogiVoiceEffects, MicGain, MicrophoneStatus, OnboardState, PointerSpeed,
+    ReportRateInfo, SidetoneLevel, SmartShiftStatus,
 };
 
 /// State projected from an swr-backed device query: unqueried, in flight,
@@ -53,6 +54,39 @@ pub type PointerSpeedLoad = Load<Arc<PointerSpeed>>;
 /// Per-headset sidetone (`0x8300`) load state. See [`Load`]. The headset
 /// stores the level itself, so the read is the only record.
 pub type SidetoneLoad = Load<Arc<SidetoneLevel>>;
+/// Per-headset microphone (`0x0601`) load state. See [`Load`]. The read is
+/// whether the microphone is live, muted or detached, and whether its mute
+/// LED lights; the headset stores the LED setting itself.
+pub type MicrophoneLoad = Load<Arc<MicrophoneStatus>>;
+/// Per-headset playback equalizer (`0x020d`) load state. See [`Load`]. The
+/// headset stores the equalizer itself, so the read is the only record.
+pub type EqualizerLoad = Load<Arc<Equalizer>>;
+
+/// Per-headset microphone gain (`0x0611`) load state. See [`Load`]. The
+/// headset stores the gain itself, so the read is the only record.
+pub type MicGainLoad = Load<Arc<MicGain>>;
+
+/// Per-headset auto-sleep timeout (`0x0108`) load state. See [`Load`]. The
+/// headset stores the timeout itself, so the read is the only record.
+pub type AutoSleepLoad = Load<Arc<AutoSleep>>;
+
+/// Per-headset status tones (`0x060B`) load state: whether they play. See
+/// [`Load`]. The headset stores the switch itself, so the read is the only
+/// record.
+pub type HeadsetTonesLoad = Load<Arc<bool>>;
+
+/// Per-headset eco mode (`0x0618`) load state: whether it is on. See
+/// [`Load`]. The headset stores the switch itself, so the read is the only
+/// record.
+pub type EcoModeLoad = Load<Arc<bool>>;
+/// Per-headset LOGI VOICE (`0x0900`) load state: whether it is on. See
+/// [`Load`]. The headset stores the switch itself, so the read is the only
+/// record.
+pub type LogiVoiceLoad = Load<Arc<bool>>;
+/// Per-headset LOGI VOICE effects (`0x0901`–`0x0907`) load state: which the
+/// headset has and whether each is on. See [`Load`]. The headset stores the
+/// switches itself, so the read is the only record.
+pub type LogiVoiceEffectsLoad = Load<Arc<LogiVoiceEffects>>;
 /// Per-device press-force (`0x19c0`) load state. See [`Load`]. The read is
 /// the force the button clicks at now, the range the device accepts, and
 /// whether software may change it.

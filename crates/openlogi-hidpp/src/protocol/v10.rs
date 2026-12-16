@@ -80,6 +80,7 @@ impl From<HidppMessage> for Message {
                     rest,
                 )
             }
+            very_long @ HidppMessage::VeryLong(_) => Self::from(very_long.narrowed()),
         }
     }
 }
@@ -128,6 +129,7 @@ fn is_rap_response(
     let raw: [u8; 4] = match msg {
         HidppMessage::Short(d) => [d[0], d[1], d[2], d[3]],
         HidppMessage::Long(d) => [d[0], d[1], d[2], d[3]],
+        HidppMessage::VeryLong(d) => [d[0], d[1], d[2], d[3]],
     };
 
     raw[0] == device

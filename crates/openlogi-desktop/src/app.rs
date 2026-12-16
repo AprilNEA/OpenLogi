@@ -89,7 +89,8 @@ enum DetailTab {
     Camera,
     /// Standalone light controls driven by a raw-HID device driver.
     Light,
-    /// Headset audio — sidetone.
+    /// Headset audio — sidetone, microphone, microphone gain, equalizer,
+    /// auto-sleep, tones, eco mode, LOGI VOICE and its effects.
     Audio,
     /// Device info and configuration.
     Device,
@@ -183,14 +184,25 @@ impl DetailTab {
         {
             tabs.push(Self::Pointer);
         }
+        // Only a headset has audio controls, and they are what it is for:
+        // Audio leads its lighting.
+        if caps.sidetone
+            || caps.microphone
+            || caps.equalizer
+            || caps.mic_gain
+            || caps.auto_sleep
+            || caps.headset_tones
+            || caps.eco_mode
+            || caps.logi_voice
+            || caps.logi_voice_effects
+        {
+            tabs.push(Self::Audio);
+        }
         if caps.lighting {
             tabs.push(Self::Lighting);
         }
         if record.light_capabilities.is_some() {
             tabs.push(Self::Light);
-        }
-        if caps.sidetone {
-            tabs.push(Self::Audio);
         }
         tabs.push(Self::Device);
         tabs
@@ -441,6 +453,14 @@ impl AppView {
             | StateEvent::ReportRateChanged(_)
             | StateEvent::PointerSpeedChanged(_)
             | StateEvent::SidetoneChanged(_)
+            | StateEvent::MicrophoneChanged(_)
+            | StateEvent::EqualizerChanged(_)
+            | StateEvent::MicGainChanged(_)
+            | StateEvent::AutoSleepChanged(_)
+            | StateEvent::HeadsetTonesChanged(_)
+            | StateEvent::EcoModeChanged(_)
+            | StateEvent::LogiVoiceChanged(_)
+            | StateEvent::LogiVoiceEffectsChanged(_)
             | StateEvent::ForceSensingChanged(_)
             | StateEvent::DeviceRemovalFailed { .. }
             | StateEvent::StalePairingRemovalFailed { .. }

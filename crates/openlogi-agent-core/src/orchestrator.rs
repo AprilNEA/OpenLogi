@@ -29,10 +29,11 @@ use openlogi_core::device::{
 };
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 use openlogi_hid::{
-    BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
-    DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, GamingWanted, HidppOperation, HostOs, PointerSpeed, ReportRate,
-    ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError, commands_for_light_settings,
+    AutoSleep, BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
+    DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, Equalizer,
+    EqualizerKind, FnLockState, ForceSensingInfo, GamingWanted, HidppOperation, HostOs,
+    LogiVoiceEffect, MicGain, MicrophoneStatus, PointerSpeed, ReportRate, ReportRateInfo,
+    SidetoneLevel, SmartShiftStatus, WriteError, commands_for_light_settings,
     is_reserved_keyboard_control, key_display_for,
 };
 #[cfg(test)]
@@ -43,7 +44,7 @@ use tracing::{debug, info, warn};
 
 use crate::action_ring::ActionRingSessionSpec;
 use crate::capture_plan::{
-    CapturePublication, PlanDevice, SharedCapturePlans, buttons_unlike_focus,
+    CapturePublication, PlanDevice, SharedCapturePlans, buttons_unlike_focus, has_capture_controls,
     hidpp_side_gesture_maps_for, plan_for_device, shift_bindings_for,
 };
 use crate::flow::{FlowController, InventoryDevice};
@@ -200,6 +201,18 @@ pub struct SharedHandles {
     force_sensing_order: WriteOrder,
     /// Orders the GUI's sidetone writes per headset.
     sidetone_order: WriteOrder,
+    /// Orders the GUI's mute-LED writes per headset.
+    mute_led_order: WriteOrder,
+    mic_gain_order: WriteOrder,
+    auto_sleep_order: WriteOrder,
+    headset_tones_order: WriteOrder,
+    eco_mode_order: WriteOrder,
+    logi_voice_order: WriteOrder,
+    /// One order per LOGI VOICE effect, in [`LogiVoiceEffect::ALL`] order: a
+    /// newer switch of one effect supersedes only that effect's older switch.
+    logi_voice_effect_orders: [WriteOrder; LogiVoiceEffect::ALL.len()],
+    /// Orders the GUI's equalizer writes per headset.
+    equalizer_order: WriteOrder,
     /// Orders the GUI's backlight writes per keyboard.
     backlight_order: WriteOrder,
     /// Orders host renames per device.
@@ -465,6 +478,154 @@ impl SharedHandles {
                 &ticket,
                 |c| async move { openlogi_hid::set_sidetone_on(&c, level).await },
                 |c| async move { openlogi_hid::get_sidetone_on(&c).await },
+            )
+            .await
+    }
+
+    /// Switch the headset's mute LED at `route` and return the microphone
+    /// state it reads back. A write superseded before its turn reads the
+    /// headset instead.
+    pub async fn set_mute_led(
+        &self,
+        route: &DeviceRoute,
+        enabled: bool,
+    ) -> Result<MicrophoneStatus, WriteError> {
+        let ticket = self.mute_led_order.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteMuteLed,
+                &ticket,
+                |c| async move { openlogi_hid::set_mute_led_on(&c, enabled).await },
+                |c| async move { openlogi_hid::get_microphone_on(&c).await },
+            )
+            .await
+    }
+
+    /// Write `equalizer` to the headset at `route` and return the curve it
+    /// reads back. A write superseded before its turn reads the headset
+    /// instead.
+    pub async fn set_equalizer(
+        &self,
+        route: &DeviceRoute,
+        equalizer: Equalizer,
+    ) -> Result<Equalizer, WriteError> {
+        let ticket = self.equalizer_order.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteEqualizer,
+                &ticket,
+                |c| async move { openlogi_hid::set_equalizer_on(&c, EqualizerKind::Playback, &equalizer).await },
+                |c| async move { openlogi_hid::get_equalizer_on(&c, EqualizerKind::Playback).await },
+            )
+            .await
+    }
+
+    /// Write `gain` to the headset microphone at `route` and return the gain
+    /// it reads back. A write superseded before its turn reads the headset
+    /// instead.
+    pub async fn set_mic_gain(&self, route: &DeviceRoute, gain: i8) -> Result<MicGain, WriteError> {
+        let ticket = self.mic_gain_order.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteMicGain,
+                &ticket,
+                |c| async move { openlogi_hid::set_mic_gain_on(&c, gain).await },
+                |c| async move { openlogi_hid::get_mic_gain_on(&c).await },
+            )
+            .await
+    }
+
+    /// Write `timeout` to the headset at `route` and return the timeout it
+    /// reads back. A write superseded before its turn reads the headset
+    /// instead.
+    pub async fn set_auto_sleep(
+        &self,
+        route: &DeviceRoute,
+        timeout: AutoSleep,
+    ) -> Result<AutoSleep, WriteError> {
+        let ticket = self.auto_sleep_order.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteAutoSleep,
+                &ticket,
+                |c| async move { openlogi_hid::set_auto_sleep_on(&c, timeout).await },
+                |c| async move { openlogi_hid::get_auto_sleep_on(&c).await },
+            )
+            .await
+    }
+
+    /// Switch the status tones of the headset at `route` and return what it
+    /// reads back. A write superseded before its turn reads the headset
+    /// instead.
+    pub async fn set_headset_tones(
+        &self,
+        route: &DeviceRoute,
+        enabled: bool,
+    ) -> Result<bool, WriteError> {
+        let ticket = self.headset_tones_order.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteHeadsetTones,
+                &ticket,
+                |c| async move { openlogi_hid::set_headset_tones_on(&c, enabled).await },
+                |c| async move { openlogi_hid::get_headset_tones_on(&c).await },
+            )
+            .await
+    }
+
+    /// Switch eco mode in the headset at `route` and return the state it
+    /// accepted; the headset restarts after the switch. A write superseded
+    /// before its turn reads the headset instead.
+    pub async fn set_eco_mode(
+        &self,
+        route: &DeviceRoute,
+        enabled: bool,
+    ) -> Result<bool, WriteError> {
+        let ticket = self.eco_mode_order.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteEcoMode,
+                &ticket,
+                |c| async move { openlogi_hid::set_eco_mode_on(&c, enabled).await },
+                |c| async move { openlogi_hid::get_eco_mode_on(&c).await },
+            )
+            .await
+    }
+
+    /// Switch LOGI VOICE in the headset at `route` and return what it reads
+    /// back. A write superseded before its turn reads the headset instead.
+    pub async fn set_logi_voice(
+        &self,
+        route: &DeviceRoute,
+        enabled: bool,
+    ) -> Result<bool, WriteError> {
+        let ticket = self.logi_voice_order.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteLogiVoice,
+                &ticket,
+                |c| async move { openlogi_hid::set_logi_voice_on(&c, enabled).await },
+                |c| async move { openlogi_hid::get_logi_voice_on(&c).await },
+            )
+            .await
+    }
+
+    /// Switch one LOGI VOICE effect in the headset at `route` and return what
+    /// it reads back. A write superseded by a newer switch of the same effect
+    /// before its turn reads that effect instead.
+    pub async fn set_logi_voice_effect(
+        &self,
+        route: &DeviceRoute,
+        effect: LogiVoiceEffect,
+        enabled: bool,
+    ) -> Result<bool, WriteError> {
+        let ticket = self.logi_voice_effect_orders[effect.slot()].request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteLogiVoiceEffect,
+                &ticket,
+                |c| async move { openlogi_hid::set_logi_voice_effect_on(&c, effect, enabled).await },
+                |c| async move { openlogi_hid::get_logi_voice_effect_on(&c, effect).await },
             )
             .await
     }
@@ -875,6 +1036,10 @@ impl Orchestrator {
     /// for replay and alternate backends; every backend-dependent shared handle
     /// is derived from `hardware`.
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one field per shared handle, each built where it is declared"
+    )]
     pub fn with_hardware(
         config: Config,
         observable: Arc<ObservableState>,
@@ -924,6 +1089,14 @@ impl Orchestrator {
             pointer_speeds: Arc::default(),
             force_sensing_order: WriteOrder::default(),
             sidetone_order: WriteOrder::default(),
+            mute_led_order: WriteOrder::default(),
+            mic_gain_order: WriteOrder::default(),
+            auto_sleep_order: WriteOrder::default(),
+            headset_tones_order: WriteOrder::default(),
+            eco_mode_order: WriteOrder::default(),
+            logi_voice_order: WriteOrder::default(),
+            logi_voice_effect_orders: Default::default(),
+            equalizer_order: WriteOrder::default(),
             backlight_order: WriteOrder::default(),
             host_name_order: WriteOrder::default(),
             host_switch_order: WriteOrder::default(),
@@ -1549,6 +1722,14 @@ impl Orchestrator {
                 .entry(physical_key.clone())
                 .or_insert_with(|| route.clone());
             if !self.config.device_enabled(&dev.config_key) {
+                continue;
+            }
+            // Measured capabilities with nothing to capture: a headset with
+            // only audio and lighting. Unknown capabilities keep the plan.
+            if dev
+                .capabilities
+                .is_some_and(|capabilities| !has_capture_controls(&capabilities))
+            {
                 continue;
             }
             let rearm_generation = self

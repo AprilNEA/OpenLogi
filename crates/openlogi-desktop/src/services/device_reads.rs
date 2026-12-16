@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use gpui::{Context, Subscription};
 use openlogi_core::hid::{
-    BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
-    WriteError,
+    AutoSleep, BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts,
+    Equalizer, FnLockState, ForceSensingInfo, LogiVoiceEffects, MicGain, MicrophoneStatus,
+    OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use swr_core::{
     MaybeSend, MaybeSync, QueryHandle, QueryOptions, QueryState, Retry, RetryPolicy, Runtime,
@@ -20,13 +20,16 @@ use swr_gpui::Query;
 use tokio::sync::mpsc;
 
 use super::ipc::{
-    Command, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
-    ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
+    Command, ReadAutoSleep, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadEcoMode,
+    ReadEqualizer, ReadFnLock, ReadForceSensing, ReadHeadsetTones, ReadLogiVoice,
+    ReadLogiVoiceEffects, ReadMicGain, ReadMicrophone, ReadOnboard, ReadPointerSpeed,
+    ReadReportRate, ReadSidetone, ReadSmartShift,
 };
 use crate::state::{
-    AppState, BacklightLoad, DeviceKey, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
-    HostRenameRefusal, Load, OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad,
-    SmartShiftLoad, StateEvent,
+    AppState, AutoSleepLoad, BacklightLoad, DeviceKey, DpiLoad, EasySwitchLoad, EcoModeLoad,
+    EqualizerLoad, FnLockLoad, ForceSensingLoad, HeadsetTonesLoad, HostRenameRefusal, Load,
+    LogiVoiceEffectsLoad, LogiVoiceLoad, MicGainLoad, MicrophoneLoad, OnboardLoad,
+    PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad, StateEvent,
 };
 
 const ROOT: &str = "device-read";
@@ -36,10 +39,23 @@ const FN_LOCK: &str = "fn-lock";
 const REPORT_RATE: &str = "report-rate";
 const POINTER_SPEED: &str = "pointer-speed";
 const SIDETONE: &str = "sidetone";
+const MICROPHONE: &str = "microphone";
+const EQUALIZER: &str = "equalizer";
+const MIC_GAIN: &str = "mic_gain";
+const AUTO_SLEEP: &str = "auto_sleep";
+const HEADSET_TONES: &str = "headset_tones";
+const ECO_MODE: &str = "eco_mode";
+const LOGI_VOICE: &str = "logi_voice";
+const LOGI_VOICE_EFFECTS: &str = "logi_voice_effects";
 const FORCE_SENSING: &str = "force-sensing";
 const BACKLIGHT: &str = "backlight";
 const EASY_SWITCH: &str = "easy-switch";
 const ONBOARD: &str = "onboard";
+
+/// How often the selected headset's microphone is read again. Its mute
+/// button changes the state without the GUI asking, and the agent does not
+/// forward the headset's notice of it.
+const MICROPHONE_REFRESH: Duration = Duration::from_secs(3);
 
 /// Preserve the old budget: one initial attempt and two retries.
 const READ_RETRY_POLICY: RetryPolicy = RetryPolicy {
@@ -77,6 +93,14 @@ pub(crate) struct DeviceReads {
     report_rate: BTreeMap<DeviceKey, DeviceRead<ReportRateInfo>>,
     pointer_speed: BTreeMap<DeviceKey, DeviceRead<PointerSpeed>>,
     sidetone: BTreeMap<DeviceKey, DeviceRead<SidetoneLevel>>,
+    microphone: BTreeMap<DeviceKey, DeviceRead<MicrophoneStatus>>,
+    equalizer: BTreeMap<DeviceKey, DeviceRead<Equalizer>>,
+    mic_gain: BTreeMap<DeviceKey, DeviceRead<MicGain>>,
+    auto_sleep: BTreeMap<DeviceKey, DeviceRead<AutoSleep>>,
+    headset_tones: BTreeMap<DeviceKey, DeviceRead<bool>>,
+    eco_mode: BTreeMap<DeviceKey, DeviceRead<bool>>,
+    logi_voice: BTreeMap<DeviceKey, DeviceRead<bool>>,
+    logi_voice_effects: BTreeMap<DeviceKey, DeviceRead<LogiVoiceEffects>>,
     force_sensing: BTreeMap<DeviceKey, DeviceRead<ForceSensingInfo>>,
     backlight: BTreeMap<DeviceKey, DeviceRead<BacklightState>>,
     /// The backlight changes sent per keyboard, for the read on the route
@@ -839,6 +863,872 @@ impl DeviceReads {
         self.sidetone.get(key).map(|read| &read.load)
     }
 
+    /// Start the microphone query unless the same headset route is already
+    /// subscribed. It reads again every [`MICROPHONE_REFRESH`] while
+    /// subscribed, so a press of the headset's mute button shows. A mute-LED
+    /// write answers through [`Self::set_microphone_ready`].
+    pub(crate) fn ensure_microphone(
+        &mut self,
+        key: DeviceKey,
+        route: DeviceRoute,
+        commands: mpsc::UnboundedSender<Command>,
+        cx: &mut Context<AppState>,
+    ) {
+        if self
+            .microphone
+            .get(&key)
+            .is_some_and(|read| read.route == route)
+        {
+            return;
+        }
+        self.remove_microphone(&key);
+        let Some((client, runtime)) = self.cache() else {
+            return;
+        };
+        let flight = self.take_flight();
+        let fetch_route = route.clone();
+        let fetcher = Retry::new(
+            runtime,
+            move |_| {
+                let commands = commands.clone();
+                let route = fetch_route.clone();
+                read_ipc(
+                    move |reply| ReadMicrophone { route, reply }.into(),
+                    commands,
+                )
+            },
+            READ_RETRY_POLICY,
+        )
+        .retry_if(|error| !unsupported_error_is_permanent(error));
+        let handle = client.subscribe(
+            query_key(MICROPHONE, &key),
+            fetcher,
+            QueryOptions {
+                refresh_interval: Some(MICROPHONE_REFRESH),
+                ..QueryOptions::immutable()
+            },
+        );
+        read_through(&client, MICROPHONE, &key, &handle);
+        let query = Query::new(&client, handle, cx);
+        let load = project_load(query.read(cx), unsupported_error_is_permanent);
+        let observed_key = key.clone();
+        let observer = cx.observe(query.state(), move |state, query_state, cx| {
+            let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
+            if state
+                .device_reads_mut()
+                .update_microphone(&observed_key, flight, load)
+            {
+                cx.emit(StateEvent::MicrophoneChanged(observed_key.clone()));
+            }
+        });
+        self.microphone.insert(
+            key,
+            DeviceRead {
+                route,
+                flight,
+                load,
+                query,
+                _observer: observer,
+            },
+        );
+    }
+
+    /// Show `status` as `key`'s microphone reading now: the LED the GUI just
+    /// asked for, then what the headset read back.
+    pub(crate) fn set_microphone_ready(&mut self, key: &DeviceKey, status: MicrophoneStatus) {
+        let value = Arc::new(status);
+        if let Some(client) = &self.client {
+            client.set::<_, Cached<MicrophoneStatus>, WriteError>(
+                query_key(MICROPHONE, key),
+                Some(value.clone()),
+            );
+        }
+        if let Some(read) = self.microphone.get_mut(key) {
+            read.load = Load::Ready(value);
+        }
+    }
+
+    /// Start the equalizer query unless the same headset route is already
+    /// subscribed. A write answers through [`Self::set_equalizer_ready`], or
+    /// [`Self::refresh_equalizer`] when the headset refused it.
+    pub(crate) fn ensure_equalizer(
+        &mut self,
+        key: DeviceKey,
+        route: DeviceRoute,
+        commands: mpsc::UnboundedSender<Command>,
+        cx: &mut Context<AppState>,
+    ) {
+        if self
+            .equalizer
+            .get(&key)
+            .is_some_and(|read| read.route == route)
+        {
+            return;
+        }
+        self.remove_equalizer(&key);
+        let Some((client, runtime)) = self.cache() else {
+            return;
+        };
+        let flight = self.take_flight();
+        let fetch_route = route.clone();
+        let fetcher = Retry::new(
+            runtime,
+            move |_| {
+                let commands = commands.clone();
+                let route = fetch_route.clone();
+                read_ipc(move |reply| ReadEqualizer { route, reply }.into(), commands)
+            },
+            READ_RETRY_POLICY,
+        )
+        .retry_if(|error| !unsupported_error_is_permanent(error));
+        let handle = client.subscribe(
+            query_key(EQUALIZER, &key),
+            fetcher,
+            QueryOptions::immutable(),
+        );
+        read_through(&client, EQUALIZER, &key, &handle);
+        let query = Query::new(&client, handle, cx);
+        let load = project_load(query.read(cx), unsupported_error_is_permanent);
+        let observed_key = key.clone();
+        let observer = cx.observe(query.state(), move |state, query_state, cx| {
+            let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
+            if state
+                .device_reads_mut()
+                .update_equalizer(&observed_key, flight, load)
+            {
+                cx.emit(StateEvent::EqualizerChanged(observed_key.clone()));
+            }
+        });
+        self.equalizer.insert(
+            key,
+            DeviceRead {
+                route,
+                flight,
+                load,
+                query,
+                _observer: observer,
+            },
+        );
+    }
+
+    /// Show `equalizer` as `key`'s equalizer reading now: the curve the GUI
+    /// just asked for, then what the headset read back.
+    pub(crate) fn set_equalizer_ready(&mut self, key: &DeviceKey, equalizer: Equalizer) {
+        let value = Arc::new(equalizer);
+        if let Some(client) = &self.client {
+            client.set::<_, Cached<Equalizer>, WriteError>(
+                query_key(EQUALIZER, key),
+                Some(value.clone()),
+            );
+        }
+        if let Some(read) = self.equalizer.get_mut(key) {
+            read.load = Load::Ready(value);
+        }
+    }
+
+    /// Re-read `key`'s equalizer, keeping the last value on screen while it
+    /// answers.
+    pub(crate) fn refresh_equalizer(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.equalizer.get_mut(key) {
+            read.query.revalidate();
+        }
+    }
+
+    /// Retry an exhausted equalizer query.
+    pub(crate) fn retry_equalizer(&mut self, key: &DeviceKey) {
+        let Some(read) = self.equalizer.get_mut(key) else {
+            return;
+        };
+        if !matches!(read.load, Load::Ready(_)) {
+            read.load = Load::Loading;
+        }
+        read.query.revalidate();
+    }
+
+    /// `key`'s equalizer load, or `None` while nothing has subscribed to it.
+    #[must_use]
+    pub(crate) fn equalizer_load(&self, key: &DeviceKey) -> Option<&EqualizerLoad> {
+        self.equalizer.get(key).map(|read| &read.load)
+    }
+
+    /// Start the microphone-gain query unless the same headset route is already
+    /// subscribed. A write answers through [`Self::set_mic_gain_ready`], or
+    /// [`Self::refresh_mic_gain`] when the headset refused it.
+    pub(crate) fn ensure_mic_gain(
+        &mut self,
+        key: DeviceKey,
+        route: DeviceRoute,
+        commands: mpsc::UnboundedSender<Command>,
+        cx: &mut Context<AppState>,
+    ) {
+        if self
+            .mic_gain
+            .get(&key)
+            .is_some_and(|read| read.route == route)
+        {
+            return;
+        }
+        self.remove_mic_gain(&key);
+        let Some((client, runtime)) = self.cache() else {
+            return;
+        };
+        let flight = self.take_flight();
+        let fetch_route = route.clone();
+        let fetcher = Retry::new(
+            runtime,
+            move |_| {
+                let commands = commands.clone();
+                let route = fetch_route.clone();
+                read_ipc(move |reply| ReadMicGain { route, reply }.into(), commands)
+            },
+            READ_RETRY_POLICY,
+        )
+        .retry_if(|error| !unsupported_error_is_permanent(error));
+        let handle = client.subscribe(
+            query_key(MIC_GAIN, &key),
+            fetcher,
+            QueryOptions::immutable(),
+        );
+        read_through(&client, MIC_GAIN, &key, &handle);
+        let query = Query::new(&client, handle, cx);
+        let load = project_load(query.read(cx), unsupported_error_is_permanent);
+        let observed_key = key.clone();
+        let observer = cx.observe(query.state(), move |state, query_state, cx| {
+            let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
+            if state
+                .device_reads_mut()
+                .update_mic_gain(&observed_key, flight, load)
+            {
+                cx.emit(StateEvent::MicGainChanged(observed_key.clone()));
+            }
+        });
+        self.mic_gain.insert(
+            key,
+            DeviceRead {
+                route,
+                flight,
+                load,
+                query,
+                _observer: observer,
+            },
+        );
+    }
+
+    /// Show `mic_gain` as `key`'s microphone-gain reading now: the gain the
+    /// GUI just asked for, then what the headset read back.
+    pub(crate) fn set_mic_gain_ready(&mut self, key: &DeviceKey, mic_gain: MicGain) {
+        let value = Arc::new(mic_gain);
+        if let Some(client) = &self.client {
+            client.set::<_, Cached<MicGain>, WriteError>(
+                query_key(MIC_GAIN, key),
+                Some(value.clone()),
+            );
+        }
+        if let Some(read) = self.mic_gain.get_mut(key) {
+            read.load = Load::Ready(value);
+        }
+    }
+
+    /// Re-read `key`'s microphone gain, keeping the last value on screen while it
+    /// answers.
+    pub(crate) fn refresh_mic_gain(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.mic_gain.get_mut(key) {
+            read.query.revalidate();
+        }
+    }
+
+    /// Retry an exhausted microphone-gain query.
+    pub(crate) fn retry_mic_gain(&mut self, key: &DeviceKey) {
+        let Some(read) = self.mic_gain.get_mut(key) else {
+            return;
+        };
+        if !matches!(read.load, Load::Ready(_)) {
+            read.load = Load::Loading;
+        }
+        read.query.revalidate();
+    }
+
+    /// `key`'s microphone gain load, or `None` while nothing has subscribed to it.
+    #[must_use]
+    pub(crate) fn mic_gain_load(&self, key: &DeviceKey) -> Option<&MicGainLoad> {
+        self.mic_gain.get(key).map(|read| &read.load)
+    }
+
+    /// Start the auto-sleep query unless the same headset route is already
+    /// subscribed. A write answers through [`Self::set_auto_sleep_ready`], or
+    /// [`Self::refresh_auto_sleep`] when the headset refused it.
+    pub(crate) fn ensure_auto_sleep(
+        &mut self,
+        key: DeviceKey,
+        route: DeviceRoute,
+        commands: mpsc::UnboundedSender<Command>,
+        cx: &mut Context<AppState>,
+    ) {
+        if self
+            .auto_sleep
+            .get(&key)
+            .is_some_and(|read| read.route == route)
+        {
+            return;
+        }
+        self.remove_auto_sleep(&key);
+        let Some((client, runtime)) = self.cache() else {
+            return;
+        };
+        let flight = self.take_flight();
+        let fetch_route = route.clone();
+        let fetcher = Retry::new(
+            runtime,
+            move |_| {
+                let commands = commands.clone();
+                let route = fetch_route.clone();
+                read_ipc(move |reply| ReadAutoSleep { route, reply }.into(), commands)
+            },
+            READ_RETRY_POLICY,
+        )
+        .retry_if(|error| !unsupported_error_is_permanent(error));
+        let handle = client.subscribe(
+            query_key(AUTO_SLEEP, &key),
+            fetcher,
+            QueryOptions::immutable(),
+        );
+        read_through(&client, AUTO_SLEEP, &key, &handle);
+        let query = Query::new(&client, handle, cx);
+        let load = project_load(query.read(cx), unsupported_error_is_permanent);
+        let observed_key = key.clone();
+        let observer = cx.observe(query.state(), move |state, query_state, cx| {
+            let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
+            if state
+                .device_reads_mut()
+                .update_auto_sleep(&observed_key, flight, load)
+            {
+                cx.emit(StateEvent::AutoSleepChanged(observed_key.clone()));
+            }
+        });
+        self.auto_sleep.insert(
+            key,
+            DeviceRead {
+                route,
+                flight,
+                load,
+                query,
+                _observer: observer,
+            },
+        );
+    }
+
+    /// Show `auto_sleep` as `key`'s auto-sleep reading now: the timeout the
+    /// GUI just asked for, then what the headset read back.
+    pub(crate) fn set_auto_sleep_ready(&mut self, key: &DeviceKey, auto_sleep: AutoSleep) {
+        let value = Arc::new(auto_sleep);
+        if let Some(client) = &self.client {
+            client.set::<_, Cached<AutoSleep>, WriteError>(
+                query_key(AUTO_SLEEP, key),
+                Some(value.clone()),
+            );
+        }
+        if let Some(read) = self.auto_sleep.get_mut(key) {
+            read.load = Load::Ready(value);
+        }
+    }
+
+    /// Re-read `key`'s auto-sleep timeout, keeping the last value on screen while it
+    /// answers.
+    pub(crate) fn refresh_auto_sleep(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.auto_sleep.get_mut(key) {
+            read.query.revalidate();
+        }
+    }
+
+    /// Retry an exhausted auto-sleep query.
+    pub(crate) fn retry_auto_sleep(&mut self, key: &DeviceKey) {
+        let Some(read) = self.auto_sleep.get_mut(key) else {
+            return;
+        };
+        if !matches!(read.load, Load::Ready(_)) {
+            read.load = Load::Loading;
+        }
+        read.query.revalidate();
+    }
+
+    /// `key`'s auto-sleep timeout load, or `None` while nothing has subscribed to it.
+    #[must_use]
+    pub(crate) fn auto_sleep_load(&self, key: &DeviceKey) -> Option<&AutoSleepLoad> {
+        self.auto_sleep.get(key).map(|read| &read.load)
+    }
+
+    /// Start the headset-tones query unless the same headset route is already
+    /// subscribed. A write answers through [`Self::set_headset_tones_ready`], or
+    /// [`Self::refresh_headset_tones`] when the headset refused it.
+    pub(crate) fn ensure_headset_tones(
+        &mut self,
+        key: DeviceKey,
+        route: DeviceRoute,
+        commands: mpsc::UnboundedSender<Command>,
+        cx: &mut Context<AppState>,
+    ) {
+        if self
+            .headset_tones
+            .get(&key)
+            .is_some_and(|read| read.route == route)
+        {
+            return;
+        }
+        self.remove_headset_tones(&key);
+        let Some((client, runtime)) = self.cache() else {
+            return;
+        };
+        let flight = self.take_flight();
+        let fetch_route = route.clone();
+        let fetcher = Retry::new(
+            runtime,
+            move |_| {
+                let commands = commands.clone();
+                let route = fetch_route.clone();
+                read_ipc(
+                    move |reply| ReadHeadsetTones { route, reply }.into(),
+                    commands,
+                )
+            },
+            READ_RETRY_POLICY,
+        )
+        .retry_if(|error| !unsupported_error_is_permanent(error));
+        let handle = client.subscribe(
+            query_key(HEADSET_TONES, &key),
+            fetcher,
+            QueryOptions::immutable(),
+        );
+        read_through(&client, HEADSET_TONES, &key, &handle);
+        let query = Query::new(&client, handle, cx);
+        let load = project_load(query.read(cx), unsupported_error_is_permanent);
+        let observed_key = key.clone();
+        let observer = cx.observe(query.state(), move |state, query_state, cx| {
+            let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
+            if state
+                .device_reads_mut()
+                .update_headset_tones(&observed_key, flight, load)
+            {
+                cx.emit(StateEvent::HeadsetTonesChanged(observed_key.clone()));
+            }
+        });
+        self.headset_tones.insert(
+            key,
+            DeviceRead {
+                route,
+                flight,
+                load,
+                query,
+                _observer: observer,
+            },
+        );
+    }
+
+    /// Show `headset_tones` as `key`'s tones reading now: the switch the GUI
+    /// just flipped, then what the headset read back.
+    pub(crate) fn set_headset_tones_ready(&mut self, key: &DeviceKey, headset_tones: bool) {
+        let value = Arc::new(headset_tones);
+        if let Some(client) = &self.client {
+            client.set::<_, Cached<bool>, WriteError>(
+                query_key(HEADSET_TONES, key),
+                Some(value.clone()),
+            );
+        }
+        if let Some(read) = self.headset_tones.get_mut(key) {
+            read.load = Load::Ready(value);
+        }
+    }
+
+    /// Re-read `key`'s tones, keeping the last value on screen while it
+    /// answers.
+    pub(crate) fn refresh_headset_tones(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.headset_tones.get_mut(key) {
+            read.query.revalidate();
+        }
+    }
+
+    /// Retry an exhausted headset-tones query.
+    pub(crate) fn retry_headset_tones(&mut self, key: &DeviceKey) {
+        let Some(read) = self.headset_tones.get_mut(key) else {
+            return;
+        };
+        if !matches!(read.load, Load::Ready(_)) {
+            read.load = Load::Loading;
+        }
+        read.query.revalidate();
+    }
+
+    /// `key`'s tones load, or `None` while nothing has subscribed to it.
+    #[must_use]
+    pub(crate) fn headset_tones_load(&self, key: &DeviceKey) -> Option<&HeadsetTonesLoad> {
+        self.headset_tones.get(key).map(|read| &read.load)
+    }
+
+    /// Start the eco-mode query unless the same headset route is already
+    /// subscribed. A write answers through [`Self::set_eco_mode_ready`], or
+    /// [`Self::refresh_eco_mode`] when the headset refused it.
+    pub(crate) fn ensure_eco_mode(
+        &mut self,
+        key: DeviceKey,
+        route: DeviceRoute,
+        commands: mpsc::UnboundedSender<Command>,
+        cx: &mut Context<AppState>,
+    ) {
+        if self
+            .eco_mode
+            .get(&key)
+            .is_some_and(|read| read.route == route)
+        {
+            return;
+        }
+        self.remove_eco_mode(&key);
+        let Some((client, runtime)) = self.cache() else {
+            return;
+        };
+        let flight = self.take_flight();
+        let fetch_route = route.clone();
+        let fetcher = Retry::new(
+            runtime,
+            move |_| {
+                let commands = commands.clone();
+                let route = fetch_route.clone();
+                read_ipc(move |reply| ReadEcoMode { route, reply }.into(), commands)
+            },
+            READ_RETRY_POLICY,
+        )
+        .retry_if(|error| !unsupported_error_is_permanent(error));
+        let handle = client.subscribe(
+            query_key(ECO_MODE, &key),
+            fetcher,
+            QueryOptions::immutable(),
+        );
+        read_through(&client, ECO_MODE, &key, &handle);
+        let query = Query::new(&client, handle, cx);
+        let load = project_load(query.read(cx), unsupported_error_is_permanent);
+        let observed_key = key.clone();
+        let observer = cx.observe(query.state(), move |state, query_state, cx| {
+            let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
+            if state
+                .device_reads_mut()
+                .update_eco_mode(&observed_key, flight, load)
+            {
+                cx.emit(StateEvent::EcoModeChanged(observed_key.clone()));
+            }
+        });
+        self.eco_mode.insert(
+            key,
+            DeviceRead {
+                route,
+                flight,
+                load,
+                query,
+                _observer: observer,
+            },
+        );
+    }
+
+    /// Show `eco_mode` as `key`'s eco mode reading now: the switch the GUI
+    /// just flipped, as the headset accepted it, then what the headset read back.
+    pub(crate) fn set_eco_mode_ready(&mut self, key: &DeviceKey, eco_mode: bool) {
+        let value = Arc::new(eco_mode);
+        if let Some(client) = &self.client {
+            client
+                .set::<_, Cached<bool>, WriteError>(query_key(ECO_MODE, key), Some(value.clone()));
+        }
+        if let Some(read) = self.eco_mode.get_mut(key) {
+            read.load = Load::Ready(value);
+        }
+    }
+
+    /// Re-read `key`'s eco mode, keeping the last value on screen while it
+    /// answers.
+    pub(crate) fn refresh_eco_mode(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.eco_mode.get_mut(key) {
+            read.query.revalidate();
+        }
+    }
+
+    /// Retry an exhausted eco-mode query.
+    pub(crate) fn retry_eco_mode(&mut self, key: &DeviceKey) {
+        let Some(read) = self.eco_mode.get_mut(key) else {
+            return;
+        };
+        if !matches!(read.load, Load::Ready(_)) {
+            read.load = Load::Loading;
+        }
+        read.query.revalidate();
+    }
+
+    /// `key`'s eco mode load, or `None` while nothing has subscribed to it.
+    #[must_use]
+    pub(crate) fn eco_mode_load(&self, key: &DeviceKey) -> Option<&EcoModeLoad> {
+        self.eco_mode.get(key).map(|read| &read.load)
+    }
+
+    /// Start the logi-voice query unless the same headset route is already
+    /// subscribed. A write answers through [`Self::set_logi_voice_ready`], or
+    /// [`Self::refresh_logi_voice`] when the headset refused it.
+    pub(crate) fn ensure_logi_voice(
+        &mut self,
+        key: DeviceKey,
+        route: DeviceRoute,
+        commands: mpsc::UnboundedSender<Command>,
+        cx: &mut Context<AppState>,
+    ) {
+        if self
+            .logi_voice
+            .get(&key)
+            .is_some_and(|read| read.route == route)
+        {
+            return;
+        }
+        self.remove_logi_voice(&key);
+        let Some((client, runtime)) = self.cache() else {
+            return;
+        };
+        let flight = self.take_flight();
+        let fetch_route = route.clone();
+        let fetcher = Retry::new(
+            runtime,
+            move |_| {
+                let commands = commands.clone();
+                let route = fetch_route.clone();
+                read_ipc(move |reply| ReadLogiVoice { route, reply }.into(), commands)
+            },
+            READ_RETRY_POLICY,
+        )
+        .retry_if(|error| !unsupported_error_is_permanent(error));
+        let handle = client.subscribe(
+            query_key(LOGI_VOICE, &key),
+            fetcher,
+            QueryOptions::immutable(),
+        );
+        read_through(&client, LOGI_VOICE, &key, &handle);
+        let query = Query::new(&client, handle, cx);
+        let load = project_load(query.read(cx), unsupported_error_is_permanent);
+        let observed_key = key.clone();
+        let observer = cx.observe(query.state(), move |state, query_state, cx| {
+            let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
+            if state
+                .device_reads_mut()
+                .update_logi_voice(&observed_key, flight, load)
+            {
+                cx.emit(StateEvent::LogiVoiceChanged(observed_key.clone()));
+            }
+        });
+        self.logi_voice.insert(
+            key,
+            DeviceRead {
+                route,
+                flight,
+                load,
+                query,
+                _observer: observer,
+            },
+        );
+    }
+
+    /// Show `logi_voice` as `key`'s LOGI VOICE reading now: the switch the GUI
+    /// just flipped, then what the headset read back.
+    pub(crate) fn set_logi_voice_ready(&mut self, key: &DeviceKey, logi_voice: bool) {
+        let value = Arc::new(logi_voice);
+        if let Some(client) = &self.client {
+            client.set::<_, Cached<bool>, WriteError>(
+                query_key(LOGI_VOICE, key),
+                Some(value.clone()),
+            );
+        }
+        if let Some(read) = self.logi_voice.get_mut(key) {
+            read.load = Load::Ready(value);
+        }
+    }
+
+    /// Re-read `key`'s LOGI VOICE, keeping the last value on screen while it
+    /// answers.
+    pub(crate) fn refresh_logi_voice(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.logi_voice.get_mut(key) {
+            read.query.revalidate();
+        }
+    }
+
+    /// Retry an exhausted logi-voice query.
+    pub(crate) fn retry_logi_voice(&mut self, key: &DeviceKey) {
+        let Some(read) = self.logi_voice.get_mut(key) else {
+            return;
+        };
+        if !matches!(read.load, Load::Ready(_)) {
+            read.load = Load::Loading;
+        }
+        read.query.revalidate();
+    }
+
+    /// `key`'s LOGI VOICE load, or `None` while nothing has subscribed to it.
+    #[must_use]
+    pub(crate) fn logi_voice_load(&self, key: &DeviceKey) -> Option<&LogiVoiceLoad> {
+        self.logi_voice.get(key).map(|read| &read.load)
+    }
+
+    /// Start the LOGI VOICE effects query unless the same headset route is already
+    /// subscribed. A write answers through [`Self::set_logi_voice_effects_ready`], or
+    /// [`Self::refresh_logi_voice_effects`] when the headset refused it.
+    pub(crate) fn ensure_logi_voice_effects(
+        &mut self,
+        key: DeviceKey,
+        route: DeviceRoute,
+        commands: mpsc::UnboundedSender<Command>,
+        cx: &mut Context<AppState>,
+    ) {
+        if self
+            .logi_voice_effects
+            .get(&key)
+            .is_some_and(|read| read.route == route)
+        {
+            return;
+        }
+        self.remove_logi_voice_effects(&key);
+        let Some((client, runtime)) = self.cache() else {
+            return;
+        };
+        let flight = self.take_flight();
+        let fetch_route = route.clone();
+        let fetcher = Retry::new(
+            runtime,
+            move |_| {
+                let commands = commands.clone();
+                let route = fetch_route.clone();
+                read_ipc(
+                    move |reply| ReadLogiVoiceEffects { route, reply }.into(),
+                    commands,
+                )
+            },
+            READ_RETRY_POLICY,
+        )
+        .retry_if(|error| !unsupported_error_is_permanent(error));
+        let handle = client.subscribe(
+            query_key(LOGI_VOICE_EFFECTS, &key),
+            fetcher,
+            QueryOptions::immutable(),
+        );
+        read_through(&client, LOGI_VOICE_EFFECTS, &key, &handle);
+        let query = Query::new(&client, handle, cx);
+        let load = project_load(query.read(cx), unsupported_error_is_permanent);
+        let observed_key = key.clone();
+        let observer = cx.observe(query.state(), move |state, query_state, cx| {
+            let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
+            if state
+                .device_reads_mut()
+                .update_logi_voice_effects(&observed_key, flight, load)
+            {
+                cx.emit(StateEvent::LogiVoiceEffectsChanged(observed_key.clone()));
+            }
+        });
+        self.logi_voice_effects.insert(
+            key,
+            DeviceRead {
+                route,
+                flight,
+                load,
+                query,
+                _observer: observer,
+            },
+        );
+    }
+
+    /// Show `logi_voice_effects` as `key`'s LOGI VOICE effects reading now:
+    /// the switch the GUI just flipped, then what the headset read back.
+    pub(crate) fn set_logi_voice_effects_ready(
+        &mut self,
+        key: &DeviceKey,
+        logi_voice_effects: LogiVoiceEffects,
+    ) {
+        let value = Arc::new(logi_voice_effects);
+        if let Some(client) = &self.client {
+            client.set::<_, Cached<LogiVoiceEffects>, WriteError>(
+                query_key(LOGI_VOICE_EFFECTS, key),
+                Some(value.clone()),
+            );
+        }
+        if let Some(read) = self.logi_voice_effects.get_mut(key) {
+            read.load = Load::Ready(value);
+        }
+    }
+
+    /// Re-read `key`'s LOGI VOICE effects, keeping the last values on screen
+    /// while it answers.
+    pub(crate) fn refresh_logi_voice_effects(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.logi_voice_effects.get_mut(key) {
+            read.query.revalidate();
+        }
+    }
+
+    /// Retry an exhausted LOGI VOICE effects query.
+    pub(crate) fn retry_logi_voice_effects(&mut self, key: &DeviceKey) {
+        let Some(read) = self.logi_voice_effects.get_mut(key) else {
+            return;
+        };
+        if !matches!(read.load, Load::Ready(_)) {
+            read.load = Load::Loading;
+        }
+        read.query.revalidate();
+    }
+
+    /// `key`'s LOGI VOICE effects load, or `None` while nothing has subscribed to it.
+    #[must_use]
+    pub(crate) fn logi_voice_effects_load(&self, key: &DeviceKey) -> Option<&LogiVoiceEffectsLoad> {
+        self.logi_voice_effects.get(key).map(|read| &read.load)
+    }
+
+    /// Re-read what `key`'s headset stores of its microphone gain,
+    /// auto-sleep timeout, tones, eco mode, LOGI VOICE and its effects,
+    /// keeping the last values on screen. An eco-mode switch is confirmed here: the headset restarts
+    /// after it, so its state is read once the headset is back.
+    pub(crate) fn refresh_headset_settings(&mut self, key: &DeviceKey) {
+        self.refresh_mic_gain(key);
+        self.refresh_auto_sleep(key);
+        self.refresh_headset_tones(key);
+        self.refresh_eco_mode(key);
+        self.refresh_logi_voice(key);
+        self.refresh_logi_voice_effects(key);
+    }
+
+    /// Drop every microphone query but `keep`'s, so only the headset on
+    /// screen, while it is online, is read every [`MICROPHONE_REFRESH`].
+    pub(crate) fn retain_microphone(&mut self, keep: Option<&DeviceKey>) {
+        let dropped: Vec<_> = self
+            .microphone
+            .keys()
+            .filter(|key| Some(*key) != keep)
+            .cloned()
+            .collect();
+        for key in dropped {
+            self.remove_microphone(&key);
+        }
+    }
+
+    /// Re-read `key`'s microphone, keeping the last value on screen while it
+    /// answers.
+    pub(crate) fn refresh_microphone(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.microphone.get_mut(key) {
+            read.query.revalidate();
+        }
+    }
+
+    /// Retry an exhausted microphone query.
+    pub(crate) fn retry_microphone(&mut self, key: &DeviceKey) {
+        let Some(read) = self.microphone.get_mut(key) else {
+            return;
+        };
+        if !matches!(read.load, Load::Ready(_)) {
+            read.load = Load::Loading;
+        }
+        read.query.revalidate();
+    }
+
+    /// `key`'s microphone load, or `None` while nothing has subscribed to it.
+    #[must_use]
+    pub(crate) fn microphone_load(&self, key: &DeviceKey) -> Option<&MicrophoneLoad> {
+        self.microphone.get(key).map(|read| &read.load)
+    }
+
     /// Start the press-force query unless the same device route is already
     /// subscribed. A write answers through [`Self::set_force_sensing_ready`],
     /// or [`Self::refresh_force_sensing`] when the device refused it.
@@ -1439,6 +2329,14 @@ impl DeviceReads {
         self.remove_report_rate(key);
         self.remove_pointer_speed(key);
         self.remove_sidetone(key);
+        self.remove_microphone(key);
+        self.remove_equalizer(key);
+        self.remove_mic_gain(key);
+        self.remove_auto_sleep(key);
+        self.remove_headset_tones(key);
+        self.remove_eco_mode(key);
+        self.remove_logi_voice(key);
+        self.remove_logi_voice_effects(key);
         self.remove_force_sensing(key);
         self.remove_backlight(key);
         self.remove_easy_switch(key);
@@ -1494,6 +2392,62 @@ impl DeviceReads {
         }
     }
 
+    fn remove_microphone(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.microphone.remove(key) {
+            drop(read);
+            self.clear::<MicrophoneStatus>(MICROPHONE, key);
+        }
+    }
+
+    fn remove_equalizer(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.equalizer.remove(key) {
+            drop(read);
+            self.clear::<Equalizer>(EQUALIZER, key);
+        }
+    }
+
+    fn remove_mic_gain(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.mic_gain.remove(key) {
+            drop(read);
+            self.clear::<MicGain>(MIC_GAIN, key);
+        }
+    }
+
+    fn remove_auto_sleep(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.auto_sleep.remove(key) {
+            drop(read);
+            self.clear::<AutoSleep>(AUTO_SLEEP, key);
+        }
+    }
+
+    fn remove_headset_tones(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.headset_tones.remove(key) {
+            drop(read);
+            self.clear::<bool>(HEADSET_TONES, key);
+        }
+    }
+
+    fn remove_eco_mode(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.eco_mode.remove(key) {
+            drop(read);
+            self.clear::<bool>(ECO_MODE, key);
+        }
+    }
+
+    fn remove_logi_voice(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.logi_voice.remove(key) {
+            drop(read);
+            self.clear::<bool>(LOGI_VOICE, key);
+        }
+    }
+
+    fn remove_logi_voice_effects(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.logi_voice_effects.remove(key) {
+            drop(read);
+            self.clear::<LogiVoiceEffects>(LOGI_VOICE_EFFECTS, key);
+        }
+    }
+
     fn remove_force_sensing(&mut self, key: &DeviceKey) {
         if let Some(read) = self.force_sensing.remove(key) {
             drop(read);
@@ -1527,6 +2481,14 @@ impl DeviceReads {
             .chain(self.report_rate.keys())
             .chain(self.pointer_speed.keys())
             .chain(self.sidetone.keys())
+            .chain(self.microphone.keys())
+            .chain(self.equalizer.keys())
+            .chain(self.mic_gain.keys())
+            .chain(self.auto_sleep.keys())
+            .chain(self.headset_tones.keys())
+            .chain(self.eco_mode.keys())
+            .chain(self.logi_voice.keys())
+            .chain(self.logi_voice_effects.keys())
             .chain(self.force_sensing.keys())
             .chain(self.backlight.keys())
             .chain(self.easy_switch.keys())
@@ -1631,6 +2593,136 @@ impl DeviceReads {
     fn update_sidetone(&mut self, key: &DeviceKey, flight: u64, load: SidetoneLoad) -> bool {
         let Some(read) = self
             .sidetone
+            .get_mut(key)
+            .filter(|read| read.flight == flight)
+        else {
+            return false;
+        };
+        if read.load == load {
+            return false;
+        }
+        read.load = load;
+        true
+    }
+
+    fn update_microphone(&mut self, key: &DeviceKey, flight: u64, load: MicrophoneLoad) -> bool {
+        let Some(read) = self
+            .microphone
+            .get_mut(key)
+            .filter(|read| read.flight == flight)
+        else {
+            return false;
+        };
+        if read.load == load {
+            return false;
+        }
+        read.load = load;
+        true
+    }
+
+    fn update_equalizer(&mut self, key: &DeviceKey, flight: u64, load: EqualizerLoad) -> bool {
+        let Some(read) = self
+            .equalizer
+            .get_mut(key)
+            .filter(|read| read.flight == flight)
+        else {
+            return false;
+        };
+        if read.load == load {
+            return false;
+        }
+        read.load = load;
+        true
+    }
+
+    fn update_mic_gain(&mut self, key: &DeviceKey, flight: u64, load: MicGainLoad) -> bool {
+        let Some(read) = self
+            .mic_gain
+            .get_mut(key)
+            .filter(|read| read.flight == flight)
+        else {
+            return false;
+        };
+        if read.load == load {
+            return false;
+        }
+        read.load = load;
+        true
+    }
+
+    fn update_auto_sleep(&mut self, key: &DeviceKey, flight: u64, load: AutoSleepLoad) -> bool {
+        let Some(read) = self
+            .auto_sleep
+            .get_mut(key)
+            .filter(|read| read.flight == flight)
+        else {
+            return false;
+        };
+        if read.load == load {
+            return false;
+        }
+        read.load = load;
+        true
+    }
+
+    fn update_headset_tones(
+        &mut self,
+        key: &DeviceKey,
+        flight: u64,
+        load: HeadsetTonesLoad,
+    ) -> bool {
+        let Some(read) = self
+            .headset_tones
+            .get_mut(key)
+            .filter(|read| read.flight == flight)
+        else {
+            return false;
+        };
+        if read.load == load {
+            return false;
+        }
+        read.load = load;
+        true
+    }
+
+    fn update_eco_mode(&mut self, key: &DeviceKey, flight: u64, load: EcoModeLoad) -> bool {
+        let Some(read) = self
+            .eco_mode
+            .get_mut(key)
+            .filter(|read| read.flight == flight)
+        else {
+            return false;
+        };
+        if read.load == load {
+            return false;
+        }
+        read.load = load;
+        true
+    }
+
+    fn update_logi_voice(&mut self, key: &DeviceKey, flight: u64, load: LogiVoiceLoad) -> bool {
+        let Some(read) = self
+            .logi_voice
+            .get_mut(key)
+            .filter(|read| read.flight == flight)
+        else {
+            return false;
+        };
+        if read.load == load {
+            return false;
+        }
+        read.load = load;
+        true
+    }
+
+    fn update_logi_voice_effects(
+        &mut self,
+        key: &DeviceKey,
+        flight: u64,
+        load: LogiVoiceEffectsLoad,
+    ) -> bool {
+        let Some(read) = self
+            .logi_voice_effects
             .get_mut(key)
             .filter(|read| read.flight == flight)
         else {

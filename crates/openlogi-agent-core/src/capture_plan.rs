@@ -16,6 +16,7 @@ use openlogi_core::binding::{
 };
 use openlogi_core::bindings::{button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for};
 use openlogi_core::config::{Config, MomentumScrolling, OnboardMemory, ThumbwheelSensitivity};
+use openlogi_core::device::Capabilities;
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::DeviceRoute;
 use openlogi_hid::reprog_controls::DPI_MODE_SHIFT_CIDS;
@@ -310,6 +311,35 @@ pub struct PlanDevice<'a> {
     /// The device's G-series layout, which names the stock functions of its
     /// G buttons. `None` for a device without one.
     pub layout: Option<&'a GamingLayout>,
+}
+
+/// Whether a device with measured `capabilities` has anything a capture
+/// session acts on: reprogrammable controls (`0x1b04`), a wheel (`0x2121`,
+/// `0x2150`), onboard profiles (`0x8100`), the button spy (`0x8110`), G or M
+/// keys (`0x8010`, `0x8020`), or a pointer (`0x2201`/`0x2202`). A headset
+/// with only audio and lighting has none.
+pub(crate) fn has_capture_controls(capabilities: &Capabilities) -> bool {
+    let Capabilities {
+        buttons,
+        pointer,
+        scroll_inversion,
+        hires_wheel,
+        thumbwheel,
+        onboard_profiles,
+        button_spy,
+        g_keys,
+        m_keys,
+        ..
+    } = *capabilities;
+    buttons
+        || pointer
+        || scroll_inversion
+        || hires_wheel
+        || thumbwheel
+        || onboard_profiles
+        || button_spy
+        || g_keys
+        || m_keys
 }
 
 /// Build one device's plan from the config (per-app effective for `app`).
