@@ -176,12 +176,9 @@ fn settle_unhealthy_node<Node: Eq + Hash + Clone>(
 ///
 /// Combines two data sources per receiver:
 ///
-/// - `trigger_device_arrival` events — the only path to a device's wireless
-///   PID in hidpp 0.2 (the `wpid` field on `BoltDevicePairingInformation` is
-///   private). Only online, responsive devices show up here.
-/// - `get_device_pairing_information` polled per slot — covers paired-but-
-///   offline devices (sleeping mice, devices on a different host) that the
-///   arrival ping doesn't wake. No wpid for these.
+/// - `trigger_device_arrival` events provide live data from responsive devices.
+/// - `get_device_pairing_information` covers paired devices that do not
+///   answer the arrival ping, and supplies the stored WPID for Bolt slots.
 ///
 /// We merge the two so an MX Master that's been asleep still shows up with
 /// its codename and kind even before you click it.

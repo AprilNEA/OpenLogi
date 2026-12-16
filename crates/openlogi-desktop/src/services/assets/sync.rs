@@ -9,6 +9,7 @@
 //! currently on disk and ultimately to the synthetic silhouette.
 
 use std::fs;
+use std::num::NonZeroU16;
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
@@ -54,6 +55,8 @@ pub(crate) enum AssetTarget {
         /// Firmware codename used as the final matching fallback.
         codename: Option<String>,
     },
+    /// Artwork lookup from a Bolt pairing record without a model probe.
+    BoltPairing { wpid: NonZeroU16 },
     /// Standalone raw-HID lookup by the driver-provided registry identity.
     Standalone {
         /// Exact model-level registry id, never a physical-device key.
@@ -73,6 +76,7 @@ pub(crate) fn model_key(target: &AssetTarget) -> String {
             model.model_ids[2],
             codename.as_deref().unwrap_or_default()
         ),
+        AssetTarget::BoltPairing { wpid } => format!("bolt-pairing:{wpid:04x}"),
         AssetTarget::Standalone { registry_model_id } => {
             format!("standalone:model:{registry_model_id}")
         }
@@ -123,6 +127,7 @@ pub fn sync_target(registry: &AssetRegistry, target: &AssetTarget) -> Result<()>
             super::resolve_in_index(index, model, codename.as_deref())
                 .map(|(depot, entry)| (depot, entry, model.extended_model_id))
         }
+        AssetTarget::BoltPairing { wpid } => super::bolt_pairing_in_index(index, *wpid),
         AssetTarget::Standalone { registry_model_id } => index
             .find_by_model_id(registry_model_id)
             .map(|(depot, entry)| (depot, entry, 0)),

@@ -320,7 +320,7 @@ pub(super) fn bolt_fixture(tag: &str, slots: &[BoltSlot], pass_count: usize) -> 
                 .map(|spec| PairedDevice {
                     slot: spec.slot,
                     codename: Some(slot_name(spec.slot)),
-                    wpid: None,
+                    wpid: Some(0xb35b),
                     kind: DeviceKind::Mouse,
                     online: spec.online,
                     battery: None,
