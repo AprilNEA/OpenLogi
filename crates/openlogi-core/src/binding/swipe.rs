@@ -36,9 +36,9 @@ pub const GESTURE_HOLD_FOR_SWIPE: std::time::Duration = std::time::Duration::fro
 /// Dominant-axis travel that commits a swipe before [`GESTURE_HOLD_FOR_SWIPE`]
 /// has elapsed. A wrist flick on an MX Master 3S covers 800-1000 raw-XY units
 /// and is over, button released, in about 165 ms — its last report lands
-/// inside the hold gate, so without this it reads as a click. Travel this far
-/// is a swipe, not a click whose cursor drifted.
-pub const GESTURE_FLICK_DISTANCE: i32 = 6 * GESTURE_SWIPE_THRESHOLD;
+/// inside the hold gate, so without this it reads as a click. A shorter trace
+/// reached 219 straight units before release, so the early threshold is 200.
+pub const GESTURE_FLICK_DISTANCE: i32 = 4 * GESTURE_SWIPE_THRESHOLD;
 
 /// Classify the *running* raw-XY travel of a held gesture button into a
 /// directional swipe, the instant it commits — or `None` while it's still too
@@ -740,6 +740,18 @@ mod tests {
             .collect();
         assert_eq!(fired, [GestureDirection::Right]);
         assert!(!acc.end(), "the flick is not a click");
+    }
+
+    #[test]
+    fn accumulator_recorded_short_flick_is_a_swipe() {
+        // MX Master 3S trace after dropping the stale first report: 219 raw
+        // units left and 9 up before release. At 300 the user got Click.
+        let mut acc = SwipeAccumulator::default();
+        acc.begin();
+        assert_eq!(acc.accumulate(-103, -4), None);
+        assert_eq!(acc.accumulate(-48, -1), None);
+        assert_eq!(acc.accumulate(-68, -4), Some(GestureDirection::Left));
+        assert!(!acc.end());
     }
 
     #[test]
