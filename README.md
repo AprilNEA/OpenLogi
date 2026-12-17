@@ -155,6 +155,14 @@ Per-application profiles switch with the focused app. An `[apps]` alias lets one
 - Zoom, pan, tilt, focus, exposure, white balance, and every other UVC control, written to the hardware so Meet, Zoom, and OBS see the change
 - Built-in Default / Streaming / Video call profiles plus your own snapshots, kept per camera
 
+### Headsets
+
+- The G PRO X3 LIGHTSPEED headset on its USB dongle
+- A 10-band equalizer from 20 Hz to 20 kHz, ±6 dB per band, with built-in presets and your own saved curves
+- The saved curve goes back to the headset each time it reconnects
+- Inactive time: how long the headset waits in silence before it sleeps, or never
+- The microphone's mute switch and the headset's hardware version, as the headset reports them
+
 Feature coverage depends on what each device reports; the app shows only the controls a device supports.
 
 ### Platform support

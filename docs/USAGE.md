@@ -101,6 +101,42 @@ read `status` before deciding whether another write is needed. Firmware's
 temporary-manual mode cannot be restored by software; the command warns when
 an otherwise mode-preserving change would return it to automatic mode.
 
+## Headset audio and equalizer
+
+A headset's page has an **Audio** tab and, when the headset has an
+equalizer, an **Equalizer** tab. The G PRO X3 LIGHTSPEED, on its USB dongle,
+has both.
+
+**Equalizer.** Ten faders, one per band from 20 Hz to 20 kHz, each from −6 dB
+to +6 dB in 0.05 dB steps; the curve through them shows the shape. A fader
+applies when you let go of it. A preset sets all ten bands at once: Flat,
+V-Shape, Bass Boost, Vocal/Podcast, FPS/Gaming, Acoustic/Classical or
+Treble/Clarity. **Save as Preset** names the current curve and adds it after
+the built-in presets, for every headset; its delete button asks before it
+removes the curve. **Reset to Flat** puts every band back to 0 dB. In a
+narrow window the faders scroll sideways.
+
+The headset forgets its curve when it powers off, so OpenLogi sends it again
+whenever the headset reconnects:
+
+- A headset that reports a serial number or unit id has its curve saved in
+  `config.toml` (see [Configuration](CONFIGURATION.md)); the agent sends it on
+  every connection, with or without the app open.
+- A headset that reports neither keeps its curve only while the app runs; the
+  app sends it again when the headset reconnects. After a restart it starts
+  flat.
+- A change made while the headset is off is kept and sent when it connects.
+
+**Inactive time** is how many minutes, up to 90, the headset waits without
+any audio before it sleeps; **Never** keeps it awake. The headset stores the
+value itself, so it is not in `config.toml`. When the headset refuses a value,
+the control reads the headset again and shows what it holds.
+
+**Mic Mute** shows the position of the headset's physical mute switch and
+follows it as you press it. It cannot be changed from the app.
+**Hardware Version** is the version the headset reports when it connects.
+Neither is shown while the headset is off.
+
 ## Automation API
 
 `openlogi api` is the JSON interface for launchers such as Raycast and local

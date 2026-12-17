@@ -56,10 +56,13 @@ v10 adds the per-device `disabled_keys` policy. Older readers reject a v10
 header before parsing its fields. A v9 file without the policy still loads.
 v11 adds the `[flow]` section. Older readers reject a v11 header before
 parsing its fields. A v10 file without the section loads with Flow disabled.
+v12 adds a headset's per-device `eq` curve and the top-level
+`[custom_eq_presets]` table. Older readers reject a v12 header before parsing
+its fields. A v11 file without them loads with no saved curve.
 
 ## Shape
 
-`schema_version` is required and currently `11`. `selected_device` is an
+`schema_version` is required and currently `12`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
@@ -146,6 +149,12 @@ optional physical device key.
   action returns when the last frame is posted, about 315 ms later. With the
   setting off, the agent posts two frames and the Dock changes Space at once.
   A change applies from the next switch. Windows and Linux ignore the setting.
+
+`[custom_eq_presets]` holds the headset EQ curves saved with **Save as
+Preset**, one entry per name, each a ten-gain list in the device `eq` format
+below, for example `"Late night" = [0, 0, 20, 40, 0, 0, -20, -40, -40, -60]`.
+The table is shared by every headset; saving a name that already exists
+replaces its curve.
 
 `[devices."<physical-key>"]` contains per-device state. Receiver keys look like
 `receiver:<receiver-id>:slot:<number>`; direct, raw-HID, and camera devices use
@@ -266,6 +275,15 @@ Common device fields are:
   hex field. A palette pick applies at once, a slider drag when you let go of
   the slider, and a typed hex value on Enter, when the picker closes, or when
   you leave the hex field
+- `eq` for headsets with a Centurion equalizer, such as the G PRO X3
+  LIGHTSPEED: ten band gains in order from 20 Hz to 20 kHz (20, 50, 125, 250,
+  500 Hz, 1, 2.5, 5, 10 and 20 kHz). Each gain is a whole number of 0.05 dB
+  steps from `-120` (−6 dB) through `120` (+6 dB); `0` is flat, so `60` is
+  +3 dB. A value outside that range, or a list that is not ten long, fails to
+  load. The headset does not keep its curve when it powers off, and its own
+  reading does not show the last curve written, so the agent sends this one
+  every time the headset connects and never reads a curve back. Without the
+  key the headset stays on its own flat curve
 - `smartshift` and camera controls / profiles
 - `camera_stream_mode`: the live preview's mode, a table of `width`, `height`
   (pixels) and `fps`. All three are required and must be positive, or the file
