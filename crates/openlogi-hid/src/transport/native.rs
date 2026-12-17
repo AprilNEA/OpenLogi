@@ -7,18 +7,22 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
-use async_hid::{AsyncHidWrite as _, Device, DeviceEvent, DeviceId, DeviceWriter};
+use async_hid::{
+    AsyncHidRead as _, AsyncHidWrite as _, Device, DeviceEvent, DeviceId, DeviceReaderWriter,
+    DeviceWriter,
+};
 use futures_lite::StreamExt as _;
 use hidpp::async_trait;
 use hidpp::channel::HidppChannel;
 
 use openlogi_device::DeviceIoGate;
 use openlogi_device::backend::{
-    BackendError, HidBackend, HotplugEvent, HotplugStream, NodeId, NodeInfo, RawWriter,
+    BackendError, HidBackend, HotplugEvent, HotplugStream, NodeId, NodeInfo, RawIo, RawWriter,
 };
 
 use crate::recording::{
-    RecordedChannelOpenOutcome, RecordedRawWriterOpenOutcome, RecordingRawWriter, RecordingSink,
+    RecordedChannelOpenOutcome, RecordedRawWriterOpenOutcome, RecordingRawIo, RecordingRawWriter,
+    RecordingSink,
 };
 
 use super::hotplug::LogitechNodes;
@@ -167,6 +171,20 @@ impl NativeBackend {
             device_io: self.device_io.clone(),
         })
     }
+
+    async fn open_native_raw_io(&self, node: &NodeInfo) -> Result<NativeRawIo, BackendError> {
+        self.device_io.ensure_allowed()?;
+        let io = self
+            .handle(node)?
+            .open()
+            .await
+            .map_err(super::backend_error)?;
+        self.device_io.ensure_allowed()?;
+        Ok(NativeRawIo {
+            io,
+            device_io: self.device_io.clone(),
+        })
+    }
 }
 
 #[async_trait]
@@ -243,6 +261,28 @@ impl HidBackend for NativeBackend {
         }
     }
 
+    async fn open_raw_io(&self, node: &NodeInfo) -> Result<Box<dyn RawIo>, BackendError> {
+        let Some(recording) = &self.recording else {
+            return Ok(Box::new(self.open_native_raw_io(node).await?));
+        };
+
+        // A raw-IO session's write side is exactly a raw-writer session as
+        // far as the capture format is concerned; reads are not recorded.
+        let mut capture = recording
+            .begin_raw_writer(node.clone())
+            .map_err(|error| BackendError::Backend(error.to_string()))?;
+        match self.open_native_raw_io(node).await {
+            Ok(io) => {
+                capture.complete(RecordedRawWriterOpenOutcome::Opened);
+                Ok(Box::new(RecordingRawIo::new(Box::new(io), capture)))
+            }
+            Err(error) => {
+                capture.complete(RecordedRawWriterOpenOutcome::Failed(error.to_string()));
+                Err(error)
+            }
+        }
+    }
+
     /// Only Logitech nodes raise events (see `docs/DECISIONS.md`).
     ///
     /// The node identity `async-hid` attaches is dropped once that is decided:
@@ -285,6 +325,34 @@ impl RawWriter for NativeRawWriter {
         self.device_io.ensure_allowed()?;
         self.writer
             .write_output_report(report)
+            .await
+            .map_err(super::backend_error)
+    }
+}
+
+/// [`RawIo`] over an `async-hid` reader/writer pair.
+struct NativeRawIo {
+    io: DeviceReaderWriter,
+    device_io: DeviceIoGate,
+}
+
+#[async_trait]
+impl RawWriter for NativeRawIo {
+    async fn write_output_report(&mut self, report: &[u8]) -> Result<(), BackendError> {
+        self.device_io.ensure_allowed()?;
+        self.io
+            .write_output_report(report)
+            .await
+            .map_err(super::backend_error)
+    }
+}
+
+#[async_trait]
+impl RawIo for NativeRawIo {
+    async fn read_input_report(&mut self, buf: &mut [u8]) -> Result<usize, BackendError> {
+        self.device_io.ensure_allowed()?;
+        self.io
+            .read_input_report(buf)
             .await
             .map_err(super::backend_error)
     }

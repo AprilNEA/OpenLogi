@@ -479,6 +479,9 @@ impl Running {
             WatcherEvent::Light(LightEvent::Changed { route, change }) => {
                 self.orchestrator.lock().await.light_changed(&route, change);
             }
+            WatcherEvent::MicMute(event) => {
+                self.orchestrator.lock().await.headset_mic_mute_event(event);
+            }
             // Watcher thread death — without a snapshot the GUI would scan
             // forever.
             WatcherEvent::Lost(Watcher::Inventory) => {

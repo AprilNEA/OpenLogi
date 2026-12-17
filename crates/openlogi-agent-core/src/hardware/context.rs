@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use openlogi_core::device::{LightState, StandaloneDevice};
-use openlogi_core::hid::{LightCommand, PairingError, WriteError};
+use openlogi_core::device::{BatteryInfo, CenturionVersion, LightState, StandaloneDevice};
+use openlogi_core::hid::{EqBands, LightCommand, PairingError, SidetoneLevel, WriteError};
 use openlogi_hid::backend::{HidBackend, HotplugStream};
 use openlogi_hid::inventory::persist::ProbeCacheStore;
 use openlogi_hid::pairing::ReceiverIdentityCache;
@@ -145,6 +145,90 @@ impl HardwareContext {
         model: LitraModel,
     ) -> Result<Option<LightWatch>, WriteError> {
         openlogi_hid::write::watch_litra(&*self.backend, route, model).await
+    }
+
+    /// Read the sidetone level of the Centurion headset `route` reaches.
+    pub(crate) async fn read_centurion_sidetone(
+        &self,
+        route: &DeviceRoute,
+    ) -> Result<SidetoneLevel, WriteError> {
+        openlogi_hid::write::read_centurion_sidetone(&*self.backend, route).await
+    }
+
+    /// Set the sidetone level of the Centurion headset `route` reaches, and
+    /// return the level the headset confirms it settled on.
+    pub(crate) async fn write_centurion_sidetone(
+        &self,
+        route: &DeviceRoute,
+        level: SidetoneLevel,
+    ) -> Result<SidetoneLevel, WriteError> {
+        openlogi_hid::write::write_centurion_sidetone(&*self.backend, route, level).await
+    }
+
+    /// Read the battery state of the Centurion headset `route` reaches.
+    pub(crate) async fn read_centurion_battery(
+        &self,
+        route: &DeviceRoute,
+    ) -> Result<BatteryInfo, WriteError> {
+        openlogi_hid::write::read_centurion_battery(&*self.backend, route).await
+    }
+
+    /// Read the inactive-time (auto-sleep) setting of the Centurion headset
+    /// `route` reaches, in minutes.
+    pub(crate) async fn read_centurion_inactive_time(
+        &self,
+        route: &DeviceRoute,
+    ) -> Result<u8, WriteError> {
+        openlogi_hid::write::read_centurion_inactive_time(&*self.backend, route).await
+    }
+
+    /// Set the inactive-time (auto-sleep) setting of the Centurion headset
+    /// `route` reaches, and return the minutes it confirms.
+    pub(crate) async fn write_centurion_inactive_time(
+        &self,
+        route: &DeviceRoute,
+        minutes: u8,
+    ) -> Result<u8, WriteError> {
+        openlogi_hid::write::write_centurion_inactive_time(&*self.backend, route, minutes).await
+    }
+
+    /// Read the live mic-mute switch position of the Centurion headset
+    /// `route` reaches. Read-only — this family's mic mute is a physical
+    /// push-button, not a software setting.
+    pub(crate) async fn read_centurion_mic_mute_status(
+        &self,
+        route: &DeviceRoute,
+    ) -> Result<bool, WriteError> {
+        openlogi_hid::write::read_centurion_mic_mute_status(&*self.backend, route).await
+    }
+
+    /// Read the mic-mute switch position of the Centurion headset `route`
+    /// reaches, and keep listening for the presses it announces.
+    pub(crate) async fn watch_centurion_mic_mute(
+        &self,
+        route: &DeviceRoute,
+    ) -> Result<openlogi_hid::write::MicMuteWatch, WriteError> {
+        openlogi_hid::write::watch_centurion_mic_mute(&*self.backend, route).await
+    }
+
+    /// Read the firmware/hardware version identifier of the Centurion
+    /// headset `route` reaches.
+    pub(crate) async fn read_centurion_version(
+        &self,
+        route: &DeviceRoute,
+    ) -> Result<CenturionVersion, WriteError> {
+        openlogi_hid::write::read_centurion_version(&*self.backend, route).await
+    }
+
+    /// Write a 10-band EQ curve to the Centurion headset `route` reaches.
+    /// There is no confirmed value to return — see
+    /// `openlogi_core::hid::eq`.
+    pub(crate) async fn write_centurion_eq(
+        &self,
+        route: &DeviceRoute,
+        eq: &EqBands,
+    ) -> Result<(), WriteError> {
+        openlogi_hid::write::write_centurion_eq(&*self.backend, route, eq).await
     }
 
     fn from_parts(

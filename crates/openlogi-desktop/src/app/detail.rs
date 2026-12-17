@@ -29,6 +29,7 @@ use crate::features::action_ring::ActionRingPanel;
 use crate::features::audio::{AUDIO_ICON, AudioPanel};
 use crate::features::camera::controls::{CameraControlsPanel, CameraPanelPart};
 use crate::features::camera::preview::{CameraPreview, PREVIEW_W};
+use crate::features::eq::EqPanel;
 use crate::features::keyboard::disable_keys::DisableKeysPanel;
 use crate::features::keyboard::function_row::FunctionRowView;
 use crate::features::lighting::keyboard_rgb::LightingPanel;
@@ -118,6 +119,7 @@ pub(super) struct DetailPanels<'a> {
     pub camera_lens: &'a gpui::Entity<CameraPanelPart>,
     pub light_panel: &'a gpui::Entity<LightPanel>,
     pub audio_panel: &'a gpui::Entity<AudioPanel>,
+    pub eq_panel: &'a gpui::Entity<EqPanel>,
 }
 
 /// The device-detail workspace below the identity bar: stable navigation rail
@@ -163,6 +165,7 @@ pub(super) fn detail_content(
         .into_any_element(),
         DetailTab::Light => light_tab(panels.light_panel, cx).into_any_element(),
         DetailTab::Audio => audio_tab(panels.audio_panel).into_any_element(),
+        DetailTab::Equalizer => eq_tab(panels.eq_panel).into_any_element(),
         DetailTab::Device => device_tab(panels.disable_keys_panel, cx).into_any_element(),
     };
     let navigation = detail_navigation(tabs, active, cx);
@@ -277,7 +280,7 @@ fn detail_tab_icon(tab: DetailTab) -> &'static str {
         DetailTab::Pointer => "action-icons/gauge.svg",
         DetailTab::Lighting | DetailTab::Light => "action-icons/palette.svg",
         DetailTab::Camera => "action-icons/camera.svg",
-        DetailTab::Audio => AUDIO_ICON,
+        DetailTab::Audio | DetailTab::Equalizer => AUDIO_ICON,
         DetailTab::Device => "action-icons/settings.svg",
     }
 }
@@ -837,6 +840,23 @@ fn audio_tab(audio_panel: &gpui::Entity<AudioPanel>) -> impl IntoElement {
             SharedString::default(),
             Icon::empty().path(AUDIO_ICON),
             audio_panel.clone().into_any_element(),
+        ),
+    )
+}
+
+/// Equalizer tab: the headset's ten EQ bands in one untitled card — the
+/// rail already names the page "Equalizer". Shown when the device reports
+/// an EQ capability — see [`DetailTab::tabs_for`]. Wider than a typical
+/// single-panel page ([`ContentWidth::Small`]): ten parallel fader columns
+/// read as a mixing console, not a settings list, and want the room.
+fn eq_tab(eq_panel: &gpui::Entity<EqPanel>) -> impl IntoElement {
+    tab_body(
+        DetailTab::Equalizer,
+        ContentWidth::Large,
+        PanelCard::new(
+            SharedString::default(),
+            Icon::empty().path(AUDIO_ICON),
+            eq_panel.clone().into_any_element(),
         ),
     )
 }
@@ -1458,6 +1478,239 @@ mod tests {
             });
             draw(cx);
         }
+    }
+
+    /// The Equalizer tab beside the rail, laid out as the main window does.
+    struct EqPage {
+        panel: gpui::Entity<crate::features::eq::EqPanel>,
+    }
+
+    impl Render for EqPage {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            theme::apply_ui_scale(window, cx);
+            gpui_kit::component::h_flex()
+                .size_full()
+                .child(div().w(px(super::DETAIL_RAIL_W)).flex_shrink_0())
+                .child(super::eq_tab(&self.panel))
+        }
+    }
+
+    /// Open the Equalizer tab for a selected PRO X3 at `scale`, returning the
+    /// commands the panel sends the agent.
+    fn eq_page(
+        scale: openlogi_core::config::UiScale,
+        window: gpui::Size<gpui::Pixels>,
+        cx: &mut TestAppContext,
+    ) -> (
+        tokio::sync::mpsc::UnboundedReceiver<crate::services::ipc::Command>,
+        &mut VisualTestContext,
+    ) {
+        use openlogi_core::device::{
+            DeviceKind, HeadsetCapabilities, RawDeviceAddress, StandaloneDevice,
+        };
+        rust_i18n::set_locale("en");
+        cx.update(gpui_kit::init);
+        let headset = StandaloneDevice {
+            address: RawDeviceAddress {
+                vendor_id: 0x046d,
+                product_id: 0x0b45,
+                usage_page: 0xffa0,
+                usage_id: 0x0001,
+                identity: "serial:eq-page".into(),
+            },
+            display_name: "G PRO X3 LIGHTSPEED Gaming Headset".into(),
+            manufacturer: Some("Logitech".into()),
+            serial_number: Some("eq-page".into()),
+            unit_id: [0; 4],
+            kind: DeviceKind::Headset,
+            online: true,
+            capabilities: None,
+            light_capabilities: None,
+            headset_capabilities: Some(HeadsetCapabilities {
+                eq: true,
+                ..HeadsetCapabilities::default()
+            }),
+            battery: None,
+            mic_mute_status: None,
+            hardware_version: None,
+            driver_id: "logitech-gaming-headset".into(),
+            registry_model_id: Some("0b45".into()),
+        };
+        let receiver = cx.update(|cx| {
+            let resolver = AssetResolver::new();
+            let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
+            let mut config = Config::ephemeral();
+            config.app_settings.ui_scale = scale;
+            let state = cx.new(|_| {
+                AppState::new(Sources {
+                    standalone: std::slice::from_ref(&headset),
+                    ..Sources::in_memory(config, &resolver, commands)
+                })
+            });
+            AppState::set_global(state, cx);
+            receiver
+        });
+        let (_view, cx) = cx.add_window_view(|_window, cx| EqPage {
+            panel: cx.new(crate::features::eq::EqPanel::new),
+        });
+        cx.simulate_resize(window);
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        (receiver, cx)
+    }
+
+    /// Each band fader's debug selector, as `fader_column` names it.
+    const EQ_BANDS: [&str; 10] = [
+        "eq-band-0",
+        "eq-band-1",
+        "eq-band-2",
+        "eq-band-3",
+        "eq-band-4",
+        "eq-band-5",
+        "eq-band-6",
+        "eq-band-7",
+        "eq-band-8",
+        "eq-band-9",
+    ];
+
+    fn band(index: usize, cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+        cx.debug_bounds(EQ_BANDS[index])
+            .expect("every band's fader renders")
+    }
+
+    /// At the main window's minimum size and the largest interface scale the
+    /// card is far narrower than ten readable fader columns. The card stays
+    /// inside the window, its description wraps, and the strip scrolls
+    /// sideways, so the last band — off screen at first — can be reached.
+    #[gpui::test]
+    fn every_eq_band_is_reachable_in_the_minimum_window_at_125_percent(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let (_commands, cx) = eq_page(openlogi_core::config::UiScale::ExtraLarge, MIN_WINDOW, cx);
+
+        // The card's content box: what of the strip can be seen.
+        let view = cx.debug_bounds("eq-panel").expect("the panel renders");
+        let description = cx
+            .debug_bounds("eq-description")
+            .expect("the description renders");
+        assert!(
+            description.right() <= view.right(),
+            "the description {description:?} must wrap inside the card {view:?}"
+        );
+        assert!(
+            view.right() <= MIN_WINDOW.width,
+            "the card {view:?} must end inside the window"
+        );
+        let first = band(0, cx);
+        assert!(
+            first.left() >= view.left() && first.right() <= view.right(),
+            "the first band {first:?} starts in view of {view:?}"
+        );
+        let last = band(9, cx);
+        assert!(
+            last.right() > view.right(),
+            "the last band {last:?} starts out of view, so scrolling proves nothing"
+        );
+
+        cx.simulate_event(ScrollEvent {
+            position: point(view.left() + px(8.), last.center().y),
+            delta: ScrollDelta::Pixels(point(px(-4000.), px(0.))),
+            ..Default::default()
+        });
+        draw(cx);
+        let last = band(9, cx);
+        assert!(
+            last.left() >= view.left() && last.right() <= view.right() + px(1.),
+            "scrolling the strip did not reach the last band: {last:?} in {view:?}"
+        );
+        for index in 0..10 {
+            let fader = band(index, cx);
+            assert!(
+                fader.size.width > px(0.) && fader.size.height > px(0.),
+                "band {index} has room to drag: {fader:?}"
+            );
+        }
+    }
+
+    /// Band 6's pushed curves while the pointer presses at `press`, travels
+    /// to `release` in drawn steps, and lets go. A drag starts on the first
+    /// pressed move and follows the pointer from the next frame, as a real
+    /// one does.
+    fn drag_band(
+        press: gpui::Point<gpui::Pixels>,
+        release: gpui::Point<gpui::Pixels>,
+        commands: &mut tokio::sync::mpsc::UnboundedReceiver<crate::services::ipc::Command>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<openlogi_core::hid::EqBands> {
+        use gpui::MouseButton;
+
+        while commands.try_recv().is_ok() {}
+        cx.simulate_mouse_move(press, None, Modifiers::none());
+        cx.simulate_mouse_down(press, MouseButton::Left, Modifiers::none());
+        if release != press {
+            for step in 1..=4u8 {
+                let share = f32::from(step) / 4.;
+                let at = point(release.x, press.y + (release.y - press.y) * share);
+                cx.simulate_mouse_move(at, Some(MouseButton::Left), Modifiers::none());
+                draw(cx);
+            }
+        }
+        cx.simulate_mouse_up(release, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        std::iter::from_fn(|| commands.try_recv().ok())
+            .filter_map(|command| match command {
+                crate::services::ipc::Command::SetEq(write) => Some(write.eq),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A band's track spans its whole column: a press a quarter of the way
+    /// down lands on exactly +3 dB, halfway between flat and the top. A
+    /// vertical `Slider` left at its own built-in height would sit in part
+    /// of the column and put that press somewhere else.
+    #[gpui::test]
+    fn a_press_a_quarter_down_a_band_sets_plus_3_db(cx: &mut TestAppContext) {
+        use openlogi_core::hid::{EqBands, EqGainSteps};
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let (mut commands, cx) = eq_page(
+            openlogi_core::config::UiScale::Normal,
+            size(px(1280.), px(820.)),
+            cx,
+        );
+        let fader = band(6, cx);
+        let press = point(fader.center().x, fader.top() + fader.size.height / 4.);
+        let pushed = drag_band(press, press, &mut commands, cx);
+        let plus_3_db = EqGainSteps::try_new(60).expect("+3 dB is in range");
+        assert_eq!(pushed, [EqBands::default().with_band(6, plus_3_db)]);
+    }
+
+    /// The faders take real input: pressing a band's track above its thumb
+    /// and dragging to the top boosts just that band, and the release sends
+    /// the whole curve to the headset. The press alone would land near
+    /// +3 dB, so a drag that never moved the thumb fails here.
+    #[gpui::test]
+    fn dragging_a_band_to_the_top_sends_the_boosted_curve(cx: &mut TestAppContext) {
+        use openlogi_core::hid::{EqBands, EqGainSteps};
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let (mut commands, cx) = eq_page(
+            openlogi_core::config::UiScale::Normal,
+            size(px(1280.), px(820.)),
+            cx,
+        );
+        let fader = band(6, cx);
+        let press = point(fader.center().x, fader.top() + fader.size.height / 4.);
+        let pushed = drag_band(press, point(press.x, fader.top()), &mut commands, cx);
+        let expected = EqBands::default().with_band(6, EqGainSteps::MAX);
+        assert_eq!(
+            pushed.last(),
+            Some(&expected),
+            "the release sends band 6 at the top and every other band flat: {pushed:?}"
+        );
+        let shown = cx.read(|cx| AppState::try_read(cx).expect("state").eq());
+        assert_eq!(shown, expected, "the page shows the curve it sent");
     }
 
     /// The workspace row: the rail beside a tab body whose card holds a

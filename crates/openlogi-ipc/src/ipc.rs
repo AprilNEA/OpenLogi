@@ -20,9 +20,9 @@ use openlogi_core::device::{
 };
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PairingError,
-    PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
-    SidetoneLevel, SmartShiftStatus, WriteError,
+    EasySwitchHosts, EqBands, FnLockState, ForceSensingInfo, LightCommand, OnboardState,
+    PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
+    ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use serde::{Deserialize, Serialize};
 pub use succession::Identity;
@@ -194,7 +194,31 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// v47: `StandaloneDevice::{headset_capabilities, battery}` appended — a
+///      standalone gaming headset's driver-owned controls (sidetone,
+///      battery, inactive time), and the battery reading the agent's
+///      inventory pass refills. `Agent::{read_inactive_time,
+///      write_inactive_time}` appended after them — the headset's
+///      auto-sleep setting, in minutes.
+///      `HeadsetCapabilities::{mic_mute_status, hardware_version}` and
+///      `StandaloneDevice::{mic_mute_status, hardware_version}` appended —
+///      a Centurion headset's read-only mic-mute switch position and
+///      firmware/hardware version identifier — the switch polled by the
+///      agent's mic-mute watcher, the version read once per connection.
+///      Read-only: this family's mic mute
+///      is a physical push-button, not a software setting, so no write
+///      method was added. `HeadsetCapabilities::eq` and `Agent::set_eq`
+///      appended — a Centurion headset's 10-band playback EQ. Unlike every
+///      other headset control, the EQ's own device read never reflects
+///      what was last written, so it is config-authoritative like
+///      `Agent::set_lighting`: the GUI persists the curve, this just pushes
+///      it, and there is no corresponding read method.
+///      `WriteError::DeviceOffline` appended — a standalone device's bridge
+///      reporting no live connection behind it (a wireless headset asleep or
+///      powered off), distinct from every other protocol rejection so the
+///      agent's inventory pass can clear `StandaloneDevice::online` instead
+///      of only logging a failed read.
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -1263,4 +1287,21 @@ pub trait Agent {
     /// held trigger cancels instead of choosing the slot last reported by
     /// [`Agent::action_ring_hover`].
     async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
+
+    /// Read the inactive-time (auto-sleep) setting of the headset on `route`,
+    /// in minutes. Only a headset whose driver reads one answers; every other
+    /// route refuses.
+    async fn read_inactive_time(route: DeviceRoute) -> Result<u8, WriteError>;
+    /// Write the inactive-time (auto-sleep) setting of the headset on `route`
+    /// now and answer with the minutes it confirms. The headset keeps it
+    /// across power cycles, so nothing is saved to the config.
+    async fn write_inactive_time(route: DeviceRoute, minutes: u8) -> Result<u8, WriteError>;
+
+    /// Push `eq` to the headset on `route` now. Like [`Agent::set_lighting`]:
+    /// the device's own read for this feature never reflects what was last
+    /// written, so there is no confirmed value to answer with — the caller
+    /// (the GUI, which already persisted `eq` to `config.toml` before
+    /// calling this) is the source of truth, and the agent only re-applies
+    /// it on reconnect.
+    async fn set_eq(route: DeviceRoute, eq: EqBands) -> Result<(), WriteError>;
 }

@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use openlogi_core::device::{DeviceInventory, LightState, StandaloneDevice};
+use openlogi_core::device::{BatteryInfo, DeviceInventory, LightState, StandaloneDevice};
 use openlogi_core::hid::{FnLockState, LightCommand, OnboardState, PairingError, WriteError};
 
 use crate::probe_cache::FileProbeCacheStore;
@@ -274,6 +274,42 @@ pub async fn watch_litra(
     model: LitraModel,
 ) -> Result<Option<LightWatch>, WriteError> {
     device::watch_litra(&*native_backend(), route, model).await
+}
+
+/// Read the sidetone level of the headset behind the Centurion dongle
+/// `route` reaches.
+pub async fn read_centurion_sidetone(route: &DeviceRoute) -> Result<SidetoneLevel, WriteError> {
+    device::read_centurion_sidetone(&*native_backend(), route).await
+}
+
+/// Set the sidetone level of the headset behind the Centurion dongle `route`
+/// reaches, and return the level the headset confirms it settled on.
+pub async fn write_centurion_sidetone(
+    route: &DeviceRoute,
+    level: SidetoneLevel,
+) -> Result<SidetoneLevel, WriteError> {
+    device::write_centurion_sidetone(&*native_backend(), route, level).await
+}
+
+/// Read the battery state of the headset behind the Centurion dongle `route`
+/// reaches.
+pub async fn read_centurion_battery(route: &DeviceRoute) -> Result<BatteryInfo, WriteError> {
+    device::read_centurion_battery(&*native_backend(), route).await
+}
+
+/// Read the inactive-time (auto-sleep) setting of the headset behind the
+/// Centurion dongle `route` reaches, in minutes.
+pub async fn read_centurion_inactive_time(route: &DeviceRoute) -> Result<u8, WriteError> {
+    device::read_centurion_inactive_time(&*native_backend(), route).await
+}
+
+/// Set the inactive-time (auto-sleep) setting of the headset behind the
+/// Centurion dongle `route` reaches, and return the minutes it confirms.
+pub async fn write_centurion_inactive_time(
+    route: &DeviceRoute,
+    minutes: u8,
+) -> Result<u8, WriteError> {
+    device::write_centurion_inactive_time(&*native_backend(), route, minutes).await
 }
 
 /// Walk the HID++ feature table of the device `route` reaches.

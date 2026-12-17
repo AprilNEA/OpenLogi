@@ -63,7 +63,7 @@ use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceInventory, DeviceKind, LockKey,
     PairedDevice, StandaloneDevice, prettify_codename,
 };
-use openlogi_core::hid::{DisableKeysMask, DisableKeysState, HidppOperation};
+use openlogi_core::hid::{DisableKeysMask, DisableKeysState, EqBands, HidppOperation};
 use openlogi_core::single_instance::{self, InstanceError, Role};
 use openlogi_fixture::{DeviceProfile, FixtureError, ProfileDeviceSettings, ProfileSetting};
 use openlogi_hid::{
@@ -1602,6 +1602,35 @@ impl Agent for MockAgent {
         _session_id: u64,
     ) -> Result<(), ActionRingCommandError> {
         Err(ActionRingCommandError::SessionNotFound)
+    }
+
+    async fn read_inactive_time(self, _: Context, _route: DeviceRoute) -> Result<u8, WriteError> {
+        // The scripted profile's standalone device is a studio light, and the
+        // profile schema stores no inactive time, so every route refuses —
+        // the answer the real agent gives a route that is not a Centurion
+        // headset.
+        Err(WriteError::Hidpp(
+            "the device at this route has no inactive-time control".to_owned(),
+        ))
+    }
+
+    async fn write_inactive_time(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _minutes: u8,
+    ) -> Result<u8, WriteError> {
+        Err(WriteError::Hidpp(
+            "the device at this route has no inactive-time control".to_owned(),
+        ))
+    }
+
+    async fn set_eq(self, _: Context, _route: DeviceRoute, _eq: EqBands) -> Result<(), WriteError> {
+        // Same reasoning as `write_inactive_time`: the scripted profile has
+        // no Centurion headset, so every route refuses.
+        Err(WriteError::Hidpp(
+            "the device at this route has no EQ control".to_owned(),
+        ))
     }
 }
 

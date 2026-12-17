@@ -1,0 +1,17 @@
+# Owner: openlogi_core::hid::inactive_time::INACTIVE_TIME_MAX_MINUTES — the
+# longest inactive time a headset accepts; the Centurion driver validates
+# writes against it and the GUI slider takes its range from it.
+id: core-inactive-time-max-owner
+language: rust
+severity: error
+message: The inactive-time bound is openlogi_core::hid::INACTIVE_TIME_MAX_MINUTES; import it instead of re-declaring the bound here.
+note: |
+  The headset slider re-declared the Centurion driver's 90-minute ceiling
+  beside it. See "Single source of truth" in AGENTS.md.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/hid/inactive_time.rs
+rule:
+  kind: const_item
+  regex: '\bINACTIVE_TIME_MAX_MINUTES\b'

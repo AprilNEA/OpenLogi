@@ -308,9 +308,12 @@ mod tests {
                 capabilities: None,
                 hidpp10: false,
                 light_capabilities: None,
+                headset_capabilities: None,
                 slot: 1,
                 presence: Presence::Listed(Link::Online),
                 battery: None,
+                mic_mute_status: None,
+                hardware_version: None,
                 settings_revision: 0,
                 stale_pairings: Vec::new(),
             };

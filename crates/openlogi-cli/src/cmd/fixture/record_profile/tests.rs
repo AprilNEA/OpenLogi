@@ -9,9 +9,9 @@ use openlogi_core::config::Lighting;
 use openlogi_core::device::DeviceInventory;
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightMode, BacklightState, BacklightStatus,
-    DisableKeysMask, DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState,
-    ForceSensingInfo, HostConnection, LightCommand, PasskeyMethod, PointerSpeed, ReceiverSelector,
-    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
+    DisableKeysMask, DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, EasySwitchSlot, EqBands,
+    FnLockState, ForceSensingInfo, HostConnection, LightCommand, PasskeyMethod, PointerSpeed,
+    ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
 };
 use openlogi_fixture::{
     CANONICAL_DEVICE_PROFILE_JSON, SyntheticIdentityKind, classify_synthetic_identity_bytes,
@@ -525,6 +525,32 @@ impl Agent for TestAgent {
         _level: SidetoneLevel,
     ) -> Result<SidetoneLevel, WriteError> {
         unreachable!("profile capture must never write the sidetone")
+    }
+
+    async fn read_inactive_time(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<u8, WriteError> {
+        unreachable!("profile capture does not read the inactive time")
+    }
+
+    async fn write_inactive_time(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _minutes: u8,
+    ) -> Result<u8, WriteError> {
+        unreachable!("profile capture must never write the inactive time")
+    }
+
+    async fn set_eq(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _eq: EqBands,
+    ) -> Result<(), WriteError> {
+        unreachable!("profile capture must never write the EQ")
     }
 
     async fn read_disable_keys(

@@ -272,6 +272,15 @@ pub enum WriteError {
         /// Number of host channels the device reports.
         host_count: u8,
     },
+    /// The device answered as present but reported no live connection behind
+    /// it — a wireless headset powered off or asleep behind its dongle.
+    ///
+    /// Distinct from [`Self::Hidpp`] so a caller can tell "the headset is off"
+    /// apart from every other protocol rejection and update online status
+    /// instead of merely logging a failed read. Appended last — variant order
+    /// is wire format.
+    #[error("the device is powered off or not connected")]
+    DeviceOffline,
 }
 
 /// HID++ operation being performed when a device write/read failed.

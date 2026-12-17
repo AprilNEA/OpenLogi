@@ -470,6 +470,10 @@ mod format_tests {
             online: true,
             capabilities: None,
             light_capabilities: None,
+            headset_capabilities: None,
+            battery: None,
+            mic_mute_status: None,
+            hardware_version: None,
             driver_id: "logitech-g600".into(),
             registry_model_id: None,
         };

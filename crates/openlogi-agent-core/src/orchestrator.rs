@@ -28,6 +28,7 @@ use openlogi_core::device::{
     LightState, StandaloneDevice, prettify_codename,
 };
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
+use openlogi_core::hid::EqBands;
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
@@ -63,9 +64,11 @@ use crate::watchers::inventory::InventoryRefresh;
 use crate::watchers::key_display::{KeyDisplaySpec, KeyFace, SharedKeyDisplaySpecs};
 use crate::watchers::keyboard::{KeyboardSpec, SharedKeyboardSpecs};
 use crate::watchers::light::{WatchedLight, WatchedLights};
+use crate::watchers::mic_mute::WatchedHeadsets;
 use crate::{DpiCycleState, DpiCycles, PointerSpeeds};
 
 mod devices;
+mod headset_status;
 mod lights;
 mod settings;
 
@@ -188,6 +191,9 @@ pub struct SharedHandles {
     pub linked_host_switch: LinkedHostSwitch,
     /// The online lights to watch for changes made on the light itself.
     pub watched_lights: WatchedLights,
+    /// The headsets to poll for mic-mute switch position, offline ones
+    /// included so a headset that wakes is noticed.
+    pub watched_headsets: WatchedHeadsets,
     /// Orders every path's Fn-lock writes per keyboard.
     fn_lock_order: WriteOrder,
     /// Orders the GUI's report-rate writes and the reconnect reapply's per
@@ -198,8 +204,14 @@ pub struct SharedHandles {
     pointer_speeds: Arc<PointerSpeeds>,
     /// Orders every path's press-force writes per force-sensing device.
     force_sensing_order: WriteOrder,
-    /// Orders the GUI's sidetone writes per headset.
+    /// Orders the GUI's sidetone writes per headset, HID++ and Centurion
+    /// alike.
     sidetone_order: WriteOrder,
+    /// Orders the GUI's inactive-time writes per Centurion headset.
+    inactive_time_order: WriteOrder,
+    /// Orders every path's EQ pushes per Centurion headset: the GUI's and the
+    /// reconnect reapply's.
+    eq_order: WriteOrder,
     /// Orders the GUI's backlight writes per keyboard.
     backlight_order: WriteOrder,
     /// Orders host renames per device.
@@ -311,6 +323,11 @@ impl SharedHandles {
 
     /// Read the sidetone level of the headset at `route`.
     pub async fn read_sidetone(&self, route: &DeviceRoute) -> Result<SidetoneLevel, WriteError> {
+        // A Centurion headset is not HID++: its sidetone lives behind the
+        // dongle's raw control collection, which self-serializes per route.
+        if openlogi_hid::write::centurion_protocol_for_route(route).is_some() {
+            return self.hardware().read_centurion_sidetone(route).await;
+        }
         self.device(route)
             .run(HidppOperation::ReadSidetone, |c| async move {
                 openlogi_hid::get_sidetone_on(&c).await
@@ -459,12 +476,88 @@ impl SharedHandles {
         level: SidetoneLevel,
     ) -> Result<SidetoneLevel, WriteError> {
         let ticket = self.sidetone_order.request(route);
+        // Same split as [`Self::read_sidetone`]. The driver's route lock only
+        // takes writes one at a time, in whatever order their tasks reach it;
+        // the ticket keeps the newest request the one that lands.
+        if openlogi_hid::write::centurion_protocol_for_route(route).is_some() {
+            let hardware = self.hardware();
+            return ticket
+                .write_or(
+                    std::future::ready(()),
+                    || hardware.write_centurion_sidetone(route, level),
+                    || hardware.read_centurion_sidetone(route),
+                )
+                .await;
+        }
         self.device(route)
             .run_in_turn(
                 HidppOperation::WriteSidetone,
                 &ticket,
                 |c| async move { openlogi_hid::set_sidetone_on(&c, level).await },
                 |c| async move { openlogi_hid::get_sidetone_on(&c).await },
+            )
+            .await
+    }
+
+    /// Read the inactive-time (auto-sleep) setting of the headset at `route`,
+    /// in minutes. Only a Centurion headset answers; any other route refuses.
+    pub async fn read_inactive_time(&self, route: &DeviceRoute) -> Result<u8, WriteError> {
+        if openlogi_hid::write::centurion_protocol_for_route(route).is_none() {
+            return Err(WriteError::Hidpp(
+                "the device at this route has no inactive-time control".to_owned(),
+            ));
+        }
+        self.hardware().read_centurion_inactive_time(route).await
+    }
+
+    /// Write the inactive-time (auto-sleep) setting of the headset at `route`
+    /// and return the minutes it confirms. The headset keeps it across power
+    /// cycles, so nothing is saved to the config. When a newer inactive-time
+    /// write is requested before this one gets its turn, this one reads the
+    /// headset instead of writing minutes that are about to be replaced.
+    pub async fn write_inactive_time(
+        &self,
+        route: &DeviceRoute,
+        minutes: u8,
+    ) -> Result<u8, WriteError> {
+        if openlogi_hid::write::centurion_protocol_for_route(route).is_none() {
+            return Err(WriteError::Hidpp(
+                "the device at this route has no inactive-time control".to_owned(),
+            ));
+        }
+        let ticket = self.inactive_time_order.request(route);
+        let hardware = self.hardware();
+        ticket
+            .write_or(
+                std::future::ready(()),
+                || hardware.write_centurion_inactive_time(route, minutes),
+                || hardware.read_centurion_inactive_time(route),
+            )
+            .await
+    }
+
+    /// Push `eq` to the headset at `route` now. Unlike every other headset
+    /// control, the EQ's own device read never reflects what was last
+    /// written, so there is no confirmed value to return — this is a push,
+    /// not a round trip. The caller is responsible for persisting `eq`: the
+    /// GUI does this before calling, and the orchestrator pushes
+    /// `config.toml`'s curve again on every reconnect.
+    ///
+    /// Every push sends the whole curve, so only the newest requested one
+    /// needs to land: a push superseded before its turn skips the write.
+    pub async fn write_eq(&self, route: &DeviceRoute, eq: &EqBands) -> Result<(), WriteError> {
+        if openlogi_hid::write::centurion_protocol_for_route(route).is_none() {
+            return Err(WriteError::Hidpp(
+                "the device at this route has no EQ control".to_owned(),
+            ));
+        }
+        let ticket = self.eq_order.request(route);
+        let hardware = self.hardware();
+        ticket
+            .write_or(
+                std::future::ready(()),
+                || hardware.write_centurion_eq(route, eq),
+                || std::future::ready(Ok(())),
             )
             .await
     }
@@ -643,6 +736,19 @@ impl SharedHandles {
         }
     }
 
+    /// Have the inventory watcher rescan after a headset the snapshot marks
+    /// offline answered again. Unarmed, nothing is scanning and nothing is
+    /// polled, so there is then nothing to ask.
+    pub(crate) fn request_headset_rescan(&self) {
+        let Ok(refresh) = self.inventory_refresh.read() else {
+            warn!("inventory refresh handle poisoned — headset rescan skipped");
+            return;
+        };
+        if let Some(refresh) = refresh.as_ref() {
+            refresh.request_headset_rescan();
+        }
+    }
+
     /// [`Self::set_fn_lock`] without waiting, for the config-reload and
     /// reconnect paths; the outcome is logged.
     fn write_fn_lock_in_background(&self, route: &DeviceRoute, fn_lock: bool) {
@@ -662,6 +768,32 @@ impl SharedHandles {
             force,
         );
     }
+
+    /// [`Self::write_eq`] without waiting, for the reconnect path. There is
+    /// no confirmed value to show on failure — only a log line — the same
+    /// as every other config-authoritative reapply here.
+    ///
+    /// Centurion writes do not go through the HID++ `DeviceOp` queue these
+    /// other `_in_background` helpers use, so this spawns directly. The push
+    /// is numbered in [`Self::write_eq`]'s order before it is spawned, so a
+    /// GUI push requested after this reapply still lands last.
+    fn write_eq_in_background(&self, route: &DeviceRoute, eq: EqBands) {
+        let ticket = self.eq_order.request(route);
+        let hardware = self.hardware();
+        let route = route.clone();
+        tokio::spawn(async move {
+            let result = ticket
+                .write_or(
+                    std::future::ready(()),
+                    || hardware.write_centurion_eq(&route, &eq),
+                    || std::future::ready(Ok(())),
+                )
+                .await;
+            if let Err(error) = result {
+                warn!(%route, ?error, "could not reapply the Centurion EQ");
+            }
+        });
+    }
 }
 
 /// Owns the config + device selection and keeps [`SharedHandles`] in sync.
@@ -678,6 +810,9 @@ pub struct Orchestrator {
     /// the distinction (as [`InventoryHealth`]) so the GUI can tell them
     /// apart.
     inventory: InventoryState,
+    /// The headsets the mic-mute watcher follows, published with the number
+    /// of each one's current connection.
+    headset_watch: headset_status::HeadsetWatch,
     /// What the next inventory refresh forces after a reset no snapshot can
     /// show; every refresh drains it, and nothing else does.
     forced_reapply: ForcedReapply,
@@ -886,6 +1021,7 @@ impl Orchestrator {
         let (key_display_specs_tx, key_display_specs) = watch::channel(Arc::new(Vec::new()));
         let (host_switch_links_tx, host_switch_links) = watch::channel(Arc::new(Vec::new()));
         let (watched_lights_tx, watched_lights) = watch::channel(Arc::new(Vec::new()));
+        let (watched_headsets_tx, watched_headsets) = watch::channel(Arc::new(Vec::new()));
         openlogi_inject::set_desktop_switch(desktop_switch(&config.app_settings));
         let receiver_access = ReceiverAccess::default();
         let flow = FlowController::new(
@@ -919,11 +1055,14 @@ impl Orchestrator {
             linked_host_switch: LinkedHostSwitch::new(&host_switch_links),
             host_switch_links,
             watched_lights,
+            watched_headsets,
             fn_lock_order: WriteOrder::default(),
             report_rate_order: WriteOrder::default(),
             pointer_speeds: Arc::default(),
             force_sensing_order: WriteOrder::default(),
             sidetone_order: WriteOrder::default(),
+            inactive_time_order: WriteOrder::default(),
+            eq_order: WriteOrder::default(),
             backlight_order: WriteOrder::default(),
             host_name_order: WriteOrder::default(),
             host_switch_order: WriteOrder::default(),
@@ -942,6 +1081,7 @@ impl Orchestrator {
                 target: openlogi_hook::PointerTarget::Unavailable,
             },
             inventory: InventoryState::Pending,
+            headset_watch: headset_status::HeadsetWatch::new(watched_headsets_tx),
             forced_reapply: ForcedReapply::default(),
             capture_route_generations: HashMap::new(),
             panel_generations: HashMap::new(),
@@ -1376,6 +1516,7 @@ impl Orchestrator {
         publish_arc_if_changed(&self.keyboard_specs_tx, self.keyboard_specs_for());
         publish_arc_if_changed(&self.watched_lights_tx, self.watched_lights());
         self.publish_lights();
+        self.headset_watch.publish(self.watched_headsets());
         publish_arc_if_changed(&self.key_display_specs_tx, self.key_display_specs_for());
         self.publish_flow();
     }
@@ -1661,12 +1802,16 @@ impl Orchestrator {
         hid_open_failures: bool,
         confirm_reapply: bool,
     ) {
+        // The inventory pass reads no mic-mute switch; the fast watcher does,
+        // and its last reading rides over into the new snapshot.
+        let standalone = &self.carry_mic_mute_status(standalone);
+        self.track_headset_connections(standalone);
         // Even an empty snapshot is a *completed* enumeration — the watcher
         // skips failed ticks — so the device set is now known either way (and
         // a recovered backend upgrades `Unavailable` back to live data).
         self.inventory = InventoryState::Ready {
             inventories: inventories.to_vec(),
-            standalone: standalone.to_vec(),
+            standalone: standalone.clone(),
             hid_open_failures,
         };
         self.publish_inventory();
@@ -2000,6 +2145,13 @@ impl Orchestrator {
         // user's "off" after every reconnect.
         if let Some(lighting) = device.and_then(|d| d.effective_lighting(&route_key)) {
             crate::hardware::set_lighting_in_background(self.shared.device(&route), lighting);
+        }
+        // Same reasoning as lighting: EQ is config-authoritative (the
+        // device's own read never reflects what was last written), so the
+        // agent pushes it unconditionally on every reconnect rather than
+        // reading anything back first.
+        if let Some(eq) = device.and_then(|d| d.eq) {
+            self.shared.write_eq_in_background(&route, eq);
         }
         if let Some(fn_lock) = self.config.fn_lock(key) {
             self.shared.write_fn_lock_in_background(&route, fn_lock);

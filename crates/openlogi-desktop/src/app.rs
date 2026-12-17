@@ -20,6 +20,7 @@ use crate::features::action_ring::ActionRingPanel;
 use crate::features::audio::AudioPanel;
 use crate::features::camera::controls::{CameraControlsPanel, CameraPanelPart};
 use crate::features::camera::preview::CameraPreview;
+use crate::features::eq::EqPanel;
 use crate::features::keyboard::disable_keys::DisableKeysPanel;
 use crate::features::keyboard::function_row::FunctionRowView;
 use crate::features::lighting::keyboard_rgb::LightingPanel;
@@ -89,8 +90,11 @@ enum DetailTab {
     Camera,
     /// Standalone light controls driven by a raw-HID device driver.
     Light,
-    /// Headset audio — sidetone.
+    /// Headset audio — sidetone, inactive time, mic-mute status, firmware
+    /// version.
     Audio,
+    /// Headset 10-band playback EQ.
+    Equalizer,
     /// Device info and configuration.
     Device,
 }
@@ -189,8 +193,30 @@ impl DetailTab {
         if record.light_capabilities.is_some() {
             tabs.push(Self::Light);
         }
-        if caps.sidetone {
+        // The Audio panel hosts the headset's own controls: the HID++
+        // sidetone feature, and a standalone driver's sidetone or
+        // inactive-time controls. A headset whose only headset capability
+        // is the battery has nothing to configure here — the battery reads
+        // on the card and header, not in a panel.
+        if caps.sidetone
+            || record.headset_capabilities.is_some_and(|headset| {
+                headset.sidetone
+                    || headset.inactive_time
+                    || headset.mic_mute_status
+                    || headset.hardware_version
+            })
+        {
             tabs.push(Self::Audio);
+        }
+        // The Equalizer panel is its own tab, separate from Audio: EQ is a
+        // distinct enough feature (and the largest control surface of the
+        // headset tabs) that folding it into Audio would crowd that page
+        // rather than share it meaningfully.
+        if record
+            .headset_capabilities
+            .is_some_and(|headset| headset.eq)
+        {
+            tabs.push(Self::Equalizer);
         }
         tabs.push(Self::Device);
         tabs
@@ -217,6 +243,7 @@ impl DetailTab {
             | Self::Camera
             | Self::Light
             | Self::Audio
+            | Self::Equalizer
             | Self::Device => false,
         }
     }
@@ -230,6 +257,7 @@ impl DetailTab {
             Self::Lighting | Self::Light => tr!("device.lighting"),
             Self::Camera => tr!("camera.camera"),
             Self::Audio => tr!("device.audio"),
+            Self::Equalizer => tr!("eq.equalizer"),
             Self::Device => tr!("device.device"),
         }
     }
@@ -253,6 +281,7 @@ pub struct AppView {
     camera_lens: Entity<CameraPanelPart>,
     light_panel: Entity<LightPanel>,
     audio_panel: Entity<AudioPanel>,
+    eq_panel: Entity<EqPanel>,
     profile_icons: ProfileIconCache,
     app_catalog: Entity<AppCatalogPicker>,
     /// Redraw the profile picker after discovery, filtering, or expansion changes.
@@ -346,6 +375,7 @@ impl AppView {
         let camera_lens = cx.new(|cx| CameraPanelPart::lens(camera_controls.clone(), cx));
         let light_panel = cx.new(LightPanel::new);
         let audio_panel = cx.new(AudioPanel::new);
+        let eq_panel = cx.new(EqPanel::new);
         let profile_icons = ProfileIconCache::default();
         let app_catalog = cx.new(|cx| AppCatalogPicker::new(profile_icons.clone(), window, cx));
         let app_catalog_obs = cx.observe(&app_catalog, |_, _, cx| cx.notify());
@@ -372,6 +402,7 @@ impl AppView {
             camera_lens,
             light_panel,
             audio_panel,
+            eq_panel,
             profile_icons,
             app_catalog,
             _app_catalog_obs: app_catalog_obs,
@@ -441,6 +472,8 @@ impl AppView {
             | StateEvent::ReportRateChanged(_)
             | StateEvent::PointerSpeedChanged(_)
             | StateEvent::SidetoneChanged(_)
+            | StateEvent::InactiveTimeChanged(_)
+            | StateEvent::EqChanged(_)
             | StateEvent::ForceSensingChanged(_)
             | StateEvent::DeviceRemovalFailed { .. }
             | StateEvent::StalePairingRemovalFailed { .. }
@@ -794,6 +827,7 @@ impl AppView {
                         camera_lens: &self.camera_lens,
                         light_panel: &self.light_panel,
                         audio_panel: &self.audio_panel,
+                        eq_panel: &self.eq_panel,
                     },
                     &self.profile_icons,
                     &self.app_catalog,

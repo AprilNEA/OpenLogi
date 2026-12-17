@@ -22,6 +22,7 @@ use openlogi_agent_core::runtime::ActionDispatcher;
 use openlogi_core::binding::ActionRingSlot;
 use openlogi_core::config::{ConfigFile, ConfigRevision, Lighting};
 use openlogi_core::device::DeviceInventory;
+use openlogi_core::hid::EqBands;
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
     ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform, HidppOperation,
@@ -598,6 +599,23 @@ impl Agent for AgentServer {
         session_id: u64,
     ) -> Result<(), ActionRingCommandError> {
         self.action_ring.unhover(session_id)
+    }
+
+    async fn read_inactive_time(self, _: Context, route: DeviceRoute) -> Result<u8, WriteError> {
+        self.shared.read_inactive_time(&route).await
+    }
+
+    async fn write_inactive_time(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        minutes: u8,
+    ) -> Result<u8, WriteError> {
+        self.shared.write_inactive_time(&route, minutes).await
+    }
+
+    async fn set_eq(self, _: Context, route: DeviceRoute, eq: EqBands) -> Result<(), WriteError> {
+        self.shared.write_eq(&route, &eq).await
     }
 }
 

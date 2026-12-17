@@ -8,19 +8,22 @@
 //! `_on` entry points reuse a [`crate::SharedChannel`] already owned by
 //! inventory or a standalone capture session.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, PoisonError};
 
 use hidpp::{
     channel::{ChannelError, HidppChannel},
     device::Device,
     feature::{CreatableFeature, disable_keys::DisableKeysFeature},
 };
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::backend::HidBackend;
 use crate::channel::route::{DeviceRoute, open_route_channel};
 
 mod backlight;
 mod button_spy;
+mod centurion;
 mod diagnostics;
 mod disable_keys;
 mod dpi;
@@ -44,6 +47,13 @@ mod unit_id;
 
 pub use backlight::{get_backlight, get_backlight_on, update_backlight, update_backlight_on};
 pub use button_spy::{ButtonSpyError, ButtonSpyWatch, watch_button_spy};
+pub use centurion::{
+    HeadsetProtocol, MicMuteSignal, MicMuteWatch, centurion_capabilities,
+    centurion_protocol_for_route, read_centurion_battery, read_centurion_inactive_time,
+    read_centurion_mic_mute_status, read_centurion_sidetone, read_centurion_version,
+    watch_centurion_mic_mute, write_centurion_eq, write_centurion_inactive_time,
+    write_centurion_sidetone,
+};
 pub use diagnostics::{
     FeatureEntry, FirmwareEntity, FirmwareEntityInfo, RAW_BATTERY_FEATURES, RAW_FEATURE_PARAMS,
     RawFeatureAnswers, RawFeatureCall, RawFeatureReply, ReprogControlEntry, dump_features,
@@ -121,6 +131,28 @@ pub use openlogi_core::hid::light::commands_for_light_settings;
 
 pub(crate) use error::classify_hidpp_error;
 pub(crate) use force_sensing::{force_button_is_changeable, panel_button};
+
+/// One command at a time per route; a route's lock is held across the
+/// device's I/O.
+///
+/// The map itself is a `std::sync::Mutex`, held only to find a route's lock
+/// and never across an await. Every runtime in the process shares it, so a
+/// command that waited on it asynchronously would leave its own runtime idle
+/// while another runtime held it, and paused time would run on past the
+/// command.
+pub(crate) static DEVICE_LOCKS: LazyLock<std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+pub(crate) async fn device_lock(route: &DeviceRoute) -> OwnedMutexGuard<()> {
+    let lock = Arc::clone(
+        DEVICE_LOCKS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(route.to_string())
+            .or_default(),
+    );
+    lock.lock_owned().await
+}
 
 /// Look up `F` on a device by HID++ feature ID, register it with
 /// [`Device::add_feature`], and return the typed wrapper.

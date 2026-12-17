@@ -112,3 +112,36 @@ fn czech_pairing_translations_resolve() {
         "Spárováno na pozici 2."
     );
 }
+
+/// The EQ presets feature uses literal keys (no typed dynamic key, unlike
+/// `ButtonId`/`GridKey` above), so catalog parity alone would not catch a
+/// Rust-side typo diverging from every locale at once. Resolve each one
+/// against English and confirm the one interpolated key substitutes its
+/// placeholder.
+#[test]
+fn eq_preset_translations_resolve() {
+    let _locale = super::LOCALE_LOCK.lock();
+    rust_i18n::set_locale("en");
+    for key in [
+        "eq.presets_heading",
+        "eq.preset_flat",
+        "eq.preset_v_shape",
+        "eq.preset_bass_boost",
+        "eq.preset_vocal_podcast",
+        "eq.preset_fps_gaming",
+        "eq.preset_acoustic_classical",
+        "eq.preset_treble_clarity",
+        "eq.save_preset",
+        "eq.save_preset_placeholder",
+        "eq.save_preset_title",
+        "eq.save_preset_description",
+        "eq.delete_preset_body",
+        "eq.delete_preset_confirm",
+    ] {
+        assert_ne!(rust_i18n::t!(key), key, "no catalog entry for {key}");
+    }
+    assert_eq!(
+        rust_i18n::t!("eq.delete_preset_title", name = "My Curve"),
+        "Delete \u{201c}My Curve\u{201d}?"
+    );
+}

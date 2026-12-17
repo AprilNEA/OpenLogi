@@ -21,12 +21,12 @@ use tokio::sync::mpsc;
 
 use super::ipc::{
     Command, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
-    ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
+    ReadInactiveTime, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
 };
 use crate::state::{
     AppState, BacklightLoad, DeviceKey, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
-    HostRenameRefusal, Load, OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad,
-    SmartShiftLoad, StateEvent,
+    HostRenameRefusal, InactiveTimeLoad, Load, OnboardLoad, PointerSpeedLoad, ReportRateLoad,
+    SidetoneLoad, SmartShiftLoad, StateEvent,
 };
 
 const ROOT: &str = "device-read";
@@ -36,6 +36,7 @@ const FN_LOCK: &str = "fn-lock";
 const REPORT_RATE: &str = "report-rate";
 const POINTER_SPEED: &str = "pointer-speed";
 const SIDETONE: &str = "sidetone";
+const INACTIVE_TIME: &str = "inactive-time";
 const FORCE_SENSING: &str = "force-sensing";
 const BACKLIGHT: &str = "backlight";
 const EASY_SWITCH: &str = "easy-switch";
@@ -77,6 +78,7 @@ pub(crate) struct DeviceReads {
     report_rate: BTreeMap<DeviceKey, DeviceRead<ReportRateInfo>>,
     pointer_speed: BTreeMap<DeviceKey, DeviceRead<PointerSpeed>>,
     sidetone: BTreeMap<DeviceKey, DeviceRead<SidetoneLevel>>,
+    inactive_time: BTreeMap<DeviceKey, DeviceRead<u8>>,
     force_sensing: BTreeMap<DeviceKey, DeviceRead<ForceSensingInfo>>,
     backlight: BTreeMap<DeviceKey, DeviceRead<BacklightState>>,
     /// The backlight changes sent per keyboard, for the read on the route
@@ -839,6 +841,118 @@ impl DeviceReads {
         self.sidetone.get(key).map(|read| &read.load)
     }
 
+    /// Start the inactive-time query unless the same device route is already
+    /// subscribed. A write answers through [`Self::set_inactive_time_ready`],
+    /// or [`Self::refresh_inactive_time`] when the device refused it.
+    pub(crate) fn ensure_inactive_time(
+        &mut self,
+        key: DeviceKey,
+        route: DeviceRoute,
+        commands: mpsc::UnboundedSender<Command>,
+        cx: &mut Context<AppState>,
+    ) {
+        if self
+            .inactive_time
+            .get(&key)
+            .is_some_and(|read| read.route == route)
+        {
+            return;
+        }
+        self.remove_inactive_time(&key);
+        let Some((client, runtime)) = self.cache() else {
+            return;
+        };
+        let flight = self.take_flight();
+        let fetch_route = route.clone();
+        let fetcher = Retry::new(
+            runtime,
+            move |_| {
+                let commands = commands.clone();
+                let route = fetch_route.clone();
+                read_ipc(
+                    move |reply| ReadInactiveTime { route, reply }.into(),
+                    commands,
+                )
+            },
+            READ_RETRY_POLICY,
+        )
+        .retry_if(|error| !unsupported_error_is_permanent(error));
+        let handle = client.subscribe(
+            query_key(INACTIVE_TIME, &key),
+            fetcher,
+            QueryOptions::immutable(),
+        );
+        read_through(&client, INACTIVE_TIME, &key, &handle);
+        let query = Query::new(&client, handle, cx);
+        let load = project_load(query.read(cx), unsupported_error_is_permanent);
+        let observed_key = key.clone();
+        let observer = cx.observe(query.state(), move |state, query_state, cx| {
+            let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
+            if state
+                .device_reads_mut()
+                .update_inactive_time(&observed_key, flight, load)
+            {
+                cx.emit(StateEvent::InactiveTimeChanged(observed_key.clone()));
+            }
+        });
+        self.inactive_time.insert(
+            key,
+            DeviceRead {
+                route,
+                flight,
+                load,
+                query,
+                _observer: observer,
+            },
+        );
+    }
+
+    /// Show `minutes` as `key`'s inactive-time reading now: the minutes the
+    /// GUI just asked for, then what the headset read back. Like
+    /// [`Self::set_fn_lock_ready`], a local write supersedes a fetch still in
+    /// flight. The value belongs to the headset, not to the connection, so an
+    /// answer from a route the headset has since left still holds.
+    pub(crate) fn set_inactive_time_ready(&mut self, key: &DeviceKey, minutes: u8) {
+        let value = Arc::new(minutes);
+        if let Some(client) = &self.client {
+            client.set::<_, Cached<u8>, WriteError>(
+                query_key(INACTIVE_TIME, key),
+                Some(value.clone()),
+            );
+        }
+        if let Some(read) = self.inactive_time.get_mut(key) {
+            read.load = Load::Ready(value);
+        }
+    }
+
+    /// Re-read `key`'s inactive-time value from the headset, keeping the last
+    /// value on screen while it answers: after a write the headset refused,
+    /// or a change the agent announced, when the shown value is no longer
+    /// known to be its own.
+    pub(crate) fn refresh_inactive_time(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.inactive_time.get_mut(key) {
+            read.query.revalidate();
+        }
+    }
+
+    /// Retry an exhausted inactive-time query.
+    pub(crate) fn retry_inactive_time(&mut self, key: &DeviceKey) {
+        let Some(read) = self.inactive_time.get_mut(key) else {
+            return;
+        };
+        if !matches!(read.load, Load::Ready(_)) {
+            read.load = Load::Loading;
+        }
+        read.query.revalidate();
+    }
+
+    /// `key`'s inactive-time load, or `None` while nothing has subscribed to
+    /// it.
+    #[must_use]
+    pub(crate) fn inactive_time_load(&self, key: &DeviceKey) -> Option<&InactiveTimeLoad> {
+        self.inactive_time.get(key).map(|read| &read.load)
+    }
+
     /// Start the press-force query unless the same device route is already
     /// subscribed. A write answers through [`Self::set_force_sensing_ready`],
     /// or [`Self::refresh_force_sensing`] when the device refused it.
@@ -1311,7 +1425,7 @@ impl DeviceReads {
     /// Re-read `key`'s settings after the device or agent announced a change,
     /// keeping the shown values while it answers. Covers the settings
     /// such a report can concern — DPI, Fn lock, report rate, backlight,
-    /// sidetone and the SmartShift wheel mode (see
+    /// sidetone, inactive time and the SmartShift wheel mode (see
     /// [`PairedDevice::settings_revision`]); a read nothing subscribed to
     /// stays unsubscribed.
     ///
@@ -1330,6 +1444,7 @@ impl DeviceReads {
         }
         self.refresh_fn_lock(key);
         self.refresh_sidetone(key);
+        self.refresh_inactive_time(key);
         if let Some(read) = self.report_rate.get_mut(key) {
             read.query.revalidate();
         }
@@ -1439,6 +1554,7 @@ impl DeviceReads {
         self.remove_report_rate(key);
         self.remove_pointer_speed(key);
         self.remove_sidetone(key);
+        self.remove_inactive_time(key);
         self.remove_force_sensing(key);
         self.remove_backlight(key);
         self.remove_easy_switch(key);
@@ -1491,6 +1607,13 @@ impl DeviceReads {
         if let Some(read) = self.sidetone.remove(key) {
             drop(read);
             self.clear::<SidetoneLevel>(SIDETONE, key);
+        }
+    }
+
+    fn remove_inactive_time(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.inactive_time.remove(key) {
+            drop(read);
+            self.clear::<u8>(INACTIVE_TIME, key);
         }
     }
 
@@ -1631,6 +1754,26 @@ impl DeviceReads {
     fn update_sidetone(&mut self, key: &DeviceKey, flight: u64, load: SidetoneLoad) -> bool {
         let Some(read) = self
             .sidetone
+            .get_mut(key)
+            .filter(|read| read.flight == flight)
+        else {
+            return false;
+        };
+        if read.load == load {
+            return false;
+        }
+        read.load = load;
+        true
+    }
+
+    fn update_inactive_time(
+        &mut self,
+        key: &DeviceKey,
+        flight: u64,
+        load: InactiveTimeLoad,
+    ) -> bool {
+        let Some(read) = self
+            .inactive_time
             .get_mut(key)
             .filter(|read| read.flight == flight)
         else {

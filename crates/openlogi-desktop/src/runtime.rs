@@ -423,6 +423,13 @@ impl Runtime {
                     AppState::apply(cx, |state| state.apply_sidetone_written(&key, result));
                 });
             }
+            ipc::GuiUpdate::InactiveTimeWritten { key, write, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_inactive_time_written(&key, write, result)
+                    });
+                });
+            }
             ipc::GuiUpdate::ForceSensingWritten {
                 key,
                 write,
