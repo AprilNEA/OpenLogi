@@ -21,10 +21,10 @@ pub const GESTURE_SWIPE_DEADZONE: i32 = 40;
 ///
 /// A fast hand-width sweep on an MX Master 3 over Bluetooth is about 2000
 /// raw-XY units. At 150 (3x the threshold) such a sweep repeated every
-/// 30-40 ms and ran past four desktops; 600 gives about three repeats per hand
-/// width (#1652).
+/// 30-40 ms and ran past four desktops (#1652). A 300-unit interval lets a
+/// shorter continuous stroke step twice with 600 units after the hold gate.
 // ponytail: fixed constant, make it a user setting if people want to tune it.
-pub const GESTURE_REPEAT_DISTANCE: i32 = 12 * GESTURE_SWIPE_THRESHOLD;
+pub const GESTURE_REPEAT_DISTANCE: i32 = 6 * GESTURE_SWIPE_THRESHOLD;
 /// How long the pointer must rest mid-hold to end a stroke: the next swipe then
 /// starts fresh and may repeat the last direction at the normal threshold.
 pub const GESTURE_REARM_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
@@ -783,6 +783,24 @@ mod tests {
         acc.backdate_hold_for_test();
         assert_eq!(acc.accumulate(GESTURE_REPEAT_DISTANCE - 1, 0), None);
         assert_eq!(acc.accumulate(1, 0), Some(GestureDirection::Right));
+    }
+
+    #[test]
+    fn accumulator_continuous_swipe_can_step_three_times_with_shorter_travel() {
+        let mut acc = SwipeAccumulator::default();
+        acc.begin();
+        assert_eq!(
+            acc.accumulate(GESTURE_FLICK_DISTANCE, 0),
+            Some(GestureDirection::Right)
+        );
+        acc.backdate_hold_for_test();
+        // Two 300-unit segments after the hold gate should advance two more
+        // desktops. At the old 600-unit threshold they advanced only one.
+        for _ in 0..2 {
+            assert_eq!(acc.accumulate(299, 0), None);
+            assert_eq!(acc.accumulate(1, 0), Some(GestureDirection::Right));
+        }
+        assert!(!acc.end());
     }
 
     #[test]
