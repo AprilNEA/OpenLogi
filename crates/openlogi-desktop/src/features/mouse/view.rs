@@ -735,7 +735,13 @@ fn workspace_layout(
 /// Ask before clearing every binding of the open scope: one stray click would
 /// otherwise lose them all. Matches the per-app reset in `features/profiles`.
 fn confirm_reset_all_bindings(window: &mut Window, cx: &mut App) {
-    window.open_alert_dialog(cx, |alert, _, _| {
+    // The scope is taken now: the selection can move (the tray opens another
+    // device) while the dialog waits, and OK must not clear that one.
+    let Some(scope) = AppState::global(cx).read(cx).binding_scope() else {
+        return;
+    };
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let scope = scope.clone();
         alert
             .title(tr!("actions.reset_all_buttons_question"))
             .description(tr!("actions.reset_all_buttons_description"))
@@ -746,8 +752,8 @@ fn confirm_reset_all_bindings(window: &mut Window, cx: &mut App) {
                     .cancel_text(tr!("common.cancel"))
                     .show_cancel(true),
             )
-            .on_ok(|_event, _window, cx| {
-                AppState::apply(cx, AppState::reset_all_bindings);
+            .on_ok(move |_event, _window, cx| {
+                AppState::apply(cx, |state| state.reset_all_bindings(&scope));
                 true
             })
     });
