@@ -17,7 +17,7 @@ use crate::binding::{
     Action, ActionRingConfig, ActionRingIcon, ActionRingSize, ActionRingSlot, Binding, ButtonId,
     GKeyProfile, GamingLayout, KeypadPage, RingAction, default_binding_on,
 };
-use crate::hid::{Dpi, PointerSpeed, ReportRate};
+use crate::hid::{Dpi, EqBands, PointerSpeed, ReportRate};
 
 impl Config {
     /// The bindings stored for `device_key` as they were committed, or an
@@ -193,6 +193,17 @@ impl Config {
             .entry(device_key.to_string())
             .or_default()
             .lighting = Some(lighting);
+    }
+
+    /// The EQ curve for `device_key`, or `None` if unset.
+    #[must_use]
+    pub fn eq(&self, device_key: &str) -> Option<EqBands> {
+        self.devices.get(device_key).and_then(|d| d.eq)
+    }
+
+    /// Replace the EQ curve for `device_key`.
+    pub fn set_eq(&mut self, device_key: &str, eq: EqBands) {
+        self.devices.entry(device_key.to_string()).or_default().eq = Some(eq);
     }
 
     /// The saved UVC image controls for `device_key`, or `None` if never set.

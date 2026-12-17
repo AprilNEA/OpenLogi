@@ -40,6 +40,10 @@ fn light_write_failure_reaches_the_gui_state() {
             ),
             ..LightCapabilities::default()
         }),
+        headset_capabilities: None,
+        battery: None,
+        mic_mute_status: None,
+        hardware_version: None,
         driver_id: "litra".into(),
         registry_model_id: Some("8c900".into()),
     };
@@ -256,6 +260,10 @@ fn transient_light_state_is_kept_in_memory_and_only_supported_commands_are_sent(
             ),
             ..LightCapabilities::default()
         }),
+        headset_capabilities: None,
+        battery: None,
+        mic_mute_status: None,
+        hardware_version: None,
         driver_id: "test-light".into(),
         registry_model_id: None,
     };

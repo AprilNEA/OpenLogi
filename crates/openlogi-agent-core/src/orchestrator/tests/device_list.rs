@@ -159,6 +159,10 @@ fn build_devices_keeps_serial_backed_standalone_lights_beside_hidpp_devices() {
         online: true,
         capabilities: None,
         light_capabilities: Some(light_capabilities),
+        headset_capabilities: None,
+        battery: None,
+        mic_mute_status: None,
+        hardware_version: None,
         driver_id: "litra".to_string(),
         registry_model_id: Some("8c900".to_string()),
     };

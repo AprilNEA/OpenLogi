@@ -16,7 +16,7 @@ use crate::binding::{
     Action, ActionRingConfig, Binding, ButtonId, GKeyProfile, GestureDirection, KeypadPage,
 };
 use crate::device::{Capabilities, DeviceKind, DeviceModelInfo, LightCapabilities};
-use crate::hid::{DisableKeysMask, Dpi, PointerSpeed, ReportRate};
+use crate::hid::{DisableKeysMask, Dpi, EqBands, PointerSpeed, ReportRate};
 
 /// A known key controlled by HID++ `0x4521 DisableKeys`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -285,6 +285,14 @@ pub struct DeviceConfig {
     /// until the user changes it, so it stays out of `config.toml` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lighting: Option<Lighting>,
+    /// Per-device 10-band playback EQ. Config-authoritative like
+    /// [`Self::lighting`] — the device's own read for this feature never
+    /// reflects what was last written, so the agent only ever pushes this
+    /// curve on reconnect and never reads one back. `None` until the user
+    /// changes it, so it stays out of `config.toml` otherwise, and the
+    /// device's own default (flat) curve applies until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eq: Option<EqBands>,
     /// Per-device standalone-light settings. Separate from [`Self::lighting`],
     /// which is the existing HID++ keyboard RGB configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -503,6 +511,7 @@ impl Default for DeviceConfig {
             dpi_presets: Vec::new(),
             dpi: None,
             lighting: None,
+            eq: None,
             light: None,
             smartshift: None,
             camera_controls: None,
@@ -658,6 +667,8 @@ struct RawDeviceConfig {
     #[serde(default)]
     lighting: Option<Lighting>,
     #[serde(default)]
+    eq: Option<EqBands>,
+    #[serde(default)]
     light: Option<LightSettings>,
     #[serde(default)]
     smartshift: Option<SmartShift>,
@@ -753,6 +764,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
             dpi_presets: raw.dpi_presets,
             dpi: raw.dpi,
             lighting: raw.lighting,
+            eq: raw.eq,
             light: raw.light,
             smartshift: raw.smartshift,
             camera_controls: raw.camera_controls,
@@ -786,6 +798,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{DeviceConfig, DisableKey, KeypadPage};
+    use crate::hid::{EqBands, EqGainSteps};
 
     #[test]
     fn host_switch_targets_round_trip_as_physical_keys() -> Result<(), Box<dyn std::error::Error>> {
@@ -837,6 +850,26 @@ mod tests {
         let device: DeviceConfig = toml::from_str("dpi = 1200")?;
         assert_eq!(device.keypad_pages, KeypadPage::FIRST);
         assert!(!toml::to_string(&device)?.contains("keypad_pages"));
+        Ok(())
+    }
+
+    /// A saved EQ curve must survive the `RawDeviceConfig` round trip: a
+    /// regression once dropped it silently (the `From` conversion hardcoded
+    /// `None` instead of forwarding the raw field), and a second regression
+    /// made it fail the whole file (`RawDeviceConfig` never declared the
+    /// field at all, so `deny_unknown_fields` rejected every config that had
+    /// one).
+    #[test]
+    fn a_saved_eq_curve_round_trips() -> Result<(), Box<dyn std::error::Error>> {
+        let missing: DeviceConfig = toml::from_str("")?;
+        assert_eq!(missing.eq, None, "no eq entry until the user changes one");
+
+        let curve = EqBands::default().with_band(0, EqGainSteps::MIN);
+        let configured: DeviceConfig = toml::from_str("eq = [-120, 0, 0, 0, 0, 0, 0, 0, 0, 0]")?;
+        assert_eq!(configured.eq, Some(curve));
+
+        let round_trip: DeviceConfig = toml::from_str(&toml::to_string(&configured)?)?;
+        assert_eq!(round_trip.eq, configured.eq);
         Ok(())
     }
 }

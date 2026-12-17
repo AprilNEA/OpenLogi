@@ -716,6 +716,69 @@ pub struct RawDeviceAddress {
     pub identity: String,
 }
 
+/// Raw identifier read from a Centurion headset's or dongle's version
+/// feature (`0x0100`). Shown as an opaque hex string rather than decomposed
+/// into semantic version fields: no reference (the G522 sibling driver,
+/// HeadsetControl) decodes this payload's byte layout, and splitting it into
+/// fields like "major"/"minor" would assert a meaning this
+/// reverse-engineering session could not confirm.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CenturionVersion(pub Vec<u8>);
+
+impl std::fmt::Display for CenturionVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut bytes = self.0.iter();
+        if let Some(first) = bytes.next() {
+            write!(f, "{first:02x}")?;
+        }
+        for byte in bytes {
+            write!(f, " {byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Controls a standalone gaming-headset driver can implement.
+///
+/// The headset parallel of [`LightCapabilities`]: a driver must not advertise
+/// a control merely because the product is classified as a headset. Each flag
+/// gates exactly one control the GUI can show, and the driver that owns the
+/// raw interface is the only place that decides it.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent per-control capability flags, not a state machine — each gates one unrelated GUI control"
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeadsetCapabilities {
+    /// The sidetone level can be read and changed.
+    pub sidetone: bool,
+    /// The battery state can be read.
+    pub battery: bool,
+    /// The inactive-time (auto-sleep) setting can be read and changed.
+    pub inactive_time: bool,
+    /// The mic-mute status can be read. Read-only: on this family it is a
+    /// physical push-button's live position, not a software setting, so no
+    /// write control exists.
+    ///
+    /// Appended. `default` keeps device fixtures recorded before it loading.
+    #[serde(default)]
+    pub mic_mute_status: bool,
+    /// The firmware/hardware version identifier can be read. Read-only info.
+    ///
+    /// Appended. `default` keeps device fixtures recorded before it loading.
+    #[serde(default)]
+    pub hardware_version: bool,
+    /// The 10-band playback EQ can be changed. Write-only in practice: the
+    /// device's own read for this feature never reflects what was last
+    /// written, so OpenLogi treats the curve as config-authoritative (see
+    /// `openlogi_core::hid::eq`) rather than reading it back.
+    ///
+    /// Appended. `default` keeps device fixtures recorded before it loading.
+    #[serde(default)]
+    pub eq: bool,
+}
+
 /// A standalone device that is not a HID++ receiver pairing slot.
 ///
 /// This is the inventory bridge for Litra and future non-HID++ categories.
@@ -752,6 +815,42 @@ pub struct StandaloneDevice {
     /// append-only GUI↔agent bincode wire format.
     #[serde(default)]
     pub registry_model_id: Option<String>,
+    /// Headset capability descriptor, if the selected driver recognizes it.
+    /// Gates the headset controls the GUI may show; absent for identity-only
+    /// headsets and every non-headset standalone.
+    ///
+    /// This is deliberately appended: `StandaloneDevice` crosses the
+    /// append-only GUI↔agent bincode wire format.
+    #[serde(default)]
+    pub headset_capabilities: Option<HeadsetCapabilities>,
+    /// The battery the owning driver last read, when it reads one.
+    /// Volatile: the agent refills it on every inventory pass and a failed
+    /// read leaves it absent — never a stale value.
+    ///
+    /// This is deliberately appended: `StandaloneDevice` crosses the
+    /// append-only GUI↔agent bincode wire format.
+    #[serde(default)]
+    pub battery: Option<BatteryInfo>,
+    /// The mic-mute status the owning driver last read, when it reads one.
+    /// Volatile: the agent's mic-mute watcher refills it every few seconds
+    /// and carries it across inventory passes while the headset stays
+    /// online; it is absent until the first read lands, and an offline
+    /// headset carries none.
+    ///
+    /// This is deliberately appended: `StandaloneDevice` crosses the
+    /// append-only GUI↔agent bincode wire format.
+    #[serde(default)]
+    pub mic_mute_status: Option<bool>,
+    /// The firmware/hardware version identifier the owning driver last read,
+    /// when it reads one. Static for the life of a connection, so the agent
+    /// reads it once per connection and repeats it on later inventory passes;
+    /// absent until that read succeeds, and dropped when the headset goes
+    /// offline.
+    ///
+    /// This is deliberately appended: `StandaloneDevice` crosses the
+    /// append-only GUI↔agent bincode wire format.
+    #[serde(default)]
+    pub hardware_version: Option<CenturionVersion>,
 }
 
 impl StandaloneDevice {

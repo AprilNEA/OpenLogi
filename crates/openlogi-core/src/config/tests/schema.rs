@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use super::*;
+use crate::hid::{EqBands, EqGainSteps};
 
 #[test]
 fn rejects_next_schema_version_but_accepts_v1() {
@@ -65,6 +66,39 @@ fn v9_without_disabled_keys_loads_and_a_save_stamps_the_current_schema() {
     );
     let reloaded = Config::load_from_path(&path).expect("reload v10 config");
     assert_eq!(reloaded.disabled_keys("keyboard"), Some(&disabled_keys));
+}
+
+/// v12 adds the EQ fields; a v11 file has neither and must keep loading,
+/// then save under the current version so a v11 build refuses it by version
+/// rather than on the unknown `eq` field.
+#[test]
+fn v11_without_eq_loads_and_a_save_stamps_the_current_schema() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    fs::write(
+        &path,
+        "schema_version = 11\n[devices.headset]\nfn_lock = false\n",
+    )
+    .expect("write v11 config");
+
+    let (mut config, mut file) = ConfigFile::load_from_path(&path).expect("load v11 config");
+    assert_eq!(config.schema_version, SCHEMA_VERSION);
+    assert_eq!(config.eq("headset"), None);
+    assert!(config.custom_eq_presets().is_empty());
+
+    let curve = EqBands::default().with_band(3, EqGainSteps::MAX);
+    config.set_eq("headset", curve);
+    config.save_eq_preset("Mine".to_owned(), curve);
+    file.save(&config).expect("save v12 config");
+
+    let saved = fs::read_to_string(&path).expect("read saved config");
+    assert!(
+        saved.starts_with(&format!("schema_version = {SCHEMA_VERSION}\n")),
+        "saved header: {saved}"
+    );
+    let reloaded = Config::load_from_path(&path).expect("reload v12 config");
+    assert_eq!(reloaded.eq("headset"), Some(curve));
+    assert_eq!(reloaded.custom_eq_presets().get("Mine"), Some(&curve));
 }
 
 #[test]

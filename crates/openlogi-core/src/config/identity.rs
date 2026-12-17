@@ -351,6 +351,7 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
     fold_option_field!(pointer_speed);
     fold_option_field!(force_sensing);
     fold_option_field!(disabled_keys);
+    fold_option_field!(eq);
     // The user-assigned alias. Without this a legacy entry carrying a name
     // folded into a canonical entry with none would drop it silently — the
     // one field here a user typed by hand, so the loss is the most visible.
@@ -732,6 +733,29 @@ mod tests {
             Some("Desk mouse"),
             "the user's alias survives the fold"
         );
+    }
+
+    #[test]
+    fn folding_takes_an_eq_curve_the_canonical_entry_lacks() {
+        // The reconnect reapply pushes the canonical entry's curve, so a
+        // curve saved only under the legacy key must survive the fold.
+        let curve = crate::hid::EqBands::default().with_band(0, crate::hid::EqGainSteps::MAX);
+        let mut config = Config::default();
+        let legacy = DeviceConfig {
+            eq: Some(curve),
+            ..DeviceConfig::default()
+        };
+        config
+            .devices
+            .insert("receiver:82839805:slot:1".to_string(), legacy);
+        config
+            .devices
+            .insert("unit:6be9d300".to_string(), DeviceConfig::default());
+
+        let canonical = PhysicalDeviceKey::parse("unit:6be9d300").expect("valid");
+        assert!(config.adopt_route(&canonical, "receiver:82839805:slot:1", None));
+
+        assert_eq!(config.devices["unit:6be9d300"].eq, Some(curve));
     }
 
     #[test]
