@@ -6,10 +6,11 @@ build instructions, see the [README](../README.md).
 ## Toolchain
 
 - Stable Rust (Edition 2024, MSRV 1.99 — the floor tracks current stable)
-- macOS: Xcode 26+ for packaging. Packaging uses `actool` to compile the app icon
-  from its Icon Composer document. GPUI compiles Metal shaders at runtime, so the
-  optional Metal Toolchain component is unnecessary for a direct Cargo build.
-  `OPENLOGI_DEVELOPER_DIR` overrides which Xcode packaging uses.
+- macOS: Xcode 26+ with the optional **Metal Toolchain** component. The Metal
+  Toolchain is what GPUI's `gpui_macos` build script compiles shaders with; the
+  version floor is `actool`, which packaging uses to compile the app icon from
+  its Icon Composer document. `OPENLOGI_DEVELOPER_DIR` overrides which Xcode is
+  used when several are installed.
 - Linux: system libraries — on Debian/Ubuntu:
   `sudo apt-get install libudev-dev gcc g++ clang libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev pkg-config`
 - `create-dmg` for packaging (`brew install create-dmg`); `cargo-bundle` is
@@ -24,7 +25,7 @@ Nix/devenv is optional. A normal Rust toolchain is enough.
 ```sh
 # rustup installs the stable toolchain pinned in rust-toolchain.toml
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-# macOS packaging: full Xcode 26+ for actool
+# macOS: full Xcode 26+ with the Metal Toolchain (not only Command Line Tools)
 # Linux: see system libraries under Toolchain above
 # optional helpers: brew install cmake create-dmg sccache
 git clone https://github.com/AprilNEA/OpenLogi
@@ -58,10 +59,10 @@ After a `devenv.nix` change, reload direnv so the new env takes effect:
 direnv reload    # or: exit your shell and `cd` back in
 ```
 
-Reloading picks up the Xcode SDK settings. An old shell using the Nix
-`apple-sdk-14.4` stub can fail to link `libSystem` symbols such as `_write`,
-`_sysconf`, and `_waitpid`. The devenv shell still checks for `metal` during
-setup. The direct Cargo workflow above builds with runtime shaders.
+Without that, GPUI's `gpui_macos` build script can't find Apple's `metal`
+shader compiler, and link errors about missing `_write` / `_sysconf` /
+`_waitpid` symbols show up because the Nix `apple-sdk-14.4` stub doesn't
+expose `libSystem` the way Apple's real linker wants.
 
 ### Nix package
 
