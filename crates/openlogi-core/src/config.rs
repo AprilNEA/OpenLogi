@@ -70,13 +70,6 @@ use crate::hid::EqBands;
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file.
 ///
-/// v12 adds the per-device [`DeviceConfig::eq`] curve and the top-level
-/// [`Config::custom_eq_presets`] table for Centurion headsets. Nothing older
-/// needs migrating: a file without them loads with no saved curve, so the
-/// headset keeps its own (flat) EQ. The bump makes a v11 build refuse a file
-/// that may hold either at the version check, instead of failing on the
-/// unknown field.
-///
 /// v11 adds the `[flow]` section for cross-machine device handoff. Nothing
 /// older needs migrating, and a file without it loads as disabled Flow. The
 /// bump makes a v10 build refuse a file that may hold `[flow]` at the version
@@ -140,7 +133,7 @@ use crate::hid::EqBands;
 /// next save; [`Config::load_from_path`] accepts supported versions `1` through
 /// [`SCHEMA_VERSION`] so an invalid or forward file fails loudly instead of
 /// silently losing bindings.
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 11;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]
