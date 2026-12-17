@@ -9,13 +9,14 @@
 //! exposes exact device-supported values once the list is known.
 
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window,
-    div, px,
+    AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, Styled,
+    Subscription, Window, div, px,
 };
 use gpui_kit::component::{
     Icon, IconName, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
+    input::{InputEvent, InputState},
     slider::{Slider, SliderState},
     v_flex,
 };
@@ -26,7 +27,7 @@ use super::pointer_speed::{PointerSpeedFacts, PointerSpeedSlider, pointer_speed_
 use super::report_rate::{ReportRateFacts, report_rate_section};
 use crate::state::{AppState, DeviceKey, DpiLoad, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
-use crate::ui::components::PresetChip;
+use crate::ui::components::{PresetChip, control_input};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{self, Palette, Typography as _};
@@ -37,7 +38,52 @@ pub struct DpiPanel {
     slider: Option<DpiSlider>,
     /// The pointer-speed slider of a mouse without adjustable DPI.
     pointer_speed: Option<PointerSpeedSlider>,
+    /// The exact-DPI field, built on the first render (it needs a window).
+    exact: Option<ExactDpiInput>,
+    /// Whether the DPI value shows the exact-DPI field in its place.
+    exact_open: bool,
     _state_obs: Subscription,
+}
+
+/// A field to type an exact DPI, opened by clicking the DPI value. Enter
+/// writes the nearest value the device supports; Enter or leaving the field
+/// closes it.
+struct ExactDpiInput {
+    input: Entity<InputState>,
+    _events: Subscription,
+}
+
+impl ExactDpiInput {
+    fn new(window: &mut Window, cx: &mut Context<DpiPanel>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let events = cx.subscribe_in(&input, window, |panel, input, event: &InputEvent, _, cx| {
+            let commit = match event {
+                InputEvent::PressEnter { .. } => true,
+                InputEvent::Blur => false,
+                _ => return,
+            };
+            panel.exact_open = false;
+            cx.notify();
+            if !commit {
+                return;
+            }
+            let Ok(value) = input.read(cx).value().trim().parse::<u16>() else {
+                return;
+            };
+            // Snap to a supported value, so the write cannot be refused
+            // for a value between the device's steps.
+            let Some(dpi) = AppState::try_read(cx)
+                .and_then(|s| Some(s.active_dpi_capabilities()?.nearest(Dpi::new(value))))
+            else {
+                return;
+            };
+            AppState::apply(cx, |state| state.commit_dpi(dpi));
+        });
+        Self {
+            input,
+            _events: events,
+        }
+    }
 }
 
 /// The slider together with what it was built for.
@@ -84,6 +130,8 @@ impl DpiPanel {
         Self {
             slider: None,
             pointer_speed: None,
+            exact: None,
+            exact_open: false,
             _state_obs: state_obs,
         }
     }
@@ -176,6 +224,17 @@ impl DpiPanel {
     fn dpi_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let snapshot = dpi_panel_snapshot(cx);
         let pal = theme::palette(cx);
+        let exact_input = self
+            .exact
+            .get_or_insert_with(|| ExactDpiInput::new(window, cx))
+            .input
+            .clone();
+        let ready = matches!(snapshot.status, DpiLoad::Ready(_));
+        if !ready {
+            self.exact_open = false;
+        }
+        let panel = cx.entity();
+        let current_dpi = snapshot.dpi;
 
         if let (DpiLoad::Ready(info), Some(key)) = (&snapshot.status, &snapshot.device_key) {
             self.ensure_slider(key, &info.capabilities, snapshot.dpi, window, cx);
@@ -217,11 +276,32 @@ impl DpiPanel {
         v_flex()
             .gap_3()
             .w_full()
-            .child(
-                SliderRow::new(tr!("pointer.dpi"), slider)
+            .child({
+                let row = SliderRow::new(tr!("pointer.dpi"), slider)
                     .value(snapshot.dpi.to_string(), [widest.to_string()])
-                    .hint(range_label),
-            )
+                    .hint(range_label);
+                if self.exact_open {
+                    row.value_editor(div().w(px(96.)).child(control_input(&exact_input)))
+                } else if ready {
+                    let input = exact_input.clone();
+                    row.value_entry(
+                        "dpi-exact",
+                        tr!("pointer.dpi_exact_placeholder"),
+                        move |_, window, cx| {
+                            panel.update(cx, |panel, cx| {
+                                panel.exact_open = true;
+                                cx.notify();
+                            });
+                            input.update(cx, |input, cx| {
+                                input.set_value(current_dpi.to_string(), window, cx);
+                                input.focus(window, cx);
+                            });
+                        },
+                    )
+                } else {
+                    row
+                }
+            })
             .child(
                 v_flex()
                     .gap_2()

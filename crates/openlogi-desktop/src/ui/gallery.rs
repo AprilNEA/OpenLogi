@@ -535,6 +535,20 @@ impl ComponentGallery {
                 )
                 .child(self.entry_row(pal, cx))
                 .child(
+                    SliderRow::new("Value being typed", disabled_track(pal))
+                        .value("800", ["25600"])
+                        .value_editor(
+                            div()
+                                .w(px(96.))
+                                .px_2()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(pal.border)
+                                .child("1250"),
+                        )
+                        .description("The field the value entry opens takes the value's place."),
+                )
+                .child(
                     SliderRow::new(
                         "Compact, for Settings",
                         Slider::new(self.compact_slider.slider()).horizontal(),
