@@ -229,12 +229,11 @@ impl SwipeAccumulator {
                     }
                 }
             }
-            // Before any reversal, a report that does not head back is the
-            // same stroke, already counted in `repeat`/`repeat_cross`: drop it
-            // from the reversal travel below. That includes a sideways-dominant
-            // report — a wrist flick ends in an arc, and summing only its
-            // sideways share (the along share is clamped away below) would
-            // commit a perpendicular swipe with no straightness check.
+            // Before any reversal, forward and sideways reports still belong
+            // to the current stroke. They can count toward a repeat only after
+            // the hold gate opens. Keep them out of the reversal accumulator:
+            // clamping away an arc's forward motion could otherwise turn its
+            // sideways drift into a perpendicular swipe.
             if a >= 0 && reversal(dir, self.dx, self.dy) == 0 {
                 return None;
             }
