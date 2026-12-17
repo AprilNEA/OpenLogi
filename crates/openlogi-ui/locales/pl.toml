@@ -398,9 +398,9 @@ momentum_use_general = "Użyj ustawień ogólnych"
 momentum_override_count = "Myszy z własnymi ustawieniami: %{count}"
 
 [actions]
-reset_all_buttons = "Restore default buttons"
-reset_all_buttons_question = "Restore the default buttons?"
-reset_all_buttons_description = "Remove every custom button binding on this device in the profile being edited. The Default profile returns to the stock buttons; an app profile inherits Default again. Other profiles are unchanged."
+reset_all_buttons = "Przywróć domyślne przyciski"
+reset_all_buttons_question = "Przywrócić domyślne przyciski?"
+reset_all_buttons_description = "Usuń wszystkie niestandardowe przypisania przycisków tego urządzenia w edytowanym profilu. Profil domyślny wraca do fabrycznych przycisków; profil aplikacji ponownie dziedziczy profil domyślny. Inne profile pozostaną bez zmian."
 bind_control = "Przypisz %{name}"
 bind_control_in_app = "Przypisz %{name} w %{app}"
 unbound = "Nieprzypisane"

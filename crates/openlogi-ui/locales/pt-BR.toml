@@ -398,9 +398,9 @@ momentum_use_general = "Usar ajustes gerais"
 momentum_override_count = "Mouses com ajustes próprios: %{count}"
 
 [actions]
-reset_all_buttons = "Restore default buttons"
-reset_all_buttons_question = "Restore the default buttons?"
-reset_all_buttons_description = "Remove every custom button binding on this device in the profile being edited. The Default profile returns to the stock buttons; an app profile inherits Default again. Other profiles are unchanged."
+reset_all_buttons = "Restaurar botões padrão"
+reset_all_buttons_question = "Restaurar os botões padrão?"
+reset_all_buttons_description = "Remova todas as atribuições personalizadas de botões deste dispositivo no perfil em edição. O perfil Padrão volta aos botões de fábrica; um perfil de app volta a herdar o Padrão. Os outros perfis não serão alterados."
 bind_control = "Atribuir %{name}"
 bind_control_in_app = "Atribuir %{name} em %{app}"
 unbound = "Não atribuído"

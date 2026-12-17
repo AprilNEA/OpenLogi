@@ -398,9 +398,9 @@ momentum_use_general = "Χρήση γενικών ρυθμίσεων"
 momentum_override_count = "Ποντίκια με δικές τους ρυθμίσεις: %{count}"
 
 [actions]
-reset_all_buttons = "Restore default buttons"
-reset_all_buttons_question = "Restore the default buttons?"
-reset_all_buttons_description = "Remove every custom button binding on this device in the profile being edited. The Default profile returns to the stock buttons; an app profile inherits Default again. Other profiles are unchanged."
+reset_all_buttons = "Επαναφορά προεπιλεγμένων κουμπιών"
+reset_all_buttons_question = "Επαναφορά των προεπιλεγμένων κουμπιών;"
+reset_all_buttons_description = "Καταργήστε όλες τις προσαρμοσμένες αντιστοιχίσεις κουμπιών αυτής της συσκευής στο προφίλ που επεξεργάζεστε. Η Προεπιλογή επιστρέφει στα εργοστασιακά κουμπιά· ένα προφίλ εφαρμογής κληρονομεί ξανά την Προεπιλογή. Τα άλλα προφίλ δεν αλλάζουν."
 bind_control = "Αντιστοίχιση %{name}"
 bind_control_in_app = "Αντιστοίχιση %{name} στο %{app}"
 unbound = "Χωρίς αντιστοίχιση"

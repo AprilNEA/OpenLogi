@@ -398,9 +398,9 @@ momentum_use_general = "Bruk generelle innstillinger"
 momentum_override_count = "Mus med egne innstillinger: %{count}"
 
 [actions]
-reset_all_buttons = "Restore default buttons"
-reset_all_buttons_question = "Restore the default buttons?"
-reset_all_buttons_description = "Remove every custom button binding on this device in the profile being edited. The Default profile returns to the stock buttons; an app profile inherits Default again. Other profiles are unchanged."
+reset_all_buttons = "Gjenopprett standardknapper"
+reset_all_buttons_question = "Gjenopprette standardknappene?"
+reset_all_buttons_description = "Fjern alle egendefinerte knappetilordninger for denne enheten i profilen som redigeres. Standardprofilen får fabrikkknappene tilbake; en appprofil bruker standardprofilen igjen. Andre profiler endres ikke."
 bind_control = "Tilordne %{name}"
 bind_control_in_app = "Tilordne %{name} i %{app}"
 unbound = "Ikke tildelt"

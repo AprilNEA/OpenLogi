@@ -398,9 +398,9 @@ momentum_use_general = "Використовувати загальні нала
 momentum_override_count = "Миші з власними налаштуваннями: %{count}"
 
 [actions]
-reset_all_buttons = "Restore default buttons"
-reset_all_buttons_question = "Restore the default buttons?"
-reset_all_buttons_description = "Remove every custom button binding on this device in the profile being edited. The Default profile returns to the stock buttons; an app profile inherits Default again. Other profiles are unchanged."
+reset_all_buttons = "Відновити типові кнопки"
+reset_all_buttons_question = "Відновити типові кнопки?"
+reset_all_buttons_description = "Видалити всі власні прив’язки кнопок цього пристрою в профілі, що редагується. Типовий профіль повернеться до заводських кнопок; профіль застосунку знову успадковуватиме типові налаштування. Інші профілі не зміняться."
 bind_control = "Прив'язати %{name}"
 bind_control_in_app = "Прив'язати %{name} в %{app}"
 unbound = "Не прив'язано"

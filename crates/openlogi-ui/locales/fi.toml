@@ -398,9 +398,9 @@ momentum_use_general = "Käytä yleisiä asetuksia"
 momentum_override_count = "Hiiret, joilla on omat asetukset: %{count}"
 
 [actions]
-reset_all_buttons = "Restore default buttons"
-reset_all_buttons_question = "Restore the default buttons?"
-reset_all_buttons_description = "Remove every custom button binding on this device in the profile being edited. The Default profile returns to the stock buttons; an app profile inherits Default again. Other profiles are unchanged."
+reset_all_buttons = "Palauta oletuspainikkeet"
+reset_all_buttons_question = "Palautetaanko oletuspainikkeet?"
+reset_all_buttons_description = "Poista kaikki tämän laitteen mukautetut painikesidonnat muokattavasta profiilista. Oletusprofiili palaa tehdaspainikkeisiin; sovellusprofiili perii oletusprofiilin uudelleen. Muut profiilit eivät muutu."
 bind_control = "Määritä %{name}"
 bind_control_in_app = "Määritä %{name} sovelluksessa %{app}"
 unbound = "Ei määritetty"

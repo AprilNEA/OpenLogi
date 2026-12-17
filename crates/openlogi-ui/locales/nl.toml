@@ -398,9 +398,9 @@ momentum_use_general = "Algemene instellingen gebruiken"
 momentum_override_count = "Muizen met eigen instellingen: %{count}"
 
 [actions]
-reset_all_buttons = "Restore default buttons"
-reset_all_buttons_question = "Restore the default buttons?"
-reset_all_buttons_description = "Remove every custom button binding on this device in the profile being edited. The Default profile returns to the stock buttons; an app profile inherits Default again. Other profiles are unchanged."
+reset_all_buttons = "Standaardknoppen herstellen"
+reset_all_buttons_question = "Standaardknoppen herstellen?"
+reset_all_buttons_description = "Verwijder alle aangepaste knoptoewijzingen van dit apparaat in het profiel dat je bewerkt. Het standaardprofiel krijgt de fabrieksknoppen terug; een app-profiel neemt het standaardprofiel weer over. Andere profielen blijven ongewijzigd."
 bind_control = "%{name} toewijzen"
 bind_control_in_app = "%{name} toewijzen in %{app}"
 unbound = "Niet toegewezen"
