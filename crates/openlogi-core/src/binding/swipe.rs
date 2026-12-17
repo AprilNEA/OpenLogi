@@ -21,10 +21,10 @@ pub const GESTURE_SWIPE_DEADZONE: i32 = 40;
 ///
 /// A fast hand-width sweep on an MX Master 3 over Bluetooth is about 2000
 /// raw-XY units. At 150 (3x the threshold) such a sweep repeated every
-/// 30-40 ms and ran past four desktops (#1652). A 300-unit interval lets a
-/// shorter continuous stroke step twice with 600 units after the hold gate.
+/// 30-40 ms and ran past four desktops (#1652). A 200-unit interval lets a
+/// shorter continuous stroke step twice with 400 units after the hold gate.
 // ponytail: fixed constant, make it a user setting if people want to tune it.
-pub const GESTURE_REPEAT_DISTANCE: i32 = 6 * GESTURE_SWIPE_THRESHOLD;
+pub const GESTURE_REPEAT_DISTANCE: i32 = 4 * GESTURE_SWIPE_THRESHOLD;
 /// How long the pointer must rest mid-hold to end a stroke: the next swipe then
 /// starts fresh and may repeat the last direction at the normal threshold.
 pub const GESTURE_REARM_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
@@ -794,10 +794,10 @@ mod tests {
             Some(GestureDirection::Right)
         );
         acc.backdate_hold_for_test();
-        // Two 300-unit segments after the hold gate should advance two more
-        // desktops. At the old 600-unit threshold they advanced only one.
+        // Two 200-unit segments after the hold gate should advance two more
+        // desktops. A 300-unit threshold misses the first of those steps.
         for _ in 0..2 {
-            assert_eq!(acc.accumulate(299, 0), None);
+            assert_eq!(acc.accumulate(199, 0), None);
             assert_eq!(acc.accumulate(1, 0), Some(GestureDirection::Right));
         }
         assert!(!acc.end());
