@@ -111,6 +111,33 @@ pub const G903_LIGHTSPEED: GamingLayout = GamingLayout {
     stock_dpi_presets: &[400, 800, 1600, 3200, 6400],
 };
 
+/// G502 X LIGHTSPEED (wpid `0x409f`), dumped with `openlogi diag
+/// mouse-buttons`. Unlike the G502 LIGHTSPEED, the wheel tilts come before
+/// the button behind the wheel, and the DPI keys (up, then down) are the last
+/// two slots.
+pub const G502_X_LIGHTSPEED: GamingLayout = GamingLayout {
+    model_keys: &["0409f"],
+    slots: &[
+        Slot::native(ButtonId::LeftClick),
+        Slot::native(ButtonId::RightClick),
+        Slot::native(ButtonId::MiddleClick),
+        Slot::native(ButtonId::Back),
+        // Unlike the other models, slot 4 is the sniper key on the thumb rest
+        // and Forward is slot 5, so neither is a standard HID button in host
+        // mode: OpenLogi performs both stock functions while it captures them.
+        Slot::stock(ButtonId::G6, Action::DpiShift),
+        Slot::stock(ButtonId::Forward, Action::MouseForward),
+        Slot::silent(ButtonId::WheelTiltLeft),
+        Slot::silent(ButtonId::WheelTiltRight),
+        // The key behind the wheel cycles the onboard profiles, which has no
+        // host equivalent.
+        Slot::stock(ButtonId::G9, Action::None),
+        Slot::stock(ButtonId::G8, Action::NextDpiPreset),
+        Slot::stock(ButtonId::G7, Action::PreviousDpiPreset),
+    ],
+    stock_dpi_presets: &[800, 1200, 1600, 2400, 3200],
+};
+
 /// A gaming mouse whose layout nobody has dumped. Its first five slots are
 /// the standard HID buttons, which the OS input hook remaps without host
 /// mode. G6 and up differ per model and are not guessed.
@@ -129,7 +156,7 @@ pub const STANDARD_BUTTONS: GamingLayout = GamingLayout {
     stock_dpi_presets: &[],
 };
 
-const LAYOUTS: &[&GamingLayout] = &[&G502_LIGHTSPEED, &G903_LIGHTSPEED];
+const LAYOUTS: &[&GamingLayout] = &[&G502_LIGHTSPEED, &G502_X_LIGHTSPEED, &G903_LIGHTSPEED];
 
 /// Whether a device is a G-series mouse, and which buttons it offers. The
 /// agent, the tabs and the Buttons panel all ask this one verdict.
@@ -236,11 +263,11 @@ mod tests {
             "a dumped model answers before it is probed"
         );
         assert_eq!(
-            GamingButtons::for_device("0409f", Some(&gaming)),
+            GamingButtons::for_device("040ff", Some(&gaming)),
             Some(GamingButtons::Standard)
         );
         assert_eq!(GamingButtons::Standard.layout(), &STANDARD_BUTTONS);
-        assert_eq!(GamingButtons::for_device("0409f", None), None);
+        assert_eq!(GamingButtons::for_device("040ff", None), None);
         assert_eq!(GamingButtons::for_device("2b042", Some(&mx)), None);
     }
 
@@ -288,6 +315,33 @@ mod tests {
                 "extended model id {extended_model_id}"
             );
         }
+    }
+
+    #[test]
+    fn g502_x_lightspeed_slots_match_the_hardware_dump() {
+        let layout = GamingLayout::for_model_key("0409f").unwrap();
+        assert_eq!(layout, &G502_X_LIGHTSPEED);
+        assert_eq!(layout.remappable().count(), 9);
+        assert_eq!(layout.button_for_g_number(5), Some(ButtonId::G6));
+        assert_eq!(layout.button_for_g_number(6), Some(ButtonId::Forward));
+        assert_eq!(
+            layout.stock_action(ButtonId::Forward),
+            Some(Action::MouseForward)
+        );
+        assert_eq!(layout.button_for_g_number(7), Some(ButtonId::WheelTiltLeft));
+        assert_eq!(layout.button_for_g_number(10), Some(ButtonId::G8));
+        assert_eq!(layout.button_for_g_number(12), None);
+        assert_eq!(
+            layout.stock_action(ButtonId::G8),
+            Some(Action::NextDpiPreset)
+        );
+        assert_eq!(
+            layout.stock_action(ButtonId::G7),
+            Some(Action::PreviousDpiPreset)
+        );
+        assert!(layout.needs_host_mode(ButtonId::WheelTiltRight));
+        assert!(!layout.needs_host_mode(ButtonId::Back));
+        assert!(layout.needs_host_mode(ButtonId::Forward));
     }
 
     #[test]
