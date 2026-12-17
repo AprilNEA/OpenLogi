@@ -71,7 +71,10 @@ impl Save {
                 )
             })?;
         let identity = DeviceIdentity::from_parts(model.serial_number.as_deref(), model.unit_id);
-        if identity.config_key().is_none() {
+        // A 0x0003 v0 device reports no identity and no model id ever; its
+        // direct route is the only stable key its settings can live under.
+        let route_scoped = model.is_identity_free();
+        if identity.config_key().is_none() && !route_scoped {
             return Err(ApiError::new(
                 "identity_unavailable",
                 "device has no persistent physical identity",
@@ -83,7 +86,12 @@ impl Save {
             model.serial_number.as_deref(),
             model.unit_id,
         );
-        let mut edit = DeviceEdit::load(path, &stable, Some(&identity)).map_err(refused)?;
+        let load = if route_scoped {
+            DeviceEdit::load_route_scoped(path, &stable, Some(&identity))
+        } else {
+            DeviceEdit::load(path, &stable, Some(&identity))
+        };
+        let mut edit = load.map_err(refused)?;
         // Stage the DPI the command names now, so a per-link override refuses
         // it before any hardware I/O.
         if let ApiCommand::Dpi {

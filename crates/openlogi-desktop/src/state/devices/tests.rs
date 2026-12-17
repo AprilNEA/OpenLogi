@@ -12,7 +12,7 @@ use super::{
     Camera, Capabilities, DeviceIdentity, DeviceKind, DeviceModelInfo, DeviceRecord,
     DeviceTransports, Link, Presence, adopt_transient_record, append_offline_known,
     build_device_list, direct_key_prefix, effective_kind, fold_by_inventory_key, offline_record,
-    pick_initial_device,
+    persistable_selection, pick_initial_device,
 };
 use crate::state::inventory::adopt_routes;
 use openlogi_core::hid::{DeviceRoute, Dpi, ReceiverBrand};
@@ -568,6 +568,27 @@ fn zero_unit_direct_inventory_is_transient() {
 }
 
 #[test]
+fn identity_free_direct_inventory_is_keyed_by_route() {
+    // A 0x0003 v0 device (the G302) reports no model id, unit id, or serial,
+    // so it is not a half-read probe: its direct route names its settings.
+    let resolver = AssetResolver::new();
+    let inventory = direct_inventory(DeviceModelInfo {
+        entity_count: 1,
+        serial_number: None,
+        unit_id: [0; 4],
+        transports: DeviceTransports::default(),
+        model_ids: [0, 0, 0],
+        extended_model_id: 0,
+    });
+    let list = build_device_list(&[inventory], &[], &resolver, &Config::default(), &[]);
+
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].config_key, "direct:046d:b023");
+    assert!(list[0].is_persistent());
+    assert_eq!(list[0].persistent_config_key(), Some("direct:046d:b023"));
+}
+
+#[test]
 fn historical_zero_unit_identity_does_not_create_offline_card() {
     let id = mouse_identity("MX Master 3S");
     let resolver = AssetResolver::new();
@@ -618,6 +639,22 @@ fn persisted_selection_does_not_target_transient_identity() {
         pick_initial_device(&list, Some("direct:046d:b023:unit:00000000")),
         0
     );
+}
+
+#[test]
+fn a_first_launch_prefers_an_online_device_over_an_earlier_sleeping_one() {
+    let mut sleeping = online_record("unit:6be9d300");
+    sleeping.presence = Presence::Listed(Link::Offline);
+    let live = online_record("direct:046d:c07f");
+    let list = vec![sleeping, live];
+
+    assert_eq!(pick_initial_device(&list, None), 1);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn the_demo_keyboard_is_not_persisted_as_a_selection() {
+    assert_eq!(persistable_selection(&super::demo_keyboard()), None);
 }
 
 #[test]

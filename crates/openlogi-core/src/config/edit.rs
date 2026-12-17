@@ -15,7 +15,7 @@ use std::time::Duration;
 use thiserror::Error;
 
 use super::{Config, ConfigError, ConfigFile, ConfigRevision, DisableKey, SmartShift};
-use crate::device_order::{DeviceIdentity, DeviceStableId};
+use crate::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 use crate::hid::{DisableKeysMask, Dpi, LightCommand, ReportRate};
 
 /// How many times a save waits for another writer to release the lock.
@@ -141,11 +141,39 @@ impl DeviceEdit {
         stable: &DeviceStableId,
         identity: Option<&DeviceIdentity>,
     ) -> Result<Self, DeviceEditError> {
-        let mut edit = ConfigEdit::load(path)?;
+        let edit = ConfigEdit::load(path)?;
         let key = edit
             .config
             .resolve_device_key(stable, identity)
             .ok_or(DeviceEditError::NoConfigKey)?;
+        Ok(Self::link_route(edit, stable, identity, key))
+    }
+
+    /// [`Self::load`] for a route-scoped device: a snapshot that is
+    /// identity-free never reports an identity, so its wire route is the key
+    /// its settings live under
+    /// ([`Config::resolve_route_scoped_device_key`]).
+    pub fn load_route_scoped(
+        path: &Path,
+        stable: &DeviceStableId,
+        identity: Option<&DeviceIdentity>,
+    ) -> Result<Self, DeviceEditError> {
+        let edit = ConfigEdit::load(path)?;
+        let key = edit
+            .config
+            .resolve_route_scoped_device_key(stable, identity)
+            .ok_or(DeviceEditError::NoConfigKey)?;
+        Ok(Self::link_route(edit, stable, identity, key))
+    }
+
+    /// Record on `key`'s entry the route the device was reached by, folding
+    /// in any legacy entry still keyed by that route.
+    fn link_route(
+        mut edit: ConfigEdit,
+        stable: &DeviceStableId,
+        identity: Option<&DeviceIdentity>,
+        key: PhysicalDeviceKey,
+    ) -> Self {
         let link = stable.route_key();
         // An online device's settings go under its own identity, which only
         // the route index leads back to while it sleeps. Record the route
@@ -154,11 +182,11 @@ impl DeviceEdit {
         if identity.is_some() && key.as_str() != link {
             edit.config.adopt_route(&key, &link, None);
         }
-        Ok(Self {
+        Self {
             edit,
             key: key.into_string(),
             link,
-        })
+        }
     }
 
     /// Change `setting`. A device-wide DPI or SmartShift that the device's

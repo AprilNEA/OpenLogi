@@ -75,7 +75,7 @@ use crate::services::device_reads::DeviceReads;
 pub(crate) use crate::services::disable_keys_reads::ConfigReconciliation;
 use crate::services::disable_keys_reads::DisableKeysReads;
 use crate::state::config::ConfigState;
-use crate::state::devices::{build_device_list, pick_initial_device};
+use crate::state::devices::{build_device_list, persistable_selection, pick_initial_device};
 
 mod action_ring;
 mod agent;
@@ -312,6 +312,18 @@ impl AppState {
             config.edit(|config| inventory::persist_identities(config, &device_list));
         let current_device = pick_initial_device(&device_list, config.selected_device());
         let current_record = device_list.get(current_device);
+        // A first launch has no saved selection. Persist the device the gallery
+        // shows as active: the agent has no inventory of its own to agree with,
+        // so without this it falls back on its enumeration order and remaps
+        // whichever device that listed first.
+        let initial_selection = if config.selected_device().is_none() {
+            current_record.and_then(persistable_selection)
+        } else {
+            None
+        };
+        if let Some(key) = &initial_selection {
+            config.edit(|config| config.set_selected_device(Some(key.clone())));
+        }
         let bindings = BindingState::new(
             &config,
             current_record.and_then(DeviceRecord::persistent_config_key),
@@ -338,12 +350,14 @@ impl AppState {
         // `refresh_inventories` uses for the same fold: there is no agent
         // connection to reload yet this early in startup, and the
         // unconditional `LoadConfig` send at the end of this constructor
-        // (below) already covers both branches once `state` is fully built —
+        // (below) already covers every branch once `state` is fully built —
         // sending it here too would just queue a second, redundant reload.
         if adopted {
             state.persist_config("adopt device route");
         } else if identities_changed {
             state.persist_config("device identity");
+        } else if initial_selection.is_some() {
+            state.persist_config("selected device");
         }
         if state.config.should_reload_agent() {
             state.send_ipc(crate::services::ipc::LoadConfig);
