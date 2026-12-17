@@ -571,8 +571,9 @@ const KEY_CAPABILITIES: &[KeyCode] = &[
     KeyCode::KEY_F9,  KeyCode::KEY_F10, KeyCode::KEY_F11, KeyCode::KEY_F12,
     KeyCode::KEY_F13, KeyCode::KEY_F14, KeyCode::KEY_F15, KeyCode::KEY_F16,
     KeyCode::KEY_F17, KeyCode::KEY_F18, KeyCode::KEY_F19, KeyCode::KEY_F20,
-    // System
-    KeyCode::KEY_SYSRQ,
+    // System, locks and the context-menu key
+    KeyCode::KEY_SYSRQ,    KeyCode::KEY_PAUSE,   KeyCode::KEY_SCROLLLOCK,
+    KeyCode::KEY_CAPSLOCK, KeyCode::KEY_NUMLOCK, KeyCode::KEY_COMPOSE,
     // Multimedia
     KeyCode::KEY_PLAYPAUSE, KeyCode::KEY_NEXTSONG, KeyCode::KEY_PREVIOUSSONG,
     KeyCode::KEY_VOLUMEUP,  KeyCode::KEY_VOLUMEDOWN, KeyCode::KEY_MUTE,
@@ -888,6 +889,10 @@ fn hid_usage_to_linux(usage: u8) -> Option<KeyCode> {
         0x1e..=0x27 => DIGITS.get(usize::from(usage - 0x1e)).copied(),
         0x3a..=0x45 => FUNCTIONS.get(usize::from(usage - 0x3a)).copied(),
         0x68..=0x6f => FUNCTIONS.get(usize::from(usage - 0x68 + 12)).copied(),
+        0x39 => Some(KeyCode::KEY_CAPSLOCK),
+        0x47 => Some(KeyCode::KEY_SCROLLLOCK),
+        0x48 => Some(KeyCode::KEY_PAUSE),
+        0x65 => Some(KeyCode::KEY_COMPOSE),
         0x28 => Some(KeyCode::KEY_ENTER),
         0x29 => Some(KeyCode::KEY_ESC),
         0x2a => Some(KeyCode::KEY_BACKSPACE),
@@ -934,6 +939,7 @@ fn hid_keypad_usage_to_linux(usage: u8) -> Option<KeyCode> {
         KeyCode::KEY_KP0,
     ];
     match usage {
+        0x53 => Some(KeyCode::KEY_NUMLOCK),
         0x54 => Some(KeyCode::KEY_KPSLASH),
         0x55 => Some(KeyCode::KEY_KPASTERISK),
         0x56 => Some(KeyCode::KEY_KPMINUS),
