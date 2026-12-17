@@ -68,6 +68,12 @@ const VK_HOME: u16 = 0x24;
 const VK_INSERT: u16 = 0x2D;
 const VK_DELETE: u16 = 0x2E;
 const VK_DIVIDE: u16 = 0x6F;
+const VK_NUMLOCK: u16 = 0x90;
+const VK_APPS: u16 = 0x5D;
+
+/// Pause, whose physical key sends the `E1 1D 45` sequence no single scan
+/// code stands for: `MapVirtualKeyW` answers Num Lock's `0x45` for it.
+const VK_PAUSE: u16 = 0x13;
 
 /// One key as [`key_input`] posts it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,7 +146,7 @@ impl Key {
 ///
 /// The set is the extended keys this backend can actually produce: the
 /// navigation and editing cluster (the HID usage table maps `0x49..=0x52` onto
-/// them), keypad Divide, and the left Windows key (`NativeAction::LaunchpadShow`,
+/// them), keypad Divide, Num Lock, the Menu key, and the left Windows key (`NativeAction::LaunchpadShow`,
 /// and the `Super` modifier of a custom shortcut). Keypad Enter is handled
 /// by [`Key::for_usage`] because VK_RETURN also names the main Enter key.
 /// Keys the backend cannot reach are left out on purpose.
@@ -171,6 +177,8 @@ fn is_extended_key(vk: u16) -> bool {
             | VK_DELETE
             | VK_LWIN
             | VK_DIVIDE
+            | VK_NUMLOCK
+            | VK_APPS
     )
 }
 
@@ -196,6 +204,7 @@ fn posts_virtual_key_alone(vk: u16) -> bool {
     matches!(
         vk,
         VK_SNAPSHOT
+            | VK_PAUSE
             | VK_BROWSER_BACK
             | VK_BROWSER_FORWARD
             | VK_VOLUME_MUTE
@@ -693,9 +702,9 @@ mod tests {
         KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, ModifiersDown, VK_BROWSER_BACK,
         VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_INSERT, VK_LEFT,
         VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT,
-        VK_PRIOR, VK_RIGHT, VK_SHIFT, VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE,
-        VK_VOLUME_UP, chord_inputs, combo, combo_inputs, held_key, is_extended_key, key_input,
-        send_inputs, shell_command,
+        VK_NUMLOCK, VK_PRIOR, VK_RIGHT, VK_SHIFT, VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN,
+        VK_VOLUME_MUTE, VK_VOLUME_UP, chord_inputs, combo, combo_inputs, held_key, is_extended_key,
+        key_input, send_inputs, shell_command,
     };
 
     fn usage(label: &str) -> KeyboardUsage {
@@ -714,6 +723,8 @@ mod tests {
             ("Enter", 0x0d, 0x1c, 0),
             ("NumpadEnter", 0x0d, 0x1c, KEYEVENTF_EXTENDEDKEY),
             ("NumpadDivide", 0x6f, 0x35, KEYEVENTF_EXTENDEDKEY),
+            ("NumLock", 0x90, 0x45, KEYEVENTF_EXTENDEDKEY),
+            ("Menu", 0x5d, 0x5d, KEYEVENTF_EXTENDEDKEY),
             ("NumpadMultiply", 0x6a, 0x37, 0),
             ("NumpadMinus", 0x6d, 0x4a, 0),
             ("NumpadPlus", 0x6b, 0x4e, 0),
@@ -1314,11 +1325,6 @@ mod tests {
     /// generic Shift arrives as the left one.
     const VK_LSHIFT: u16 = 0xA0;
     const VK_RSHIFT: u16 = 0xA1;
-
-    /// Num Lock, from WinUser.h. The backend never injects it in production;
-    /// the regression test needs it to put the machine in the state the bug
-    /// needs.
-    const VK_NUMLOCK: u16 = 0x90;
 
     /// Windows' low-level keyboard hook: the only way to watch an injected key
     /// without an application window in the way.
