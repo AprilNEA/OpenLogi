@@ -11,6 +11,7 @@ use gpui::{
 };
 use gpui_kit::base::{Button as BaseButton, ElementExt as _};
 use gpui_kit::component::{
+    button::Button,
     h_flex,
     input::{InputEvent, InputState},
     v_flex,
@@ -714,6 +715,16 @@ fn workspace_layout(
                                     });
                                 }),
                         ),
+                )
+                .child(
+                    h_flex().justify_end().px_4().pb_3().child(
+                        Button::new("reset-all-bindings")
+                            .debug_selector(|| "reset-all-bindings".into())
+                            .compact()
+                            .outline()
+                            .label(tr!("actions.reset_all_buttons"))
+                            .on_click(|_, _, cx| AppState::apply(cx, AppState::reset_all_bindings)),
+                    ),
                 ),
         )
         .child(inspector)

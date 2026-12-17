@@ -398,6 +398,7 @@ momentum_use_general = "Utiliser les réglages généraux"
 momentum_override_count = "Souris avec leurs propres réglages : %{count}"
 
 [actions]
+reset_all_buttons = "Rétablir les boutons par défaut"
 bind_control = "Attribuer %{name}"
 bind_control_in_app = "Attribuer %{name} dans %{app}"
 unbound = "Non attribué"

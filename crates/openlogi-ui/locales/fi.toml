@@ -398,6 +398,7 @@ momentum_use_general = "Käytä yleisiä asetuksia"
 momentum_override_count = "Hiiret, joilla on omat asetukset: %{count}"
 
 [actions]
+reset_all_buttons = "Restore default buttons"
 bind_control = "Määritä %{name}"
 bind_control_in_app = "Määritä %{name} sovelluksessa %{app}"
 unbound = "Ei määritetty"

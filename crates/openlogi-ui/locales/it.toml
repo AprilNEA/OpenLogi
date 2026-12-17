@@ -398,6 +398,7 @@ momentum_use_general = "Usa le impostazioni generali"
 momentum_override_count = "Mouse con impostazioni proprie: %{count}"
 
 [actions]
+reset_all_buttons = "Restore default buttons"
 bind_control = "Associa %{name}"
 bind_control_in_app = "Associa %{name} in %{app}"
 unbound = "Non associato"

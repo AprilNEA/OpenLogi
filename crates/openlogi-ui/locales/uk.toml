@@ -398,6 +398,7 @@ momentum_use_general = "Використовувати загальні нала
 momentum_override_count = "Миші з власними налаштуваннями: %{count}"
 
 [actions]
+reset_all_buttons = "Restore default buttons"
 bind_control = "Прив'язати %{name}"
 bind_control_in_app = "Прив'язати %{name} в %{app}"
 unbound = "Не прив'язано"

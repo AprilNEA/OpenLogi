@@ -462,3 +462,30 @@ fn a_host_with_no_readable_foreground_app_reports_the_default_profile() {
     assert!(state.set_foreground(ForegroundApps::default()).is_empty());
     assert_eq!(state.active_profile_name(), None);
 }
+
+#[test]
+fn resetting_all_buttons_clears_only_the_open_scope() {
+    let mut state = state_with_a_known_mouse();
+    let safari = "com.apple.Safari";
+    let _ = state.commit_binding(ButtonId::Back, Action::Copy);
+    let _ = state.commit_binding(ButtonId::Forward, Action::Paste);
+    let _ = state.set_editing_app(Some(safari.into()));
+    let _ = state.commit_binding(ButtonId::Back, Action::Undo);
+
+    let _ = state.reset_all_bindings();
+    assert_eq!(state.editing_app(), Some(safari));
+    assert!(state.editing_app_overrides().is_none());
+    assert_eq!(state.button_bindings()[&ButtonId::Back], Action::Copy);
+
+    let _ = state.set_editing_app(None);
+    let _ = state.reset_all_bindings();
+    assert!(state.config.devices[KNOWN_MOUSE_KEY].bindings.is_empty());
+    assert_ne!(
+        state.button_bindings().get(&ButtonId::Back),
+        Some(&Action::Copy)
+    );
+    assert_ne!(
+        state.button_bindings().get(&ButtonId::Forward),
+        Some(&Action::Paste)
+    );
+}

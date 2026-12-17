@@ -398,6 +398,7 @@ momentum_use_general = "Usar ajustes gerais"
 momentum_override_count = "Mouses com ajustes próprios: %{count}"
 
 [actions]
+reset_all_buttons = "Restore default buttons"
 bind_control = "Atribuir %{name}"
 bind_control_in_app = "Atribuir %{name} em %{app}"
 unbound = "Não atribuído"

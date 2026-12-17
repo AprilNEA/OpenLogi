@@ -432,8 +432,32 @@ impl AppState {
         if self.editing_app().is_some() {
             return self.clear_app_binding(button);
         }
+        self.clear_default_bindings(Some(button))
+    }
+
+    /// Restore every button of the current device in the open scope: the
+    /// default scope drops all its assignments (and its G-Shift layer), so each
+    /// button does its stock function again; an app scope drops its overrides
+    /// and inherits the default profile again.
+    pub fn reset_all_bindings(&mut self) -> StateEvents {
+        let Some(key) = self.current_record().map(DeviceRecord::device_key) else {
+            return StateEvents::default();
+        };
+        if let Some(app) = self.editing_app().map(str::to_string) {
+            return self.reset_app_profile(&key, &app);
+        }
+        self.clear_default_bindings(None)
+    }
+
+    /// Drop `only`'s assignment in the default scope, or every assignment
+    /// and the G-Shift layer when `only` is `None`.
+    fn clear_default_bindings(&mut self, only: Option<ButtonId>) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
-        self.bindings.button_bindings.remove(&button);
+        if let Some(button) = only {
+            self.bindings.button_bindings.remove(&button);
+        } else {
+            self.bindings.button_bindings.clear();
+        }
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
@@ -443,7 +467,12 @@ impl AppState {
         };
         self.config.edit(|config| {
             if let Some(device) = config.devices.get_mut(&key) {
-                device.bindings.remove(&button);
+                if let Some(button) = only {
+                    device.bindings.remove(&button);
+                } else {
+                    device.bindings.clear();
+                    device.gshift_bindings.clear();
+                }
             }
         });
         self.refresh_binding_projections();

@@ -398,6 +398,7 @@ momentum_use_general = "Usar ajustes generales"
 momentum_override_count = "Ratones con ajustes propios: %{count}"
 
 [actions]
+reset_all_buttons = "Restore default buttons"
 bind_control = "Asignar %{name}"
 bind_control_in_app = "Asignar %{name} en %{app}"
 unbound = "Sin asignar"
