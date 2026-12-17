@@ -202,6 +202,8 @@ pub enum GuiUpdate {
     InactiveTimeWritten {
         /// The headset that was written.
         key: DeviceKey,
+        /// Which write this answers: [`SetInactiveTime::write`].
+        write: u64,
         /// The confirmed minutes, or why the write did not land.
         result: Result<u8, WriteError>,
     },

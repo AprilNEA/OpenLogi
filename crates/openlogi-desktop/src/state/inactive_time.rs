@@ -63,10 +63,16 @@ impl AppState {
             return events;
         };
         self.pointer.reads.set_inactive_time_ready(&key, minutes);
+        let write = self.pointer.next_inactive_time_write;
+        self.pointer.next_inactive_time_write = write.saturating_add(1);
+        self.pointer
+            .pending_inactive_time_writes
+            .insert(key.clone(), write);
         self.send_ipc(crate::services::ipc::SetInactiveTime {
             route,
             minutes,
             key,
+            write,
         });
         events
     }
@@ -75,11 +81,20 @@ impl AppState {
     /// the confirmed minutes, or — when the headset refused or could not be
     /// reached — read it again so the optimistic value does not stand in for
     /// its own.
+    ///
+    /// Each release is its own IPC call, so answers can arrive out of order;
+    /// only the answer to the newest write still pending for `key` counts.
     pub fn apply_inactive_time_written(
         &mut self,
         key: &DeviceKey,
+        write: u64,
         result: Result<u8, WriteError>,
     ) -> StateEvents {
+        if self.pointer.pending_inactive_time_writes.get(key) != Some(&write) {
+            debug!(key = %key, write, "a newer inactive-time write is pending — ignoring this answer");
+            return StateEvents::none();
+        }
+        self.pointer.pending_inactive_time_writes.remove(key);
         match result {
             Ok(minutes) => self.pointer.reads.set_inactive_time_ready(key, minutes),
             Err(error) => {

@@ -6,6 +6,7 @@ use super::pointer_speed::install;
 use super::*;
 use crate::services::ipc::{Command, ReadInactiveTime, SetInactiveTime};
 use crate::state::InactiveTimeLoad;
+use crate::state::events::StateEvents;
 use openlogi_core::device::HeadsetCapabilities;
 
 /// A G PRO X3 LIGHTSPEED behind its Centurion dongle: an inactive-time
@@ -91,6 +92,7 @@ fn a_release_writes_the_headset_and_saves_nothing() {
             route: written_route,
             minutes: written,
             key: written_key,
+            ..
         }),
     ] = commands.as_slice()
     else {
@@ -137,6 +139,41 @@ fn an_offline_headset_is_not_written() {
     assert!(drain(&mut receiver).is_empty());
 }
 
+/// Release the slider at `minutes` and return the number the state gave the
+/// write it sent.
+fn commit(
+    cx: &mut gpui::TestAppContext,
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+    minutes: u8,
+) -> u64 {
+    let _ = cx.update(|cx| AppState::update(cx, |state, _| state.commit_inactive_time(minutes)));
+    let writes: Vec<u64> = drain(receiver)
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::SetInactiveTime(SetInactiveTime { write, .. }) => Some(write),
+            _ => None,
+        })
+        .collect();
+    let [write] = writes.as_slice() else {
+        panic!("one release sends one inactive-time write, got {writes:?}");
+    };
+    *write
+}
+
+/// Deliver the agent's answer to inactive-time write `write`.
+fn answer(
+    cx: &mut gpui::TestAppContext,
+    key: &DeviceKey,
+    write: u64,
+    result: Result<u8, WriteError>,
+) -> StateEvents {
+    cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.apply_inactive_time_written(key, write, result)
+        })
+    })
+}
+
 #[gpui::test]
 fn the_reading_lands_and_a_refusal_reads_the_headset_again(cx: &mut gpui::TestAppContext) {
     let (state, mut receiver) = headset_state(true);
@@ -146,19 +183,13 @@ fn the_reading_lands_and_a_refusal_reads_the_headset_again(cx: &mut gpui::TestAp
     cx.run_until_parked();
     assert_eq!(current_load(cx), Load::Ready(Arc::new(30u8)));
 
-    let events = cx.update(|cx| {
-        AppState::update(cx, |state, _| {
-            state.apply_inactive_time_written(&key, Ok(20))
-        })
-    });
+    let write = commit(cx, &mut receiver, 20);
+    let events = answer(cx, &key, write, Ok(20));
     assert_eq!(events, [StateEvent::InactiveTimeChanged(key.clone())]);
     assert_eq!(current_load(cx), Load::Ready(Arc::new(20u8)));
 
-    let events = cx.update(|cx| {
-        AppState::update(cx, |state, _| {
-            state.apply_inactive_time_written(&key, Err(WriteError::AgentUnavailable))
-        })
-    });
+    let write = commit(cx, &mut receiver, 25);
+    let events = answer(cx, &key, write, Err(WriteError::AgentUnavailable));
     assert_eq!(events, [StateEvent::InactiveTimeChanged(key)]);
     cx.run_until_parked();
     assert_eq!(
@@ -168,4 +199,44 @@ fn the_reading_lands_and_a_refusal_reads_the_headset_again(cx: &mut gpui::TestAp
     );
     cx.run_until_parked();
     assert_eq!(current_load(cx), Load::Ready(Arc::new(20u8)));
+}
+
+/// Each release is its own IPC call, so the answers can come back in any
+/// order. Answers to writes a newer one superseded must neither move the
+/// slider nor send a read.
+#[gpui::test]
+fn answers_to_superseded_writes_do_not_override_the_newest_choice(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = headset_state(true);
+    let key = state.current_record().expect("headset").device_key();
+    install(state, cx);
+    answer_read(&mut receiver, 30);
+    cx.run_until_parked();
+
+    let first = commit(cx, &mut receiver, 10);
+    let second = commit(cx, &mut receiver, 20);
+    let newest = commit(cx, &mut receiver, 45);
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(45u8)));
+
+    assert_eq!(
+        answer(cx, &key, newest, Ok(45)),
+        [StateEvent::InactiveTimeChanged(key.clone())]
+    );
+    let late_success = answer(cx, &key, first, Ok(10));
+    assert!(late_success.is_empty(), "an older answer announces nothing");
+    let late_refusal = answer(cx, &key, second, Err(WriteError::AgentUnavailable));
+    assert!(
+        late_refusal.is_empty(),
+        "an older refusal announces nothing"
+    );
+    cx.run_until_parked();
+
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(45u8)));
+    let rereads = drain(&mut receiver)
+        .into_iter()
+        .filter(|command| matches!(command, Command::ReadInactiveTime(_)))
+        .count();
+    assert_eq!(
+        rereads, 0,
+        "an older refusal does not read the headset again"
+    );
 }

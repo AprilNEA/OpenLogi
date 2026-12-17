@@ -395,6 +395,9 @@ pub struct SetInactiveTime {
     pub route: DeviceRoute,
     pub minutes: u8,
     pub key: DeviceKey,
+    /// The number the state gave this write, returned with the answer so it
+    /// is matched to the write it answers.
+    pub write: u64,
 }
 
 impl Request for SetInactiveTime {
@@ -409,6 +412,7 @@ impl Request for SetInactiveTime {
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::InactiveTimeWritten {
             key: self.key,
+            write: self.write,
             result: or_unavailable(outcome),
         });
     }

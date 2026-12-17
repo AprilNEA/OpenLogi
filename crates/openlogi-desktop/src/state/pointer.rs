@@ -29,6 +29,10 @@ pub(super) struct PointerState {
     /// save it.
     pub(super) pending_force_sensing_writes: HashMap<DeviceKey, u64>,
     pub(super) next_force_sensing_write: u64,
+    /// The newest inactive-time write sent to each headset whose answer has
+    /// not arrived yet. Only that write's answer may change the shown minutes.
+    pub(super) pending_inactive_time_writes: HashMap<DeviceKey, u64>,
+    pub(super) next_inactive_time_write: u64,
 }
 
 impl Default for PointerState {
@@ -43,6 +47,8 @@ impl Default for PointerState {
             refused_force_sensing: HashSet::new(),
             pending_force_sensing_writes: HashMap::new(),
             next_force_sensing_write: 0,
+            pending_inactive_time_writes: HashMap::new(),
+            next_inactive_time_write: 0,
         }
     }
 }
