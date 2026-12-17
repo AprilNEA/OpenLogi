@@ -37,6 +37,7 @@ use openlogi_agent_core::watchers::foreground_app::ForegroundUpdate;
 use openlogi_agent_core::watchers::input_monitoring::InputMonitoring;
 use openlogi_agent_core::watchers::inventory::{InventoryEvent, InventoryRefresh};
 use openlogi_agent_core::watchers::light::LightEvent;
+use openlogi_agent_core::watchers::mic_mute::MicMuteEvent;
 use openlogi_core::config::Config;
 use openlogi_hook::Hook;
 use tokio::sync::Mutex;
@@ -478,6 +479,12 @@ impl Running {
             }
             WatcherEvent::Light(LightEvent::Changed { route, change }) => {
                 self.orchestrator.lock().await.light_changed(&route, change);
+            }
+            WatcherEvent::MicMute(MicMuteEvent { route, muted }) => {
+                self.orchestrator
+                    .lock()
+                    .await
+                    .headset_mic_mute_read(&route, muted);
             }
             // Watcher thread death — without a snapshot the GUI would scan
             // forever.

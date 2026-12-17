@@ -72,6 +72,7 @@ async fn failed_confirmation_and_repairs_keep_delayed_work_until_recovery() {
         schedule: Schedule::new(start),
         wake_detector: WakeDetector::new(SystemTime::now(), start),
         device_io,
+        headsets: super::headset::HeadsetReadouts::default(),
         refresh_open: true,
         rescans_open: true,
     };
@@ -553,6 +554,7 @@ async fn reopening_a_retired_channel_requests_device_wake_before_its_snapshot() 
         schedule: Schedule::new(start),
         wake_detector: WakeDetector::new(SystemTime::now(), start),
         device_io,
+        headsets: super::headset::HeadsetReadouts::default(),
         refresh_open: true,
         rescans_open: true,
     };
@@ -662,6 +664,7 @@ async fn a_capture_dead_channel_report_wakes_the_worker_and_replaces_the_channel
         schedule: Schedule::new(start),
         wake_detector: WakeDetector::new(SystemTime::now(), start),
         device_io,
+        headsets: super::headset::HeadsetReadouts::default(),
         refresh_open: true,
         rescans_open: true,
     };
