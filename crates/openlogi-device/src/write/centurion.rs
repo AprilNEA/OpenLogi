@@ -80,6 +80,10 @@ const POLL_ATTEMPTS: usize = 8;
 const READ_TIMEOUT: Duration = Duration::from_millis(500);
 /// How long one output report may take before the write is abandoned.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long finding the dongle's node and opening its raw channel may take.
+/// Both run under the per-route device lock, so without a bound a stalled
+/// open would hold every other headset control and the mute watch behind it.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(2);
 /// The largest sub-message the bridge carries in a single fragment. Features
 /// OpenLogi ships never approach it, so fragmentation is not implemented.
 const MAX_SINGLE_BRIDGE_PAYLOAD: usize = 56;
@@ -725,10 +729,10 @@ where
     Fut: Future<Output = Result<T, ExchangeError>>,
 {
     let _lock = device_lock(route).await;
-    let node = find_raw_route_node(backend, route)
-        .await?
-        .ok_or(WriteError::DeviceNotFound)?;
-    let mut io = backend.open_raw_io(&node).await?;
+    let mut io = match tokio::time::timeout(OPEN_TIMEOUT, open_channel(backend, route)).await {
+        Ok(opened) => opened?,
+        Err(_elapsed) => return Err(discovery_failure(ExchangeError::Timeout)),
+    };
     let bridge = discover_bridge(io.as_mut())
         .await
         .map_err(discovery_failure)?;
@@ -739,6 +743,18 @@ where
     exchange(io, bridge, feature_index)
         .await
         .map_err(map_exchange)
+}
+
+/// Resolve `route` to its raw node and open the bidirectional channel to it —
+/// the setup [`with_centurion`] bounds by [`OPEN_TIMEOUT`].
+async fn open_channel(
+    backend: &dyn HidBackend,
+    route: &DeviceRoute,
+) -> Result<Box<dyn RawIo>, WriteError> {
+    let node = find_raw_route_node(backend, route)
+        .await?
+        .ok_or(WriteError::DeviceNotFound)?;
+    Ok(backend.open_raw_io(&node).await?)
 }
 
 /// Read the sidetone level of the headset behind the Centurion dongle `route`
@@ -1127,6 +1143,8 @@ mod tests {
         on_empty: Exhausted,
         /// When set, writes block instead of landing.
         hang_writes: bool,
+        /// When set, opening the raw channel never completes.
+        hang_open: bool,
     }
 
     impl State {
@@ -1137,6 +1155,7 @@ mod tests {
                 writes: Vec::new(),
                 on_empty,
                 hang_writes: false,
+                hang_open: false,
             }
         }
     }
@@ -1317,6 +1336,14 @@ mod tests {
         }
 
         async fn open_raw_io(&self, _node: &NodeInfo) -> Result<Box<dyn RawIo>, BackendError> {
+            let hang = self
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .hang_open;
+            if hang {
+                std::future::pending::<()>().await;
+            }
             Ok(Box::new(ScriptedIo(Arc::clone(&self.state))))
         }
 
@@ -1891,7 +1918,10 @@ mod tests {
             MicMuteSignal::Switched { muted: false },
             MicMuteSignal::ConnectionChanged,
         ] {
-            let signal = watch.next().await.expect("the notifications decode");
+            let signal = tokio::time::timeout(Duration::from_secs(1), watch.next())
+                .await
+                .expect("each scripted notification arrives at once")
+                .expect("the notifications decode");
             assert_eq!(signal, expected);
         }
         assert_eq!(backend.writes().len(), 3, "listening sends nothing");
@@ -2152,6 +2182,7 @@ mod tests {
                 writes: Vec::new(),
                 on_empty: Exhausted::Hang,
                 hang_writes: true,
+                hang_open: false,
             },
         );
         let route = backend.route();
@@ -2161,6 +2192,38 @@ mod tests {
             Err(WriteError::RequestTimedOut {
                 operation: HidppOperation::ResolveFeature,
             }),
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_open_gives_up_and_frees_the_route_for_the_next_control() {
+        let backend = CenturionBackend::new(
+            vec![centurion_node("open-hang")],
+            State {
+                hang_open: true,
+                ..State::new(Vec::new(), Exhausted::Hang)
+            },
+        );
+        let route = backend.route();
+
+        let started = tokio::time::Instant::now();
+        assert_eq!(
+            read_centurion_sidetone(&backend, &route).await,
+            Err(WriteError::RequestTimedOut {
+                operation: HidppOperation::ResolveFeature,
+            }),
+        );
+        assert_eq!(
+            started.elapsed(),
+            OPEN_TIMEOUT,
+            "the open is bounded by its own deadline"
+        );
+        tokio::time::timeout(Duration::from_millis(1), device_lock(&route))
+            .await
+            .expect("an abandoned open releases the route's device lock");
+        assert!(
+            backend.writes().is_empty(),
+            "nothing is sent over a channel that never opened"
         );
     }
 
