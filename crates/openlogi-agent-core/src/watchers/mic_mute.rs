@@ -26,10 +26,17 @@ use tracing::debug;
 use super::shutdown::{ManagerCompletion, WatcherHandle};
 use crate::hardware::HardwareContext;
 
-/// A standalone headset the agent follows for its mic-mute switch position.
+/// A standalone headset the agent follows for its mic-mute switch position,
+/// on one connection of it.
+///
+/// A new connection number is a different headset to follow: the watcher
+/// stops the old one's task and starts afresh, and every event carries the
+/// number its task was started under.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchedHeadset {
     pub route: DeviceRoute,
+    /// The orchestrator's number for the headset's current connection.
+    pub connection: u64,
 }
 
 /// The headsets to follow, as the orchestrator publishes them.
@@ -38,11 +45,23 @@ pub type WatchedHeadsets = watch::Receiver<Arc<Vec<WatchedHeadset>>>;
 /// How often a watched headset's mic-mute switch is re-read.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
-/// What a followed headset reported.
+/// What a followed headset reported, stamped with the headset it was
+/// followed as.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MicMuteEvent {
-    pub route: DeviceRoute,
-    pub muted: bool,
+    pub headset: WatchedHeadset,
+    pub report: MicMuteReport,
+}
+
+/// One thing a followed headset reported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicMuteReport {
+    /// The switch reads `muted`: from a read, or a press the watch heard.
+    Read { muted: bool },
+    /// The headset announced it connected to or disconnected from its
+    /// dongle. Its volatile settings may have reset unseen by any inventory
+    /// pass, if it came back before one ran.
+    ConnectionChanged,
 }
 
 /// Spawn the mic-mute watcher manager.
@@ -117,7 +136,7 @@ fn sync(
 /// Every [`POLL_INTERVAL`] the switch is read: through opening a watch when
 /// none is open, and as a plain read beside an open one. Between reads the
 /// watch reports each press as it happens. A headset that connects or
-/// disconnects spends the watch, and is read again at once.
+/// disconnects spends the watch, is reported, and is read again at once.
 ///
 /// A failed read is not reported: it leaves the last known value in place
 /// rather than flickering it absent on one transient miss. A headset that
@@ -130,6 +149,14 @@ async fn follow_headset(
     events: mpsc::UnboundedSender<MicMuteEvent>,
 ) {
     let route = &headset.route;
+    let send = |report| {
+        events
+            .send(MicMuteEvent {
+                headset: headset.clone(),
+                report,
+            })
+            .is_ok()
+    };
     let mut reads = tokio::time::interval(POLL_INTERVAL);
     reads.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut watch: Option<MicMuteWatch> = None;
@@ -148,6 +175,9 @@ async fn follow_headset(
                 Ok(MicMuteSignal::ConnectionChanged) => {
                     watch = None;
                     reads.reset_immediately();
+                    if !send(MicMuteReport::ConnectionChanged) {
+                        return;
+                    }
                     continue;
                 }
                 Err(error) => {
@@ -159,11 +189,7 @@ async fn follow_headset(
         };
         match reading {
             Ok(muted) => {
-                let event = MicMuteEvent {
-                    route: route.clone(),
-                    muted,
-                };
-                if events.send(event).is_err() {
+                if !send(MicMuteReport::Read { muted }) {
                     return;
                 }
             }

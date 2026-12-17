@@ -1,6 +1,7 @@
 //! How the mic-mute watcher schedules its reads and watches: spawn on
 //! publish, abort on removal, stop on shutdown, a press reported as it
-//! happens, and a read on the interval and on reconnection.
+//! happens, a read on the interval and on reconnection, and every event
+//! stamped with the connection it was followed on.
 //!
 //! Centurion's raw-IO protocol has no public replay/cassette support (unlike
 //! the HID++ path `watchers::light`'s tests use over `openlogi_hid::replay`),
@@ -24,7 +25,7 @@ use openlogi_hid::{DeviceRoute, device_io_channel};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use super::{MicMuteEvent, POLL_INTERVAL, WatchedHeadset, manage};
+use super::{MicMuteEvent, MicMuteReport, POLL_INTERVAL, WatchedHeadset, manage};
 use crate::hardware::HardwareContext;
 use crate::watchers::shutdown::ManagerCompletion;
 
@@ -244,6 +245,7 @@ impl Running {
     fn start_on(backend: Arc<CountingBackend>, node: &NodeInfo) -> Self {
         let headset = WatchedHeadset {
             route: route_for(node),
+            connection: 7,
         };
         let (_, device_io) = device_io_channel();
         let hardware = HardwareContext::injected(backend.clone(), device_io);
@@ -265,19 +267,35 @@ impl Running {
         self.headsets.send_replace(Arc::new(headsets));
     }
 
-    /// The position reported since the last call, if any; every report must
-    /// name the watched headset.
-    fn reported(&mut self) -> Option<bool> {
+    /// The next report since the last call, if any; every event must be
+    /// stamped with the headset as it is currently watched.
+    fn next_report(&mut self) -> Option<MicMuteReport> {
         let event = self.events.try_recv().ok()?;
-        assert_eq!(event.route, self.headset.route);
-        Some(event.muted)
+        assert_eq!(
+            event.headset, self.headset,
+            "stamped with the watched connection"
+        );
+        Some(event.report)
+    }
+
+    /// The position read since the last call, if any.
+    fn reported(&mut self) -> Option<bool> {
+        match self.next_report()? {
+            MicMuteReport::Read { muted } => Some(muted),
+            MicMuteReport::ConnectionChanged => {
+                panic!("expected a reading, got a connection change")
+            }
+        }
     }
 
     /// Stop the manager. Every test consumes what it expects reported, so
     /// nothing else may be left.
     async fn stop(mut self) {
         let _ = self.stop.send(());
-        let completion = self.manager.await.expect("the manager does not panic");
+        let completion = tokio::time::timeout(Duration::from_secs(5), self.manager)
+            .await
+            .expect("the manager stops within 5 s of its stop request")
+            .expect("the manager does not panic");
         assert!(matches!(completion, ManagerCompletion::Graceful));
         if let Ok(event) = self.events.try_recv() {
             panic!("the headset reported {event:?} no test expected");
@@ -352,7 +370,10 @@ async fn the_manager_stops_when_the_orchestrator_is_gone() {
         "the manager waits for its stop request"
     );
     let _ = stop.send(());
-    let completion = manager.await.expect("the manager does not panic");
+    let completion = tokio::time::timeout(Duration::from_secs(5), manager)
+        .await
+        .expect("the manager stops within 5 s of its stop request")
+        .expect("the manager does not panic");
     assert!(matches!(completion, ManagerCompletion::Graceful));
 }
 
@@ -410,6 +431,11 @@ async fn a_reconnected_headset_is_read_again_at_once() {
         .expect("the watch is listening");
     tokio::time::sleep(Duration::from_millis(10)).await;
     assert_eq!(
+        running.next_report(),
+        Some(MicMuteReport::ConnectionChanged),
+        "the headset's own announcement is passed on, for the reconnect reapply"
+    );
+    assert_eq!(
         running.reported(),
         Some(true),
         "a reconnection is read without waiting for the interval"
@@ -419,6 +445,34 @@ async fn a_reconnected_headset_is_read_again_at_once() {
         2,
         "the spent watch is replaced by a new one"
     );
+
+    running.stop().await;
+}
+
+/// The orchestrator numbers each connection of a headset. A new number is a
+/// new headset to follow: the old task stops, so nothing it read can arrive
+/// stamped as the new connection, and the new one reads at once.
+#[tokio::test(start_paused = true)]
+async fn a_new_connection_is_followed_afresh_under_its_own_number() {
+    let (mut running, _headset) = Running::start_with_headset("RENUMBER");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(running.reported(), Some(false));
+
+    let next = WatchedHeadset {
+        connection: running.headset.connection + 1,
+        ..running.headset.clone()
+    };
+    running.headset = next.clone();
+    running.backend.set_muted(true);
+    running.publish(vec![next]);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    assert_eq!(
+        running.reported(),
+        Some(true),
+        "the new connection is read at once, under its own number"
+    );
+    assert_eq!(running.reported(), None);
 
     running.stop().await;
 }

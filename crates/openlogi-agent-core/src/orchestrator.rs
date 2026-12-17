@@ -64,7 +64,7 @@ use crate::watchers::inventory::InventoryRefresh;
 use crate::watchers::key_display::{KeyDisplaySpec, KeyFace, SharedKeyDisplaySpecs};
 use crate::watchers::keyboard::{KeyboardSpec, SharedKeyboardSpecs};
 use crate::watchers::light::{WatchedLight, WatchedLights};
-use crate::watchers::mic_mute::{WatchedHeadset, WatchedHeadsets};
+use crate::watchers::mic_mute::WatchedHeadsets;
 use crate::{DpiCycleState, DpiCycles, PointerSpeeds};
 
 mod devices;
@@ -810,6 +810,9 @@ pub struct Orchestrator {
     /// the distinction (as [`InventoryHealth`]) so the GUI can tell them
     /// apart.
     inventory: InventoryState,
+    /// The headsets the mic-mute watcher follows, published with the number
+    /// of each one's current connection.
+    headset_watch: headset_status::HeadsetWatch,
     /// What the next inventory refresh forces after a reset no snapshot can
     /// show; every refresh drains it, and nothing else does.
     forced_reapply: ForcedReapply,
@@ -885,7 +888,6 @@ pub struct Orchestrator {
     key_display_specs_tx: watch::Sender<Arc<Vec<KeyDisplaySpec>>>,
     host_switch_links_tx: watch::Sender<Arc<Vec<HostSwitchLink>>>,
     watched_lights_tx: watch::Sender<Arc<Vec<WatchedLight>>>,
-    watched_headsets_tx: watch::Sender<Arc<Vec<WatchedHeadset>>>,
     shared: SharedHandles,
     /// The state the GUI observes. Every mutator below that changes one of its
     /// facts republishes here, so the cell cannot go stale behind a new code
@@ -1079,6 +1081,7 @@ impl Orchestrator {
                 target: openlogi_hook::PointerTarget::Unavailable,
             },
             inventory: InventoryState::Pending,
+            headset_watch: headset_status::HeadsetWatch::new(watched_headsets_tx),
             forced_reapply: ForcedReapply::default(),
             capture_route_generations: HashMap::new(),
             panel_generations: HashMap::new(),
@@ -1103,7 +1106,6 @@ impl Orchestrator {
             key_display_specs_tx,
             host_switch_links_tx,
             watched_lights_tx,
-            watched_headsets_tx,
             shared,
             observable,
             low_battery: LowBatteryWatch::default(),
@@ -1514,7 +1516,7 @@ impl Orchestrator {
         publish_arc_if_changed(&self.keyboard_specs_tx, self.keyboard_specs_for());
         publish_arc_if_changed(&self.watched_lights_tx, self.watched_lights());
         self.publish_lights();
-        publish_arc_if_changed(&self.watched_headsets_tx, self.watched_headsets());
+        self.headset_watch.publish(self.watched_headsets());
         publish_arc_if_changed(&self.key_display_specs_tx, self.key_display_specs_for());
         self.publish_flow();
     }
@@ -1803,6 +1805,7 @@ impl Orchestrator {
         // The inventory pass reads no mic-mute switch; the fast watcher does,
         // and its last reading rides over into the new snapshot.
         let standalone = &self.carry_mic_mute_status(standalone);
+        self.track_headset_connections(standalone);
         // Even an empty snapshot is a *completed* enumeration — the watcher
         // skips failed ticks — so the device set is now known either way (and
         // a recovered backend upgrades `Unavailable` back to live data).
