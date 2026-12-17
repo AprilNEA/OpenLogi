@@ -11,7 +11,9 @@ use gpui::{
 };
 use gpui_kit::base::{Button as BaseButton, ElementExt as _};
 use gpui_kit::component::{
-    button::Button,
+    WindowExt as _,
+    button::{Button, ButtonVariant},
+    dialog::DialogButtonProps,
     h_flex,
     input::{InputEvent, InputState},
     v_flex,
@@ -723,11 +725,32 @@ fn workspace_layout(
                             .compact()
                             .outline()
                             .label(tr!("actions.reset_all_buttons"))
-                            .on_click(|_, _, cx| AppState::apply(cx, AppState::reset_all_bindings)),
+                            .on_click(|_, window, cx| confirm_reset_all_bindings(window, cx)),
                     ),
                 ),
         )
         .child(inspector)
+}
+
+/// Ask before clearing every binding of the open scope: one stray click would
+/// otherwise lose them all. Matches the per-app reset in `features/profiles`.
+fn confirm_reset_all_bindings(window: &mut Window, cx: &mut App) {
+    window.open_alert_dialog(cx, |alert, _, _| {
+        alert
+            .title(tr!("actions.reset_all_buttons_question"))
+            .description(tr!("actions.reset_all_buttons_description"))
+            .button_props(
+                DialogButtonProps::default()
+                    .ok_text(tr!("actions.reset_all_buttons"))
+                    .ok_variant(ButtonVariant::Danger)
+                    .cancel_text(tr!("common.cancel"))
+                    .show_cancel(true),
+            )
+            .on_ok(|_event, _window, cx| {
+                AppState::apply(cx, AppState::reset_all_bindings);
+                true
+            })
+    });
 }
 
 struct ModelLayout {

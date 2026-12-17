@@ -399,6 +399,8 @@ momentum_override_count = "Mice with their own settings: %{count}"
 
 [actions]
 reset_all_buttons = "Restore default buttons"
+reset_all_buttons_question = "Restore the default buttons?"
+reset_all_buttons_description = "Remove every custom button binding on this device in the profile being edited. The Default profile returns to the stock buttons; an app profile inherits Default again. Other profiles are unchanged."
 bind_control = "Bind %{name}"
 bind_control_in_app = "Bind %{name} in %{app}"
 unbound = "Unbound"
