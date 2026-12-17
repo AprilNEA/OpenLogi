@@ -2,14 +2,18 @@
 
 use std::collections::{HashMap, HashSet};
 
-use openlogi_core::device::{Capabilities, DeviceKind, RawDeviceAddress, StandaloneDevice};
+use openlogi_core::device::{
+    Capabilities, DeviceKind, HeadsetCapabilities, RawDeviceAddress, StandaloneDevice,
+};
 use openlogi_device_registry::g600::{G600_DRIVER_ID, G600_NAME, matches_g600};
-use openlogi_device_registry::headset::{GAMING_HEADSET_DRIVER_ID, find_gaming_headset};
+use openlogi_device_registry::headset::{
+    GAMING_HEADSET_DRIVER_ID, HeadsetProtocol, find_gaming_headset,
+};
 use openlogi_device_registry::litra::find_litra;
 
 use super::InventoryError;
 use crate::backend::HidBackend;
-use crate::write::litra_capabilities;
+use crate::write::{centurion_capabilities, litra_capabilities};
 
 /// Enumerate recognized standalone devices without probing them as HID++.
 ///
@@ -53,6 +57,10 @@ pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<Sta
             online: true,
             capabilities: None,
             light_capabilities: Some(litra_capabilities(descriptor.model)),
+            headset_capabilities: None,
+            battery: None,
+            mic_mute_status: None,
+            hardware_version: None,
             driver_id: descriptor.driver_id.to_owned(),
             registry_model_id: Some(descriptor.registry_model_id.to_owned()),
         });
@@ -80,6 +88,14 @@ pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<Sta
             online: true,
             capabilities: None,
             light_capabilities: None,
+            // Decided by the identity's protocol, measured by the driver that
+            // owns it: an identity whose protocol is unimplemented stays
+            // control-less.
+            headset_capabilities: descriptor.protocol.map(headset_protocol_capabilities),
+            // The agent's inventory pass reads it; classification is identity-only.
+            battery: None,
+            mic_mute_status: None,
+            hardware_version: None,
             driver_id: GAMING_HEADSET_DRIVER_ID.to_owned(),
             registry_model_id: Some(descriptor.registry_model_id.to_owned()),
         });
@@ -109,12 +125,26 @@ pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<Sta
             // mouse's HID++ button and pointer controls this device lacks.
             capabilities: Some(Capabilities::default()),
             light_capabilities: None,
+            headset_capabilities: None,
+            battery: None,
+            mic_mute_status: None,
+            hardware_version: None,
             driver_id: G600_DRIVER_ID.to_owned(),
             registry_model_id: None,
         });
     }
 
     None
+}
+
+/// The controls the driver of a headset protocol implements.
+///
+/// The registry knows identity only; this mapping lives in the device crate
+/// because the driver that owns the protocol decides what it implements.
+fn headset_protocol_capabilities(protocol: HeadsetProtocol) -> HeadsetCapabilities {
+    match protocol {
+        HeadsetProtocol::Centurion => centurion_capabilities(),
+    }
 }
 
 /// Reject multiple nodes that the route cannot distinguish safely.
@@ -161,7 +191,7 @@ mod tests {
     use openlogi_core::device::{Capabilities, DeviceKind, RawDeviceAddress, StandaloneDevice};
 
     use crate::backend::{NodeId, NodeInfo};
-    use crate::write::matches_litra;
+    use crate::write::{centurion_capabilities, matches_litra};
 
     use super::{InventoryError, standalone_device, validate_no_ambiguous_nodes};
 
@@ -201,6 +231,44 @@ mod tests {
         assert!(standalone_device(&g600_node(0x0001, 0x0006)).is_none());
     }
 
+    fn headset_node(product_id: u16, usage_page: u16, usage_id: u16, name: &str) -> NodeInfo {
+        NodeInfo {
+            id: NodeId::from(format!("headset-node-{product_id:04x}")),
+            vendor_id: 0x046d,
+            product_id,
+            usage_page,
+            usage_id,
+            name: name.into(),
+            manufacturer: Some("Logitech".into()),
+            serial_number: None,
+        }
+    }
+
+    #[test]
+    fn pro_x3_identity_carries_centurion_capabilities() {
+        let device = standalone_device(&headset_node(
+            0x0b45,
+            0xffa0,
+            0x0001,
+            "G PRO X3 LIGHTSPEED Gaming Headset",
+        ))
+        .expect("PRO X3 identity is recognized");
+
+        assert_eq!(device.kind, DeviceKind::Headset);
+        assert_eq!(device.driver_id, "logitech-gaming-headset");
+        assert_eq!(device.headset_capabilities, Some(centurion_capabilities()));
+    }
+
+    #[test]
+    fn g735_identity_stays_control_less() {
+        let device =
+            standalone_device(&headset_node(0x0ad8, 0xff00, 0x0001, "G735 Gaming Headset"))
+                .expect("G735 identity is recognized");
+
+        assert_eq!(device.kind, DeviceKind::Headset);
+        assert_eq!(device.headset_capabilities, None);
+    }
+
     fn raw(identity: &str) -> StandaloneDevice {
         StandaloneDevice {
             address: RawDeviceAddress {
@@ -218,6 +286,10 @@ mod tests {
             online: true,
             capabilities: None,
             light_capabilities: None,
+            headset_capabilities: None,
+            battery: None,
+            mic_mute_status: None,
+            hardware_version: None,
             driver_id: "litra".into(),
             registry_model_id: None,
         }

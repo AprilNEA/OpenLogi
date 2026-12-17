@@ -15,8 +15,12 @@
 use std::future::Future;
 use std::time::Duration;
 
-use openlogi_core::device::{BatteryInfo, BatteryStatus};
-use openlogi_core::hid::SidetoneLevel;
+use openlogi_core::device::{BatteryInfo, BatteryStatus, CenturionVersion, HeadsetCapabilities};
+use openlogi_core::hid::{
+    EQ_BAND_FREQUENCIES_HZ, EqBands, INACTIVE_TIME_MAX_MINUTES, SidetoneLevel,
+};
+pub use openlogi_device_registry::headset::HeadsetProtocol;
+use openlogi_device_registry::headset::find_gaming_headset;
 use tracing::debug;
 
 use crate::backend::{BackendError, HidBackend, RawIo};
@@ -48,6 +52,28 @@ const FEATURE_BATTERY: u16 = 0x0104;
 const FEATURE_AUTO_SLEEP: u16 = 0x0108;
 /// Sidetone feature id.
 const FEATURE_SIDETONE: u16 = 0x0604;
+/// Firmware/hardware version feature id. Read-only; the byte layout is
+/// unverified (see [`parse_version_params`]).
+const FEATURE_VERSION: u16 = 0x0100;
+/// Mic-mute status feature id. On this family the mic mute is a physical
+/// push-button, and this feature reads the switch's live position — it has
+/// no working write path (confirmed inert during reverse-engineering: see
+/// `docs/HEADSET-CENTURION-FEATURES.md`).
+const FEATURE_MIC_MUTE: u16 = 0x0601;
+/// 10-band EQ feature id. Write-only in practice: this feature's own read
+/// never reflects what was last written (confirmed during
+/// reverse-engineering — see `openlogi_core::hid::eq` and
+/// `docs/HEADSET-CENTURION-FEATURES.md`), so [`write_centurion_eq`] is the
+/// only entry point and there is no `read_centurion_eq`.
+const FEATURE_EQ: u16 = 0x020d;
+/// EQ write function.
+const FUNCTION_EQ_WRITE: u8 = 0x20;
+/// Fixed Q for every band, the G522 sibling's own default. Never varied
+/// during reverse-engineering, so not exposed as a user control.
+const EQ_Q_RAW: u8 = 22;
+/// The wire encoding's zero-dB offset: a flat band (`0` dB,
+/// [`openlogi_core::hid::EqGainSteps::FLAT`]) sends raw `120`.
+const EQ_GAIN_ZERO_RAW: i16 = 120;
 /// Reads per request loop. Counts frames skipped as not-yours, not timeouts.
 const POLL_ATTEMPTS: usize = 8;
 /// How long one input report may take before the request is abandoned.
@@ -64,8 +90,47 @@ const SIDETONE_MIC_ID: u8 = 0x01;
 const SIDETONE_MIC_SELECTOR: u8 = 0xFF;
 /// The highest sidetone step the device accepts.
 const SIDETONE_DEVICE_MAX: u8 = 9;
-/// Minutes bounds of the inactive-time setting.
-const INACTIVE_TIME_MAX_MINUTES: u8 = 90;
+
+/// The controls this driver implements on a Centurion headset.
+///
+/// The classifier stamps this onto every identity whose protocol is Centurion;
+/// a driver must not advertise a control it does not implement, and an
+/// identity-only headset must not inherit one.
+#[must_use]
+pub const fn centurion_capabilities() -> HeadsetCapabilities {
+    HeadsetCapabilities {
+        sidetone: true,
+        battery: true,
+        inactive_time: true,
+        mic_mute_status: true,
+        hardware_version: true,
+        eq: true,
+    }
+}
+
+/// Resolve a headset's control protocol only when the complete raw-HID route
+/// matches a registered gaming-headset identity that speaks it.
+///
+/// The agent dispatches per-route headset controls through this — the same
+/// shape as the Litra driver's model resolution — so a route only reaches a
+/// Centurion exchange whose identity the registry confirms. A route the
+/// registry does not list, one whose protocol is unimplemented, or one that
+/// is not a raw-HID route at all resolves to `None`.
+#[must_use]
+pub fn centurion_protocol_for_route(route: &DeviceRoute) -> Option<HeadsetProtocol> {
+    let DeviceRoute::RawHid {
+        vendor_id,
+        product_id,
+        usage_page,
+        usage_id,
+        ..
+    } = route
+    else {
+        return None;
+    };
+    find_gaming_headset(*vendor_id, *product_id, *usage_page, *usage_id)
+        .and_then(|descriptor| descriptor.protocol)
+}
 
 /// Why one Centurion exchange failed, before it becomes a [`WriteError`].
 ///
@@ -116,16 +181,10 @@ fn exchange_failure(error: ExchangeError, timed_out: WriteError) -> WriteError {
         ExchangeError::Rejected(message) | ExchangeError::Protocol(message) => {
             WriteError::Hidpp(message.to_owned())
         }
-        ExchangeError::Offline => {
-            WriteError::Hidpp("the headset is powered off or not connected".to_owned())
-        }
+        ExchangeError::Offline => WriteError::DeviceOffline,
         ExchangeError::Backend(error) => error.into(),
     }
 }
-
-// ---------------------------------------------------------------------------
-// Framing
-// ---------------------------------------------------------------------------
 
 /// Build the full 64-byte report that carries `payload`.
 ///
@@ -134,7 +193,7 @@ fn exchange_failure(error: ExchangeError, timed_out: WriteError) -> WriteError {
 /// byte that follows).
 fn build_frame(payload: &[u8], flags: u8) -> [u8; FRAME_LEN] {
     assert!(
-        payload.len() + 3 <= FRAME_LEN,
+        payload.len() + 4 <= FRAME_LEN,
         "Centurion payload exceeds one report"
     );
     let mut frame = [0u8; FRAME_LEN];
@@ -210,10 +269,6 @@ fn bridge_envelope(bridge: u8, sub_message: &[u8]) -> Vec<u8> {
     envelope
 }
 
-// ---------------------------------------------------------------------------
-// Frame classification
-// ---------------------------------------------------------------------------
-
 /// Whether the frame is the dongle rejecting a bridge request before it
 /// acknowledges it — the shape a disconnected headset produces.
 fn is_rejection_probe(payload: &[u8], bridge: u8) -> bool {
@@ -248,12 +303,16 @@ fn is_bridge_response_for(payload: &[u8], sub_index: u8) -> bool {
 
 /// The function byte a result frame carries for a request of `function`.
 ///
-/// A write draws an echo of its own function byte (`0x11`) before the result,
-/// which answers with function `0x00`; a read's result answers with the read
-/// function plus the software id (`0x01`). Skipping the echo is what lets the
-/// result frame — the one carrying the headset's confirmed values — be what
-/// the caller sees, instead of the empty-parameter echo HeadsetControl returns
-/// for writes.
+/// A sidetone or auto-sleep write (`0x10`) draws an echo of its own function
+/// byte (`0x11`) before the result, which answers with function `0x00`; a
+/// read's result answers with the read function plus the software id
+/// (`0x01`). Skipping that echo is what lets the result frame — the one
+/// carrying the headset's confirmed values — be what the caller sees, instead
+/// of the empty-parameter echo HeadsetControl returns for writes.
+///
+/// Every other write function answers with its own function byte plus the
+/// software id and no separate result frame: the EQ write (`0x20`) is
+/// answered by a `0x21` frame in the capture, so that answer is the result.
 fn result_function(function: u8) -> u8 {
     match function {
         FUNCTION_WRITE => 0x00,
@@ -268,13 +327,11 @@ fn is_bridge_status_disconnected(params: &[u8]) -> bool {
     params.len() >= 4 && params[2] == 0x00 && params[3] == 0x00
 }
 
-// ---------------------------------------------------------------------------
-// Payload codecs
-// ---------------------------------------------------------------------------
-
 /// Decode a battery state-of-charge reply: `params[0]` is the percentage and
-/// `params[2]` the charging state, where 1 and 2 mean charging. `params[1]`
-/// is an opaque constant the protocol does not define; leave it unmodeled.
+/// `params[2]` the charging state, where 0 means discharging and 1 and 2
+/// charging. Any other state is one this build does not model, and a reply
+/// without the byte is malformed. `params[1]` is an opaque constant the
+/// protocol does not define; leave it unmodeled.
 fn parse_battery_params(params: &[u8]) -> Result<BatteryInfo, ExchangeError> {
     let Some(&level) = params.first() else {
         return Err(ExchangeError::Protocol(
@@ -287,8 +344,14 @@ fn parse_battery_params(params: &[u8]) -> Result<BatteryInfo, ExchangeError> {
         ));
     }
     let status = match params.get(2) {
+        Some(0) => BatteryStatus::Discharging,
         Some(1 | 2) => BatteryStatus::Charging,
-        _ => BatteryStatus::Discharging,
+        Some(_) => BatteryStatus::Unknown,
+        None => {
+            return Err(ExchangeError::Protocol(
+                "the Centurion battery reply has no charging state",
+            ));
+        }
     };
     Ok(BatteryInfo {
         percentage: Some(level),
@@ -368,9 +431,55 @@ fn parse_inactive_time_params(params: &[u8]) -> Result<u8, ExchangeError> {
     Ok(minutes)
 }
 
-// ---------------------------------------------------------------------------
-// I/O
-// ---------------------------------------------------------------------------
+/// Decode a mic-mute status reply: `params[0]` is the physical mute switch's
+/// live position, `0` unmuted or `1` muted. Any other value means this reply
+/// isn't the boolean switch state the reverse-engineered protocol expects.
+fn parse_mic_mute_params(params: &[u8]) -> Result<bool, ExchangeError> {
+    match params.first() {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        _ => Err(ExchangeError::Protocol(
+            "the Centurion mic-mute reply was empty or out of range",
+        )),
+    }
+}
+
+/// Decode a version reply into its raw bytes.
+///
+/// Deliberately not decomposed into version fields: no reference decodes
+/// this payload's byte layout, so the bytes are kept opaque rather than
+/// asserting an unverified meaning.
+fn parse_version_params(params: &[u8]) -> Result<CenturionVersion, ExchangeError> {
+    if params.is_empty() {
+        return Err(ExchangeError::Protocol(
+            "the Centurion version reply was empty",
+        ));
+    }
+    Ok(CenturionVersion(params.to_vec()))
+}
+
+/// Encode an EQ write: `00 00 00` (a fixed header; always zero in every
+/// capture this session took) followed by one `[freq BE16, Q, gain BE16]`
+/// quintuple per band, in [`EQ_BAND_FREQUENCIES_HZ`] order.
+fn eq_write_params(bands: &EqBands) -> [u8; 53] {
+    let mut params = [0u8; 53];
+    for (i, (&freq_hz, gain)) in EQ_BAND_FREQUENCIES_HZ.iter().zip(bands.bands()).enumerate() {
+        let offset = 3 + i * 5;
+        let [freq_hi, freq_lo] = freq_hz.to_be_bytes();
+        params[offset] = freq_hi;
+        params[offset + 1] = freq_lo;
+        params[offset + 2] = EQ_Q_RAW;
+        #[expect(
+            clippy::cast_sign_loss,
+            reason = "gain is validated into -120..=120; +120 always yields a non-negative 0..=240"
+        )]
+        let gain_raw = (i16::from(gain.into_inner()) + EQ_GAIN_ZERO_RAW) as u16;
+        let [gain_hi, gain_lo] = gain_raw.to_be_bytes();
+        params[offset + 3] = gain_hi;
+        params[offset + 4] = gain_lo;
+    }
+    params
+}
 
 /// Write one frame, bounded so a stuck transport cannot hang the caller.
 async fn write_frame(io: &mut dyn RawIo, frame: &[u8; FRAME_LEN]) -> Result<(), ExchangeError> {
@@ -392,15 +501,13 @@ async fn read_report(io: &mut dyn RawIo, buf: &mut [u8]) -> Result<usize, Exchan
 /// Send one request straight to the dongle's own feature table and return the
 /// parameters it answered with.
 ///
-/// Frames that are not for `feature_index` — or, with `match_function`, not
-/// echoing the request's function byte — are skipped, up to [`POLL_ATTEMPTS`]
-/// reads.
+/// Frames that are not for `feature_index`, or do not echo the request's
+/// function byte, are skipped, up to [`POLL_ATTEMPTS`] reads.
 async fn direct_request(
     io: &mut dyn RawIo,
     feature_index: u8,
     function: u8,
     params: &[u8],
-    match_function: bool,
 ) -> Result<Vec<u8>, ExchangeError> {
     let frame = build_frame(&direct_payload(feature_index, function, params), 0x00);
     write_frame(io, &frame).await?;
@@ -417,7 +524,7 @@ async fn direct_request(
         if payload[0] != feature_index {
             continue;
         }
-        if match_function && payload[1] != function_byte {
+        if payload[1] != function_byte {
             continue;
         }
         return Ok(payload[2..].to_vec());
@@ -432,7 +539,7 @@ async fn direct_request(
 /// subsequent reply; the status query distinguishes the two from other bridge
 /// failures, and an unclear answer keeps the original error.
 async fn probe_offline(io: &mut dyn RawIo, bridge: u8, original: ExchangeError) -> ExchangeError {
-    match direct_request(io, bridge, FUNCTION_READ, &[], true).await {
+    match direct_request(io, bridge, FUNCTION_READ, &[]).await {
         Ok(status) if is_bridge_status_disconnected(&status) => ExchangeError::Offline,
         _ => original,
     }
@@ -553,10 +660,6 @@ async fn bridge_request(
     Err(ExchangeError::Timeout)
 }
 
-// ---------------------------------------------------------------------------
-// Discovery
-// ---------------------------------------------------------------------------
-
 /// Find the Centurion bridge feature index on the dongle's own feature table.
 ///
 /// The dongle-side Root answers `getFeature` for the bridge feature with the
@@ -569,7 +672,6 @@ async fn discover_bridge(io: &mut dyn RawIo) -> Result<u8, ExchangeError> {
         FEATURE_ROOT,
         FUNCTION_READ,
         &FEATURE_BRIDGE.to_be_bytes(),
-        true,
     )
     .await?;
     if params.is_empty() || params[0] == 0 {
@@ -602,10 +704,6 @@ async fn discover_feature(
     }
     Ok(params[0])
 }
-
-// ---------------------------------------------------------------------------
-// Public entry points
-// ---------------------------------------------------------------------------
 
 /// Run one Centurion exchange against the device `route` reaches.
 ///
@@ -718,6 +816,172 @@ pub async fn read_centurion_battery(
     .await
 }
 
+/// Map a mic-mute exchange failure, read or watch, onto its [`WriteError`].
+fn mic_mute_failure(error: ExchangeError) -> WriteError {
+    exchange_failure(
+        error,
+        WriteError::Hidpp("timed out reading the Centurion mic-mute status".to_owned()),
+    )
+}
+
+/// Read the live mic-mute switch position of the headset behind the
+/// Centurion dongle `route` reaches. Read-only: on this family the mute is a
+/// physical push-button, and the feature (`0x0601`) has no working write.
+pub async fn read_centurion_mic_mute_status(
+    backend: &dyn HidBackend,
+    route: &DeviceRoute,
+) -> Result<bool, WriteError> {
+    with_centurion(
+        backend,
+        route,
+        FEATURE_MIC_MUTE,
+        mic_mute_failure,
+        |mut io, bridge, feature_index| async move {
+            let params =
+                bridge_request(io.as_mut(), bridge, feature_index, FUNCTION_READ, &[]).await?;
+            parse_mic_mute_params(&params)
+        },
+    )
+    .await
+}
+
+/// What a [`MicMuteWatch`] heard from the dongle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicMuteSignal {
+    /// The headset's mute button switched the mic.
+    Switched {
+        /// The new switch position: `true` muted.
+        muted: bool,
+    },
+    /// The headset connected to or disconnected from the dongle. The feature
+    /// index the watch listens for belongs to the headset that was behind the
+    /// dongle when it opened, so the watch is spent: read the switch again and
+    /// open a new one.
+    ConnectionChanged,
+}
+
+/// The mic-mute changes a Centurion headset announces on its own.
+///
+/// The headset sends one notification per press of its mute button, shaped
+/// like a bridge result for the mic-mute feature but with function and
+/// software id `0`. The watch holds its own raw channel on the dongle, outside
+/// the route's device lock, so every other exchange keeps its own channel: the
+/// host hands each open channel its own copy of every input report, and each
+/// side skips the frames that are not its own.
+pub struct MicMuteWatch {
+    io: Box<dyn RawIo>,
+    bridge: u8,
+    mic_mute: u8,
+    muted: bool,
+}
+
+impl MicMuteWatch {
+    /// The switch position read when the watch opened.
+    #[must_use]
+    pub fn muted(&self) -> bool {
+        self.muted
+    }
+
+    /// Wait for the next notification the watch listens for.
+    ///
+    /// Waits as long as the dongle stays quiet: the headset only speaks when
+    /// its button is pressed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the backend's error once the channel fails, and
+    /// [`WriteError::Hidpp`] for a notification whose value is not a switch
+    /// position. Either way the watch is spent.
+    pub async fn next(&mut self) -> Result<MicMuteSignal, WriteError> {
+        loop {
+            let mut report = [0u8; FRAME_LEN];
+            let filled = self.io.read_input_report(&mut report).await?;
+            let Some(payload) = parse_frame(&report[..filled]) else {
+                continue;
+            };
+            if let Some(signal) = mic_mute_signal(payload, self.bridge, self.mic_mute) {
+                return signal.map_err(mic_mute_failure);
+            }
+        }
+    }
+}
+
+/// Decode one frame a [`MicMuteWatch`] read, or `None` when it is not for
+/// the watch: a reply to some other request, from this process or another.
+///
+/// A notification is a bridge frame (`[bridge, 0x10, size, size, 0x00]`) for
+/// the mic-mute sub index whose sub-message function byte is `0x00`. A read
+/// result answers with `0x01`, so another client's mic-mute read is skipped;
+/// a write result also answers with `0x00`, but the mic-mute feature has no
+/// write, so nothing else carries that shape for this sub index.
+fn mic_mute_signal(
+    payload: &[u8],
+    bridge: u8,
+    mic_mute: u8,
+) -> Option<Result<MicMuteSignal, ExchangeError>> {
+    if is_connection_event(payload, bridge) {
+        return Some(Ok(MicMuteSignal::ConnectionChanged));
+    }
+    let notification = payload.len() >= 7
+        && payload[0] == bridge
+        && payload[1] == FUNCTION_WRITE
+        && payload[4] == 0x00
+        && payload[5] == mic_mute
+        && payload[6] == 0x00;
+    notification.then(|| {
+        parse_mic_mute_params(&payload[7..]).map(|muted| MicMuteSignal::Switched { muted })
+    })
+}
+
+/// Read the mic-mute switch position of the headset behind the Centurion
+/// dongle `route` reaches, and keep listening for the changes it announces.
+pub async fn watch_centurion_mic_mute(
+    backend: &dyn HidBackend,
+    route: &DeviceRoute,
+) -> Result<MicMuteWatch, WriteError> {
+    with_centurion(
+        backend,
+        route,
+        FEATURE_MIC_MUTE,
+        mic_mute_failure,
+        |mut io, bridge, mic_mute| async move {
+            let params = bridge_request(io.as_mut(), bridge, mic_mute, FUNCTION_READ, &[]).await?;
+            Ok(MicMuteWatch {
+                muted: parse_mic_mute_params(&params)?,
+                io,
+                bridge,
+                mic_mute,
+            })
+        },
+    )
+    .await
+}
+
+/// Read the firmware/hardware version identifier of the headset behind the
+/// Centurion dongle `route` reaches. Read-only; see [`CenturionVersion`].
+pub async fn read_centurion_version(
+    backend: &dyn HidBackend,
+    route: &DeviceRoute,
+) -> Result<CenturionVersion, WriteError> {
+    with_centurion(
+        backend,
+        route,
+        FEATURE_VERSION,
+        |error| {
+            exchange_failure(
+                error,
+                WriteError::Hidpp("timed out reading the Centurion version".to_owned()),
+            )
+        },
+        |mut io, bridge, feature_index| async move {
+            let params =
+                bridge_request(io.as_mut(), bridge, feature_index, FUNCTION_READ, &[]).await?;
+            parse_version_params(&params)
+        },
+    )
+    .await
+}
+
 /// Read the inactive-time (auto-sleep) setting of the headset behind the
 /// Centurion dongle `route` reaches, in minutes.
 pub async fn read_centurion_inactive_time(
@@ -791,6 +1055,47 @@ pub async fn write_centurion_inactive_time(
     .await
 }
 
+/// Write a 10-band EQ curve to the headset behind the Centurion dongle
+/// `route` reaches.
+///
+/// There is no confirmed value to return: this feature's own read never
+/// reflects what was last written (feature `0x020d`), so OpenLogi treats
+/// the curve as config-authoritative and pushes it on every reconnect
+/// rather than reading it back. This still waits for the headset's answer —
+/// the `0x21` frame the capture shows for an EQ write — so a caller learns
+/// when the bridge or the headset rejects the write outright instead of
+/// answering it.
+pub async fn write_centurion_eq(
+    backend: &dyn HidBackend,
+    route: &DeviceRoute,
+    bands: &EqBands,
+) -> Result<(), WriteError> {
+    let params = eq_write_params(bands);
+    with_centurion(
+        backend,
+        route,
+        FEATURE_EQ,
+        |error| {
+            exchange_failure(
+                error,
+                WriteError::Hidpp("timed out writing the Centurion EQ".to_owned()),
+            )
+        },
+        |mut io, bridge, feature_index| async move {
+            bridge_request(
+                io.as_mut(),
+                bridge,
+                feature_index,
+                FUNCTION_EQ_WRITE,
+                &params,
+            )
+            .await?;
+            Ok(())
+        },
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -801,10 +1106,6 @@ mod tests {
     use super::*;
     use crate::backend::{HotplugStream, NodeId, NodeInfo, RawWriter};
     use openlogi_core::device::{BatteryLevel, RawDeviceAddress};
-
-    // -----------------------------------------------------------------------
-    // Test doubles
-    // -----------------------------------------------------------------------
 
     /// What a [`ScriptedIo`] does when its input queue runs dry.
     enum Exhausted {
@@ -951,6 +1252,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn route_resolution_confirms_registry_identity_only() {
+        let pro_x3 = route_for(&centurion_node("resolver"));
+        assert_eq!(
+            centurion_protocol_for_route(&pro_x3),
+            Some(HeadsetProtocol::Centurion)
+        );
+
+        // The G735 identity is registered but identity-only: its control
+        // protocol is unimplemented, so it resolves to nothing.
+        let g735 = DeviceRoute::from(&RawDeviceAddress {
+            vendor_id: crate::LOGITECH_VENDOR_ID,
+            product_id: 0x0ad8,
+            usage_page: 0xff00,
+            usage_id: 0x0001,
+            identity: "g735-resolver".into(),
+        });
+        assert_eq!(centurion_protocol_for_route(&g735), None);
+
+        // The PRO X3's other vendor channel is not its identity node, so it
+        // does not resolve either — the match is on the complete identity.
+        let other_channel = DeviceRoute::from(&RawDeviceAddress {
+            vendor_id: crate::LOGITECH_VENDOR_ID,
+            product_id: 0x0b45,
+            usage_page: 0xff13,
+            usage_id: 0x0001,
+            identity: "prox3-other-channel".into(),
+        });
+        assert_eq!(centurion_protocol_for_route(&other_channel), None);
+
+        // Routes that are not raw-HID never resolve.
+        let direct = DeviceRoute::Direct {
+            vendor_id: crate::LOGITECH_VENDOR_ID,
+            product_id: 0x0b45,
+        };
+        assert_eq!(centurion_protocol_for_route(&direct), None);
+    }
+
     #[hidpp::async_trait]
     impl HidBackend for CenturionBackend {
         async fn enumerate(&self) -> Result<Vec<NodeInfo>, BackendError> {
@@ -1042,10 +1381,6 @@ mod tests {
         wrap(&[0x03, 0x01, 0x03, 0xe8, 0x00, u8::from(connected), 0x01])
     }
 
-    // -----------------------------------------------------------------------
-    // Framing and classification
-    // -----------------------------------------------------------------------
-
     #[test]
     fn frames_round_trip_through_both_host_report_layouts() {
         let payload = [0x03, 0x11, 0x00, 0x03, 0x00, 0x05, 0x01];
@@ -1129,10 +1464,6 @@ mod tests {
         ]));
         assert!(!is_bridge_status_disconnected(&[0x03, 0xe8, 0x00]));
     }
-
-    // -----------------------------------------------------------------------
-    // Payload codecs
-    // -----------------------------------------------------------------------
 
     #[test]
     fn sidetone_steps_follow_the_ghub_band_table() {
@@ -1222,18 +1553,28 @@ mod tests {
                 .status,
             BatteryStatus::Charging,
         );
-        // State 0 — and a reply without the byte at all — discharges.
+        // State 0 discharges.
         assert_eq!(
             parse_battery_params(&[0x32, 0x5a, 0x00])
                 .expect("a valid reply")
                 .status,
             BatteryStatus::Discharging,
         );
+        // A state this build does not model is reported as unknown, never
+        // as discharging.
         assert_eq!(
-            parse_battery_params(&[0x32, 0x5a])
+            parse_battery_params(&[0x64, 0x5a, 0x03])
                 .expect("a valid reply")
                 .status,
-            BatteryStatus::Discharging,
+            BatteryStatus::Unknown,
+        );
+        // A reply without the charging state is malformed.
+        assert!(
+            matches!(
+                parse_battery_params(&[0x32, 0x5a]),
+                Err(ExchangeError::Protocol(_))
+            ),
+            "a reply missing the charging state is rejected"
         );
         // The coarse bucket follows the percentage.
         for (percentage, level) in [
@@ -1288,9 +1629,113 @@ mod tests {
         ));
     }
 
-    // -----------------------------------------------------------------------
-    // Capture replays
-    // -----------------------------------------------------------------------
+    #[test]
+    fn mic_mute_replies_decode_the_switch_position_and_reject_bad_ones() {
+        assert!(!parse_mic_mute_params(&[0x00]).expect("a valid reply"));
+        assert!(parse_mic_mute_params(&[0x01]).expect("a valid reply"));
+        // An empty reply, or any value past the boolean's two states.
+        assert!(matches!(
+            parse_mic_mute_params(&[]),
+            Err(ExchangeError::Protocol(_)),
+        ));
+        assert!(matches!(
+            parse_mic_mute_params(&[0x02]),
+            Err(ExchangeError::Protocol(_)),
+        ));
+    }
+
+    #[test]
+    fn mic_mute_signals_come_only_from_the_headsets_own_notifications() {
+        let signal = |payload: &[u8]| mic_mute_signal(payload, 0x03, 0x12);
+
+        // A press, captured from the G PRO X3: the bridge frame for sub index
+        // 0x12 with sub-message function 0x00, then the new position.
+        assert!(matches!(
+            signal(&[0x03, 0x10, 0x00, 0x04, 0x00, 0x12, 0x00, 0x01]),
+            Some(Ok(MicMuteSignal::Switched { muted: true })),
+        ));
+        assert!(matches!(
+            signal(&[0x03, 0x10, 0x00, 0x04, 0x00, 0x12, 0x00, 0x00]),
+            Some(Ok(MicMuteSignal::Switched { muted: false })),
+        ));
+        // The headset powering off or on behind the dongle.
+        assert!(matches!(
+            signal(&[0x03, 0x00, 0x00, 0x01]),
+            Some(Ok(MicMuteSignal::ConnectionChanged)),
+        ));
+
+        // Another client's traffic on the same dongle: its mic-mute read
+        // result (function 0x01), the bridge acknowledging a request, a
+        // sidetone write result (function 0x00, another sub index), and a
+        // dongle-side Root lookup.
+        for traffic in [
+            &[0x03, 0x10, 0x00, 0x04, 0x00, 0x12, 0x01, 0x01][..],
+            &[0x03, 0x11],
+            &[
+                0x03, 0x10, 0x00, 0x07, 0x00, 0x0d, 0x00, 0x01, 0x01, 0x00, 0x00,
+            ],
+            &[0x00, 0x01, 0x03, 0x00, 0x01],
+        ] {
+            assert!(
+                signal(traffic).is_none(),
+                "{traffic:02x?} is not for the watch"
+            );
+        }
+
+        // A notification whose value is not a switch position.
+        for malformed in [
+            &[0x03, 0x10, 0x00, 0x04, 0x00, 0x12, 0x00, 0x02][..],
+            &[0x03, 0x10, 0x00, 0x03, 0x00, 0x12, 0x00],
+        ] {
+            assert!(matches!(
+                signal(malformed),
+                Some(Err(ExchangeError::Protocol(_)))
+            ));
+        }
+    }
+
+    #[test]
+    fn version_replies_are_kept_as_opaque_bytes() {
+        // The capture's headset-side version read.
+        assert_eq!(
+            parse_version_params(&[0x4d, 0xff, 0x05, 0x09, 0x80, 0x00, 0x00, 0x00, 0x01])
+                .expect("a valid reply"),
+            CenturionVersion(vec![0x4d, 0xff, 0x05, 0x09, 0x80, 0x00, 0x00, 0x00, 0x01]),
+        );
+        // An empty reply carries no identifier at all.
+        assert!(matches!(
+            parse_version_params(&[]),
+            Err(ExchangeError::Protocol(_)),
+        ));
+    }
+
+    #[test]
+    fn eq_params_match_the_capture() {
+        // The capture's flat default preset (every band 0 dB -> raw 120).
+        assert_eq!(
+            eq_write_params(&EqBands::FLAT),
+            [
+                0x00, 0x00, 0x00, 0x00, 0x14, 0x16, 0x00, 0x78, 0x00, 0x32, 0x16, 0x00, 0x78, 0x00,
+                0x7d, 0x16, 0x00, 0x78, 0x00, 0xfa, 0x16, 0x00, 0x78, 0x01, 0xf4, 0x16, 0x00, 0x78,
+                0x03, 0xe8, 0x16, 0x00, 0x78, 0x09, 0xc4, 0x16, 0x00, 0x78, 0x13, 0x88, 0x16, 0x00,
+                0x78, 0x27, 0x10, 0x16, 0x00, 0x78, 0x4e, 0x20, 0x16, 0x00, 0x78,
+            ],
+        );
+        // The capture's +3 dB @ 1 kHz variant (band 5's gain raw 120 -> 180).
+        let variant = EqBands::FLAT.with_band(
+            5,
+            openlogi_core::hid::EqGainSteps::try_new(60).expect("+3 dB is in range"),
+        );
+        assert_eq!(
+            eq_write_params(&variant),
+            [
+                0x00, 0x00, 0x00, 0x00, 0x14, 0x16, 0x00, 0x78, 0x00, 0x32, 0x16, 0x00, 0x78, 0x00,
+                0x7d, 0x16, 0x00, 0x78, 0x00, 0xfa, 0x16, 0x00, 0x78, 0x01, 0xf4, 0x16, 0x00, 0x78,
+                0x03, 0xe8, 0x16, 0x00, 0xb4, 0x09, 0xc4, 0x16, 0x00, 0x78, 0x13, 0x88, 0x16, 0x00,
+                0x78, 0x27, 0x10, 0x16, 0x00, 0x78, 0x4e, 0x20, 0x16, 0x00, 0x78,
+            ],
+        );
+    }
 
     #[tokio::test]
     async fn sidetone_read_replays_the_capture() {
@@ -1362,6 +1807,170 @@ mod tests {
                 wrap(&[0x00, 0x01, 0x00, 0x03]),
                 wrap(&[0x03, 0x11, 0x00, 0x05, 0x00, 0x00, 0x01, 0x01, 0x04]),
                 wrap(&[0x03, 0x11, 0x00, 0x03, 0x00, 0x05, 0x01]),
+            ],
+            "the driver must replay the capture's exchanges byte for byte",
+        );
+    }
+
+    #[tokio::test]
+    async fn mic_mute_status_read_replays_the_capture() {
+        let backend = CenturionBackend::scripted(
+            "mic-mute-read",
+            State::new(
+                exchange_inputs(
+                    0x12,
+                    vec![
+                        wrap(&[0x03, 0x11]),
+                        wrap(&[0x03, 0x10, 0x00, 0x04, 0x00, 0x12, 0x01, 0x00]),
+                    ],
+                ),
+                Exhausted::Hang,
+            ),
+        );
+        let route = backend.route();
+
+        let muted = read_centurion_mic_mute_status(&backend, &route)
+            .await
+            .expect("the capture replays cleanly");
+
+        assert!(!muted);
+        assert_eq!(
+            backend.writes(),
+            [
+                wrap(&[0x00, 0x01, 0x00, 0x03]),
+                wrap(&[0x03, 0x11, 0x00, 0x05, 0x00, 0x00, 0x01, 0x06, 0x01]),
+                wrap(&[0x03, 0x11, 0x00, 0x03, 0x00, 0x12, 0x01]),
+            ],
+            "the driver must replay the capture's exchanges byte for byte",
+        );
+    }
+
+    #[tokio::test]
+    async fn mic_mute_watch_reads_the_switch_then_hears_each_press() {
+        let backend = CenturionBackend::scripted(
+            "mic-mute-watch",
+            State::new(
+                exchange_inputs(
+                    0x12,
+                    vec![
+                        wrap(&[0x03, 0x11]),
+                        wrap(&[0x03, 0x10, 0x00, 0x04, 0x00, 0x12, 0x01, 0x00]),
+                        // Another client's request and its answer.
+                        wrap(&[0x03, 0x11]),
+                        wrap(&[0x03, 0x10, 0x00, 0x04, 0x00, 0x12, 0x01, 0x00]),
+                        wrap(&[0x03, 0x10, 0x00, 0x04, 0x00, 0x12, 0x00, 0x01]),
+                        wrap(&[0x03, 0x10, 0x00, 0x04, 0x00, 0x12, 0x00, 0x00]),
+                        wrap(&[0x03, 0x00, 0x00, 0x00]),
+                    ],
+                ),
+                Exhausted::Hang,
+            ),
+        );
+        let route = backend.route();
+
+        let mut watch = watch_centurion_mic_mute(&backend, &route)
+            .await
+            .expect("the capture replays cleanly");
+
+        assert!(!watch.muted());
+        assert_eq!(
+            backend.writes(),
+            [
+                wrap(&[0x00, 0x01, 0x00, 0x03]),
+                wrap(&[0x03, 0x11, 0x00, 0x05, 0x00, 0x00, 0x01, 0x06, 0x01]),
+                wrap(&[0x03, 0x11, 0x00, 0x03, 0x00, 0x12, 0x01]),
+            ],
+            "opening the watch is the mic-mute read, byte for byte",
+        );
+        tokio::time::timeout(Duration::from_secs(1), device_lock(&route))
+            .await
+            .expect("a live watch does not hold the route's device lock");
+
+        for expected in [
+            MicMuteSignal::Switched { muted: true },
+            MicMuteSignal::Switched { muted: false },
+            MicMuteSignal::ConnectionChanged,
+        ] {
+            let signal = watch.next().await.expect("the notifications decode");
+            assert_eq!(signal, expected);
+        }
+        assert_eq!(backend.writes().len(), 3, "listening sends nothing");
+    }
+
+    #[tokio::test]
+    async fn version_read_replays_the_capture() {
+        let backend = CenturionBackend::scripted(
+            "version-read",
+            State::new(
+                exchange_inputs(
+                    0x03,
+                    vec![
+                        wrap(&[0x03, 0x11]),
+                        wrap(&[
+                            0x03, 0x10, 0x00, 0x0c, 0x00, 0x03, 0x01, 0x4d, 0xff, 0x05, 0x09, 0x80,
+                            0x00, 0x00, 0x00, 0x01,
+                        ]),
+                    ],
+                ),
+                Exhausted::Hang,
+            ),
+        );
+        let route = backend.route();
+
+        let version = read_centurion_version(&backend, &route)
+            .await
+            .expect("the capture replays cleanly");
+
+        assert_eq!(
+            version,
+            CenturionVersion(vec![0x4d, 0xff, 0x05, 0x09, 0x80, 0x00, 0x00, 0x00, 0x01]),
+        );
+        assert_eq!(
+            backend.writes(),
+            [
+                wrap(&[0x00, 0x01, 0x00, 0x03]),
+                wrap(&[0x03, 0x11, 0x00, 0x05, 0x00, 0x00, 0x01, 0x01, 0x00]),
+                wrap(&[0x03, 0x11, 0x00, 0x03, 0x00, 0x03, 0x01]),
+            ],
+            "the driver must replay the capture's exchanges byte for byte",
+        );
+    }
+
+    #[tokio::test]
+    async fn eq_write_replays_the_capture() {
+        let backend = CenturionBackend::scripted(
+            "eq-write",
+            State::new(
+                exchange_inputs(
+                    0x0f,
+                    vec![
+                        wrap(&[0x03, 0x11]),
+                        // The result/echo of our own write function (0x21);
+                        // the capture's other frames — a result from an
+                        // unrelated sub-device (19) and the full 53-byte
+                        // echo — arrive after this one, so the driver never
+                        // needs to read them.
+                        wrap(&[0x03, 0x10, 0x00, 0x03, 0x00, 0x0f, 0x21]),
+                    ],
+                ),
+                Exhausted::Hang,
+            ),
+        );
+        let route = backend.route();
+
+        write_centurion_eq(&backend, &route, &EqBands::FLAT)
+            .await
+            .expect("the capture replays cleanly");
+
+        let params = eq_write_params(&EqBands::FLAT);
+        let mut write_payload = vec![0x03, 0x11, 0x00, 0x38, 0x00, 0x0f, 0x21];
+        write_payload.extend_from_slice(&params);
+        assert_eq!(
+            backend.writes(),
+            [
+                wrap(&[0x00, 0x01, 0x00, 0x03]),
+                wrap(&[0x03, 0x11, 0x00, 0x05, 0x00, 0x00, 0x01, 0x02, 0x0d]),
+                wrap(&write_payload),
             ],
             "the driver must replay the capture's exchanges byte for byte",
         );
@@ -1518,10 +2127,6 @@ mod tests {
         );
     }
 
-    // -----------------------------------------------------------------------
-    // Failure paths
-    // -----------------------------------------------------------------------
-
     #[tokio::test(start_paused = true)]
     async fn a_sidetone_read_that_never_answers_reports_the_sidetone_operation() {
         let backend = CenturionBackend::scripted(
@@ -1592,9 +2197,7 @@ mod tests {
 
         assert_eq!(
             read_centurion_battery(&backend, &route).await,
-            Err(WriteError::Hidpp(
-                "the headset is powered off or not connected".into(),
-            )),
+            Err(WriteError::DeviceOffline),
         );
     }
 
@@ -1630,9 +2233,7 @@ mod tests {
 
         assert_eq!(
             read_centurion_inactive_time(&backend, &route).await,
-            Err(WriteError::Hidpp(
-                "the headset is powered off or not connected".into(),
-            )),
+            Err(WriteError::DeviceOffline),
         );
     }
 
@@ -1668,6 +2269,34 @@ mod tests {
         );
     }
 
+    /// An EQ write answers with its own `0x21` frame and nothing separate
+    /// after it; a headset that refuses the curve sends the `0xFF` rejection
+    /// in that frame's place, and the caller sees it.
+    #[tokio::test]
+    async fn an_eq_write_the_headset_rejects_is_reported() {
+        let backend = CenturionBackend::scripted(
+            "eq-rejection",
+            State::new(
+                exchange_inputs(
+                    0x0f,
+                    vec![
+                        wrap(&[0x03, 0x11]),
+                        wrap(&[0x03, 0x10, 0x00, 0x03, 0x00, 0xFF, 0x0f]),
+                    ],
+                ),
+                Exhausted::Hang,
+            ),
+        );
+        let route = backend.route();
+
+        assert_eq!(
+            write_centurion_eq(&backend, &route, &EqBands::FLAT).await,
+            Err(WriteError::Hidpp(
+                "the Centurion sub-device rejected the request".into(),
+            )),
+        );
+    }
+
     #[tokio::test]
     async fn a_power_off_connection_event_means_the_headset_is_gone() {
         let backend = CenturionBackend::scripted(
@@ -1681,9 +2310,7 @@ mod tests {
 
         assert_eq!(
             read_centurion_inactive_time(&backend, &route).await,
-            Err(WriteError::Hidpp(
-                "the headset is powered off or not connected".into(),
-            )),
+            Err(WriteError::DeviceOffline),
         );
     }
 

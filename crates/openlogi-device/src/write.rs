@@ -48,8 +48,11 @@ mod unit_id;
 pub use backlight::{get_backlight, get_backlight_on, update_backlight, update_backlight_on};
 pub use button_spy::{ButtonSpyError, ButtonSpyWatch, watch_button_spy};
 pub use centurion::{
-    read_centurion_battery, read_centurion_inactive_time, read_centurion_sidetone,
-    write_centurion_inactive_time, write_centurion_sidetone,
+    HeadsetProtocol, MicMuteSignal, MicMuteWatch, centurion_capabilities,
+    centurion_protocol_for_route, read_centurion_battery, read_centurion_inactive_time,
+    read_centurion_mic_mute_status, read_centurion_sidetone, read_centurion_version,
+    watch_centurion_mic_mute, write_centurion_eq, write_centurion_inactive_time,
+    write_centurion_sidetone,
 };
 pub use diagnostics::{
     FeatureEntry, FirmwareEntity, FirmwareEntityInfo, RAW_BATTERY_FEATURES, RAW_FEATURE_PARAMS,
