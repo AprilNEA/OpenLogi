@@ -5,9 +5,9 @@
 //! The faders' own tracks are drawn transparent (see `fader_column`), so
 //! everything but the thumbs is painted here, under them, from the same
 //! geometry the faders are laid out by: [`FaderGeometry`] places band `i`'s
-//! centre where the fader row's `justify_between` puts its fixed-width
-//! column, and a gain where `Slider` puts its thumb, so the curve passes
-//! through each thumb's centre.
+//! centre in the middle of its equal share of the fader row, and a gain
+//! where `Slider` puts its thumb, so the curve passes through each thumb's
+//! centre.
 
 use gpui::{
     Bounds, Corners, Hsla, IntoElement, PathBuilder, Pixels, Point, Styled, Window, canvas, fill,
@@ -15,7 +15,6 @@ use gpui::{
 };
 use openlogi_core::hid::{EQ_BAND_FREQUENCIES_HZ, EqGainSteps};
 
-use super::FADER_WIDTH;
 use crate::ui::theme::{Palette, accent};
 
 /// One gain per band, in dB.
@@ -42,19 +41,16 @@ impl FaderGeometry {
         Self { bounds }
     }
 
-    /// Band `index`'s centre line. The row lays its fixed-width columns out
-    /// with `justify_between`, so the first and last sit flush with the
-    /// edges and the rest are evenly spaced between them.
+    /// Band `index`'s centre line. The row gives each of its columns an
+    /// equal share of its width, so a band sits in the middle of its share.
     pub(super) fn band_x(self, index: usize) -> Pixels {
-        let last = EQ_BAND_FREQUENCIES_HZ.len() - 1;
         #[expect(
             clippy::cast_precision_loss,
-            reason = "a band index below ten is exact in an f32"
+            reason = "a band index or count below ten is exact in an f32"
         )]
-        let (index, last) = (index as f32, last as f32);
-        let column = px(FADER_WIDTH);
-        let step = (self.bounds.size.width - column) / last;
-        self.bounds.origin.x + column / 2. + step * index
+        let (index, bands) = (index as f32, EQ_BAND_FREQUENCIES_HZ.len() as f32);
+        let column = self.bounds.size.width / bands;
+        self.bounds.origin.x + column * (index + 0.5)
     }
 
     /// The height `db` sits at. `Slider` puts its thumb's centre at its
@@ -193,7 +189,7 @@ mod tests {
     use gpui::{Bounds, point, px, size};
     use openlogi_core::hid::EqGainSteps;
 
-    use super::{FADER_WIDTH, FaderGeometry, curve_segments};
+    use super::{FaderGeometry, curve_segments};
 
     fn geometry() -> FaderGeometry {
         FaderGeometry::new(Bounds::new(
@@ -202,11 +198,13 @@ mod tests {
         ))
     }
 
+    /// Ten equal 90 px columns from x = 100: each band in its column's
+    /// middle.
     #[test]
-    fn the_outer_bands_sit_flush_with_the_area_edges() {
+    fn each_band_sits_in_the_middle_of_its_share() {
         let geometry = geometry();
-        assert_eq!(geometry.band_x(0), px(100. + FADER_WIDTH / 2.));
-        assert_eq!(geometry.band_x(9), px(1000. - FADER_WIDTH / 2.));
+        assert_eq!(geometry.band_x(0), px(145.));
+        assert_eq!(geometry.band_x(9), px(955.));
     }
 
     #[test]
