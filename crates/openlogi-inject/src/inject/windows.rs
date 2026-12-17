@@ -1415,10 +1415,9 @@ mod tests {
         if original == on {
             return original;
         }
-        send_inputs(&[
-            key_input(Key::plain(VK_NUMLOCK), false),
-            key_input(Key::plain(VK_NUMLOCK), true),
-        ]);
+        // Num Lock is an extended key: `Key::plain` refuses it in debug builds.
+        let key = Key::for_vk(VK_NUMLOCK, ForegroundLayout::current());
+        send_inputs(&[key_input(key, false), key_input(key, true)]);
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(num_lock_on(), on, "could not switch Num Lock");
         original
