@@ -101,6 +101,9 @@ pub(super) enum ShortcutError {
     ///
     /// [`Recording::ShiftedSymbol`]: crate::features::binding_editor::Recording::ShiftedSymbol
     ShiftedSymbol,
+    /// Lone modifiers stay held as long as the press, and the control has
+    /// no release (a thumb-wheel turn), so they would never be pressed at all.
+    ModifierNeedsRelease,
 }
 
 /// Whether the custom shortcut editor records a tapped or a held chord.
@@ -1176,15 +1179,19 @@ fn custom_shortcut_editor(
                         .on_click(move |_, window, cx| {
                             let shortcut = submit_input.read(cx).value().to_string();
                             let hold = mode == ShortcutMode::Hold;
-                            match Action::from_shortcut_text(&shortcut, hold) {
-                                Some(action) => (on_pick)(action, window, cx),
-                                None => view.update(cx, |view, cx| {
-                                    view.edit_picker_drafts(|drafts| {
-                                        drafts.invalid.shortcut = Some(ShortcutError::Unrecognized);
-                                    });
-                                    cx.notify();
-                                }),
-                            }
+                            let error = match Action::from_shortcut_text(&shortcut, hold) {
+                                Some(Action::HoldModifier(_)) if release == Release::None => {
+                                    ShortcutError::ModifierNeedsRelease
+                                }
+                                Some(action) => return (on_pick)(action, window, cx),
+                                None => ShortcutError::Unrecognized,
+                            };
+                            view.update(cx, |view, cx| {
+                                view.edit_picker_drafts(|drafts| {
+                                    drafts.invalid.shortcut = Some(error);
+                                });
+                                cx.notify();
+                            });
                         }),
                 ),
         )
@@ -1208,6 +1215,9 @@ fn custom_shortcut_editor(
                             tr!("action_ring.custom_action_invalid_input")
                         }
                         ShortcutError::ShiftedSymbol => tr!("actions.shifted_symbol_unrecordable"),
+                        ShortcutError::ModifierNeedsRelease => {
+                            tr!("actions.modifier_needs_release")
+                        }
                     }),
             )
         })
