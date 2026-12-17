@@ -56,13 +56,14 @@ use x11rb::protocol::xproto::ConnectionExt as _;
 
 use crate::{
     ButtonId, CursorPosition, Delivery, EventDevice, EventDisposition, ForegroundApp, HookBackend,
-    HookError, HookEvent, LOGITECH_VENDOR_ID, MouseEvent,
+    HookError, HookEvent, KeyEvent, KeyModifiers, LOGITECH_VENDOR_ID, MouseEvent,
 };
 use button_debounce::{ButtonChange, ButtonDebounce};
 use foreground::{FRONTMOST, X11Source};
 pub(crate) use foreground::{
     ForegroundApplicationObserver, watch_frontmost_application_activations,
 };
+use openlogi_core::config::FunctionKey;
 use wheel::{PassThroughWheel, WheelEvent};
 
 /// Hi-res scroll resolution: 120 units per standard wheel tick, matching the
@@ -466,6 +467,58 @@ fn translate(event: &evdev::InputEvent, hires_scroll: bool) -> Option<MouseEvent
     }
 }
 
+thread_local! {
+    /// Modifiers held on the device this hook thread reads. Each grabbed
+    /// device has its own thread, and a combo receiver carries the keyboard
+    /// on the same node as the mouse, so the modifiers that matter for its
+    /// function keys arrive here too.
+    static HELD_MODIFIERS: std::cell::Cell<KeyModifiers> =
+        const { std::cell::Cell::new(KeyModifiers { shift: false, control: false, option: false, command: false }) };
+}
+
+/// A function-row key as the remapper's [`KeyEvent`], or `None`
+/// for any other event. Modifier keys update the held set on the way past.
+/// Auto-repeat (value 2) is a press, as on the other platforms.
+fn translate_key(event: &InputEvent) -> Option<KeyEvent> {
+    let EventSummary::Key(_, key, value) = event.destructure() else {
+        return None;
+    };
+    let pressed = value != 0;
+    HELD_MODIFIERS.with(|held| {
+        let mut modifiers = held.get();
+        let slot = match key {
+            KeyCode::KEY_LEFTSHIFT | KeyCode::KEY_RIGHTSHIFT => Some(&mut modifiers.shift),
+            KeyCode::KEY_LEFTCTRL | KeyCode::KEY_RIGHTCTRL => Some(&mut modifiers.control),
+            KeyCode::KEY_LEFTALT | KeyCode::KEY_RIGHTALT => Some(&mut modifiers.option),
+            KeyCode::KEY_LEFTMETA | KeyCode::KEY_RIGHTMETA => Some(&mut modifiers.command),
+            _ => None,
+        };
+        if let Some(slot) = slot {
+            *slot = pressed;
+            held.set(modifiers);
+        }
+    });
+    Some(KeyEvent {
+        keycode: function_key(key)?.keycode(),
+        pressed,
+        modifiers: HELD_MODIFIERS.with(std::cell::Cell::get),
+    })
+}
+
+/// The function-row key an evdev keycode is, or `None` for a key
+/// [`FunctionKey`] does not have. Linux numbers F1–F10, F11–F12 and F13–F24
+/// in three separate runs; a key past F12 maps once `FunctionKey` grows it.
+fn function_key(key: KeyCode) -> Option<FunctionKey> {
+    let n = match key.0 {
+        1 => return Some(FunctionKey::Esc),
+        code @ 59..=68 => code - 58,
+        code @ 87..=88 => code - 76,
+        code @ 183..=194 => code - 170,
+        _ => return None,
+    };
+    FunctionKey::nth_f(n)
+}
+
 /// Negate a vertical wheel event when software scroll inversion is on.
 ///
 /// Applied at re-emission, on the original event, so the value written back is
@@ -521,6 +574,12 @@ fn dispatch(
     source: &EventDevice,
     cb: &dyn Fn(HookEvent) -> EventDisposition,
 ) -> Option<InputEvent> {
+    if let Some(key) = translate_key(&event) {
+        return match cb(HookEvent::Key(key)) {
+            EventDisposition::PassThrough => Some(event),
+            EventDisposition::Suppress => None,
+        };
+    }
     let delivery = translate(&event, hires_scroll)
         .map(|mut mouse| {
             if let MouseEvent::Button { device, .. } = &mut mouse {
@@ -720,6 +779,29 @@ mod tests {
                 "key_to_button({key:?}) should be {expected:?}"
             );
         }
+    }
+
+    #[test]
+    fn evdev_keys_map_onto_the_function_row() {
+        assert_eq!(function_key(KeyCode::KEY_ESC), Some(FunctionKey::Esc));
+        assert_eq!(function_key(KeyCode::KEY_F1), Some(FunctionKey::F1));
+        assert_eq!(function_key(KeyCode::KEY_F10), Some(FunctionKey::F10));
+        assert_eq!(function_key(KeyCode::KEY_F11), Some(FunctionKey::F11));
+        assert_eq!(function_key(KeyCode::KEY_F12), Some(FunctionKey::F12));
+        assert_eq!(function_key(KeyCode::KEY_F13), FunctionKey::nth_f(13));
+        assert_eq!(function_key(KeyCode::KEY_F24), FunctionKey::nth_f(24));
+        assert_eq!(function_key(KeyCode::KEY_A), None);
+    }
+
+    #[test]
+    fn function_keys_carry_the_held_modifiers() {
+        let key = |code: KeyCode, value| InputEvent::new(EventType::KEY.0, code.0, value);
+        assert_eq!(translate_key(&key(KeyCode::KEY_LEFTCTRL, 1)), None);
+        let pressed = translate_key(&key(KeyCode::KEY_F1, 1)).expect("F1 is a function key");
+        assert!(pressed.pressed && pressed.modifiers.control);
+        assert_eq!(translate_key(&key(KeyCode::KEY_LEFTCTRL, 0)), None);
+        let released = translate_key(&key(KeyCode::KEY_F1, 0)).expect("F1 is a function key");
+        assert!(!released.pressed && !released.modifiers.control);
     }
 
     #[test]
