@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, HashSet};
 use openlogi_camera::Camera;
 use openlogi_core::config::{Config, DeviceConfig, DeviceIdentity, canonical_device_key};
 use openlogi_core::device::{
-    BatteryInfo, Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports,
-    LightCapabilities, PairedDevice, StandaloneDevice, prettify_codename,
+    BatteryInfo, Capabilities, CenturionVersion, DeviceInventory, DeviceKind, DeviceModelInfo,
+    DeviceTransports, HeadsetCapabilities, LightCapabilities, PairedDevice, StandaloneDevice,
+    prettify_codename,
 };
 use openlogi_core::device_order::{
     DeviceIdentity as RouteIdentity, DeviceStableId, PhysicalDeviceKey,
@@ -105,12 +106,24 @@ pub struct DeviceRecord {
     pub hidpp10: bool,
     /// Capabilities for standalone non-HID++ controls such as Litra lights.
     pub light_capabilities: Option<LightCapabilities>,
+    /// Capabilities for standalone headset controls such as Centurion
+    /// sidetone, battery and inactive time.
+    pub headset_capabilities: Option<HeadsetCapabilities>,
     pub slot: u8,
     /// Where the device stands against the latest inventory merge: listed
     /// online or offline, or grace-kept after the snapshot left it out.
     /// Read it through [`Self::is_online`] and [`Self::addressable_route`].
     pub(crate) presence: Presence,
     pub battery: Option<BatteryInfo>,
+    /// The headset's live mic-mute switch position, when its driver reads
+    /// one. Read-only: on this family it is a physical push-button, not a
+    /// software setting. `None` for every non-headset record and when the
+    /// agent's last read failed.
+    pub mic_mute_status: Option<bool>,
+    /// The headset's firmware/hardware version identifier, when its driver
+    /// reads one. `None` for every non-headset record and when the agent's
+    /// last read failed.
+    pub hardware_version: Option<CenturionVersion>,
     /// The agent's [`PairedDevice::settings_revision`]: a move between two
     /// snapshots of one route means the device changed a setting itself.
     /// `0` for a record with no HID++ device behind it.
@@ -368,9 +381,12 @@ fn paired_record(
         capabilities: paired.capabilities,
         hidpp10: paired.hidpp10,
         light_capabilities: None,
+        headset_capabilities: None,
         slot: paired.slot,
         presence: Presence::listed(paired.online),
         battery: paired.battery.clone(),
+        mic_mute_status: None,
+        hardware_version: None,
         settings_revision: paired.settings_revision,
         stale_pairings: Vec::new(),
     }
@@ -565,9 +581,12 @@ fn camera_record(camera: &Camera, resolver: &AssetResolver) -> DeviceRecord {
         capabilities: None,
         hidpp10: false,
         light_capabilities: None,
+        headset_capabilities: None,
         slot: 0,
         presence: Presence::Listed(Link::Online),
         battery: None,
+        mic_mute_status: None,
+        hardware_version: None,
         settings_revision: 0,
         stale_pairings: Vec::new(),
     }
@@ -647,9 +666,12 @@ fn append_standalone(
             capabilities: device.capabilities,
             hidpp10: false,
             light_capabilities: device.light_capabilities,
+            headset_capabilities: device.headset_capabilities,
             slot: openlogi_core::hid::DIRECT_DEVICE_INDEX,
             presence: Presence::listed(device.online),
-            battery: None,
+            battery: device.battery.clone(),
+            mic_mute_status: device.mic_mute_status,
+            hardware_version: device.hardware_version.clone(),
             settings_revision: 0,
             stale_pairings: Vec::new(),
         });
@@ -850,9 +872,12 @@ fn offline_record(
         capabilities: Some(identity.capabilities),
         hidpp10: false,
         light_capabilities: identity.light_capabilities,
+        headset_capabilities: None,
         slot: 0,
         presence: Presence::Listed(Link::Offline),
         battery: None,
+        mic_mute_status: None,
+        hardware_version: None,
         settings_revision: 0,
         stale_pairings: Vec::new(),
     }
@@ -918,9 +943,16 @@ pub(super) fn adopt_transient_record(known: &DeviceRecord, live: DeviceRecord) -
         capabilities: live.capabilities.or(known.capabilities),
         hidpp10: live.hidpp10,
         light_capabilities: live.light_capabilities.or(known.light_capabilities),
+        headset_capabilities: live.headset_capabilities.or(known.headset_capabilities),
         slot: live.slot,
         presence: live.presence,
         battery: live.battery.or_else(|| known.battery.clone()),
+        // The switch's live position: a missing reading means the agent has
+        // none now, so the known record's older one must not stand in.
+        mic_mute_status: live.mic_mute_status,
+        hardware_version: live
+            .hardware_version
+            .or_else(|| known.hardware_version.clone()),
         settings_revision: live.settings_revision,
         stale_pairings: live.stale_pairings,
     }
@@ -1022,9 +1054,12 @@ fn demo_keyboard() -> DeviceRecord {
         }),
         hidpp10: false,
         light_capabilities: None,
+        headset_capabilities: None,
         slot: 0,
         presence: Presence::Listed(Link::Online),
         battery: None,
+        mic_mute_status: None,
+        hardware_version: None,
         settings_revision: 0,
         stale_pairings: Vec::new(),
     }

@@ -73,11 +73,11 @@ pub use request::PollEventMonitor;
 pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig, PairDevice,
     PairFlowPeer, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock,
-    ReadForceSensing, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
-    ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt, RetryConnection, SetBacklight,
-    SetDisableKeys, SetDpi, SetFnLock, SetForceSensing, SetLight, SetLightManualPower, SetLighting,
-    SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing, StartPairing,
-    StopFlowPairing, UnpairDevice,
+    ReadForceSensing, ReadInactiveTime, ReadOnboard, ReadPointerSpeed, ReadReportRate,
+    ReadSidetone, ReadSmartShift, ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt,
+    RetryConnection, SetBacklight, SetDisableKeys, SetDpi, SetEq, SetFnLock, SetForceSensing,
+    SetInactiveTime, SetLight, SetLightManualPower, SetLighting, SetPointerSpeed, SetReportRate,
+    SetSidetone, SetSmartShift, StartFlowPairing, StartPairing, StopFlowPairing, UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -195,6 +195,15 @@ pub enum GuiUpdate {
         key: DeviceKey,
         /// The confirmed level, or why the write did not land.
         result: Result<SidetoneLevel, WriteError>,
+    },
+    /// What a headset confirms after an inactive-time write the GUI asked
+    /// for: the minutes it took, or the typed refusal. Answers
+    /// [`SetInactiveTime`].
+    InactiveTimeWritten {
+        /// The headset that was written.
+        key: DeviceKey,
+        /// The confirmed minutes, or why the write did not land.
+        result: Result<u8, WriteError>,
     },
     /// What a force-sensing button reports after a press-force write the GUI
     /// asked for: the force it took, or the typed refusal. Answers

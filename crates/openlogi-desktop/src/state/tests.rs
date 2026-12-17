@@ -54,9 +54,11 @@ pub(crate) mod device_list;
 mod device_names;
 mod dpi;
 mod easy_switch;
+mod eq;
 mod flow;
 mod fn_lock;
 pub(crate) mod force_sensing;
+mod inactive_time;
 pub(crate) mod keypad_pages;
 mod light_adoption;
 mod lighting;
@@ -132,6 +134,10 @@ fn superseded_litra_light() -> StandaloneDevice {
             ),
             ..LightCapabilities::default()
         }),
+        headset_capabilities: None,
+        battery: None,
+        mic_mute_status: None,
+        hardware_version: None,
         driver_id: "litra".into(),
         registry_model_id: Some("8c900".into()),
     }

@@ -201,6 +201,20 @@ fn an_adopted_card_takes_its_receiver_family_from_the_live_route() {
     );
 }
 
+/// The mic-mute switch is a live position: a live sighting with no reading
+/// means the agent has none now, so the known card's older one must not
+/// stand in for it.
+#[test]
+fn an_adopted_card_shows_no_mic_mute_reading_the_live_sighting_lacks() {
+    let mut known = online_record("unit:headset");
+    known.mic_mute_status = Some(true);
+    let live = online_record("direct:046d:0b45:headset");
+
+    let adopted = adopt_transient_record(&known, live);
+
+    assert_eq!(adopted.mic_mute_status, None);
+}
+
 pub(super) fn online_record(key: &str) -> DeviceRecord {
     DeviceRecord {
         config_key: key.to_string(),
@@ -225,9 +239,12 @@ pub(super) fn online_record(key: &str) -> DeviceRecord {
         capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Mouse)),
         hidpp10: false,
         light_capabilities: None,
+        headset_capabilities: None,
         slot: 1,
         presence: Presence::Listed(Link::Online),
         battery: None,
+        mic_mute_status: None,
+        hardware_version: None,
         settings_revision: 0,
         stale_pairings: Vec::new(),
     }
@@ -399,6 +416,10 @@ fn standalone_registry_identity_is_preserved_without_hidpp_model_info() {
         online: true,
         capabilities: None,
         light_capabilities: None,
+        headset_capabilities: None,
+        battery: None,
+        mic_mute_status: None,
+        hardware_version: None,
         driver_id: "litra".into(),
         registry_model_id: Some("8c901".into()),
     };

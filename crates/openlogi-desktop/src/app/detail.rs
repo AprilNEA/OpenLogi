@@ -29,6 +29,7 @@ use crate::features::action_ring::ActionRingPanel;
 use crate::features::audio::{AUDIO_ICON, AudioPanel};
 use crate::features::camera::controls::{CameraControlsPanel, CameraPanelPart};
 use crate::features::camera::preview::{CameraPreview, PREVIEW_W};
+use crate::features::eq::EqPanel;
 use crate::features::keyboard::disable_keys::DisableKeysPanel;
 use crate::features::keyboard::function_row::FunctionRowView;
 use crate::features::lighting::keyboard_rgb::LightingPanel;
@@ -118,6 +119,7 @@ pub(super) struct DetailPanels<'a> {
     pub camera_lens: &'a gpui::Entity<CameraPanelPart>,
     pub light_panel: &'a gpui::Entity<LightPanel>,
     pub audio_panel: &'a gpui::Entity<AudioPanel>,
+    pub eq_panel: &'a gpui::Entity<EqPanel>,
 }
 
 /// The device-detail workspace below the identity bar: stable navigation rail
@@ -163,6 +165,7 @@ pub(super) fn detail_content(
         .into_any_element(),
         DetailTab::Light => light_tab(panels.light_panel, cx).into_any_element(),
         DetailTab::Audio => audio_tab(panels.audio_panel).into_any_element(),
+        DetailTab::Equalizer => eq_tab(panels.eq_panel).into_any_element(),
         DetailTab::Device => device_tab(panels.disable_keys_panel, cx).into_any_element(),
     };
     let navigation = detail_navigation(tabs, active, cx);
@@ -277,7 +280,7 @@ fn detail_tab_icon(tab: DetailTab) -> &'static str {
         DetailTab::Pointer => "action-icons/gauge.svg",
         DetailTab::Lighting | DetailTab::Light => "action-icons/palette.svg",
         DetailTab::Camera => "action-icons/camera.svg",
-        DetailTab::Audio => AUDIO_ICON,
+        DetailTab::Audio | DetailTab::Equalizer => AUDIO_ICON,
         DetailTab::Device => "action-icons/settings.svg",
     }
 }
@@ -837,6 +840,23 @@ fn audio_tab(audio_panel: &gpui::Entity<AudioPanel>) -> impl IntoElement {
             SharedString::default(),
             Icon::empty().path(AUDIO_ICON),
             audio_panel.clone().into_any_element(),
+        ),
+    )
+}
+
+/// Equalizer tab: the headset's ten EQ bands in one untitled card — the
+/// rail already names the page "Equalizer". Shown when the device reports
+/// an EQ capability — see [`DetailTab::tabs_for`]. Wider than a typical
+/// single-panel page ([`ContentWidth::Small`]): ten parallel fader columns
+/// read as a mixing console, not a settings list, and want the room.
+fn eq_tab(eq_panel: &gpui::Entity<EqPanel>) -> impl IntoElement {
+    tab_body(
+        DetailTab::Equalizer,
+        ContentWidth::Large,
+        PanelCard::new(
+            SharedString::default(),
+            Icon::empty().path(AUDIO_ICON),
+            eq_panel.clone().into_any_element(),
         ),
     )
 }

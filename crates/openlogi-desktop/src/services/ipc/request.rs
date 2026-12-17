@@ -20,8 +20,9 @@ use std::pin::Pin;
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PointerSpeed,
-    ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
+    EasySwitchHosts, EqBands, FnLockState, ForceSensingInfo, LightCommand, OnboardState,
+    PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
+    WriteError,
 };
 use openlogi_ipc::{
     AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
@@ -264,6 +265,29 @@ impl Request for SetLighting {
     }
 }
 
+/// Push a 10-band EQ curve now. Like [`SetLighting`]: the device's own read
+/// for this feature never reflects what was last written, so there is no
+/// confirmation to show — the GUI already persisted `eq` to `config.toml`
+/// before sending this, and a failure here only gets logged.
+pub struct SetEq {
+    pub route: DeviceRoute,
+    pub eq: EqBands,
+}
+
+impl Request for SetEq {
+    type Answer = Result<(), WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_eq(context::current(), self.route.clone(), self.eq)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        log_rejection("eq", outcome);
+    }
+}
+
 /// Write keyboard Fn-lock now, answered as [`GuiUpdate::FnLockWritten`] with
 /// the state the keyboard echoes back.
 pub struct SetFnLock {
@@ -359,6 +383,31 @@ impl Request for SetSidetone {
 
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::SidetoneWritten {
+            key: self.key,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Write a headset's inactive time now, answered as
+/// [`GuiUpdate::InactiveTimeWritten`] with the minutes the headset confirms.
+pub struct SetInactiveTime {
+    pub route: DeviceRoute,
+    pub minutes: u8,
+    pub key: DeviceKey,
+}
+
+impl Request for SetInactiveTime {
+    type Answer = Result<u8, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .write_inactive_time(context::current(), self.route.clone(), self.minutes)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::InactiveTimeWritten {
             key: self.key,
             result: or_unavailable(outcome),
         });
@@ -688,6 +737,26 @@ impl Request for ReadSidetone {
     async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
         client
             .read_sidetone(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Read a headset's inactive time; the answer goes back over `reply`.
+pub struct ReadInactiveTime {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<u8, WriteError>>,
+}
+
+impl Request for ReadInactiveTime {
+    type Answer = Result<u8, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_inactive_time(context::current(), self.route.clone())
             .await
     }
 
@@ -1269,6 +1338,8 @@ commands! {
     SetReportRate,
     SetPointerSpeed,
     SetSidetone,
+    SetInactiveTime,
+    SetEq,
     SetForceSensing,
     SetBacklight,
     RenameEasySwitchHost,
@@ -1278,6 +1349,7 @@ commands! {
     ReadReportRate,
     ReadPointerSpeed,
     ReadSidetone,
+    ReadInactiveTime,
     ReadForceSensing,
     ReadBacklight,
     ReadEasySwitchHosts,

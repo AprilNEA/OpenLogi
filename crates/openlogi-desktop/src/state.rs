@@ -42,7 +42,7 @@ pub use light::LightCommandStatus;
 pub(crate) use load::Load;
 pub use load::{
     BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
-    OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
+    InactiveTimeLoad, OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
 };
 pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 
@@ -91,12 +91,14 @@ mod devices;
 mod disable_keys;
 mod dpi;
 mod easy_switch;
+mod eq;
 mod events;
 mod flow;
 mod fn_lock;
 mod force_sensing;
 mod gaming_keys;
 mod host_switch;
+mod inactive_time;
 mod inventory;
 mod light;
 mod lighting;
@@ -213,6 +215,11 @@ pub struct AppState {
     next_disable_keys_request_id: u64,
     /// Standalone-light sequencing and aggregate camera activity.
     lights: LightSession,
+    /// The EQ curve last pushed to each non-persistent headset (one whose
+    /// dongle reports no serial number), by config key. Such a device has no
+    /// `config.toml` entry to read its curve back from, so this session
+    /// keeps it here instead — see [`Self::eq`].
+    transient_eq: BTreeMap<String, openlogi_core::hid::EqBands>,
     /// Which timer steps the backlight card is showing. A disclosure, not a
     /// keyboard setting: the keyboard keeps whatever duration was last
     /// written, and switching this writes nothing.
@@ -264,6 +271,7 @@ impl AppState {
             state.load_current_report_rate(cx);
             state.load_current_pointer_speed(cx);
             state.load_current_sidetone(cx);
+            state.load_current_inactive_time(cx);
             state.load_current_force_sensing(cx);
             state.load_current_backlight(cx);
             state.load_current_easy_switch(cx);
@@ -327,6 +335,7 @@ impl AppState {
             action_ring_editing_apps: BTreeMap::new(),
             pointer: PointerState::default(),
             lights: LightSession::default(),
+            transient_eq: BTreeMap::new(),
             duration_steps: DurationSteps::Short,
             disable_keys_reads: DisableKeysReads::default(),
             next_disable_keys_request_id: 0,

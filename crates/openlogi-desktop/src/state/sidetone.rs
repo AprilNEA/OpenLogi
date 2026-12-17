@@ -19,15 +19,17 @@ use super::load::SidetoneLoad;
 use super::{AppState, StateEvent};
 
 impl AppState {
-    /// Whether the active device is a headset with HID++ `0x8300` sidetone.
+    /// Whether the active device is a headset with a sidetone control: the
+    /// HID++ `0x8300` feature, or a standalone driver's own sidetone.
     #[must_use]
     pub fn current_sidetone_supported(&self) -> bool {
         self.current_record().is_some_and(has_sidetone)
     }
 
     /// The route to write the active headset's sidetone on, or `None` when it
-    /// has no `0x8300` or is offline. A wireless headset that is switched off
-    /// keeps its dongle's route, so the route alone does not say it answers.
+    /// has no sidetone control or is offline. A wireless headset that is
+    /// switched off keeps its dongle's route, so the route alone does not say
+    /// it answers.
     #[must_use]
     pub fn current_sidetone_route(&self) -> Option<&DeviceRoute> {
         self.writable_sidetone().map(|(_, route)| route)
@@ -52,7 +54,7 @@ impl AppState {
     /// Write `level` to the active headset through the agent. The slider
     /// shows `level` at once; the headset's confirmation arrives as
     /// [`Self::apply_sidetone_written`]. No-op when no device is selected,
-    /// it has no `0x8300`, or it is offline.
+    /// it has no sidetone control, or it is offline.
     pub fn commit_sidetone(&mut self, level: SidetoneLevel) -> StateEvents {
         let events = self.for_current_device(StateEvent::SidetoneChanged);
         let Some((key, route)) = self
@@ -117,4 +119,7 @@ fn has_sidetone(record: &DeviceRecord) -> bool {
     record
         .capabilities
         .is_some_and(|capabilities| capabilities.sidetone)
+        || record
+            .headset_capabilities
+            .is_some_and(|capabilities| capabilities.sidetone)
 }
