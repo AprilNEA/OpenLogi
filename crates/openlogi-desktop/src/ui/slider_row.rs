@@ -35,6 +35,8 @@ pub(crate) struct SliderRow {
     marker: Option<AnyElement>,
     /// The button the value becomes when it can be typed in exactly.
     entry: Option<BaseButton>,
+    /// The field that stands in for the value while it is typed in.
+    editor: Option<AnyElement>,
     description: Option<SharedString>,
     hint: Option<AnyElement>,
     disabled: bool,
@@ -54,6 +56,7 @@ impl SliderRow {
             widest: Vec::new(),
             marker: None,
             entry: None,
+            editor: None,
             description: None,
             hint: None,
             disabled: false,
@@ -102,6 +105,14 @@ impl SliderRow {
                 .accessibility_label(label)
                 .on_click(on_click),
         );
+        self
+    }
+
+    /// Show `editor`, the field the value is being typed in, in place of the
+    /// value, until the caller stops passing it.
+    #[must_use]
+    pub(crate) fn value_editor(mut self, editor: impl IntoElement) -> Self {
+        self.editor = Some(editor.into_any_element());
         self
     }
 
@@ -167,9 +178,10 @@ impl RenderOnce for SliderRow {
         });
         let value = self.value.map(|value| {
             let number = number(value, self.widest);
-            let number = match self.entry {
-                Some(button) => entry_button(button, number, pal).into_any_element(),
-                None => number.into_any_element(),
+            let number = match (self.editor, self.entry) {
+                (Some(editor), _) => editor,
+                (None, Some(button)) => entry_button(button, number, pal).into_any_element(),
+                (None, None) => number.into_any_element(),
             };
             h_flex()
                 .debug_selector(|| VALUE_SELECTOR.into())
