@@ -65,12 +65,18 @@ impl HeadsetReadouts {
     }
 
     /// Fold one headset's readouts into its snapshot entry and the version
-    /// cache.
+    /// cache. An entry that is already offline takes no reading: whatever
+    /// was read describes no connection it has.
     fn apply(&mut self, device: &mut StandaloneDevice, readouts: Readouts) {
         let route = device.route();
-        let mut outcome = ReadoutOutcome::new();
+        if !device.online {
+            device.disconnect();
+            self.versions.remove(&route);
+            return;
+        }
+        let mut outcome = ReadoutOutcome::NoReadings;
         if let Some(result) = readouts.battery {
-            outcome.record(&result);
+            outcome = outcome.record(&result);
             match result {
                 Ok(battery) => device.battery = Some(battery),
                 Err(error) => debug!(
@@ -81,7 +87,7 @@ impl HeadsetReadouts {
             }
         }
         if let Some(result) = readouts.version {
-            outcome.record(&result);
+            outcome = outcome.record(&result);
             match result {
                 Ok(version) => {
                     self.versions.insert(route.clone(), version);
@@ -93,9 +99,10 @@ impl HeadsetReadouts {
                 ),
             }
         }
-        if outcome.means_offline() {
-            device.online = false;
+        if outcome == ReadoutOutcome::AllOffline {
+            device.disconnect();
             self.versions.remove(&route);
+            return;
         }
         device.hardware_version = self.versions.get(&route).cloned();
     }
@@ -160,38 +167,35 @@ async fn within_budget<T>(
     result
 }
 
-/// Whether one pass's standalone-headset readouts, taken together, mean the
-/// headset went offline: every readout attempted reported
-/// [`WriteError::DeviceOffline`], and none succeeded.
+/// What one pass's standalone-headset readouts, taken together, say about
+/// whether the headset is still there.
 ///
-/// A single ambiguous failure (a timeout the bridge itself could not confirm,
-/// a malformed frame) does not prove the headset is gone, so it is not
-/// treated as evidence either way — only unanimous [`WriteError::DeviceOffline`]
-/// across every attempted readout does.
-struct ReadoutOutcome {
-    attempted: bool,
-    all_offline: bool,
+/// Only unanimous [`WriteError::DeviceOffline`] across every attempted
+/// readout means the headset went offline. A reading proves it answered,
+/// and a single ambiguous failure (a timeout the bridge itself could not
+/// confirm, a malformed frame) does not prove it gone — either settles the
+/// pass as [`Self::Inconclusive`] for good.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadoutOutcome {
+    /// No readout was attempted: no evidence either way.
+    NoReadings,
+    /// Every readout attempted so far reported the headset offline.
+    AllOffline,
+    /// At least one readout did something other than report offline.
+    Inconclusive,
 }
 
 impl ReadoutOutcome {
-    fn new() -> Self {
-        Self {
-            attempted: false,
-            all_offline: true,
+    /// The outcome once `result` is recorded too. Record every
+    /// capability-gated read attempted this pass, whether or not its value is
+    /// kept.
+    #[must_use]
+    fn record<T>(self, result: &Result<T, WriteError>) -> Self {
+        let offline = matches!(result, Err(WriteError::DeviceOffline));
+        match (self, offline) {
+            (Self::NoReadings | Self::AllOffline, true) => Self::AllOffline,
+            (Self::Inconclusive, _) | (_, false) => Self::Inconclusive,
         }
-    }
-
-    /// Record one readout's result. Call this for every capability-gated
-    /// read attempted this pass, whether or not its value is kept.
-    fn record<T>(&mut self, result: &Result<T, WriteError>) {
-        self.attempted = true;
-        if !matches!(result, Err(WriteError::DeviceOffline)) {
-            self.all_offline = false;
-        }
-    }
-
-    fn means_offline(&self) -> bool {
-        self.attempted && self.all_offline
     }
 }
 
@@ -352,47 +356,69 @@ mod tests {
         assert!(readouts.versions.is_empty());
     }
 
+    /// Every state against both kinds of result: offline reports keep a
+    /// pass offline only while nothing else has happened, and anything else
+    /// settles it as inconclusive for good.
     #[test]
-    fn nothing_attempted_is_not_offline() {
-        assert!(!ReadoutOutcome::new().means_offline());
+    fn the_readout_outcome_transition_table() {
+        use ReadoutOutcome::{AllOffline, Inconclusive, NoReadings};
+        let offline = Err::<u8, _>(WriteError::DeviceOffline);
+        let reading = Ok::<_, WriteError>(100u8);
+        let ambiguous = Err::<u8, _>(WriteError::Hid("dropped".into()));
+        for (from, result, to) in [
+            (NoReadings, &offline, AllOffline),
+            (NoReadings, &reading, Inconclusive),
+            (NoReadings, &ambiguous, Inconclusive),
+            (AllOffline, &offline, AllOffline),
+            (AllOffline, &reading, Inconclusive),
+            (AllOffline, &ambiguous, Inconclusive),
+            (Inconclusive, &offline, Inconclusive),
+            (Inconclusive, &reading, Inconclusive),
+            (Inconclusive, &ambiguous, Inconclusive),
+        ] {
+            assert_eq!(from.record(result), to, "{from:?} + {result:?}");
+        }
     }
 
+    /// A dongle the raw-node ledger replays as missing arrives offline. Its
+    /// last connection's readings must not ride along, and a reading taken
+    /// anyway cannot bring it back online.
     #[test]
-    fn a_lone_successful_readout_is_online() {
-        let mut outcome = ReadoutOutcome::new();
-        outcome.record(&Ok::<_, WriteError>(100u8));
-        assert!(!outcome.means_offline());
-    }
+    fn an_offline_entry_takes_no_reading_and_stays_offline() {
+        let mut readouts = HeadsetReadouts::default();
+        let mut first = headset("detached");
+        readouts.apply(
+            &mut first,
+            Readouts {
+                battery: Some(Ok(battery())),
+                version: Some(Ok(version())),
+            },
+        );
 
-    #[test]
-    fn every_readout_reporting_offline_means_offline() {
-        let mut outcome = ReadoutOutcome::new();
-        outcome.record(&Err::<u8, _>(WriteError::DeviceOffline));
-        outcome.record(&Err::<bool, _>(WriteError::DeviceOffline));
-        assert!(outcome.means_offline());
-    }
-
-    /// One successful readout proves the headset answered this pass, so it
-    /// outweighs another capability's offline report — a single feature's
-    /// own hiccup, not the headset being asleep.
-    #[test]
-    fn one_success_among_offline_reports_stays_online() {
-        let mut outcome = ReadoutOutcome::new();
-        outcome.record(&Err::<u8, _>(WriteError::DeviceOffline));
-        outcome.record(&Ok::<_, WriteError>(true));
-        assert!(!outcome.means_offline());
-    }
-
-    /// An ambiguous failure (not specifically `DeviceOffline`) is not proof
-    /// the headset is gone, so it must not tip an otherwise-offline pass into
-    /// a conclusion either way on its own — only unanimous `DeviceOffline`
-    /// does.
-    #[test]
-    fn an_ambiguous_failure_is_not_treated_as_offline_evidence() {
-        let mut outcome = ReadoutOutcome::new();
-        outcome.record(&Err::<u8, _>(WriteError::DeviceOffline));
-        outcome.record(&Err::<bool, _>(WriteError::Hid("dropped".into())));
-        assert!(!outcome.means_offline());
+        let mut replayed = first.clone();
+        replayed.disconnect();
+        assert_eq!(
+            (
+                replayed.battery.as_ref(),
+                replayed.hardware_version.as_ref()
+            ),
+            (None, None),
+            "a disconnect clears the readings with `online`"
+        );
+        readouts.apply(
+            &mut replayed,
+            Readouts {
+                battery: Some(Ok(battery())),
+                version: Some(Ok(version())),
+            },
+        );
+        assert!(!replayed.online, "a reading does not revive it");
+        assert_eq!(replayed.battery, None);
+        assert_eq!(replayed.hardware_version, None);
+        assert!(
+            readouts.versions.is_empty(),
+            "the next connection reads it again"
+        );
     }
 
     /// A readout that runs over its budget yields no reading, while one that

@@ -141,7 +141,9 @@ impl RawNodeLedger {
             if entry.misses > RAW_NODE_MISS_GRACE {
                 self.entries.remove(&key);
             } else {
-                entry.device.online = false;
+                // The replayed entry keeps the readings of the pass that last
+                // saw it; they described a connection that is gone.
+                entry.device.disconnect();
             }
         }
 
@@ -848,6 +850,36 @@ mod tests {
             state.classify(Ok((vec![], vec![raw_light("id:node")]))) ,
             Some(InventoryEvent::Snapshot { standalone, .. }) if standalone.len() == 1 && standalone[0].online
         );
+    }
+
+    /// A headset dongle that vanishes is replayed offline for the grace, and
+    /// the readings its last pass took do not ride along: they described the
+    /// connection that ended.
+    #[test]
+    fn a_replayed_headset_node_carries_no_reading_of_its_last_connection() {
+        let mut state = WatchState::default();
+        let mut read = raw_light("id:headset");
+        read.battery = Some(openlogi_core::device::BatteryInfo {
+            percentage: Some(80),
+            level: openlogi_core::device::BatteryLevel::Good,
+            status: openlogi_core::device::BatteryStatus::Discharging,
+        });
+        read.mic_mute_status = Some(true);
+        read.hardware_version = Some(openlogi_core::device::CenturionVersion(vec![0x01]));
+        let _ = state.classify(Ok((vec![], vec![read])));
+
+        let Some(InventoryEvent::Snapshot { standalone, .. }) =
+            state.classify(Ok((vec![], vec![])))
+        else {
+            panic!("a completed pass publishes a snapshot");
+        };
+        let [replayed] = standalone.as_slice() else {
+            panic!("the vanished node is replayed for the grace");
+        };
+        assert!(!replayed.online);
+        assert_eq!(replayed.battery, None);
+        assert_eq!(replayed.mic_mute_status, None);
+        assert_eq!(replayed.hardware_version, None);
     }
 
     #[test]

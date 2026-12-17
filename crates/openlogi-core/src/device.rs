@@ -859,6 +859,22 @@ impl StandaloneDevice {
     pub fn route(&self) -> DeviceRoute {
         DeviceRoute::from(&self.address)
     }
+
+    /// The device stopped answering: clear `online` and every reading taken
+    /// over the connection that ended.
+    ///
+    /// [`Self::battery`], [`Self::mic_mute_status`] and
+    /// [`Self::hardware_version`] describe one connection, so they never
+    /// outlive it. This is the one way an entry goes offline, whoever
+    /// observes it — the raw-node ledger replaying a vanished dongle, or the
+    /// headset's own bridge reporting nothing behind it — so the published
+    /// fields cannot disagree about whether the device is there.
+    pub fn disconnect(&mut self) {
+        self.online = false;
+        self.battery = None;
+        self.mic_mute_status = None;
+        self.hardware_version = None;
+    }
 }
 
 /// One receiver and its paired devices — the unit the agent's inventory
