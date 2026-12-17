@@ -8,7 +8,9 @@
 //! no agent round trip and no [`crate::state::load::Load`]. A commit
 //! persists the curve and pushes it to the device best-effort; the agent
 //! re-applies the saved curve again on every reconnect regardless of
-//! whether this push landed.
+//! whether this push landed. A headset with no persistent key has nothing
+//! saved for the agent to replay, so this state resends the curve the
+//! session chose for it each time it comes back online.
 
 use std::collections::BTreeMap;
 
@@ -16,6 +18,7 @@ use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_core::hid::EqBands;
 use tracing::debug;
 
+use super::device_key::DeviceKey;
 use super::devices::DeviceRecord;
 use super::events::StateEvents;
 use super::{AppState, StateEvent};
@@ -68,7 +71,8 @@ impl AppState {
     /// Persist a new EQ curve for the active device and push it to the
     /// hardware (best-effort). No-op when no device is selected. An offline
     /// headset keeps its dongle's route, so only an addressable one is
-    /// pushed; the saved curve reaches it on reconnect.
+    /// pushed; the curve reaches it on reconnect — from the agent's config
+    /// for a persistent headset, from [`Self::eq_reconnected`] otherwise.
     pub fn commit_eq(&mut self, eq: EqBands) -> StateEvents {
         let events = self.for_current_device(StateEvent::EqChanged);
         let Some(record) = self.current_record() else {
@@ -95,6 +99,26 @@ impl AppState {
             self.send_ipc(crate::services::ipc::SetEq { route, eq });
         }
         events
+    }
+
+    /// `key`'s headset came back online. A persistent headset's curve is the
+    /// agent's to replay from `config.toml`; one without a persistent key has
+    /// only the curve this session chose — perhaps while it was offline — so
+    /// that curve is sent again here, as its EQ lives in the headset's RAM.
+    pub(super) fn eq_reconnected(&mut self, key: &DeviceKey) {
+        let Some(record) = self.devices.record(key) else {
+            return;
+        };
+        if !has_eq(record) || record.is_persistent() {
+            return;
+        }
+        let Some(&eq) = self.transient_eq.get(&record.config_key) else {
+            return;
+        };
+        let Some(route) = record.addressable_route().cloned() else {
+            return;
+        };
+        self.send_ipc(crate::services::ipc::SetEq { route, eq });
     }
 
     /// The user's saved EQ curves, by name. Global, not per-device: see

@@ -161,6 +161,58 @@ fn a_serial_less_dongle_keeps_its_curve_for_the_session() {
     );
 }
 
+/// A serial-less headset has no saved curve for the agent to replay, so a
+/// curve chosen while it was offline would otherwise never reach it — and the
+/// sliders would show an edit the headset never got. Coming back online sends
+/// the session's curve; staying online, or reconnecting with nothing chosen,
+/// sends nothing.
+#[test]
+fn a_serial_less_headset_gets_its_session_curve_when_it_comes_back() {
+    let mut asleep = pro_x3(true);
+    asleep.address.identity = "id:node-9".into();
+    asleep.serial_number = None;
+    asleep.online = false;
+    let mut awake = asleep.clone();
+    awake.online = true;
+    let resolver = AssetResolver::new();
+    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        standalone: &[asleep.clone()],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+    drain(&mut receiver);
+    let route = state
+        .current_record()
+        .and_then(|record| record.route.clone())
+        .expect("the dongle keeps its route");
+
+    let curve = EqBands::default().with_band(3, EqGainSteps::MAX);
+    let _ = state.commit_eq(curve);
+    assert!(
+        !drain(&mut receiver)
+            .iter()
+            .any(|command| matches!(command, Command::SetEq(_))),
+        "an offline headset is not pushed"
+    );
+
+    let _ = state.refresh_inventories(&[], &[awake.clone()], &resolver, &[]);
+    let commands = drain(&mut receiver);
+    let written = only_eq_write(&commands);
+    assert_eq!(written.route, route);
+    assert_eq!(
+        written.eq, curve,
+        "the curve chosen offline lands on reconnect"
+    );
+
+    let _ = state.refresh_inventories(&[], &[awake], &resolver, &[]);
+    assert!(
+        !drain(&mut receiver)
+            .iter()
+            .any(|command| matches!(command, Command::SetEq(_))),
+        "a headset that stayed online is not pushed again"
+    );
+}
+
 /// Saved EQ presets are global config, not device state: they persist (and
 /// read back) with no device selected at all, unlike `commit_eq`.
 #[test]
