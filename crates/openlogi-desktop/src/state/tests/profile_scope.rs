@@ -515,3 +515,45 @@ fn reset_confirmation_cannot_clear_a_different_scope() {
     let _ = state.reset_all_bindings(&asked_for_safari);
     assert!(state.editing_app_overrides().is_none());
 }
+
+/// Gesture directions parked while a button used a single action are part of
+/// what the reset removes: turning gestures back on afterwards must not bring
+/// the old directions back.
+#[test]
+fn reset_all_buttons_discards_disabled_gestures() {
+    let mut state = state_with_a_known_mouse();
+    let button = ButtonId::DpiToggle;
+    state
+        .config
+        .edit(|config| config.set_gesture_mode(KNOWN_MOUSE_KEY, button, true));
+    let _ = state.commit_gesture_binding(button, GestureDirection::Up, Action::Copy);
+    state
+        .config
+        .edit(|config| config.set_gesture_mode(KNOWN_MOUSE_KEY, button, false));
+    assert!(
+        state.config.devices[KNOWN_MOUSE_KEY]
+            .disabled_gestures
+            .contains_key(&button),
+        "turning gestures off parks the directions"
+    );
+
+    let scope = state.binding_scope().expect("a device is open");
+    let _ = state.reset_all_bindings(&scope);
+    assert!(
+        state.config.devices[KNOWN_MOUSE_KEY]
+            .disabled_gestures
+            .is_empty()
+    );
+
+    state
+        .config
+        .edit(|config| config.set_gesture_mode(KNOWN_MOUSE_KEY, button, true));
+    assert_ne!(
+        state
+            .current_gesture_maps()
+            .get(&button)
+            .and_then(|map| map.get(&GestureDirection::Up)),
+        Some(&Action::Copy),
+        "the reset directions stay gone"
+    );
+}

@@ -489,6 +489,10 @@ impl AppState {
                 } else {
                     device.bindings.clear();
                     device.gshift_bindings.clear();
+                    // Gesture directions parked while a button used a single
+                    // action would come back the next time gestures are turned
+                    // on, undoing the reset.
+                    device.disabled_gestures.clear();
                 }
             }
         });

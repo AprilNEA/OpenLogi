@@ -400,7 +400,7 @@ momentum_override_count = "Mäuse mit eigenen Einstellungen: %{count}"
 [actions]
 reset_all_buttons = "Standardtasten wiederherstellen"
 reset_all_buttons_question = "Standardtasten wiederherstellen?"
-reset_all_buttons_description = "Alle benutzerdefinierten Tastenzuweisungen dieses Geräts im bearbeiteten Profil entfernen. Das Standardprofil erhält wieder die Werkstasten; ein App-Profil übernimmt wieder das Standardprofil. Andere Profile bleiben unverändert."
+reset_all_buttons_description = "Alle benutzerdefinierten Tastenzuweisungen dieses Geräts im bearbeiteten Profil entfernen. Das Standardprofil erhält wieder die Werksbelegung; ein App-Profil übernimmt wieder das Standardprofil. Andere Profile bleiben unverändert."
 bind_control = "%{name} zuweisen"
 bind_control_in_app = "%{name} in %{app} zuweisen"
 unbound = "Nicht zugewiesen"

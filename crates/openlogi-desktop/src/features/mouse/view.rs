@@ -743,7 +743,11 @@ fn confirm_reset_all_bindings(window: &mut Window, cx: &mut App) {
     window.open_alert_dialog(cx, move |alert, _, _| {
         let scope = scope.clone();
         alert
-            .title(tr!("actions.reset_all_buttons_question"))
+            .title(
+                div()
+                    .debug_selector(|| "reset-all-bindings-confirmation".into())
+                    .child(tr!("actions.reset_all_buttons_question")),
+            )
             .description(tr!("actions.reset_all_buttons_description"))
             .button_props(
                 DialogButtonProps::default()
