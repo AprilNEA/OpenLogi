@@ -1,7 +1,7 @@
 //! Records a custom shortcut from the next key the user presses.
 
 use gpui::{Context, FocusHandle, Keystroke, Modifiers, Subscription, Window};
-use openlogi_core::binding::KeyCombo;
+use openlogi_core::binding::{BareModifiers, KeyCombo};
 
 #[cfg(test)]
 mod tests;
@@ -11,6 +11,9 @@ mod tests;
 pub(crate) enum Recording {
     /// A chord a custom shortcut can send.
     Chord(KeyCombo),
+    /// A modifier pressed and released alone, such as Ctrl. A binding holds
+    /// it while its button is held.
+    Modifier(BareModifiers),
     /// The recording stopped without a chord: Escape without modifiers, or
     /// focus left the recording area.
     Cancelled,
@@ -52,13 +55,33 @@ fn is_symbol(key: &str) -> bool {
     )
 }
 
+/// The chord token of the modifier GPUI names `key` when it reports that
+/// modifier pressed and released alone, as a key press of its own.
+fn lone_modifier(key: &str) -> Option<&'static str> {
+    match key {
+        "control" => Some("Ctrl"),
+        "shift" => Some("Shift"),
+        "alt" => Some("Alt"),
+        // Command on macOS, the logo key elsewhere (see the chord tokens below).
+        "platform" => Some(if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Super"
+        }),
+        _ => None,
+    }
+}
+
 impl From<&Keystroke> for Recording {
-    /// Lone modifier presses never get here: GPUI reports them as modifier
-    /// changes, not as key presses.
     fn from(keystroke: &Keystroke) -> Self {
         let modifiers = keystroke.modifiers;
         if keystroke.key == "escape" && !modifiers.modified() {
             return Self::Cancelled;
+        }
+        if let Some(modifier) = lone_modifier(&keystroke.key) {
+            return modifier
+                .parse::<BareModifiers>()
+                .map_or(Self::Unsupported, Self::Modifier);
         }
         let mut tokens = Vec::with_capacity(5);
         if modifiers.platform {

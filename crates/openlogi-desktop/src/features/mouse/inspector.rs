@@ -111,15 +111,6 @@ pub(super) enum ShortcutMode {
     Hold,
 }
 
-impl ShortcutMode {
-    fn action(self, combo: openlogi_core::binding::KeyCombo) -> Action {
-        match self {
-            Self::Tap => Action::CustomShortcut(combo),
-            Self::Hold => Action::HoldShortcut(combo),
-        }
-    }
-}
-
 pub(super) fn binding_inspector(
     data: BindingInspectorData<'_>,
     picker: ActionPickerContext<'_>,
@@ -1184,9 +1175,10 @@ fn custom_shortcut_editor(
                         .label(tr!("common.add"))
                         .on_click(move |_, window, cx| {
                             let shortcut = submit_input.read(cx).value().to_string();
-                            match shortcut.parse::<openlogi_core::binding::KeyCombo>() {
-                                Ok(combo) => (on_pick)(mode.action(combo), window, cx),
-                                Err(_) => view.update(cx, |view, cx| {
+                            let hold = mode == ShortcutMode::Hold;
+                            match Action::from_shortcut_text(&shortcut, hold) {
+                                Some(action) => (on_pick)(action, window, cx),
+                                None => view.update(cx, |view, cx| {
                                     view.edit_picker_drafts(|drafts| {
                                         drafts.invalid.shortcut = Some(ShortcutError::Unrecognized);
                                     });

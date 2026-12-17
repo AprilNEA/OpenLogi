@@ -399,6 +399,22 @@ pub(super) use for_each_unit_action;
 macro_rules! derive_action_core {
     ( $( $variant:ident $label:literal $translation_key:literal $category:ident $icon:ident $( $tag:ident )? ),* $(,)? ) => {
         impl Action {
+    /// The action a typed custom shortcut sends: a chord (`Ctrl+C`), tapped
+    /// or held with the button depending on `hold`, or lone modifiers
+    /// (`Ctrl`, `Ctrl+Shift`), always held with the button like the keys they
+    /// stand for. `None` for anything else.
+    #[must_use]
+    pub fn from_shortcut_text(text: &str, hold: bool) -> Option<Self> {
+        if let Ok(combo) = text.parse::<KeyCombo>() {
+            return Some(if hold {
+                Self::HoldShortcut(combo)
+            } else {
+                Self::CustomShortcut(combo)
+            });
+        }
+        text.parse::<BareModifiers>().ok().map(Self::HoldModifier)
+    }
+
             /// Display label for the popover row.
             ///
             /// Returns `String` rather than `&str` so parameterized variants (e.g.

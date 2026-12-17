@@ -181,6 +181,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shortcut_text_is_a_chord_or_lone_modifiers() {
+        use crate::binding::Action;
+        let ctrl = "Ctrl".parse::<BareModifiers>().expect("Ctrl is valid");
+        assert_eq!(
+            Action::from_shortcut_text("ctrl", false),
+            Some(Action::HoldModifier(ctrl))
+        );
+        let combo = "Ctrl+C".parse().expect("Ctrl+C is valid");
+        assert_eq!(
+            Action::from_shortcut_text("Ctrl+C", false),
+            Some(Action::CustomShortcut(combo))
+        );
+        let combo = "Ctrl+C".parse().expect("Ctrl+C is valid");
+        assert_eq!(
+            Action::from_shortcut_text("Ctrl+C", true),
+            Some(Action::HoldShortcut(combo))
+        );
+        assert_eq!(Action::from_shortcut_text("Ctrl+Nope", false), None);
+    }
+
+    #[test]
     fn tokens_name_their_modifier_in_any_case() {
         assert_eq!(Modifiers::from_token("CMD"), Some(Modifiers::COMMAND));
         assert_eq!(Modifiers::from_token("win"), Some(Modifiers::SUPER));
