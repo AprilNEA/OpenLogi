@@ -38,11 +38,49 @@ pub struct DpiPanel {
     slider: Option<DpiSlider>,
     /// The pointer-speed slider of a mouse without adjustable DPI.
     pointer_speed: Option<PointerSpeedSlider>,
-    /// The exact-DPI field, built on the first render (it needs a window).
-    exact: Option<ExactDpiInput>,
-    /// Whether the DPI value shows the exact-DPI field in its place.
-    exact_open: bool,
+    /// The exact-DPI field and whether it shows in place of the DPI value.
+    exact: ExactDpi,
     _state_obs: Subscription,
+}
+
+/// The exact-DPI field's lifecycle. The field needs a window, so it is built
+/// on the first render; only [`ExactDpi::set_editing`] opens or closes it.
+enum ExactDpi {
+    Unbuilt,
+    Closed(ExactDpiInput),
+    Editing(ExactDpiInput),
+}
+
+impl ExactDpi {
+    /// The field's input, built now if this is the first render.
+    fn input(&mut self, build: impl FnOnce() -> ExactDpiInput) -> Entity<InputState> {
+        if matches!(self, Self::Unbuilt) {
+            *self = Self::Closed(build());
+        }
+        match self {
+            Self::Closed(field) | Self::Editing(field) => field.input.clone(),
+            Self::Unbuilt => unreachable!("built above"),
+        }
+    }
+
+    fn is_editing(&self) -> bool {
+        matches!(self, Self::Editing(_))
+    }
+
+    /// Open or close the field. Refused (`false`) before the field is built,
+    /// and when it is already in the requested state.
+    fn set_editing(&mut self, editing: bool) -> bool {
+        let next = match (std::mem::replace(self, Self::Unbuilt), editing) {
+            (Self::Closed(field), true) => Self::Editing(field),
+            (Self::Editing(field), false) => Self::Closed(field),
+            (unchanged, _) => {
+                *self = unchanged;
+                return false;
+            }
+        };
+        *self = next;
+        true
+    }
 }
 
 /// A field to type an exact DPI, opened by clicking the DPI value. Enter
@@ -62,8 +100,9 @@ impl ExactDpiInput {
                 InputEvent::Blur => false,
                 _ => return,
             };
-            panel.exact_open = false;
-            cx.notify();
+            if panel.exact.set_editing(false) {
+                cx.notify();
+            }
             if !commit {
                 return;
             }
@@ -130,8 +169,7 @@ impl DpiPanel {
         Self {
             slider: None,
             pointer_speed: None,
-            exact: None,
-            exact_open: false,
+            exact: ExactDpi::Unbuilt,
             _state_obs: state_obs,
         }
     }
@@ -224,14 +262,10 @@ impl DpiPanel {
     fn dpi_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let snapshot = dpi_panel_snapshot(cx);
         let pal = theme::palette(cx);
-        let exact_input = self
-            .exact
-            .get_or_insert_with(|| ExactDpiInput::new(window, cx))
-            .input
-            .clone();
+        let exact_input = self.exact.input(|| ExactDpiInput::new(window, cx));
         let ready = matches!(snapshot.status, DpiLoad::Ready(_));
         if !ready {
-            self.exact_open = false;
+            self.exact.set_editing(false);
         }
         let panel = cx.entity();
         let current_dpi = snapshot.dpi;
@@ -280,7 +314,7 @@ impl DpiPanel {
                 let row = SliderRow::new(tr!("pointer.dpi"), slider)
                     .value(snapshot.dpi.to_string(), [widest.to_string()])
                     .hint(range_label);
-                if self.exact_open {
+                if self.exact.is_editing() {
                     row.value_editor(div().w(px(96.)).child(control_input(&exact_input)))
                 } else if ready {
                     let input = exact_input.clone();
@@ -289,8 +323,9 @@ impl DpiPanel {
                         tr!("pointer.dpi_exact_placeholder"),
                         move |_, window, cx| {
                             panel.update(cx, |panel, cx| {
-                                panel.exact_open = true;
-                                cx.notify();
+                                if panel.exact.set_editing(true) {
+                                    cx.notify();
+                                }
                             });
                             input.update(cx, |input, cx| {
                                 input.set_value(current_dpi.to_string(), window, cx);
