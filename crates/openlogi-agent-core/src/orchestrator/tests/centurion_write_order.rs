@@ -105,6 +105,18 @@ async fn settle() {
     }
 }
 
+/// The result of the push `task`, failing the test instead of hanging it
+/// when a queue regression leaves the push waiting forever.
+async fn joined(
+    task: tokio::task::JoinHandle<Result<(), WriteError>>,
+    push: &str,
+) -> Result<(), WriteError> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), task)
+        .await
+        .unwrap_or_else(|_elapsed| panic!("the {push} did not finish within 5 s"))
+        .unwrap_or_else(|error| panic!("the {push} task failed: {error}"))
+}
+
 fn reached_the_device(result: &Result<(), WriteError>) -> bool {
     matches!(result, Err(WriteError::Hid(message)) if message.contains("reached the device"))
 }
@@ -137,9 +149,9 @@ async fn a_superseded_eq_push_skips_the_device_and_the_newest_lands() {
     settle().await;
 
     backend.release.notify_one();
-    let first = first.await.expect("first push");
-    let middle = middle.await.expect("middle push");
-    let newest = newest.await.expect("newest push");
+    let first = joined(first, "first push").await;
+    let middle = joined(middle, "middle push").await;
+    let newest = joined(newest, "newest push").await;
 
     assert!(reached_the_device(&first), "{first:?}");
     assert_eq!(middle, Ok(()), "a superseded curve is never written");
