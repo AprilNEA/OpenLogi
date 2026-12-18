@@ -366,6 +366,12 @@ Common device fields are:
 `[keyboard.bindings]` contains global key triggers such as `f1` or
 `shift+command+f5`. Supported trigger modifiers are `shift`, `control`,
 `option`, and `command`; aliases such as `ctrl`, `alt`, and `cmd` are accepted.
+On Linux, these bindings fire only for keys that reach an input node the
+agent grabs. That is a Logitech node that also reports a pointer, such as a
+Lightspeed receiver carrying its keyboard and mouse together. A keyboard on its
+own node passes its keys through unbound. The modifiers a trigger
+needs are read from the same node, so a Ctrl held on another keyboard does not
+count.
 
 ### Disabled keys
 
