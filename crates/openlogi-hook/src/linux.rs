@@ -29,6 +29,7 @@
 
 mod button_debounce;
 mod foreground;
+mod function_keys;
 pub(crate) mod pointer;
 pub(crate) mod probe;
 mod supervisor;
@@ -56,14 +57,14 @@ use x11rb::protocol::xproto::ConnectionExt as _;
 
 use crate::{
     ButtonId, CursorPosition, Delivery, EventDevice, EventDisposition, ForegroundApp, HookBackend,
-    HookError, HookEvent, KeyEvent, KeyModifiers, LOGITECH_VENDOR_ID, MouseEvent,
+    HookError, HookEvent, LOGITECH_VENDOR_ID, MouseEvent,
 };
 use button_debounce::{ButtonChange, ButtonDebounce};
 use foreground::{FRONTMOST, X11Source};
 pub(crate) use foreground::{
     ForegroundApplicationObserver, watch_frontmost_application_activations,
 };
-use openlogi_core::config::FunctionKey;
+use function_keys::FunctionKeys;
 use wheel::{PassThroughWheel, WheelEvent};
 
 /// Hi-res scroll resolution: 120 units per standard wheel tick, matching the
@@ -467,56 +468,22 @@ fn translate(event: &evdev::InputEvent, hires_scroll: bool) -> Option<MouseEvent
     }
 }
 
-thread_local! {
-    /// Modifiers held on the device this hook thread reads. Each grabbed
-    /// device has its own thread, and a combo receiver carries the keyboard
-    /// on the same node as the mouse, so the modifiers that matter for its
-    /// function keys arrive here too.
-    static HELD_MODIFIERS: std::cell::Cell<KeyModifiers> =
-        const { std::cell::Cell::new(KeyModifiers { shift: false, control: false, option: false, command: false }) };
-}
-
-/// A function-row key as the remapper's [`KeyEvent`], or `None`
-/// for any other event. Modifier keys update the held set on the way past.
-/// Auto-repeat (value 2) is a press, as on the other platforms.
-fn translate_key(event: &InputEvent) -> Option<KeyEvent> {
-    let EventSummary::Key(_, key, value) = event.destructure() else {
-        return None;
+/// Offer `event` to the remapper as a function-row key of the device `keys`
+/// tracks. A key the remapper lets through goes into `pending`; anything that
+/// is not a function-row key comes back for the mouse path.
+fn dispatch_key(
+    keys: &mut FunctionKeys,
+    event: InputEvent,
+    cb: &dyn Fn(HookEvent) -> EventDisposition,
+    pending: &mut Vec<InputEvent>,
+) -> Option<InputEvent> {
+    let Some(key) = keys.key(&event) else {
+        return Some(event);
     };
-    let pressed = value != 0;
-    HELD_MODIFIERS.with(|held| {
-        let mut modifiers = held.get();
-        let slot = match key {
-            KeyCode::KEY_LEFTSHIFT | KeyCode::KEY_RIGHTSHIFT => Some(&mut modifiers.shift),
-            KeyCode::KEY_LEFTCTRL | KeyCode::KEY_RIGHTCTRL => Some(&mut modifiers.control),
-            KeyCode::KEY_LEFTALT | KeyCode::KEY_RIGHTALT => Some(&mut modifiers.option),
-            KeyCode::KEY_LEFTMETA | KeyCode::KEY_RIGHTMETA => Some(&mut modifiers.command),
-            _ => None,
-        };
-        if let Some(slot) = slot {
-            *slot = pressed;
-            held.set(modifiers);
-        }
-    });
-    Some(KeyEvent {
-        keycode: function_key(key)?.keycode(),
-        pressed,
-        modifiers: HELD_MODIFIERS.with(std::cell::Cell::get),
-    })
-}
-
-/// The function-row key an evdev keycode is, or `None` for a key
-/// [`FunctionKey`] does not have. Linux numbers F1–F10, F11–F12 and F13–F24
-/// in three separate runs; a key past F12 maps once `FunctionKey` grows it.
-fn function_key(key: KeyCode) -> Option<FunctionKey> {
-    let n = match key.0 {
-        1 => return Some(FunctionKey::Esc),
-        code @ 59..=68 => code - 58,
-        code @ 87..=88 => code - 76,
-        code @ 183..=194 => code - 170,
-        _ => return None,
-    };
-    FunctionKey::nth_f(n)
+    if cb(HookEvent::Key(key)) == EventDisposition::PassThrough {
+        pending.push(event);
+    }
+    None
 }
 
 /// Negate a vertical wheel event when software scroll inversion is on.
@@ -574,12 +541,6 @@ fn dispatch(
     source: &EventDevice,
     cb: &dyn Fn(HookEvent) -> EventDisposition,
 ) -> Option<InputEvent> {
-    if let Some(key) = translate_key(&event) {
-        return match cb(HookEvent::Key(key)) {
-            EventDisposition::PassThrough => Some(event),
-            EventDisposition::Suppress => None,
-        };
-    }
     let delivery = translate(&event, hires_scroll)
         .map(|mut mouse| {
             if let MouseEvent::Button { device, .. } = &mut mouse {
@@ -613,6 +574,10 @@ fn event_source(device: &Device) -> EventDevice {
 #[expect(
     clippy::needless_pass_by_value,
     reason = "path/cb/stop/stop_rx are moved into the spawned thread and must not be refs"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one read loop over the grabbed node: buttons, keys and wheel share its reports"
 )]
 fn device_thread(
     path: std::path::PathBuf,
@@ -650,6 +615,8 @@ fn device_thread(
     // Software scroll inversion, read once per report so a hi-res event and its
     // low-res companion never disagree if the setting flips mid-report.
     let mut report_inverted: Option<bool> = None;
+    // Esc and the F-keys of a keyboard reported on this node, for the remapper.
+    let mut keys = FunctionKeys::default();
 
     debug!("hook started on {}", path.display());
 
@@ -698,6 +665,9 @@ fn device_thread(
                 // Debounced with the rest of its report, when the report ends.
                 buttons.changed(change);
             } else {
+                let Some(event) = dispatch_key(&mut keys, event, &*cb, &mut pending) else {
+                    continue;
+                };
                 let wheel_event = WheelEvent::try_from(event).ok().filter(|_| hires_scroll);
                 let mut released = None;
                 let event = match wheel_event {
@@ -746,6 +716,11 @@ fn device_thread(
         deliver_buttons([change], &source, &*cb, &mut pending);
         let _ = emit_report(&mut virtual_device, &mut pending, &path);
     }
+    // A function key still down gets its key-up too, so a binding it holds
+    // (a held shortcut) ends with the thread.
+    for key in keys.release_held() {
+        let _ = cb(HookEvent::Key(key));
+    }
     debug!("hook stopped on {}", path.display());
     // Dropping `device` releases the exclusive grab, restoring normal input delivery.
 }
@@ -782,26 +757,45 @@ mod tests {
     }
 
     #[test]
-    fn evdev_keys_map_onto_the_function_row() {
-        assert_eq!(function_key(KeyCode::KEY_ESC), Some(FunctionKey::Esc));
-        assert_eq!(function_key(KeyCode::KEY_F1), Some(FunctionKey::F1));
-        assert_eq!(function_key(KeyCode::KEY_F10), Some(FunctionKey::F10));
-        assert_eq!(function_key(KeyCode::KEY_F11), Some(FunctionKey::F11));
-        assert_eq!(function_key(KeyCode::KEY_F12), Some(FunctionKey::F12));
-        assert_eq!(function_key(KeyCode::KEY_F13), FunctionKey::nth_f(13));
-        assert_eq!(function_key(KeyCode::KEY_F24), FunctionKey::nth_f(24));
-        assert_eq!(function_key(KeyCode::KEY_A), None);
+    fn dispatch_key_follows_the_remappers_disposition() {
+        let f1 = InputEvent::new(EventType::KEY.0, KeyCode::KEY_F1.0, 1);
+        for (disposition, forwarded) in [
+            (EventDisposition::PassThrough, vec![f1]),
+            (EventDisposition::Suppress, vec![]),
+        ] {
+            let seen = std::cell::RefCell::new(Vec::new());
+            let mut pending = Vec::new();
+            let left = dispatch_key(
+                &mut FunctionKeys::default(),
+                f1,
+                &|event| {
+                    seen.borrow_mut().push(event);
+                    disposition
+                },
+                &mut pending,
+            );
+            assert_eq!(left, None, "the key is the remapper's");
+            assert_eq!(pending, forwarded);
+            assert_matches!(
+                seen.borrow().as_slice(),
+                [HookEvent::Key(crate::KeyEvent { keycode, pressed: true, .. })]
+                    if *keycode == openlogi_core::config::FunctionKey::F1.keycode()
+            );
+        }
     }
 
     #[test]
-    fn function_keys_carry_the_held_modifiers() {
-        let key = |code: KeyCode, value| InputEvent::new(EventType::KEY.0, code.0, value);
-        assert_eq!(translate_key(&key(KeyCode::KEY_LEFTCTRL, 1)), None);
-        let pressed = translate_key(&key(KeyCode::KEY_F1, 1)).expect("F1 is a function key");
-        assert!(pressed.pressed && pressed.modifiers.control);
-        assert_eq!(translate_key(&key(KeyCode::KEY_LEFTCTRL, 0)), None);
-        let released = translate_key(&key(KeyCode::KEY_F1, 0)).expect("F1 is a function key");
-        assert!(!released.pressed && !released.modifiers.control);
+    fn dispatch_key_leaves_other_events_to_the_mouse_path() {
+        let left = InputEvent::new(EventType::KEY.0, KeyCode::BTN_LEFT.0, 1);
+        let mut pending = Vec::new();
+        let routed = dispatch_key(
+            &mut FunctionKeys::default(),
+            left,
+            &|_| panic!("a mouse button is not a function key"),
+            &mut pending,
+        );
+        assert_eq!(routed, Some(left));
+        assert!(pending.is_empty());
     }
 
     #[test]
