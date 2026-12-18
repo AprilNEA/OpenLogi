@@ -220,9 +220,26 @@ impl HeldOutput {
         let tapped = pressed.and_then(HeldChordKind::tapped_key);
         let released = released.map_or_else(Vec::new, HeldChordKind::held_keys);
         let pressed = pressed.map_or_else(Vec::new, HeldChordKind::held_keys);
+        let (up, down) = self.transition_keys(&released, &pressed, already_down);
+
+        HoldTransition {
+            up,
+            down,
+            // A modifiers-only hold never owns its ordinary key, so an owner
+            // here is another hold keeping that key down. Leave it alone.
+            tap: tapped.filter(|key| !self.owners.contains_key(key)),
+        }
+    }
+
+    fn transition_keys(
+        &mut self,
+        released: &[HeldKey],
+        pressed: &[HeldKey],
+        already_down: &[HeldKey],
+    ) -> (Vec<HeldKey>, Vec<HeldKey>) {
         let before = self.owners.clone();
 
-        for key in &released {
+        for key in released {
             match self.owners.get_mut(key) {
                 Some(owned) if owned.holds > 1 => owned.holds -= 1,
                 Some(_) => {
@@ -231,7 +248,7 @@ impl HeldOutput {
                 None => {}
             }
         }
-        for key in &pressed {
+        for key in pressed {
             self.owners
                 .entry(*key)
                 .and_modify(|owned| owned.holds += 1)
@@ -245,23 +262,39 @@ impl HeldOutput {
                 });
         }
 
-        HoldTransition {
-            up: released
-                .into_iter()
-                .filter(|key| {
-                    !self.owners.contains_key(key) && before.get(key).is_some_and(Owned::posted)
-                })
-                .collect(),
-            down: pressed
-                .into_iter()
-                .filter(|key| {
-                    !before.contains_key(key) && self.owners.get(key).is_some_and(Owned::posted)
-                })
-                .collect(),
-            // A modifiers-only hold never owns its ordinary key, so an owner
-            // here is another hold keeping that key down. Leave it alone.
-            tap: tapped.filter(|key| !self.owners.contains_key(key)),
-        }
+        let up = released
+            .iter()
+            .copied()
+            .filter(|key| {
+                !self.owners.contains_key(key) && before.get(key).is_some_and(Owned::posted)
+            })
+            .collect();
+        let down = pressed
+            .iter()
+            .copied()
+            .filter(|key| {
+                !before.contains_key(key) && self.owners.get(key).is_some_and(Owned::posted)
+            })
+            .collect();
+        (up, down)
+    }
+
+    /// Claim temporary ownership of `modifiers` around keys `already_down`
+    /// outside OpenLogi, returning the modifiers this caller must press.
+    ///
+    /// Paired with [`Self::release_modifiers`]: while claimed, another hold
+    /// cannot release a shared modifier early, and a hold that starts meanwhile
+    /// inherits ownership instead of marking the injected key `AlreadyDown`.
+    #[cfg(target_os = "windows")]
+    fn claim_modifiers(&mut self, modifiers: &[HeldKey], already_down: &[HeldKey]) -> Vec<HeldKey> {
+        self.transition_keys(&[], modifiers, already_down).1
+    }
+
+    /// Release one temporary claim acquired via [`Self::claim_modifiers`],
+    /// returning the modifiers whose last posted owner just dropped.
+    #[cfg(target_os = "windows")]
+    fn release_modifiers(&mut self, modifiers: &[HeldKey]) -> Vec<HeldKey> {
+        self.transition_keys(modifiers, &[], &[]).0
     }
 
     /// Whether a held chord keeps `key` down.
@@ -384,12 +417,20 @@ fn finish(command: &mut std::process::Command) -> std::io::Result<std::process::
 /// Run workflow steps in order on the current (worker) thread, so a `Delay`
 /// never stalls the event tap. Each step is one call into the platform
 /// backend; a backend that cannot perform a step logs and moves on.
+///
+/// On Windows, `PressKey` uses `windows::press_workflow_combo` so chords are
+/// paced with an atomic key-up without ever sleeping on the input-hook thread.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn run_workflow(steps: &[WorkflowStep]) {
     for step in steps {
         match step {
             WorkflowStep::TypeText(text) => platform::type_text(text),
-            WorkflowStep::PressKey(combo) => platform::press_combo(combo),
+            WorkflowStep::PressKey(combo) => {
+                #[cfg(target_os = "windows")]
+                windows::press_workflow_combo(combo);
+                #[cfg(not(target_os = "windows"))]
+                platform::press_combo(combo);
+            }
             WorkflowStep::Delay { millis } => {
                 std::thread::sleep(std::time::Duration::from_millis(*millis));
             }
@@ -921,6 +962,18 @@ fn with_held_modifiers<R>(post: impl FnOnce(HeldModifiers) -> R) -> R {
 fn with_held_output<R>(post: impl FnOnce(&HeldOutput) -> R) -> R {
     let output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
     post(&output)
+}
+
+/// Run `post` with mutable access to the held-chord ownership table, under the
+/// lock that orders held-chord edges.
+///
+/// Used by Windows workflow chord pacing so a multi-phase chord holds
+/// temporary ownership of its modifiers in [`HeldOutput`] across sleeps
+/// without keeping the mutex locked while sleeping.
+#[cfg(target_os = "windows")]
+fn with_held_output_mut<R>(post: impl FnOnce(&mut HeldOutput) -> R) -> R {
+    let mut output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
+    post(&mut output)
 }
 
 /// Let the frontmost app's menus answer shortcuts the keyboard layout
