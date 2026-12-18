@@ -387,83 +387,6 @@ fn post_vk(vk: u16, modifiers: &[u16]) {
     });
 }
 
-/// Phased `SendInput` batches for a tapped chord.
-///
-/// One-shot dispatch flattens all phases into one zero-delay `SendInput` call
-/// so the input-hook thread never sleeps. Worker-thread workflow execution
-/// leads `modifiers_down` (when non-empty) by [`WORKFLOW_CHORD_MODIFIER_LEAD`],
-/// holds `key_down` for [`WORKFLOW_CHORD_KEY_HOLD`], and releases the key and
-/// its modifiers together in `release` — never sleeping between key-up and
-/// modifier-up, which can leave a modifier lodged across RDP or
-/// virtual-desktop focus transitions.
-struct ChordBatches {
-    modifiers_down: Vec<INPUT>,
-    key_down: INPUT,
-    release: Vec<INPUT>,
-}
-
-impl ChordBatches {
-    /// Build phased batches for tapping `key` with `modifiers`, leaving out
-    /// modifiers already `down`.
-    ///
-    /// The modifiers go through [`Key::for_vk`] like the key does, so each one
-    /// carries its scan code too (see [`posts_virtual_key_alone`]).
-    fn new(key: Key, modifiers: &[u16], layout: ForegroundLayout, down: &ModifiersDown) -> Self {
-        let modifiers: Vec<Key> = modifiers
-            .iter()
-            .filter(|&&vk| !down.contains(vk))
-            .map(|&vk| Key::for_vk(vk, layout))
-            .collect();
-        let modifiers_down = modifiers
-            .iter()
-            .map(|&modifier| key_input(modifier, false))
-            .collect();
-        let mut release = Vec::with_capacity(modifiers.len() + 1);
-        release.push(key_input(key, true));
-        release.extend(
-            modifiers
-                .iter()
-                .rev()
-                .map(|&modifier| key_input(modifier, true)),
-        );
-        Self {
-            modifiers_down,
-            key_down: key_input(key, false),
-            release,
-        }
-    }
-
-    /// Flatten all phases into one zero-delay `SendInput` batch.
-    fn flattened(self) -> Vec<INPUT> {
-        let mut inputs = Vec::with_capacity(self.modifiers_down.len() + 1 + self.release.len());
-        inputs.extend(self.modifiers_down);
-        inputs.push(self.key_down);
-        inputs.extend(self.release);
-        inputs
-    }
-
-    /// The first batch to send immediately while modifier state is fresh, plus
-    /// the remaining `(delay, batch)` phases.
-    ///
-    /// When no modifiers need to be pressed, the modifier-lead delay is
-    /// skipped and the key down is sent first. The final batch always releases
-    /// the key and every modifier pressed by this chord atomically.
-    fn phases(&self) -> (&[INPUT], Vec<(Duration, &[INPUT])>) {
-        let key_down = std::slice::from_ref(&self.key_down);
-        if self.modifiers_down.is_empty() {
-            (key_down, vec![(WORKFLOW_CHORD_KEY_HOLD, &self.release)])
-        } else {
-            (
-                &self.modifiers_down,
-                vec![
-                    (WORKFLOW_CHORD_MODIFIER_LEAD, key_down),
-                    (WORKFLOW_CHORD_KEY_HOLD, &self.release),
-                ],
-            )
-        }
-    }
-}
-
 /// The key events that tap `key` with `modifiers` held around it, leaving out
 /// the ones already `down`.
 ///
@@ -475,7 +398,22 @@ fn chord_inputs(
     layout: ForegroundLayout,
     down: &ModifiersDown,
 ) -> Vec<INPUT> {
-    ChordBatches::new(key, modifiers, layout, down).flattened()
+    let modifiers: Vec<Key> = modifiers
+        .iter()
+        .filter(|&&vk| !down.contains(vk))
+        .map(|&vk| Key::for_vk(vk, layout))
+        .collect();
+    let mut inputs = Vec::with_capacity(modifiers.len() * 2 + 2);
+    inputs.extend(modifiers.iter().map(|&modifier| key_input(modifier, false)));
+    inputs.push(key_input(key, false));
+    inputs.push(key_input(key, true));
+    inputs.extend(
+        modifiers
+            .iter()
+            .rev()
+            .map(|&modifier| key_input(modifier, true)),
+    );
+    inputs
 }
 
 /// The chord modifiers already down when a chord is tapped or a hold starts.
@@ -606,51 +544,103 @@ pub(super) fn press_combo(combo: &KeyCombo) {
     }
 }
 
+/// Execution boundary for paced workflow chords so tests can drive
+/// [`press_workflow_combo_with`] with a fake clock, recorded `SendInput`
+/// batches, and concurrent [`HeldOutput`] transitions between sleeps.
+trait WorkflowPacer {
+    fn with_held_mut<R>(
+        &mut self,
+        f: impl FnOnce(&mut HeldOutput, &[HeldKey], &mut dyn FnMut(&[INPUT])) -> R,
+    ) -> R;
+    fn sleep(&mut self, delay: Duration);
+}
+
+struct LiveWorkflowPacer;
+
+impl WorkflowPacer for LiveWorkflowPacer {
+    fn with_held_mut<R>(
+        &mut self,
+        f: impl FnOnce(&mut HeldOutput, &[HeldKey], &mut dyn FnMut(&[INPUT])) -> R,
+    ) -> R {
+        super::with_held_output_mut(|held| {
+            let already_down = held_modifiers_down(held);
+            let mut send = |inputs: &[INPUT]| send_inputs(inputs);
+            f(held, &already_down, &mut send)
+        })
+    }
+
+    fn sleep(&mut self, delay: Duration) {
+        std::thread::sleep(delay);
+    }
+}
+
 /// Press `combo` from a workflow worker thread with phased modifier lead,
 /// key hold, and one atomic key-up + modifier-up release batch.
 ///
 /// Never call this on the input-hook thread: it sleeps between down edges so
 /// low-level keyboard hook clients (`mstsc.exe`, `Windows365.exe`) reliably
-/// observe the modifiers before the key arrives. The held-output lock is
-/// released before sleeping so concurrent held-chord edges on the hook thread
-/// are never stalled by workflow pacing.
+/// observe the modifiers before the key arrives. While active, the chord
+/// claims temporary modifier ownership in [`HeldOutput`] without holding the
+/// mutex across sleeps, so concurrent holds starting or ending between phases
+/// cannot drop or prematurely release a shared modifier.
 pub(super) fn press_workflow_combo(combo: &KeyCombo) {
     let layout = ForegroundLayout::current();
-    let batches = super::with_held_output(|held| {
-        let batches = combo_batches(combo, layout, &ModifiersDown::current(held))?;
-        let (first, _) = batches.phases();
-        send_inputs(first);
-        Some(batches)
-    });
-    let Some(batches) = batches else {
+    if !press_workflow_combo_with(combo, layout, &mut LiveWorkflowPacer) {
         tracing::warn!(
             usage = combo.key().code(),
             chord = %combo.rendered_label(),
             "CustomShortcut key has no Windows mapping yet; press ignored"
         );
-        return;
-    };
-    let (_, rest) = batches.phases();
-    for (delay, batch) in rest {
-        std::thread::sleep(delay);
-        super::with_held_output(|_| send_inputs(batch));
     }
 }
 
-/// The phased key events that tap `combo` under `layout`, leaving out the
-/// modifiers already `down`, or `None` when its key has no Windows virtual key.
-fn combo_batches(
+fn press_workflow_combo_with(
     combo: &KeyCombo,
     layout: ForegroundLayout,
-    down: &ModifiersDown,
-) -> Option<ChordBatches> {
-    let key = Key::for_usage(combo.key(), layout)?;
-    Some(ChordBatches::new(
-        key,
-        &combo_modifiers(combo),
-        layout,
-        down,
-    ))
+    pacer: &mut impl WorkflowPacer,
+) -> bool {
+    let Some(key) = Key::for_usage(combo.key(), layout) else {
+        return false;
+    };
+    let claimed = super::held_keys_for_modifiers(combo.modifiers());
+
+    let pressed_modifiers = pacer.with_held_mut(|held, already_down, send| {
+        let down = held.claim_modifiers(&claimed, already_down);
+        let mods_down: Vec<INPUT> = down
+            .iter()
+            .filter_map(|&modifier| held_key(modifier, layout))
+            .map(|modifier| key_input(modifier, false))
+            .collect();
+        if mods_down.is_empty() {
+            send(&[key_input(key, false)]);
+            false
+        } else {
+            send(&mods_down);
+            true
+        }
+    });
+
+    if pressed_modifiers {
+        pacer.sleep(WORKFLOW_CHORD_MODIFIER_LEAD);
+        pacer.with_held_mut(|_held, _already_down, send| {
+            send(&[key_input(key, false)]);
+        });
+    }
+
+    pacer.sleep(WORKFLOW_CHORD_KEY_HOLD);
+    pacer.with_held_mut(|held, _already_down, send| {
+        let up = held.release_modifiers(&claimed);
+        let mut release = Vec::with_capacity(up.len() + 1);
+        release.push(key_input(key, true));
+        release.extend(
+            up.iter()
+                .rev()
+                .filter_map(|&modifier| held_key(modifier, layout))
+                .map(|modifier| key_input(modifier, true)),
+        );
+        send(&release);
+    });
+    true
 }
 
 /// The key events that tap `combo` under `layout`, leaving out the modifiers
@@ -660,7 +650,8 @@ fn combo_inputs(
     layout: ForegroundLayout,
     down: &ModifiersDown,
 ) -> Option<Vec<INPUT>> {
-    combo_batches(combo, layout, down).map(ChordBatches::flattened)
+    let key = Key::for_usage(combo.key(), layout)?;
+    Some(chord_inputs(key, &combo_modifiers(combo), layout, down))
 }
 
 fn combo_modifiers(combo: &KeyCombo) -> Vec<u16> {
@@ -796,8 +787,9 @@ fn mouse_input(flags: u32, data: i32) -> INPUT {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use std::time::Duration;
 
-    use openlogi_core::binding::{KeyCombo, KeyboardUsage, Shortcut};
+    use openlogi_core::binding::{BareModifiers, KeyCombo, KeyboardUsage, Shortcut};
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -806,15 +798,16 @@ mod tests {
         UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
     };
 
+    use super::super::HeldChordKind;
     use super::{
-        ForegroundLayout, HeldKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+        ForegroundLayout, HeldKey, HeldOutput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
         KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, ModifiersDown, VK_BROWSER_BACK,
         VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_INSERT, VK_LEFT,
         VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT,
         VK_PRIOR, VK_RIGHT, VK_SHIFT, VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE,
-        VK_VOLUME_UP, WORKFLOW_CHORD_KEY_HOLD, WORKFLOW_CHORD_MODIFIER_LEAD, chord_inputs, combo,
-        combo_batches, combo_inputs, held_key, is_extended_key, key_input, send_inputs,
-        shell_command,
+        VK_VOLUME_UP, WORKFLOW_CHORD_KEY_HOLD, WORKFLOW_CHORD_MODIFIER_LEAD, WorkflowPacer,
+        chord_inputs, combo, combo_inputs, held_key, is_extended_key, key_input,
+        press_workflow_combo_with, send_inputs, shell_command,
     };
 
     fn usage(label: &str) -> KeyboardUsage {
@@ -1116,54 +1109,109 @@ mod tests {
         assert!(ModifiersDown::default().held_keys().is_empty());
     }
 
-    /// Workflow chords pace `[mods DOWN]`, `[key DOWN]`, and one atomic
-    /// `[key UP, mods UP]` release batch so low-level keyboard hook clients
-    /// (`mstsc.exe`, `Windows365.exe`) observe modifiers before the trigger
-    /// key without ever sleeping between key-up and modifier-up.
+    #[derive(Debug, PartialEq, Eq)]
+    enum PacedEvent {
+        Send(Vec<(u16, bool)>),
+        Sleep(Duration),
+    }
+
+    struct FakeWorkflowPacer<F = fn(usize, &mut HeldOutput, &mut Vec<PacedEvent>)> {
+        held: HeldOutput,
+        physical_down: Vec<HeldKey>,
+        events: Vec<PacedEvent>,
+        sleeps: usize,
+        on_sleep: F,
+    }
+
+    impl FakeWorkflowPacer {
+        fn new(physical_down: Vec<HeldKey>) -> Self {
+            Self {
+                held: HeldOutput::default(),
+                physical_down,
+                events: Vec::new(),
+                sleeps: 0,
+                on_sleep: |_, _, _| {},
+            }
+        }
+    }
+
+    impl<F> WorkflowPacer for FakeWorkflowPacer<F>
+    where
+        F: FnMut(usize, &mut HeldOutput, &mut Vec<PacedEvent>),
+    {
+        fn with_held_mut<R>(
+            &mut self,
+            f: impl FnOnce(&mut HeldOutput, &[HeldKey], &mut dyn FnMut(&[INPUT])) -> R,
+        ) -> R {
+            let mut send = |inputs: &[INPUT]| {
+                for input in inputs {
+                    // SAFETY: all workflow inputs are constructed by `key_input`.
+                    let ki = unsafe { input.Anonymous.ki };
+                    assert_ne!(
+                        ki.wScan, 0,
+                        "workflow key {:#x} must carry a scan code",
+                        ki.wVk
+                    );
+                }
+                self.events.push(PacedEvent::Send(edges(inputs)));
+            };
+            f(&mut self.held, &self.physical_down, &mut send)
+        }
+
+        fn sleep(&mut self, delay: Duration) {
+            self.events.push(PacedEvent::Sleep(delay));
+            let sleep_index = self.sleeps;
+            self.sleeps += 1;
+            (self.on_sleep)(sleep_index, &mut self.held, &mut self.events);
+        }
+    }
+
+    /// The production workflow executor sends `[mods DOWN]`, waits
+    /// [`WORKFLOW_CHORD_MODIFIER_LEAD`], sends `[key DOWN]`, waits
+    /// [`WORKFLOW_CHORD_KEY_HOLD`], and releases `[key UP, mods UP]` in one
+    /// atomic `SendInput` batch. Removing either wait, flattening into one
+    /// send, or splitting key-up from modifier-up fails this test.
     #[test]
-    fn workflow_chord_paces_modifiers_key_and_atomic_release() {
+    fn workflow_chord_execution() {
         let layout = ForegroundLayout::current();
         let rdp = "Ctrl+Alt+Home"
             .parse::<KeyCombo>()
             .expect("valid RDP escape chord");
-        let batches =
-            combo_batches(&rdp, layout, &ModifiersDown::default()).expect("Home has a Windows key");
-        let (first, rest) = batches.phases();
-        assert_eq!(edges(first), [(VK_CONTROL, false), (VK_MENU, false)]);
-        assert_eq!(rest.len(), 2);
-        assert_eq!(rest[0].0, WORKFLOW_CHORD_MODIFIER_LEAD);
-        assert_eq!(edges(rest[0].1), [(VK_HOME, false)]);
-        assert_eq!(rest[1].0, WORKFLOW_CHORD_KEY_HOLD);
+        let mut pacer = FakeWorkflowPacer::new(Vec::new());
+        assert!(press_workflow_combo_with(&rdp, layout, &mut pacer));
         assert_eq!(
-            edges(rest[1].1),
-            [(VK_HOME, true), (VK_MENU, true), (VK_CONTROL, true)],
-            "key-up and modifier-up must be sent in one atomic batch"
+            pacer.events,
+            [
+                PacedEvent::Send(vec![(VK_CONTROL, false), (VK_MENU, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_MODIFIER_LEAD),
+                PacedEvent::Send(vec![(VK_HOME, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_KEY_HOLD),
+                PacedEvent::Send(vec![(VK_HOME, true), (VK_MENU, true), (VK_CONTROL, true),]),
+            ]
         );
-
-        let flattened =
-            combo_inputs(&rdp, layout, &ModifiersDown::default()).expect("Home has a Windows key");
-        assert_eq!(edges(&batches.flattened()), edges(&flattened));
     }
 
-    /// A modifier-free key or a chord whose modifiers are all already held
-    /// skips the modifier-lead sleep while still holding the key before
-    /// releasing it.
+    /// A modifier-free key skips the modifier-lead sleep while still holding
+    /// the key for [`WORKFLOW_CHORD_KEY_HOLD`] before releasing it.
     #[test]
     fn workflow_chord_skips_modifier_lead_without_modifiers_to_press() {
         let layout = ForegroundLayout::current();
         let bare = "Home".parse::<KeyCombo>().expect("valid key");
-        let batches = combo_batches(&bare, layout, &ModifiersDown::default())
-            .expect("Home has a Windows key");
-        let (first, rest) = batches.phases();
-        assert_eq!(edges(first), [(VK_HOME, false)]);
-        assert_eq!(rest.len(), 1);
-        assert_eq!(rest[0].0, WORKFLOW_CHORD_KEY_HOLD);
-        assert_eq!(edges(rest[0].1), [(VK_HOME, true)]);
+        let mut pacer = FakeWorkflowPacer::new(Vec::new());
+        assert!(press_workflow_combo_with(&bare, layout, &mut pacer));
+        assert_eq!(
+            pacer.events,
+            [
+                PacedEvent::Send(vec![(VK_HOME, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_KEY_HOLD),
+                PacedEvent::Send(vec![(VK_HOME, true)]),
+            ]
+        );
     }
 
     /// Paced workflow chords keep `ModifiersDown` filtering: modifiers already
-    /// held are excluded from both the down batch and the atomic release batch
-    /// (#2413).
+    /// held physically are excluded from both the down batch and the atomic
+    /// release batch (#2413).
     #[test]
     fn workflow_chord_preserves_modifiers_already_down() {
         let layout = ForegroundLayout::current();
@@ -1171,27 +1219,131 @@ mod tests {
             .parse::<KeyCombo>()
             .expect("valid desktop switch chord");
 
-        let partial = combo_batches(&desktop, layout, &ModifiersDown(vec![VK_CONTROL]))
-            .expect("Left has a Windows key");
-        let (first, rest) = partial.phases();
-        assert_eq!(edges(first), [(VK_LWIN, false)]);
-        assert_eq!(rest.len(), 2);
-        assert_eq!(rest[0].0, WORKFLOW_CHORD_MODIFIER_LEAD);
-        assert_eq!(edges(rest[0].1), [(VK_LEFT, false)]);
-        assert_eq!(rest[1].0, WORKFLOW_CHORD_KEY_HOLD);
+        let mut partial = FakeWorkflowPacer::new(vec![HeldKey::Control]);
+        assert!(press_workflow_combo_with(&desktop, layout, &mut partial));
         assert_eq!(
-            edges(rest[1].1),
-            [(VK_LEFT, true), (VK_LWIN, true)],
-            "a held Ctrl must not appear in the atomic release batch"
+            partial.events,
+            [
+                PacedEvent::Send(vec![(VK_LWIN, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_MODIFIER_LEAD),
+                PacedEvent::Send(vec![(VK_LEFT, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_KEY_HOLD),
+                PacedEvent::Send(vec![(VK_LEFT, true), (VK_LWIN, true)]),
+            ]
         );
 
-        let all_held = combo_batches(&desktop, layout, &ModifiersDown(vec![VK_CONTROL, VK_LWIN]))
-            .expect("Left has a Windows key");
-        let (first, rest) = all_held.phases();
-        assert_eq!(edges(first), [(VK_LEFT, false)]);
-        assert_eq!(rest.len(), 1);
-        assert_eq!(rest[0].0, WORKFLOW_CHORD_KEY_HOLD);
-        assert_eq!(edges(rest[0].1), [(VK_LEFT, true)]);
+        let mut all_held = FakeWorkflowPacer::new(vec![HeldKey::Control, HeldKey::Super]);
+        assert!(press_workflow_combo_with(&desktop, layout, &mut all_held));
+        assert_eq!(
+            all_held.events,
+            [
+                PacedEvent::Send(vec![(VK_LEFT, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_KEY_HOLD),
+                PacedEvent::Send(vec![(VK_LEFT, true)]),
+            ]
+        );
+    }
+
+    /// Paced workflow chords hold temporary ownership in [`HeldOutput`] across
+    /// sleeps without locking across them:
+    /// - A held binding ending during the wait must not lift a shared modifier
+    ///   before the workflow's atomic release.
+    /// - A held binding starting during the wait inherits `Press::Posted`, so
+    ///   the workflow leaves that modifier down and the hold releases it later.
+    /// - Overlapping workflows share ownership through the last release.
+    #[test]
+    fn workflow_hold_overlap() {
+        let layout = ForegroundLayout::current();
+        let desktop = "Ctrl+Super+Left"
+            .parse::<KeyCombo>()
+            .expect("valid desktop switch chord");
+        let held_ctrl = HeldChordKind::Modifiers(
+            "Ctrl"
+                .parse::<BareModifiers>()
+                .expect("valid Ctrl modifier"),
+        );
+
+        // 1. A held Ctrl binding is already active and releases during the 12 ms wait.
+        let mut pacer = FakeWorkflowPacer {
+            held: HeldOutput::default(),
+            physical_down: vec![HeldKey::Control],
+            events: Vec::new(),
+            sleeps: 0,
+            on_sleep: |sleep_index: usize, held: &mut HeldOutput, events: &mut Vec<PacedEvent>| {
+                if sleep_index == 0 {
+                    let transition = held.transition_around(Some(&held_ctrl), None, &[]);
+                    assert!(
+                        transition.up.is_empty(),
+                        "ending hold must not release Ctrl while workflow still owns it"
+                    );
+                    events.push(PacedEvent::Send(Vec::new()));
+                }
+            },
+        };
+        let initial = pacer.held.transition_around(None, Some(&held_ctrl), &[]);
+        assert_eq!(initial.down, [HeldKey::Control]);
+        assert!(press_workflow_combo_with(&desktop, layout, &mut pacer));
+        assert_eq!(
+            pacer.events,
+            [
+                PacedEvent::Send(vec![(VK_LWIN, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_MODIFIER_LEAD),
+                PacedEvent::Send(Vec::new()),
+                PacedEvent::Send(vec![(VK_LEFT, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_KEY_HOLD),
+                PacedEvent::Send(vec![(VK_LEFT, true), (VK_LWIN, true), (VK_CONTROL, true),]),
+            ]
+        );
+
+        // 2. A held Ctrl binding starts during the 12 ms wait while the workflow owns Ctrl.
+        let mut pacer = FakeWorkflowPacer {
+            held: HeldOutput::default(),
+            physical_down: Vec::new(),
+            events: Vec::new(),
+            sleeps: 0,
+            on_sleep: |sleep_index: usize, held: &mut HeldOutput, _events: &mut Vec<PacedEvent>| {
+                if sleep_index == 0 {
+                    // System async key state reports Ctrl down because the workflow pressed it.
+                    let transition =
+                        held.transition_around(None, Some(&held_ctrl), &[HeldKey::Control]);
+                    assert!(transition.down.is_empty());
+                }
+            },
+        };
+        assert!(press_workflow_combo_with(&desktop, layout, &mut pacer));
+        assert_eq!(
+            pacer.events,
+            [
+                PacedEvent::Send(vec![(VK_CONTROL, false), (VK_LWIN, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_MODIFIER_LEAD),
+                PacedEvent::Send(vec![(VK_LEFT, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_KEY_HOLD),
+                // Ctrl stays down because the concurrent hold still owns it.
+                PacedEvent::Send(vec![(VK_LEFT, true), (VK_LWIN, true)]),
+            ]
+        );
+        // Dropping the surviving hold releases Ctrl because it inherited Press::Posted.
+        let final_release = pacer.held.transition_around(Some(&held_ctrl), None, &[]);
+        assert_eq!(final_release.up, [HeldKey::Control]);
+
+        // 3. Overlapping workflow claims share Ctrl until the last one releases.
+        let mut held = HeldOutput::default();
+        assert_eq!(
+            held.claim_modifiers(&[HeldKey::Control, HeldKey::Super], &[]),
+            [HeldKey::Control, HeldKey::Super]
+        );
+        assert_eq!(
+            held.claim_modifiers(&[HeldKey::Control, HeldKey::Alt], &[HeldKey::Control]),
+            [HeldKey::Alt]
+        );
+        assert_eq!(
+            held.release_modifiers(&[HeldKey::Control, HeldKey::Super]),
+            [HeldKey::Super]
+        );
+        assert_eq!(
+            held.release_modifiers(&[HeldKey::Control, HeldKey::Alt]),
+            [HeldKey::Control, HeldKey::Alt]
+        );
     }
 
     /// The keys with no faithful scan code keep the plain virtual-key form
