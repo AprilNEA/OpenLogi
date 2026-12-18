@@ -94,6 +94,11 @@ fn main() -> Result<()> {
             Err(e) => return Err(anyhow::Error::from(e).context("single-instance check")),
         };
 
+    // Opened before anything slow, so a link launched now waits the least.
+    let (deeplink_tx, deeplinks) = tokio::sync::mpsc::unbounded_channel::<DeeplinkCommand>();
+    #[cfg(target_os = "linux")]
+    platform::url_handoff::listen(&launch_links, deeplink_tx.clone());
+
     let (initial_config, config_persistence) = match ConfigFile::load_or_default() {
         Ok((config, file)) => (config, ConfigPersistence::UserFile(file)),
         Err(error) => {
@@ -130,9 +135,6 @@ fn main() -> Result<()> {
     // URL scheme: `open openlogi://open-settings` from the agent's tray or
     // external apps. Works for both cold start (macOS launches the app then
     // delivers the URL) and warm reactivation (delivered to the running app).
-    let (deeplink_tx, deeplinks) = tokio::sync::mpsc::unbounded_channel::<DeeplinkCommand>();
-    #[cfg(target_os = "linux")]
-    platform::url_handoff::listen(&launch_links, deeplink_tx.clone());
     app.on_open_urls(move |urls| {
         for url in &urls {
             if let Some(cmd) = DeeplinkCommand::parse_url(url) {
