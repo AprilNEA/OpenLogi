@@ -778,3 +778,12 @@ or a held trigger released there, closes the ring. While the ring is open, aim
 at a slot and click the primary button to run that action, or click the centre
 cancel mark to close it without an action. A right click anywhere on the ring
 also closes it without running the slot it is aimed at.
+
+## `openlogi://` links
+
+The app answers `openlogi://` links: `show`, `open-settings`, `open-about`,
+`check-for-updates`, `add-device`, `open-flow`, `quit`, and with an argument
+`open-device/<device key>`, `open-app-profile/<app id>`,
+`open-camera/<camera key>` and `preview-camera/<camera key>`. On Linux the
+desktop entry registers the scheme, so `xdg-open openlogi://open-settings`
+works; a link opened while the app runs goes to the open window.
