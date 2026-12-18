@@ -856,7 +856,7 @@ mod tests {
         disable_keys::DisableKeysFeature, unified_battery::UnifiedBatteryFeature,
     };
 
-    use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
+    use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, Capabilities};
 
     use super::{
         BatteryProbe, BatteryRead, ProbedFeatures, ProbedProtocol, Refreshed,
@@ -1193,10 +1193,18 @@ mod tests {
                 }
                 Some(response)
             });
-            let channel = scripted_channel(raw).await;
-            let probe = probe_features(&channel, 0xff, None, None).await.0;
-            let caps = probe.capabilities().unwrap();
-            assert_eq!(caps.thumbwheel, supported, "flags {flags:02x}");
+            let probe = tokio::time::timeout(Duration::from_secs(2), async {
+                let channel = scripted_channel(raw).await;
+                probe_features(&channel, 0xff, None, None).await.0
+            })
+            .await
+            .expect("Gestures2 probe did not finish within 2 s");
+            let expected = Capabilities {
+                thumbwheel: supported,
+                ..Capabilities::from_feature_ids(&[0x0001, 0x6501])
+            };
+            assert_eq!(probe.capabilities(), Some(expected), "flags {flags:02x}");
+            assert!(!probe.capabilities_incomplete(), "flags {flags:02x}");
         }
     }
 
