@@ -1417,6 +1417,44 @@ fn function_key_hold_has_one_balanced_lifecycle() {
     assert!(owner.shutdown());
 }
 
+/// On macOS and Windows one OS hook delivers every function key. When the
+/// agent stops that hook, `cancel_hooks` must end a function key still held,
+/// or the shortcut it holds would stay down without its key-up.
+#[test]
+fn capture_stop_releases_function_key_hold() {
+    let (sent, received) = mpsc::channel();
+    let mut owner = ButtonRuntimeOwner::spawn(move |event| {
+        sent.send(event)
+            .expect("test receiver should stay connected");
+    })
+    .expect("button worker should start");
+    let input = owner.input();
+    let action = Action::HoldShortcut("Ctrl+Space".parse().expect("valid shortcut"));
+    let token = input
+        .try_hook_key_down(0x7a, &action, ActionDispatchTarget::Keyboard)
+        .expect("key down should be queued");
+    assert!(matches!(
+        recv_event(&received),
+        ButtonRuntimeEvent::Started(_)
+    ));
+
+    input.cancel_hooks();
+    let ButtonRuntimeEvent::Ended { press, reason } = recv_event(&received) else {
+        panic!("stopping capture must end the held function key");
+    };
+    assert_eq!(press.token, token);
+    assert!(matches!(reason, EndReason::Canceled(_)), "{reason:?}");
+    // The physical key-up still arrives later; it has no press left to end.
+    assert!(input.try_hook_key_up(0x7a));
+    assert!(owner.shutdown());
+    assert!(
+        received
+            .try_iter()
+            .all(|event| !matches!(event, ButtonRuntimeEvent::Ended { .. })),
+        "the press ended once, at the stop"
+    );
+}
+
 #[test]
 fn worker_emits_balanced_shutdown_and_rejects_later_input() {
     let (sent, received) = mpsc::channel();
