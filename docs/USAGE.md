@@ -39,6 +39,9 @@ openlogi diag host-switch --device "MX Master 3S" --host 1   # move a device to 
 
 Running `openlogi` with no subcommand defaults to `list`. Set
 `OPENLOGI_LOG=debug` for verbose tracing in the CLI, GUI, or agent.
+Each process logs the same line at most 10 times in a row; further identical
+lines are dropped until a different one arrives, so a loop that fails the same
+way on every pass cannot fill the journal.
 
 `openlogi diag pointer-speed` temporarily changes the selected device's pointer scaling. The command attempts to restore and verify the original scaling even when the test write fails. `--device NAME` selects a device; `--target RAW` sets the temporary 8.8 fixed-point value (`256` is 1×). By default, the command halves the current value, or doubles it when the raw value is `1`. Firmware may accept extreme values without clipping. A restoration error means the original speed could not be confirmed.
 
