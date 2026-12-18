@@ -399,7 +399,10 @@ async fn arm_gesture_thumbwheel(
     let feature = Gestures2Feature::new(Arc::clone(chan), slot, info.index);
     match feature.thumbwheel_diverted().await {
         Ok(Some(_)) => {}
-        Ok(None) => return Ok(()),
+        Ok(None) => {
+            warn!("gesture thumb wheel is absent or not divertable — left native");
+            return Ok(());
+        }
         Err(error @ Hidpp20Error::Channel(_)) => return Err(error.into()),
         Err(error) => {
             warn!(
