@@ -173,6 +173,14 @@ fn cursor_screen(cx: &gpui::App) -> CursorScreen {
         };
     }
     // Linux, or a failed macOS lookup: preserve the GPUI fallback.
+    #[cfg(target_os = "linux")]
+    let cursor = cursor.map(|cursor| {
+        openlogi_hook::x11_root_size()
+            .zip(cx.primary_display())
+            .map_or(cursor, |((root_width, _), display)| {
+                x11_logical(cursor, root_width, display.bounds().size.width)
+            })
+    });
     let cursor_point = cursor
         .as_ref()
         .map(|cursor| point(px(cursor.x as f32), px(cursor.y as f32)));
@@ -190,6 +198,26 @@ fn cursor_screen(cx: &gpui::App) -> CursorScreen {
         cursor: cursor_point,
         bounds: display.map(|display| display.bounds()),
         usable: None,
+    }
+}
+
+/// X11 root coordinates are physical pixels, while GPUI sizes the X screen's
+/// display as its physical size divided by GPUI's scale factor (#2833). The
+/// ratio of the two is that factor, whichever source GPUI read it from.
+#[cfg(target_os = "linux")]
+fn x11_logical(
+    cursor: openlogi_hook::CursorPosition,
+    root_width: f64,
+    display_width: Pixels,
+) -> openlogi_hook::CursorPosition {
+    let logical_width = f64::from(display_width.as_f32());
+    if root_width <= 0.0 || logical_width <= 0.0 {
+        return cursor;
+    }
+    let scale = root_width / logical_width;
+    openlogi_hook::CursorPosition {
+        x: cursor.x / scale,
+        y: cursor.y / scale,
     }
 }
 
@@ -413,6 +441,22 @@ pub(crate) fn cocoa_frame_from_cg(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_x11_cursor_is_divided_by_the_scale_gpui_sized_the_screen_with() {
+        use openlogi_hook::CursorPosition;
+
+        // #2833: at 200% the 6000 px root is a 3000 px GPUI display, so the
+        // ring for a pointer at (863, 750) belongs at (431.5, 375).
+        let cursor = CursorPosition { x: 863.0, y: 750.0 };
+        assert_eq!(
+            x11_logical(cursor, 6000.0, px(3000.0)),
+            CursorPosition { x: 431.5, y: 375.0 }
+        );
+        assert_eq!(x11_logical(cursor, 6000.0, px(6000.0)), cursor);
+        assert_eq!(x11_logical(cursor, 6000.0, px(0.0)), cursor);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
