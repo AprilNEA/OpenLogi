@@ -398,6 +398,9 @@ momentum_use_general = "Použít obecná nastavení"
 momentum_override_count = "Myši s vlastním nastavením: %{count}"
 
 [actions]
+reset_all_buttons = "Obnovit výchozí tlačítka"
+reset_all_buttons_question = "Obnovit výchozí tlačítka?"
+reset_all_buttons_description = "Odstraní všechna vlastní přiřazení tlačítek tohoto zařízení v upravovaném profilu. Výchozí profil se vrátí k továrním tlačítkům, profil aplikace znovu převezme výchozí profil. Ostatní profily se nezmění."
 bind_control = "Přiřadit %{name}"
 bind_control_in_app = "Přiřadit %{name} v aplikaci %{app}"
 unbound = "Nepřiřazeno"

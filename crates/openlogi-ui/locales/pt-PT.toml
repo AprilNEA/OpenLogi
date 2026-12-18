@@ -398,6 +398,9 @@ momentum_use_general = "Usar definições gerais"
 momentum_override_count = "Ratos com definições próprias: %{count}"
 
 [actions]
+reset_all_buttons = "Repor botões predefinidos"
+reset_all_buttons_question = "Repor os botões predefinidos?"
+reset_all_buttons_description = "Remova todas as atribuições personalizadas de botões deste dispositivo no perfil em edição. O perfil Predefinido volta aos botões de fábrica; um perfil de app volta a herdar as definições Predefinidas. Os outros perfis não são alterados."
 bind_control = "Atribuir %{name}"
 bind_control_in_app = "Atribuir %{name} em %{app}"
 unbound = "Não atribuído"

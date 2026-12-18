@@ -398,6 +398,9 @@ momentum_use_general = "Utiliser les réglages généraux"
 momentum_override_count = "Souris avec leurs propres réglages : %{count}"
 
 [actions]
+reset_all_buttons = "Rétablir les boutons par défaut"
+reset_all_buttons_question = "Rétablir les boutons par défaut ?"
+reset_all_buttons_description = "Supprime toutes les affectations de boutons personnalisées de cet appareil dans le profil en cours de modification. Le profil Par défaut retrouve les boutons d’origine ; un profil d’application hérite à nouveau du profil Par défaut. Les autres profils restent inchangés."
 bind_control = "Attribuer %{name}"
 bind_control_in_app = "Attribuer %{name} dans %{app}"
 unbound = "Non attribué"

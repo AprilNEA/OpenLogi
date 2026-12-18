@@ -398,6 +398,9 @@ momentum_use_general = "使用一般設定"
 momentum_override_count = "單獨設定的滑鼠：%{count} 隻"
 
 [actions]
+reset_all_buttons = "還原預設按鍵"
+reset_all_buttons_question = "還原預設按鍵？"
+reset_all_buttons_description = "移除正在編輯的設定檔中此裝置的所有自訂按鍵指派。預設設定檔會回復為原廠按鍵；應用程式設定檔會再次沿用預設設定。其他設定檔不受影響。"
 bind_control = "綁定 %{name}"
 bind_control_in_app = "在 %{app} 中綁定 %{name}"
 unbound = "未綁定"
