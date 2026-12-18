@@ -384,12 +384,20 @@ fn finish(command: &mut std::process::Command) -> std::io::Result<std::process::
 /// Run workflow steps in order on the current (worker) thread, so a `Delay`
 /// never stalls the event tap. Each step is one call into the platform
 /// backend; a backend that cannot perform a step logs and moves on.
+///
+/// On Windows, `PressKey` uses `windows::press_workflow_combo` so chords are
+/// paced with an atomic key-up without ever sleeping on the input-hook thread.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn run_workflow(steps: &[WorkflowStep]) {
     for step in steps {
         match step {
             WorkflowStep::TypeText(text) => platform::type_text(text),
-            WorkflowStep::PressKey(combo) => platform::press_combo(combo),
+            WorkflowStep::PressKey(combo) => {
+                #[cfg(target_os = "windows")]
+                windows::press_workflow_combo(combo);
+                #[cfg(not(target_os = "windows"))]
+                platform::press_combo(combo);
+            }
             WorkflowStep::Delay { millis } => {
                 std::thread::sleep(std::time::Duration::from_millis(*millis));
             }

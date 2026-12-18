@@ -7,6 +7,7 @@
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
 use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -31,6 +32,15 @@ use keyboard_layout::ForegroundLayout;
 
 const WHEEL_DELTA: i32 = 120;
 const WHEEL_DELTA_F64: f64 = 120.0;
+
+/// Delay between pressing chord modifiers and pressing the chord key during
+/// off-hook workflow execution so low-level hook apps (`mstsc.exe`,
+/// `Windows365.exe`) observe the modifiers down before the key arrives.
+const WORKFLOW_CHORD_MODIFIER_LEAD: Duration = Duration::from_millis(12);
+
+/// Hold duration for the chord key during workflow execution before releasing
+/// the key and its modifiers together in one atomic `SendInput` batch.
+const WORKFLOW_CHORD_KEY_HOLD: Duration = Duration::from_millis(18);
 
 static SCROLL_QUANTIZER: LazyLock<Mutex<ScrollQuantizer>> =
     LazyLock::new(|| Mutex::new(ScrollQuantizer::default()));
@@ -377,6 +387,83 @@ fn post_vk(vk: u16, modifiers: &[u16]) {
     });
 }
 
+/// Phased `SendInput` batches for a tapped chord.
+///
+/// One-shot dispatch flattens all phases into one zero-delay `SendInput` call
+/// so the input-hook thread never sleeps. Worker-thread workflow execution
+/// leads `modifiers_down` (when non-empty) by [`WORKFLOW_CHORD_MODIFIER_LEAD`],
+/// holds `key_down` for [`WORKFLOW_CHORD_KEY_HOLD`], and releases the key and
+/// its modifiers together in `release` — never sleeping between key-up and
+/// modifier-up, which can leave a modifier lodged across RDP or
+/// virtual-desktop focus transitions.
+struct ChordBatches {
+    modifiers_down: Vec<INPUT>,
+    key_down: INPUT,
+    release: Vec<INPUT>,
+}
+
+impl ChordBatches {
+    /// Build phased batches for tapping `key` with `modifiers`, leaving out
+    /// modifiers already `down`.
+    ///
+    /// The modifiers go through [`Key::for_vk`] like the key does, so each one
+    /// carries its scan code too (see [`posts_virtual_key_alone`]).
+    fn new(key: Key, modifiers: &[u16], layout: ForegroundLayout, down: &ModifiersDown) -> Self {
+        let modifiers: Vec<Key> = modifiers
+            .iter()
+            .filter(|&&vk| !down.contains(vk))
+            .map(|&vk| Key::for_vk(vk, layout))
+            .collect();
+        let modifiers_down = modifiers
+            .iter()
+            .map(|&modifier| key_input(modifier, false))
+            .collect();
+        let mut release = Vec::with_capacity(modifiers.len() + 1);
+        release.push(key_input(key, true));
+        release.extend(
+            modifiers
+                .iter()
+                .rev()
+                .map(|&modifier| key_input(modifier, true)),
+        );
+        Self {
+            modifiers_down,
+            key_down: key_input(key, false),
+            release,
+        }
+    }
+
+    /// Flatten all phases into one zero-delay `SendInput` batch.
+    fn flattened(self) -> Vec<INPUT> {
+        let mut inputs = Vec::with_capacity(self.modifiers_down.len() + 1 + self.release.len());
+        inputs.extend(self.modifiers_down);
+        inputs.push(self.key_down);
+        inputs.extend(self.release);
+        inputs
+    }
+
+    /// The first batch to send immediately while modifier state is fresh, plus
+    /// the remaining `(delay, batch)` phases.
+    ///
+    /// When no modifiers need to be pressed, the modifier-lead delay is
+    /// skipped and the key down is sent first. The final batch always releases
+    /// the key and every modifier pressed by this chord atomically.
+    fn phases(&self) -> (&[INPUT], Vec<(Duration, &[INPUT])>) {
+        let key_down = std::slice::from_ref(&self.key_down);
+        if self.modifiers_down.is_empty() {
+            (key_down, vec![(WORKFLOW_CHORD_KEY_HOLD, &self.release)])
+        } else {
+            (
+                &self.modifiers_down,
+                vec![
+                    (WORKFLOW_CHORD_MODIFIER_LEAD, key_down),
+                    (WORKFLOW_CHORD_KEY_HOLD, &self.release),
+                ],
+            )
+        }
+    }
+}
+
 /// The key events that tap `key` with `modifiers` held around it, leaving out
 /// the ones already `down`.
 ///
@@ -388,22 +475,7 @@ fn chord_inputs(
     layout: ForegroundLayout,
     down: &ModifiersDown,
 ) -> Vec<INPUT> {
-    let modifiers: Vec<Key> = modifiers
-        .iter()
-        .filter(|&&vk| !down.contains(vk))
-        .map(|&vk| Key::for_vk(vk, layout))
-        .collect();
-    let mut inputs = Vec::with_capacity(modifiers.len() * 2 + 2);
-    inputs.extend(modifiers.iter().map(|&modifier| key_input(modifier, false)));
-    inputs.push(key_input(key, false));
-    inputs.push(key_input(key, true));
-    inputs.extend(
-        modifiers
-            .iter()
-            .rev()
-            .map(|&modifier| key_input(modifier, true)),
-    );
-    inputs
+    ChordBatches::new(key, modifiers, layout, down).flattened()
 }
 
 /// The chord modifiers already down when a chord is tapped or a hold starts.
@@ -534,6 +606,53 @@ pub(super) fn press_combo(combo: &KeyCombo) {
     }
 }
 
+/// Press `combo` from a workflow worker thread with phased modifier lead,
+/// key hold, and one atomic key-up + modifier-up release batch.
+///
+/// Never call this on the input-hook thread: it sleeps between down edges so
+/// low-level keyboard hook clients (`mstsc.exe`, `Windows365.exe`) reliably
+/// observe the modifiers before the key arrives. The held-output lock is
+/// released before sleeping so concurrent held-chord edges on the hook thread
+/// are never stalled by workflow pacing.
+pub(super) fn press_workflow_combo(combo: &KeyCombo) {
+    let layout = ForegroundLayout::current();
+    let batches = super::with_held_output(|held| {
+        let batches = combo_batches(combo, layout, &ModifiersDown::current(held))?;
+        let (first, _) = batches.phases();
+        send_inputs(first);
+        Some(batches)
+    });
+    let Some(batches) = batches else {
+        tracing::warn!(
+            usage = combo.key().code(),
+            chord = %combo.rendered_label(),
+            "CustomShortcut key has no Windows mapping yet; press ignored"
+        );
+        return;
+    };
+    let (_, rest) = batches.phases();
+    for (delay, batch) in rest {
+        std::thread::sleep(delay);
+        super::with_held_output(|_| send_inputs(batch));
+    }
+}
+
+/// The phased key events that tap `combo` under `layout`, leaving out the
+/// modifiers already `down`, or `None` when its key has no Windows virtual key.
+fn combo_batches(
+    combo: &KeyCombo,
+    layout: ForegroundLayout,
+    down: &ModifiersDown,
+) -> Option<ChordBatches> {
+    let key = Key::for_usage(combo.key(), layout)?;
+    Some(ChordBatches::new(
+        key,
+        &combo_modifiers(combo),
+        layout,
+        down,
+    ))
+}
+
 /// The key events that tap `combo` under `layout`, leaving out the modifiers
 /// already `down`, or `None` when its key has no Windows virtual key.
 fn combo_inputs(
@@ -541,8 +660,7 @@ fn combo_inputs(
     layout: ForegroundLayout,
     down: &ModifiersDown,
 ) -> Option<Vec<INPUT>> {
-    let key = Key::for_usage(combo.key(), layout)?;
-    Some(chord_inputs(key, &combo_modifiers(combo), layout, down))
+    combo_batches(combo, layout, down).map(ChordBatches::flattened)
 }
 
 fn combo_modifiers(combo: &KeyCombo) -> Vec<u16> {
@@ -694,8 +812,9 @@ mod tests {
         VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_INSERT, VK_LEFT,
         VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT,
         VK_PRIOR, VK_RIGHT, VK_SHIFT, VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE,
-        VK_VOLUME_UP, chord_inputs, combo, combo_inputs, held_key, is_extended_key, key_input,
-        send_inputs, shell_command,
+        VK_VOLUME_UP, WORKFLOW_CHORD_KEY_HOLD, WORKFLOW_CHORD_MODIFIER_LEAD, chord_inputs, combo,
+        combo_batches, combo_inputs, held_key, is_extended_key, key_input, send_inputs,
+        shell_command,
     };
 
     fn usage(label: &str) -> KeyboardUsage {
@@ -995,6 +1114,84 @@ mod tests {
             [HeldKey::Shift, HeldKey::Alt]
         );
         assert!(ModifiersDown::default().held_keys().is_empty());
+    }
+
+    /// Workflow chords pace `[mods DOWN]`, `[key DOWN]`, and one atomic
+    /// `[key UP, mods UP]` release batch so low-level keyboard hook clients
+    /// (`mstsc.exe`, `Windows365.exe`) observe modifiers before the trigger
+    /// key without ever sleeping between key-up and modifier-up.
+    #[test]
+    fn workflow_chord_paces_modifiers_key_and_atomic_release() {
+        let layout = ForegroundLayout::current();
+        let rdp = "Ctrl+Alt+Home"
+            .parse::<KeyCombo>()
+            .expect("valid RDP escape chord");
+        let batches =
+            combo_batches(&rdp, layout, &ModifiersDown::default()).expect("Home has a Windows key");
+        let (first, rest) = batches.phases();
+        assert_eq!(edges(first), [(VK_CONTROL, false), (VK_MENU, false)]);
+        assert_eq!(rest.len(), 2);
+        assert_eq!(rest[0].0, WORKFLOW_CHORD_MODIFIER_LEAD);
+        assert_eq!(edges(rest[0].1), [(VK_HOME, false)]);
+        assert_eq!(rest[1].0, WORKFLOW_CHORD_KEY_HOLD);
+        assert_eq!(
+            edges(rest[1].1),
+            [(VK_HOME, true), (VK_MENU, true), (VK_CONTROL, true)],
+            "key-up and modifier-up must be sent in one atomic batch"
+        );
+
+        let flattened =
+            combo_inputs(&rdp, layout, &ModifiersDown::default()).expect("Home has a Windows key");
+        assert_eq!(edges(&batches.flattened()), edges(&flattened));
+    }
+
+    /// A modifier-free key or a chord whose modifiers are all already held
+    /// skips the modifier-lead sleep while still holding the key before
+    /// releasing it.
+    #[test]
+    fn workflow_chord_skips_modifier_lead_without_modifiers_to_press() {
+        let layout = ForegroundLayout::current();
+        let bare = "Home".parse::<KeyCombo>().expect("valid key");
+        let batches = combo_batches(&bare, layout, &ModifiersDown::default())
+            .expect("Home has a Windows key");
+        let (first, rest) = batches.phases();
+        assert_eq!(edges(first), [(VK_HOME, false)]);
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].0, WORKFLOW_CHORD_KEY_HOLD);
+        assert_eq!(edges(rest[0].1), [(VK_HOME, true)]);
+    }
+
+    /// Paced workflow chords keep `ModifiersDown` filtering: modifiers already
+    /// held are excluded from both the down batch and the atomic release batch
+    /// (#2413).
+    #[test]
+    fn workflow_chord_preserves_modifiers_already_down() {
+        let layout = ForegroundLayout::current();
+        let desktop = "Ctrl+Super+Left"
+            .parse::<KeyCombo>()
+            .expect("valid desktop switch chord");
+
+        let partial = combo_batches(&desktop, layout, &ModifiersDown(vec![VK_CONTROL]))
+            .expect("Left has a Windows key");
+        let (first, rest) = partial.phases();
+        assert_eq!(edges(first), [(VK_LWIN, false)]);
+        assert_eq!(rest.len(), 2);
+        assert_eq!(rest[0].0, WORKFLOW_CHORD_MODIFIER_LEAD);
+        assert_eq!(edges(rest[0].1), [(VK_LEFT, false)]);
+        assert_eq!(rest[1].0, WORKFLOW_CHORD_KEY_HOLD);
+        assert_eq!(
+            edges(rest[1].1),
+            [(VK_LEFT, true), (VK_LWIN, true)],
+            "a held Ctrl must not appear in the atomic release batch"
+        );
+
+        let all_held = combo_batches(&desktop, layout, &ModifiersDown(vec![VK_CONTROL, VK_LWIN]))
+            .expect("Left has a Windows key");
+        let (first, rest) = all_held.phases();
+        assert_eq!(edges(first), [(VK_LEFT, false)]);
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].0, WORKFLOW_CHORD_KEY_HOLD);
+        assert_eq!(edges(rest[0].1), [(VK_LEFT, true)]);
     }
 
     /// The keys with no faithful scan code keep the plain virtual-key form
