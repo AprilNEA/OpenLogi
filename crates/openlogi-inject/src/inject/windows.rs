@@ -43,11 +43,20 @@ const VK_LEFT: u16 = 0x25;
 const VK_UP: u16 = 0x26;
 const VK_RIGHT: u16 = 0x27;
 const VK_DOWN: u16 = 0x28;
+/// Generic modifier virtual keys, passed to `GetAsyncKeyState` so either
+/// physical side of a modifier pair counts as held.
 const VK_SHIFT: u16 = 0x10;
 const VK_CONTROL: u16 = 0x11;
 const VK_MENU: u16 = 0x12;
 const VK_LWIN: u16 = 0x5B;
 const VK_RWIN: u16 = 0x5C;
+/// Left-sided modifier virtual keys posted via `SendInput`. Physical keyboards
+/// never emit the generic codes above to `WH_KEYBOARD_LL` hooks; RDP/Windows
+/// 365 clients, VMs, and games check left/right modifier codes, and posting
+/// `VK_LMENU` avoids `AltGr` (`VK_RMENU`) side effects.
+const VK_LSHIFT: u16 = 0xA0;
+const VK_LCONTROL: u16 = 0xA2;
+const VK_LMENU: u16 = 0xA4;
 const VK_SNAPSHOT: u16 = 0x2C;
 const VK_BROWSER_BACK: u16 = 0xA6;
 const VK_BROWSER_FORWARD: u16 = 0xA7;
@@ -272,31 +281,40 @@ fn press_shortcut(shortcut: Shortcut) {
     }
 }
 
-/// Dispatch a window-manager or power [`NativeAction`]. macOS window-manager
-/// concepts map to their nearest Windows shortcut; `Sleep` has no clean
-/// synthesis (see the comment below) and is skipped.
-fn dispatch_native(native: NativeAction) {
+/// Map a [`NativeAction`] to its Windows `(vk, modifiers)` chord, or `None`
+/// when Windows has no clean synthesis for it.
+fn native_chord(native: NativeAction) -> Option<(u16, &'static [u16])> {
     match native {
-        NativeAction::MissionControl | NativeAction::AppExpose => post_vk(VK_TAB, &[VK_LWIN]),
-        NativeAction::PreviousDesktop => post_vk(VK_LEFT, &[VK_LWIN, VK_CONTROL]),
-        NativeAction::NextDesktop => post_vk(VK_RIGHT, &[VK_LWIN, VK_CONTROL]),
-        NativeAction::ShowDesktop => post_vk(VK_D, &[VK_LWIN]),
-        NativeAction::LaunchpadShow => post_vk(VK_LWIN, &[]),
-        NativeAction::LockScreen => post_vk(VK_L, &[VK_LWIN]),
+        NativeAction::MissionControl | NativeAction::AppExpose => Some((VK_TAB, &[VK_LWIN])),
+        // Ctrl down before Win down matches Windows convention and Logi Options+.
+        NativeAction::PreviousDesktop => Some((VK_LEFT, &[VK_LCONTROL, VK_LWIN])),
+        NativeAction::NextDesktop => Some((VK_RIGHT, &[VK_LCONTROL, VK_LWIN])),
+        NativeAction::ShowDesktop => Some((VK_D, &[VK_LWIN])),
+        NativeAction::LaunchpadShow => Some((VK_LWIN, &[])),
+        NativeAction::LockScreen => Some((VK_L, &[VK_LWIN])),
         // Win+PrtScn saves a full-screen capture straight to
         // `Pictures\Screenshots` with no further click, like ⌘⇧3 on macOS.
-        NativeAction::Screenshot => post_vk(VK_SNAPSHOT, &[VK_LWIN]),
+        NativeAction::Screenshot => Some((VK_SNAPSHOT, &[VK_LWIN])),
         // Win+Shift+S opens the snip overlay, which waits for a region. It
         // used to serve `Screenshot` too, so the two actions behaved the
         // same (#1864).
-        NativeAction::CaptureRegion => post_vk(VK_S, &[VK_LWIN, VK_SHIFT]),
+        NativeAction::CaptureRegion => Some((VK_S, &[VK_LWIN, VK_LSHIFT])),
         // Suspending reliably needs `SetSuspendState` (powrprof.dll), which
         // hibernates instead when hibernation is enabled — no clean win from
         // a background agent, so the action is skipped on Windows for now.
-        NativeAction::Sleep => {
-            tracing::debug!("Sleep has no Windows synthesis yet — action skipped");
-        }
+        NativeAction::Sleep => None,
     }
+}
+
+/// Dispatch a window-manager or power [`NativeAction`]. macOS window-manager
+/// concepts map to their nearest Windows shortcut; `Sleep` has no clean
+/// synthesis (see [`native_chord`]) and is skipped.
+fn dispatch_native(native: NativeAction) {
+    let Some((vk, modifiers)) = native_chord(native) else {
+        tracing::debug!("Sleep has no Windows synthesis yet — action skipped");
+        return;
+    };
+    post_vk(vk, modifiers);
 }
 
 fn dispatch_media(key: MediaKey) {
@@ -430,7 +448,7 @@ impl ModifiersDown {
     /// leave its modifier out of the chord and up on the system.
     fn current(_held: &HeldOutput) -> Self {
         Self(
-            [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN]
+            [VK_LCONTROL, VK_LSHIFT, VK_LMENU, VK_LWIN]
                 .into_iter()
                 .filter(|&vk| modifier_down(vk))
                 .collect(),
@@ -461,15 +479,26 @@ pub(super) fn held_modifiers_down(held: &HeldOutput) -> Vec<HeldKey> {
     ModifiersDown::current(held).held_keys()
 }
 
-/// Whether the chord modifier `vk` is down. `VK_CONTROL`, `VK_SHIFT` and
-/// `VK_MENU` answer for either key of the pair. The Windows key has no such
-/// code, and a chord posts the left one, but either key makes the chord a
-/// Windows-key shortcut.
+/// Whether the chord modifier `vk` is down on either side of the keyboard.
+///
+/// Synthesis posts left-sided modifier virtual keys (`VK_LCONTROL`,
+/// `VK_LSHIFT`, `VK_LMENU`, `VK_LWIN`), while `GetAsyncKeyState` for the
+/// generic codes (`VK_CONTROL`, `VK_SHIFT`, `VK_MENU`) answers for either key
+/// of the pair so holding Right Ctrl, Shift, or Alt still suppresses redundant
+/// modifier edges (#2413, #2417). The Windows key has no generic code, so both
+/// sides are checked explicitly.
 fn modifier_down(vk: u16) -> bool {
-    if vk == VK_LWIN {
-        return async_key_down(VK_LWIN) || async_key_down(VK_RWIN);
+    modifier_down_with(vk, async_key_down)
+}
+
+fn modifier_down_with(vk: u16, is_down: impl Fn(u16) -> bool) -> bool {
+    match vk {
+        VK_LCONTROL => is_down(VK_CONTROL),
+        VK_LSHIFT => is_down(VK_SHIFT),
+        VK_LMENU => is_down(VK_MENU),
+        VK_LWIN => is_down(VK_LWIN) || is_down(VK_RWIN),
+        _ => is_down(vk),
     }
-    async_key_down(vk)
 }
 
 fn async_key_down(vk: u16) -> bool {
@@ -548,16 +577,16 @@ fn combo_inputs(
 fn combo_modifiers(combo: &KeyCombo) -> Vec<u16> {
     let mut modifiers = Vec::new();
     if combo.has_command() {
-        modifiers.push(VK_CONTROL);
+        modifiers.push(VK_LCONTROL);
     }
     if combo.has_shift() {
-        modifiers.push(VK_SHIFT);
+        modifiers.push(VK_LSHIFT);
     }
-    if combo.has_control() && !modifiers.contains(&VK_CONTROL) {
-        modifiers.push(VK_CONTROL);
+    if combo.has_control() && !modifiers.contains(&VK_LCONTROL) {
+        modifiers.push(VK_LCONTROL);
     }
     if combo.has_option() {
-        modifiers.push(VK_MENU);
+        modifiers.push(VK_LMENU);
     }
     if combo.has_super() {
         modifiers.push(VK_LWIN);
@@ -603,9 +632,9 @@ fn held_key(key: HeldKey, layout: ForegroundLayout) -> Option<Key> {
 /// an ordinary key.
 fn modifier_vk(key: HeldKey) -> Option<u16> {
     match key {
-        HeldKey::Control => Some(VK_CONTROL),
-        HeldKey::Shift => Some(VK_SHIFT),
-        HeldKey::Alt => Some(VK_MENU),
+        HeldKey::Control => Some(VK_LCONTROL),
+        HeldKey::Shift => Some(VK_LSHIFT),
+        HeldKey::Alt => Some(VK_LMENU),
         HeldKey::Super => Some(VK_LWIN),
         HeldKey::Key(_) => None,
     }
@@ -679,7 +708,7 @@ fn mouse_input(flags: u32, data: i32) -> INPUT {
 mod tests {
     use std::sync::Mutex;
 
-    use openlogi_core::binding::{KeyCombo, KeyboardUsage, Shortcut};
+    use openlogi_core::binding::{KeyCombo, KeyboardUsage, NativeAction, Shortcut};
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -691,11 +720,12 @@ mod tests {
     use super::{
         ForegroundLayout, HeldKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
         KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, ModifiersDown, VK_BROWSER_BACK,
-        VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_INSERT, VK_LEFT,
-        VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT,
-        VK_PRIOR, VK_RIGHT, VK_SHIFT, VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE,
-        VK_VOLUME_UP, chord_inputs, combo, combo_inputs, held_key, is_extended_key, key_input,
-        send_inputs, shell_command,
+        VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_INSERT,
+        VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MEDIA_NEXT_TRACK,
+        VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_RWIN,
+        VK_S, VK_SHIFT, VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
+        chord_inputs, combo, combo_inputs, combo_modifiers, held_key, is_extended_key, key_input,
+        modifier_down_with, native_chord, send_inputs, shell_command,
     };
 
     fn usage(label: &str) -> KeyboardUsage {
@@ -838,9 +868,9 @@ mod tests {
     /// The modifiers a chord holds, as [`super::combo_modifiers`] and
     /// [`held_key`] name them, with the hardware scan code of the left key.
     const MODIFIERS_AND_THEIR_SCAN_CODES: &[(u16, HeldKey, u16)] = &[
-        (VK_CONTROL, HeldKey::Control, 0x1D),
-        (VK_SHIFT, HeldKey::Shift, 0x2A),
-        (VK_MENU, HeldKey::Alt, 0x38),
+        (VK_LCONTROL, HeldKey::Control, 0x1D),
+        (VK_LSHIFT, HeldKey::Shift, 0x2A),
+        (VK_LMENU, HeldKey::Alt, 0x38),
     ];
 
     /// A modifier posted with scan code 0 is lost on an app that reads
@@ -929,7 +959,7 @@ mod tests {
     fn chord_leaves_modifiers_already_down_alone() {
         let layout = ForegroundLayout::current();
         let key = Key::for_vk(VK_RIGHT, layout);
-        let modifiers = [VK_LWIN, VK_CONTROL];
+        let modifiers = [VK_LCONTROL, VK_LWIN];
         let tap = |down: &[u16]| {
             edges(&chord_inputs(
                 key,
@@ -942,16 +972,16 @@ mod tests {
         assert_eq!(
             tap(&[]),
             [
+                (VK_LCONTROL, false),
                 (VK_LWIN, false),
-                (VK_CONTROL, false),
                 (VK_RIGHT, false),
                 (VK_RIGHT, true),
-                (VK_CONTROL, true),
                 (VK_LWIN, true),
+                (VK_LCONTROL, true),
             ]
         );
         assert_eq!(
-            tap(&[VK_CONTROL]),
+            tap(&[VK_LCONTROL]),
             [
                 (VK_LWIN, false),
                 (VK_RIGHT, false),
@@ -961,7 +991,7 @@ mod tests {
             "a held Ctrl must get neither edge"
         );
         assert_eq!(
-            tap(&[VK_LWIN, VK_CONTROL, VK_SHIFT]),
+            tap(&[VK_LWIN, VK_LCONTROL, VK_LSHIFT]),
             [(VK_RIGHT, false), (VK_RIGHT, true)],
             "a chord whose modifiers are all held taps only its key"
         );
@@ -976,7 +1006,18 @@ mod tests {
         let c = Key::for_usage(copy.key(), layout)
             .expect("C has a Windows virtual key")
             .vk;
-        let inputs = combo_inputs(&copy, layout, &ModifiersDown(vec![VK_CONTROL]))
+        let full =
+            combo_inputs(&copy, layout, &ModifiersDown::default()).expect("Copy has a Windows key");
+        assert_eq!(
+            edges(&full),
+            [
+                (VK_LCONTROL, false),
+                (c, false),
+                (c, true),
+                (VK_LCONTROL, true),
+            ]
+        );
+        let inputs = combo_inputs(&copy, layout, &ModifiersDown(vec![VK_LCONTROL]))
             .expect("Copy has a Windows key");
         assert_eq!(edges(&inputs), [(c, false), (c, true)]);
     }
@@ -987,14 +1028,91 @@ mod tests {
     #[test]
     fn modifiers_down_name_the_keys_a_hold_owns() {
         assert_eq!(
-            ModifiersDown(vec![VK_CONTROL, VK_LWIN]).held_keys(),
+            ModifiersDown(vec![VK_LCONTROL, VK_LWIN]).held_keys(),
             [HeldKey::Control, HeldKey::Super]
         );
         assert_eq!(
-            ModifiersDown(vec![VK_SHIFT, VK_MENU]).held_keys(),
+            ModifiersDown(vec![VK_LSHIFT, VK_LMENU]).held_keys(),
             [HeldKey::Shift, HeldKey::Alt]
         );
         assert!(ModifiersDown::default().held_keys().is_empty());
+    }
+
+    /// Physical keyboards post left/right modifier virtual keys, never the
+    /// generic `VK_CONTROL`/`VK_SHIFT`/`VK_MENU` pair codes. Low-level hook
+    /// apps (RDP, Windows 365, VMs, games) check left/right codes, and
+    /// `VK_LMENU` avoids `AltGr` side effects.
+    #[test]
+    fn combo_modifiers_use_left_sided_virtual_keys() {
+        let all = "Ctrl+Shift+Alt+Super+A"
+            .parse::<KeyCombo>()
+            .expect("valid chord");
+        assert_eq!(
+            combo_modifiers(&all),
+            [VK_LSHIFT, VK_LCONTROL, VK_LMENU, VK_LWIN]
+        );
+        let cmd = "Cmd+C".parse::<KeyCombo>().expect("valid chord");
+        assert_eq!(combo_modifiers(&cmd), [VK_LCONTROL]);
+        let rdp = "Ctrl+Alt+Home".parse::<KeyCombo>().expect("valid chord");
+        assert_eq!(combo_modifiers(&rdp), [VK_LCONTROL, VK_LMENU]);
+        let desktop = "Ctrl+Super+Left".parse::<KeyCombo>().expect("valid chord");
+        assert_eq!(combo_modifiers(&desktop), [VK_LCONTROL, VK_LWIN]);
+    }
+
+    /// Virtual desktop switching presses left Ctrl before left Win (matching
+    /// Windows convention and Logi Options+) and releases in reverse order;
+    /// CaptureRegion posts left Shift.
+    #[test]
+    fn native_chords_use_left_modifiers_and_ctrl_before_win() {
+        assert_eq!(
+            native_chord(NativeAction::PreviousDesktop),
+            Some((VK_LEFT, &[VK_LCONTROL, VK_LWIN][..]))
+        );
+        assert_eq!(
+            native_chord(NativeAction::NextDesktop),
+            Some((VK_RIGHT, &[VK_LCONTROL, VK_LWIN][..]))
+        );
+        assert_eq!(
+            native_chord(NativeAction::CaptureRegion),
+            Some((VK_S, &[VK_LWIN, VK_LSHIFT][..]))
+        );
+
+        let layout = ForegroundLayout::current();
+        let (vk, modifiers) =
+            native_chord(NativeAction::NextDesktop).expect("NextDesktop has a Windows chord");
+        let inputs = chord_inputs(
+            Key::for_vk(vk, layout),
+            modifiers,
+            layout,
+            &ModifiersDown::default(),
+        );
+        assert_eq!(
+            edges(&inputs),
+            [
+                (VK_LCONTROL, false),
+                (VK_LWIN, false),
+                (VK_RIGHT, false),
+                (VK_RIGHT, true),
+                (VK_LWIN, true),
+                (VK_LCONTROL, true),
+            ]
+        );
+    }
+
+    /// Although synthesis posts left-sided modifier virtual keys, held-state
+    /// queries still check either physical side so holding Right Ctrl, Shift,
+    /// Alt, or Win suppresses redundant modifier edges (#2413, #2417).
+    #[test]
+    fn modifier_down_checks_either_side() {
+        assert!(modifier_down_with(VK_LCONTROL, |vk| vk == VK_CONTROL));
+        assert!(!modifier_down_with(VK_LCONTROL, |vk| vk == VK_LCONTROL));
+        assert!(modifier_down_with(VK_LSHIFT, |vk| vk == VK_SHIFT));
+        assert!(!modifier_down_with(VK_LSHIFT, |vk| vk == VK_LSHIFT));
+        assert!(modifier_down_with(VK_LMENU, |vk| vk == VK_MENU));
+        assert!(!modifier_down_with(VK_LMENU, |vk| vk == VK_LMENU));
+        assert!(modifier_down_with(VK_LWIN, |vk| vk == VK_LWIN));
+        assert!(modifier_down_with(VK_LWIN, |vk| vk == VK_RWIN));
+        assert!(!modifier_down_with(VK_LWIN, |_| false));
     }
 
     /// The keys with no faithful scan code keep the plain virtual-key form
@@ -1309,10 +1427,8 @@ mod tests {
     /// The key events the hook saw, in arrival order.
     static OBSERVED: Mutex<Vec<Observed>> = Mutex::new(Vec::new());
 
-    /// The Shift keys as the keyboard hook reports them: Windows splits the
-    /// generic `VK_SHIFT` into the left and the right one, and an injected
-    /// generic Shift arrives as the left one.
-    const VK_LSHIFT: u16 = 0xA0;
+    /// The right Shift key as the keyboard hook reports it (`VK_LSHIFT` comes
+    /// from `super`).
     const VK_RSHIFT: u16 = 0xA1;
 
     /// Num Lock, from WinUser.h. The backend never injects it in production;
