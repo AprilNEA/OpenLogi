@@ -511,7 +511,19 @@ fn reset_confirmation_cannot_clear_a_different_scope() {
         "Default was not the scope confirmed"
     );
 
+    let asked_for_default = state.binding_scope().expect("a device is open");
     let _ = state.set_editing_app(Some(safari.into()));
+    let _ = state.reset_all_bindings(&asked_for_default);
+    assert_eq!(
+        state.config.devices[KNOWN_MOUSE_KEY].bindings[&ButtonId::Back],
+        Action::Copy.into(),
+        "the Default profile confirmed is no longer the one on screen"
+    );
+    assert!(
+        state.editing_app_overrides().is_some(),
+        "nor is Safari the profile confirmed"
+    );
+
     let _ = state.reset_all_bindings(&asked_for_safari);
     assert!(state.editing_app_overrides().is_none());
 }
