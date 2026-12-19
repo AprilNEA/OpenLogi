@@ -286,13 +286,15 @@ Common device fields are:
   that turns an auto mode on keeps that auto mode on each value write, so a
   profile or reset does not silently drop Auto on focus, exposure, or white
   balance
-- the Camera tab locks **Pan** and **Tilt** while **Zoom** is at its minimum, and
-  says so under the Lens group. On a digital pan/tilt camera such as the
-  StreamCam they move a crop window that fills the whole sensor at minimum zoom,
-  so a change there would be stored without moving the picture, which would
-  jump once zoom went up. Zooming in unlocks them. A motorised PTZ camera (PTZ
-  Pro, Rally) can pan at minimum zoom but is locked there too, because the
-  camera layer does not yet tell the two kinds apart
+- on a digital pan/tilt camera such as the StreamCam, the Camera tab locks
+  **Pan** and **Tilt** while **Zoom** is at its minimum, and says so under the
+  Lens group. They move a crop window that fills the whole sensor at minimum
+  zoom, so a change there would be stored without moving the picture, which
+  would jump once zoom went up. Zooming in unlocks them. Only models confirmed
+  on real hardware to pan digitally are locked; any other camera, a motorised
+  PTZ camera (PTZ Pro, Rally) among them, keeps Pan and Tilt at every zoom.
+  An unlisted digital camera therefore still takes a pan at minimum zoom that
+  only shows once zoom goes up
 - standalone `light`: the agent writes it when the light connects, when a save
   changes it, and, with `auto_camera` on, when camera use starts or stops.
   Saving another setting leaves a change made with the light's own buttons in

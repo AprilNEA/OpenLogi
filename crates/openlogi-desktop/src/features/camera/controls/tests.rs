@@ -16,6 +16,10 @@ use crate::state::Sources;
 
 const UID: &str = "0x1123000046d0893";
 const KEY: &str = "camera:046d:0893";
+/// The StreamCam, whose pan and tilt the registry confirms are digital.
+const STREAMCAM: u16 = 0x0893;
+/// A Logitech model the registry does not list as panning digitally.
+const UNCONFIRMED: u16 = 0x085e;
 
 /// Scripted UVC: each read pops the next queued state (an empty queue reads
 /// as an unplugged camera); `reject` fails every batched write.
@@ -107,6 +111,15 @@ fn panel(
     cx: &mut TestAppContext,
     uvc: Arc<FakeUvc>,
 ) -> (Entity<CameraControlsPanel>, &mut VisualTestContext) {
+    panel_for(cx, uvc, STREAMCAM)
+}
+
+/// [`panel`] over the camera model `product_id`.
+fn panel_for(
+    cx: &mut TestAppContext,
+    uvc: Arc<FakeUvc>,
+    product_id: u16,
+) -> (Entity<CameraControlsPanel>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
     cx.update(|cx| {
         let camera = Camera {
@@ -114,7 +127,7 @@ fn panel(
             unique_id: UID.to_string(),
             serial_number: None,
             vendor_id: 0x046d,
-            product_id: 0x0893,
+            product_id,
             max_resolution: None,
             max_fps: None,
         };
@@ -319,6 +332,8 @@ fn a_failed_write_rebuilds_from_a_fresh_background_read(cx: &mut TestAppContext)
 /// minimum zoom: there they are locked, and zooming in frees them.
 #[gpui::test]
 fn pan_and_tilt_are_locked_while_zoom_is_at_its_minimum(cx: &mut TestAppContext) {
+    // The panel renders its localized rows.
+    let _locale = LOCALE_LOCK.lock().unwrap();
     let uvc = Arc::new(FakeUvc::default());
     uvc.queue(CameraState {
         controls: vec![
@@ -389,7 +404,16 @@ fn lens_window(
     cx: &mut TestAppContext,
     uvc: Arc<FakeUvc>,
 ) -> (Entity<CameraControlsPanel>, &mut VisualTestContext) {
-    let (panel, _) = panel(cx, uvc);
+    lens_window_for(cx, uvc, STREAMCAM)
+}
+
+/// [`lens_window`] over the camera model `product_id`.
+fn lens_window_for(
+    cx: &mut TestAppContext,
+    uvc: Arc<FakeUvc>,
+    product_id: u16,
+) -> (Entity<CameraControlsPanel>, &mut VisualTestContext) {
+    let (panel, _) = panel_for(cx, uvc, product_id);
     let (_, visual) = cx.add_window_view(|window, cx| {
         let lens = cx.new(|cx| CameraPanelPart::lens(panel.clone(), cx));
         let tab = cx.new(|_| LensTab {
@@ -525,6 +549,34 @@ fn minimum_zoom_explains_pan_tilt_lock(cx: &mut TestAppContext) {
     assert!(
         visual.debug_bounds("camera-pan-tilt-hint").is_none(),
         "the note goes with the lock"
+    );
+}
+
+/// A camera not confirmed to pan digitally, a motorised PTZ camera among
+/// them, may pan at minimum zoom: the same click that a StreamCam ignores pans
+/// it and reaches the camera, and no lock note is shown.
+#[gpui::test]
+fn an_unconfirmed_camera_pans_at_minimum_zoom(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let uvc = Arc::new(FakeUvc::default());
+    uvc.queue(streamcam_lens());
+    let (view, visual) = lens_window_for(cx, uvc.clone(), UNCONFIRMED);
+    let pan = 1;
+
+    assert!(
+        visual.debug_bounds("camera-pan-tilt-hint").is_none(),
+        "nothing is locked, so nothing is explained"
+    );
+    click_slider(visual, pan, 0.9);
+    assert_eq!(
+        value_of(&view, visual, CameraControl::Zoom),
+        100,
+        "zoom is still at its minimum"
+    );
+    assert!(value_of(&view, visual, CameraControl::Pan) > 0);
+    assert!(
+        uvc.calls().iter().any(|call| call.contains("Pan")),
+        "the pan reaches the camera"
     );
 }
 
