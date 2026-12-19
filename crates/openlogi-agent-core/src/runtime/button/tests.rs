@@ -307,9 +307,9 @@ fn stale_token_cannot_trigger_after_same_key_repress() {
         ButtonRuntimeEvent::Started(_)
     ));
 
-    assert!(input.try_trigger_while_pressed(&old, &Action::Copy));
-    assert!(input.try_trigger_while_pressed(&new, &Action::Paste));
-    let ButtonRuntimeEvent::Triggered { press, action } = recv_event(&received) else {
+    assert!(input.try_trigger_while_pressed(&old, &Action::Copy, None));
+    assert!(input.try_trigger_while_pressed(&new, &Action::Paste, None));
+    let ButtonRuntimeEvent::Triggered { press, action, .. } = recv_event(&received) else {
         panic!("only the replacement token should trigger");
     };
     assert_eq!(press.token, new);
@@ -346,8 +346,8 @@ fn hook_actions_retain_the_press_time_target_across_focus_changes() {
         })
     ));
 
-    assert!(input.try_trigger_while_pressed(&token, &Action::BrowserBack));
-    let ButtonRuntimeEvent::Triggered { press, action } = recv_event(&received) else {
+    assert!(input.try_trigger_while_pressed(&token, &Action::BrowserBack, None));
+    let ButtonRuntimeEvent::Triggered { press, action, .. } = recv_event(&received) else {
         panic!("queued browser action should retain its originating press");
     };
     assert_eq!(press.target(), target);
@@ -488,7 +488,7 @@ fn pointer_change_retargets_a_gesture_hold_instead_of_canceling_it() {
     ));
     // The first swipe switched desktops, changing the hovered window (#1634).
     input.cancel_pointer_except(current);
-    assert!(input.try_trigger_while_pressed(&hold, &Action::Copy));
+    assert!(input.try_trigger_while_pressed(&hold, &Action::Copy, None));
     let ButtonRuntimeEvent::Triggered { press, .. } = recv_event(&received) else {
         panic!("the hold must survive the pointer change and keep triggering");
     };
@@ -520,7 +520,7 @@ fn source_cancellation_invalidates_queued_gesture_work() {
     ));
 
     input.cancel_hidpp_session(&session);
-    assert!(input.try_trigger_while_pressed(&token, &Action::Copy));
+    assert!(input.try_trigger_while_pressed(&token, &Action::Copy, None));
     let sentinel = input
         .try_hook_down(ButtonId::Forward, None)
         .expect("sentinel down should be queued");
@@ -584,7 +584,7 @@ fn invalidation_rejects_old_tokens_and_cancels_active_presses() {
     ));
 
     input.invalidate_all();
-    assert!(!input.try_trigger_while_pressed(&token, &Action::Copy));
+    assert!(!input.try_trigger_while_pressed(&token, &Action::Copy, None));
     // The dispatcher posts a held-wheel scroll only for an accepted token.
     assert!(!input.try_wheel_while_pressed(&token));
     assert!(matches!(

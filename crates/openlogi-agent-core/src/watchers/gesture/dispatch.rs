@@ -219,14 +219,14 @@ impl InputDispatcher {
                     .and_then(|map| map.get(&direction))
                 {
                     debug!(key, %button, ?direction, action = %action.label(), "gesture → action");
+                    let tap = tap_route(plan, button, direction, action)
+                        .map(|route| self.outputs.taps.once_dispatched(route));
                     if !self
                         .outputs
                         .actions
-                        .try_dispatch_while_pressed(press, action)
+                        .try_dispatch_while_pressed(press, action, tap)
                     {
                         debug!(key, %button, ?direction, "gesture press no longer active — ignored");
-                    } else if let Some(route) = tap_route(plan, button, direction, action) {
-                        self.outputs.taps.send(route);
                     }
                 } else {
                     debug!(key, %button, ?direction, "gesture with no binding — ignored");

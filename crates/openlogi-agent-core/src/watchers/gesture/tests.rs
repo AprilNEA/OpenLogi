@@ -1039,9 +1039,41 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
     actions.shutdown();
 }
 
-/// Every tap the dispatcher has sent so far.
-fn sent_taps(taps: &mut mpsc::UnboundedReceiver<DeviceRoute>) -> Vec<DeviceRoute> {
-    std::iter::from_fn(|| taps.try_recv().ok()).collect()
+/// The route a probe swipe taps, unlike `route()`.
+fn probe_route() -> DeviceRoute {
+    DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0xb042,
+    }
+}
+
+/// Every tap sent before a probe swipe's. The button worker sends a tap only
+/// after it dispatches the swipe's action, and it handles swipes in order,
+/// so once the probe's tap arrives every earlier swipe has had its chance.
+async fn taps_before_probe(
+    dispatcher: &mut InputDispatcher,
+    taps: &mut mpsc::UnboundedReceiver<DeviceRoute>,
+) -> Vec<DeviceRoute> {
+    let mut probe = gesture_plan(ButtonId::GestureButton, true);
+    probe.dispatch.gesture_haptics = Some(probe_route());
+    let probe = live_session_from_plan(99, probe);
+    press_and_swipe(
+        dispatcher,
+        &probe,
+        ButtonId::GestureButton,
+        &[GestureDirection::Left],
+    );
+    let mut before = Vec::new();
+    loop {
+        let tap = tokio::time::timeout(Duration::from_secs(5), taps.recv())
+            .await
+            .expect("the probe swipe should tap within five seconds")
+            .expect("the tap channel should stay open");
+        if tap == probe_route() {
+            return before;
+        }
+        before.push(tap);
+    }
 }
 
 /// A dispatcher whose taps the test reads, with the runtimes and the
@@ -1129,14 +1161,22 @@ async fn a_swipe_that_runs_its_action_taps_its_own_mouse() {
     for button in [ButtonId::GestureButton, ButtonId::HapticPanel] {
         let session = live_session_from_plan(7, gesture_plan(button, true));
         press_and_swipe(&mut dispatcher, &session, button, &[GestureDirection::Left]);
-        assert_eq!(sent_taps(&mut taps), vec![route()], "{button:?} swipe taps");
+        assert_eq!(
+            taps_before_probe(&mut dispatcher, &mut taps).await,
+            vec![route()],
+            "{button:?} swipe taps"
+        );
         press_and_swipe(
             &mut dispatcher,
             &session,
             button,
             &[GestureDirection::Left, GestureDirection::Left],
         );
-        assert_eq!(sent_taps(&mut taps).len(), 2, "one tap per swipe");
+        assert_eq!(
+            taps_before_probe(&mut dispatcher, &mut taps).await.len(),
+            2,
+            "one tap per swipe"
+        );
         press_and_swipe(
             &mut dispatcher,
             &session,
@@ -1148,7 +1188,7 @@ async fn a_swipe_that_runs_its_action_taps_its_own_mouse() {
             ],
         );
         assert_eq!(
-            sent_taps(&mut taps),
+            taps_before_probe(&mut dispatcher, &mut taps).await,
             vec![],
             "a click, a do-nothing swipe and an unbound swipe tap nothing"
         );
@@ -1176,7 +1216,30 @@ async fn gesture_taps_stay_silent_when_off_and_for_side_gestures() {
         ButtonId::Back,
         &[GestureDirection::Left],
     );
-    assert_eq!(sent_taps(&mut taps), vec![]);
+    assert_eq!(taps_before_probe(&mut dispatcher, &mut taps).await, vec![]);
+    scroll.shutdown();
+    actions.shutdown();
+}
+
+/// A swipe whose action the button worker drops taps nothing. Here the press
+/// captured a pointer target that admits no action, as a hovered window
+/// without focus does for a button it binds unlike the focused app.
+#[tokio::test]
+async fn a_swipe_whose_action_is_dropped_taps_nothing() {
+    let ((mut actions, mut scroll, _signal), mut dispatcher, mut taps) = tapping_dispatcher();
+    let mut plan = gesture_plan(ButtonId::GestureButton, true);
+    plan.dispatch.pointer = Some(crate::runtime::PointerSelection::new(
+        openlogi_hook::PointerTarget::Unsupported,
+        std::collections::BTreeSet::from([ButtonId::GestureButton]),
+    ));
+    let session = live_session_from_plan(7, plan);
+    press_and_swipe(
+        &mut dispatcher,
+        &session,
+        ButtonId::GestureButton,
+        &[GestureDirection::Left],
+    );
+    assert_eq!(taps_before_probe(&mut dispatcher, &mut taps).await, vec![]);
     scroll.shutdown();
     actions.shutdown();
 }

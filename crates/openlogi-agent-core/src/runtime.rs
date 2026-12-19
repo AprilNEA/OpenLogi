@@ -21,7 +21,7 @@ use tracing::{debug, info, warn};
 use self::button::{
     ButtonInputHandle, ButtonRuntimeEvent, ButtonRuntimeOwner, EndReason, PressControl,
 };
-pub(crate) use self::button::{HidppSessionId, PressToken};
+pub(crate) use self::button::{HidppSessionId, OnDispatched, PressToken};
 pub(crate) use self::pointer::{FocusBinding, PointerPress, PointerSelection};
 use crate::dpi::DpiBeforeShift;
 use crate::hardware::{
@@ -422,15 +422,24 @@ impl ActionExecutor {
         true
     }
 
-    fn dispatch_to(&self, action: &Action, device_key: Option<&str>, target: ActionDispatchTarget) {
+    /// Run `action`, or hand it to the agent runtime. Returns whether it was
+    /// dispatched: `false` when the press's pointer target no longer admits
+    /// it or the agent runtime is gone.
+    fn dispatch_to(
+        &self,
+        action: &Action,
+        device_key: Option<&str>,
+        target: ActionDispatchTarget,
+    ) -> bool {
         if let Some(request) = agent_request(action, device_key) {
             if self.requests.send(request).is_err() {
                 warn!(action = %action.label(), "agent runtime unavailable — request ignored");
+                return false;
             }
-            return;
+            return true;
         }
         let Some(target) = target.resolve(action) else {
-            return;
+            return false;
         };
 
         let next = match action {
@@ -444,7 +453,7 @@ impl ActionExecutor {
                 // saved by an older panel or by hand, and the mouse would
                 // refuse those DPI writes.
                 if self.toggle_precision_mode(device_key, PrecisionPress::DpiButton) {
-                    return;
+                    return true;
                 }
                 match self.dpi_cycle.write() {
                     Ok(mut guard) => guard.state_for(device_key).and_then(DpiCycleState::cycle),
@@ -456,7 +465,7 @@ impl ActionExecutor {
             }
             Action::NextDpiPreset | Action::PreviousDpiPreset => {
                 if self.step_dpi_from_reading(device_key, action) {
-                    return;
+                    return true;
                 }
                 self.step_dpi(device_key, action)
             }
@@ -481,13 +490,13 @@ impl ActionExecutor {
                 } else {
                     debug!("no target device — SmartShift toggle skipped");
                 }
-                return;
+                return true;
             }
             Action::TogglePrecisionMode => {
                 if !self.toggle_precision_mode(device_key, PrecisionPress::Assigned) {
                     debug!("no online mouse with pointer scaling — precision toggle skipped");
                 }
-                return;
+                return true;
             }
             // Browser navigation uses Safari's captured Accessibility target
             // or, elsewhere, the platform shortcut (on macOS pressed as the
@@ -517,6 +526,7 @@ impl ActionExecutor {
             }
         };
         self.write_dpi_action(action, next);
+        true
     }
 
     /// Write the DPI a preset action picked, `next`; `None` when it had no
@@ -710,11 +720,19 @@ impl ButtonEventHandler {
                     self.start_action(press.token(), action, press.device_key(), press.target());
                 }
             }
-            ButtonRuntimeEvent::Triggered { press, action } => {
+            ButtonRuntimeEvent::Triggered {
+                press,
+                action,
+                on_dispatched,
+            } => {
                 if press.captured_by_os_hook() {
                     log_bound_action(press.control(), &action);
                 }
-                self.start_action(press.token(), &action, press.device_key(), press.target());
+                let dispatched =
+                    self.start_action(press.token(), &action, press.device_key(), press.target());
+                if dispatched && let Some(on_dispatched) = on_dispatched {
+                    on_dispatched.run();
+                }
             }
             ButtonRuntimeEvent::Ended { press, reason } => {
                 self.held.end(press.token());
@@ -745,25 +763,25 @@ impl ButtonEventHandler {
         }
     }
 
+    /// Start `action` for `press`. Returns whether it was dispatched: `false`
+    /// when the press's pointer target no longer admits it.
     fn start_action(
         &mut self,
         press: &PressToken,
         action: &Action,
         device_key: Option<&str>,
         target: ActionDispatchTarget,
-    ) {
+    ) -> bool {
         if (action.held_chord().is_some() || action.held_modifier().is_some())
             && target.resolve(action).is_none()
         {
-            return;
+            return false;
         }
         if matches!(action, Action::DpiShift) {
             self.held_dpi.start(&self.executor, press, device_key);
-            return;
+            return true;
         }
-        if !self.held.start(press, action) {
-            self.executor.dispatch_to(action, device_key, target);
-        }
+        self.held.start(press, action) || self.executor.dispatch_to(action, device_key, target)
     }
 }
 
@@ -882,8 +900,16 @@ impl ActionDispatcher {
     }
 
     /// Execute a semantic gesture action only if its exact press is still live.
-    pub(crate) fn try_dispatch_while_pressed(&self, press: &PressToken, action: &Action) -> bool {
-        self.buttons.try_trigger_while_pressed(press, action)
+    /// `on_dispatched` runs after the action is dispatched, and never when the
+    /// worker drops it.
+    pub(crate) fn try_dispatch_while_pressed(
+        &self,
+        press: &PressToken,
+        action: &Action,
+        on_dispatched: Option<OnDispatched>,
+    ) -> bool {
+        self.buttons
+            .try_trigger_while_pressed(press, action, on_dispatched)
     }
 
     /// Record that the wheel moved while `press` was down, so a wheel-hold

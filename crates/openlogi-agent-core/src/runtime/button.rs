@@ -340,7 +340,24 @@ pub(crate) enum ButtonRuntimeEvent {
     Triggered {
         press: ActivePress,
         action: Action,
+        on_dispatched: Option<OnDispatched>,
     },
+}
+
+/// Feedback a triggered action owes only once it is dispatched, such as the
+/// haptic tap that confirms a gesture swipe. It is dropped unrun when the
+/// action never runs: its press ended first, or the pointer target the press
+/// captured no longer admits the action.
+pub(crate) struct OnDispatched(Box<dyn FnOnce() + Send>);
+
+impl OnDispatched {
+    pub(crate) fn new(run: impl FnOnce() + Send + 'static) -> Self {
+        Self(Box::new(run))
+    }
+
+    pub(crate) fn run(self) {
+        (self.0)();
+    }
 }
 
 /// Inputs cannot represent `Up + action` or a source-authored `Cancel`.
@@ -354,6 +371,7 @@ enum ButtonInput {
     TriggerWhilePressed {
         token: PressToken,
         action: Action,
+        on_dispatched: Option<OnDispatched>,
     },
     /// The wheel moved while the press `token` was down.
     WheelWhilePressed {
@@ -613,7 +631,12 @@ impl ButtonInputHandle {
         self.try_input(generation, ButtonInput::Pulse(press))
     }
 
-    pub(crate) fn try_trigger_while_pressed(&self, token: &PressToken, action: &Action) -> bool {
+    pub(crate) fn try_trigger_while_pressed(
+        &self,
+        token: &PressToken,
+        action: &Action,
+        on_dispatched: Option<OnDispatched>,
+    ) -> bool {
         let generation = self.generation.load(Ordering::Acquire);
         if token.generation != generation {
             return false;
@@ -623,6 +646,7 @@ impl ButtonInputHandle {
             ButtonInput::TriggerWhilePressed {
                 token: token.clone(),
                 action: action.clone(),
+                on_dispatched,
             },
         )
     }

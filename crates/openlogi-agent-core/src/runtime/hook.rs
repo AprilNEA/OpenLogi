@@ -542,7 +542,7 @@ fn end_press(
                     .ok()
                     .map(|m| resolve_gesture_click(&m.gestures, id));
                 if let Some(action) = action {
-                    dispatcher.try_dispatch_while_pressed(&press, &action);
+                    dispatcher.try_dispatch_while_pressed(&press, &action, None);
                 }
             }
             dispatcher.try_hook_button_up(id);
@@ -590,7 +590,7 @@ fn handle_moved(
         });
         if let Some(action) = action {
             debug!(button = %button, ?dir, "gesture swipe committed");
-            dispatcher.try_dispatch_while_pressed(&press, &action);
+            dispatcher.try_dispatch_while_pressed(&press, &action, None);
         }
     }
     EventDisposition::PassThrough

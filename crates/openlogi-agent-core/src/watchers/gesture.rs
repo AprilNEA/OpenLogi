@@ -51,7 +51,7 @@ use crate::hardware::DeviceAccess;
 use crate::receiver_access::{ReceiverAccess, ReceiverRequestState, SessionReceiverLease};
 use crate::runtime::hook::SharedHookMaps;
 use crate::runtime::scroll::ScrollInputHandle;
-use crate::runtime::{ActionDispatcher, HidppSessionId};
+use crate::runtime::{ActionDispatcher, HidppSessionId, OnDispatched};
 
 /// Output capabilities shared by every HID++ gesture capture session.
 #[derive(Clone)]
@@ -112,10 +112,12 @@ impl GestureOutputs {
 /// Where the gesture dispatcher sends a tap for a haptic mouse: the route of
 /// the device a swipe of one of its HID++ gesture sources ran its action on.
 ///
-/// The agent plays each tap on the haptic worker's client lane
-/// (`RingHapticPlayer::play_external` in `openlogi-agent`), which arms the
-/// engine once for taps close together and hands back an enable the arming
-/// made after they stop. Sending never blocks the capture thread.
+/// The button worker sends each tap once the swipe's action is dispatched,
+/// so an action the worker drops taps nothing. The agent plays each tap on
+/// the haptic worker's client lane (`RingHapticPlayer::play_external` in
+/// `openlogi-agent`), which arms the engine once for taps close together and
+/// hands back an enable the arming made after they stop. Sending never
+/// blocks.
 #[derive(Clone, Debug)]
 pub struct GestureTaps {
     taps: mpsc::UnboundedSender<DeviceRoute>,
@@ -129,10 +131,14 @@ impl GestureTaps {
         (Self { taps }, receiver)
     }
 
-    fn send(&self, route: DeviceRoute) {
-        // A closed receiver means the agent stopped playing haptics, which
-        // leaves nothing to confirm.
-        let _ = self.taps.send(route);
+    /// The tap on `route` that a swipe's action owes once it is dispatched.
+    fn once_dispatched(&self, route: DeviceRoute) -> OnDispatched {
+        let taps = self.taps.clone();
+        OnDispatched::new(move || {
+            // A closed receiver means the agent stopped playing haptics,
+            // which leaves nothing to confirm.
+            let _ = taps.send(route);
+        })
     }
 }
 
