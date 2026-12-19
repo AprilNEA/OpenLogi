@@ -15,8 +15,8 @@ use super::device_session::DeviceSession;
 use super::events::StateEvents;
 use super::{AppState, StateEvent};
 
-const fn camera_policy_applies(light: LightSettings) -> bool {
-    cfg!(target_os = "macos") && light.auto_camera
+fn camera_policy_applies(light: LightSettings) -> bool {
+    openlogi_permissions::camera_use_observable() && light.auto_camera
 }
 
 /// Result state of the latest standalone-light command for one device.
@@ -685,8 +685,8 @@ impl AppState {
             return events;
         };
         let previous = self.light_for(&runtime_key);
-        let camera_mode_changed =
-            cfg!(target_os = "macos") && previous.auto_camera != light.auto_camera;
+        let camera_mode_changed = openlogi_permissions::camera_use_observable()
+            && previous.auto_camera != light.auto_camera;
         let effective_enabled = if camera_policy_applies(light) {
             if camera_mode_changed {
                 self.lights.camera_active

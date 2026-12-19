@@ -74,14 +74,16 @@ impl Orchestrator {
         let LightChange { state, on_light } = change;
         self.light_states
             .insert(key.clone(), (route.clone(), state));
-        let camera_linked = self
-            .config
-            .light(&key)
-            .is_some_and(|light| light.auto_camera);
+        let camera_linked = self.camera_automation.is_available()
+            && self
+                .config
+                .light(&key)
+                .is_some_and(|light| light.auto_camera);
         let changed = self.lights_changed_on_light.entry(key.clone()).or_default();
         if on_light.power {
             if camera_linked {
-                self.manual_light_overrides.insert(key.clone(), state.on);
+                self.camera_automation
+                    .set_manual_power(key.clone(), state.on);
             } else {
                 changed.enabled = Some(state.on);
             }

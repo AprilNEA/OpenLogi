@@ -94,11 +94,17 @@ impl fmt::Display for RulesManager {
     }
 }
 
+/// Whether this process runs inside a Flatpak sandbox.
+#[must_use]
+pub(crate) fn in_flatpak() -> bool {
+    Path::new("/.flatpak-info").exists()
+}
+
 /// Who owns this host's udev rules when it is not something
 /// [`install_rules`] may write to.
 #[must_use]
 pub fn rules_manager() -> Option<RulesManager> {
-    if Path::new("/.flatpak-info").exists() {
+    if in_flatpak() {
         Some(RulesManager::Flatpak)
     } else if Path::new("/etc/NIXOS").exists() {
         Some(RulesManager::NixOs)

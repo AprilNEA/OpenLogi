@@ -193,6 +193,10 @@ flatpak kill org.openlogi.OpenLogi
 Then launch it again. There is no user service to enable — unlike the packages,
 the application launches its own agent.
 
+Camera-linked light automation (`auto_camera`) is not available in the Flatpak
+build: the sandbox's private PID namespace hides other applications' camera
+use, so the light cannot follow it. Use a native package for that feature.
+
 ## Build from source
 
 Pre-built `.deb` and `.rpm` packages are available on the

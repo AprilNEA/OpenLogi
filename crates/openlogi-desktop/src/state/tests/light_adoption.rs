@@ -466,7 +466,7 @@ fn a_save_without_a_write_that_keeps_the_light_values_chooses_nothing() {
 
 #[test]
 fn a_manual_power_saved_without_a_write_chooses_the_power() {
-    // With `auto_camera` on (macOS only), the power is a manual override
+    // With `auto_camera` on (macOS and Linux), the power is a manual override
     // with a save of its own; without it, the power is a plain light edit.
     for auto_camera in [false, true] {
         let (mut state, mut receiver, key) = offline_saved_glow();

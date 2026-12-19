@@ -486,8 +486,9 @@ impl Running {
                 self.orchestrator.lock().await.mark_inventory_unavailable();
             }
             WatcherEvent::Lost(Watcher::Camera) => {
-                #[cfg(target_os = "macos")]
-                warn!("camera watcher channel closed — disabling camera automation updates");
+                if openlogi_permissions::camera_use_observable() {
+                    warn!("camera watcher channel closed — disabling camera automation updates");
+                }
             }
             // Off macOS the channel closes at once and this changes nothing. On
             // macOS a dead watcher must not leave a stale notice up.

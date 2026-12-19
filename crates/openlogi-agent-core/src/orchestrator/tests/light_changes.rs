@@ -250,7 +250,7 @@ fn a_camera_linked_light_keeps_its_power_as_a_manual_choice() {
         &route(),
         change(state(false, 135, 4000), true, false, false),
     );
-    assert_eq!(orch.manual_light_overrides.get(KEY), Some(&false));
+    assert_eq!(orch.camera_automation.override_for(KEY), Some(false));
     assert!(orch.lights_changed_on_light.is_empty());
 }
 
