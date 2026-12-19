@@ -341,3 +341,77 @@ fn a_link_removed_after_the_keyboard_left_is_still_cleared() {
     orchestrator.reload_config(Config::default());
     assert_eq!(orchestrator.follower_cookies().held_for(mouse), [byte]);
 }
+
+/// A paired mouse's input comes from the receiver's node, or from a node of
+/// its own named by the receiver's vendor id and the mouse's wireless product
+/// id; with that id unknown, no source can be named. A direct device's input
+/// comes from its own node either way.
+#[test]
+fn paired_input_names_the_node_the_os_reports_input_from() {
+    use crate::orchestrator::devices::PairedInput;
+
+    let bolt = bolt_inventory([1, 2, 3, 4]);
+    let route = DeviceRoute::for_slot(&bolt, 1);
+    assert_eq!(
+        PairedInput::Receiver.source(&bolt, route.as_ref(), Some(0xb034)),
+        Some((0x046d, 0xc548))
+    );
+    assert_eq!(
+        PairedInput::OwnNode.source(&bolt, route.as_ref(), Some(0xb034)),
+        Some((0x046d, 0xb034))
+    );
+    assert_eq!(
+        PairedInput::OwnNode.source(&bolt, route.as_ref(), None),
+        None
+    );
+
+    let direct = direct_inventory_state(0xb023, Some("ABC123"), [1, 2, 3, 4], true);
+    let route = DeviceRoute::for_slot(&direct, DIRECT_DEVICE_INDEX);
+    for input in [PairedInput::Receiver, PairedInput::OwnNode] {
+        assert_eq!(
+            input.source(&direct, route.as_ref(), None),
+            Some((0x046d, 0xb023)),
+            "{input:?}"
+        );
+    }
+}
+
+/// On Linux, `hid-logitech-dj` reports a receiver-paired mouse's wheel from a
+/// node of the mouse's own, so the published software reversal names that
+/// node: one naming the receiver would reverse nothing, while the mouse's
+/// firmware bit was cleared for it.
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_receiver_wheel_matches_published_source() {
+    use crate::orchestrator::devices::{configured_wheel_mode, software_scroll_inversion};
+
+    let mut inventory = bolt_inventory([1, 2, 3, 4]);
+    inventory.paired[0].wpid = Some(0xb034);
+    inventory.paired[0].capabilities = Some(Capabilities {
+        scroll_inversion: true,
+        ..Capabilities::presumed_from_kind(DeviceKind::Mouse)
+    });
+    let mut config = Config::default();
+    let key = build_devices(&config, std::slice::from_ref(&inventory), &[])
+        .first()
+        .expect("one paired mouse")
+        .config_key
+        .clone();
+    config.set_invert_scroll(&key, true);
+    let devices = build_devices(&config, &[inventory], &[]);
+
+    let inversion = software_scroll_inversion(&config, &devices);
+    assert!(
+        inversion.contains(0x046d, 0xb034),
+        "the mouse's own node is reversed"
+    );
+    assert!(
+        !inversion.contains(0x046d, 0xc548),
+        "the receiver's node carries none of its wheel"
+    );
+    assert_eq!(
+        configured_wheel_mode(&config, &devices[0], false, &inversion),
+        Some(crate::hardware::WheelModeChange::Inversion(false)),
+        "the firmware bit is cleared only because that reversal applies"
+    );
+}

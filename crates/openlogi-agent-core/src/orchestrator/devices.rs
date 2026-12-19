@@ -110,10 +110,11 @@ fn wheel_settings(
 /// route names the ids the OS reports for it. A receiver's ids come only from
 /// the inventory; it stays listed while its mice sleep.
 ///
-/// A receiver is one source for all its mice, so they share one software
-/// decision ([`reverse_source`]), and each mouse's firmware invert bit makes
-/// up the difference ([`configured_wheel_mode`]). Devices without a wheel
-/// (keyboards and the like) take no part.
+/// Where the OS reports a receiver's mice through the receiver's own node
+/// ([`PairedInput`]), the receiver is one source for all of them, so they
+/// share one software decision ([`reverse_source`]), and each mouse's
+/// firmware invert bit makes up the difference ([`configured_wheel_mode`]).
+/// Devices without a wheel (keyboards and the like) take no part.
 pub(super) fn software_scroll_inversion(
     config: &Config,
     devices: &[AgentDevice],
@@ -181,6 +182,49 @@ pub(super) fn software_scroll_inversion(
         }
     }
     inversion
+}
+
+/// Which node the OS reports a receiver-paired device's input from, and so
+/// which ids the capture layer's events name as its source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PairedInput {
+    /// The receiver's own node, for every device paired to it.
+    Receiver,
+    /// A node of the device's own, named by the receiver's vendor id and the
+    /// device's wireless product id.
+    OwnNode,
+}
+
+impl PairedInput {
+    /// This host's. Linux's `hid-logitech-dj` gives each device paired to a
+    /// receiver a child node of its own and reports the device's input from
+    /// it: the node `openlogi-hid` keeps out of HID++ enumeration
+    /// (`is_receiver_child_node`). macOS and Windows report it from the
+    /// receiver.
+    pub(super) const HOST: Self = if cfg!(target_os = "linux") {
+        Self::OwnNode
+    } else {
+        Self::Receiver
+    };
+
+    /// The vendor and product id the capture layer's events name for the
+    /// device with wireless product id `wpid` in `inv`, reached by `route`. A
+    /// direct device's node is its own, which `inv` lists in its receiver's
+    /// place. `None` for a device on a node of its own whose wireless id is
+    /// unknown: no source can be named for it, so the hook reverses none and
+    /// its firmware bit carries its inversion.
+    pub(super) fn source(
+        self,
+        inv: &DeviceInventory,
+        route: Option<&DeviceRoute>,
+        wpid: Option<u16>,
+    ) -> Option<(u16, u16)> {
+        let listed = (inv.receiver.vendor_id, inv.receiver.product_id);
+        match (self, route) {
+            (_, Some(DeviceRoute::Direct { .. })) | (Self::Receiver, _) => Some(listed),
+            (Self::OwnNode, _) => wpid.map(|wpid| (inv.receiver.vendor_id, wpid)),
+        }
+    }
 }
 
 /// One mouse's say in its source's software reversal.
@@ -343,6 +387,7 @@ pub(super) fn build_devices(
                 continue;
             };
             let route = DeviceRoute::for_slot(inv, paired.slot);
+            let transport = PairedInput::HOST.source(inv, route.as_ref(), paired.wpid);
             let stable_id = DeviceStableId::from_parts(
                 route.as_ref(),
                 paired.slot,
@@ -374,7 +419,7 @@ pub(super) fn build_devices(
                 settings_revision: paired.settings_revision,
                 codename: paired.codename.clone(),
                 battery: paired.battery.clone(),
-                transport: Some((inv.receiver.vendor_id, inv.receiver.product_id)),
+                transport,
             });
         }
     }

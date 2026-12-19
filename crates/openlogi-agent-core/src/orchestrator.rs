@@ -116,9 +116,11 @@ struct AgentDevice {
     /// The device's latest battery reading, `None` when it has none.
     battery: Option<BatteryInfo>,
     /// The vendor and product id the OS reports for this device's input: its
-    /// own for a direct attachment, its receiver's for a paired one. What the
-    /// capture layer's events name as their source, so software scroll
-    /// inversion is keyed on it. `None` for a standalone raw-HID device.
+    /// own for a direct attachment, and for a paired one what
+    /// [`devices::PairedInput`] names. What the capture layer's events name as
+    /// their source, so software scroll inversion is keyed on it. `None` for a
+    /// standalone raw-HID device, and for a paired one whose source cannot be
+    /// named.
     transport: Option<(u16, u16)>,
 }
 

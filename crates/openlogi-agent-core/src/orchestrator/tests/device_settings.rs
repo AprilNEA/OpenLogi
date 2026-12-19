@@ -1918,7 +1918,11 @@ fn wheel_writes_to(orch: &Orchestrator, key: &str) -> Vec<WheelModeChange> {
 /// rewritten too, though it did not reconnect.
 #[test]
 fn inventory_vote_change_updates_existing_wheel_bits() {
-    if !openlogi_hook::SOFTWARE_SCROLL_INVERSION {
+    use crate::orchestrator::devices::PairedInput;
+
+    // Only a receiver whose node carries its mice's input has a vote: on
+    // Linux each mouse has a node, and so a source, of its own.
+    if !openlogi_hook::SOFTWARE_SCROLL_INVERSION || PairedInput::HOST != PairedInput::Receiver {
         return;
     }
     let receiver = (0x046d, 0xc548);
