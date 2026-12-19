@@ -29,11 +29,34 @@ const ACTIVE_CONFIRMATIONS: u8 = 1;
 const ACTIVE_CONFIRMATIONS: u8 = 2;
 
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CameraPhase {
+    /// No sample has been emitted yet.
+    Unknown,
+    /// The first active sample arrived. A false sample here still emits the
+    /// initial state, unlike one that arrives after `Inactive`.
+    InitialActive { samples: u8 },
+    /// No camera in use, with no transition pending.
+    Inactive,
+    /// Emitting active needs more consecutive samples.
+    BecomingActive { samples: u8 },
+    /// A camera is in use, with no transition pending.
+    Active,
+    /// Emitting inactive needs more consecutive samples.
+    BecomingInactive { samples: u8 },
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[derive(Debug, Clone, Copy)]
+enum CameraEvent {
+    Sample(bool),
+    ProbeError,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 #[derive(Debug)]
 struct CameraDebouncer {
-    emitted: Option<bool>,
-    active_samples: u8,
-    inactive_samples: u8,
+    phase: CameraPhase,
     active_confirmations: u8,
     inactive_confirmations: u8,
 }
@@ -42,49 +65,82 @@ struct CameraDebouncer {
 impl CameraDebouncer {
     fn new(active_confirmations: u8, inactive_confirmations: u8) -> Self {
         Self {
-            emitted: None,
-            active_samples: 0,
-            inactive_samples: 0,
+            phase: CameraPhase::Unknown,
             active_confirmations,
             inactive_confirmations,
         }
     }
 
     fn observe(&mut self, active: bool) -> Option<bool> {
-        if active {
-            self.inactive_samples = 0;
-            if self.emitted == Some(true) {
-                return None;
-            }
-            self.active_samples = self.active_samples.saturating_add(1);
-            if self.active_samples < self.active_confirmations {
-                return None;
-            }
-            self.active_samples = 0;
-            self.emitted = Some(true);
-            return Some(true);
-        }
-
-        self.active_samples = 0;
-        if self.emitted != Some(true) {
-            return (self.emitted != Some(false)).then(|| {
-                self.emitted = Some(false);
-                false
-            });
-        }
-
-        self.inactive_samples = self.inactive_samples.saturating_add(1);
-        if self.inactive_samples < self.inactive_confirmations {
-            return None;
-        }
-        self.inactive_samples = 0;
-        self.emitted = Some(false);
-        Some(false)
+        self.step(CameraEvent::Sample(active))
     }
 
     fn retain_last_state_after_probe_error(&mut self) {
-        self.active_samples = 0;
-        self.inactive_samples = 0;
+        self.step(CameraEvent::ProbeError);
+    }
+
+    /// The only writer of `phase`: every sample and probe error is one
+    /// transition, so the counters cannot describe an impossible phase.
+    fn step(&mut self, event: CameraEvent) -> Option<bool> {
+        use CameraPhase::{
+            Active, BecomingActive, BecomingInactive, Inactive, InitialActive, Unknown,
+        };
+
+        let active = match event {
+            CameraEvent::ProbeError => {
+                self.phase = match self.phase {
+                    Unknown | InitialActive { .. } => Unknown,
+                    Inactive | BecomingActive { .. } => Inactive,
+                    Active | BecomingInactive { .. } => Active,
+                };
+                return None;
+            }
+            CameraEvent::Sample(active) => active,
+        };
+
+        let (phase, emitted) = match (self.phase, active) {
+            (Unknown | InitialActive { .. }, false) => (Inactive, Some(false)),
+            (Unknown, true) => match self.active_confirmations {
+                0 | 1 => (Active, Some(true)),
+                _ => (InitialActive { samples: 1 }, None),
+            },
+            (InitialActive { samples }, true) => {
+                let samples = samples.saturating_add(1);
+                if samples >= self.active_confirmations {
+                    (Active, Some(true))
+                } else {
+                    (InitialActive { samples }, None)
+                }
+            }
+            (Inactive | BecomingActive { .. }, false) => (Inactive, None),
+            (Inactive, true) => match self.active_confirmations {
+                0 | 1 => (Active, Some(true)),
+                _ => (BecomingActive { samples: 1 }, None),
+            },
+            (BecomingActive { samples }, true) => {
+                let samples = samples.saturating_add(1);
+                if samples >= self.active_confirmations {
+                    (Active, Some(true))
+                } else {
+                    (BecomingActive { samples }, None)
+                }
+            }
+            (Active | BecomingInactive { .. }, true) => (Active, None),
+            (Active, false) => match self.inactive_confirmations {
+                0 | 1 => (Inactive, Some(false)),
+                _ => (BecomingInactive { samples: 1 }, None),
+            },
+            (BecomingInactive { samples }, false) => {
+                let samples = samples.saturating_add(1);
+                if samples >= self.inactive_confirmations {
+                    (Inactive, Some(false))
+                } else {
+                    (BecomingInactive { samples }, None)
+                }
+            }
+        };
+        self.phase = phase;
+        emitted
     }
 }
 
@@ -310,7 +366,15 @@ mod macos {
 
 #[cfg(test)]
 mod tests {
-    use super::CameraDebouncer;
+    use super::{CameraDebouncer, CameraEvent, CameraPhase};
+
+    fn debouncer_at(phase: CameraPhase) -> CameraDebouncer {
+        CameraDebouncer {
+            phase,
+            active_confirmations: 2,
+            inactive_confirmations: 2,
+        }
+    }
 
     #[test]
     fn inactive_transition_requires_two_consecutive_samples() {
@@ -366,6 +430,68 @@ mod tests {
         assert_eq!(debouncer.observe(true), None);
         debouncer.retain_last_state_after_probe_error();
         assert_eq!(debouncer.observe(true), None);
+        assert_eq!(debouncer.observe(true), Some(true));
+    }
+
+    #[test]
+    fn every_phase_handles_every_event() {
+        use CameraEvent::{ProbeError, Sample};
+        use CameraPhase::{
+            Active, BecomingActive, BecomingInactive, Inactive, InitialActive, Unknown,
+        };
+
+        let cases = [
+            (Unknown, Sample(false), Inactive, Some(false)),
+            (Unknown, Sample(true), InitialActive { samples: 1 }, None),
+            (Unknown, ProbeError, Unknown, None),
+            (
+                InitialActive { samples: 1 },
+                Sample(true),
+                Active,
+                Some(true),
+            ),
+            (
+                InitialActive { samples: 1 },
+                Sample(false),
+                Inactive,
+                Some(false),
+            ),
+            (InitialActive { samples: 1 }, ProbeError, Unknown, None),
+            (Inactive, Sample(false), Inactive, None),
+            (Inactive, Sample(true), BecomingActive { samples: 1 }, None),
+            (Inactive, ProbeError, Inactive, None),
+            (
+                BecomingActive { samples: 1 },
+                Sample(true),
+                Active,
+                Some(true),
+            ),
+            (BecomingActive { samples: 1 }, Sample(false), Inactive, None),
+            (BecomingActive { samples: 1 }, ProbeError, Inactive, None),
+            (Active, Sample(true), Active, None),
+            (Active, Sample(false), BecomingInactive { samples: 1 }, None),
+            (Active, ProbeError, Active, None),
+            (
+                BecomingInactive { samples: 1 },
+                Sample(false),
+                Inactive,
+                Some(false),
+            ),
+            (BecomingInactive { samples: 1 }, Sample(true), Active, None),
+            (BecomingInactive { samples: 1 }, ProbeError, Active, None),
+        ];
+        for (phase, event, expected_phase, expected) in cases {
+            let mut debouncer = debouncer_at(phase);
+            assert_eq!(debouncer.step(event), expected, "{phase:?} {event:?}");
+            assert_eq!(debouncer.phase, expected_phase, "{phase:?} {event:?}");
+        }
+    }
+
+    #[test]
+    fn one_confirmation_emits_the_first_sample_of_each_kind() {
+        let mut debouncer = CameraDebouncer::new(1, 1);
+        assert_eq!(debouncer.observe(true), Some(true));
+        assert_eq!(debouncer.observe(false), Some(false));
         assert_eq!(debouncer.observe(true), Some(true));
     }
 }
