@@ -3280,6 +3280,38 @@ fn preaccelerated_at_double_sensitivity() -> MotionTuning {
     }
 }
 
+/// A tick the cooldown scales to nothing (an opposing tick taken at the very
+/// instant of the departed direction's last one) animates nothing: it must
+/// not leave a pulse behind that keeps the source, and the output, open.
+#[test]
+fn a_tick_cooled_to_nothing_starts_no_motion() {
+    let base = Instant::now();
+    let mut engine = ScrollEngine::default();
+    let mut frames = Vec::new();
+    engine.impulse(
+        source(),
+        wheel(0.0, -5.0),
+        base,
+        preaccelerated(),
+        &mut |frame| {
+            frames.push(frame);
+        },
+    );
+    // Under a longer duration it would get a pulse of its own.
+    let gliding = MotionTuning {
+        duration: Duration::from_millis(1000),
+        ..preaccelerated()
+    };
+    engine.impulse(source(), wheel(0.0, 0.25), base, gliding, &mut |frame| {
+        frames.push(frame);
+    });
+    engine.advance_due(base + Duration::from_millis(150), &mut |frame| {
+        frames.push(frame);
+    });
+    assert_delta(cumulative(&frames), wheel(0.0, -5.0));
+    assert!(engine.active.is_empty(), "only the first tick's pulse ran");
+}
+
 /// A flip commits at the same distance in the wheel's own lines whatever the
 /// sensitivity. The cooldown sees each tick with its sensitivity divided
 /// back out, which can leave a run of exactly the commit distance a float
