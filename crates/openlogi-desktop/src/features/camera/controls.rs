@@ -492,6 +492,21 @@ impl CameraControlsPanel {
         self.autos.iter().find(|a| a.toggle == toggle).map(|a| a.on)
     }
 
+    /// Whether `control` is pan or tilt while zoom sits at its minimum. On a
+    /// digital pan/tilt camera (StreamCam) the crop window then fills the
+    /// sensor: the camera stores the value, but the picture does not move
+    /// until zoom goes up.
+    // shortcut: assumes digital pan/tilt, so a motorised PTZ camera (PTZ Pro,
+    // Rally) is locked at minimum zoom too; tell them apart if one is reported.
+    fn pan_tilt_locked(&self, control: CameraControl, cx: &App) -> bool {
+        matches!(control, CameraControl::Pan | CameraControl::Tilt)
+            && self
+                .sliders
+                .iter()
+                .find(|s| s.control == CameraControl::Zoom)
+                .is_some_and(|zoom| zoom.value(cx) <= zoom.range.min.min(zoom.range.max))
+    }
+
     /// Flip one auto mode. Turning auto off re-asserts the slider's value so
     /// the hardware ends where the UI shows, in the same device-open.
     fn toggle_auto(&mut self, ix: usize, cx: &mut Context<Self>) {

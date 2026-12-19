@@ -227,7 +227,8 @@ fn control_row(
     }
     let value = slider.value(cx);
     let auto_on = panel.auto_state_for(slider.control);
-    let dimmed = auto_on == Some(true);
+    let locked = panel.pan_tilt_locked(slider.control, cx);
+    let dimmed = auto_on == Some(true) || locked;
 
     // Auto qualifies the control's name, so it rides the label rather than
     // taking a lane that would strand every value from its slider.
@@ -281,9 +282,14 @@ fn control_row(
                 // keeps it clear of the lanes on either side.
                 .px_2()
                 // Dimmed while auto owns the value, but still draggable —
-                // grabbing the slider takes the control over to manual.
+                // grabbing the slider takes the control over to manual. A
+                // locked pan/tilt is dimmed and inert until zoom goes up.
                 .when(dimmed, |s| s.opacity(0.55))
-                .child(Slider::new(slider.slider.slider()).horizontal()),
+                .child(
+                    Slider::new(slider.slider.slider())
+                        .horizontal()
+                        .disabled(locked),
+                ),
         );
 
     let value_button = BaseButton::new(("camera-control-value", ix))
@@ -293,6 +299,7 @@ fn control_row(
         .rounded_md()
         .text_body()
         .when(dimmed, |s| s.opacity(0.55))
+        .disabled(locked)
         .text_color(pal.text_muted)
         .pressable_fill(false, pal)
         .focus_visible(move |s| s.focus_ring(pal))

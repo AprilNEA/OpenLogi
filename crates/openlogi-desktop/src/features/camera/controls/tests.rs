@@ -310,6 +310,43 @@ fn a_failed_write_rebuilds_from_a_fresh_background_read(cx: &mut TestAppContext)
     assert_eq!(shown(&view, cx)[2], ("ExposureAuto".into(), 0));
 }
 
+/// Pan and tilt move a digital crop window, which fills the sensor at the
+/// minimum zoom: there they are locked, and zooming in frees them.
+#[gpui::test]
+fn pan_and_tilt_are_locked_while_zoom_is_at_its_minimum(cx: &mut TestAppContext) {
+    let uvc = Arc::new(FakeUvc::default());
+    uvc.queue(CameraState {
+        controls: vec![
+            (CameraControl::Zoom, range(100, 400, 100)),
+            (CameraControl::Pan, range(-36000, 36000, 0)),
+            (CameraControl::Tilt, range(-36000, 36000, 0)),
+            (CameraControl::Focus, range(0, 255, 0)),
+        ],
+        autos: vec![],
+    });
+    let (view, cx) = panel(cx, uvc);
+    draw(&view, cx);
+    cx.run_until_parked();
+
+    let locked = |view: &Entity<CameraControlsPanel>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |panel, cx| {
+            [
+                CameraControl::Zoom,
+                CameraControl::Pan,
+                CameraControl::Tilt,
+                CameraControl::Focus,
+            ]
+            .map(|control| panel.pan_tilt_locked(control, cx))
+        })
+    };
+    assert_eq!(locked(&view, cx), [false, true, true, false]);
+
+    cx.update(|window, cx| {
+        view.update(cx, |panel, cx| panel.sliders[0].seat(200, window, cx));
+    });
+    assert_eq!(locked(&view, cx), [false; 4]);
+}
+
 #[test]
 fn a_canceled_load_does_not_write_its_saved_settings() {
     use std::sync::atomic::AtomicBool;
