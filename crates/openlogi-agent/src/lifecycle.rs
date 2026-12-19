@@ -20,13 +20,16 @@
 
 #[cfg(target_os = "macos")]
 pub(crate) mod armed_session;
+mod hook_retry;
 mod transition;
 
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
 use std::time::Duration;
+use std::time::Instant;
 
 use futures::StreamExt as _;
+use hook_retry::HookRetry;
 use openlogi_agent_core::action_ring::ActionRingRelease;
 use openlogi_agent_core::backlight_overlay::BacklightOverlayManager;
 use openlogi_agent_core::event_monitor::EventMonitor;
@@ -269,6 +272,7 @@ impl Wanted {
                 shutdown_requests,
                 hidpp_watchers: WatcherFleet::Inactive,
                 hook: None,
+                hook_retry: HookRetry::default(),
                 capture_mouse_events,
                 held_pointer: None,
                 virtual_keyboard,
@@ -299,6 +303,8 @@ struct Running {
     /// The OS hook, installed once Accessibility is granted and dropped on
     /// revoke (dropping the handle stops its thread).
     hook: Option<Hook>,
+    /// When to reinstall a hook that stopped on its own.
+    hook_retry: HookRetry,
     capture_mouse_events: bool,
     /// The pointer context held back while the ring was showing, applied when
     /// it closes. The watcher publishes only transitions, so a pointer that
@@ -396,12 +402,27 @@ impl Armed {
 
 impl Running {
     /// Retire a terminal hook worker and publish that input capture is no
-    /// longer installed. The native callbacks have already been cleared, so
-    /// the interval before this check remains pass-through rather than
-    /// suppressing input without a consumer.
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    /// longer installed. The native callbacks have already been cleared — on
+    /// macOS the tap thread disables its tap before it exits — so the interval
+    /// before this check remains pass-through rather than suppressing input
+    /// without a consumer. Publishing the loss hands scroll inversion back to
+    /// the wheels' firmware.
+    ///
+    /// A lost hook is installed again once [`HookRetry`] says it is due, so
+    /// remapping and software scroll inversion come back without a restart.
     async fn apply_hook_health(&mut self) {
+        let now = Instant::now();
         let Some(hook) = self.hook.as_ref() else {
+            if self.hook_retry.take_due(now) {
+                info!("reinstalling the input hook that stopped");
+                self.hook = self.start_hook();
+                if self.hook.is_some() {
+                    self.hook_retry.installed(now);
+                    self.publish_hook().await;
+                } else {
+                    self.hook_retry.lost(now);
+                }
+            }
             return;
         };
         if hook.is_running() {
@@ -409,6 +430,7 @@ impl Running {
         }
         warn!("input hook stopped — marking input capture unavailable");
         self.stop_hook();
+        self.hook_retry.lost(now);
         self.publish_hook().await;
     }
 
@@ -420,11 +442,11 @@ impl Running {
         }
         self.hook = self.start_hook();
         if self.hook.is_some() {
+            self.hook_retry.installed(Instant::now());
             self.publish_hook().await;
         }
     }
 
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
     async fn publish_hook(&self) {
         let installed = self.hook.is_some();
         self.orchestrator
@@ -445,7 +467,6 @@ impl Running {
 
         // Inventory and foreground-app samples make this a health
         // reconciliation without another timer in the control-plane loop.
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
         self.apply_hook_health().await;
 
         match event {
@@ -663,9 +684,13 @@ impl Running {
     async fn apply_accessibility(&mut self, granted: bool) {
         if !granted {
             self.stop_hook();
+            self.hook_retry.cancel();
         }
         if granted && self.hook.is_none() {
             self.hook = self.start_hook();
+            if self.hook.is_some() {
+                self.hook_retry.installed(Instant::now());
+            }
         }
         self.orchestrator
             .lock()

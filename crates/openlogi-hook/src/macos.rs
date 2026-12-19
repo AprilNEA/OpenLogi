@@ -166,6 +166,13 @@ impl HookBackend for Backend {
         }
     }
 
+    /// The tap thread exits on its own when it gives the tap up — the grant
+    /// was revoked, or the OS kept disabling the tap — and the tap goes with
+    /// it, so a finished thread is a hook that no longer captures anything.
+    fn is_running(inner: &HookInner) -> bool {
+        !inner.thread.is_finished()
+    }
+
     /// Check whether this process can still install the hook's event tap.
     ///
     /// `AXIsProcessTrusted()` alone is not that answer: it keeps returning `true`
