@@ -288,10 +288,13 @@ Common device fields are:
   balance
 - standalone `light`: the agent writes it when the light connects, when a save
   changes it, and, with `auto_camera` on, when camera use starts or stops.
-  Saving another setting leaves a change made with the light's own buttons in
-  place. On a light the agent reaches over HID++ `0x1990`, a change made with
-  its buttons or by another program also replaces the saved value while the
-  agent runs, so a reconnect writes the new value back, as in Logi Options+.
+  Camera use is observed on macOS and on Linux outside Flatpak; the Flatpak
+  sandbox hides other applications' camera clients, so the setting stays inert
+  there, as it does on other platforms. Saving another setting leaves
+  a change made with the light's own buttons in place. On a light the agent
+  reaches over HID++ `0x1990`, a change made with its buttons or by another
+  program also replaces the saved value while the agent runs, so a reconnect
+  writes the new value back, as in Logi Options+.
   The agent publishes the change to clients and keeps it until a save or a
   write from OpenLogi sets that control; a write that fails leaves it, unless
   a reload during the write replaced it. The desktop app saves the change

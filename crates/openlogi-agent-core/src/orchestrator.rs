@@ -705,7 +705,10 @@ pub struct Orchestrator {
     /// and a DPI action the mouse, without a firmware broadcast, so clients
     /// need this move to read again.
     settings_epochs: Vec<(DeviceRoute, u64)>,
-    /// Last successful aggregate camera-use sample. `None` means the macOS
+    /// Whether this host can observe camera use, so `auto_camera` is a live
+    /// policy. When false, camera-linked lights stay manual.
+    camera_automation_available: bool,
+    /// Last successful aggregate camera-use sample. `None` means the camera
     /// watcher has not produced its first usable observation yet.
     camera_active: Option<bool>,
     /// Transient manual power choices for camera-linked lights. A camera-use
@@ -871,6 +874,14 @@ impl Orchestrator {
         Self::with_hardware(config, observable, HardwareContext::production())
     }
 
+    /// Set whether this host can observe camera use. When false, `auto_camera`
+    /// stays inert and camera-linked lights keep manual power.
+    #[must_use]
+    pub fn with_camera_automation(mut self, available: bool) -> Self {
+        self.camera_automation_available = available;
+        self
+    }
+
     /// Build with an explicit hardware context. This is the injection boundary
     /// for replay and alternate backends; every backend-dependent shared handle
     /// is derived from `hardware`.
@@ -888,6 +899,7 @@ impl Orchestrator {
         let (watched_lights_tx, watched_lights) = watch::channel(Arc::new(Vec::new()));
         openlogi_inject::set_desktop_switch(desktop_switch(&config.app_settings));
         let receiver_access = ReceiverAccess::default();
+        let camera_automation_available = true;
         let flow = FlowController::new(
             &config.flow,
             Arc::clone(&observable),
@@ -949,6 +961,7 @@ impl Orchestrator {
             reapply_followup: BTreeMap::new(),
             disabled_keys_recovery: BTreeMap::new(),
             settings_epochs: Vec::new(),
+            camera_automation_available,
             camera_active: None,
             manual_light_overrides: BTreeMap::new(),
             light_states: BTreeMap::new(),
@@ -2075,7 +2088,7 @@ impl Orchestrator {
     /// light. Only effective power is transient; persisted manual power and
     /// the remaining light settings are unchanged.
     pub fn set_camera_active(&mut self, active: bool) {
-        if self.camera_active == Some(active) {
+        if !self.camera_automation_available || self.camera_active == Some(active) {
             return;
         }
         let previous = self.camera_active;
@@ -2113,7 +2126,7 @@ impl Orchestrator {
         if let Some(changed) = self.lights_changed_on_light.get(key) {
             light.apply_changes_on_light(*changed);
         }
-        if light.auto_camera {
+        if self.camera_automation_available && light.auto_camera {
             if let Some(override_enabled) = self.manual_light_overrides.get(key) {
                 light.enabled = *override_enabled;
             } else if let Some(active) = self.camera_active {
@@ -2129,6 +2142,9 @@ impl Orchestrator {
     /// acceptance condition. A reload retains it only while the new config is
     /// camera-linked.
     pub fn set_manual_light_power(&mut self, route: &DeviceRoute, enabled: bool) -> bool {
+        if !self.camera_automation_available {
+            return false;
+        }
         let Some(device) = self.devices.iter().find(|device| {
             device.route.as_ref() == Some(route) && device.light_capabilities.is_some()
         }) else {
@@ -2426,9 +2442,11 @@ impl Orchestrator {
             .manual_light_overrides
             .keys()
             .filter(|key| {
-                self.config
-                    .light(key)
-                    .is_some_and(|light| light.auto_camera)
+                self.camera_automation_available
+                    && self
+                        .config
+                        .light(key)
+                        .is_some_and(|light| light.auto_camera)
             })
             .cloned()
             .collect();

@@ -58,10 +58,10 @@ pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
     let observable = Arc::new(ObservableState::new(env!("CARGO_PKG_VERSION").to_string()));
     #[cfg(target_os = "macos")]
     seed_permission_facts(&observable);
-    let orchestrator = Arc::new(Mutex::new(Orchestrator::new(
-        config,
-        Arc::clone(&observable),
-    )));
+    let orchestrator = Arc::new(Mutex::new(
+        Orchestrator::new(config, Arc::clone(&observable))
+            .with_camera_automation(openlogi_permissions::camera_use_observable()),
+    ));
     let shared = orchestrator.lock().await.shared();
     let inputs = InputServices::start(&shared)?;
     let backlight_overlay = BacklightOverlayManager::default();
@@ -326,7 +326,11 @@ pub(crate) fn spawn_state_watchers(
             WatcherEvent::Inventory,
         ),
         tagged(
-            watchers::camera::spawn(Duration::from_secs(1)),
+            if openlogi_permissions::camera_use_observable() {
+                watchers::camera::spawn(Duration::from_secs(1))
+            } else {
+                watchers::camera::inert()
+            },
             Watcher::Camera,
             WatcherEvent::Camera,
         ),
