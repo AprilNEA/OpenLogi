@@ -227,16 +227,16 @@ pub struct AppSettings {
     #[serde(default)]
     pub smooth_scroll: bool,
     /// Distance every wheel tick animates while [`Self::smooth_scroll`] is
-    /// active, as a multiple of the platform's native wheel step: a line
-    /// (≈10 px) on macOS, a whole wheel notch on Windows and Linux. The
-    /// default is per platform. On macOS, synthetic continuous output never
-    /// receives the OS wheel-acceleration curve, so without a step above 1×
-    /// smooth scrolling travels *shorter* than the raw wheel; the hook's
-    /// input already carries that curve, and 4 lands at parity with the
-    /// widely-shipped 90 px commercial step. Windows and Linux emit whole
-    /// notches, so they default to 1: a tick travels as far as it does
-    /// natively, and acceleration adds distance on fast spins. Diverted
-    /// HID++ wheels on macOS receive raw counts and may want a larger value.
+    /// active, as a multiple of the distance the tick reports: lines on
+    /// macOS, whole wheel notches on Windows and Linux. Smoothed output
+    /// leaves in the same unit, so the default of 1 scrolls every tick as
+    /// far as it would without smoothing, and a larger step scrolls that
+    /// many times farther. On macOS the hook's lines already carry the OS
+    /// wheel-acceleration curve; elsewhere, and for a diverted HID++ wheel,
+    /// ticks are raw and [`Self::smooth_scroll_acceleration`] adds distance
+    /// on fast spins. This and the two settings below also shape a main
+    /// wheel smoothed by its device's own Smooth wheel switch, whatever
+    /// [`Self::smooth_scroll`] says, unless momentum scrolling moves it.
     #[serde(default)]
     pub smooth_scroll_step: SmoothScrollStep,
     /// How long one wheel tick's smooth animation runs. Longer durations
@@ -244,11 +244,13 @@ pub struct AppSettings {
     /// own full duration, so this never changes total distance.
     #[serde(default)]
     pub smooth_scroll_duration_ms: SmoothScrollDurationMs,
-    /// Upper bound on the tick-rate acceleration gain applied while
-    /// [`Self::smooth_scroll`] is active: ticks arriving in quick succession
-    /// count for up to this multiple of [`Self::smooth_scroll_step`],
-    /// restoring the fast-spin reach the bypassed OS acceleration curve
-    /// would have provided. `1` disables acceleration entirely.
+    /// Upper bound on the tick-rate acceleration gain of smoothed raw wheel
+    /// input: ticks arriving in quick succession count for up to this
+    /// multiple of [`Self::smooth_scroll_step`], giving a fast spin the
+    /// reach an OS acceleration curve would. It applies to the Windows and
+    /// Linux hooks and to diverted HID++ wheels; the macOS hook's input
+    /// already carries the OS curve and is never accelerated again. `1`
+    /// disables acceleration entirely.
     #[serde(default)]
     pub smooth_scroll_acceleration: SmoothScrollAcceleration,
     /// Distance multiplier for traditional vertical mouse-wheel input.
@@ -513,13 +515,12 @@ fn rounded_sensitivity(value: f32) -> u8 {
 
 const SMOOTH_SCROLL_STEP_MIN: u8 = 1;
 const SMOOTH_SCROLL_STEP_MAX: u8 = 20;
-/// Out-of-the-box step. On macOS a step is one native line (≈10 px) and the
-/// event-tap hook reports wheel distance with the OS acceleration curve
-/// already applied; 4 was measured at parity with the 90 px commercial
-/// reference there. On Windows and Linux a step is a whole native notch
-/// (several lines), so 1 keeps a tick's native distance and leaves the extra
-/// travel on fast spins to acceleration.
-const SMOOTH_SCROLL_STEP_DEFAULT: u8 = if cfg!(target_os = "macos") { 4 } else { 1 };
+/// Out-of-the-box step: a smoothed tick travels as far as it reports. Every
+/// platform emits smoothed ticks in the unit its hook reads them in (lines
+/// on macOS, whole notches on Windows and Linux), so 1 keeps a tick's native
+/// distance and leaves the extra travel on fast spins to the OS curve or to
+/// acceleration.
+const SMOOTH_SCROLL_STEP_DEFAULT: u8 = 1;
 
 /// Per-tick smooth-scroll amplitude in native wheel steps: lines on macOS,
 /// whole notches on Windows and Linux.
@@ -554,9 +555,7 @@ impl SmoothScrollStep {
         Ok(value) => value,
         Err(_) => panic!("valid maximum smooth-scroll step"),
     };
-    /// Out-of-the-box step for this platform: 4 on macOS, whose hook input
-    /// already carries the OS acceleration curve, 1 on Windows and Linux,
-    /// where a step is a whole native notch.
+    /// Out-of-the-box step: a tick's own distance, on every platform.
     pub const DEFAULT: Self = match Self::try_new(SMOOTH_SCROLL_STEP_DEFAULT) {
         Ok(value) => value,
         Err(_) => panic!("valid default smooth-scroll step"),
@@ -690,7 +689,7 @@ impl Default for SmoothScrollAcceleration {
 /// worker as one value so a reload can never tear them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SmoothScrollTuning {
-    /// Per-tick amplitude in native wheel lines.
+    /// Per-tick amplitude in native wheel steps.
     pub step: SmoothScrollStep,
     /// Animation length of one tick.
     pub duration: SmoothScrollDurationMs,
