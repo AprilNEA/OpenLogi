@@ -194,14 +194,18 @@ pub(super) fn translate_key(etype: CGEventType, event: &CGEvent) -> Option<KeyEv
 /// treated as one: its keys pass through unremapped rather than risk a
 /// shortcut OpenLogi typed firing a binding.
 fn from_virtual_keyboard(event: &CGEvent) -> bool {
-    event_sender_id(event).is_some_and(|sender| {
-        sender_device_info(sender).is_none_or(|info| {
-            info.event_device
-                .product_name
-                .as_deref()
-                .is_some_and(openlogi_inject::is_virtual_keyboard_product)
+    // Sender id zero is a physical key macOS 27 cannot attribute, not a
+    // device whose walk is out.
+    event_sender_id(event)
+        .filter(|sender| *sender != 0)
+        .is_some_and(|sender| {
+            sender_device_info(sender).is_none_or(|info| {
+                info.event_device
+                    .product_name
+                    .as_deref()
+                    .is_some_and(openlogi_inject::is_virtual_keyboard_product)
+            })
         })
-    })
 }
 
 /// Convert a `CGEvent` to our [`MouseEvent`] vocabulary. Returns `None`
