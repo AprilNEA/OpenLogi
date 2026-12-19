@@ -43,9 +43,9 @@ pub fn input_device_access() -> PermissionStatus {
 /// What probing the Logitech `/dev/hidraw*` nodes established.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HidrawProbe {
-    /// At least one Logitech hidraw opened read/write.
+    /// At least one Logitech hidraw opened read/write, and none was refused.
     Accessible,
-    /// A Logitech hidraw is present but `open()` was refused.
+    /// At least one Logitech hidraw is present but `open()` was refused.
     Denied,
     /// No Logitech hidraw is connected to probe.
     NonePresent,
@@ -112,32 +112,59 @@ pub(crate) fn probe_uinput_at(node: &Path) -> bool {
         .is_ok()
 }
 
+/// Probe every Logitech `/dev/hidraw*` node and fold the outcomes.
+///
+/// One accessible node is not enough: a USB Litra must not mask a Bluetooth
+/// keyboard whose node has no ACL. The OpenLogi rules grant every Logitech
+/// hidraw, so any refusal is a real access problem. On a multi-seat system a
+/// device on another seat is intentionally inaccessible, which reads as a
+/// denial here as it does for the event probe.
 fn probe_logitech_hidraw() -> HidrawProbe {
-    let mut any_denied = false;
-
     let Ok(entries) = fs::read_dir("/dev") else {
         return HidrawProbe::NonePresent;
     };
-    for entry in entries.filter_map(Result::ok) {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
+    let outcomes = entries.filter_map(Result::ok).filter_map(|entry| {
+        let name = entry.file_name().into_string().ok()?;
         if !name.starts_with("hidraw") || !is_logitech_hidraw(&name) {
-            continue;
+            return None;
         }
-        match fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(Path::new("/dev").join(&name))
-        {
-            Ok(_) => return HidrawProbe::Accessible, // one accessible device is enough
-            Err(e) if matches!(e.kind(), ErrorKind::PermissionDenied) => any_denied = true,
-            Err(_) => {} // device gone or other transient error — skip
+        Some(
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(Path::new("/dev").join(&name))
+                .map(|_| ())
+                .map_err(|error| error.kind()),
+        )
+    });
+    fold_hidraw_access(outcomes)
+}
+
+/// Fold each Logitech hidraw node's open outcome into a [`HidrawProbe`].
+///
+/// A refusal on any node is a denial, even when another node opened: a USB
+/// device must not hide a Bluetooth one whose ACL is missing. Errors other
+/// than `PermissionDenied` (a device unplugged mid-walk) are neither evidence
+/// of access nor of its absence.
+pub(crate) fn fold_hidraw_access(
+    outcomes: impl IntoIterator<Item = Result<(), ErrorKind>>,
+) -> HidrawProbe {
+    let mut accessible = false;
+    let mut denied = false;
+    for outcome in outcomes {
+        match outcome {
+            Ok(()) => accessible = true,
+            Err(ErrorKind::PermissionDenied) => {
+                denied = true;
+                break;
+            }
+            Err(_) => {}
         }
     }
-
-    if any_denied {
+    if denied {
         HidrawProbe::Denied
+    } else if accessible {
+        HidrawProbe::Accessible
     } else {
         HidrawProbe::NonePresent
     }
@@ -151,13 +178,10 @@ fn probe_logitech_hidraw() -> HidrawProbe {
 /// mouse simply never appears and remapping does nothing.
 ///
 /// Only the nodes the hook would actually grab count, and among those one denial
-/// outweighs any number of readable siblings — the opposite of
-/// [`probe_logitech_hidraw`], which stops at the first device it can open.
-///
-/// The asymmetry is the point. HID++ needs some route to the device, so one
-/// reachable hidraw really is enough. The hook needs *each* mouse's own event
-/// node, so stopping at the first readable one would let one mouse mask another
-/// whose node is denied — and which is seen first is only filesystem order.
+/// outweighs any number of readable siblings, as for hidraw. The hook needs
+/// *each* mouse's own event node, so stopping at the first readable one would
+/// let one mouse mask another whose node is denied — and which is seen first is
+/// only filesystem order.
 ///
 /// The capability filter is not optional. A single Logitech device publishes
 /// several event nodes, and the non-pointer ones legitimately have no `uaccess`
