@@ -65,9 +65,12 @@ use crate::watchers::keyboard::{KeyboardSpec, SharedKeyboardSpecs};
 use crate::watchers::light::{WatchedLight, WatchedLights};
 use crate::{DpiCycleState, DpiCycles, PointerSpeeds};
 
+mod camera;
 mod devices;
 mod lights;
 mod settings;
+
+use camera::CameraAutomation;
 
 pub use lights::{
     ConfigSource, LightWriteClaim, TakenLightChange, write_light, write_manual_light_power,
@@ -705,15 +708,10 @@ pub struct Orchestrator {
     /// and a DPI action the mouse, without a firmware broadcast, so clients
     /// need this move to read again.
     settings_epochs: Vec<(DeviceRoute, u64)>,
-    /// Whether this host can observe camera use, so `auto_camera` is a live
-    /// policy. When false, camera-linked lights stay manual.
-    camera_automation_available: bool,
-    /// Last successful aggregate camera-use sample. `None` means the camera
-    /// watcher has not produced its first usable observation yet.
-    camera_active: Option<bool>,
-    /// Transient manual power choices for camera-linked lights. A camera-use
-    /// transition clears them; they are never written to the config.
-    manual_light_overrides: BTreeMap<String, bool>,
+    /// Whether this host can observe camera use, the last sample, and the
+    /// transient manual power choices for camera-linked lights. A camera-use
+    /// transition clears the choices; they are never written to the config.
+    camera_automation: CameraAutomation,
     /// What each light reached over HID++ last read back, by config key,
     /// with the route it was read on.
     light_states: BTreeMap<String, (DeviceRoute, LightState)>,
@@ -878,7 +876,11 @@ impl Orchestrator {
     /// stays inert and camera-linked lights keep manual power.
     #[must_use]
     pub fn with_camera_automation(mut self, available: bool) -> Self {
-        self.camera_automation_available = available;
+        if !available {
+            self.camera_automation = CameraAutomation::unavailable();
+        } else if !self.camera_automation.is_available() {
+            self.camera_automation = CameraAutomation::available();
+        }
         self
     }
 
@@ -899,7 +901,6 @@ impl Orchestrator {
         let (watched_lights_tx, watched_lights) = watch::channel(Arc::new(Vec::new()));
         openlogi_inject::set_desktop_switch(desktop_switch(&config.app_settings));
         let receiver_access = ReceiverAccess::default();
-        let camera_automation_available = true;
         let flow = FlowController::new(
             &config.flow,
             Arc::clone(&observable),
@@ -961,9 +962,7 @@ impl Orchestrator {
             reapply_followup: BTreeMap::new(),
             disabled_keys_recovery: BTreeMap::new(),
             settings_epochs: Vec::new(),
-            camera_automation_available,
-            camera_active: None,
-            manual_light_overrides: BTreeMap::new(),
+            camera_automation: CameraAutomation::available(),
             light_states: BTreeMap::new(),
             lights_changed_on_light: BTreeMap::new(),
             light_writes: BTreeMap::new(),
@@ -2088,13 +2087,11 @@ impl Orchestrator {
     /// light. Only effective power is transient; persisted manual power and
     /// the remaining light settings are unchanged.
     pub fn set_camera_active(&mut self, active: bool) {
-        if !self.camera_automation_available || self.camera_active == Some(active) {
+        let previous = self.camera_automation.active();
+        if !self.camera_automation.observe(active) {
             return;
         }
-        let previous = self.camera_active;
-        self.camera_active = Some(active);
         self.observable.set_camera_active(active);
-        self.manual_light_overrides.clear();
         let mut applied = 0;
         for dev in self
             .devices
@@ -2126,10 +2123,10 @@ impl Orchestrator {
         if let Some(changed) = self.lights_changed_on_light.get(key) {
             light.apply_changes_on_light(*changed);
         }
-        if self.camera_automation_available && light.auto_camera {
-            if let Some(override_enabled) = self.manual_light_overrides.get(key) {
-                light.enabled = *override_enabled;
-            } else if let Some(active) = self.camera_active {
+        if light.auto_camera {
+            if let Some(override_enabled) = self.camera_automation.override_for(key) {
+                light.enabled = override_enabled;
+            } else if let Some(active) = self.camera_automation.active() {
                 light.enabled = active;
             }
         }
@@ -2142,17 +2139,13 @@ impl Orchestrator {
     /// acceptance condition. A reload retains it only while the new config is
     /// camera-linked.
     pub fn set_manual_light_power(&mut self, route: &DeviceRoute, enabled: bool) -> bool {
-        if !self.camera_automation_available {
-            return false;
-        }
         let Some(device) = self.devices.iter().find(|device| {
             device.route.as_ref() == Some(route) && device.light_capabilities.is_some()
         }) else {
             return false;
         };
-        self.manual_light_overrides
-            .insert(device.config_key.clone(), enabled);
-        true
+        self.camera_automation
+            .set_manual_power(device.config_key.clone(), enabled)
     }
 
     /// Push the saved native wheel resolution/inversion to every currently online
@@ -2438,20 +2431,9 @@ impl Orchestrator {
         openlogi_inject::set_desktop_switch(desktop_switch(&self.config.app_settings));
         self.observable
             .set_launch_at_login(self.config.app_settings.launch_at_login);
-        let retained_overrides: HashSet<String> = self
-            .manual_light_overrides
-            .keys()
-            .filter(|key| {
-                self.camera_automation_available
-                    && self
-                        .config
-                        .light(key)
-                        .is_some_and(|light| light.auto_camera)
-            })
-            .cloned()
-            .collect();
-        self.manual_light_overrides
-            .retain(|key, _| retained_overrides.contains(key));
+        let config = &self.config;
+        self.camera_automation
+            .retain_overrides(|key| config.light(key).is_some_and(|light| light.auto_camera));
         self.current = pick_current(&self.devices, self.config.selected_device());
         self.rebuild();
         self.apply_native_wheel_modes();

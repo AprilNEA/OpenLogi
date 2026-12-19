@@ -223,7 +223,7 @@ impl<R: ConfigReload> DeviceSettings<R> {
     /// Whether the light at `route` turns on and off with the camera.
     async fn camera_linked(&self, route: &DeviceRoute) -> bool {
         let orchestrator = self.orchestrator.lock().await;
-        orchestrator.camera_automation_available
+        orchestrator.camera_automation.is_available()
             && orchestrator
                 .devices
                 .iter()
