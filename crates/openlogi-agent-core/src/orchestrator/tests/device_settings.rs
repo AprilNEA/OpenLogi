@@ -1878,3 +1878,87 @@ fn a_device_returned_on_a_new_node_reapplies_though_never_seen_offline() {
     orch.refresh_inventory(&online, &[], false);
     assert_ne!(panel_generation(&orch), first, "its own return re-applies");
 }
+
+/// A Bolt receiver inventory with an online mouse per `(slot, unit id)`,
+/// each with the `0x2121` invert bit.
+fn receiver_mice(mice: &[(u8, [u8; 4])]) -> DeviceInventory {
+    let mut inventory = direct_inventory(None, [0; 4]);
+    inventory.receiver.product_id = 0xc548;
+    inventory.receiver.unique_id = Some("AA00".into());
+    let template = inventory.paired.remove(0);
+    for &(slot, unit_id) in mice {
+        let mut mouse = template.clone();
+        mouse.slot = slot;
+        if let Some(model) = mouse.model_info.as_mut() {
+            model.unit_id = unit_id;
+        }
+        mouse.capabilities = Some(Capabilities {
+            scroll_inversion: true,
+            ..Capabilities::presumed_from_kind(DeviceKind::Mouse)
+        });
+        inventory.paired.push(mouse);
+    }
+    inventory
+}
+
+/// The wheel modes `orch` wrote to the mouse under `key`, in order.
+fn wheel_writes_to(orch: &Orchestrator, key: &str) -> Vec<WheelModeChange> {
+    orch.wheel_writes
+        .lock()
+        .expect("wheel writes")
+        .iter()
+        .filter(|(written, _)| written == key)
+        .map(|(_, change)| *change)
+        .collect()
+}
+
+/// A mouse first seen on a receiver gets the firmware bit its receiver's new
+/// vote calls for, never one computed from the inventory it replaces; and
+/// when more mice turn that receiver's vote, the mouse already online is
+/// rewritten too, though it did not reconnect.
+#[test]
+fn inventory_vote_change_updates_existing_wheel_bits() {
+    if !openlogi_hook::SOFTWARE_SCROLL_INVERSION {
+        return;
+    }
+    let receiver = (0x046d, 0xc548);
+    let (a, b, c) = ((1, [1; 4]), (2, [2; 4]), (3, [3; 4]));
+    let key_of = |slot: u8| {
+        let mut probe = orchestrator(Config::default());
+        probe.refresh_inventory(&[receiver_mice(&[a, b, c])], &[], false);
+        probe
+            .devices
+            .iter()
+            .find(|dev| dev.slot == slot)
+            .expect("mouse in the probe inventory")
+            .config_key
+            .clone()
+    };
+    let inverted = key_of(1);
+    let mut config = Config::default();
+    config.set_invert_scroll(&inverted, true);
+    let mut orch = orchestrator(config);
+    orch.set_os_mouse_hook_available(true);
+
+    orch.refresh_inventory(&[receiver_mice(&[a])], &[], false);
+    assert!(
+        publishes(&orch, receiver),
+        "the one mouse wants it reversed"
+    );
+    let first = wheel_writes_to(&orch, &inverted);
+    assert!(!first.is_empty(), "the first sighting writes the wheel");
+    assert!(
+        first
+            .iter()
+            .all(|change| *change == WheelModeChange::Inversion(false)),
+        "never the bit the old inventory called for: {first:?}"
+    );
+
+    orch.refresh_inventory(&[receiver_mice(&[a, b, c])], &[], false);
+    assert!(!publishes(&orch, receiver), "two mice now decline it");
+    assert_eq!(
+        wheel_writes_to(&orch, &inverted).last(),
+        Some(&WheelModeChange::Inversion(true)),
+        "the mouse already online takes over its own inversion"
+    );
+}
