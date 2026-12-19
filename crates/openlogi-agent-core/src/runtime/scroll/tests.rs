@@ -2679,20 +2679,26 @@ fn a_tick_merged_past_the_pulse_cap_keeps_its_own_duration() {
     let mut engine = ScrollEngine::default();
     let mut frames = Vec::new();
     let long_glide = tuning(1.0, 1000, 1.0);
-    // Fill the source to the cap with a steady stream, let it glide for a
-    // while, then land one more tick. It merges into the newest pulse, which
-    // by now is well into its animation.
-    for millis in (0..=512).step_by(8) {
+    // Fill the source to the cap, let it glide for a while, then land one
+    // more tick. Only ticks of differing durations can fill it: each gets a
+    // pulse of its own instead of merging within the frame window. The extra
+    // tick merges into the newest pulse, which by now is well into its
+    // animation.
+    let ticks = u64::try_from(MAX_PULSES).expect("the cap fits in u64");
+    for index in 0..ticks {
         engine.impulse(
             source(),
             wheel(0.0, 0.1),
-            base + Duration::from_millis(millis),
-            long_glide,
+            base + Duration::from_millis(index),
+            tuning(1.0, 1000 - index % 2, 1.0),
             &mut |frame| frames.push(frame),
         );
     }
     let motion = engine.active.get(&source()).expect("source is live");
     assert_eq!(pulse_count(motion), MAX_PULSES);
+    engine.advance_due(base + Duration::from_millis(900), &mut |frame| {
+        frames.push(frame);
+    });
     let before = cumulative(&frames);
     engine.impulse(
         source(),
@@ -2704,19 +2710,66 @@ fn a_tick_merged_past_the_pulse_cap_keeps_its_own_duration() {
     let motion = engine.active.get(&source()).expect("source is live");
     // The merged tick starts from rest at its own arrival and animates for
     // its own full duration instead of finishing at the older pulse's
-    // deadline (1512 ms).
+    // deadline (1126 ms).
     assert_eq!(pulse_count(motion), MAX_PULSES);
     assert_eq!(motion.ends_at(), Some(base + Duration::from_millis(1900)));
-    // Nothing of the new tick's 10 lines was emitted at its own timestamp —
-    // only the glide the older pulses had accumulated since 512 ms.
+    // Nothing of the new tick's 10 lines is emitted at its own timestamp.
     let at_arrival = cumulative(&frames).minus(before);
-    assert!(at_arrival.y < 10.0 * 0.5, "{} jumped ahead", at_arrival.y);
+    assert!(at_arrival.y.abs() < 1e-9, "{} jumped ahead", at_arrival.y);
 
     engine.advance_due(base + Duration::from_millis(2000), &mut |frame| {
         frames.push(frame);
     });
-    assert_delta(cumulative(&frames), wheel(0.0, 65.0 * 0.1 + 10.0));
+    assert_delta(cumulative(&frames), wheel(0.0, 128.0 * 0.1 + 10.0));
     assert!(engine.active.is_empty());
+}
+
+/// A wheel reporting faster than the frame cadence, under the longest
+/// duration, never fills the pulse cap, so its steady input scrolls at a
+/// steady speed: once the first pulses have run out, every stretch of input
+/// scrolls exactly its own distance.
+#[test]
+fn steady_input_under_the_longest_duration_scrolls_steadily() {
+    let longest = u64::from(u16::from(
+        openlogi_core::config::SmoothScrollDurationMs::MAX,
+    ));
+    let frame = u64::try_from(FRAME_PERIOD.as_millis()).expect("a frame is milliseconds");
+    for spacing in [1, 3, frame] {
+        // Ticks inside a frame of a pulse's first tick merge into it, so the
+        // stream starts a pulse every `stretch` and repeats with that period.
+        let ticks_per_stretch = frame.div_ceil(spacing);
+        let stretch = ticks_per_stretch * spacing;
+        let base = Instant::now();
+        let mut engine = ScrollEngine::default();
+        let mut most_pulses = 0;
+        let mut scrolled = 0.0;
+        for index in 0..3 * longest / spacing {
+            let millis = index * spacing;
+            engine.impulse(
+                source(),
+                wheel(0.0, 1.0),
+                base + Duration::from_millis(millis),
+                tuning(1.0, longest, 1.0),
+                &mut |frame| scrolled += frame.delta.y,
+            );
+            most_pulses = most_pulses.max(engine.active.values().map(pulse_count).sum());
+            if (millis + spacing) % stretch == 0 {
+                if millis > longest + 2 * stretch {
+                    #[expect(clippy::cast_precision_loss, reason = "a handful of ticks")]
+                    let expected = ticks_per_stretch as f64;
+                    assert!(
+                        (scrolled - expected).abs() < 1e-6,
+                        "{scrolled} lines for {expected} ticks, {spacing} ms apart, at {millis} ms"
+                    );
+                }
+                scrolled = 0.0;
+            }
+        }
+        assert!(
+            most_pulses < MAX_PULSES,
+            "{most_pulses} pulses at {spacing} ms spacing reach the cap"
+        );
+    }
 }
 
 #[test]

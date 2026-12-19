@@ -77,10 +77,17 @@ const ACCEL_RATE_MS: f64 = 30.0;
 const ACCEL_WINDOW_MAX_TICKS: usize = 128;
 /// Ratio of the pulse curve's viscous tail to its damped-force head.
 const PULSE_TAIL_RATIO: f64 = 3.0;
-/// Upper bound on in-flight pulses per source; free-spin bursts merge into
-/// the newest pulse past this (see [`ActiveMotion::add_tick`]), keeping frame
-/// evaluation O(1)-ish.
-const MAX_PULSES: usize = 64;
+/// Upper bound on in-flight pulses per source, which keeps frame evaluation
+/// bounded. Wheel input never reaches it: a steady stream starts one pulse
+/// per frame (ticks inside the frame window merge, see
+/// [`ActiveMotion::add_tick`]) and a merge restarts a pulse at most one frame
+/// after it began, so even the longest duration (1000 ms) holds at most 127
+/// at once. Only a run of live duration changes, each giving its tick a pulse
+/// of its own, gets here, and ticks then merge into the newest pulse. The
+/// bound must stay above that count: merging while older pulses are still
+/// gliding restarts the newest pulse at the slow head of its curve again and
+/// again, and steady input then scrolls in surges.
+const MAX_PULSES: usize = 128;
 
 /// Normalized two-phase pulse: a damped-force head (`u − 1 + e^(−u)`) blending
 /// C¹-continuously into an exponential viscous tail at one part head to
