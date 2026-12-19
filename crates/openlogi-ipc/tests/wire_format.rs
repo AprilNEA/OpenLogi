@@ -529,6 +529,17 @@ fn easy_switch_channel_icons() {
     assert_wire(&ActionRingIcon::Channel3, "38");
 }
 
+/// The call-control icons are unit variants appended after `Channel3`, so
+/// every earlier index is unchanged.
+#[test]
+fn call_control_icons() {
+    assert_wire(&ActionRingIcon::Microphone, "39");
+    assert_wire(&ActionRingIcon::MicrophoneOff, "3a");
+    assert_wire(&ActionRingIcon::VideoCamera, "3b");
+    assert_wire(&ActionRingIcon::VideoCameraOff, "3c");
+    assert_wire(&ActionRingIcon::EndCall, "3d");
+}
+
 /// The agent identity is frozen: a helper from any build has to be able to
 /// decode it, so both halves stay plain `u64`s and this golden never changes.
 #[test]

@@ -194,6 +194,9 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
+///      `ActionRingIcon::{Microphone, MicrophoneOff, VideoCamera,
+///      VideoCameraOff, EndCall}` appended after those — call-control glyphs
+///      for ring slots.
 pub const PROTOCOL_VERSION: u32 = 46;
 
 /// Environment variable through which the agent hands a supervised helper the
