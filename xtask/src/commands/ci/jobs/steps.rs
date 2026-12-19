@@ -151,9 +151,25 @@ pub(super) fn plan(job: Job, sh: &Shell, host: Host) -> Result<Plan> {
         Job::Clippy => Ok(clippy(job, host)),
         Job::Msrv => msrv(job, sh, host),
         Job::Rustdoc => Ok(rustdoc(job)),
-        Job::TestsLinux | Job::TestsWindows => Ok(Plan::run(
+        Job::TestsWindows => Ok(Plan::run(
             job,
             [Step::new("cargo").args(["test", "--workspace", "--exclude", "openlogi-desktop"])],
+        )),
+        Job::TestsLinux => Ok(Plan::run(
+            job,
+            [
+                Step::new("cargo").args(["test", "--workspace", "--exclude", "openlogi-desktop"]),
+                // `vendor/` is excluded from the workspace, so the vendored
+                // crate's regression tests are not reached by the command above.
+                Step::new("cargo").args([
+                    "test",
+                    "--locked",
+                    "-p",
+                    "gpui-pre-linux",
+                    "--lib",
+                    "viewport_destination",
+                ]),
+            ],
         )),
         Job::TestsMacos => Ok(tests_macos(job)),
         Job::CargoDeny => Ok(cargo_deny(job)),

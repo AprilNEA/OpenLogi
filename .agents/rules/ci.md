@@ -154,7 +154,7 @@ warning that host clippy `-D warnings` does not surface still fails CI.
 | `clippy` | `cargo clippy --workspace --all-targets -- -D warnings` | **Linux** is the CI job. Host clippy on macOS/Windows compiles a different `cfg` |
 | `MSRV (cargo check, <os>)` | `RUSTUP_TOOLCHAIN=<rust-version> cargo check --workspace --all-targets` | macOS and Linux. `<rust-version>` is `rust-version` in the root `Cargo.toml` |
 | `rustdoc (non-GUI crates)` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --exclude openlogi-ui --exclude openlogi-desktop --exclude openlogi-overlay --exclude openlogi-agent` | any |
-| `tests (linux)` | `cargo test --workspace --exclude openlogi-desktop` | Linux |
+| `tests (linux)` | `cargo test --workspace --exclude openlogi-desktop`, then `cargo test --locked -p gpui-pre-linux --lib viewport_destination` (the vendored crate is outside the workspace) | Linux |
 | `tests (macos, <arch>)` | `cargo test --workspace --all-targets`; the x86_64 leg adds `--target x86_64-apple-darwin` | macOS. CI runs both legs on Apple Silicon, x86_64 under Rosetta 2, so an Apple Silicon Mac can run either; `cargo xtask ci` runs only the host arch |
 | `tests (windows)` | `cargo test --workspace --exclude openlogi-desktop` | **Windows** only — the one place the `cfg(windows)` tests execute; nothing reproduces it elsewhere |
 | `cargo-deny` | `cargo deny --config .cargo/deny.toml --all-features --manifest-path crates/openlogi/Cargo.toml check` | any (needs `cargo-deny`; `nix run nixpkgs#cargo-deny -- …` also works) |
