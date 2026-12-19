@@ -14,6 +14,8 @@ use crate::{DeviceRoute, NodeId, NodeInfo};
 pub(super) const DIRECT_CHANNEL: &str = "scenario-direct";
 pub(super) const BOLT_CHANNEL: &str = "scenario-bolt";
 pub(super) const BOLT_UID: &str = "A1B2C3D4E5F60708";
+/// The wireless product id every scenario Bolt slot pairs and connects with.
+const BOLT_SLOT_WPID: u16 = 0xb35b;
 
 pub(super) struct DirectFixture {
     pub(super) node_id: NodeId,
@@ -320,7 +322,7 @@ pub(super) fn bolt_fixture(tag: &str, slots: &[BoltSlot], pass_count: usize) -> 
                 .map(|spec| PairedDevice {
                     slot: spec.slot,
                     codename: Some(slot_name(spec.slot)),
-                    wpid: None,
+                    wpid: Some(BOLT_SLOT_WPID),
                     kind: DeviceKind::Mouse,
                     online: spec.online,
                     battery: None,
@@ -424,7 +426,7 @@ fn pairing_response(spec: BoltSlot) -> Vec<u8> {
     response[..4].copy_from_slice(&[0x11, 0xff, 0x83, 0xb5]);
     response[4] = 0x50 + spec.slot;
     response[5] = 0x02 | u8::from(!spec.online) << 6;
-    response[6..8].copy_from_slice(&0xb35b_u16.to_le_bytes());
+    response[6..8].copy_from_slice(&BOLT_SLOT_WPID.to_le_bytes());
     response[8..12].copy_from_slice(&[0, 0, 0, spec.slot]);
     response
 }
@@ -498,7 +500,7 @@ pub(super) fn connection_notification(slot: u8) -> Vec<u8> {
     let mut report = vec![0; 20];
     report[..3].copy_from_slice(&[0x11, slot, 0x41]);
     report[4] = 0x02;
-    report[5..7].copy_from_slice(&0xb35b_u16.to_le_bytes());
+    report[5..7].copy_from_slice(&BOLT_SLOT_WPID.to_le_bytes());
     report
 }
 

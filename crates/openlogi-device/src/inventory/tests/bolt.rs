@@ -629,3 +629,29 @@ fn arrival_wait_shortens_once_all_expected_pairings_have_reported() {
         Duration::from_millis(10)
     );
 }
+
+/// A slot whose arrival event the drain missed still reports its wireless
+/// product id, from the pairing register, as it does its link state and kind.
+/// On Linux that id names the node its input arrives from, so losing it for a
+/// pass would move the mouse's scroll reversal for that pass.
+#[tokio::test]
+async fn a_slot_without_an_arrival_event_reports_the_pairing_registers_wpid() {
+    let info = bolt_receiver_node("wpid-without-arrival");
+    let timeouts = quick_timeouts();
+    let (raw, _handle) = ScriptedRawHidChannel::with_responder(bolt_receiver_with_a_silent_slot);
+    let channel = scripted_channel(raw.presenting_as(BOLT_RECEIVER_PID)).await;
+    let (_, cache) = stale_silent_slot_cache();
+    let pass = PassContext {
+        cache: &cache,
+        departed: &DepartedUnits::default(),
+        now: Instant::now(),
+        subscriptions: None,
+        timeouts: &timeouts,
+    };
+
+    let probe = probe_one(info, channel, pass).await;
+
+    let inventory = probe.inventory.expect("the receiver answered");
+    let device = inventory.paired.first().expect("slot 1 is paired");
+    assert_eq!(device.wpid, Some(0xc09d));
+}
