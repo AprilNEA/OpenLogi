@@ -1549,6 +1549,12 @@ impl ScrollEngine {
             let update = completed.advance(at);
             self.emit_update(update, pixels, emit);
         }
+        // A tick the cooldown scaled to nothing has nothing to animate, and
+        // must not start a motion, or stretch one, that holds the output
+        // open.
+        if impulse.is_zero() {
+            return;
+        }
 
         let update = match self.active.entry(source) {
             Entry::Occupied(mut entry) => {
