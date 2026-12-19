@@ -6,10 +6,29 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use openlogi_core::hid::{HidppOperation, WriteError};
 use openlogi_hid::reprog_controls::BACK_CIDS;
 use openlogi_hid::session::gesture::MainWheelDivert;
+use openlogi_hook::ScrollInversion;
+
+use crate::orchestrator::devices::{WheelVote, reverse_source};
 
 use super::*;
 use crate::receiver_access::ExclusiveAccessReason;
 use crate::test_support::publish_dpi_mouse;
+
+/// The set the hook would get if it reversed exactly `dev`'s source.
+fn reversing(dev: &AgentDevice) -> ScrollInversion {
+    let mut inversion = ScrollInversion::default();
+    let (vendor, product) = dev.transport.expect("a test mouse has a source");
+    inversion.insert(vendor, product);
+    inversion
+}
+
+/// Whether `orch` last told the hook to reverse the wheel of `source`.
+fn publishes(orch: &Orchestrator, (vendor, product): (u16, u16)) -> bool {
+    orch.published_scroll_inversion
+        .lock()
+        .expect("published inversion")
+        .contains(vendor, product)
+}
 
 /// A wheel-hold button scrolls sideways the way its main wheel scrolls: with
 /// the native invert bit, as the link it is reached by is set; without it, as
@@ -87,7 +106,7 @@ fn configured_wheel_mode_gates_resolution_and_inversion_independently() {
         ..Capabilities::default()
     });
     assert_eq!(
-        configured_wheel_mode(&config, &device, true, Some("a")),
+        configured_wheel_mode(&config, &device, true, &ScrollInversion::default()),
         Some(WheelModeChange::Resolution(ScrollResolution::Low))
     );
 
@@ -96,20 +115,22 @@ fn configured_wheel_mode_gates_resolution_and_inversion_independently() {
         scroll_inversion: true,
         ..Capabilities::default()
     });
-    // The selected device's invert bit is cleared when the hook can reverse the
-    // wheel in software, so a zooming wheel keeps its own direction.
-    let selected_inversion = if openlogi_hook::SOFTWARE_SCROLL_INVERSION {
-        WheelModeChange::Inversion(false)
-    } else {
-        WheelModeChange::Inversion(true)
-    };
+    // Firmware carries the inversion unless the hook reverses this wheel; then
+    // the invert bit is cleared, so a zooming wheel keeps its own direction.
     assert_eq!(
-        configured_wheel_mode(&config, &device, true, Some("a")),
-        Some(selected_inversion)
+        configured_wheel_mode(&config, &device, true, &ScrollInversion::default()),
+        Some(WheelModeChange::Inversion(true))
+    );
+    assert_eq!(
+        configured_wheel_mode(&config, &device, true, &reversing(&device)),
+        Some(WheelModeChange::Inversion(false))
     );
 
     device.capabilities = None;
-    assert_eq!(configured_wheel_mode(&config, &device, true, None), None);
+    assert_eq!(
+        configured_wheel_mode(&config, &device, true, &ScrollInversion::default()),
+        None
+    );
 }
 
 /// Momentum scrolling measures the diverted wheel's speed, so with it on for
@@ -166,7 +187,7 @@ fn the_main_wheel_is_diverted_only_with_every_gate_open() {
         })
     );
     assert_eq!(
-        configured_wheel_mode(&config, &device, true, Some("a")),
+        configured_wheel_mode(&config, &device, true, &ScrollInversion::default()),
         None,
         "the capture session writes the mode with its divert"
     );
@@ -176,7 +197,7 @@ fn the_main_wheel_is_diverted_only_with_every_gate_open() {
     assert_eq!(main_wheel_divert(&config, &device, false), None);
     // Without the hook, native inversion carries the saved direction.
     assert_eq!(
-        configured_wheel_mode(&config, &device, false, Some("a")),
+        configured_wheel_mode(&config, &device, false, &ScrollInversion::default()),
         Some(WheelModeChange::ResolutionAndInversion {
             resolution: ScrollResolution::High,
             inverted: true,
@@ -242,43 +263,37 @@ fn configured_wheel_mode_leaves_unset_resolution_unmanaged() {
     });
 
     assert_eq!(
-        configured_wheel_mode(&config, &device, true, Some("a")),
+        configured_wheel_mode(&config, &device, true, &ScrollInversion::default()),
         None
     );
 }
 
-/// An unselected native wheel keeps firmware inversion; only the selected
-/// device's bit is cleared for software reversal on macOS/Linux.
+/// The firmware invert bit is cleared exactly where the hook reverses the
+/// wheel in software, whichever device is selected: set as well, it would
+/// cancel the hook's reversal out.
 #[test]
-fn native_wheel_inversion_stays_on_unselected_devices() {
+fn native_wheel_inversion_is_cleared_only_where_software_reverses() {
     let mut config = Config::default();
     config.set_invert_scroll("inverted", true);
-    config.set_invert_scroll("plain", false);
-    let wheel = Capabilities {
+    let mut mouse = dev("inverted", 1, true);
+    mouse.capabilities = Some(Capabilities {
         hires_wheel: false,
         scroll_inversion: true,
         ..Capabilities::default()
-    };
-    let inverted_mouse = || {
-        let mut device = dev("inverted", 1, true);
-        device.capabilities = Some(wheel);
-        device
-    };
-    assert_eq!(
-        configured_wheel_mode(&config, &inverted_mouse(), true, Some("plain")),
-        Some(WheelModeChange::Inversion(true)),
-        "firmware carries inversion when this mouse is not selected"
-    );
-    let selected_inverted = if openlogi_hook::SOFTWARE_SCROLL_INVERSION {
-        WheelModeChange::Inversion(false)
-    } else {
-        WheelModeChange::Inversion(true)
-    };
-    assert_eq!(
-        configured_wheel_mode(&config, &inverted_mouse(), true, Some("inverted")),
-        Some(selected_inverted),
-        "the selected mouse clears the bit for software reversal when the hook can replace it"
-    );
+    });
+    for selected in [None, Some("inverted"), Some("plain")] {
+        config.set_selected_device(selected.map(str::to_string));
+        assert_eq!(
+            configured_wheel_mode(&config, &mouse, true, &ScrollInversion::default()),
+            Some(WheelModeChange::Inversion(true)),
+            "firmware carries inversion the hook does not apply (selected {selected:?})"
+        );
+        assert_eq!(
+            configured_wheel_mode(&config, &mouse, true, &reversing(&mouse)),
+            Some(WheelModeChange::Inversion(false)),
+            "the hook's reversal clears the bit (selected {selected:?})"
+        );
+    }
 }
 
 /// Toggling Accessibility must swap firmware and software inversion without
@@ -299,8 +314,9 @@ fn native_wheel_hook_handoff() {
 
     orch.set_os_mouse_hook_available(true);
     let hook_on = orch.wheel_mode_change(&orch.devices[0]);
+    let source = orch.devices[0].transport.expect("source");
     assert_eq!(
-        orch.published_scroll_inversion.load(Ordering::Relaxed),
+        publishes(&orch, source),
         openlogi_hook::SOFTWARE_SCROLL_INVERSION,
         "software inversion follows the hook only where it can replace firmware"
     );
@@ -312,7 +328,7 @@ fn native_wheel_hook_handoff() {
         "firmware carries inversion when the hook is gone"
     );
     assert!(
-        !orch.published_scroll_inversion.load(Ordering::Relaxed),
+        !publishes(&orch, source),
         "software inversion stands down without the hook"
     );
 
@@ -360,10 +376,183 @@ fn publish_scroll_inversion_uses_the_link_override() {
     orch.current = 0;
     orch.rebuild();
     assert_eq!(
-        orch.published_scroll_inversion.load(Ordering::Relaxed),
+        publishes(&orch, orch.devices[0].transport.expect("source")),
         openlogi_hook::SOFTWARE_SCROLL_INVERSION,
         "the link override turns software inversion on where it can replace firmware"
     );
+}
+
+/// A Bluetooth mouse reached directly, as `link` names it.
+fn direct_mouse(key: &str, product_id: u16, online: bool) -> AgentDevice {
+    AgentDevice {
+        route: Some(DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id,
+        }),
+        slot: DIRECT_DEVICE_INDEX,
+        capabilities: Some(Capabilities {
+            scroll_inversion: true,
+            ..Capabilities::default()
+        }),
+        transport: Some((0x046d, product_id)),
+        ..dev(key, DIRECT_DEVICE_INDEX, online)
+    }
+}
+
+/// Which device is selected — and the selection moves on its own when the
+/// selected keyboard sleeps or wakes — changes neither the mouse's software
+/// reversal nor its firmware bit, so its direction never flips mid-use.
+#[test]
+fn scroll_inversion_does_not_follow_the_selected_device() {
+    if !openlogi_hook::SOFTWARE_SCROLL_INVERSION {
+        return;
+    }
+    let mut config = Config::default();
+    config.set_invert_scroll("mouse", true);
+    config.set_selected_device(Some("keyboard".into()));
+    let mut keyboard = dev("keyboard", 2, true);
+    keyboard.kind = DeviceKind::Keyboard;
+    keyboard.transport = Some((0x046d, 0xb35b));
+    let mut orch = orchestrator(config);
+    orch.set_os_mouse_hook_available(true);
+    orch.devices = vec![direct_mouse("mouse", 0xb023, true), keyboard];
+    for keyboard_online in [true, false, true] {
+        orch.devices[1].online = keyboard_online;
+        orch.current = pick_current(&orch.devices, orch.config.selected_device());
+        orch.rebuild();
+        assert!(
+            publishes(&orch, (0x046d, 0xb023)),
+            "keyboard online: {keyboard_online}"
+        );
+        assert_eq!(
+            orch.wheel_mode_change(&orch.devices[0]),
+            Some(WheelModeChange::Inversion(false)),
+            "keyboard online: {keyboard_online}"
+        );
+    }
+}
+
+/// A direct mouse that dropped out of the inventory — asleep, reconnecting, or
+/// failing its re-probe while the OS already delivers its wheel — stays
+/// reversed, from the route its saved entry records.
+#[test]
+fn a_direct_mouse_missing_from_the_inventory_stays_reversed() {
+    if !openlogi_hook::SOFTWARE_SCROLL_INVERSION {
+        return;
+    }
+    let mut config = Config::default();
+    config.set_invert_scroll("mouse", true);
+    let link = stable_id(&direct_mouse("mouse", 0xb023, true)).route_key();
+    config
+        .devices
+        .get_mut("mouse")
+        .expect("device")
+        .links
+        .insert(link, LinkConfig::default());
+    let mut orch = orchestrator(config);
+    orch.set_os_mouse_hook_available(true);
+    assert!(publishes(&orch, (0x046d, 0xb023)), "before any inventory");
+
+    orch.config.set_device_enabled("mouse", false);
+    orch.rebuild();
+    assert!(
+        !publishes(&orch, (0x046d, 0xb023)),
+        "a disabled mouse is native"
+    );
+}
+
+/// A receiver is one source for every mouse paired to it. It is reversed in
+/// software for its mice with the fewest firmware bits set, and each mouse's
+/// bit makes up the rest, so every mouse scrolls its own way. A keyboard on the
+/// same receiver has no wheel and takes no part.
+#[test]
+fn a_receiver_serves_each_mouse_with_the_fewest_firmware_bits() {
+    if !openlogi_hook::SOFTWARE_SCROLL_INVERSION {
+        return;
+    }
+    let receiver = (0x046d, 0xc548);
+    let wheel = Some(Capabilities {
+        scroll_inversion: true,
+        ..Capabilities::default()
+    });
+    let mouse = |key: &str, slot| {
+        let mut mouse = dev(key, slot, true);
+        mouse.capabilities = wheel;
+        mouse
+    };
+    let mut config = Config::default();
+    config.set_invert_scroll("a", true);
+    config.set_invert_scroll("b", true);
+    let mut keyboard = dev("keyboard", 4, true);
+    keyboard.kind = DeviceKind::Keyboard;
+    let mut orch = orchestrator(config);
+    orch.set_os_mouse_hook_available(true);
+    orch.devices = vec![mouse("a", 1), keyboard];
+    orch.rebuild();
+    assert!(publishes(&orch, receiver), "the keyboard does not veto");
+
+    // One mouse each way: a tie keeps the wheel native, and firmware inverts
+    // the one mouse that wants it.
+    orch.devices.push(mouse("plain", 3));
+    orch.rebuild();
+    assert!(!publishes(&orch, receiver), "a tie stays native");
+    let mode = |orch: &Orchestrator, index: usize| orch.wheel_mode_change(&orch.devices[index]);
+    assert_eq!(mode(&orch, 0), Some(WheelModeChange::Inversion(true)));
+    assert_eq!(mode(&orch, 2), Some(WheelModeChange::Inversion(false)));
+
+    // Two want it, one does not: the receiver is reversed, and the one that
+    // does not want it gets its bit set to scroll the native way again.
+    orch.devices.push(mouse("b", 2));
+    orch.rebuild();
+    assert!(
+        publishes(&orch, receiver),
+        "the majority is reversed in software"
+    );
+    assert_eq!(mode(&orch, 0), Some(WheelModeChange::Inversion(false)));
+    assert_eq!(mode(&orch, 3), Some(WheelModeChange::Inversion(false)));
+    assert_eq!(
+        mode(&orch, 2),
+        Some(WheelModeChange::Inversion(true)),
+        "the bit cancels the receiver's reversal for this mouse"
+    );
+
+    // A mouse that does not want inversion and has no bit to cancel it with
+    // keeps the receiver native, whatever the others want.
+    orch.devices[2].capabilities = Some(Capabilities::default());
+    orch.rebuild();
+    assert!(
+        !publishes(&orch, receiver),
+        "nothing could undo the reversal"
+    );
+    assert_eq!(mode(&orch, 0), Some(WheelModeChange::Inversion(true)));
+}
+
+/// Every combination of wish and firmware bit for one source's mice.
+#[test]
+fn reverse_source_sets_the_fewest_bits_it_can() {
+    let vote = |wants, invert_bit| WheelVote { wants, invert_bit };
+    let cases: [(&[WheelVote], bool); 8] = [
+        (&[], false),
+        (&[vote(true, false)], true),
+        (&[vote(false, false)], false),
+        (&[vote(true, true), vote(false, true)], false),
+        (
+            &[vote(true, true), vote(true, true), vote(false, true)],
+            true,
+        ),
+        (
+            &[vote(true, true), vote(true, true), vote(false, false)],
+            false,
+        ),
+        (&[vote(true, false), vote(false, true)], true),
+        (
+            &[vote(true, false), vote(false, false), vote(true, false)],
+            true,
+        ),
+    ];
+    for (votes, reversed) in cases {
+        assert_eq!(reverse_source(votes), reversed, "{votes:?}");
+    }
 }
 
 #[test]

@@ -71,6 +71,7 @@ fn dev(key: &str, slot: u8, online: bool) -> AgentDevice {
         settings_revision: 0,
         codename: None,
         battery: None,
+        transport: Some((0x046d, 0xc548)),
     }
 }
 

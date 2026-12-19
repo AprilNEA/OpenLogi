@@ -20,9 +20,10 @@
 // finds a `main` on the platforms that cannot run this (E0601).
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn main() {
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use openlogi_hook::{EventDisposition, Hook, HookEvent, MouseEvent};
+    use openlogi_hook::{EventDisposition, Hook, HookEvent, MouseEvent, ScrollInversion};
 
     let seconds: u64 = std::env::args()
         .nth(1)
@@ -34,7 +35,10 @@ fn main() {
         return;
     }
 
-    let hook = match Hook::start(|event| {
+    // Every source seen scrolling in phase A is reversed in phase B.
+    let seen = Arc::new(Mutex::new(ScrollInversion::default()));
+    let recorder = Arc::clone(&seen);
+    let hook = match Hook::start(move |event| {
         if let HookEvent::Mouse(MouseEvent::Scroll {
             delta,
             from_trackpad,
@@ -45,6 +49,15 @@ fn main() {
                 "scroll {delta:?} trackpad={from_trackpad} device={:?}",
                 device.as_ref().and_then(|d| d.product_name.as_deref())
             );
+            let ids = device.as_ref().and_then(|d| {
+                Some((
+                    u16::try_from(d.vendor_id?).ok()?,
+                    u16::try_from(d.product_id?).ok()?,
+                ))
+            });
+            if let (Some((vendor, product)), Ok(mut seen)) = (ids, recorder.try_lock()) {
+                seen.insert(vendor, product);
+            }
         }
         EventDisposition::PassThrough
     }) {
@@ -59,15 +72,16 @@ fn main() {
     // own scroll direction was to begin with: the same wheel is scrolled in
     // both, and only the second one is transformed. If the direction does not
     // change at the marker, the transform is not reaching the desktop.
-    openlogi_hook::set_scroll_inversion(false);
+    openlogi_hook::set_scroll_inversion(ScrollInversion::default());
     println!("=== PHASE A ({seconds}s): inversion OFF — scroll and note the direction");
     std::thread::sleep(Duration::from_secs(seconds));
 
-    openlogi_hook::set_scroll_inversion(true);
+    let sources = seen.lock().map_or_default(|seen| seen.clone());
+    openlogi_hook::set_scroll_inversion(sources);
     println!("=== PHASE B ({seconds}s): inversion ON — scroll again; it must be the opposite");
     std::thread::sleep(Duration::from_secs(seconds));
 
-    openlogi_hook::set_scroll_inversion(false);
+    openlogi_hook::set_scroll_inversion(ScrollInversion::default());
     println!("=== done — releasing the grab");
     hook.stop();
 }
