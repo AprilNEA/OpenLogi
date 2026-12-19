@@ -198,6 +198,11 @@ pub struct SharedHandles {
     /// Orders the GUI's report-rate writes and the reconnect reapply's per
     /// mouse.
     report_rate_order: WriteOrder,
+    /// Orders every path's native wheel-mode writes per mouse: the reconnect
+    /// reapply and the pushes after a config reload or a change to the
+    /// published software reversal. Newest wins: each computes the whole
+    /// configured mode.
+    wheel_order: WriteOrder,
     /// Precision mode of the mice whose speed `0x2205` scales, and the order
     /// of every path's pointer-speed writes.
     pointer_speeds: Arc<PointerSpeeds>,
@@ -932,6 +937,7 @@ impl Orchestrator {
             watched_lights,
             fn_lock_order: WriteOrder::default(),
             report_rate_order: WriteOrder::default(),
+            wheel_order: WriteOrder::default(),
             pointer_speeds: Arc::default(),
             force_sensing_order: WriteOrder::default(),
             sidetone_order: WriteOrder::default(),
@@ -2043,6 +2049,7 @@ impl Orchestrator {
                 &self.shared.device(&route),
                 settings,
                 &self.shared.report_rate_order,
+                &self.shared.wheel_order,
                 &self.shared.capture_plans,
             );
         }
@@ -2216,6 +2223,7 @@ impl Orchestrator {
             self.note_wheel_write(dev, change);
             crate::hardware::write_scroll_wheel_mode_in_background(
                 self.shared.device(&route),
+                self.shared.wheel_order.request(&route),
                 change,
                 self.shared.capture_plans.clone(),
             );
