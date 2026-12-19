@@ -178,8 +178,9 @@ impl Render for LightPanel {
                     },
                     pal,
                 ));
-                #[cfg(target_os = "macos")]
-                let panel = panel.child(camera_automation(settings, pal));
+                let panel = panel.when(openlogi_permissions::camera_use_observable(), |panel| {
+                    panel.child(camera_automation(settings, pal))
+                });
                 panel.child(div().h(px(1.)).w_full().bg(pal.border.opacity(0.55)))
             })
             .when_some(brightness, |panel, LightSlider { range, slider }| {
@@ -294,7 +295,6 @@ fn light_emblem(enabled: bool, pal: Palette) -> impl IntoElement {
         .child(Icon::new(icon).size_7().text_color(icon_color))
 }
 
-#[cfg(target_os = "macos")]
 fn camera_automation(current: LightSettings, pal: Palette) -> impl IntoElement {
     h_flex()
         .w_full()

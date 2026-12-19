@@ -160,7 +160,7 @@ fn a_stream_mode_with_a_zero_is_not_saved() {
     assert!(state.config.camera_stream_mode(STREAM_KEY).is_none());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn camera_automation_preserves_manual_power_and_clears_transient_override() {
     let light = StandaloneDevice {
@@ -224,7 +224,7 @@ fn camera_automation_preserves_manual_power_and_clears_transient_override() {
     assert!(!state.light().enabled);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn enabling_camera_automation_queues_effective_camera_power() {
     let light = StandaloneDevice {

@@ -29,7 +29,7 @@ use openlogi_ipc::{AgentSnapshot, AgentStatus, ForegroundApps, InventoryHealth, 
 use crate::features::mouse::thumbwheel::ThumbwheelPreset;
 use crate::services::assets::AssetResolver;
 use crate::services::ipc::SetLight;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::services::ipc::SetLightManualPower;
 
 use super::bindings::apply_thumbwheel_pair;
