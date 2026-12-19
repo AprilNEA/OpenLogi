@@ -89,9 +89,11 @@ fn note_wheel(device: &crate::EventDevice, trackpad: bool) {
 ///
 /// 1. the one mouse the HID watcher just saw turn its wheel;
 /// 2. for a sender still being looked up — never sender zero, which has no
-///    lookup to finish — the last Logitech wheel, since the wheel that comes
-///    back is the one that left; unless another model of mouse has connected
-///    since, which may be the newcomer instead.
+///    lookup to finish — the last Logitech wheel, but only when the watcher
+///    saw that model connect again since and no other model did: a mouse back
+///    from sleep is a new sender, and so is a second mouse used for the first
+///    time, and only the first one arrives. No arrival seen — the watcher is
+///    busy or slower than the scroll — attributes nothing.
 fn wheel_source(
     sender: Option<u64>,
     phased: bool,
@@ -121,6 +123,7 @@ fn wheel_source(
     match last {
         Some((_, wheel))
             if sender != 0
+                && !evidence.arrived.is_empty()
                 && evidence
                     .arrived
                     .iter()
@@ -591,8 +594,8 @@ mod tests {
     /// An unattributed phaseless wheel scroll — a sender still being looked
     /// up, or sender id zero — goes to the mouse the HID watcher saw turn its
     /// wheel; failing that, a resolving sender's goes to the last Logitech
-    /// wheel unless another model of mouse connected since. A phased scroll
-    /// and a posted event are never attributed this way.
+    /// wheel only when that model connected again and no other did. A phased
+    /// scroll and a posted event are never attributed this way.
     #[test]
     fn an_unattributed_wheel_scroll_follows_the_evidence() {
         LAST_WHEEL.with_borrow_mut(|wheel| *wheel = None);
@@ -623,8 +626,8 @@ mod tests {
 
         assert_eq!(
             wheel_source(Some(10), false, |_| None, nothing_seen),
-            (Some(mx.clone()), false),
-            "a resolving sender is the last wheel"
+            (None, false),
+            "no arrival: a second mouse used for the first time is a new sender too"
         );
         let same_model_back = |_| WheelEvidence {
             arrived: vec![model(0x046d, 0xb023)],
@@ -633,7 +636,7 @@ mod tests {
         assert_eq!(
             wheel_source(Some(10), false, |_| None, same_model_back),
             (Some(mx.clone()), false),
-            "the last wheel reconnecting does not veto itself"
+            "the last wheel reconnected: the resolving sender is it"
         );
         let newcomer = model(0x1532, 0x0084);
         let newcomer_arrived = |_| WheelEvidence {
@@ -685,5 +688,21 @@ mod tests {
             wheel_source(None, false, |_| unreachable!(), |_| unreachable!()),
             (None, false)
         );
+    }
+
+    /// A second, already-connected mouse scrolled for the first time is a new
+    /// sender with no arrival behind it: it is not taken for the inverted
+    /// Logitech wheel scrolled before it, even with no evidence at all.
+    #[test]
+    fn pending_second_mouse_does_not_borrow_last_wheel() {
+        LAST_WHEEL.with_borrow_mut(|wheel| *wheel = None);
+        let mouse = info(0x046d, "MX Master 3", false);
+        let _ = wheel_source(Some(20), false, |_| Some(mouse), nothing_seen);
+        for second_sender in [21, 22] {
+            assert_eq!(
+                wheel_source(Some(second_sender), false, |_| None, nothing_seen),
+                (None, false)
+            );
+        }
     }
 }
