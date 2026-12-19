@@ -129,7 +129,7 @@ pub(super) async fn probe_direct(
         );
         return rejected_node();
     }
-    let mut outcome = returned_outcome(returning, outcome, info);
+    let mut outcome = returned_outcome(returning, outcome, info, pass);
     // Hybrid peripheral discriminator. A genuine directly-attached device is
     // either wireless/Bluetooth — which reports a battery — or exposes a
     // configuration feature (buttons / pointer / lighting). A Bolt receiver's
@@ -237,27 +237,42 @@ fn rejected_node() -> NodeProbe {
     }
 }
 
-/// Store a returning walk under this node's key, which it is not under yet:
-/// otherwise the next pass reads the identity again — with the battery the
-/// cache hit re-read, when it had one to re-read.
+/// Report a device this host walked on another node as returned on `info`'s
+/// node: it reached the host again, so its device-RAM settings must be
+/// re-applied even if no snapshot ever showed it offline.
+///
+/// A walk the return check reused is stored under this node's key, which it
+/// is not under yet: otherwise the next pass reads the identity again — with
+/// the battery the cache hit re-read, when it had one to re-read. When the
+/// check reused nothing — the device did not answer it within its budget, or
+/// it lists another table — the full walk's own identity shows the return.
 fn returned_outcome(
     returning: Option<Cached>,
     outcome: CacheOutcome,
     info: &NodeInfo,
+    pass: PassContext<'_>,
 ) -> CacheOutcome {
+    let route = DeviceRoute::Direct {
+        vendor_id: info.vendor_id,
+        product_id: info.product_id,
+    };
     match (returning, outcome) {
         (Some(_), CacheOutcome::Update(key, cached)) | (Some(cached), CacheOutcome::Seen(key)) => {
-            CacheOutcome::Returned {
-                key,
-                cached,
-                route: DeviceRoute::Direct {
-                    vendor_id: info.vendor_id,
-                    product_id: info.product_id,
-                },
-            }
+            CacheOutcome::Returned { key, cached, route }
+        }
+        (None, CacheOutcome::Fresh(key, cached)) if walked_elsewhere(&key, &cached, pass) => {
+            CacheOutcome::Returned { key, cached, route }
         }
         (_, outcome) => outcome,
     }
+}
+
+/// Whether `walk`, fresh on the node `key` new to the cache, read a unit this
+/// host has a walk of from another node.
+fn walked_elsewhere(key: &CacheKey, walk: &Cached, pass: PassContext<'_>) -> bool {
+    !pass.cache.contains_key(key)
+        && UnitIdentity::of(&walk.probe)
+            .is_some_and(|unit| pass.direct_walks().of_unit(unit).is_some())
 }
 
 /// The walk a device on a node new to the cache made on a node it has left,
@@ -340,7 +355,9 @@ mod tests {
 
     use super::*;
     use crate::backend::NodeId;
-    use crate::channel::scripted::{ScriptedRawHidChannel, ping_reply, scripted_channel};
+    use crate::channel::scripted::{
+        ScriptedRawHidChannel, ping_reply, scripted_channel, scripted_node_info,
+    };
     use crate::inventory::cache::{Cached, DepartedUnits};
     use crate::inventory::events::EventFeatureIndices;
     use crate::inventory::features::ProbedFeatures;
@@ -408,6 +425,91 @@ mod tests {
             took < SEND_RESPONSE_TIMEOUT,
             "the check ended at its own timeout, not a request's: took {took:?}"
         );
+    }
+
+    /// The outcome of a full walk of unit `[1, 2, 3, 4]` on a node new to the
+    /// cache, after a return check that reused no walk, given the walks the
+    /// host already holds.
+    fn full_walk_outcome(
+        cache: &HashMap<CacheKey, Cached>,
+        departed: &DepartedUnits,
+        node: &NodeInfo,
+    ) -> CacheOutcome {
+        let timeouts = ProbeTimeouts::DEFAULT;
+        let pass = PassContext {
+            cache,
+            departed,
+            now: Instant::now(),
+            subscriptions: None,
+            timeouts: &timeouts,
+        };
+        let walked = CacheOutcome::Fresh(
+            CacheKey::Direct(node.id.clone()),
+            sample_cached(Some(sample_model(None, [1, 2, 3, 4]))),
+        );
+        returned_outcome(None, walked, node, pass)
+    }
+
+    fn returned_route(outcome: &CacheOutcome) -> Option<&DeviceRoute> {
+        match outcome {
+            CacheOutcome::Returned { route, .. } => Some(route),
+            _ => None,
+        }
+    }
+
+    /// A Bluetooth mouse that powers back on between two snapshots and does
+    /// not answer the return check in time is walked in full. It is still
+    /// back — the walk reads a unit the host walked on the node it left — so
+    /// its return is reported and its settings re-applied, though no snapshot
+    /// showed it offline.
+    #[test]
+    fn a_full_walk_of_a_unit_walked_on_another_node_is_a_return() {
+        let node = scripted_node_info("returned-after-a-slow-check");
+        let mut departed = DepartedUnits::default();
+        departed.keep(sample_cached(Some(sample_model(None, [1, 2, 3, 4]))));
+
+        let outcome = full_walk_outcome(&HashMap::new(), &departed, &node);
+
+        assert_eq!(
+            returned_route(&outcome),
+            Some(&DeviceRoute::Direct {
+                vendor_id: node.vendor_id,
+                product_id: node.product_id,
+            }),
+            "the return is reported for the node it came back on"
+        );
+        assert!(
+            matches!(&outcome, CacheOutcome::Returned { key, .. } if *key == CacheKey::Direct(node.id.clone())),
+            "and its fresh walk is stored under that node"
+        );
+
+        // The old node's entry, still inside its eviction grace, shows the
+        // same return.
+        let cache = HashMap::from([(
+            CacheKey::Direct(NodeId::from("left-node".to_string())),
+            sample_cached(Some(sample_model(None, [1, 2, 3, 4]))),
+        )]);
+        let outcome = full_walk_outcome(&cache, &DepartedUnits::default(), &node);
+        assert!(returned_route(&outcome).is_some());
+    }
+
+    /// A full walk is no return when the host knows no walk of the unit — a
+    /// device seen for the first time — or when the node is already cached,
+    /// as when a stale entry is walked again.
+    #[test]
+    fn a_full_walk_of_an_unknown_unit_or_a_known_node_is_no_return() {
+        let node = scripted_node_info("first-sighting");
+        let mut other_unit = DepartedUnits::default();
+        other_unit.keep(sample_cached(Some(sample_model(None, [9, 9, 9, 9]))));
+        let outcome = full_walk_outcome(&HashMap::new(), &other_unit, &node);
+        assert!(matches!(outcome, CacheOutcome::Fresh(..)), "first sighting");
+
+        let cache = HashMap::from([(
+            CacheKey::Direct(node.id.clone()),
+            sample_cached(Some(sample_model(None, [1, 2, 3, 4]))),
+        )]);
+        let outcome = full_walk_outcome(&cache, &DepartedUnits::default(), &node);
+        assert!(matches!(outcome, CacheOutcome::Fresh(..)), "re-walked node");
     }
 
     // Regression: direct peripherals with no HID++ serial and an all-zero unit id
