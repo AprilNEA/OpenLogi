@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     CameraControls, CameraStreamMode, Config, DeviceIdentity, DisableKey, GKeyOwner, GamingKeyMode,
-    LightSettings, Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift,
-    ThumbwheelSensitivity,
+    GestureHaptics, LightSettings, Lighting, MomentumScrolling, OnboardMemory, ScrollResolution,
+    SmartShift, ThumbwheelSensitivity,
 };
 use crate::binding::{
     Action, ActionRingConfig, ActionRingIcon, ActionRingSize, ActionRingSlot, Binding, ButtonId,
@@ -455,6 +455,24 @@ impl Config {
             .entry(device_key.to_string())
             .or_default()
             .force_sensing = Some(force);
+    }
+
+    /// What `device_key` plays when a gesture swipe runs its action.
+    /// [`GestureHaptics::Off`] for an unconfigured or absent device.
+    #[must_use]
+    pub fn gesture_haptics(&self, device_key: &str) -> GestureHaptics {
+        self.devices
+            .get(device_key)
+            .map_or(GestureHaptics::Off, |d| d.gesture_haptics)
+    }
+
+    /// Set what `device_key` plays when a gesture swipe runs its action. The
+    /// agent reads this on the next `ReloadConfig`.
+    pub fn set_gesture_haptics(&mut self, device_key: &str, haptics: GestureHaptics) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .gesture_haptics = haptics;
     }
 
     /// Who runs `device_key`'s G1–G5.

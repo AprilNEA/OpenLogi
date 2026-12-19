@@ -9,7 +9,7 @@ use openlogi_core::binding::{
 use openlogi_core::bindings::{
     bindings_for, button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for,
 };
-use openlogi_core::config::{Config, KeyTrigger};
+use openlogi_core::config::{Config, GestureHaptics, KeyTrigger};
 use tracing::debug;
 
 use crate::features::mouse::thumbwheel::{ThumbwheelPair, ThumbwheelPreset};
@@ -658,6 +658,41 @@ impl AppState {
             return BTreeMap::new();
         }
         self.device_gesture_maps()
+    }
+
+    /// What the active device plays when a gesture swipe runs its action, or
+    /// `None` when the device has no haptic engine to play it on.
+    #[must_use]
+    pub fn current_gesture_haptics(&self) -> Option<GestureHaptics> {
+        let record = self.current_record()?;
+        record
+            .capabilities
+            .is_some_and(|capabilities| capabilities.haptic_feedback)
+            .then(|| {
+                record
+                    .persistent_config_key()
+                    .map_or(GestureHaptics::Off, |key| self.config.gesture_haptics(key))
+            })
+    }
+
+    /// Set what the active device plays when a gesture swipe runs its action.
+    pub fn commit_gesture_haptics(&mut self, haptics: GestureHaptics) -> StateEvents {
+        let events = self.for_current_device(StateEvent::BindingsChanged);
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            debug!("no persistent device key — gesture haptics change ignored");
+            return events;
+        };
+        if self.config.gesture_haptics(&key) == haptics {
+            return events;
+        }
+        self.config
+            .edit(|config| config.set_gesture_haptics(&key, haptics));
+        self.persist_and_reload("gesture haptics");
+        events
     }
 
     /// Turn gesture mode on or off for one button of the current device —
