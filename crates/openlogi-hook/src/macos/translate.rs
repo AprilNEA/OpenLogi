@@ -6,11 +6,13 @@
 //! [`super::sender`], which caches its registry walk per device.
 
 use std::cell::RefCell;
+use std::time::Instant;
 
 use core_graphics::event::{CGEvent, CGEventField, CGEventFlags, CGEventType, EventField};
 use tracing::debug;
 
-use super::sender::{event_sender_id, sender_device_info};
+use super::hid_watch::WheelEvidence;
+use super::sender::{SenderDeviceInfo, event_sender_id, sender_device_info};
 use super::senderless_button::{ButtonSender, SenderlessButtonResolver};
 use crate::{ButtonId, KeyEvent, KeyModifiers, MouseEvent, ScrollDelta};
 
@@ -51,6 +53,83 @@ thread_local! {
     /// judged as the same device even if another device moved in between.
     static HELD_SOURCES: RefCell<Vec<(ButtonId, Option<crate::EventDevice>)>> =
         const { RefCell::new(Vec::new()) };
+
+    /// The Logitech wheel the last attributed wheel scroll came from, and
+    /// when: what a wheel scroll from a sender still being looked up is taken
+    /// to be when nothing else names it.
+    static LAST_WHEEL: RefCell<Option<(Instant, crate::EventDevice)>> =
+        const { RefCell::new(None) };
+}
+
+/// Whether two identities name the same model: what the HID watcher reads
+/// off a device and what the sender walk reads off its parents agree on the
+/// ids, if not always on the name.
+fn same_model(a: &crate::EventDevice, b: &crate::EventDevice) -> bool {
+    a.vendor_id == b.vendor_id && a.product_id == b.product_id
+}
+
+/// Remember `device` as the last wheel, when it is a Logitech one.
+fn note_wheel(device: &crate::EventDevice, trackpad: bool) {
+    if !trackpad && crate::source_is_remappable(Some(device)) {
+        LAST_WHEEL.with_borrow_mut(|wheel| *wheel = Some((Instant::now(), device.clone())));
+    }
+}
+
+/// The device a wheel scroll from `sender` came from, and whether it is a
+/// trackpad scroll; `phased` is whether the event carries a gesture or
+/// momentum phase. `lookup` resolves a sender id; `evidence` reports what the
+/// HID watcher saw since the time it is given.
+///
+/// Two kinds of hardware scroll arrive with a sender that names no device: a
+/// mouse back from a sleep or reconnect returns under a new sender id whose
+/// registry walk can take hundreds of milliseconds, and macOS 27 reports some
+/// with sender id zero. Unattributed, neither would be reversed. A phaseless
+/// one is a wheel's (trackpads and Magic Mouse phase theirs), and is
+/// attributed in order of evidence:
+///
+/// 1. the one mouse the HID watcher just saw turn its wheel;
+/// 2. for a sender still being looked up — never sender zero, which has no
+///    lookup to finish — the last Logitech wheel, since the wheel that comes
+///    back is the one that left; unless another model of mouse has connected
+///    since, which may be the newcomer instead.
+fn wheel_source(
+    sender: Option<u64>,
+    phased: bool,
+    lookup: impl FnOnce(u64) -> Option<SenderDeviceInfo>,
+    evidence: impl FnOnce(Option<Instant>) -> WheelEvidence,
+) -> (Option<crate::EventDevice>, bool) {
+    // No HID event behind it: software posted it.
+    let Some(sender) = sender else {
+        return (None, phased);
+    };
+    if sender != 0
+        && let Some(info) = lookup(sender)
+    {
+        note_wheel(&info.event_device, info.is_trackpad);
+        return (Some(info.event_device), info.is_trackpad);
+    }
+    if phased {
+        return (None, phased);
+    }
+    let last = LAST_WHEEL.with_borrow(Clone::clone);
+    let evidence = evidence(last.as_ref().map(|(at, _)| *at));
+    if let Some(moved) = evidence.moved {
+        let trackpad = moved.is_trackpad_like();
+        note_wheel(&moved, trackpad);
+        return (Some(moved), trackpad);
+    }
+    match last {
+        Some((_, wheel))
+            if sender != 0
+                && evidence
+                    .arrived
+                    .iter()
+                    .all(|arrived| same_model(arrived, &wheel)) =>
+        {
+            (Some(wheel), false)
+        }
+        _ => (None, false),
+    }
 }
 
 /// Record a successful attribution for later unattributed events.
@@ -283,13 +362,16 @@ pub(super) fn translate(
             let phase = event.get_integer_value_field(SCROLL_PHASE) != 0
                 || event.get_integer_value_field(MOMENTUM_PHASE) != 0
                 || event.get_integer_value_field(SCROLL_COUNT) != 0;
-            let sender = event_sender_id(event);
-            let device_info = sender.and_then(sender_device_info);
-            let from_trackpad = device_info.as_ref().map_or(phase, |info| info.is_trackpad);
+            let (device, from_trackpad) =
+                wheel_source(event_sender_id(event), phase, sender_device_info, |since| {
+                    resolver.hid().map_or_else(WheelEvidence::default, |hid| {
+                        hid.wheel_evidence(Instant::now(), since)
+                    })
+                });
             Some(MouseEvent::Scroll {
                 delta,
                 from_trackpad,
-                device: device_info.map(|info| info.event_device),
+                device,
             })
         }
         // Pointer movement feeds gesture-button swipe detection. While a button
@@ -412,10 +494,10 @@ mod tests {
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
     use super::{
-        LAST_ATTRIBUTION, last_attribution, remember_attribution, resolve_button_source,
-        translate_key,
+        LAST_ATTRIBUTION, LAST_WHEEL, SenderDeviceInfo, WheelEvidence, last_attribution,
+        remember_attribution, resolve_button_source, translate_key, wheel_source,
     };
-    use crate::ButtonId;
+    use crate::{ButtonId, EventDevice};
 
     fn key_down(vk: u16) -> CGEvent {
         let source = CGEventSource::new(CGEventSourceStateID::Private).expect("an event source");
@@ -480,6 +562,128 @@ mod tests {
         assert_eq!(
             resolve_button_source(None, ButtonId::MiddleClick, false),
             Some(other)
+        );
+    }
+
+    fn info(vendor_id: u32, product_name: &str, is_trackpad: bool) -> SenderDeviceInfo {
+        SenderDeviceInfo {
+            event_device: EventDevice {
+                vendor_id: Some(vendor_id),
+                product_id: Some(0xb023),
+                product_name: Some(product_name.to_string()),
+            },
+            is_trackpad,
+        }
+    }
+
+    fn model(vendor_id: u32, product_id: u32) -> EventDevice {
+        EventDevice {
+            vendor_id: Some(vendor_id),
+            product_id: Some(product_id),
+            product_name: None,
+        }
+    }
+
+    fn nothing_seen(_: Option<std::time::Instant>) -> WheelEvidence {
+        WheelEvidence::default()
+    }
+
+    /// An unattributed phaseless wheel scroll — a sender still being looked
+    /// up, or sender id zero — goes to the mouse the HID watcher saw turn its
+    /// wheel; failing that, a resolving sender's goes to the last Logitech
+    /// wheel unless another model of mouse connected since. A phased scroll
+    /// and a posted event are never attributed this way.
+    #[test]
+    fn an_unattributed_wheel_scroll_follows_the_evidence() {
+        LAST_WHEEL.with_borrow_mut(|wheel| *wheel = None);
+        assert_eq!(
+            wheel_source(Some(7), false, |_| None, nothing_seen),
+            (None, false)
+        );
+
+        let mouse = info(0x046d, "MX Master 3", false);
+        let mx = mouse.event_device.clone();
+        assert_eq!(
+            wheel_source(Some(7), false, |_| Some(mouse), nothing_seen),
+            (Some(mx.clone()), false)
+        );
+        // Another vendor's wheel and a trackpad never become the last wheel.
+        let _ = wheel_source(
+            Some(8),
+            false,
+            |_| Some(info(0x05ac, "Mouse", false)),
+            nothing_seen,
+        );
+        let _ = wheel_source(
+            Some(9),
+            true,
+            |_| Some(info(0x046d, "Trackpad", true)),
+            nothing_seen,
+        );
+
+        assert_eq!(
+            wheel_source(Some(10), false, |_| None, nothing_seen),
+            (Some(mx.clone()), false),
+            "a resolving sender is the last wheel"
+        );
+        let same_model_back = |_| WheelEvidence {
+            arrived: vec![model(0x046d, 0xb023)],
+            ..WheelEvidence::default()
+        };
+        assert_eq!(
+            wheel_source(Some(10), false, |_| None, same_model_back),
+            (Some(mx.clone()), false),
+            "the last wheel reconnecting does not veto itself"
+        );
+        let newcomer = model(0x1532, 0x0084);
+        let newcomer_arrived = |_| WheelEvidence {
+            arrived: vec![newcomer.clone()],
+            ..WheelEvidence::default()
+        };
+        assert_eq!(
+            wheel_source(Some(10), false, |_| None, newcomer_arrived),
+            (None, false),
+            "another model connected since may be the sender"
+        );
+        let newcomer_turned = |_| WheelEvidence {
+            moved: Some(newcomer.clone()),
+            arrived: vec![newcomer.clone()],
+        };
+        assert_eq!(
+            wheel_source(Some(10), false, |_| None, newcomer_turned),
+            (Some(newcomer.clone()), false),
+            "the wheel seen turning is the source"
+        );
+
+        // Sender id zero: only movement evidence names it.
+        LAST_WHEEL.with_borrow_mut(|wheel| *wheel = None);
+        let _ = wheel_source(
+            Some(7),
+            false,
+            |_| Some(info(0x046d, "MX Master 3", false)),
+            nothing_seen,
+        );
+        assert_eq!(
+            wheel_source(Some(0), false, |_| unreachable!(), nothing_seen),
+            (None, false)
+        );
+        let mx_turned = |_| WheelEvidence {
+            moved: Some(mx.clone()),
+            arrived: Vec::new(),
+        };
+        assert_eq!(
+            wheel_source(Some(0), false, |_| unreachable!(), mx_turned),
+            (Some(mx.clone()), false)
+        );
+
+        assert_eq!(
+            wheel_source(Some(10), true, |_| None, nothing_seen),
+            (None, true),
+            "a phased scroll may be a trackpad's"
+        );
+        assert_eq!(
+            wheel_source(None, false, |_| unreachable!(), |_| unreachable!()),
+            (None, false)
         );
     }
 }

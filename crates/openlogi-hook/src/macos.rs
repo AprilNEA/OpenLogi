@@ -6,6 +6,7 @@
 
 mod foreground;
 mod grant;
+mod hid_watch;
 pub(crate) mod pointer;
 pub(crate) mod probe;
 mod secure_input;
