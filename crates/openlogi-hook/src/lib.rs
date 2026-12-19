@@ -58,7 +58,7 @@ pub const LOGITECH_VENDOR_ID: u32 = openlogi_core::hid::LOGITECH_VENDOR_ID as u3
 /// monitor DPI scale to line up with GPUI's logical (DIP) display bounds, and
 /// macOS `CGEvent` points already do. Linux root-window coordinates are
 /// physical pixels: GPUI's X11 bounds are those divided by its scale factor,
-/// which [`x11_root_size`] lets a caller recover.
+/// which `x11_root_size` lets a caller recover.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CursorPosition {
     /// Horizontal screen coordinate.
