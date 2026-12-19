@@ -284,6 +284,7 @@ fn tracked_save_respects_the_writer_lock_and_releases_it_after_errors() {
         if source.kind() == std::io::ErrorKind::WouldBlock);
     assert_eq!(fs::read_to_string(&path).expect("read unchanged"), original);
     assert!(!dir.path().join("config.toml.backup.1").exists());
+    lock.unlock().expect("release writer lock");
     drop(lock);
 
     file.save(&config).expect("retry after release");
@@ -304,6 +305,7 @@ fn tracked_save_respects_the_writer_lock_and_releases_it_after_errors() {
         .open(&lock_path)
         .expect("sidecar remains");
     lock.try_lock().expect("neither save leaked its lock");
+    lock.unlock().expect("release writer lock");
 }
 
 /// A save another writer is in the middle of is not a conflict: an edit
@@ -324,7 +326,7 @@ fn an_edit_waits_out_another_writers_save() {
     edit.config_mut().set_selected_device(Some("mouse".into()));
     let release = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(10));
-        drop(lock);
+        lock.unlock().expect("release writer lock");
     });
 
     let revision = edit.commit().expect("the edit waits for the lock");
@@ -492,6 +494,7 @@ fn symlink_aliases_share_the_target_writer_lock() {
         );
         assert!(!alias.with_added_extension("v6.bak").exists());
     }
+    lock.unlock().expect("release writer lock");
     drop(lock);
 
     first_file
