@@ -435,9 +435,10 @@ struct ActiveMotion {
     emitted: WheelDelta,
     next_frame: Instant,
     /// Trailing [`ACCEL_WINDOW`] of accepted pulse ticks — `(arrival,
-    /// unsigned raw wheel distance per axis)` — from which [`accel_gain`]
-    /// derives each axis's own rate, so a fast spin on one axis never
-    /// accelerates slow movement on the other.
+    /// signed raw wheel distance per axis)` — from which [`accel_gain`]
+    /// derives a rate for each axis and each direction on its own, so a fast
+    /// spin never accelerates slow movement on the other axis or a tick the
+    /// other way.
     recent_ticks: VecDeque<(Instant, WheelDelta)>,
 }
 
@@ -486,7 +487,10 @@ impl ActiveMotion {
 
     /// Record one tick in the rate window and return each axis's amplitude
     /// gain. The window holds the wheel's own distance, with any queue-side
-    /// sensitivity divided back out.
+    /// sensitivity divided back out. A tick is rated by the distance the
+    /// window holds in its own direction only: one against a fast spin (a
+    /// flick back, or a free-spin wheel's backward jitter) would otherwise
+    /// inherit the spin's gain and overshoot.
     fn windowed_gain(
         &mut self,
         impulse: WheelDelta,
@@ -500,23 +504,25 @@ impl ActiveMotion {
         {
             self.recent_ticks.pop_front();
         }
-        self.recent_ticks.push_back((
-            at,
-            WheelDelta {
-                x: impulse.x.abs() / tuning.distance_scale.x,
-                y: impulse.y.abs() / tuning.distance_scale.y,
-            },
-        ));
+        let tick = WheelDelta {
+            x: impulse.x / tuning.distance_scale.x,
+            y: impulse.y / tuning.distance_scale.y,
+        };
+        self.recent_ticks.push_back((at, tick));
         if self.recent_ticks.len() > ACCEL_WINDOW_MAX_TICKS {
             self.recent_ticks.pop_front();
         }
-        let window_ticks = self
-            .recent_ticks
-            .iter()
-            .fold(WheelDelta::ZERO, |sum, (_, ticks)| sum.plus(*ticks));
+        let same_way = |axis: fn(WheelDelta) -> f64| -> f64 {
+            self.recent_ticks
+                .iter()
+                .map(|(_, recent)| axis(*recent))
+                .filter(|recent| recent * axis(tick) > 0.0)
+                .map(f64::abs)
+                .sum()
+        };
         WheelDelta {
-            x: accel_gain(window_ticks.x, tuning.max_gain),
-            y: accel_gain(window_ticks.y, tuning.max_gain),
+            x: accel_gain(same_way(|delta| delta.x), tuning.max_gain),
+            y: accel_gain(same_way(|delta| delta.y), tuning.max_gain),
         }
     }
 

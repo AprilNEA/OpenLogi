@@ -2811,6 +2811,55 @@ fn a_live_duration_change_gives_the_next_tick_its_own_pulse() {
     assert!(engine.active.is_empty());
 }
 
+/// Acceleration rates each direction of a wheel on its own. A tick against
+/// a fast spin, whether a flick back or a free-spin wheel's backward jitter,
+/// starts unaccelerated instead of inheriting the spin's gain, and it takes
+/// nothing from the spin when that resumes.
+#[test]
+fn a_tick_against_a_fast_spin_starts_unaccelerated() {
+    let accelerating = tuning(1.0, 100, 7.0);
+    let scrolled = |ticks: &[(u64, f64)]| {
+        let base = Instant::now();
+        let mut engine = ScrollEngine::default();
+        let mut frames = Vec::new();
+        for &(millis, lines) in ticks {
+            engine.impulse(
+                source(),
+                wheel(0.0, lines),
+                base + Duration::from_millis(millis),
+                accelerating,
+                &mut |frame| frames.push(frame),
+            );
+        }
+        engine.advance_due(base + Duration::from_millis(400), &mut |frame| {
+            frames.push(frame);
+        });
+        assert!(engine.active.is_empty());
+        cumulative(&frames).y
+    };
+    let spin: Vec<(u64, f64)> = (0..10).map(|tick| (5 * tick, -1.0)).collect();
+    let spin_alone = scrolled(&spin);
+    assert!(
+        spin_alone < -10.0,
+        "the spin itself accelerates: {spin_alone}"
+    );
+
+    let flicked_back = scrolled(&[spin.as_slice(), &[(55, 1.0)]].concat());
+    assert!(
+        (flicked_back - (spin_alone + 1.0)).abs() < 1e-9,
+        "the tick back scrolled {}, not 1",
+        flicked_back - spin_alone
+    );
+
+    // The spin resumes after the stray tick as if it had not happened.
+    let resumed = scrolled(&[spin.as_slice(), &[(52, 1.0), (55, -1.0)]].concat());
+    let unbroken = scrolled(&[spin.as_slice(), &[(55, -1.0)]].concat());
+    assert!(
+        (resumed - (unbroken + 1.0)).abs() < 1e-9,
+        "resumed {resumed}, unbroken {unbroken}"
+    );
+}
+
 #[test]
 fn acceleration_windows_are_kept_per_axis() {
     let base = Instant::now();
