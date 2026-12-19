@@ -3280,6 +3280,64 @@ fn preaccelerated_at_double_sensitivity() -> MotionTuning {
     }
 }
 
+/// A flip commits at the same distance in the wheel's own lines whatever the
+/// sensitivity. The cooldown sees each tick with its sensitivity divided
+/// back out, which can leave a run of exactly the commit distance a float
+/// step short of it: at sensitivity 100 these two ticks sum to
+/// 0.49999999999999994 lines.
+#[test]
+fn a_flip_of_exactly_the_commit_distance_commits_at_any_sensitivity() {
+    // What the macOS hook reports: 16.16 fixed-point lines.
+    const HOOK_STEP: f64 = 1.0 / 65536.0;
+    let scrolled = |scale: f64, second_opposing_tick: f64| {
+        let base = Instant::now();
+        let mut engine = ScrollEngine::default();
+        let mut frames = Vec::new();
+        for (millis, lines) in [
+            (0, -5.0),
+            (40, 13.0 / 128.0),
+            (60, second_opposing_tick),
+            (80, -8.0),
+        ] {
+            engine.impulse(
+                source(),
+                wheel(0.0, lines * scale),
+                base + Duration::from_millis(millis),
+                MotionTuning {
+                    distance_scale: wheel(1.0, scale),
+                    ..preaccelerated()
+                },
+                &mut |frame| frames.push(frame),
+            );
+        }
+        engine.advance_due(base + Duration::from_millis(400), &mut |frame| {
+            frames.push(frame);
+        });
+        assert!(engine.active.is_empty());
+        cumulative(&frames).y / scale
+    };
+    for scale in [1.0, 2.0, 100.0 / 14.0] {
+        // 13/128 + 51/128 lines is the commit distance: the upward run takes
+        // the direction, so the tick back down is a quick flip of its own,
+        // 20 ms after it, and passes 20/400 of its 8 lines.
+        let committed = scrolled(scale, 51.0 / 128.0);
+        let expected = -5.0 + (13.0 / 128.0) * 0.1 + (51.0 / 128.0) * 0.15 - 8.0 * 0.05;
+        assert!(
+            (committed - expected).abs() < 1e-9,
+            "at {scale}× the committed flip scrolled {committed}, expected {expected}"
+        );
+        // One hook step less stays jitter: the downward direction resumes
+        // and its tick passes whole.
+        let jitter = 51.0 / 128.0 - HOOK_STEP;
+        let resumed = scrolled(scale, jitter);
+        let expected = -5.0 + (13.0 / 128.0) * 0.1 + jitter * 0.15 - 8.0;
+        assert!(
+            (resumed - expected).abs() < 1e-9,
+            "at {scale}× the jitter scrolled {resumed}, expected {expected}"
+        );
+    }
+}
+
 #[test]
 fn sensitivity_never_turns_jitter_into_a_reversal() {
     let base = Instant::now();
