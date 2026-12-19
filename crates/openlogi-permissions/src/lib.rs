@@ -39,6 +39,30 @@ pub mod udev;
 #[cfg(target_os = "linux")]
 mod tests;
 
+/// Whether this process can observe host-wide camera use for camera-linked
+/// light automation. macOS and native Linux with procfs can; a Flatpak
+/// sandbox cannot, because its private PID namespace hides other
+/// applications' camera clients. Other platforms have no camera-use
+/// provider.
+#[must_use]
+pub fn camera_use_observable() -> bool {
+    static OBSERVABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OBSERVABLE.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        {
+            true
+        }
+        #[cfg(target_os = "linux")]
+        {
+            !udev::in_flatpak() && std::path::Path::new("/proc").is_dir()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            false
+        }
+    })
+}
+
 /// Tri-state result of a permission query.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
