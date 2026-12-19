@@ -499,12 +499,22 @@ impl CameraControlsPanel {
     // shortcut: assumes digital pan/tilt, so a motorised PTZ camera (PTZ Pro,
     // Rally) is locked at minimum zoom too; tell them apart if one is reported.
     fn pan_tilt_locked(&self, control: CameraControl, cx: &App) -> bool {
-        matches!(control, CameraControl::Pan | CameraControl::Tilt)
-            && self
-                .sliders
-                .iter()
-                .find(|s| s.control == CameraControl::Zoom)
-                .is_some_and(|zoom| zoom.value(cx) <= zoom.range.min.min(zoom.range.max))
+        matches!(control, CameraControl::Pan | CameraControl::Tilt) && self.zoom_at_minimum(cx)
+    }
+
+    /// Whether the camera has pan or tilt and either is locked now.
+    fn pan_tilt_locked_now(&self, cx: &App) -> bool {
+        self.sliders
+            .iter()
+            .any(|slider| self.pan_tilt_locked(slider.control, cx))
+    }
+
+    /// Whether zoom sits at its minimum; `false` for a camera without zoom.
+    fn zoom_at_minimum(&self, cx: &App) -> bool {
+        self.sliders
+            .iter()
+            .find(|s| s.control == CameraControl::Zoom)
+            .is_some_and(|zoom| zoom.value(cx) <= zoom.range.min.min(zoom.range.max))
     }
 
     /// Flip one auto mode. Turning auto off re-asserts the slider's value so

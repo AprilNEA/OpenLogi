@@ -729,6 +729,7 @@ backlight_compensation = "Αντιστάθμιση οπίσθιου φωτισμ
 white_balance = "Ισορροπία λευκού"
 tint = "Απόχρωση"
 lens = "Φακός"
+pan_tilt_needs_zoom = "Η οριζόντια και η κατακόρυφη κίνηση λειτουργούν μέσα στη μεγεθυμένη εικόνα. Κάντε ζουμ για να τις χρησιμοποιήσετε."
 set_value_title = "Ορισμός: %{label}"
 supported_range = "Υποστηριζόμενο εύρος: %{min}–%{max}"
 set_value_label = "Ορισμός τιμής: %{label}"
