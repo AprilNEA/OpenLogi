@@ -4,6 +4,25 @@ Durable "why we did it this way" records that are not obvious from the code.
 Add a dated entry when a non-obvious architectural or dependency decision is
 made or revisited.
 
+## 2026-12: Any inaccessible Logitech hidraw node denies Linux device access
+
+The Linux permission probe used to stop at the first Logitech `/dev/hidraw*`
+node it could open. A USB Litra Glow therefore reported `Granted` while a
+Bluetooth keyboard's node had no ACL, so the app never offered to install the
+udev rules and the keyboard stayed unusable. The probe now opens every Logitech
+hidraw node and lets one `EACCES` decide the verdict, the rule the event-node
+probe already followed.
+
+- **One denial outweighs any number of accessible nodes.** The OpenLogi rules
+  grant every Logitech hidraw node, so a refusal is a real access problem, not
+  an alternative path. Errors other than `PermissionDenied` — a device
+  unplugged mid-walk — are ignored, as they are for the event probe.
+- **Multi-seat is intentionally strict.** A Logitech device assigned to another
+  seat is inaccessible to this user and reads as `Denied` here, exactly as it
+  does for the event probe. "Granted" means every device OpenLogi would drive
+  is reachable; a shared-seat setup needs a rule or ACL that grants the user
+  its devices.
+
 ## 2026-11: The virtual HID keyboard reports Apple's vendor ID
 
 The virtual keyboard first set no vendor or product ID, so both read as 0.
