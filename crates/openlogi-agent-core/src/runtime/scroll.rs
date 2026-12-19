@@ -99,6 +99,13 @@ const REVERSAL_COOLDOWN: Duration = Duration::from_millis(400);
 /// of a tick backwards at the end of a flick; below this floor the opposing
 /// ticks are attenuated but the resumed main direction stays untouched.
 const REVERSAL_COMMIT: f64 = 0.5;
+/// Slack on [`REVERSAL_COMMIT`]. A tick reaches the cooldown with its
+/// queue-side sensitivity divided back out, which can leave it a float step
+/// short of the distance the hook reported, so a run of exactly the commit
+/// distance would commit at one sensitivity and stay jitter at another. The
+/// hook reports 16.16 fixed-point lines; half of one such step absorbs the
+/// rounding without admitting any shorter run it can report.
+const REVERSAL_COMMIT_SLACK: f64 = 0.5 / 65536.0;
 /// Per-tick line magnitude above which a corrective burst is compressed.
 /// The OS acceleration curve reaches ~8 lines per tick within half a second
 /// even from a cold start; that speed reads as intended travel when the
@@ -572,7 +579,7 @@ impl ReversalCooldown {
         pending.distance += value.abs();
         pending.last_at = at;
         let flip = pending.flip;
-        if pending.distance >= REVERSAL_COMMIT {
+        if pending.distance >= REVERSAL_COMMIT - REVERSAL_COMMIT_SLACK {
             self.dir = sign;
             self.last_at = Some(at);
             self.recovering = flip;
