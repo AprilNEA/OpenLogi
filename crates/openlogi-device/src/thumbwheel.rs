@@ -354,26 +354,29 @@ impl Thumbwheel {
         self.feature_index
     }
 
-    /// Send a feature function call carrying a full long-message payload.
-    async fn call(&self, function_id: u8, params: [u8; 16]) -> Result<[u8; 16], Hidpp20Error> {
-        let response = self
+    fn request(&self, function_id: u8, params: [u8; 16]) -> v20::Message {
+        v20::Message::Long(
+            v20::MessageHeader {
+                device_index: self.device_index,
+                feature_index: self.feature_index,
+                function_id: U4::from_lo(function_id),
+                software_id: self.chan.get_sw_id(),
+            },
+            params,
+        )
+    }
+
+    async fn read(&self, function_id: u8) -> Result<[u8; 16], Hidpp20Error> {
+        Ok(self
             .chan
-            .send_v20(v20::Message::Long(
-                v20::MessageHeader {
-                    device_index: self.device_index,
-                    feature_index: self.feature_index,
-                    function_id: U4::from_lo(function_id),
-                    software_id: self.chan.get_sw_id(),
-                },
-                params,
-            ))
-            .await?;
-        Ok(response.extend_payload())
+            .send_v20(self.request(function_id, [0; 16]))
+            .await?
+            .extend_payload())
     }
 
     /// Read the wheel's resolution and capabilities.
     pub async fn get_info(&self) -> Result<ThumbwheelInfo, Hidpp20Error> {
-        let p = self.call(FN_GET_INFO, [0; 16]).await?;
+        let p = self.read(FN_GET_INFO).await?;
         Ok(ThumbwheelInfo {
             resolution: WheelResolution {
                 native_res: u16::from_be_bytes([p[0], p[1]]),
@@ -386,13 +389,26 @@ impl Thumbwheel {
 
     /// Read the wheel's current reporting mode and rotation sign.
     pub async fn get_status(&self) -> Result<ThumbwheelStatus, Hidpp20Error> {
-        ThumbwheelStatus::from_payload(&self.call(FN_GET_STATUS, [0; 16]).await?)
+        ThumbwheelStatus::from_payload(&self.read(FN_GET_STATUS).await?)
     }
 
     /// Enter diverted reporting; wheel events then arrive on this feature
     /// index instead of moving the native scroll.
     pub async fn divert(&self, direction: WheelDirection) -> Result<(), Hidpp20Error> {
-        self.set_reporting(ReportingMode::Diverted, direction).await
+        self.chan
+            .send_v20(self.reporting_request(ReportingMode::Diverted, direction))
+            .await?;
+        Ok(())
+    }
+
+    /// Finish the native repair before the session can hand the wheel back.
+    pub(crate) async fn divert_write_through(
+        &self,
+        direction: WheelDirection,
+    ) -> Result<(), Hidpp20Error> {
+        let request = self.reporting_request(ReportingMode::Diverted, direction);
+        self.chan.send_v20_write_through(request, |_| true).await?;
+        Ok(())
     }
 
     /// Hand the wheel's reporting state back: write `status`, normally
@@ -400,19 +416,17 @@ impl Thumbwheel {
     /// `setThumbwheelReporting` always writes the mode and the rotation sign
     /// together, so both come from `status`.
     pub async fn restore(&self, status: ThumbwheelStatus) -> Result<(), Hidpp20Error> {
-        self.set_reporting(status.mode, status.direction).await
+        self.chan
+            .send_v20(self.reporting_request(status.mode, status.direction))
+            .await?;
+        Ok(())
     }
 
-    async fn set_reporting(
-        &self,
-        mode: ReportingMode,
-        direction: WheelDirection,
-    ) -> Result<(), Hidpp20Error> {
+    fn reporting_request(&self, mode: ReportingMode, direction: WheelDirection) -> v20::Message {
         let mut params = [0u8; 16];
         params[0] = mode.to_byte();
         params[1] = u8::from(direction == WheelDirection::Inverted);
-        self.call(FN_SET_REPORTING, params).await?;
-        Ok(())
+        self.request(FN_SET_REPORTING, params)
     }
 }
 

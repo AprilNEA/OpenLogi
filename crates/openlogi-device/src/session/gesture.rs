@@ -41,7 +41,7 @@ use crate::SharedChannel;
 use crate::channel::route::DeviceRoute;
 
 pub use super::capture::CaptureHost;
-use super::capture::{ArmedCapture, Liveness, ReportingChangeStream, run_capture};
+use super::capture::{ArmedCapture, Liveness, RepairTarget, ReportingChangeStream, run_capture};
 use accum::CaptureAccum;
 pub(super) use arm::ArmedThumbwheel;
 pub(crate) use arm::enumerate_controls;
@@ -405,8 +405,11 @@ impl ArmedCapture for GestureCapture {
         }
     }
 
-    fn captured_thumbwheel(&self) -> Option<&ArmedThumbwheel> {
-        self.armed.thumb.as_ref()?.as_thumbwheel()
+    fn captured_thumbwheel(&self) -> Option<(&ArmedThumbwheel, RepairTarget)> {
+        Some((
+            self.armed.thumb.as_ref()?.as_thumbwheel()?,
+            self.armed.repair_target?,
+        ))
     }
 
     fn reset_input_state(&self) {

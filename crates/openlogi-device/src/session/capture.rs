@@ -162,7 +162,7 @@ pub(super) trait ArmedCapture {
     }
 
     /// The captured `0x2150` wheel, if any.
-    fn captured_thumbwheel(&self) -> Option<&ArmedThumbwheel> {
+    fn captured_thumbwheel(&self) -> Option<(&ArmedThumbwheel, RepairTarget)> {
         None
     }
 
@@ -558,6 +558,52 @@ async fn monitor<A: ArmedCapture>(
     }
 }
 
+/// Inventory can keep the same channel published across a receiver slot swap.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RepairTarget {
+    Direct,
+    Receiver([u8; 4]),
+}
+
+impl RepairTarget {
+    /// An unknown receiver identity cannot authorize a repair.
+    pub(super) async fn identify(shared: &SharedChannel) -> Option<Self> {
+        match shared.route() {
+            DeviceRoute::Direct { .. } => Some(Self::Direct),
+            DeviceRoute::Bolt { .. } | DeviceRoute::Unifying { .. } => {
+                crate::get_unit_id_on(shared, crate::HidppOperation::ResolveFeature)
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|id| *id != [0; 4])
+                    .map(Self::Receiver)
+            }
+            DeviceRoute::RawHid { .. } => None,
+        }
+    }
+}
+
+struct RepairGuard<'a> {
+    target: RepairTarget,
+    shared: &'a SharedChannel,
+    registry: &'a ChannelRegistry,
+    device_io: &'a DeviceIoGate,
+}
+
+impl RepairGuard<'_> {
+    fn current(&self) -> bool {
+        self.device_io.allows_io() && self.registry.is_current(self.shared)
+    }
+
+    // A receiver slot can change during a button read or between repairs.
+    // Recheck publication after each identity read.
+    async fn can_write(&self) -> bool {
+        self.current()
+            && RepairTarget::identify(self.shared).await == Some(self.target)
+            && self.current()
+    }
+}
+
 /// A mouse can still answer pings after losing its volatile settings without
 /// a reconnect broadcast. Use the wheel status as the idle probe when possible.
 async fn probe_capture<A: ArmedCapture>(
@@ -565,29 +611,34 @@ async fn probe_capture<A: ArmedCapture>(
     changes: &mut ReportingChanges,
     device_io: &DeviceIoGate,
 ) -> PingOutcome {
-    let Some(wheel) = context.armed.captured_thumbwheel() else {
+    let Some((wheel, target)) = context.armed.captured_thumbwheel() else {
         return match context.root.ping(0x5a).await {
             Ok(_) => PingOutcome::Delivered,
             Err(error) => probe_error(&error),
         };
     };
-    let current = || device_io.allows_io() && context.registry.is_current(context.shared);
+    let guard = RepairGuard {
+        target,
+        shared: context.shared,
+        registry: context.registry,
+        device_io,
+    };
     let wheel_reset = match wheel.is_native().await {
         Ok(native) => native,
         Err(error) => return probe_error(&error),
     };
-    if current() {
+    if guard.current() {
         changes
-            .verify_after_reset(&*context.armed, wheel_reset, current)
+            .verify_after_reset(&*context.armed, wheel_reset, &guard)
             .await;
     }
-    if wheel_reset && current() {
+    if wheel_reset && guard.can_write().await {
         warn!(
             index = context.device_index,
             "thumb wheel reverted to native reporting, restoring capture"
         );
         context.armed.reset_thumbwheel_state();
-        if let Err(error) = wheel.divert().await {
+        if let Err(error) = wheel.repair().await {
             warn!(
                 ?error,
                 "thumb wheel repair failed, will check again on idle"

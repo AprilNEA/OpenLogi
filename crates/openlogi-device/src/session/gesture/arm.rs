@@ -18,7 +18,9 @@ use super::CaptureSpec;
 use super::main_wheel::{self, ArmedMainWheel, MainWheelDivert};
 use super::spy::{self, ArmedOnboard};
 use crate::reprog_controls::{self, ReprogControlsV4};
-use crate::session::capture::{ReportingChangeStream, open_device, subscribe_reporting_changes};
+use crate::session::capture::{
+    RepairTarget, ReportingChangeStream, open_device, subscribe_reporting_changes,
+};
 use crate::session::capture_restore::{
     ArmedReporting, CaptureError, CaptureSessionFailure, HiResWheelRestore, PendingCaptureRestore,
     PointerDivert, ReprogRestore, ThumbwheelRestore,
@@ -33,6 +35,8 @@ use crate::{ChannelRegistry, SharedChannel};
 /// to the firmware on teardown.
 #[derive(Default)]
 pub(super) struct ArmedControls {
+    /// Identity at arming, before any control was diverted.
+    pub(super) repair_target: Option<RepairTarget>,
     /// `0x1b04` accessor, present when the device exposes it.
     pub(super) reprog: Option<ReprogControlsV4>,
     /// The gesture-source CIDs armed for gesture mode: the
@@ -136,8 +140,12 @@ impl ArmedThumbwheel {
         Ok(self.wheel.get_status().await?.mode == ReportingMode::Native)
     }
 
-    pub(in crate::session) async fn divert(&self) -> Result<(), Hidpp20Error> {
+    async fn divert(&self) -> Result<(), Hidpp20Error> {
         self.wheel.divert(self.direction()).await
+    }
+
+    pub(in crate::session) async fn repair(&self) -> Result<(), Hidpp20Error> {
+        self.wheel.divert_write_through(self.direction()).await
     }
 
     fn direction(&self) -> WheelDirection {
@@ -267,6 +275,9 @@ pub(super) async fn arm_controls(
     let chan = shared.channel();
     let slot = shared.device_index();
     let mut armed = ArmedControls::default();
+    if spec.capture_thumbwheel {
+        armed.repair_target = RepairTarget::identify(shared).await;
+    }
     if let Err(error) = arm_controls_into(&device, chan, slot, spec, &mut armed).await {
         let pending = armed.into_pending(shared);
         return Err(rollback_start(error, pending, registry).await);

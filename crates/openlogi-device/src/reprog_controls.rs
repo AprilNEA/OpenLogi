@@ -217,6 +217,17 @@ impl ReprogControlsV4 {
         self.inner.set_cid_reporting(ControlId(cid), change).await
     }
 
+    /// Finish the native write before a capture session can restore this control.
+    pub(crate) async fn repair_reporting(
+        &self,
+        cid: u16,
+        change: CidReportingChange,
+    ) -> Result<CidReportingChangeEcho, Hidpp20Error> {
+        self.inner
+            .set_cid_reporting_write_through(ControlId(cid), change)
+            .await
+    }
+
     /// Divert `cid`'s reports to software. Raw XY stays off and remapping is
     /// left untouched; the device then emits [`RawControlEvent`]s on this
     /// feature index.
