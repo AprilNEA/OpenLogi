@@ -1,11 +1,24 @@
 //! Space-switch transaction policy, independent of macOS FFI for regression tests.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
+
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 const PREPARATION_TIMEOUT: Duration = Duration::from_secs(2);
 const CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a confirmation sleeps before the state is read again. The
+/// active-Space notification is not posted for every switch, so a host that
+/// only waited for it would park on [`CONFIRMATION_TIMEOUT`] after a switch
+/// that already landed.
+const CONFIRMATION_POLL: Duration = Duration::from_millis(20);
+
+/// The wait one confirmation loop iteration may block for.
+pub(super) fn confirmation_wake(remaining: Duration) -> Duration {
+    remaining.min(CONFIRMATION_POLL)
+}
 
 /// Logi Options+ 2.8 drives its three-finger horizontal swipe from a timer of
 /// this period (`injectionPeriodInMs`, 16.6 ms), one frame per tick.
@@ -268,6 +281,7 @@ impl PostGate {
             )
             .map_err(|_| Failure::TimedOut)?;
         emit();
+        release_preparation_before_post_ack();
         let _ = self.posted.send(());
         Ok(())
     }
@@ -294,15 +308,34 @@ impl PostWait {
 /// cancellation, posting acknowledgement, or worker exit. Confirmation stays
 /// detached; a canceled but stuck worker retains its single-flight lease.
 pub(super) fn spawn_ordered(work: impl FnOnce(PostGate) + Send + 'static) -> Result<(), Failure> {
-    let (gate, wait) = PostGate::new(Instant::now() + PREPARATION_TIMEOUT);
-    std::thread::Builder::new()
+    spawn_ordered_within(PREPARATION_TIMEOUT, work)
+}
+
+/// [`spawn_ordered`] with an explicit preparation bound.
+fn spawn_ordered_within(
+    timeout: Duration,
+    work: impl FnOnce(PostGate) + Send + 'static,
+) -> Result<(), Failure> {
+    let (gate, wait) = PostGate::new(Instant::now() + timeout);
+    let worker = std::thread::Builder::new()
         .name("openlogi-spaces".into())
         .spawn(move || work(gate))
         .map_err(|error| {
             tracing::warn!(%error, "Space switch worker unavailable");
             Failure::Unavailable
         })?;
-    wait.wait(Instant::now())
+    match wait.wait(Instant::now()) {
+        Err(Failure::TimedOut) => {
+            stall_unfinished_preparation();
+            // Join before returning so a worker that already exited cannot
+            // drop its thread handle ahead of the stall mark and strand the
+            // process in `StalledPreparation` when no joiner thread starts.
+            let _ = worker.join();
+            clear_stalled_preparation();
+            Err(Failure::TimedOut)
+        }
+        other => other,
+    }
 }
 
 pub(super) fn run(
@@ -314,10 +347,21 @@ pub(super) fn run(
     let Some(target) = initial.target(direction)? else {
         return Ok(Outcome::Boundary);
     };
-    // Topology or active-Space changes during preparation invalidate the plan.
-    if backend.state()? != initial {
+    // A previous switch may still be settling while this one prepares: follow
+    // the newest Space instead of abandoning the plan, so a gesture that lands
+    // mid-slide still moves. A changed display topology never is followed.
+    let settled = backend.state()?;
+    if settled.display != initial.display || settled.ordered != initial.ordered {
         return Err(Failure::ContextChanged);
     }
+    let (initial, target) = if settled.current == initial.current {
+        (initial, target)
+    } else {
+        let Some(target) = settled.target(direction)? else {
+            return Ok(Outcome::Boundary);
+        };
+        (settled, target)
+    };
     backend.post(direction, gate)?;
     loop {
         let state = backend.state()?;
@@ -342,10 +386,142 @@ pub(super) fn run(
     }
 }
 
-/// Single in-flight transaction; no queue of relative actions that can run
-/// later on a different display. The owned lease also releases on spawn failure.
+/// Sole owner of the desktop-switch lifecycle (`Idle` / posting / preparation).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DesktopSwitchPhase {
+    Idle = 0,
+    /// Frames may still post; preparation has not acknowledged yet.
+    PostingPreparing = 1,
+    /// Preparation released; the posting slot stays until [`SwitchSession`] drops.
+    Posting = 2,
+    /// A preparation worker survived a posting-slot timeout without output.
+    StalledPreparation = 3,
+}
+
+static DESKTOP_SWITCH_PHASE: AtomicU8 = AtomicU8::new(DesktopSwitchPhase::Idle as u8);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DesktopSwitchTransition {
+    Claim,
+    PostAck,
+    PreparationTimeout,
+    StalledWorkerExit,
+    EndPostingSession,
+}
+
+fn load_desktop_switch_phase() -> DesktopSwitchPhase {
+    match DESKTOP_SWITCH_PHASE.load(Ordering::Acquire) {
+        0 => DesktopSwitchPhase::Idle,
+        1 => DesktopSwitchPhase::PostingPreparing,
+        2 => DesktopSwitchPhase::Posting,
+        _ => DesktopSwitchPhase::StalledPreparation,
+    }
+}
+
+fn compare_transition(from: DesktopSwitchPhase, to: DesktopSwitchPhase) -> bool {
+    DESKTOP_SWITCH_PHASE
+        .compare_exchange(from as u8, to as u8, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
+/// Sole writer of [`DESKTOP_SWITCH_PHASE`].
+fn apply_desktop_switch_transition(transition: DesktopSwitchTransition) -> bool {
+    match transition {
+        DesktopSwitchTransition::Claim => compare_transition(
+            DesktopSwitchPhase::Idle,
+            DesktopSwitchPhase::PostingPreparing,
+        ),
+        DesktopSwitchTransition::PostAck => compare_transition(
+            DesktopSwitchPhase::PostingPreparing,
+            DesktopSwitchPhase::Posting,
+        ),
+        DesktopSwitchTransition::PreparationTimeout => compare_transition(
+            DesktopSwitchPhase::PostingPreparing,
+            DesktopSwitchPhase::StalledPreparation,
+        ),
+        DesktopSwitchTransition::StalledWorkerExit => compare_transition(
+            DesktopSwitchPhase::StalledPreparation,
+            DesktopSwitchPhase::Idle,
+        ),
+        DesktopSwitchTransition::EndPostingSession => match load_desktop_switch_phase() {
+            DesktopSwitchPhase::Posting | DesktopSwitchPhase::PostingPreparing => {
+                DESKTOP_SWITCH_PHASE.store(DesktopSwitchPhase::Idle as u8, Ordering::Release);
+                true
+            }
+            _ => false,
+        },
+    }
+}
+
+#[cfg(test)]
+pub(super) fn apply_desktop_switch_transition_for_test(
+    transition: DesktopSwitchTransition,
+) -> bool {
+    apply_desktop_switch_transition(transition)
+}
+
+pub(super) trait DesktopSwitchClock {
+    fn now(&self) -> Instant;
+    fn sleep(&self, duration: Duration);
+}
+
+/// Claims the desktop-switch slot after any in-flight post finishes.
+pub(super) fn claim_desktop_switch(
+    clock: &impl DesktopSwitchClock,
+    post_wait: Duration,
+    post_poll: Duration,
+) -> Option<SwitchSession> {
+    if load_desktop_switch_phase() == DesktopSwitchPhase::StalledPreparation {
+        return None;
+    }
+    let deadline = clock.now() + post_wait;
+    loop {
+        match load_desktop_switch_phase() {
+            DesktopSwitchPhase::Posting | DesktopSwitchPhase::PostingPreparing => {
+                if clock.now() >= deadline {
+                    return None;
+                }
+                clock.sleep(post_poll);
+            }
+            DesktopSwitchPhase::StalledPreparation => return None,
+            DesktopSwitchPhase::Idle => {
+                if apply_desktop_switch_transition(DesktopSwitchTransition::Claim) {
+                    return Some(SwitchSession);
+                }
+            }
+        }
+    }
+}
+
+/// Posting acknowledgement path: preparation must clear before the caller wakes.
+pub(super) fn release_preparation_before_post_ack() {
+    let _ = apply_desktop_switch_transition(DesktopSwitchTransition::PostAck);
+}
+
+/// A timed-out preparation that never posted still counts as unfinished work.
+pub(super) fn stall_unfinished_preparation() {
+    let _ = apply_desktop_switch_transition(DesktopSwitchTransition::PreparationTimeout);
+}
+
+/// End of a stalled worker; frees another gesture to try again.
+pub(super) fn clear_stalled_preparation() {
+    let _ = apply_desktop_switch_transition(DesktopSwitchTransition::StalledWorkerExit);
+}
+
+pub(super) struct SwitchSession;
+
+impl Drop for SwitchSession {
+    fn drop(&mut self) {
+        let _ = apply_desktop_switch_transition(DesktopSwitchTransition::EndPostingSession);
+    }
+}
+
+/// Generic single-flight guard for tests that model their own busy flag.
+#[cfg(test)]
 pub(super) struct Lease<'a>(&'a AtomicBool);
 
+#[cfg(test)]
 impl<'a> Lease<'a> {
     pub(super) fn acquire(busy: &'a AtomicBool) -> Option<Self> {
         busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -354,10 +530,44 @@ impl<'a> Lease<'a> {
     }
 }
 
+#[cfg(test)]
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }
+}
+
+#[cfg(test)]
+pub(super) fn reset_desktop_switch_for_test() {
+    DESKTOP_SWITCH_PHASE.store(DesktopSwitchPhase::Idle as u8, Ordering::Release);
+}
+
+#[cfg(test)]
+pub(super) fn desktop_switch_phase_for_test() -> DesktopSwitchPhase {
+    load_desktop_switch_phase()
+}
+
+/// Serialises every test that drives the process-wide desktop-switch phase.
+#[cfg(test)]
+static DESKTOP_SWITCH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Lock the desktop-switch phase for one test and reset it to `Idle`.
+#[cfg(test)]
+pub(super) fn lock_desktop_switch_for_test() -> std::sync::MutexGuard<'static, ()> {
+    let guard = DESKTOP_SWITCH_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    reset_desktop_switch_for_test();
+    guard
+}
+
+/// Hold the posting slot as an in-flight post would, under the test lock.
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+pub(super) fn seize_posting_slot_for_test() -> (std::sync::MutexGuard<'static, ()>, SwitchSession) {
+    let guard = lock_desktop_switch_for_test();
+    DESKTOP_SWITCH_PHASE.store(DesktopSwitchPhase::Posting as u8, Ordering::Release);
+    (guard, SwitchSession)
 }
 
 #[cfg(test)]
