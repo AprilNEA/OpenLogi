@@ -18,6 +18,7 @@ use gpui_kit::component::slider::{Slider, SliderEvent};
 use gpui_kit::component::{IconName, Selectable as _, Sizable as _, Size, h_flex, v_flex};
 use openlogi_core::color::Rgb;
 use openlogi_core::config::Lighting;
+use openlogi_core::device::BatteryStage;
 
 use crate::state::{AppState, DeviceRecord, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
@@ -332,6 +333,7 @@ impl Render for LightingPanel {
             .map(|&color| swatch(color, &lighting, pal))
             .collect();
         let custom = self.custom_control(&lighting, pal, window, cx);
+        let brightness = self.brightness.shown(lighting.brightness);
 
         v_flex()
             .gap_3()
@@ -367,10 +369,11 @@ impl Render for LightingPanel {
                     tr!("camera.brightness"),
                     Slider::new(self.brightness.slider()).horizontal(),
                 )
-                .value(
-                    format!("{}%", self.brightness.shown(lighting.brightness)),
-                    ["100%"],
-                ),
+                .value(format!("{brightness}%"), ["100%"])
+                .value_color(theme::percentage_color(
+                    BatteryStage::for_percentage(brightness),
+                    pal,
+                )),
             )
     }
 }

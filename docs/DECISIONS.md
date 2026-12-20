@@ -4,6 +4,31 @@ Durable "why we did it this way" records that are not obvious from the code.
 Add a dated entry when a non-obvious architectural or dependency decision is
 made or revisited.
 
+## 2026-12: Battery and percentage colours follow shared three-band roles in openlogi-core
+
+The settings app previously derived its battery colour from
+`BatteryInfo::needs_attention`, giving only two states (normal and low).
+Battery indicators and percentage-based lighting brightness sliders now share
+one three-band percentage scale owned by `openlogi-core`. This revisits the
+"One rule for low" point below.
+
+- **Two separate decisions, both in `openlogi-core`.**
+  `BatteryInfo::needs_attention` (backed by `BatteryInfo::attention`) still
+  owns low-battery urgency — the agent's low-battery notice, the menu-bar
+  attention mark, and the settings app's low-battery label — and
+  `core-battery-attention-owner` keeps a second copy out.
+  `BatteryInfo::color` and `BatteryStage::for_percentage` own the visual
+  colour role (`>= 70%` Green, `40–69%` Amber, `< 40%` Red; `Charging`,
+  `ChargingSlow`, and `Full` map to Green; `Error` maps to Red; level-only
+  readings fall back to `Critical -> Red`, `Low -> Amber`, `Full -> Green`,
+  and `Good`/`Unknown -> Neutral`).
+- **Shared across percentage controls.** Lighting brightness sliders that
+  report percentages consume `BatteryStage` through the same palette helpers
+  (`percentage_color` / `reading_color`), which adjust text lightness via
+  `legible_tint_on` to keep 4.5:1 contrast in both light and dark themes.
+- **Guarded against drift.** `core-battery-reading-owner` keeps display
+  reading and tone classification inside `openlogi_core::device`.
+
 ## 2026-11: The virtual HID keyboard reports Apple's vendor ID
 
 The virtual keyboard first set no vendor or product ID, so both read as 0.
@@ -511,8 +536,10 @@ for macros and integrations. OpenLogi follows the same split.
   Linux. The overlay runs whenever the agent is armed, with or without the
   settings app, and already places windows per display.
 - **One rule for low.** `BatteryInfo::needs_attention` in `openlogi-core`
-  decides it for the agent's notice and the settings app's battery colour, and
-  an ast-grep rule keeps a second copy out.
+  decides it for the agent's notice, the menu-bar attention mark, and the
+  settings app's low-battery label, and an ast-grep rule keeps a second copy
+  out. The indicator's colour now follows `BatteryInfo::color` (see the
+  2026-12 entry above).
 - **The agent owns a notice.** It decides when to post one and when it ends
   (8 seconds), so an overlay that starts or reconnects sees only the notices
   that are current. Notices travel in their own observation cell
