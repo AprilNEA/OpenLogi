@@ -411,6 +411,7 @@ fn input_monitoring_item(cx: &App) -> SettingItem {
                 .child(field)
                 .child(
                     div()
+                        .debug_selector(|| "perm-input-monitoring-hint".into())
                         .text_caption()
                         .text_color(theme::palette(cx).text_muted)
                         .child(hint),
@@ -487,9 +488,11 @@ fn permission_field(
         .flex_shrink_0()
         .items_center()
         .gap_3()
+        .debug_selector(move || format!("{id}-field"))
         .child(status_el)
         .child(
             BaseButton::new(id)
+                .debug_selector(move || id.into())
                 .accessibility_label(action_label.clone())
                 .px_2()
                 .py_1()
@@ -525,53 +528,4 @@ fn permission_field(
 
 #[cfg(test)]
 #[cfg(target_os = "macos")]
-mod tests {
-    use super::{Axis, InputMonitoringRow, PermissionStatus};
-
-    fn status(granted: bool, open_failures: bool) -> openlogi_ipc::AgentStatus {
-        openlogi_ipc::AgentStatus {
-            accessibility_granted: true,
-            hook_installed: true,
-            launch_at_login: false,
-            inventory: openlogi_ipc::InventoryHealth::Ready,
-            protocol_version: openlogi_ipc::PROTOCOL_VERSION,
-            agent_version: "test".to_string(),
-            input_monitoring_granted: granted,
-            hid_open_failures: open_failures,
-            secure_input: openlogi_ipc::SecureInput::Off,
-            virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
-        }
-    }
-
-    #[test]
-    fn input_monitoring_stacks_only_to_fit_a_hint() {
-        let cases = [
-            // A plain grant, or no agent to ask: status and button on the
-            // right, like the other permission rows.
-            (
-                Some(status(true, false)),
-                PermissionStatus::Granted,
-                Axis::Horizontal,
-            ),
-            (None, PermissionStatus::Unknown, Axis::Horizontal),
-            // Missing (including revoked after launch), or granted yet every
-            // open refused: a hint explains it, so the row stacks.
-            (
-                Some(status(false, false)),
-                PermissionStatus::Denied,
-                Axis::Vertical,
-            ),
-            (
-                Some(status(true, true)),
-                PermissionStatus::Granted,
-                Axis::Vertical,
-            ),
-        ];
-        for (status, badge, layout) in cases {
-            let row = InputMonitoringRow::from_status(status.as_ref());
-            assert_eq!(row.badge, badge, "{status:?}");
-            assert_eq!(row.hint.is_some(), layout == Axis::Vertical, "{status:?}");
-            assert_eq!(row.layout(), layout, "{status:?}");
-        }
-    }
-}
+mod tests;
