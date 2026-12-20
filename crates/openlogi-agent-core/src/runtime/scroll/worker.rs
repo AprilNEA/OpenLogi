@@ -3,54 +3,99 @@
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use openlogi_core::config::{MomentumParams, VerticalScrollSensitivity};
+use openlogi_core::config::{
+    MomentumParams, SmoothScrollAcceleration, SmoothScrollDurationMs, SmoothScrollStep,
+    SmoothScrollTuning, VerticalScrollSensitivity,
+};
 use openlogi_core::scroll::ScrollDelta;
 use tracing::warn;
 
-use super::{HidppWheel, ScrollEngine, ScrollFrame, ScrollSource, WheelDelta};
+use super::{HidppWheel, MotionTuning, ScrollEngine, ScrollFrame, ScrollSource, WheelDelta};
 use crate::runtime::{HidppSessionId, receive_command};
 
 /// OS-hook callbacks must fail open rather than wait for the worker.
 const INPUT_QUEUE_CAPACITY: usize = 128;
 /// Bounds graceful process shutdown if platform injection stops returning.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
-const SMOOTH_SCROLL_FLAG: u8 = 0x80;
-const SENSITIVITY_MASK: u8 = !SMOOTH_SCROLL_FLAG;
+const SMOOTH_SCROLL_FLAG: u64 = 1 << 63;
+const SENSITIVITY_SHIFT: u32 = 48;
+const DURATION_SHIFT: u32 = 32;
+const STEP_SHIFT: u32 = 16;
+const ACCELERATION_SHIFT: u32 = 8;
 
 #[derive(Clone, Copy)]
 struct ScrollPreferenceSnapshot {
     smooth_scroll: bool,
     vertical_sensitivity: VerticalScrollSensitivity,
+    tuning: SmoothScrollTuning,
+}
+
+impl ScrollPreferenceSnapshot {
+    fn motion_tuning(self, source: &ScrollSource) -> MotionTuning {
+        let preaccelerated = os_hook_input_is_preaccelerated(source);
+        MotionTuning {
+            step: self.tuning.step.multiplier(),
+            duration: Duration::from_millis(u64::from(u16::from(self.tuning.duration))),
+            max_gain: if preaccelerated {
+                1.0
+            } else {
+                self.tuning.acceleration.max_gain()
+            },
+            distance_scale: WheelDelta::UNIT,
+            preaccelerated,
+        }
+    }
+}
+
+/// Whether `source` delivers wheel distance with an OS acceleration curve
+/// already applied. macOS bakes its scroll-acceleration curve into the
+/// fractional line deltas the hook reports — a fast spin arrives an order of
+/// magnitude longer than the wheel's physical rotation — so applying
+/// tick-rate gain on top would accelerate twice. Diverted HID++ wheels
+/// report raw counts and keep the configured gain, as do the raw-delta
+/// hooks on other platforms.
+fn os_hook_input_is_preaccelerated(source: &ScrollSource) -> bool {
+    cfg!(target_os = "macos") && matches!(source, ScrollSource::OsHook(_))
 }
 
 /// Atomically published settings read from input callbacks and the scroll
 /// worker without taking the orchestrator's config lock.
 ///
-/// The smooth-scroll flag occupies the high bit and the validated `1..=100`
-/// sensitivity occupies the low seven bits. One byte therefore publishes a
-/// consistent settings snapshot instead of two independently changing values.
+/// The smooth-scroll flag occupies the high bit and the validated sensitivity,
+/// duration, step, and acceleration values occupy fixed byte lanes below it.
+/// One word therefore publishes a consistent settings snapshot instead of
+/// independently changing values.
 pub struct ScrollPreferences {
-    encoded: AtomicU8,
+    encoded: AtomicU64,
 }
 
 impl ScrollPreferences {
     /// Create a live settings cell from validated config values.
     #[must_use]
-    pub fn new(smooth_scroll: bool, vertical_sensitivity: VerticalScrollSensitivity) -> Self {
+    pub fn new(
+        smooth_scroll: bool,
+        vertical_sensitivity: VerticalScrollSensitivity,
+        tuning: SmoothScrollTuning,
+    ) -> Self {
         Self {
-            encoded: AtomicU8::new(Self::encode(smooth_scroll, vertical_sensitivity)),
+            encoded: AtomicU64::new(Self::encode(smooth_scroll, vertical_sensitivity, tuning)),
         }
     }
 
-    /// Publish both settings as one snapshot.
-    pub fn publish(&self, smooth_scroll: bool, vertical_sensitivity: VerticalScrollSensitivity) {
+    /// Publish every scroll setting as one snapshot.
+    pub fn publish(
+        &self,
+        smooth_scroll: bool,
+        vertical_sensitivity: VerticalScrollSensitivity,
+        tuning: SmoothScrollTuning,
+    ) {
         self.encoded.store(
-            Self::encode(smooth_scroll, vertical_sensitivity),
+            Self::encode(smooth_scroll, vertical_sensitivity, tuning),
             Ordering::Relaxed,
         );
     }
@@ -67,21 +112,47 @@ impl ScrollPreferences {
         self.load().vertical_sensitivity
     }
 
-    fn encode(smooth_scroll: bool, vertical_sensitivity: VerticalScrollSensitivity) -> u8 {
-        let sensitivity = u8::from(vertical_sensitivity);
-        debug_assert_eq!(sensitivity & SMOOTH_SCROLL_FLAG, 0);
-        sensitivity | if smooth_scroll { SMOOTH_SCROLL_FLAG } else { 0 }
+    /// The current smooth-scroll motion settings.
+    #[must_use]
+    pub fn smooth_scroll_tuning(&self) -> SmoothScrollTuning {
+        self.load().tuning
     }
 
+    fn encode(
+        smooth_scroll: bool,
+        vertical_sensitivity: VerticalScrollSensitivity,
+        tuning: SmoothScrollTuning,
+    ) -> u64 {
+        u64::from(u8::from(vertical_sensitivity)) << SENSITIVITY_SHIFT
+            | u64::from(u16::from(tuning.duration)) << DURATION_SHIFT
+            | u64::from(u8::from(tuning.step)) << STEP_SHIFT
+            | u64::from(u8::from(tuning.acceleration)) << ACCELERATION_SHIFT
+            | if smooth_scroll { SMOOTH_SCROLL_FLAG } else { 0 }
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "each lane is masked to the width its validated value was encoded from"
+    )]
     fn load(&self) -> ScrollPreferenceSnapshot {
         let encoded = self.encoded.load(Ordering::Relaxed);
-        let raw_sensitivity = encoded & SENSITIVITY_MASK;
-        let Ok(vertical_sensitivity) = VerticalScrollSensitivity::try_new(raw_sensitivity) else {
+        let lane = |shift: u32| (encoded >> shift) as u8;
+        let (Ok(vertical_sensitivity), Ok(step), Ok(duration), Ok(acceleration)) = (
+            VerticalScrollSensitivity::try_new(lane(SENSITIVITY_SHIFT)),
+            SmoothScrollStep::try_new(lane(STEP_SHIFT)),
+            SmoothScrollDurationMs::try_new((encoded >> DURATION_SHIFT) as u16),
+            SmoothScrollAcceleration::try_new(lane(ACCELERATION_SHIFT)),
+        ) else {
             unreachable!("ScrollPreferences is initialized and published from validated values");
         };
         ScrollPreferenceSnapshot {
             smooth_scroll: encoded & SMOOTH_SCROLL_FLAG != 0,
             vertical_sensitivity,
+            tuning: SmoothScrollTuning {
+                step,
+                duration,
+                acceleration,
+            },
         }
     }
 }
@@ -128,6 +199,9 @@ struct ScrollInput {
     generation: u64,
     source: ScrollSource,
     impulse: WheelDelta,
+    /// Per-axis sensitivity already applied to `impulse`, carried so the
+    /// motion model can rate the wheel by its own distance.
+    distance_scale: WheelDelta,
     output: ScrollOutputMode,
 }
 
@@ -264,9 +338,8 @@ impl ScrollInputHandle {
             return false;
         };
         let preferences = self.preferences.load();
-        let Some(scaled) =
-            impulse.with_vertical_scale(preferences.vertical_sensitivity.scroll_multiplier())
-        else {
+        let vertical_scale = preferences.vertical_sensitivity.scroll_multiplier();
+        let Some(scaled) = impulse.with_vertical_scale(vertical_scale) else {
             return false;
         };
         let output = if preferences.smooth_scroll {
@@ -276,7 +349,11 @@ impl ScrollInputHandle {
         } else {
             return false;
         };
-        self.try_enqueue(ScrollSource::current_hook(), scaled, output)
+        let distance_scale = WheelDelta {
+            x: 1.0,
+            y: vertical_scale,
+        };
+        self.try_enqueue(ScrollSource::current_hook(), scaled, distance_scale, output)
     }
 
     /// Queue one diverted thumb-wheel impulse from an active HID++ session.
@@ -284,29 +361,51 @@ impl ScrollInputHandle {
     /// With smoothing on the impulse is eased. With it off, a horizontal-only
     /// impulse becomes a phased gesture, because AppKit's swipe recognizers
     /// (e.g. Messages revealing timestamps) ignore horizontal scrolls that
-    /// carry no scroll phase. Anything else is rejected, which tells the
-    /// already-diverted caller to inject the distance directly; unlike an OS
-    /// hook, there is no physical event to pass through.
-    #[must_use]
-    pub(crate) fn try_hidpp_scroll(&self, session: &HidppSessionId, delta: ScrollDelta) -> bool {
-        if !self.accepting.load(Ordering::Acquire) {
-            return false;
-        }
+    /// carry no scroll phase. `sensitivity` is the wheel's own multiplier,
+    /// already applied to `delta`.
+    ///
+    /// # Errors
+    ///
+    /// The distance the already-diverted caller must inject directly; unlike
+    /// an OS hook, there is no physical event to pass through. Anything the
+    /// runtime would not animate comes back as given. An impulse it would
+    /// have eased, refused because the runtime is stopped or its queue is
+    /// full, comes back scaled by the configured step, so it scrolls as far
+    /// as a queued one would without acceleration, which only the worker's
+    /// rate window can supply.
+    pub(crate) fn try_hidpp_scroll(
+        &self,
+        session: &HidppSessionId,
+        delta: ScrollDelta,
+        sensitivity: f64,
+    ) -> Result<(), ScrollDelta> {
         let Ok(impulse) = WheelDelta::try_from(delta) else {
-            return false;
+            return Err(delta);
         };
-        let Some(output) = ScrollOutputMode::hidpp(
-            self.preferences.smooth_scroll_enabled(),
-            impulse,
-            Instant::now(),
-        ) else {
-            return false;
+        let preferences = self.preferences.load();
+        let Some(output) =
+            ScrollOutputMode::hidpp(preferences.smooth_scroll, impulse, Instant::now())
+        else {
+            return Err(delta);
         };
-        self.try_enqueue(
-            ScrollSource::Hidpp(session.clone(), HidppWheel::Thumb),
-            impulse,
-            output,
-        )
+        let distance_scale = WheelDelta {
+            x: sensitivity,
+            y: sensitivity,
+        };
+        let queued = self.accepting.load(Ordering::Acquire)
+            && self.try_enqueue(
+                ScrollSource::Hidpp(session.clone(), HidppWheel::Thumb),
+                impulse,
+                distance_scale,
+                output,
+            );
+        match output {
+            _ if queued => Ok(()),
+            ScrollOutputMode::Smooth { .. } => {
+                Err(impulse.scale(preferences.tuning.step.multiplier()).into())
+            }
+            _ => Err(delta),
+        }
     }
 
     /// Queue one diverted main-wheel impulse from an active HID++ session.
@@ -321,9 +420,13 @@ impl ScrollInputHandle {
     ///
     /// The distance the already-diverted caller must inject directly when the
     /// runtime is stopped or its queue is full. It carries the same
-    /// sensitivity scaling, so a refused report scrolls as far as a queued
-    /// one. A delta that cannot be eased (not finite wheel ticks, or zero)
-    /// comes back as given.
+    /// sensitivity scaling. A tick that would have been eased also carries
+    /// the configured step, so it scrolls as far as a queued one would
+    /// without acceleration, which only the worker's rate window can supply.
+    /// Under momentum scrolling the wheel steps crisply by its own distance
+    /// per notch, never by the step, and a refused tick comes back with its
+    /// sensitivity only. A delta that cannot be eased (not finite wheel
+    /// ticks, or zero) comes back as given.
     pub(crate) fn try_hidpp_wheel_scroll(
         &self,
         session: &HidppSessionId,
@@ -333,7 +436,8 @@ impl ScrollInputHandle {
         let Ok(impulse) = WheelDelta::try_from(delta) else {
             return Err(delta);
         };
-        let multiplier = self.preferences.vertical_sensitivity().scroll_multiplier();
+        let preferences = self.preferences.load();
+        let multiplier = preferences.vertical_sensitivity.scroll_multiplier();
         let Some(scaled) = impulse.with_vertical_scale(multiplier) else {
             return Err(delta);
         };
@@ -341,25 +445,38 @@ impl ScrollInputHandle {
             && self.try_enqueue(
                 ScrollSource::Hidpp(session.clone(), HidppWheel::Main),
                 scaled,
+                WheelDelta {
+                    x: 1.0,
+                    y: multiplier,
+                },
                 ScrollOutputMode::Eased {
                     at: Instant::now(),
                     notches: impulse.y,
                     momentum,
                 },
             );
-        if queued { Ok(()) } else { Err(scaled.into()) }
+        if queued {
+            Ok(())
+        } else if momentum.is_some() {
+            // Momentum scrolling steps the wheel crisply, without the step.
+            Err(scaled.into())
+        } else {
+            Err(scaled.scale(preferences.tuning.step.multiplier()).into())
+        }
     }
 
     fn try_enqueue(
         &self,
         source: ScrollSource,
         impulse: WheelDelta,
+        distance_scale: WheelDelta,
         output: ScrollOutputMode,
     ) -> bool {
         let input = ScrollInput {
             generation: self.generation.load(Ordering::Acquire),
             source,
             impulse,
+            distance_scale,
             output,
         };
         match self.commands.try_send(ScrollCommand::Input(input)) {
@@ -511,6 +628,26 @@ impl Drop for ScrollRuntime {
     }
 }
 
+/// The worker's view of time, which never runs backwards.
+///
+/// A producer stamps a tick with its own `Instant::now()` before queueing it,
+/// so a tick can arrive stamped a moment before a frame the worker already
+/// advanced to on its own clock. Evaluated at that earlier instant, a motion
+/// sits behind what it has already emitted, and the tick would emit a small
+/// step backwards. Every instant the engine sees passes through here instead.
+#[derive(Default)]
+struct MonotonicClock {
+    last: Option<Instant>,
+}
+
+impl MonotonicClock {
+    fn stamp(&mut self, at: Instant) -> Instant {
+        let at = self.last.map_or(at, |last| last.max(at));
+        self.last = Some(at);
+        at
+    }
+}
+
 fn run_worker(
     mut receive: impl FnMut(Option<Instant>) -> Result<ScrollCommand, mpsc::RecvTimeoutError>,
     controls: &mpsc::Receiver<ScrollControl>,
@@ -524,6 +661,7 @@ fn run_worker(
         ..ScrollEngine::default()
     };
     let mut observed_smoothing = preferences.smooth_scroll_enabled();
+    let mut clock = MonotonicClock::default();
     // An overflow-cancelled incarnation stays tombstoned so accepted input that
     // was already queued when control overtook the saturated queue is ignored.
     let mut cancellations = OverflowCancellations::new(shared_generation.load(Ordering::Acquire));
@@ -559,7 +697,10 @@ fn run_worker(
         // Settings can change while an idle worker waits for input. Observe the
         // new setting after receiving, so a toggle cancels the previous gesture
         // before the first input under the new setting starts another one.
-        let smoothing = preferences.smooth_scroll_enabled();
+        // One snapshot serves the toggle check and the motion tuning below, so
+        // the two can never disagree about a setting published in between.
+        let snapshot = preferences.load();
+        let smoothing = snapshot.smooth_scroll;
         let toggled = smoothing != observed_smoothing;
         observed_smoothing = smoothing;
         if cancellations.advance_to(shared_generation.load(Ordering::Acquire)) {
@@ -576,23 +717,41 @@ fn run_worker(
             Ok(ScrollCommand::Input(input)) if cancellations.accepts(&input) => {
                 match input.output_under(smoothing) {
                     ScrollOutputMode::Smooth { at } => {
-                        engine.impulse(input.source, input.impulse, at, emit_smooth);
+                        let at = clock.stamp(at);
+                        let tuning = MotionTuning {
+                            distance_scale: input.distance_scale,
+                            ..snapshot.motion_tuning(&input.source)
+                        };
+                        tracing::trace!(
+                            x = input.impulse.x,
+                            y = input.impulse.y,
+                            queued_us = at.elapsed().as_micros(),
+                            "smooth wheel impulse"
+                        );
+                        engine.impulse(input.source, input.impulse, at, tuning, emit_smooth);
                     }
                     ScrollOutputMode::Eased {
                         at,
                         notches,
                         momentum,
                     } => {
+                        let at = clock.stamp(at);
+                        let tuning = MotionTuning {
+                            distance_scale: input.distance_scale,
+                            ..snapshot.motion_tuning(&input.source)
+                        };
                         engine.wheel_impulse(
                             input.source,
                             input.impulse,
                             notches,
                             momentum,
                             at,
+                            tuning,
                             emit_smooth,
                         );
                     }
                     ScrollOutputMode::Phased { at } => {
+                        let at = clock.stamp(at);
                         engine.phased_impulse(input.source, input.impulse, at, emit_smooth);
                     }
                     ScrollOutputMode::Direct => {
@@ -606,7 +765,7 @@ fn run_worker(
             }
             Ok(ScrollCommand::Input(_) | ScrollCommand::Wake) => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                engine.advance_due(Instant::now(), emit_smooth);
+                engine.advance_due(clock.stamp(Instant::now()), emit_smooth);
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 engine.cancel_all(emit_smooth);
@@ -625,11 +784,67 @@ mod tests {
         VerticalScrollSensitivity::try_new(raw).expect("test sensitivity is valid")
     }
 
+    /// Step 1× with acceleration off, so worker traces animate exactly the
+    /// distances they queue.
+    fn neutral_tuning() -> SmoothScrollTuning {
+        SmoothScrollTuning {
+            step: SmoothScrollStep::MIN,
+            duration: SmoothScrollDurationMs::MIN,
+            acceleration: SmoothScrollAcceleration::MIN,
+        }
+    }
+
     fn preferences(smooth_scroll: bool, sensitivity: u8) -> Arc<ScrollPreferences> {
         Arc::new(ScrollPreferences::new(
             smooth_scroll,
             self::sensitivity(sensitivity),
+            neutral_tuning(),
         ))
+    }
+
+    #[test]
+    fn preaccelerated_os_hook_input_forfeits_configured_gain() {
+        let snapshot = ScrollPreferenceSnapshot {
+            smooth_scroll: true,
+            vertical_sensitivity: sensitivity(14),
+            tuning: SmoothScrollTuning {
+                step: SmoothScrollStep::MAX,
+                duration: SmoothScrollDurationMs::MIN,
+                acceleration: SmoothScrollAcceleration::MAX,
+            },
+        };
+        let configured = SmoothScrollAcceleration::MAX.max_gain();
+        let hook = ScrollSource::OsHook(thread::current().id());
+        let hidpp =
+            ScrollSource::Hidpp(HidppSessionId::with_epoch("mouse-a", 1), HidppWheel::Thumb);
+
+        let hook_gain = snapshot.motion_tuning(&hook).max_gain;
+        if cfg!(target_os = "macos") {
+            assert!((hook_gain - 1.0).abs() < f64::EPSILON);
+        } else {
+            assert!((hook_gain - configured).abs() < f64::EPSILON);
+        }
+        assert!((snapshot.motion_tuning(&hidpp).max_gain - configured).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn preferences_round_trip_every_published_lane() {
+        let tuning = SmoothScrollTuning {
+            step: SmoothScrollStep::try_new(12).expect("valid step"),
+            duration: SmoothScrollDurationMs::try_new(500).expect("valid duration"),
+            acceleration: SmoothScrollAcceleration::try_new(9).expect("valid acceleration"),
+        };
+        let preferences = ScrollPreferences::new(false, sensitivity(28), neutral_tuning());
+        preferences.publish(true, sensitivity(28), tuning);
+
+        assert!(preferences.smooth_scroll_enabled());
+        assert_eq!(preferences.vertical_sensitivity(), sensitivity(28));
+        assert_eq!(preferences.smooth_scroll_tuning(), tuning);
+
+        preferences.publish(false, sensitivity(100), neutral_tuning());
+        assert!(!preferences.smooth_scroll_enabled());
+        assert_eq!(preferences.vertical_sensitivity(), sensitivity(100));
+        assert_eq!(preferences.smooth_scroll_tuning(), neutral_tuning());
     }
 
     fn standalone_input(
@@ -701,10 +916,39 @@ mod tests {
     }
 
     #[test]
+    fn queued_ticks_carry_the_sensitivity_already_applied() {
+        let (input, receiver, _controls) = standalone_input(2, preferences(true, 28));
+        assert!(input.try_hook_scroll(ScrollDelta::wheel_ticks(0.0, 1.0)));
+        let hook = queued_input(&receiver);
+        assert_eq!(hook.impulse, WheelDelta { x: 0.0, y: 2.0 });
+        assert_eq!(hook.distance_scale, WheelDelta { x: 1.0, y: 2.0 });
+
+        let session = HidppSessionId::with_epoch("mouse-a", 7);
+        assert_eq!(
+            input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(3.0, 0.0), 3.0),
+            Ok(())
+        );
+        let hidpp = queued_input(&receiver);
+        assert_eq!(hidpp.impulse, WheelDelta { x: 3.0, y: 0.0 });
+        assert_eq!(hidpp.distance_scale, WheelDelta { x: 3.0, y: 3.0 });
+
+        assert_eq!(
+            input.try_hidpp_wheel_scroll(&session, ScrollDelta::wheel_ticks(0.0, 1.0), None),
+            Ok(())
+        );
+        let main_wheel = queued_input(&receiver);
+        assert_eq!(main_wheel.impulse, WheelDelta { x: 0.0, y: 2.0 });
+        assert_eq!(main_wheel.distance_scale, WheelDelta { x: 1.0, y: 2.0 });
+    }
+
+    #[test]
     fn hidpp_smoothing_does_not_apply_main_wheel_sensitivity() {
         let (input, receiver, _controls) = standalone_input(1, preferences(true, 7));
         let session = HidppSessionId::with_epoch("mouse-a", 7);
-        assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(0.0, 2.0)));
+        assert_eq!(
+            input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(0.0, 2.0), 1.0),
+            Ok(())
+        );
 
         let queued = queued_input(&receiver);
         assert_eq!(queued.impulse, WheelDelta { x: 0.0, y: 2.0 });
@@ -715,13 +959,18 @@ mod tests {
     fn hidpp_without_smoothing_phases_only_horizontal_ticks() {
         let (input, receiver, _controls) = standalone_input(3, preferences(false, 14));
         let session = HidppSessionId::with_epoch("mouse-a", 7);
-        assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(2.0, 0.0)));
-        assert!(
-            !input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(0.0, 2.0)),
+        assert_eq!(
+            input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(2.0, 0.0), 1.0),
+            Ok(())
+        );
+        assert_eq!(
+            input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(0.0, 2.0), 1.0),
+            Err(ScrollDelta::wheel_ticks(0.0, 2.0)),
             "a vertical tick keeps the caller's direct, unphased wheel output"
         );
-        assert!(
-            !input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(2.0, 1.0)),
+        assert_eq!(
+            input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(2.0, 1.0), 1.0),
+            Err(ScrollDelta::wheel_ticks(2.0, 1.0)),
             "a mixed tick is not a horizontal wheel"
         );
 
@@ -781,8 +1030,7 @@ mod tests {
     }
 
     /// What the runtime cannot ease comes back as given; what it cannot
-    /// queue comes back scaled, so the caller's direct injection scrolls as
-    /// far as the eased output would have.
+    /// queue comes back scaled (here by sensitivity alone, at step 1).
     #[test]
     fn a_diverted_main_wheel_hands_back_what_it_cannot_take() {
         let (input, receiver, _controls) = standalone_input(1, preferences(true, 7));
@@ -815,6 +1063,136 @@ mod tests {
         );
     }
 
+    /// A refused main-wheel tick comes back at the configured step only when
+    /// it would have been eased: momentum scrolling steps the wheel crisply,
+    /// without the step.
+    #[test]
+    fn a_refused_momentum_tick_is_handed_back_without_the_step() {
+        let tuning = SmoothScrollTuning {
+            step: SmoothScrollStep::try_new(3).expect("valid step"),
+            ..neutral_tuning()
+        };
+        let preferences = Arc::new(ScrollPreferences::new(true, sensitivity(7), tuning));
+        let (input, _receiver, _controls) = standalone_input(1, preferences);
+        input.accepting.store(false, Ordering::Release);
+        let session = HidppSessionId::with_epoch("mouse-a", 7);
+        let tick = ScrollDelta::wheel_ticks(0.0, 2.0);
+        let momentum = openlogi_core::config::MomentumScrolling {
+            enabled: true,
+            ..Default::default()
+        }
+        .resolve();
+        assert_eq!(
+            input.try_hidpp_wheel_scroll(&session, tick, momentum),
+            Err(ScrollDelta::wheel_ticks(0.0, 1.0)),
+            "sensitivity only"
+        );
+        assert_eq!(
+            input.try_hidpp_wheel_scroll(&session, tick, None),
+            Err(ScrollDelta::wheel_ticks(0.0, 3.0)),
+            "sensitivity and step"
+        );
+    }
+
+    #[test]
+    fn the_worker_clock_never_runs_backwards() {
+        let mut clock = MonotonicClock::default();
+        let base = Instant::now();
+        let later = base + Duration::from_millis(8);
+        assert_eq!(clock.stamp(base), base);
+        assert_eq!(clock.stamp(later), later);
+        assert_eq!(
+            clock.stamp(base + Duration::from_millis(3)),
+            later,
+            "a tick stamped before the last frame is taken at that frame"
+        );
+    }
+
+    /// A refused thumb-wheel tick is handed back at the configured step when
+    /// it would have been eased, and as given when it would have been a phased
+    /// gesture, whose distance the step never touches.
+    #[test]
+    fn a_refused_thumb_wheel_tick_takes_the_step_only_when_it_would_ease() {
+        let session = HidppSessionId::with_epoch("mouse-a", 7);
+        let tick = ScrollDelta::wheel_ticks(2.0, 0.0);
+        for (smoothing, handed_back) in [(true, ScrollDelta::wheel_ticks(6.0, 0.0)), (false, tick)]
+        {
+            let tuning = SmoothScrollTuning {
+                step: SmoothScrollStep::try_new(3).expect("valid step"),
+                ..neutral_tuning()
+            };
+            let preferences = Arc::new(ScrollPreferences::new(smoothing, sensitivity(14), tuning));
+            let (input, receiver, _controls) = standalone_input(1, preferences);
+            assert_eq!(input.try_hidpp_scroll(&session, tick, 1.0), Ok(()));
+            assert_eq!(
+                input.try_hidpp_scroll(&session, tick, 1.0),
+                Err(handed_back),
+                "a full queue, smoothing {smoothing}"
+            );
+            queued_input(&receiver);
+            input.accepting.store(false, Ordering::Release);
+            assert_eq!(
+                input.try_hidpp_scroll(&session, tick, 1.0),
+                Err(handed_back),
+                "a stopped runtime, smoothing {smoothing}"
+            );
+        }
+    }
+
+    /// A refused tick is handed back at the configured step, so the caller's
+    /// direct injection travels as far as the eased output of the same
+    /// isolated tick.
+    #[test]
+    fn a_refused_main_wheel_tick_travels_as_far_as_an_eased_one() {
+        let tuning = SmoothScrollTuning {
+            step: SmoothScrollStep::try_new(3).expect("valid step"),
+            ..neutral_tuning()
+        };
+        let preferences = || Arc::new(ScrollPreferences::new(true, sensitivity(7), tuning));
+        let session = HidppSessionId::with_epoch("mouse-a", 7);
+        let tick = ScrollDelta::wheel_ticks(0.0, 2.0);
+
+        let (frames, eased_frames) = mpsc::channel();
+        let mut runtime = ScrollRuntime::spawn_with(
+            preferences(),
+            move |frame| {
+                frames
+                    .send(frame)
+                    .expect("test frame receiver remains open");
+            },
+            |_| {},
+        )
+        .expect("spawn scroll worker");
+        assert_eq!(
+            runtime.input().try_hidpp_wheel_scroll(&session, tick, None),
+            Ok(())
+        );
+        let mut eased = 0.0;
+        while let Ok(frame) = eased_frames.recv_timeout(Duration::from_secs(1)) {
+            eased += frame.delta.y;
+            if matches!(
+                frame.phase,
+                openlogi_inject::SmoothScrollPhase::Ended
+                    | openlogi_inject::SmoothScrollPhase::Cancelled
+            ) {
+                break;
+            }
+        }
+        runtime.shutdown();
+
+        let (input, receiver, _controls) = standalone_input(1, preferences());
+        assert_eq!(input.try_hidpp_wheel_scroll(&session, tick, None), Ok(()));
+        let Err(ScrollDelta::WheelTicks { x, y }) =
+            input.try_hidpp_wheel_scroll(&session, tick, None)
+        else {
+            panic!("a full queue hands the tick back as wheel ticks");
+        };
+        queued_input(&receiver);
+        assert!(x.abs() < f64::EPSILON);
+        assert!((y - 3.0).abs() < 1e-9, "handed back {y}");
+        assert!((eased - y).abs() < 1e-6, "eased {eased}, handed back {y}");
+    }
+
     #[test]
     fn phased_horizontal_ticks_begin_and_end_through_the_worker() {
         let (frames, received) = mpsc::channel();
@@ -830,8 +1208,14 @@ mod tests {
         .expect("spawn scroll worker");
         let input = runtime.input();
         let session = HidppSessionId::with_epoch("mouse-a", 1);
-        assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0)));
-        assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0)));
+        assert_eq!(
+            input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0), 1.0),
+            Ok(())
+        );
+        assert_eq!(
+            input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0), 1.0),
+            Ok(())
+        );
 
         let wait = PHASED_IDLE * 20;
         let first = received.recv_timeout(wait).expect("first tick");
@@ -864,10 +1248,11 @@ mod tests {
         )
         .expect("spawn scroll worker");
         let session = HidppSessionId::with_epoch("mouse-a", 1);
-        assert!(
+        assert_eq!(
             runtime
                 .input()
-                .try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0))
+                .try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0), 1.0),
+            Ok(())
         );
         assert_eq!(
             received
@@ -903,7 +1288,10 @@ mod tests {
         .expect("spawn scroll worker");
         let input = runtime.input();
         let session = HidppSessionId::with_epoch("mouse-a", 1);
-        assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0)));
+        assert_eq!(
+            input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0), 1.0),
+            Ok(())
+        );
         assert_eq!(
             received
                 .recv_timeout(Duration::from_secs(1))
@@ -912,7 +1300,7 @@ mod tests {
             openlogi_inject::SmoothScrollPhase::Began
         );
 
-        preferences.publish(true, sensitivity(14));
+        preferences.publish(true, sensitivity(14), neutral_tuning());
         input.wake();
         assert_eq!(
             received
@@ -959,10 +1347,13 @@ mod tests {
         waiting
             .recv_timeout(Duration::from_secs(1))
             .expect("worker reaches its idle receive before the setting changes");
-        preferences.publish(!initial_smoothing, sensitivity(14));
+        preferences.publish(!initial_smoothing, sensitivity(14), neutral_tuning());
         resume.send(()).expect("worker resumes its receive");
         let session = HidppSessionId::with_epoch("mouse-a", 1);
-        assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0)));
+        assert_eq!(
+            input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0), 1.0),
+            Ok(())
+        );
 
         let mut output = Vec::new();
         while let Ok(frame) = received.recv_timeout(Duration::from_secs(1)) {
@@ -1013,8 +1404,11 @@ mod tests {
         let (input, commands, controls) = standalone_input(1, Arc::clone(&preferences));
         let generation = Arc::clone(&input.generation);
         let session = HidppSessionId::with_epoch("mouse-a", 1);
-        assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0)));
-        preferences.publish(!initial_smoothing, sensitivity(14));
+        assert_eq!(
+            input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0), 1.0),
+            Ok(())
+        );
+        preferences.publish(!initial_smoothing, sensitivity(14), neutral_tuning());
 
         let (frames, received) = mpsc::channel();
         let worker_preferences = Arc::clone(&preferences);
@@ -1087,6 +1481,7 @@ mod tests {
             generation: 0,
             source: source.clone(),
             impulse: WheelDelta { x, y },
+            distance_scale: WheelDelta { x: 1.0, y: 1.0 },
             output,
         };
 
@@ -1138,8 +1533,11 @@ mod tests {
         let generation = Arc::clone(&input.generation);
         let session = HidppSessionId::with_epoch("mouse-a", 1);
         assert!(input.try_hook_scroll(ScrollDelta::wheel_ticks(0.0, 1.0)));
-        assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(0.0, 2.0)));
-        preferences.publish(false, sensitivity(14));
+        assert_eq!(
+            input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(0.0, 2.0), 1.0),
+            Ok(())
+        );
+        preferences.publish(false, sensitivity(14), neutral_tuning());
         drop(input);
 
         let mut frames = Vec::new();
@@ -1170,14 +1568,14 @@ mod tests {
         let (input, receiver, _controls) = standalone_input(2, Arc::clone(&preferences));
         assert!(!input.try_hook_scroll(ScrollDelta::wheel_ticks(0.0, 1.0)));
 
-        preferences.publish(false, sensitivity(7));
+        preferences.publish(false, sensitivity(7), neutral_tuning());
         assert!(input.try_hook_scroll(ScrollDelta::wheel_ticks(0.0, 2.0)));
         assert!(matches!(
             queued_input(&receiver).output,
             ScrollOutputMode::Direct
         ));
 
-        preferences.publish(true, sensitivity(28));
+        preferences.publish(true, sensitivity(28), neutral_tuning());
         assert!(input.try_hook_scroll(ScrollDelta::wheel_ticks(0.0, 1.0)));
         let queued = queued_input(&receiver);
         assert_eq!(queued.impulse, WheelDelta { x: 0.0, y: 2.0 });
@@ -1185,14 +1583,19 @@ mod tests {
     }
 
     /// The thumb wheel and the diverted main wheel of one session are
-    /// separate sources, so one's momentum and easing never reach the
-    /// other's motion — and both belong to the session its cancellation
-    /// ends.
+    /// separate sources, so one's momentum, easing and wheel rate never
+    /// reach the other's motion — whichever axis the thumb wheel scrolls —
+    /// and both belong to the session its cancellation ends.
     #[test]
     fn the_main_and_thumb_wheels_are_separate_sources_of_one_session() {
-        let (input, commands, _controls) = standalone_input(2, preferences(true, 14));
+        let (input, commands, _controls) = standalone_input(3, preferences(true, 14));
         let session = HidppSessionId::with_epoch("mouse-a", 7);
-        assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0)));
+        for thumb_tick in [
+            ScrollDelta::wheel_ticks(1.0, 0.0),
+            ScrollDelta::wheel_ticks(0.0, 1.0),
+        ] {
+            assert_eq!(input.try_hidpp_scroll(&session, thumb_tick, 1.0), Ok(()));
+        }
         input
             .try_hidpp_wheel_scroll(&session, ScrollDelta::wheel_ticks(0.0, 1.0), None)
             .expect("the main wheel's tick is queued");
@@ -1201,7 +1604,9 @@ mod tests {
             _ => panic!("expected queued input"),
         };
         let thumb = source(commands.recv());
+        let thumb_vertical = source(commands.recv());
         let main = source(commands.recv());
+        assert_eq!(thumb, thumb_vertical);
         assert_ne!(thumb, main);
         assert!(thumb.in_session(&session) && main.in_session(&session));
     }
@@ -1214,7 +1619,7 @@ mod tests {
 
         let ScrollCommand::CancelSession(cancelled) = commands.recv().expect("queued cancellation")
         else {
-            panic!("expected HID++ source cancellation");
+            panic!("expected HID++ session cancellation");
         };
         assert_eq!(cancelled, session);
         assert_eq!(input.generation.load(Ordering::Acquire), 0);
@@ -1226,8 +1631,14 @@ mod tests {
         let (input, commands, controls) = standalone_input(2, Arc::clone(&preferences));
         let cancelled = HidppSessionId::with_epoch("mouse-a", 7);
         let survivor = HidppSessionId::with_epoch("mouse-b", 3);
-        assert!(input.try_hidpp_scroll(&cancelled, ScrollDelta::wheel_ticks(1.0, 0.0)));
-        assert!(input.try_hidpp_scroll(&survivor, ScrollDelta::wheel_ticks(0.0, 1.0)));
+        assert_eq!(
+            input.try_hidpp_scroll(&cancelled, ScrollDelta::wheel_ticks(1.0, 0.0), 1.0),
+            Ok(())
+        );
+        assert_eq!(
+            input.try_hidpp_scroll(&survivor, ScrollDelta::wheel_ticks(0.0, 1.0), 1.0),
+            Ok(())
+        );
 
         input.cancel_hidpp_session(&cancelled);
         assert_eq!(
@@ -1292,6 +1703,7 @@ mod tests {
             generation,
             source: ScrollSource::Hidpp(session.clone(), HidppWheel::Thumb),
             impulse: WheelDelta { x: 0.0, y: 1.0 },
+            distance_scale: WheelDelta::UNIT,
             output: ScrollOutputMode::Direct,
         };
         let mut cancellations = OverflowCancellations::new(0);
@@ -1347,6 +1759,7 @@ mod tests {
                 generation: 1,
                 source: ScrollSource::Hidpp(session.clone(), HidppWheel::Thumb),
                 impulse: WheelDelta { x: 0.0, y: 1.0 },
+                distance_scale: WheelDelta::UNIT,
                 output: ScrollOutputMode::Smooth { at: Instant::now() },
             }))
             .expect("worker command channel remains open");
@@ -1401,6 +1814,7 @@ mod tests {
                 generation,
                 source: ScrollSource::Hidpp(session.clone(), HidppWheel::Thumb),
                 impulse: WheelDelta { x: 0.0, y },
+                distance_scale: WheelDelta { x: 1.0, y: 1.0 },
                 output: ScrollOutputMode::Direct,
             }))
         };
@@ -1446,6 +1860,69 @@ mod tests {
             [WheelDelta { x: 0.0, y: 1.0 }, WheelDelta { x: 0.0, y: 3.0 }],
             "the cancelled session must not emit, and other sources must"
         );
+    }
+
+    #[test]
+    fn worker_rates_a_tick_by_the_sensitivity_it_was_queued_with() {
+        // A thumb-wheel tick scaled by sensitivity 100 (100/14) before it was
+        // queued is still one notch of wheel rate, so with acceleration at its
+        // maximum it must gain nothing. (A HID++ source keeps the configured
+        // gain on every platform; macOS forces OS-hook input to gain 1.)
+        let scale = 100.0 / 14.0;
+        let preferences = Arc::new(ScrollPreferences::new(
+            true,
+            sensitivity(14),
+            SmoothScrollTuning {
+                acceleration: SmoothScrollAcceleration::MAX,
+                ..neutral_tuning()
+            },
+        ));
+        let (commands, command_rx) = mpsc::sync_channel(1);
+        let (controls, control_rx) = mpsc::channel();
+        let generation = Arc::new(AtomicU64::new(1));
+        let (emitted, frames) = mpsc::channel();
+        let worker_generation = Arc::clone(&generation);
+        let worker = thread::spawn(move || {
+            run_worker(
+                |deadline| receive_command(&command_rx, deadline),
+                &control_rx,
+                &worker_generation,
+                &preferences,
+                &mut |frame| emitted.send(frame).expect("frame receiver remains open"),
+                &mut |_| {},
+            );
+        });
+
+        commands
+            .send(ScrollCommand::Input(ScrollInput {
+                generation: 1,
+                source: ScrollSource::Hidpp(
+                    HidppSessionId::with_epoch("mouse-a", 7),
+                    HidppWheel::Thumb,
+                ),
+                impulse: WheelDelta { x: scale, y: 0.0 },
+                distance_scale: WheelDelta { x: scale, y: scale },
+                output: ScrollOutputMode::Smooth { at: Instant::now() },
+            }))
+            .expect("worker command channel remains open");
+        let mut travelled = 0.0;
+        loop {
+            let frame = frames
+                .recv_timeout(Duration::from_secs(1))
+                .expect("the tick's motion reaches its end");
+            travelled += frame.delta.x;
+            if frame.phase == openlogi_inject::SmoothScrollPhase::Ended {
+                break;
+            }
+        }
+        assert!(
+            (travelled - scale).abs() < 1.0e-9,
+            "travelled {travelled}, expected {scale}"
+        );
+
+        drop(commands);
+        drop(controls);
+        worker.join().expect("worker exits cleanly");
     }
 
     #[test]
