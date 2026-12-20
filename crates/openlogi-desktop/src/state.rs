@@ -44,7 +44,7 @@ pub use load::{
     BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
     OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
 };
-pub(crate) use profiles::KeypadImportReview;
+pub(crate) use profiles::{KeypadImportOutcome, KeypadImportReview};
 pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 
 /// Result of confirming a SmartShift write by reading the value back.

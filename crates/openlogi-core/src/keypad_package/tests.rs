@@ -155,6 +155,47 @@ fn import_is_inactive_and_deterministic_ids_get_collision_suffixes() {
 }
 
 #[test]
+fn shared_package_image_is_materialized_once_for_every_reference() {
+    let mut stored = profile(None);
+    stored.pages = KeypadPage::MAX;
+    let buttons: Vec<_> = KeypadPage::MAX
+        .through()
+        .flat_map(|page| GridKey::ALL.map(move |key| ButtonId::Grid(GridSlot { page, key })))
+        .collect();
+    stored.bindings = buttons
+        .iter()
+        .map(|button| (*button, Action::Copy))
+        .collect();
+    stored.images = buttons
+        .iter()
+        .map(|button| {
+            (
+                *button,
+                KeyImageSource::Custom(Path::new("images/key.png").to_path_buf()),
+            )
+        })
+        .collect();
+    let manifest = toml::to_string_pretty(&manifest(stored)).expect("manifest TOML");
+    let package = read_bytes(zip_bytes(Some(&manifest), vec![("images/key.png", png())]))
+        .expect("valid shared-image package");
+    let mut imported = package.manifest().profile.clone();
+    let mut reads = 0;
+
+    remap_profile_images(&mut imported, &package, |path, _| {
+        reads += 1;
+        assert_eq!(path, Path::new("images/key.png"));
+        Ok(PathBuf::from("images/keypad/shared.png"))
+    })
+    .expect("remap shared image");
+
+    assert_eq!(reads, 1, "one read for 135 references to the same image");
+    assert_eq!(imported.images.len(), 135);
+    assert!(imported.images.values().all(|source| {
+        source == &KeyImageSource::Custom(PathBuf::from("images/keypad/shared.png"))
+    }));
+}
+
+#[test]
 fn explicit_activation_and_remove_preserve_active_non_keypad_bindings() {
     let directory = tempfile::tempdir().expect("tempdir");
     let app = "com.example.Editor";

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use openlogi_core::binding::GridKey;
 use openlogi_device_registry::keypad::{KeyGrid, find_keypad};
 
@@ -9,6 +11,8 @@ const KEYPAD: DeviceRoute = DeviceRoute::Direct {
     vendor_id: 0x046d,
     product_id: 0xc354,
 };
+
+const WAIT: Duration = Duration::from_secs(5);
 
 fn display() -> KeyDisplay {
     key_display_for(&KEYPAD).expect("the MX Creative Keypad's keys are displays")
@@ -227,12 +231,21 @@ async fn a_multi_packet_tile_ignores_intermediate_acks_and_completes_on_the_fina
             _ => None,
         }
     });
-    let shared = SharedChannel::new(scripted_channel(raw).await, KEYPAD);
+    let shared = SharedChannel::new(
+        tokio::time::timeout(WAIT, scripted_channel(raw))
+            .await
+            .expect("scripted keypad channel setup timed out"),
+        KEYPAD,
+    );
     let len = PACKET_LEN - FIRST_HEADER_LEN + 10;
 
-    write_key_image_on(&shared, display(), GridKey::Middle, &jpeg(len))
-        .await
-        .unwrap();
+    tokio::time::timeout(
+        WAIT,
+        write_key_image_on(&shared, display(), GridKey::Middle, &jpeg(len)),
+    )
+    .await
+    .expect("multi-packet key image write timed out")
+    .unwrap();
 
     let images: Vec<_> = handle
         .written_reports()

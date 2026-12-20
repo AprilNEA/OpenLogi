@@ -427,6 +427,32 @@ pub fn cleanup_new_keypad_asset(asset: NewKeypadAsset) -> Result<(), KeypadPacka
     }
 }
 
+fn remap_profile_images(
+    profile: &mut StoredKeypadProfile,
+    package: &KeypadPackage,
+    mut materialize: impl FnMut(&Path, &PackageImage) -> Result<PathBuf, KeypadPackageError>,
+) -> Result<(), KeypadPackageError> {
+    let mut stored_by_package_path: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
+    for source in profile.images.values_mut() {
+        let KeyImageSource::Custom(package_path) = source else {
+            continue;
+        };
+        let package_path = package_path.clone();
+        if let Some(stored) = stored_by_package_path.get(&package_path) {
+            *source = KeyImageSource::Custom(stored.clone());
+            continue;
+        }
+        let image = package
+            .images
+            .get(&package_path)
+            .ok_or_else(|| KeypadPackageError::MissingImage(package_path.display().to_string()))?;
+        let stored = materialize(&package_path, image)?;
+        *source = KeyImageSource::Custom(stored.clone());
+        stored_by_package_path.insert(package_path, stored);
+    }
+    Ok(())
+}
+
 impl Config {
     /// Import a validated package as an inactive copy and materialize its images.
     ///
@@ -458,17 +484,10 @@ impl Config {
             unique_profile_id(&device.keypad_profiles, &profile)
         };
 
-        for source in profile.images.values_mut() {
-            let KeyImageSource::Custom(package_path) = source else {
-                continue;
-            };
-            let image = package.images.get(package_path).ok_or_else(|| {
-                KeypadPackageError::MissingImage(package_path.display().to_string())
-            })?;
-            let (stored_path, _cleanup) =
-                materialize_validated_image(config_dir, &image.bytes, image.info)?;
-            *source = KeyImageSource::Custom(stored_path);
-        }
+        remap_profile_images(&mut profile, package, |_, image| {
+            materialize_validated_image(config_dir, &image.bytes, image.info)
+                .map(|(stored_path, _cleanup)| stored_path)
+        })?;
         validate_profile(&profile_id, &profile)?;
         self.devices
             .get_mut(device_key)

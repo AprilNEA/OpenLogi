@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use openlogi_core::binding::{ActionRingIcon, GridKey};
 use openlogi_device_registry::keypad::{MX_CREATIVE_KEYPAD_GRID, PanelPoint};
 
@@ -9,6 +11,8 @@ const DISPLAY: KeyDisplay = KeyDisplay {
     pitch: 158,
     grid: MX_CREATIVE_KEYPAD_GRID,
 };
+
+const WAIT: Duration = Duration::from_secs(5);
 
 fn keypad(product_id: u16) -> DeviceRoute {
     DeviceRoute::Direct {
@@ -231,14 +235,20 @@ async fn custom_images_load_and_invalidate_with_the_config_revision() {
         fallback: ActionRingIcon::Copy,
     };
 
-    let loaded = tiles.get(face.clone(), 118, 0).await.unwrap();
+    let loaded = tokio::time::timeout(WAIT, tiles.get(face.clone(), 118, 0))
+        .await
+        .expect("initial custom image load timed out")
+        .unwrap();
     assert_ne!(
         loaded.as_bytes(),
         render_tile(&KeyFace::Icon(ActionRingIcon::Copy), 118)
             .unwrap()
             .as_bytes()
     );
-    let cached = tiles.get(face.clone(), 118, 0).await.unwrap();
+    let cached = tokio::time::timeout(WAIT, tiles.get(face.clone(), 118, 0))
+        .await
+        .expect("cached custom image load timed out")
+        .unwrap();
     assert!(Arc::ptr_eq(&loaded, &cached));
 
     fs::write(
@@ -248,21 +258,27 @@ async fn custom_images_load_and_invalidate_with_the_config_revision() {
             .as_bytes(),
     )
     .expect("replace image");
-    let reloaded = tiles.get(face, 118, 1).await.unwrap();
+    let reloaded = tokio::time::timeout(WAIT, tiles.get(face, 118, 1))
+        .await
+        .expect("custom image reload timed out")
+        .unwrap();
     assert!(!Arc::ptr_eq(&loaded, &reloaded));
     assert_ne!(loaded.as_bytes(), reloaded.as_bytes());
 
-    let fallback = tiles
-        .get(
+    let fallback = tokio::time::timeout(
+        WAIT,
+        tiles.get(
             KeyFace::Custom {
                 path: "missing.jpg".into(),
                 fallback: ActionRingIcon::Copy,
             },
             118,
             1,
-        )
-        .await
-        .unwrap();
+        ),
+    )
+    .await
+    .expect("missing custom image fallback timed out")
+    .unwrap();
     assert_eq!(
         fallback.as_bytes(),
         render_tile(&KeyFace::Icon(ActionRingIcon::Copy), 118)

@@ -516,16 +516,22 @@ impl FunctionRowView {
         cx: &App,
     ) -> Option<AnyElement> {
         if keypad {
+            // Scaled page controls scroll horizontally rather than pushing Export offscreen.
             return Some(
-                keypad_page_bar(
-                    self.keypad_page,
-                    last_page,
-                    &self.profile_panel,
-                    view,
-                    pal,
-                    cx,
-                )
-                .into_any_element(),
+                h_flex()
+                    .id("keypad-page-bar-scroll")
+                    .debug_selector(|| "keypad-page-bar-scroll".into())
+                    .w_full()
+                    .overflow_x_scroll()
+                    .child(div().flex_none().mx_auto().child(keypad_page_bar(
+                        self.keypad_page,
+                        last_page,
+                        &self.profile_panel,
+                        view,
+                        pal,
+                        cx,
+                    )))
+                    .into_any_element(),
             );
         }
         gaming.map(|gaming| gaming_bar(gaming, self.g_profile, view, pal, cx).into_any_element())
@@ -901,6 +907,7 @@ impl FunctionRowView {
 
 impl Render for FunctionRowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let last_page = self.sync_edit_scope(AppState::try_read(cx));
         let page = self.keypad_page;
         self.profile_panel
             .update(cx, |panel, cx| panel.sync_from_state(page, cx));
@@ -930,7 +937,6 @@ impl Render for FunctionRowView {
             .map_or((0., 0.), |asset| {
                 asset_dimensions_for_png(asset, keypad_canvas().1, 360.)
             });
-        let last_page = self.sync_edit_scope(state);
         let pal = theme::palette(cx);
         let mut slots = self.edited_slots(surface.slots(), state, gaming);
         self.attach_key_images(&mut slots, cx);
@@ -2061,7 +2067,7 @@ impl FunctionRowView {
             .anchor(Anchor::TopLeft)
             .appearance(false)
             .trigger(trigger)
-            .content(move |_state, _window, cx| {
+            .content(move |_state, window, cx| {
                 let popover = cx.entity().downgrade();
                 let stencils = ActionRingIcon::ALL
                     .into_iter()
@@ -2097,27 +2103,36 @@ impl FunctionRowView {
                     .collect::<Vec<_>>();
                 let reset_panel = panel.clone();
                 let reset_popover = popover.clone();
-                compact_panel(pal)
-                    .w(px(320.))
-                    .child(title(tr!("action_ring.use_action_icon"), pal))
-                    .child(divider(pal))
-                    .child(h_flex().flex_wrap().gap_1().p_2().children(stencils))
-                    .child(divider(pal))
-                    .child(
-                        control_button("keypad-use-bound-action-icon")
-                            .ghost()
-                            .small()
-                            .debug_selector(|| "keypad-use-bound-action-icon".into())
-                            .label(tr!("profiles.use_bound_action_icon"))
-                            .on_click(move |_, window, cx| {
-                                reset_panel.update(cx, |panel, cx| {
-                                    panel.use_action_icon(button, cx);
-                                });
-                                if let Some(popover) = reset_popover.upgrade() {
-                                    popover.update(cx, |state, cx| state.dismiss(window, cx));
-                                }
-                            }),
-                    )
+                // Short windows scroll the catalog instead of clipping its last stencils.
+                let max_h = (window.viewport_size().height - window.rem_size() * 2.)
+                    .max(window.rem_size() * 4.);
+                compact_panel(pal).w(px(320.)).max_h(max_h).child(
+                    div()
+                        .id("keypad-stencil-scroll")
+                        .debug_selector(|| "keypad-stencil-scroll".into())
+                        .overflow_y_scrollbar()
+                        .child(title(tr!("action_ring.use_action_icon"), pal))
+                        .child(divider(pal))
+                        .child(h_flex().flex_wrap().gap_1().p_2().children(stencils))
+                        .child(divider(pal))
+                        .child(
+                            control_button("keypad-use-bound-action-icon")
+                                .ghost()
+                                .small()
+                                .debug_selector(|| "keypad-use-bound-action-icon".into())
+                                .label(tr!("profiles.use_bound_action_icon"))
+                                .on_click(move |_, window, cx| {
+                                    reset_panel.update(cx, |panel, cx| {
+                                        panel.use_action_icon(button, cx);
+                                    });
+                                    if let Some(popover) = reset_popover.upgrade() {
+                                        popover.update(cx, |state, cx| {
+                                            state.dismiss(window, cx);
+                                        });
+                                    }
+                                }),
+                        ),
+                )
             })
     }
 
