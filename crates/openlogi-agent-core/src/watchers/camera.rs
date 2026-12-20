@@ -70,7 +70,7 @@ pub fn spawn(period: Duration) -> mpsc::UnboundedReceiver<bool> {
         .spawn(move || {
             let mut debouncer = CameraDebouncer::default();
             loop {
-                match camera_in_use() {
+                match macos::camera_in_use() {
                     Ok(active) => {
                         if let Some(active) = debouncer.observe(active) {
                             info!(active, "camera usage state changed");
@@ -104,72 +104,37 @@ pub fn spawn(_period: Duration) -> mpsc::UnboundedReceiver<bool> {
 }
 
 #[cfg(target_os = "macos")]
-fn camera_in_use() -> Result<bool, i32> {
-    macos::camera_in_use()
-}
-
-#[cfg(target_os = "macos")]
-#[expect(
-    unsafe_code,
-    reason = "CoreMediaIO exposes the camera-running property through a C API"
-)]
 mod macos {
-    use std::ffi::c_void;
     use std::mem::size_of;
     use std::ptr;
 
-    type ObjectId = u32;
-    type Selector = u32;
-    type Scope = u32;
-    type Element = u32;
+    use objc2_core_media_io::{
+        CMIOObjectGetPropertyData, CMIOObjectGetPropertyDataSize, CMIOObjectID,
+        CMIOObjectPropertyAddress, CMIOObjectPropertySelector,
+        kCMIODevicePropertyDeviceIsRunningSomewhere, kCMIOHardwarePropertyDevices,
+        kCMIOObjectPropertyElementMain, kCMIOObjectPropertyScopeGlobal, kCMIOObjectSystemObject,
+    };
 
-    #[repr(C)]
-    struct PropertyAddress {
-        selector: Selector,
-        scope: Scope,
-        element: Element,
+    fn global_property(selector: CMIOObjectPropertySelector) -> CMIOObjectPropertyAddress {
+        CMIOObjectPropertyAddress {
+            mSelector: selector,
+            mScope: kCMIOObjectPropertyScopeGlobal,
+            mElement: kCMIOObjectPropertyElementMain,
+        }
     }
 
-    // CoreMediaIO constants are four-character codes from CMIOTypes.h.
-    const SYSTEM_OBJECT: ObjectId = 1;
-    const SCOPE_GLOBAL: Scope = u32::from_be_bytes(*b"glob");
-    const ELEMENT_MASTER: Element = 0;
-    const HARDWARE_DEVICES: Selector = u32::from_be_bytes(*b"dev#");
-    const DEVICE_RUNNING_SOMEWHERE: Selector = u32::from_be_bytes(*b"gone");
-
-    #[link(name = "CoreMediaIO", kind = "framework")]
-    unsafe extern "C" {
-        fn CMIOObjectGetPropertyDataSize(
-            object_id: ObjectId,
-            address: *const PropertyAddress,
-            qualifier_data_size: u32,
-            qualifier_data: *const c_void,
-            data_size: *mut u32,
-        ) -> i32;
-
-        fn CMIOObjectGetPropertyData(
-            object_id: ObjectId,
-            address: *const PropertyAddress,
-            qualifier_data_size: u32,
-            qualifier_data: *const c_void,
-            data_size: u32,
-            data_used: *mut u32,
-            data: *mut c_void,
-        ) -> i32;
-    }
-
+    #[expect(
+        unsafe_code,
+        reason = "CoreMediaIO property reads write to caller-provided buffers"
+    )]
     pub(super) fn camera_in_use() -> Result<bool, i32> {
-        let devices_address = PropertyAddress {
-            selector: HARDWARE_DEVICES,
-            scope: SCOPE_GLOBAL,
-            element: ELEMENT_MASTER,
-        };
+        let devices_address = global_property(kCMIOHardwarePropertyDevices);
         let mut data_size = 0;
         // SAFETY: CoreMediaIO receives a valid system-object property address
         // and a writable UInt32 for the byte count; no qualifier is used.
         let status = unsafe {
             CMIOObjectGetPropertyDataSize(
-                SYSTEM_OBJECT,
+                kCMIOObjectSystemObject,
                 &raw const devices_address,
                 0,
                 ptr::null(),
@@ -180,7 +145,7 @@ mod macos {
             return Err(status);
         }
 
-        let object_size = size_of::<ObjectId>();
+        let object_size = size_of::<CMIOObjectID>();
         let Some(device_count) = usize::try_from(data_size)
             .ok()
             .filter(|bytes| bytes % object_size == 0)
@@ -192,13 +157,13 @@ mod macos {
             return Ok(false);
         }
 
-        let mut devices = vec![0; device_count];
+        let mut devices: Vec<CMIOObjectID> = vec![0; device_count];
         let mut data_used = 0;
         // SAFETY: `devices` has the byte capacity reported by the preceding
         // size query and remains alive for the duration of the call.
         let status = unsafe {
             CMIOObjectGetPropertyData(
-                SYSTEM_OBJECT,
+                kCMIOObjectSystemObject,
                 &raw const devices_address,
                 0,
                 ptr::null(),
@@ -220,11 +185,7 @@ mod macos {
         };
         devices.truncate(used_count);
 
-        let running_address = PropertyAddress {
-            selector: DEVICE_RUNNING_SOMEWHERE,
-            scope: SCOPE_GLOBAL,
-            element: ELEMENT_MASTER,
-        };
+        let running_address = global_property(kCMIODevicePropertyDeviceIsRunningSomewhere);
         let mut last_error = None;
         let mut read_any = false;
         for device in devices {
