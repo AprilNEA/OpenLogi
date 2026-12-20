@@ -7,7 +7,7 @@ use std::time::Duration;
 use openlogi_fixture::RequestMatch;
 use tokio::sync::watch;
 
-use super::foreign_change::{Session, written_until};
+use super::foreign_change::{CaptureTask, written_until};
 use super::*;
 use crate::channel::scripted::{
     ScriptedControl, is_reporting_read_for, reporting_writes, scripted_mouse,
@@ -482,7 +482,7 @@ pub(super) async fn stale_keyboard() -> (ChannelRegistry, ReplayChannelHandle) {
     (registry, handle)
 }
 
-pub(super) fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -> Session {
+pub(super) fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -> CaptureTask {
     let (shutdown, shutdown_rx) = oneshot::channel();
     let registry = registry.clone();
     let task = tokio::spawn(async move {
@@ -509,7 +509,7 @@ pub(super) fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -
             run_capture_session(TEST_ROUTE, spec, host).await
         }
     });
-    Session { shutdown, task }
+    CaptureTask { shutdown, task }
 }
 
 /// Each session looks up the wake feature once it has armed.

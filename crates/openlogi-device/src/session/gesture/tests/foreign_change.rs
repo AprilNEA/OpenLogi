@@ -159,11 +159,28 @@ pub(super) async fn written_until(
     .unwrap_or_else(|_| panic!("the session never wrote {what}"));
 }
 
-/// [`Self::start`] diverts the gesture button with raw XY, then the middle
-/// button plainly.
-pub(super) struct Session {
+/// Shutdown and completion of either a keyboard or a gesture capture session.
+pub(super) struct CaptureTask {
     pub(super) shutdown: oneshot::Sender<CaptureSessionStop>,
     pub(super) task: tokio::task::JoinHandle<Result<CaptureSessionOutcome, CaptureSessionFailure>>,
+}
+
+impl CaptureTask {
+    pub(super) async fn stop(self) {
+        self.shutdown.send(CaptureSessionStop::Shutdown).unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(2), self.task)
+            .await
+            .expect("the session stops")
+            .expect("the session task does not panic");
+        assert!(matches!(outcome, Ok(CaptureSessionOutcome::Restored)));
+    }
+}
+
+/// A gesture session with the gesture and middle buttons diverted.
+struct Session {
+    incoming: mpsc::UnboundedSender<Vec<u8>>,
+    inputs: mpsc::UnboundedReceiver<CapturedInput>,
+    capture: CaptureTask,
 }
 
 impl Session {
@@ -180,18 +197,23 @@ impl Session {
         route: DeviceRoute,
         registry: ChannelRegistry,
     ) -> Self {
+        let incoming = raw.incoming_sender();
         registry.replace_node(
             NodeId::from("mouse-node".to_owned()),
             [route.clone()],
             scripted_channel(raw).await,
         );
-        Self::on_published_route(route, registry)
+        Self::start_published(registry, route, incoming)
     }
 
-    fn on_published_route(route: DeviceRoute, registry: ChannelRegistry) -> Self {
+    fn start_published(
+        registry: ChannelRegistry,
+        route: DeviceRoute,
+        incoming: mpsc::UnboundedSender<Vec<u8>>,
+    ) -> Self {
+        let (sink, inputs) = mpsc::unbounded_channel();
         let (shutdown, shutdown_rx) = oneshot::channel();
         let task = tokio::spawn(async move {
-            let (sink, _inputs) = mpsc::unbounded_channel();
             let (_signal, device_io) = device_io_channel();
             let spec = CaptureSpec {
                 capture_thumbwheel: true,
@@ -210,16 +232,15 @@ impl Session {
             };
             run_capture_session(route, spec, host).await
         });
-        Self { shutdown, task }
+        Self {
+            incoming,
+            inputs,
+            capture: CaptureTask { shutdown, task },
+        }
     }
 
-    pub(super) async fn stop(self) {
-        self.shutdown.send(CaptureSessionStop::Shutdown).unwrap();
-        let outcome = tokio::time::timeout(Duration::from_secs(2), self.task)
-            .await
-            .expect("the session stops")
-            .expect("the session task does not panic");
-        assert!(matches!(outcome, Ok(CaptureSessionOutcome::Restored)));
+    async fn stop(self) {
+        self.capture.stop().await;
     }
 }
 
@@ -388,7 +409,7 @@ async fn wake_write_in_progress() -> (
 async fn bolt_wake_stops_writing_when_inventory_withdraws_the_route() {
     let (session, registry, handle) = missed_wake_write().await;
     registry.remove_node(&NodeId::from("mouse-node".to_owned()));
-    let outcome = tokio::time::timeout(Duration::from_secs(1), session.task)
+    let outcome = tokio::time::timeout(Duration::from_secs(1), session.capture.task)
         .await
         .expect("stop without waiting for a timeout for each control")
         .unwrap()
@@ -404,13 +425,13 @@ async fn a_withdrawn_wake_waits_for_the_write_the_host_accepted() {
     let (mut session, registry, handle, native) = wake_write_in_progress().await;
     registry.remove_node(&NodeId::from("mouse-node".to_owned()));
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), &mut session.task)
+        tokio::time::timeout(Duration::from_millis(50), &mut session.capture.task)
             .await
             .is_err(),
         "the session must not finish before its native write"
     );
     native.release();
-    let outcome = tokio::time::timeout(Duration::from_secs(1), session.task)
+    let outcome = tokio::time::timeout(Duration::from_secs(1), session.capture.task)
         .await
         .expect("no reply is awaited on a withdrawn channel")
         .unwrap()
@@ -422,7 +443,7 @@ async fn a_withdrawn_wake_waits_for_the_write_the_host_accepted() {
 #[tokio::test]
 async fn bolt_wake_cannot_leave_a_partly_armed_session_running() {
     let (session, registry, handle) = missed_wake_write().await;
-    let outcome = tokio::time::timeout(Duration::from_secs(7), session.task)
+    let outcome = tokio::time::timeout(Duration::from_secs(7), session.capture.task)
         .await
         .expect("the manager must get a chance to arm the whole session again")
         .unwrap()
@@ -435,7 +456,7 @@ async fn bolt_wake_cannot_leave_a_partly_armed_session_running() {
         receiver_uid: "receiver".into(),
         slot: 2,
     };
-    let successor = Session::on_published_route(route, registry);
+    let successor = Session::start_published(registry, route, session.incoming);
     written_until(&handle, "both successor diversions", |reports| {
         [GESTURE_CID, MIDDLE_CID].into_iter().all(|cid| {
             requests(reports, 3, cid)
@@ -511,6 +532,38 @@ async fn idle_probe_does_not_infer_a_reset_from_an_unknown_mode() {
     .await;
 
     assert_eq!(*wheel.lock().unwrap(), 0xff);
+    session.stop().await;
+}
+
+#[tokio::test]
+async fn wheel_repair_preserves_the_release_of_a_held_button() {
+    let (mut session, handle, _, wheel) = create_test_context().await;
+    while let Ok(input) = session.inputs.try_recv() {
+        assert!(matches!(input, CapturedInput::ButtonDiverted(_)));
+    }
+    let mut report = vec![0; 20];
+    report[..4].copy_from_slice(&[0x11, 0xff, REPROG_INDEX, 0]);
+    report[4..6].copy_from_slice(&MIDDLE_CID.to_be_bytes());
+    session.incoming.send(report.clone()).unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), session.inputs.recv())
+            .await
+            .unwrap(),
+        Some(CapturedInput::ButtonDown(ButtonId::MiddleClick))
+    );
+
+    *wheel.lock().unwrap() = 0;
+    advance_to_probe().await;
+    written_until(&handle, "wheel repair", |_| *wheel.lock().unwrap() == 1).await;
+    report[4..6].fill(0);
+    session.incoming.send(report).unwrap();
+
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), session.inputs.recv())
+            .await
+            .expect("the held button must still release"),
+        Some(CapturedInput::ButtonUp(ButtonId::MiddleClick))
+    );
     session.stop().await;
 }
 
