@@ -167,6 +167,9 @@ pub(super) trait ArmedCapture {
         None
     }
 
+    /// A change to wheel reporting ends a roll, but a button may still be held.
+    fn reset_thumbwheel_state(&self) {}
+
     /// Forget input state that a device power-cycle invalidated.
     fn reset_input_state(&self) {}
 
@@ -577,7 +580,7 @@ async fn probe_capture<A: ArmedCapture>(
             index = context.device_index,
             "thumb wheel reverted to native reporting, checking captured controls"
         );
-        context.armed.reset_input_state();
+        context.armed.reset_thumbwheel_state();
         changes.verify_controls(&*context.armed, current).await;
         if current()
             && let Err(error) = wheel.divert(direction).await

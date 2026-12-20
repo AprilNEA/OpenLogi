@@ -411,16 +411,20 @@ impl ArmedCapture for GestureCapture {
 
     fn reset_input_state(&self) {
         *self.accum.lock().unwrap_or_else(PoisonError::into_inner) = CaptureAccum::default();
-        // A power cycle ends any roll in progress; carrying it over would
+        self.reset_thumbwheel_state();
+        self.spy_edges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .interrupt();
+    }
+
+    fn reset_thumbwheel_state(&self) {
+        // A change to reporting ends any roll in progress; carrying it over would
         // swallow the first tap after the reconnect.
         *self
             .thumb_status
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = RotationStatus::Inactive;
-        self.spy_edges
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .interrupt();
     }
 
     async fn rearm(&self) -> bool {
