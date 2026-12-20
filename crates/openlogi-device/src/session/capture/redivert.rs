@@ -15,7 +15,7 @@ use futures_lite::StreamExt as _;
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
-use super::{ArmedCapture, ReportingChangeStream};
+use super::{ArmedCapture, ArmedReporting, ReportingChangeStream, ReprogControlsV4};
 use crate::reprog_controls::{CidReportingChangeEcho, ControlId};
 
 const WINDOW: Duration = Duration::from_mins(1);
@@ -103,6 +103,23 @@ impl ReportingChanges {
         }
     }
 
+    /// A wheel reset can also clear the button diversions. Check each one
+    /// before writing so that intact controls and new remaps survive.
+    pub(super) async fn verify_controls<A: ArmedCapture>(
+        &mut self,
+        armed: &A,
+        current: impl Fn() -> bool,
+    ) {
+        if let Some((controls, reporting)) = armed.armed_reporting() {
+            for &owned in reporting {
+                if !current() {
+                    break;
+                }
+                verify_control(controls, owned, &mut self.budget, &current).await;
+            }
+        }
+    }
+
     pub(super) async fn answer<A: ArmedCapture>(
         &mut self,
         armed: &A,
@@ -133,31 +150,46 @@ async fn redivert_after<A: ArmedCapture>(
         );
         return;
     };
-    // The echo holds only the settings that the other client wrote, so read
-    // the whole reporting state back.
+    debug!(
+        capture = A::NAME,
+        ?echo,
+        "checking a control changed by another client"
+    );
+    verify_control(controls, owned, budget, || true).await;
+}
+
+async fn verify_control(
+    controls: &ReprogControlsV4,
+    owned: ArmedReporting,
+    budget: &mut RedivertBudget,
+    can_write: impl Fn() -> bool,
+) {
+    let cid = owned.cid;
+    let raw_cid = cid.0;
+    // Read the full state. A change notification contains only the fields written.
     let current = match controls.get_cid_reporting(cid).await {
         Ok(current) => current,
         Err(error) => {
-            warn!(cid = format_args!("{raw_cid:#06x}"), capture = A::NAME, %error, "cannot read a control that another client changed — leaving it until the next re-arm");
+            warn!(cid = format_args!("{raw_cid:#06x}"), %error, "cannot verify captured control");
             return;
         }
     };
     let Some(change) = owned.redivert_change(current) else {
         debug!(
             cid = format_args!("{raw_cid:#06x}"),
-            capture = A::NAME,
-            ?echo,
-            "another client changed a captured control; its diversion still holds"
+            "control remains diverted"
         );
         return;
     };
+    if !can_write() {
+        return;
+    }
     match budget.take(cid, Instant::now()) {
         Redivert::Allowed => {}
         Redivert::Exhausted => {
             warn!(
                 cid = format_args!("{raw_cid:#06x}"),
-                capture = A::NAME,
-                "another client keeps undoing a captured control's diversion — leaving it native for now"
+                "control repeatedly lost diversion, leaving it native for now"
             );
             return;
         }
@@ -165,12 +197,10 @@ async fn redivert_after<A: ArmedCapture>(
     }
     info!(
         cid = format_args!("{raw_cid:#06x}"),
-        capture = A::NAME,
-        ?echo,
-        "another client undid a captured control's diversion — diverting it again"
+        "restoring a lost control diversion"
     );
     if let Err(error) = controls.set_cid_reporting(cid, change).await {
-        warn!(cid = format_args!("{raw_cid:#06x}"), capture = A::NAME, %error, "re-divert after another client's change failed — control stays native until the next re-arm");
+        warn!(cid = format_args!("{raw_cid:#06x}"), %error, "failed to restore control diversion");
     }
 }
 

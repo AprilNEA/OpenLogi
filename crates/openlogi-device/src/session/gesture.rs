@@ -33,8 +33,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use hidpp::feature::hires_wheel::{self, HiResWheelEvent};
 use hidpp::feature::thumbwheel::{
-    self as thumbwheel_feature, ThumbwheelEvent, ThumbwheelRotationStatus as RotationStatus,
-    ThumbwheelStatusUpdate,
+    self as thumbwheel_feature, ThumbwheelEvent, ThumbwheelFeature,
+    ThumbwheelRotationStatus as RotationStatus, ThumbwheelStatusUpdate,
 };
 use hidpp::protocol::{DeviceIndex, v20};
 use openlogi_core::binding::{ButtonId, GestureDirection};
@@ -404,6 +404,11 @@ impl ArmedCapture for GestureCapture {
                 }
             }
         }
+    }
+
+    fn captured_thumbwheel(&self) -> Option<(&ThumbwheelFeature, bool)> {
+        let thumb = self.armed.thumb.as_ref()?.as_thumbwheel()?;
+        Some((&thumb.feature, thumb.invert_direction()))
     }
 
     fn reset_input_state(&self) {

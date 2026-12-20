@@ -23,6 +23,7 @@ use hidpp::{
     feature::{
         CreatableFeature, EmittingFeature,
         root::RootFeature,
+        thumbwheel::{ThumbwheelFeature, ThumbwheelReportingMode},
         wireless_device_status::{WirelessDeviceStatusEvent, WirelessDeviceStatusFeature},
     },
     protocol::{
@@ -151,6 +152,11 @@ pub(super) trait ArmedCapture {
         _sink: mpsc::UnboundedSender<CapturedInput>,
     ) -> impl Fn(&[u8]) + Send + Sync + 'static {
         |_bytes| {}
+    }
+
+    /// The captured 0x2150 wheel and whether arming inverted its direction.
+    fn captured_thumbwheel(&self) -> Option<(&ThumbwheelFeature, bool)> {
+        None
     }
 
     /// Forget input state that a device power-cycle invalidated.
@@ -518,13 +524,7 @@ async fn monitor<A: ArmedCapture>(
                 {
                     continue;
                 }
-                let outcome = tokio::select! {
-                    biased;
-                    requested = &mut shutdown => {
-                        return stop_as_requested(requested, context.registry, context.shared);
-                    }
-                    outcome = ping_outcome(context.shared) => outcome,
-                };
+                let outcome = probe_capture(&context, &mut changes, &device_io).await;
                 if watchdog.liveness.finish_ping(
                     Instant::now(),
                     watchdog.activity.seq(),
@@ -536,6 +536,43 @@ async fn monitor<A: ArmedCapture>(
             }
         }
     }
+}
+
+/// A mouse can still answer pings after losing its volatile settings without
+/// a reconnect broadcast. Use the wheel status as the idle probe when possible.
+async fn probe_capture<A: ArmedCapture>(
+    context: &CaptureMonitor<'_, A>,
+    changes: &mut ReportingChanges,
+    device_io: &DeviceIoGate,
+) -> PingOutcome {
+    let Some((wheel, invert_direction)) = context.armed.captured_thumbwheel() else {
+        return ping_outcome(context.shared).await;
+    };
+    let current = || device_io.allows_io() && context.registry.is_current(context.shared);
+    let status = match wheel.get_thumbwheel_status().await {
+        Ok(status) => status,
+        Err(_) if current() => return ping_outcome(context.shared).await,
+        Err(_) => return PingOutcome::AllSilent,
+    };
+    if status.reporting_mode == ThumbwheelReportingMode::Native && current() {
+        warn!(
+            index = context.device_index.get(),
+            "thumb wheel reverted to native reporting, checking captured controls"
+        );
+        context.armed.reset_input_state();
+        changes.verify_controls(&*context.armed, current).await;
+        if current()
+            && let Err(error) = wheel
+                .set_thumbwheel_reporting(ThumbwheelReportingMode::Diverted, invert_direction)
+                .await
+        {
+            warn!(
+                ?error,
+                "thumb wheel repair failed, will check again on idle"
+            );
+        }
+    }
+    PingOutcome::Delivered
 }
 
 /// A stop can cancel this ping, and an abandoned request holds back a different

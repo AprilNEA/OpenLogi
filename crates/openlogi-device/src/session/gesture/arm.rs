@@ -86,8 +86,7 @@ impl ArmedThumb {
                     .feature
                     .set_thumbwheel_reporting(
                         ThumbwheelReportingMode::Diverted,
-                        thumb.info.default_direction
-                            != ThumbwheelDirection::PositiveWhenRightOrFront,
+                        thumb.invert_direction(),
                     )
                     .await
             }
@@ -101,7 +100,7 @@ impl ArmedThumb {
 }
 
 pub(super) struct ArmedThumbwheel {
-    feature: ThumbwheelFeature,
+    pub(super) feature: ThumbwheelFeature,
     pub(super) feature_index: FeatureIndex,
     /// Read before diverting: a wheel whose info cannot be read stays native.
     info: ThumbwheelInfo,
@@ -114,6 +113,11 @@ impl ArmedThumbwheel {
             native_res: self.info.native_resolution,
             diverted_res: self.info.diverted_resolution,
         }
+    }
+
+    /// Whether a positive rotation must be inverted to mean forward.
+    pub(super) fn invert_direction(&self) -> bool {
+        self.info.default_direction != ThumbwheelDirection::PositiveWhenRightOrFront
     }
 }
 
