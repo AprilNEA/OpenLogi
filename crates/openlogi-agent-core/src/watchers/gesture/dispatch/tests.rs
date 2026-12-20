@@ -1,6 +1,6 @@
 use openlogi_hid::thumbwheel::WheelResolution;
 
-use super::wheel::{ScrollScale, WheelOutput, WheelRotation};
+use super::wheel::{ScrollScale, WheelAccumulators, WheelOutput, WheelRotation};
 use super::*;
 
 fn rotation(magnitude: i32) -> WheelRotation {
@@ -145,19 +145,46 @@ fn inversion_and_natural_scrolling_each_reverse_a_diverted_main_wheel() {
 }
 
 /// With macOS natural scrolling off the native thumb wheel scrolls opposite
-/// to its default bindings, so the posted horizontal scroll follows it: the
-/// default binding keeps matching the native wheel and its reversal still
-/// reverses it (#1570). Vertical bindings have no native wheel to follow.
+/// to its default bindings, so a diverted wheel's posted horizontal scroll
+/// follows it: the default bindings keep matching the native wheel and their
+/// reversal still reverses it (#1570).
 #[test]
 fn a_diverted_thumb_wheel_follows_the_native_horizontal_direction() {
-    let left = ScrollDelta::wheel_ticks(-2.0, 0.0);
-    assert_eq!(thumbwheel_scroll(left, false), left);
-    assert_eq!(
-        thumbwheel_scroll(left, true),
-        ScrollDelta::wheel_ticks(2.0, 0.0)
+    let defaults = WheelConfiguration {
+        up: default_binding(ButtonId::ThumbwheelScrollUp),
+        down: default_binding(ButtonId::ThumbwheelScrollDown),
+        sensitivity: ThumbwheelSensitivity::DEFAULT,
+    };
+    let reversed = WheelConfiguration {
+        up: defaults.down.clone(),
+        down: defaults.up.clone(),
+        ..defaults.clone()
+    };
+    let roll = |configuration: &WheelConfiguration, native_reversed| match thumbwheel_output(
+        &mut WheelAccumulators::default(),
+        configuration,
+        rotation(4),
+        WheelResolution::UNKNOWN,
+        native_reversed,
+        Instant::now(),
+    ) {
+        WheelOutput::Scroll(delta) => delta,
+        other => panic!("a roll past the dead zone scrolls, got {other:?}"),
+    };
+
+    let native = roll(&defaults, false);
+    assert!(
+        horizontal(native) < 0.0,
+        "the default up binding scrolls left"
     );
-    let up = ScrollDelta::wheel_ticks(0.0, 1.5);
-    assert_eq!(thumbwheel_scroll(up, true), up);
+    assert_eq!(roll(&defaults, true), native.negate_x());
+    for native_reversed in [false, true] {
+        assert_eq!(
+            roll(&reversed, native_reversed),
+            roll(&defaults, native_reversed).negate_x(),
+            "Reversed must reverse the default, native_reversed {native_reversed}"
+        );
+    }
 }
 
 #[test]

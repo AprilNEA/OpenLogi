@@ -360,19 +360,16 @@ impl InputDispatcher {
         let button = rotation.button();
         let configuration = WheelConfiguration::for_plan(plan);
         let action = configuration.action(rotation);
-        let wheels = self.wheels.for_session(session);
-        match wheels.advance(
+        match thumbwheel_output(
+            self.wheels.for_session(session),
+            &configuration,
             rotation,
-            action,
-            ScrollScale::new(resolution, configuration.sensitivity),
+            resolution,
+            cfg!(target_os = "macos") && !openlogi_inject::natural_scrolling(),
             Instant::now(),
         ) {
             WheelOutput::Idle => {}
             WheelOutput::Scroll(delta) => {
-                let delta = thumbwheel_scroll(
-                    delta,
-                    cfg!(target_os = "macos") && !openlogi_inject::natural_scrolling(),
-                );
                 debug!(key, ?button, action = %action.label(), ?delta, "thumb wheel → scroll");
                 self.outputs.post_scroll(session, delta);
             }
@@ -390,17 +387,29 @@ impl InputDispatcher {
     }
 }
 
-/// The scroll a diverted thumb wheel posts for its binding. The default
-/// bindings describe the wheel's native horizontal scroll with macOS natural
-/// scrolling on, since macOS reverses the wheel's own events for it but not
-/// the ones OpenLogi posts. With it off (`native_reversed`) the native wheel
+/// What one diverted thumb-wheel rotation does under `configuration`. The
+/// default bindings describe the wheel's native horizontal scroll with macOS
+/// natural scrolling on, since macOS reverses the wheel's own events for it but
+/// not the ones OpenLogi posts. With it off (`native_reversed`) the native wheel
 /// scrolls the other way, and the posted horizontal scroll follows it, so the
 /// default bindings still match the native wheel and their reversal reverses it.
-fn thumbwheel_scroll(delta: ScrollDelta, native_reversed: bool) -> ScrollDelta {
-    if native_reversed {
-        delta.negate_x()
-    } else {
-        delta
+fn thumbwheel_output(
+    wheels: &mut WheelAccumulators,
+    configuration: &WheelConfiguration,
+    rotation: WheelRotation,
+    resolution: WheelResolution,
+    native_reversed: bool,
+    now: Instant,
+) -> WheelOutput {
+    let output = wheels.advance(
+        rotation,
+        configuration.action(rotation),
+        ScrollScale::new(resolution, configuration.sensitivity),
+        now,
+    );
+    match output {
+        WheelOutput::Scroll(delta) if native_reversed => WheelOutput::Scroll(delta.negate_x()),
+        output => output,
     }
 }
 
