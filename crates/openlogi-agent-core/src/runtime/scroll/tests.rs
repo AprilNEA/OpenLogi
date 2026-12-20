@@ -7,6 +7,11 @@ use openlogi_core::config::{GlideShape, MomentumParams, MomentumScrolling};
 
 use super::*;
 
+/// `pulse_curve` fixtures at quarter progress (independently computed).
+const PULSE_AT_QUARTER: f64 = 0.379_833_339_323_793;
+const PULSE_AT_HALF: f64 = 0.792_393_601_411_713;
+const PULSE_AT_EIGHTH: f64 = 0.109_992_273_800_805;
+
 fn source() -> ScrollSource {
     ScrollSource::current_hook()
 }
@@ -31,6 +36,28 @@ fn wheel(x: f64, y: f64) -> WheelDelta {
     WheelDelta { x, y }
 }
 
+fn tuning(step: f64, duration_ms: u64, max_gain: f64) -> MotionTuning {
+    MotionTuning {
+        step,
+        duration: Duration::from_millis(duration_ms),
+        max_gain,
+        distance_scale: WheelDelta::UNIT,
+    }
+}
+
+/// Step 1×, no acceleration: every tick animates exactly its own distance.
+fn neutral() -> MotionTuning {
+    tuning(1.0, 100, 1.0)
+}
+
+/// How many pulses a smoothed motion has in flight.
+fn pulse_count(motion: &ActiveMotion) -> usize {
+    match &motion.shape {
+        MotionShape::Pulses { pulses, .. } => pulses.len(),
+        MotionShape::Crisp(_) => 0,
+    }
+}
+
 fn cumulative(frames: &[ScrollFrame]) -> WheelDelta {
     frames
         .iter()
@@ -38,7 +65,7 @@ fn cumulative(frames: &[ScrollFrame]) -> WheelDelta {
 }
 
 fn assert_delta(actual: WheelDelta, expected: WheelDelta) {
-    const EPSILON: f64 = 1.0e-12;
+    const EPSILON: f64 = 1.0e-9;
     assert!(
         (actual.x - expected.x).abs() < EPSILON,
         "x: {} != {}",
@@ -54,28 +81,90 @@ fn assert_delta(actual: WheelDelta, expected: WheelDelta) {
 }
 
 #[test]
-fn synthetic_ratchet_trace_follows_cubic_smoothstep_and_finishes_exactly() {
+fn pulse_curve_is_normalized_clamped_and_monotone() {
+    assert!(pulse_curve(-1.0).abs() < f64::EPSILON);
+    assert!(pulse_curve(0.0).abs() < f64::EPSILON);
+    assert!((pulse_curve(1.0) - 1.0).abs() < f64::EPSILON);
+    assert!((pulse_curve(2.0) - 1.0).abs() < f64::EPSILON);
+    assert!((pulse_curve(0.125) - PULSE_AT_EIGHTH).abs() < 1.0e-9);
+    assert!((pulse_curve(0.25) - PULSE_AT_QUARTER).abs() < 1.0e-9);
+    assert!((pulse_curve(0.5) - PULSE_AT_HALF).abs() < 1.0e-9);
+
+    let mut previous = 0.0;
+    for sample in 1..=100 {
+        let value = pulse_curve(f64::from(sample) / 100.0);
+        assert!(value > previous, "curve dips at sample {sample}");
+        previous = value;
+    }
+}
+
+#[test]
+fn accel_gain_follows_the_published_curve() {
+    // A notched wheel at one tick per `dt` ms fills the window with `70/dt`
+    // ticks, reproducing the classic per-interval fixtures.
+    assert!(
+        (accel_gain(7.0, 7.0) - 2.0).abs() < f64::EPSILON,
+        "dt 10 ms"
+    );
+    assert!(
+        (accel_gain(14.0, 7.0) - 3.5).abs() < f64::EPSILON,
+        "dt 5 ms"
+    );
+    assert!(
+        (accel_gain(3.5, 7.0) - 1.25).abs() < f64::EPSILON,
+        "dt 20 ms"
+    );
+    assert!(
+        (accel_gain(70.0 / 30.0, 7.0) - 1.0).abs() < f64::EPSILON,
+        "dt 30 ms is the neutral rate"
+    );
+    assert!(
+        (accel_gain(1.0, 7.0) - 1.0).abs() < f64::EPSILON,
+        "a lone tick never gains"
+    );
+    assert!(
+        (accel_gain(0.0, 7.0) - 1.0).abs() < f64::EPSILON,
+        "an empty window never gains"
+    );
+    assert!(
+        (accel_gain(70.0, 7.0) - 7.0).abs() < f64::EPSILON,
+        "cap binds"
+    );
+    assert!(
+        (accel_gain(70.0, 1.0) - 1.0).abs() < f64::EPSILON,
+        "max_gain 1 disables acceleration"
+    );
+}
+
+#[test]
+fn synthetic_ratchet_tick_travels_step_distance_and_finishes_exactly() {
     let base = Instant::now();
     let mut engine = ScrollEngine::default();
     let mut frames = Vec::new();
-    engine.impulse(source(), wheel(0.0, 1.0), base, &mut |frame| {
-        frames.push(frame);
-    });
+    engine.impulse(
+        source(),
+        wheel(0.0, 1.0),
+        base,
+        tuning(3.0, 100, 1.0),
+        &mut |frame| {
+            frames.push(frame);
+        },
+    );
 
     engine.advance_due(base + Duration::from_millis(25), &mut |frame| {
         frames.push(frame);
     });
-    assert_delta(cumulative(&frames), wheel(0.0, 0.15625));
+    assert_delta(cumulative(&frames), wheel(0.0, 3.0 * PULSE_AT_QUARTER));
 
     engine.advance_due(base + Duration::from_millis(50), &mut |frame| {
         frames.push(frame);
     });
-    assert_delta(cumulative(&frames), wheel(0.0, 0.5));
+    assert_delta(cumulative(&frames), wheel(0.0, 3.0 * PULSE_AT_HALF));
 
     engine.advance_due(base + Duration::from_millis(100), &mut |frame| {
         frames.push(frame);
     });
-    assert_delta(cumulative(&frames), wheel(0.0, 1.0));
+    assert_delta(cumulative(&frames), wheel(0.0, 3.0));
     assert_eq!(
         frames.first().map(|frame| frame.phase),
         Some(SmoothScrollPhase::Began)
@@ -88,7 +177,7 @@ fn synthetic_ratchet_trace_follows_cubic_smoothstep_and_finishes_exactly() {
 }
 
 #[test]
-fn synthetic_high_resolution_burst_retargets_without_losing_distance() {
+fn synthetic_burst_superposes_and_conserves_scaled_input() {
     let base = Instant::now();
     let mut engine = ScrollEngine::default();
     let mut frames = Vec::new();
@@ -97,63 +186,117 @@ fn synthetic_high_resolution_burst_retargets_without_losing_distance() {
             source(),
             wheel(0.0, delta),
             base + Duration::from_millis(millis),
+            tuning(2.0, 100, 1.0),
             &mut |frame| frames.push(frame),
         );
     }
-    engine.advance_due(base + Duration::from_millis(120), &mut |frame| {
+    engine.advance_due(base + Duration::from_millis(200), &mut |frame| {
         frames.push(frame);
     });
 
-    assert_delta(cumulative(&frames), wheel(0.0, 0.75));
+    assert_delta(cumulative(&frames), wheel(0.0, 1.5));
     assert!(engine.active.is_empty());
 }
 
 #[test]
-fn synthetic_reversal_crosses_the_current_position_and_conserves_net_input() {
+fn synthetic_fast_ticks_gain_amplitude_deterministically() {
     let base = Instant::now();
     let mut engine = ScrollEngine::default();
     let mut frames = Vec::new();
-    engine.impulse(source(), wheel(0.0, 1.0), base, &mut |frame| {
+    // A notched wheel at 10 ms per tick: the k-th tick sees k ticks in the
+    // window, gaining `((1 + 30k/70) / 2).max(1)` — the rate ramps as the
+    // window fills and reaches the classic curve's 2× at steady state.
+    for millis in (0..=70).step_by(10) {
+        engine.impulse(
+            source(),
+            wheel(0.0, 1.0),
+            base + Duration::from_millis(millis),
+            tuning(1.0, 100, 7.0),
+            &mut |frame| frames.push(frame),
+        );
+    }
+    engine.advance_due(base + Duration::from_millis(300), &mut |frame| {
+        frames.push(frame);
+    });
+
+    // Gains: 1, 1, 16/14, 19/14, 22/14, 25/14, 28/14, 31/14 → 169/14 total.
+    assert_delta(cumulative(&frames), wheel(0.0, 169.0 / 14.0));
+    assert!(engine.active.is_empty());
+}
+
+#[test]
+fn synthetic_frame_interval_ticks_coalesce_and_cap_at_max_gain() {
+    let base = Instant::now();
+    let mut engine = ScrollEngine::default();
+    let mut frames = Vec::new();
+    // 40 ticks over two frame intervals: a monster free-spin burst. Ticks
+    // inside one frame interval coalesce into the newest pulse, and once the
+    // window holds `70 × (2×7 − 1) / 30 ≈ 30.3` ticks the configured cap
+    // pins every later gain at 7×.
+    for tick in 0..40 {
+        engine.impulse(
+            source(),
+            wheel(0.0, 1.0),
+            base + Duration::from_micros(tick * 400),
+            tuning(1.0, 100, 7.0),
+            &mut |frame| frames.push(frame),
+        );
+    }
+    assert_eq!(
+        engine.active.values().map(pulse_count).sum::<usize>(),
+        2,
+        "the 16 ms burst merges into one pulse per frame interval"
+    );
+    engine.advance_due(base + Duration::from_millis(300), &mut |frame| {
+        frames.push(frame);
+    });
+
+    // Gains: 1× for ticks 1–2, `(7 + 3k)/14` ramp for 3–30 (sum 113), the
+    // 7× cap for 31–40 → 2 + 113 + 70 = 185 total.
+    assert_delta(cumulative(&frames), wheel(0.0, 185.0));
+    assert!(engine.active.is_empty());
+}
+
+#[test]
+fn synthetic_reversal_superposes_and_conserves_net_input() {
+    let base = Instant::now();
+    let mut engine = ScrollEngine::default();
+    let mut frames = Vec::new();
+    engine.impulse(source(), wheel(0.0, 1.0), base, neutral(), &mut |frame| {
         frames.push(frame);
     });
     engine.impulse(
         source(),
         wheel(0.0, -1.5),
         base + Duration::from_millis(40),
+        neutral(),
         &mut |frame| frames.push(frame),
     );
-    assert_delta(cumulative(&frames), wheel(0.0, 0.352));
 
-    engine.advance_due(base + Duration::from_millis(140), &mut |frame| {
+    engine.advance_due(base + Duration::from_millis(200), &mut |frame| {
         frames.push(frame);
     });
     assert_delta(cumulative(&frames), wheel(0.0, -0.5));
+    assert_eq!(
+        frames.last().map(|frame| frame.phase),
+        Some(SmoothScrollPhase::Ended)
+    );
     assert!(engine.active.is_empty());
 }
 
 #[test]
-fn synthetic_sparse_impulses_form_separate_finite_segments() {
+fn synthetic_opposing_impulses_cancel_before_output() {
     let base = Instant::now();
     let mut engine = ScrollEngine::default();
     let mut frames = Vec::new();
-    engine.impulse(source(), wheel(0.0, 1.0), base, &mut |frame| {
+    engine.impulse(source(), wheel(0.0, 1.0), base, neutral(), &mut |frame| {
         frames.push(frame);
     });
-    engine.advance_due(base + Duration::from_millis(100), &mut |frame| {
+    engine.impulse(source(), wheel(0.0, -1.0), base, neutral(), &mut |frame| {
         frames.push(frame);
     });
-    assert!(engine.active.is_empty());
 
-    engine.impulse(
-        source(),
-        wheel(0.0, 2.0),
-        base + Duration::from_millis(300),
-        &mut |frame| frames.push(frame),
-    );
-    engine.advance_due(base + Duration::from_millis(400), &mut |frame| {
-        frames.push(frame);
-    });
-    assert_delta(cumulative(&frames), wheel(0.0, 3.0));
+    assert!(frames.is_empty());
     assert!(engine.active.is_empty());
 }
 
@@ -162,9 +305,15 @@ fn synthetic_delayed_frames_use_absolute_time_not_frame_count() {
     let base = Instant::now();
     let mut dense = ScrollEngine::default();
     let mut dense_frames = Vec::new();
-    dense.impulse(source(), wheel(0.0, 1.0), base, &mut |frame| {
-        dense_frames.push(frame);
-    });
+    dense.impulse(
+        source(),
+        wheel(0.0, 1.0),
+        base,
+        tuning(2.0, 100, 1.0),
+        &mut |frame| {
+            dense_frames.push(frame);
+        },
+    );
     for millis in (8..=80).step_by(8) {
         dense.advance_due(base + Duration::from_millis(millis), &mut |frame| {
             dense_frames.push(frame);
@@ -173,9 +322,15 @@ fn synthetic_delayed_frames_use_absolute_time_not_frame_count() {
 
     let mut delayed = ScrollEngine::default();
     let mut delayed_frames = Vec::new();
-    delayed.impulse(source(), wheel(0.0, 1.0), base, &mut |frame| {
-        delayed_frames.push(frame);
-    });
+    delayed.impulse(
+        source(),
+        wheel(0.0, 1.0),
+        base,
+        tuning(2.0, 100, 1.0),
+        &mut |frame| {
+            delayed_frames.push(frame);
+        },
+    );
     delayed.advance_due(base + Duration::from_millis(80), &mut |frame| {
         delayed_frames.push(frame);
     });
@@ -187,23 +342,34 @@ fn synthetic_delayed_frames_use_absolute_time_not_frame_count() {
     delayed.advance_due(base + Duration::from_millis(150), &mut |frame| {
         delayed_frames.push(frame);
     });
-    assert_delta(cumulative(&dense_frames), wheel(0.0, 1.0));
-    assert_delta(cumulative(&delayed_frames), wheel(0.0, 1.0));
+    assert_delta(cumulative(&dense_frames), wheel(0.0, 2.0));
+    assert_delta(cumulative(&delayed_frames), wheel(0.0, 2.0));
 }
 
 #[test]
-fn synthetic_opposing_impulses_cancel_before_output() {
+fn synthetic_sparse_impulses_form_separate_finite_pulses() {
     let base = Instant::now();
     let mut engine = ScrollEngine::default();
     let mut frames = Vec::new();
-    engine.impulse(source(), wheel(0.0, 1.0), base, &mut |frame| {
+    engine.impulse(source(), wheel(0.0, 1.0), base, neutral(), &mut |frame| {
         frames.push(frame);
     });
-    engine.impulse(source(), wheel(0.0, -1.0), base, &mut |frame| {
+    engine.advance_due(base + Duration::from_millis(100), &mut |frame| {
         frames.push(frame);
     });
+    assert!(engine.active.is_empty());
 
-    assert!(frames.is_empty());
+    engine.impulse(
+        source(),
+        wheel(0.0, 2.0),
+        base + Duration::from_millis(300),
+        neutral(),
+        &mut |frame| frames.push(frame),
+    );
+    engine.advance_due(base + Duration::from_millis(400), &mut |frame| {
+        frames.push(frame);
+    });
+    assert_delta(cumulative(&frames), wheel(0.0, 3.0));
     assert!(engine.active.is_empty());
 }
 
@@ -223,13 +389,13 @@ fn cancellation_emits_one_terminal_phase_only_after_output_began() {
     let base = Instant::now();
     let mut engine = ScrollEngine::default();
     let mut frames = Vec::new();
-    engine.impulse(source(), wheel(1.0, 0.0), base, &mut |frame| {
+    engine.impulse(source(), wheel(1.0, 0.0), base, neutral(), &mut |frame| {
         frames.push(frame);
     });
     engine.cancel_all(&mut |frame| frames.push(frame));
     assert!(frames.is_empty());
 
-    engine.impulse(source(), wheel(1.0, 0.0), base, &mut |frame| {
+    engine.impulse(source(), wheel(1.0, 0.0), base, neutral(), &mut |frame| {
         frames.push(frame);
     });
     engine.advance_due(base + Duration::from_millis(25), &mut |frame| {
@@ -240,7 +406,7 @@ fn cancellation_emits_one_terminal_phase_only_after_output_began() {
         frames.last().map(|frame| frame.phase),
         Some(SmoothScrollPhase::Cancelled)
     );
-    assert_delta(cumulative(&frames), wheel(0.15625, 0.0));
+    assert_delta(cumulative(&frames), wheel(PULSE_AT_QUARTER, 0.0));
 }
 
 #[test]
@@ -250,16 +416,16 @@ fn concurrent_sources_share_one_balanced_output_stream() {
     let second = hidpp_source("mouse-b", 1);
     let mut engine = ScrollEngine::default();
     let mut frames = Vec::new();
-    engine.impulse(first, wheel(1.0, 0.0), base, &mut |frame| {
+    engine.impulse(first, wheel(1.0, 0.0), base, neutral(), &mut |frame| {
         frames.push(frame);
     });
-    engine.impulse(second, wheel(0.0, 1.0), base, &mut |frame| {
+    engine.impulse(second, wheel(0.0, 1.0), base, neutral(), &mut |frame| {
         frames.push(frame);
     });
     engine.advance_due(base + Duration::from_millis(25), &mut |frame| {
         frames.push(frame);
     });
-    engine.advance_due(base + ANIMATION_DURATION, &mut |frame| {
+    engine.advance_due(base + Duration::from_millis(100), &mut |frame| {
         frames.push(frame);
     });
 
@@ -286,6 +452,55 @@ fn concurrent_sources_share_one_balanced_output_stream() {
     assert!(engine.active.is_empty());
 }
 
+/// A session's wheels are separate sources, so each keeps a rate window of
+/// its own: with the thumb wheel bound to vertical scrolling, a fast
+/// thumb-wheel spin must not raise the gain on a slow main-wheel notch.
+#[test]
+fn a_thumb_wheel_spin_does_not_accelerate_the_main_wheel() {
+    let session = HidppSessionId::with_epoch("mouse-a", 1);
+    let main = ScrollSource::Hidpp(session.clone(), HidppWheel::Main);
+    let thumb = ScrollSource::Hidpp(session, HidppWheel::Thumb);
+    let accelerating = tuning(1.0, 100, 7.0);
+    // Twelve thumb-wheel ticks 2 ms apart, then, inside the same rate
+    // window, one main-wheel notch.
+    let scrolled = |with_main_notch: bool| {
+        let base = Instant::now();
+        let mut engine = ScrollEngine::default();
+        let mut frames = Vec::new();
+        for tick in 0..12 {
+            engine.impulse(
+                thumb.clone(),
+                wheel(0.0, 1.0),
+                base + Duration::from_millis(2 * tick),
+                accelerating,
+                &mut |frame| frames.push(frame),
+            );
+        }
+        if with_main_notch {
+            engine.impulse(
+                main.clone(),
+                wheel(0.0, 1.0),
+                base + Duration::from_millis(24),
+                accelerating,
+                &mut |frame| frames.push(frame),
+            );
+        }
+        engine.advance_due(base + Duration::from_millis(400), &mut |frame| {
+            frames.push(frame);
+        });
+        assert!(engine.active.is_empty());
+        cumulative(&frames).y
+    };
+    let spin = scrolled(false);
+    assert!(spin > 12.0, "the spin itself accelerates: {spin}");
+    let both = scrolled(true);
+    assert!(
+        (both - (spin + 1.0)).abs() < 1e-9,
+        "the notch after a spin scrolled {}, not 1",
+        both - spin
+    );
+}
+
 #[test]
 fn source_cancellation_does_not_interrupt_another_source() {
     let base = Instant::now();
@@ -293,8 +508,14 @@ fn source_cancellation_does_not_interrupt_another_source() {
     let second = hidpp_source("mouse-b", 1);
     let mut engine = ScrollEngine::default();
     let mut frames = Vec::new();
-    engine.impulse(first.clone(), wheel(1.0, 0.0), base, &mut |_| {});
-    engine.impulse(second.clone(), wheel(0.0, 1.0), base, &mut |_| {});
+    engine.impulse(first.clone(), wheel(1.0, 0.0), base, neutral(), &mut |_| {});
+    engine.impulse(
+        second.clone(),
+        wheel(0.0, 1.0),
+        base,
+        neutral(),
+        &mut |_| {},
+    );
     engine.advance_due(base + Duration::from_millis(25), &mut |frame| {
         frames.push(frame);
     });
@@ -311,7 +532,9 @@ fn source_cancellation_does_not_interrupt_another_source() {
         "a source-local cancellation cannot terminate the shared output stream"
     );
 
-    engine.advance_due(base + ANIMATION_DURATION, &mut |frame| frames.push(frame));
+    engine.advance_due(base + Duration::from_millis(100), &mut |frame| {
+        frames.push(frame);
+    });
     assert!(engine.active.is_empty());
     assert_eq!(
         frames
@@ -533,18 +756,20 @@ fn a_smooth_motion_finishing_inside_a_phased_gesture_does_not_end_the_stream() {
         base,
         &mut |f| frames.push(f),
     );
+    let glide = Duration::from_millis(100);
     engine.impulse(
         hidpp_source("mouse-b", 1),
         wheel(1.0, 0.0),
         base,
+        tuning(1.0, 100, 1.0),
         &mut |f| {
             frames.push(f);
         },
     );
 
-    // The smooth motion completes first (100 ms) while the phased gesture is
-    // still inside its idle window (120 ms), so the stream must stay open.
-    engine.advance_due(base + ANIMATION_DURATION, &mut |f| frames.push(f));
+    // The smooth motion completes first (100 ms pulse) while the phased gesture
+    // is still inside its idle window (120 ms), so the stream must stay open.
+    engine.advance_due(base + glide, &mut |f| frames.push(f));
     assert!(
         frames.iter().all(|f| f.phase != SmoothScrollPhase::Ended),
         "the phased source still owns the end of the stream"
@@ -617,8 +842,16 @@ fn smoothed_wheel_frames_stay_phaseless() {
     let base = Instant::now();
     let mut engine = ScrollEngine::default();
     let mut frames = Vec::new();
-    engine.impulse(source(), wheel(0.0, 1.0), base, &mut |f| frames.push(f));
-    engine.advance_due(base + ANIMATION_DURATION, &mut |f| frames.push(f));
+    engine.impulse(
+        source(),
+        wheel(0.0, 1.0),
+        base,
+        tuning(1.0, 100, 1.0),
+        &mut |f| frames.push(f),
+    );
+    engine.advance_due(base + Duration::from_millis(100), &mut |f| {
+        frames.push(f);
+    });
 
     assert_eq!(
         frames.last().map(|f| f.phase),
@@ -642,6 +875,7 @@ fn smooth_output_inside_an_open_phased_gesture_stays_phased() {
         hidpp_source("mouse-b", 1),
         wheel(1.0, 0.0),
         base,
+        tuning(1.0, 100, 1.0),
         &mut |f| {
             frames.push(f);
         },
@@ -683,7 +917,7 @@ impl MomentumEngine {
         emit: &mut impl FnMut(ScrollFrame),
     ) {
         self.engine
-            .wheel_impulse(source, impulse, notches, self.momentum, at, emit);
+            .wheel_impulse(source, impulse, notches, self.momentum, at, neutral(), emit);
     }
 }
 
@@ -1180,6 +1414,7 @@ fn only_the_smoothed_wheel_scrolls_in_pixels() {
         ScrollSource::current_hook(),
         wheel(0.0, 1.0),
         start,
+        neutral(),
         &mut |f| other.push(f),
     );
     let mut at = start;
@@ -1213,7 +1448,7 @@ fn only_the_smoothed_wheel_scrolls_in_pixels() {
 }
 
 /// Momentum scrolling's notch steps are crisp — linear and done within
-/// [`CRISP_STEP_DURATION`] — while other wheels keep the smoothstep ease.
+/// [`CRISP_STEP_DURATION`] — while other wheels keep the pulse model.
 #[test]
 fn momentum_scrolling_steps_crisply() {
     let mut engine = momentum_engine();
@@ -1227,7 +1462,7 @@ fn momentum_scrolling_steps_crisply() {
         &mut |f| steps.push((start, f)),
     );
     let mut at = start;
-    while at <= start + ANIMATION_DURATION {
+    while at <= start + Duration::from_millis(100) {
         engine.advance_due(at, &mut |f| steps.push((at, f)));
         at += Duration::from_millis(1);
     }
@@ -1797,7 +2032,9 @@ fn momentum_on_the_main_wheel_leaves_the_thumb_wheel_alone() {
     );
     // …then the thumb scrolls while the main wheel spins up into a glide.
     let at = start + Duration::from_millis(20);
-    engine.impulse(thumb, wheel(3.0, 0.0), at, &mut |f| frames.push(f));
+    engine.impulse(thumb, wheel(3.0, 0.0), at, neutral(), &mut |f| {
+        frames.push(f);
+    });
     drive_wheel(
         &mut engine,
         &hidpp_source("mouse", 1),
@@ -1840,12 +2077,24 @@ fn cancelling_a_session_cancels_both_its_wheels() {
             frames.push(f);
         },
     );
-    engine.impulse(thumb_source("mouse", 1), wheel(2.0, 0.0), start, &mut |f| {
-        frames.push(f);
-    });
-    engine.impulse(thumb_source("other", 1), wheel(2.0, 0.0), start, &mut |f| {
-        frames.push(f);
-    });
+    engine.impulse(
+        thumb_source("mouse", 1),
+        wheel(2.0, 0.0),
+        start,
+        neutral(),
+        &mut |f| {
+            frames.push(f);
+        },
+    );
+    engine.impulse(
+        thumb_source("other", 1),
+        wheel(2.0, 0.0),
+        start,
+        neutral(),
+        &mut |f| {
+            frames.push(f);
+        },
+    );
     engine.cancel_session(&HidppSessionId::with_epoch("mouse", 1), &mut |f| {
         frames.push(f);
     });
@@ -1964,12 +2213,28 @@ fn each_wheel_follows_its_own_devices_momentum_settings() {
     .resolve();
     let start = Instant::now();
     let mut frames = Vec::new();
-    engine.wheel_impulse(gliding.clone(), wheel(0.0, 1.0), 1.0, on, start, &mut |f| {
-        frames.push(f);
-    });
-    engine.wheel_impulse(plain.clone(), wheel(0.0, 1.0), 1.0, None, start, &mut |f| {
-        frames.push(f);
-    });
+    engine.wheel_impulse(
+        gliding.clone(),
+        wheel(0.0, 1.0),
+        1.0,
+        on,
+        start,
+        neutral(),
+        &mut |f| {
+            frames.push(f);
+        },
+    );
+    engine.wheel_impulse(
+        plain.clone(),
+        wheel(0.0, 1.0),
+        1.0,
+        None,
+        start,
+        neutral(),
+        &mut |f| {
+            frames.push(f);
+        },
+    );
     assert!(engine.wheels.contains_key(&gliding));
     assert!(!engine.wheels.contains_key(&plain));
     assert!(engine.pixels_for(&gliding).is_some());
@@ -2355,4 +2620,315 @@ fn coast_completion_waits_for_its_final_distance_to_be_emitted() {
     let distance = velocity.advance(end);
     assert!((distance - 2400.0).abs() < 1e-6);
     assert!(velocity.finished(end));
+}
+
+#[test]
+fn same_sign_input_never_emits_an_opposing_frame() {
+    let base = Instant::now();
+    let mut engine = ScrollEngine::default();
+    let mut frames = Vec::new();
+    for millis in [0, 10, 20, 50] {
+        engine.impulse(
+            source(),
+            wheel(0.0, 1.0),
+            base + Duration::from_millis(millis),
+            tuning(3.0, 360, 7.0),
+            &mut |frame| frames.push(frame),
+        );
+    }
+    for millis in (8..=600).step_by(8) {
+        engine.advance_due(base + Duration::from_millis(millis), &mut |frame| {
+            frames.push(frame);
+        });
+    }
+
+    assert!(frames.iter().all(|frame| frame.delta.y >= 0.0));
+    // Window gains: 1, 1, 16/14, 19/14 → 4.5 ticks at step 3.
+    assert_delta(cumulative(&frames), wheel(0.0, 3.0 * 4.5));
+    assert!(engine.active.is_empty());
+}
+
+#[test]
+fn free_spin_burst_keeps_the_pulse_count_bounded() {
+    let base = Instant::now();
+    let mut engine = ScrollEngine::default();
+    let mut frames = Vec::new();
+    let long_glide = tuning(1.0, 1000, 1.0);
+    for millis in 0..600 {
+        engine.impulse(
+            source(),
+            wheel(0.0, 0.1),
+            base + Duration::from_millis(millis),
+            long_glide,
+            &mut |frame| frames.push(frame),
+        );
+    }
+    let pulses = engine.active.values().map(pulse_count).max().unwrap_or(0);
+    assert!(pulses <= MAX_PULSES, "{pulses} pulses exceed the bound");
+
+    engine.advance_due(base + Duration::from_millis(2000), &mut |frame| {
+        frames.push(frame);
+    });
+    assert_delta(cumulative(&frames), wheel(0.0, 60.0));
+    assert!(engine.active.is_empty());
+}
+
+#[test]
+fn a_tick_merged_past_the_pulse_cap_keeps_its_own_duration() {
+    let base = Instant::now();
+    let mut engine = ScrollEngine::default();
+    let mut frames = Vec::new();
+    let long_glide = tuning(1.0, 1000, 1.0);
+    // Fill the source to the cap, let it glide for a while, then land one
+    // more tick. Only ticks of differing durations can fill it: each gets a
+    // pulse of its own instead of merging within the frame window. The extra
+    // tick merges into the newest pulse, which by now is well into its
+    // animation.
+    let ticks = u64::try_from(MAX_PULSES).expect("the cap fits in u64");
+    for index in 0..ticks {
+        engine.impulse(
+            source(),
+            wheel(0.0, 0.1),
+            base + Duration::from_millis(index),
+            tuning(1.0, 1000 - index % 2, 1.0),
+            &mut |frame| frames.push(frame),
+        );
+    }
+    let motion = engine.active.get(&source()).expect("source is live");
+    assert_eq!(pulse_count(motion), MAX_PULSES);
+    engine.advance_due(base + Duration::from_millis(900), &mut |frame| {
+        frames.push(frame);
+    });
+    let before = cumulative(&frames);
+    engine.impulse(
+        source(),
+        wheel(0.0, 10.0),
+        base + Duration::from_millis(900),
+        long_glide,
+        &mut |frame| frames.push(frame),
+    );
+    let motion = engine.active.get(&source()).expect("source is live");
+    // The merged tick starts from rest at its own arrival and animates for
+    // its own full duration instead of finishing at the older pulse's
+    // deadline (1126 ms).
+    assert_eq!(pulse_count(motion), MAX_PULSES);
+    assert_eq!(motion.ends_at(), Some(base + Duration::from_millis(1900)));
+    // Nothing of the new tick's 10 lines is emitted at its own timestamp.
+    let at_arrival = cumulative(&frames).minus(before);
+    assert!(at_arrival.y.abs() < 1e-9, "{} jumped ahead", at_arrival.y);
+
+    engine.advance_due(base + Duration::from_millis(2000), &mut |frame| {
+        frames.push(frame);
+    });
+    assert_delta(cumulative(&frames), wheel(0.0, 128.0 * 0.1 + 10.0));
+    assert!(engine.active.is_empty());
+}
+
+/// A wheel reporting faster than the frame cadence, under the longest
+/// duration, never fills the pulse cap, so its steady input scrolls at a
+/// steady speed: once the first pulses have run out, every stretch of input
+/// scrolls exactly its own distance.
+#[test]
+fn steady_input_under_the_longest_duration_scrolls_steadily() {
+    let longest = u64::from(u16::from(
+        openlogi_core::config::SmoothScrollDurationMs::MAX,
+    ));
+    let frame = u64::try_from(FRAME_PERIOD.as_millis()).expect("a frame is milliseconds");
+    for spacing in [1, 3, frame] {
+        // Ticks inside a frame of a pulse's first tick merge into it, so the
+        // stream starts a pulse every `stretch` and repeats with that period.
+        let ticks_per_stretch = frame.div_ceil(spacing);
+        let stretch = ticks_per_stretch * spacing;
+        let base = Instant::now();
+        let mut engine = ScrollEngine::default();
+        let mut most_pulses = 0;
+        let mut scrolled = 0.0;
+        for index in 0..3 * longest / spacing {
+            let millis = index * spacing;
+            engine.impulse(
+                source(),
+                wheel(0.0, 1.0),
+                base + Duration::from_millis(millis),
+                tuning(1.0, longest, 1.0),
+                &mut |frame| scrolled += frame.delta.y,
+            );
+            most_pulses = most_pulses.max(engine.active.values().map(pulse_count).sum());
+            if (millis + spacing) % stretch == 0 {
+                if millis > longest + 2 * stretch {
+                    #[expect(clippy::cast_precision_loss, reason = "a handful of ticks")]
+                    let expected = ticks_per_stretch as f64;
+                    assert!(
+                        (scrolled - expected).abs() < 1e-6,
+                        "{scrolled} lines for {expected} ticks, {spacing} ms apart, at {millis} ms"
+                    );
+                }
+                scrolled = 0.0;
+            }
+        }
+        assert!(
+            most_pulses < MAX_PULSES,
+            "{most_pulses} pulses at {spacing} ms spacing reach the cap"
+        );
+    }
+}
+
+#[test]
+fn a_live_duration_change_gives_the_next_tick_its_own_pulse() {
+    let base = Instant::now();
+    let mut engine = ScrollEngine::default();
+    let mut frames = Vec::new();
+    engine.impulse(source(), wheel(0.0, 1.0), base, neutral(), &mut |frame| {
+        frames.push(frame);
+    });
+    // Reloaded to a 500 ms glide 4 ms later: inside the frame window, yet the
+    // tick must not merge into (and re-time) motion accepted under the old
+    // duration. It animates on its own for the new duration; the first
+    // pulse still ends at its original 100 ms.
+    engine.impulse(
+        source(),
+        wheel(0.0, 1.0),
+        base + Duration::from_millis(4),
+        tuning(1.0, 500, 1.0),
+        &mut |frame| frames.push(frame),
+    );
+    let motion = engine.active.get(&source()).expect("source is live");
+    assert_eq!(pulse_count(motion), 2);
+    let MotionShape::Pulses { pulses, .. } = &motion.shape else {
+        panic!("a smoothed wheel moves by pulses");
+    };
+    assert_eq!(
+        pulses.iter().map(Pulse::ends_at).collect::<Vec<_>>(),
+        [
+            base + Duration::from_millis(100),
+            base + Duration::from_millis(504)
+        ]
+    );
+
+    engine.advance_due(base + Duration::from_millis(600), &mut |frame| {
+        frames.push(frame);
+    });
+    assert_delta(cumulative(&frames), wheel(0.0, 2.0));
+    assert!(engine.active.is_empty());
+}
+
+/// Acceleration rates each direction of a wheel on its own. A tick against
+/// a fast spin, whether a flick back or a free-spin wheel's backward jitter,
+/// starts unaccelerated instead of inheriting the spin's gain, and it takes
+/// nothing from the spin when that resumes.
+#[test]
+fn a_tick_against_a_fast_spin_starts_unaccelerated() {
+    let accelerating = tuning(1.0, 100, 7.0);
+    let scrolled = |ticks: &[(u64, f64)]| {
+        let base = Instant::now();
+        let mut engine = ScrollEngine::default();
+        let mut frames = Vec::new();
+        for &(millis, lines) in ticks {
+            engine.impulse(
+                source(),
+                wheel(0.0, lines),
+                base + Duration::from_millis(millis),
+                accelerating,
+                &mut |frame| frames.push(frame),
+            );
+        }
+        engine.advance_due(base + Duration::from_millis(400), &mut |frame| {
+            frames.push(frame);
+        });
+        assert!(engine.active.is_empty());
+        cumulative(&frames).y
+    };
+    let spin: Vec<(u64, f64)> = (0..10).map(|tick| (5 * tick, -1.0)).collect();
+    let spin_alone = scrolled(&spin);
+    assert!(
+        spin_alone < -10.0,
+        "the spin itself accelerates: {spin_alone}"
+    );
+
+    let flicked_back = scrolled(&[spin.as_slice(), &[(55, 1.0)]].concat());
+    assert!(
+        (flicked_back - (spin_alone + 1.0)).abs() < 1e-9,
+        "the tick back scrolled {}, not 1",
+        flicked_back - spin_alone
+    );
+
+    // The spin resumes after the stray tick as if it had not happened.
+    let resumed = scrolled(&[spin.as_slice(), &[(52, 1.0), (55, -1.0)]].concat());
+    let unbroken = scrolled(&[spin.as_slice(), &[(55, -1.0)]].concat());
+    assert!(
+        (resumed - (unbroken + 1.0)).abs() < 1e-9,
+        "resumed {resumed}, unbroken {unbroken}"
+    );
+}
+
+#[test]
+fn acceleration_windows_are_kept_per_axis() {
+    let base = Instant::now();
+    let mut engine = ScrollEngine::default();
+    let mut frames = Vec::new();
+    // The same vertical ramp as `synthetic_fast_ticks_gain_amplitude_deterministically`
+    // (169/14 total), interleaved with one slow horizontal tick: its own axis
+    // window holds a single tick, so it gains nothing from the fast vertical
+    // stream sharing the source.
+    for millis in (0..=70).step_by(10) {
+        engine.impulse(
+            source(),
+            wheel(0.0, 1.0),
+            base + Duration::from_millis(millis),
+            tuning(1.0, 100, 7.0),
+            &mut |frame| frames.push(frame),
+        );
+    }
+    engine.impulse(
+        source(),
+        wheel(1.0, 0.0),
+        base + Duration::from_millis(72),
+        tuning(1.0, 100, 7.0),
+        &mut |frame| frames.push(frame),
+    );
+    engine.advance_due(base + Duration::from_millis(300), &mut |frame| {
+        frames.push(frame);
+    });
+    assert_delta(cumulative(&frames), wheel(1.0, 169.0 / 14.0));
+    assert!(engine.active.is_empty());
+}
+
+#[test]
+fn sensitivity_scales_distance_but_not_acceleration() {
+    // An OS hook at sensitivity 100 queues each notch as 100/14 lines.
+    let scale = 100.0 / 14.0;
+    let scaled = MotionTuning {
+        distance_scale: wheel(1.0, scale),
+        ..tuning(1.0, 100, 7.0)
+    };
+
+    // One isolated notch is still one notch of wheel rate: no gain.
+    let base = Instant::now();
+    let mut engine = ScrollEngine::default();
+    let mut frames = Vec::new();
+    engine.impulse(source(), wheel(0.0, scale), base, scaled, &mut |frame| {
+        frames.push(frame);
+    });
+    engine.advance_due(base + Duration::from_millis(300), &mut |frame| {
+        frames.push(frame);
+    });
+    assert_delta(cumulative(&frames), wheel(0.0, scale));
+
+    // The fast ramp from `synthetic_fast_ticks_gain_amplitude_deterministically`
+    // gains exactly as it does at the default sensitivity, scaled by it.
+    let mut engine = ScrollEngine::default();
+    let mut frames = Vec::new();
+    for millis in (0..=70).step_by(10) {
+        engine.impulse(
+            source(),
+            wheel(0.0, scale),
+            base + Duration::from_millis(millis),
+            scaled,
+            &mut |frame| frames.push(frame),
+        );
+    }
+    engine.advance_due(base + Duration::from_millis(300), &mut |frame| {
+        frames.push(frame);
+    });
+    assert_delta(cumulative(&frames), wheel(0.0, scale * 169.0 / 14.0));
+    assert!(engine.active.is_empty());
 }

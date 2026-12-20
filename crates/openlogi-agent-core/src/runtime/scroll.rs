@@ -25,8 +25,8 @@ mod worker;
 
 pub use worker::{ScrollInputHandle, ScrollPreferences, ScrollRuntime};
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, VecDeque};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
@@ -39,10 +39,7 @@ use self::reverse_lock::{Admit, ReverseLock};
 use self::velocity::Velocity;
 use crate::runtime::HidppSessionId;
 
-/// Duration of every [`Easing::Smooth`] segment, including a segment
-/// restarted by retargeting.
-const ANIMATION_DURATION: Duration = Duration::from_millis(100);
-/// Duration of every [`Easing::Crisp`] segment.
+/// Duration of every crisp segment: momentum scrolling's notch steps.
 const CRISP_STEP_DURATION: Duration = Duration::from_millis(40);
 /// Output cadence. Position is evaluated from absolute time, so delayed wakes
 /// do not slow or lengthen the animation.
@@ -66,15 +63,93 @@ const REPEAT_WINDOW: Duration = Duration::from_millis(600);
 /// How long after a free-spinning wheel's last tick a single step the other
 /// way is held back as the wheel springing back from a finger stopping it.
 const SPRING_BACK: Duration = Duration::from_millis(100);
+/// Sliding window over which a source's recent tick distance becomes its
+/// wheel rate for acceleration. Sized so a notched wheel emitting one full
+/// tick every `dt < ACCEL_WINDOW` reproduces the classic per-interval gain.
+const ACCEL_WINDOW: Duration = Duration::from_millis(70);
+/// Numerator of the tick-rate acceleration curve, in milliseconds: a source
+/// whose window holds one tick per `dt` ms gains `(1 + ACCEL_RATE_MS/dt) / 2`,
+/// clamped between 1 and the configured cap.
+const ACCEL_RATE_MS: f64 = 30.0;
+/// Upper bound on remembered window entries; overflow drops the oldest, which
+/// can only understate the rate. 128 entries cover ~1.8 kHz reporting across
+/// the full window — beyond any real wheel.
+const ACCEL_WINDOW_MAX_TICKS: usize = 128;
+/// Ratio of the pulse curve's viscous tail to its damped-force head.
+const PULSE_TAIL_RATIO: f64 = 3.0;
+/// Upper bound on in-flight pulses per source, which keeps frame evaluation
+/// bounded. Wheel input never reaches it: a steady stream starts one pulse
+/// per frame (ticks inside the frame window merge, see
+/// [`ActiveMotion::add_tick`]) and a merge restarts a pulse at most one frame
+/// after it began, so even the longest duration (1000 ms) holds at most 127
+/// at once. Only a run of live duration changes, each giving its tick a pulse
+/// of its own, gets here, and ticks then merge into the newest pulse. The
+/// bound must stay above that count: merging while older pulses are still
+/// gliding restarts the newest pulse at the slow head of its curve again and
+/// again, and steady input then scrolls in surges.
+const MAX_PULSES: usize = 128;
+
+/// Normalized two-phase pulse: a damped-force head (`u − 1 + e^(−u)`) blending
+/// C¹-continuously into an exponential viscous tail at one part head to
+/// [`PULSE_TAIL_RATIO`] parts tail, rescaled so `P(0) = 0` and `P(1) = 1`.
+/// Monotone in between; clamped outside.
+fn pulse_curve(progress: f64) -> f64 {
+    fn raw(u: f64) -> f64 {
+        if u < 1.0 {
+            u - 1.0 + (-u).exp()
+        } else {
+            let head_end = (-1.0_f64).exp();
+            head_end + (1.0 - head_end) * (1.0 - (1.0 - u).exp())
+        }
+    }
+    let scale = 1.0 + PULSE_TAIL_RATIO;
+    (raw(progress.clamp(0.0, 1.0) * scale) / raw(scale)).clamp(0.0, 1.0)
+}
+
+/// Amplitude gain for a source whose ticks summed to `window_ticks` of raw
+/// wheel distance across the trailing [`ACCEL_WINDOW`]. Rate-based rather
+/// than interval-based: a high-resolution or free-spin wheel reports many
+/// tiny deltas milliseconds apart, so the gap between events says nothing
+/// about how fast the wheel is actually turning — only the distance covered
+/// per unit time does. A notched wheel (one full tick per report, `dt`
+/// apart) fills the window with `ACCEL_WINDOW/dt` ticks and lands on the
+/// classic `(1 + ACCEL_RATE_MS/dt) / 2` within one tick's worth of rate.
+/// Deliberately deterministic so traces are exactly testable.
+fn accel_gain(window_ticks: f64, max_gain: f64) -> f64 {
+    let rate_per_ms = window_ticks / (ACCEL_WINDOW.as_secs_f64() * 1000.0);
+    f64::midpoint(1.0, ACCEL_RATE_MS * rate_per_ms).clamp(1.0, max_gain)
+}
+
+/// Motion settings resolved when the worker takes a tick off its queue and
+/// kept with that tick's pulse, so a live settings change never re-times or
+/// rescales motion already under way. A tick still queued when a setting
+/// changes takes the new value, exactly as the smoothing toggle does.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MotionTuning {
+    /// Amplitude multiplier per wheel tick, in native wheel steps (lines on
+    /// macOS, notches on Windows and Linux).
+    pub(crate) step: f64,
+    /// Animation length of one tick's pulse.
+    pub(crate) duration: Duration,
+    /// Cap on [`accel_gain`]; `1.0` disables acceleration.
+    pub(crate) max_gain: f64,
+    /// Per-axis sensitivity already applied to the tick before it was queued
+    /// (an OS hook's vertical wheel sensitivity, a thumb wheel's own
+    /// sensitivity; [`WheelDelta::UNIT`] otherwise). The rate window divides
+    /// it back out, so sensitivity scales distance only and never how fast
+    /// the wheel appears to turn.
+    pub(crate) distance_scale: WheelDelta,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct WheelDelta {
+pub(crate) struct WheelDelta {
     x: f64,
     y: f64,
 }
 
 impl WheelDelta {
     const ZERO: Self = Self { x: 0.0, y: 0.0 };
+    const UNIT: Self = Self { x: 1.0, y: 1.0 };
 
     fn is_zero(self) -> bool {
         self.x == 0.0 && self.y == 0.0
@@ -98,6 +173,14 @@ impl WheelDelta {
         Self {
             x: self.x * factor,
             y: self.y * factor,
+        }
+    }
+
+    /// Scale each axis by its own factor.
+    fn scale_axes(self, factors: Self) -> Self {
+        Self {
+            x: self.x * factors.x,
+            y: self.y * factors.y,
         }
     }
 
@@ -239,8 +322,8 @@ impl ScrollFrame {
 /// mouse; macOS and Windows use one global callback thread. HID++ capture
 /// sessions use their epoch-bearing identity so a restarted session cannot
 /// inherit motion from the one it replaced, and within a session each wheel
-/// is its own producer, so the main wheel's momentum and easing never reach
-/// the thumb wheel's motion. Cancelling a session cancels both.
+/// is its own producer, so the main wheel's momentum, easing and wheel rate
+/// never reach the thumb wheel's motion. Cancelling a session cancels both.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum ScrollSource {
     OsHook(ThreadId),
@@ -267,53 +350,24 @@ impl ScrollSource {
     }
 }
 
-/// How a segment moves from one cumulative position to the next.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Easing {
-    /// Cubic smoothstep over [`ANIMATION_DURATION`]: smoothed wheel output.
-    Smooth,
-    /// Linear over [`CRISP_STEP_DURATION`]: momentum scrolling's notch
-    /// steps, kept short and direct so ratchet scrolling stays precise beside
-    /// the glide.
-    Crisp,
-}
-
-impl Easing {
-    fn duration(self) -> Duration {
-        match self {
-            Self::Smooth => ANIMATION_DURATION,
-            Self::Crisp => CRISP_STEP_DURATION,
-        }
-    }
-
-    /// Normalized distance at normalized `progress`, clamped to `0..=1`.
-    fn ease(self, progress: f64) -> f64 {
-        let p = progress.clamp(0.0, 1.0);
-        match self {
-            Self::Smooth => p * p * (3.0 - 2.0 * p),
-            Self::Crisp => p,
-        }
-    }
-}
-
-/// A finite eased segment between two cumulative positions.
-struct MotionSegment {
+/// A finite linear segment between two cumulative positions over
+/// [`CRISP_STEP_DURATION`]: momentum scrolling's notch steps, kept short and
+/// direct so ratchet scrolling stays precise beside the glide.
+struct CrispSegment {
     from: WheelDelta,
     target: WheelDelta,
     started_at: Instant,
-    easing: Easing,
 }
 
-impl MotionSegment {
+impl CrispSegment {
     fn position_at(&self, at: Instant) -> WheelDelta {
         let elapsed = at.saturating_duration_since(self.started_at);
-        let progress = elapsed.as_secs_f64() / self.easing.duration().as_secs_f64();
-        let eased = self.easing.ease(progress);
-        self.from.plus(self.target.minus(self.from).scale(eased))
+        let progress = (elapsed.as_secs_f64() / CRISP_STEP_DURATION.as_secs_f64()).clamp(0.0, 1.0);
+        self.from.plus(self.target.minus(self.from).scale(progress))
     }
 
     fn ends_at(&self) -> Instant {
-        self.started_at + self.easing.duration()
+        self.started_at + CRISP_STEP_DURATION
     }
 
     fn is_complete_at(&self, at: Instant) -> bool {
@@ -321,44 +375,249 @@ impl MotionSegment {
     }
 }
 
-/// A source exists in the state map only while it has a non-zero remaining
-/// target.
+/// One tick's finite animation: `amplitude × pulse_curve(elapsed/duration)`.
+struct Pulse {
+    amplitude: WheelDelta,
+    started_at: Instant,
+    duration: Duration,
+    /// Arrival of the first tick this pulse absorbed. The frame-window merge
+    /// in [`ActiveMotion::add_tick`] is measured from here rather than from
+    /// `started_at`, which a merge moves forward — so a steady stream still
+    /// hands off to a fresh pulse one frame after each pulse began instead of
+    /// restarting the same pulse forever.
+    anchor: Instant,
+}
+
+impl Pulse {
+    fn position_at(&self, at: Instant) -> WheelDelta {
+        let elapsed = at.saturating_duration_since(self.started_at);
+        let progress = elapsed.as_secs_f64() / self.duration.as_secs_f64();
+        self.amplitude.scale(pulse_curve(progress))
+    }
+
+    fn ends_at(&self) -> Instant {
+        self.started_at + self.duration
+    }
+
+    fn is_complete_at(&self, at: Instant) -> bool {
+        at >= self.ends_at()
+    }
+}
+
+/// How one source's motion moves.
+///
+/// A motion keeps its shape in practice: the shape follows the device's
+/// momentum setting, and a capture session cancels its motion when that
+/// setting changes. The engine still converts between the two when a tick
+/// asks for the other shape, keeping the position and the distance left in
+/// wheel ticks; it does not close or re-base the frames already emitted.
+enum MotionShape {
+    /// Every smoothed wheel: one pulse per tick, superposed. The position is
+    /// the settled distance of completed pulses plus every live pulse's
+    /// current contribution. Opposite ticks superpose too — free-spin wheels
+    /// jitter a tick backwards at the end of a flick, and a finite pulse set
+    /// already bounds how long any direction change takes to win.
+    Pulses {
+        pulses: Vec<Pulse>,
+        /// Sum of completed pulses' full amplitudes, so pruning never moves
+        /// the position.
+        settled: WheelDelta,
+    },
+    /// Momentum scrolling's wheel: one crisp segment toward the cumulative
+    /// target, restarted by every tick.
+    Crisp(CrispSegment),
+}
+
+/// A source exists in the state map only while it still has distance to
+/// deliver.
 struct ActiveMotion {
-    segment: MotionSegment,
+    shape: MotionShape,
     emitted: WheelDelta,
     next_frame: Instant,
+    /// Trailing [`ACCEL_WINDOW`] of accepted pulse ticks — `(arrival,
+    /// signed raw wheel distance per axis)` — from which [`accel_gain`]
+    /// derives a rate for each axis and each direction on its own, so a fast
+    /// spin never accelerates slow movement on the other axis or a tick the
+    /// other way.
+    recent_ticks: VecDeque<(Instant, WheelDelta)>,
 }
 
 impl ActiveMotion {
-    fn new(impulse: WheelDelta, at: Instant, easing: Easing) -> Self {
+    fn idle(shape: MotionShape, at: Instant) -> Self {
         Self {
-            segment: MotionSegment {
-                from: WheelDelta::ZERO,
-                target: impulse,
-                started_at: at,
-                easing,
-            },
+            shape,
             emitted: WheelDelta::ZERO,
             next_frame: at + FRAME_PERIOD,
+            recent_ticks: VecDeque::new(),
         }
     }
 
-    /// Evaluate the old segment at the impulse timestamp, then restart toward
-    /// the cumulative target.
-    fn retarget(&mut self, impulse: WheelDelta, at: Instant, easing: Easing) -> MotionUpdate {
-        let position = self.segment.position_at(at);
-        let target = self.segment.target.plus(impulse);
+    /// A smoothed wheel's first tick.
+    fn eased(impulse: WheelDelta, at: Instant, tuning: MotionTuning) -> Self {
+        let mut motion = Self::idle(
+            MotionShape::Pulses {
+                pulses: Vec::new(),
+                settled: WheelDelta::ZERO,
+            },
+            at,
+        );
+        let gain = motion.windowed_gain(impulse, at, tuning);
+        if let MotionShape::Pulses { pulses, .. } = &mut motion.shape {
+            pulses.push(Pulse {
+                amplitude: impulse.scale(tuning.step).scale_axes(gain),
+                started_at: at,
+                duration: tuning.duration,
+                anchor: at,
+            });
+        }
+        motion
+    }
+
+    /// A momentum wheel's first crisp step.
+    fn crisp(impulse: WheelDelta, at: Instant) -> Self {
+        Self::idle(
+            MotionShape::Crisp(CrispSegment {
+                from: WheelDelta::ZERO,
+                target: impulse,
+                started_at: at,
+            }),
+            at,
+        )
+    }
+
+    /// Record one tick in the rate window and return each axis's amplitude
+    /// gain. The window holds the wheel's own distance, with any queue-side
+    /// sensitivity divided back out. A tick is rated by the distance the
+    /// window holds in its own direction only: one against a fast spin (a
+    /// flick back, or a free-spin wheel's backward jitter) would otherwise
+    /// inherit the spin's gain and overshoot.
+    fn windowed_gain(
+        &mut self,
+        impulse: WheelDelta,
+        at: Instant,
+        tuning: MotionTuning,
+    ) -> WheelDelta {
+        while self
+            .recent_ticks
+            .front()
+            .is_some_and(|(tick_at, _)| at.saturating_duration_since(*tick_at) > ACCEL_WINDOW)
+        {
+            self.recent_ticks.pop_front();
+        }
+        let tick = WheelDelta {
+            x: impulse.x / tuning.distance_scale.x,
+            y: impulse.y / tuning.distance_scale.y,
+        };
+        self.recent_ticks.push_back((at, tick));
+        if self.recent_ticks.len() > ACCEL_WINDOW_MAX_TICKS {
+            self.recent_ticks.pop_front();
+        }
+        let same_way = |axis: fn(WheelDelta) -> f64| -> f64 {
+            self.recent_ticks
+                .iter()
+                .map(|(_, recent)| axis(*recent))
+                .filter(|recent| recent * axis(tick) > 0.0)
+                .map(f64::abs)
+                .sum()
+        };
+        WheelDelta {
+            x: accel_gain(same_way(|delta| delta.x), tuning.max_gain),
+            y: accel_gain(same_way(|delta| delta.y), tuning.max_gain),
+        }
+    }
+
+    /// Superpose one smoothed tick's pulse and evaluate the position at its
+    /// timestamp.
+    ///
+    /// Ticks landing within one frame of the newest pulse's first tick merge
+    /// into that pulse when both run the same duration — but never by
+    /// inheriting its clock. The merge settles whatever the pulse has
+    /// delivered so far and restarts its remainder together with the new tick
+    /// from `at`: position is continuous, net distance is conserved, and the
+    /// tick neither starts partially progressed nor ends at an older pulse's
+    /// deadline. A tick accepted under a freshly reloaded duration gets its
+    /// own pulse instead, so a reload never re-times motion accepted under
+    /// the previous configuration. Only the [`MAX_PULSES`] bound merges
+    /// unconditionally; that is the one place the model approximates, and it
+    /// still conserves distance and continuity.
+    ///
+    /// A crisp step still in flight (momentum scrolling just switched off)
+    /// becomes one pulse carrying its remaining distance, so the switch
+    /// neither jumps nor loses distance.
+    fn add_tick(&mut self, impulse: WheelDelta, at: Instant, tuning: MotionTuning) -> MotionUpdate {
+        if let MotionShape::Crisp(segment) = &self.shape {
+            let position = segment.position_at(at);
+            let remaining = segment.target.minus(position);
+            let pulses = if remaining.is_zero() {
+                Vec::new()
+            } else {
+                vec![Pulse {
+                    amplitude: remaining,
+                    started_at: at,
+                    duration: tuning.duration,
+                    anchor: at,
+                }]
+            };
+            self.shape = MotionShape::Pulses {
+                pulses,
+                settled: position,
+            };
+        }
+        let gain = self.windowed_gain(impulse, at, tuning);
+        let amplitude = impulse.scale(tuning.step).scale_axes(gain);
+        let MotionShape::Pulses { pulses, settled } = &mut self.shape else {
+            unreachable!("a crisp segment was converted to pulses above");
+        };
+        let merge = pulses.len() >= MAX_PULSES
+            || pulses.last().is_some_and(|pulse| {
+                pulse.duration == tuning.duration
+                    && at.saturating_duration_since(pulse.anchor) < FRAME_PERIOD
+            });
+        if merge && let Some(last) = pulses.last_mut() {
+            let delivered = last.position_at(at);
+            *settled = settled.plus(delivered);
+            let remainder = last.amplitude.minus(delivered).plus(amplitude);
+            if remainder.is_zero() {
+                pulses.pop();
+            } else {
+                last.amplitude = remainder;
+                last.started_at = at;
+                last.duration = tuning.duration;
+            }
+        } else {
+            pulses.push(Pulse {
+                amplitude,
+                started_at: at,
+                duration: tuning.duration,
+                anchor: at,
+            });
+        }
+        let update = self.evaluate(at);
+        if !update.is_finished() {
+            // Never re-evaluate before the tick's own timestamp: an already
+            // due frame deadline would read an earlier position and emit an
+            // opposing delta.
+            self.next_frame = at + FRAME_PERIOD;
+        }
+        update
+    }
+
+    /// Evaluate the motion at the impulse timestamp, then restart one crisp
+    /// segment toward the cumulative target. Pulses still in flight (momentum
+    /// scrolling just switched on) hand their undelivered distance to it.
+    fn retarget_crisp(&mut self, impulse: WheelDelta, at: Instant) -> MotionUpdate {
+        let position = self.position_at(at);
+        let target = self.target().plus(impulse);
         let delta = self.delta_to(position);
         if target == position {
             return MotionUpdate::Finished(delta);
         }
 
-        self.segment = MotionSegment {
+        self.shape = MotionShape::Crisp(CrispSegment {
             from: position,
             target,
             started_at: at,
-            easing,
-        };
+        });
         self.next_frame = at + FRAME_PERIOD;
         MotionUpdate::Active(delta)
     }
@@ -366,17 +625,73 @@ impl ActiveMotion {
     /// Evaluate the position at `at` and report whether the source remains
     /// active after this update.
     fn advance(&mut self, at: Instant) -> MotionUpdate {
-        let complete = self.segment.is_complete_at(at);
-        let position = self.segment.position_at(at);
-        let delta = self.delta_to(position);
-        if complete {
-            MotionUpdate::Finished(delta)
-        } else {
+        let update = self.evaluate(at);
+        if !update.is_finished() {
             while self.next_frame <= at {
                 self.next_frame += FRAME_PERIOD;
             }
-            self.next_frame = self.next_frame.min(self.segment.ends_at());
+            if let Some(ends_at) = self.ends_at() {
+                self.next_frame = self.next_frame.min(ends_at);
+            }
+        }
+        update
+    }
+
+    fn evaluate(&mut self, at: Instant) -> MotionUpdate {
+        let position = self.position_at(at);
+        let delta = self.delta_to(position);
+        if self.prune(at) {
+            MotionUpdate::Finished(delta)
+        } else {
             MotionUpdate::Active(delta)
+        }
+    }
+
+    fn position_at(&self, at: Instant) -> WheelDelta {
+        match &self.shape {
+            MotionShape::Pulses { pulses, settled } => pulses
+                .iter()
+                .fold(*settled, |sum, pulse| sum.plus(pulse.position_at(at))),
+            MotionShape::Crisp(segment) => segment.position_at(at),
+        }
+    }
+
+    /// The cumulative position the motion comes to rest at.
+    fn target(&self) -> WheelDelta {
+        match &self.shape {
+            MotionShape::Pulses { pulses, settled } => pulses
+                .iter()
+                .fold(*settled, |sum, pulse| sum.plus(pulse.amplitude)),
+            MotionShape::Crisp(segment) => segment.target,
+        }
+    }
+
+    /// Settle what has completed by `at`; `true` once nothing is left moving.
+    fn prune(&mut self, at: Instant) -> bool {
+        match &mut self.shape {
+            MotionShape::Pulses { pulses, settled } => {
+                pulses.retain(|pulse| {
+                    if pulse.is_complete_at(at) {
+                        *settled = settled.plus(pulse.amplitude);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                pulses.is_empty()
+            }
+            MotionShape::Crisp(segment) => segment.is_complete_at(at),
+        }
+    }
+
+    fn is_complete_at(&self, at: Instant) -> bool {
+        self.ends_at().is_none_or(|ends_at| at >= ends_at)
+    }
+
+    fn ends_at(&self) -> Option<Instant> {
+        match &self.shape {
+            MotionShape::Pulses { pulses, .. } => pulses.iter().map(Pulse::ends_at).max(),
+            MotionShape::Crisp(segment) => Some(segment.ends_at()),
         }
     }
 
@@ -720,6 +1035,10 @@ impl ScrollEngine {
     /// possible spring-back, ratchet scrolling still eases, and once the
     /// detector sees a free spin the page glides off at the wheel's speed
     /// instead.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the momentum settings and the pulse tuning are separate snapshots of one tick"
+    )]
     fn wheel_impulse(
         &mut self,
         source: ScrollSource,
@@ -727,17 +1046,18 @@ impl ScrollEngine {
         notches: f64,
         momentum: Option<MomentumParams>,
         at: Instant,
+        tuning: MotionTuning,
         emit: &mut impl FnMut(ScrollFrame),
     ) {
         let Some(momentum) = momentum else {
             // Off for this wheel's device: it eases exactly as any other
             // wheel from this tick on.
             self.wheels.remove(&source);
-            self.impulse(source, impulse, at, emit);
+            self.impulse(source, impulse, at, tuning, emit);
             return;
         };
         if notches == 0.0 {
-            self.impulse(source, impulse, at, emit);
+            self.impulse(source, impulse, at, tuning, emit);
             return;
         }
         let state = self
@@ -756,14 +1076,14 @@ impl ScrollEngine {
             .spring_back
             .admit(notches, at, lock, WheelTick { impulse, notches })
         {
-            Admit::Pass(tick) => self.wheel_tick(&source, tick, at, momentum, emit),
+            Admit::Pass(tick) => self.wheel_tick(&source, tick, at, momentum, tuning, emit),
             Admit::Hold => {}
             // Released now: replayed at their own, older instants the held
             // ticks would restart the eased motion in the past, and the page
             // would lurch to catch up.
             Admit::Release(ticks) => {
                 for tick in ticks {
-                    self.wheel_tick(&source, tick, at, momentum, emit);
+                    self.wheel_tick(&source, tick, at, momentum, tuning, emit);
                 }
             }
         }
@@ -777,10 +1097,11 @@ impl ScrollEngine {
         tick: WheelTick,
         at: Instant,
         momentum: MomentumParams,
+        tuning: MotionTuning,
         emit: &mut impl FnMut(ScrollFrame),
     ) {
         let WheelTick { impulse, notches } = tick;
-        self.update_glide(source, tick, at, momentum, emit);
+        self.update_glide(source, tick, at, momentum, tuning, emit);
         if self.report_driven_momentum {
             let gain = self.wheels.get(source).and_then(|state| {
                 match state.detector.phase() {
@@ -803,7 +1124,7 @@ impl ScrollEngine {
                 Some((desired / pace).clamp(1.0, glide::flick_response(speed) * repeat))
             });
             if let Some(gain) = gain {
-                self.impulse(source.clone(), impulse.scale(gain), at, emit);
+                self.impulse(source.clone(), impulse.scale(gain), at, tuning, emit);
             }
         }
     }
@@ -815,6 +1136,7 @@ impl ScrollEngine {
         WheelTick { impulse, notches }: WheelTick,
         at: Instant,
         momentum: MomentumParams,
+        tuning: MotionTuning,
         emit: &mut impl FnMut(ScrollFrame),
     ) {
         let state = self
@@ -850,7 +1172,7 @@ impl ScrollEngine {
             (WheelPhase::Ratchet, ..) => {
                 state.end_glide(at);
                 if !self.report_driven_momentum {
-                    self.impulse(source.clone(), impulse, at, emit);
+                    self.impulse(source.clone(), impulse, at, tuning, emit);
                 }
             }
             (WheelPhase::FreeSpin, &GlideState::Idle { last }, Some(direction)) => {
@@ -982,19 +1304,17 @@ impl ScrollEngine {
         source: ScrollSource,
         impulse: WheelDelta,
         at: Instant,
+        tuning: MotionTuning,
         emit: &mut impl FnMut(ScrollFrame),
     ) {
         let pixels = self.pixels_for(&source);
-        // Momentum scrolling's wheel steps crisply; every other wheel eases.
-        let easing = if pixels.is_some() {
-            Easing::Crisp
-        } else {
-            Easing::Smooth
-        };
+        // Momentum scrolling's wheel steps crisply; every other wheel eases
+        // through the pulse model.
+        let crisp = pixels.is_some();
         if self
             .active
             .get(&source)
-            .is_some_and(|motion| motion.segment.is_complete_at(at))
+            .is_some_and(|motion| motion.is_complete_at(at))
             && let Some(mut completed) = self.active.remove(&source)
         {
             let update = completed.advance(at);
@@ -1003,14 +1323,23 @@ impl ScrollEngine {
 
         let update = match self.active.entry(source) {
             Entry::Occupied(mut entry) => {
-                let update = entry.get_mut().retarget(impulse, at, easing);
+                let motion = entry.get_mut();
+                let update = if crisp {
+                    motion.retarget_crisp(impulse, at)
+                } else {
+                    motion.add_tick(impulse, at, tuning)
+                };
                 if update.is_finished() {
                     entry.remove();
                 }
                 Some(update)
             }
             Entry::Vacant(entry) => {
-                entry.insert(ActiveMotion::new(impulse, at, easing));
+                entry.insert(if crisp {
+                    ActiveMotion::crisp(impulse, at)
+                } else {
+                    ActiveMotion::eased(impulse, at, tuning)
+                });
                 None
             }
         };
