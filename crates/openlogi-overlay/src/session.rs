@@ -55,7 +55,7 @@ impl ClickAwaySession {
 
     /// Session id at click time, or `None` when no ring is showing.
     #[must_use]
-    fn observe(&self) -> Option<u64> {
+    pub(crate) fn observe(&self) -> Option<u64> {
         if self.windows.load(Ordering::Acquire) == 0 {
             return None;
         }
@@ -124,14 +124,32 @@ pub(crate) fn spawn_click_away_dismissal(cx: &mut gpui::App, live: Arc<ClickAway
 #[cfg(not(target_os = "macos"))]
 const fn drop_unused_click_away_monitor(_monitor: Option<platform::ClickAwayMonitor>) {}
 
-/// Close every window of `session_id` from a click handled by `current`.
-pub(crate) fn dismiss_from_window(cx: &mut gpui::App, current: &mut gpui::Window, session_id: u64) {
+/// Dismiss every window of `session_id` from a click handled by `current`.
+///
+/// On macOS the ring's `NSPanel` is parked and ordered off screen for reuse
+/// instead of being destroyed; elsewhere the window is removed.
+pub(crate) fn dismiss_from_window(
+    cx: &mut gpui::App,
+    current: &mut gpui::Window,
+    view: &gpui::Entity<RingView>,
+    session_id: u64,
+) {
     // `current` is checked out of the app while its click handler runs.
     close_ring_windows(cx, session_id);
-    current.remove_window();
+    #[cfg(target_os = "macos")]
+    {
+        if view.update(cx, |view, cx| view.park_session(session_id, cx)) {
+            platform::hide_ring_window(current);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = view;
+        current.remove_window();
+    }
 }
 
-/// Close every window showing ring `session_id`, reporting whether any was.
+/// Dismiss every window showing ring `session_id`, reporting whether any was.
 ///
 /// A ring is one window per display on Wayland (see [`crate::ring`]), so
 /// closing "the" ring means closing all of them: the windows the cursor was
@@ -139,32 +157,50 @@ pub(crate) fn dismiss_from_window(cx: &mut gpui::App, current: &mut gpui::Window
 /// swallowing input after the ring the user interacted with had gone. The
 /// session id is what keeps a late teardown — a timeout, a queued click — from
 /// closing a ring that opened after it.
+///
+/// On macOS the reusable ring window is parked and ordered off screen rather
+/// than removed so later invocations skip `NSPanel`/Metal creation.
 pub(crate) fn close_ring_windows(cx: &mut gpui::App, session_id: u64) -> bool {
     let mut closed = false;
     for handle in cx.windows() {
         let Some(ring) = handle.downcast::<RingView>() else {
             continue;
         };
-        let removed = ring.update(cx, |view, window, _| {
-            if view.session_id() != session_id {
+        #[cfg(target_os = "macos")]
+        let dismissed = ring.update(cx, |view, window, cx| {
+            if !view.park_session(session_id, cx) {
+                return false;
+            }
+            platform::hide_ring_window(window);
+            true
+        });
+        #[cfg(not(target_os = "macos"))]
+        let dismissed = ring.update(cx, |view, window, _| {
+            if view.session_id() != Some(session_id) {
                 return false;
             }
             window.remove_window();
             true
         });
-        closed |= removed.unwrap_or(false);
+        closed |= dismissed.unwrap_or(false);
     }
     closed
 }
 
-/// Close every ring window, whichever session it shows.
+/// Dismiss every ring window, whichever session it shows.
 ///
 /// For when the agent names the ring that should be showing, or none: any
-/// other ring is stale. Only ring windows close, so a notice that is showing
-/// stays up while rings come and go.
+/// other ring is stale. Only ring windows are touched, so a notice that is
+/// showing stays up while rings come and go.
 pub(crate) fn close_all_ring_windows(cx: &mut gpui::App) {
     for handle in cx.windows() {
         if let Some(ring) = handle.downcast::<RingView>() {
+            #[cfg(target_os = "macos")]
+            let _ = ring.update(cx, |view, window, cx| {
+                view.park(cx);
+                platform::hide_ring_window(window);
+            });
+            #[cfg(not(target_os = "macos"))]
             let _ = ring.update(cx, |_, window, _| window.remove_window());
         }
     }
@@ -175,7 +211,9 @@ pub(crate) fn dismiss_click_away(cx: &mut gpui::App, session_id: u64) {
     let target = cx.windows().into_iter().find_map(|handle| {
         let ring = handle.downcast::<RingView>()?;
         ring.update(cx, |view, _, _| {
-            click_away_targets(session_id, view.session_id()).then(|| view.cancel())
+            view.session_id()
+                .is_some_and(|open| click_away_targets(session_id, open))
+                .then(|| view.cancel())
         })
         .ok()
         .flatten()
