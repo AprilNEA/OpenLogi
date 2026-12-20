@@ -1,8 +1,8 @@
 //! The ring itself: the GPUI view, and the window it is drawn in.
 //!
 //! Where a client can place its own windows, the window is the ring: a square
-//! panel, sized by the ring's [`Geometry`], centred on the cursor and clamped
-//! to its display. Wayland allows
+//! panel, sized by the ring's [`Geometry`], centred on the cursor with the ring
+//! itself clamped to its display. Wayland allows
 //! neither half of that, so there each display gets a window covering it and
 //! the same panel is drawn at the pointer, in the one window that heard it last.
 
@@ -92,6 +92,12 @@ impl Geometry {
     /// there, or a held trigger released there, closes the ring.
     fn dead_zone(self) -> f32 {
         self.cancel / 2.0
+    }
+
+    /// Space between the ring's outer edge and the panel's edge: room for a
+    /// hovered slot's label.
+    pub(crate) fn label_margin(self) -> Pixels {
+        px(self.window / 2.0 - self.radius - self.selected_slot / 2.0)
     }
 
     /// The ring's footprint, out to a hovered slot's edge plus a margin.
@@ -1110,6 +1116,11 @@ pub(crate) fn present_reusable(
 /// `center` is where this window heard the pointer, if it draws the panel.
 /// `viewport` is the pointer's space. Display bounds are logical pixels and
 /// disagree with it under fractional scaling, so the clamp cannot use them.
+///
+/// The clamp keeps the ring's outer edge inside the viewport, not the panel's:
+/// the panel's margins are only room for a hovered slot's label, and a label
+/// that would leave the display clips instead of dragging the ring away from
+/// the pointer.
 fn panel_origin(
     placement: Placement,
     geometry: Geometry,
@@ -1121,11 +1132,27 @@ fn panel_origin(
         Placement::AtPointer => center?,
     };
     let size = Size::new(px(geometry.window), px(geometry.window));
+    let display = label_margin_bounds(
+        Bounds::new(Point::default(), viewport),
+        geometry.label_margin(),
+    );
     Some(clamp_window_origin(
         point(center.x - size.width / 2.0, center.y - size.height / 2.0),
         size,
-        Bounds::new(Point::default(), viewport),
+        display,
     ))
+}
+
+/// `display` widened by the ring's `margin`, the clamp's bounds for a panel:
+/// a label may leave the display, the ring itself may not.
+pub(crate) fn label_margin_bounds(display: Bounds<Pixels>, margin: Pixels) -> Bounds<Pixels> {
+    Bounds::new(
+        point(display.origin.x - margin, display.origin.y - margin),
+        Size::new(
+            display.size.width + margin * 2.0,
+            display.size.height + margin * 2.0,
+        ),
+    )
 }
 
 pub(crate) fn clamp_window_origin(
@@ -1219,7 +1246,9 @@ mod tests {
     }
 
     #[test]
-    fn a_display_sized_ring_stays_whole_against_an_edge() {
+    fn a_display_sized_ring_keeps_the_ring_inside_an_edge() {
+        // The pointer 4 px from the bottom-left corner: the panel's label
+        // margin may leave the viewport, but the ring's outer edge stays in it.
         assert_eq!(
             panel_origin(
                 Placement::AtPointer,
@@ -1227,8 +1256,35 @@ mod tests {
                 Some(point(px(4.0), px(1076.0))),
                 Size::new(px(1920.0), px(1080.0))
             ),
-            Some(point(px(0.0), px(720.0)))
+            Some(point(px(-79.0), px(799.0)))
         );
+    }
+
+    #[test]
+    fn a_ring_against_an_edge_stays_flush_with_it() {
+        // The clamp may not push the ring further inside than its own outer
+        // edge, so the ring's centre sits one radius away from the viewport.
+        let origin = panel_origin(
+            Placement::AtPointer,
+            MEDIUM,
+            Some(point(px(4.0), px(4.0))),
+            Size::new(px(1920.0), px(1080.0)),
+        )
+        .expect("the pointer is known");
+        let centre = point(
+            origin.x + px(MEDIUM.window / 2.0),
+            origin.y + px(MEDIUM.window / 2.0),
+        );
+        let edge = MEDIUM.radius + MEDIUM.selected_slot / 2.0;
+        assert_eq!(centre, point(px(edge), px(edge)));
+    }
+
+    #[test]
+    fn the_label_margin_bounds_let_a_label_leave_the_display() {
+        let display = Bounds::new(Point::default(), Size::new(px(1920.0), px(1080.0)));
+        let bounds = label_margin_bounds(display, MEDIUM.label_margin());
+        assert_eq!(bounds.origin, point(px(-79.0), px(-79.0)));
+        assert_eq!(bounds.size, Size::new(px(2078.0), px(1238.0)));
     }
 
     #[test]

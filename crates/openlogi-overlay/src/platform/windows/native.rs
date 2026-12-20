@@ -4,7 +4,7 @@
 //! both halves; only their final geometry differs.
 
 use anyhow::{Context as _, Result, ensure};
-use gpui::{App, Bounds, DevicePixels, DisplayId, Pixels, Point, Size, Window, point, size};
+use gpui::{App, Bounds, DevicePixels, DisplayId, Pixels, Point, Size, Window, point, px, size};
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use tracing::{debug, warn};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
@@ -24,16 +24,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{NoticePlacement, RingPlacement};
+use crate::ring::Geometry;
 
 impl RingPlacement {
-    pub(crate) fn capture(_cx: &mut App, edge: Pixels) -> Result<Self> {
+    pub(crate) fn capture(_cx: &mut App, geometry: Geometry) -> Result<Self> {
         let sample = sample_monitor()?;
         Ok(Self {
             display_id: sample.display_id,
             cursor: sample.cursor,
             display: sample.display,
             dpi: sample.dpi,
-            edge,
+            edge: px(geometry.window),
+            margin: geometry.label_margin(),
         })
     }
 

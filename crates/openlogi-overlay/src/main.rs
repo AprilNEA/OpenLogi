@@ -173,8 +173,7 @@ fn present_ring_invocation(
     let session_id = invocation.session_id;
     let timeout_commands = commands.clone();
     let prepared = cx.update(|cx| {
-        let edge = gpui::px(Geometry::of(invocation.size).window);
-        let mut placement = match RingPlacement::capture(cx, edge) {
+        let mut placement = match RingPlacement::capture(cx, Geometry::of(invocation.size)) {
             Ok(placement) => placement,
             Err(error) => {
                 close_all_ring_windows(cx);
@@ -232,12 +231,11 @@ fn present_ring_invocation(
 ) {
     cx.update(|cx| {
         close_all_ring_windows(cx);
-        let edge = gpui::px(Geometry::of(invocation.size).window);
         #[cfg_attr(
             windows,
             expect(unused_mut, reason = "only the Wayland placement drains its openings")
         )]
-        let mut placement = match RingPlacement::capture(cx, edge) {
+        let mut placement = match RingPlacement::capture(cx, Geometry::of(invocation.size)) {
             Ok(placement) => placement,
             Err(error) => {
                 warn!(%error, "could not locate Actions Ring display");
