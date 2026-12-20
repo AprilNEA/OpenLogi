@@ -132,7 +132,7 @@ impl ArmedThumbwheel {
         self.info.resolution
     }
 
-    fn direction(&self) -> WheelDirection {
+    pub(super) fn direction(&self) -> WheelDirection {
         if self.info.positive_is_forward() {
             WheelDirection::Default
         } else {

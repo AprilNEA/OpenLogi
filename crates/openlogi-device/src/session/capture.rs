@@ -40,6 +40,7 @@ use super::capture_restore::{
 };
 use super::gesture::CapturedInput;
 use crate::reprog_controls::{CidReportingChangeEcho, ReprogControlsV4};
+use crate::thumbwheel::{ReportingMode, Thumbwheel, WheelDirection};
 use crate::{ChannelRegistry, DeviceIoGate, DeviceRoute, SharedChannel};
 
 /// How long a reconnected device gets before its diversions are re-issued.
@@ -159,6 +160,11 @@ pub(super) trait ArmedCapture {
         _sink: mpsc::UnboundedSender<CapturedInput>,
     ) -> impl Fn(&[u8]) + Send + Sync + 'static {
         |_bytes| {}
+    }
+
+    /// The captured 0x2150 wheel and the direction selected at arming.
+    fn captured_thumbwheel(&self) -> Option<(&Thumbwheel, WheelDirection)> {
+        None
     }
 
     /// Forget input state that a device power-cycle invalidated.
@@ -536,7 +542,7 @@ async fn monitor<A: ArmedCapture>(
                 {
                     continue;
                 }
-                let outcome = ping_outcome(context.root).await;
+                let outcome = probe_capture(&context, &mut changes, &device_io).await;
                 if watchdog.liveness.finish_ping(
                     Instant::now(),
                     watchdog.activity.seq(),
@@ -548,6 +554,41 @@ async fn monitor<A: ArmedCapture>(
             }
         }
     }
+}
+
+/// A mouse can still answer pings after losing its volatile settings without
+/// a reconnect broadcast. Use the wheel status as the idle probe when possible.
+async fn probe_capture<A: ArmedCapture>(
+    context: &CaptureMonitor<'_, A>,
+    changes: &mut ReportingChanges,
+    device_io: &DeviceIoGate,
+) -> PingOutcome {
+    let Some((wheel, direction)) = context.armed.captured_thumbwheel() else {
+        return ping_outcome(context.root).await;
+    };
+    let current = || device_io.allows_io() && context.registry.is_current(context.shared);
+    let status = match wheel.get_status().await {
+        Ok(status) => status,
+        Err(_) if current() => return ping_outcome(context.root).await,
+        Err(_) => return PingOutcome::AllSilent,
+    };
+    if status.mode == ReportingMode::Native && current() {
+        warn!(
+            index = context.device_index,
+            "thumb wheel reverted to native reporting, checking captured controls"
+        );
+        context.armed.reset_input_state();
+        changes.verify_controls(&*context.armed, current).await;
+        if current()
+            && let Err(error) = wheel.divert(direction).await
+        {
+            warn!(
+                ?error,
+                "thumb wheel repair failed, will check again on idle"
+            );
+        }
+    }
+    PingOutcome::Delivered
 }
 
 /// Ping the device through the session's channel, and classify the result.

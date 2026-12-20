@@ -404,6 +404,11 @@ impl ArmedCapture for GestureCapture {
         }
     }
 
+    fn captured_thumbwheel(&self) -> Option<(&thumbwheel::Thumbwheel, thumbwheel::WheelDirection)> {
+        let thumb = self.armed.thumb.as_ref()?.as_thumbwheel()?;
+        Some((&thumb.wheel, thumb.direction()))
+    }
+
     fn reset_input_state(&self) {
         *self.accum.lock().unwrap_or_else(PoisonError::into_inner) = CaptureAccum::default();
         // A power cycle ends any roll in progress; carrying it over would
