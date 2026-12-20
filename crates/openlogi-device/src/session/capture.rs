@@ -567,13 +567,12 @@ async fn probe_capture<A: ArmedCapture>(
     device_io: &DeviceIoGate,
 ) -> PingOutcome {
     let Some((wheel, direction)) = context.armed.captured_thumbwheel() else {
-        return ping_outcome(context.root).await;
+        return probe_outcome(context.root.ping(0x5a).await);
     };
     let current = || device_io.allows_io() && context.registry.is_current(context.shared);
     let status = match wheel.get_status().await {
         Ok(status) => status,
-        Err(_) if current() => return ping_outcome(context.root).await,
-        Err(_) => return PingOutcome::AllSilent,
+        Err(error) => return probe_outcome::<()>(Err(error)),
     };
     let wheel_reset = status.mode == ReportingMode::Native;
     if current() {
@@ -597,9 +596,9 @@ async fn probe_capture<A: ArmedCapture>(
     PingOutcome::Delivered
 }
 
-/// Ping the device through the session's channel, and classify the result.
-async fn ping_outcome(root: &RootFeature) -> PingOutcome {
-    match root.ping(0x5a).await {
+/// Both status reads and root pings need only one response deadline.
+fn probe_outcome<T>(result: Result<T, v20::Hidpp20Error>) -> PingOutcome {
+    match result {
         Err(v20::Hidpp20Error::Channel(
             hidpp::channel::ChannelError::Timeout | hidpp::channel::ChannelError::NoResponse,
         )) => PingOutcome::AllSilent,
