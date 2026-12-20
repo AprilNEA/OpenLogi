@@ -7,6 +7,12 @@
 //! re-reading in this process cannot observe it. A process started after the
 //! grant does see it, so while this process lacks the grant each sample also
 //! asks a newly started one, and the agent relaunches once that one holds it.
+//!
+//! A revoke is the same blind spot the other way round: this process keeps
+//! reading the grant it first saw, so the agent would report a grant the user
+//! has already taken away, and Settings would offer nothing to fix. While the
+//! grant reads as held, a privacy notification therefore asks a newly started
+//! process too, and its "missing" is believed over this process's "held".
 
 use std::time::{Duration, Instant};
 
@@ -40,17 +46,45 @@ impl InputMonitoring {
     pub fn held(self) -> bool {
         matches!(self, Self::Held)
     }
+}
 
-    /// Classify one sample. `fresh` runs only when this process lacks the
-    /// grant: it costs a process launch, and a process that holds the grant
-    /// has nothing to gain from it.
-    fn sample(held_here: bool, fresh: impl FnOnce() -> Option<bool>) -> Self {
-        if held_here {
-            return Self::Held;
+/// Classifies samples, remembering what earlier ones learned.
+#[derive(Debug, Default)]
+struct Sampler {
+    probes: Probes,
+    /// A fresh process denied a grant this process still reads as held: the
+    /// user revoked it after this process asked. This process's own answer is
+    /// not trusted again; only a relaunch makes it current.
+    own_answer_stale: bool,
+}
+
+impl Sampler {
+    /// Classify one sample. `fresh` costs a process launch, so it runs only
+    /// where its answer can change the result: on every sample while this
+    /// process lacks the grant (heartbeats rate-limited by [`Probes`]), and on
+    /// a privacy notification while it holds one — a revoke posts one, and
+    /// probing a held grant on every heartbeat would launch a process each
+    /// minute for as long as the agent runs.
+    fn sample(
+        &mut self,
+        cause: Cause,
+        now: Instant,
+        held_here: bool,
+        fresh: impl FnOnce() -> Option<bool>,
+    ) -> InputMonitoring {
+        if held_here && !self.own_answer_stale {
+            // An unanswered probe keeps the grant: only a definite "missing"
+            // overrides what this process reads.
+            if cause != Cause::Notification || self.probes.answer(cause, now, fresh) != Some(false)
+            {
+                return InputMonitoring::Held;
+            }
+            self.own_answer_stale = true;
+            return InputMonitoring::Missing;
         }
-        match fresh() {
-            Some(true) => Self::NeedsRelaunch,
-            Some(false) | None => Self::Missing,
+        match self.probes.answer(cause, now, fresh) {
+            Some(true) => InputMonitoring::NeedsRelaunch,
+            Some(false) | None => InputMonitoring::Missing,
         }
     }
 }
@@ -87,9 +121,10 @@ impl Probes {
 /// Watch the macOS Input Monitoring grant.
 ///
 /// `fresh` reads the grant as a newly started agent would: `Some(granted)`,
-/// or `None` when it could not tell, which counts as missing. It runs on the
-/// watcher thread while this process lacks the grant — at the first sample,
-/// at each privacy notification, and at most once a minute otherwise — so it
+/// or `None` when it could not tell. It runs on the watcher thread while this
+/// process lacks the grant — at the first sample, at each privacy
+/// notification, and at most once a minute otherwise — and, while this
+/// process holds it, at each privacy notification, to notice a revoke. It
 /// must return within a bounded time. Off macOS the grant is always held and
 /// `fresh` never runs.
 pub fn spawn<F>(heartbeat: Duration, fresh: F) -> mpsc::UnboundedReceiver<InputMonitoring>
@@ -100,16 +135,19 @@ where
         // Only macOS gates HID access behind a privacy grant.
         return poll::constant(InputMonitoring::Held);
     }
-    let mut probes = Probes::default();
+    let mut sampler = Sampler::default();
     Poll {
         name: "openlogi-input-monitoring-watcher",
         heartbeat,
         degrades: "the permission status won't auto-refresh",
     }
     .on_change(move |cause| {
-        InputMonitoring::sample(openlogi_hid::permissions::has_access(), || {
-            probes.answer(cause, Instant::now(), &fresh)
-        })
+        sampler.sample(
+            cause,
+            Instant::now(),
+            openlogi_hid::permissions::has_access(),
+            &fresh,
+        )
     })
 }
 
@@ -118,14 +156,19 @@ mod tests {
     use std::cell::Cell;
     use std::time::{Duration, Instant};
 
-    use super::{Cause, InputMonitoring, PROBE_HEARTBEAT, Probes};
+    use super::{Cause, InputMonitoring, PROBE_HEARTBEAT, Probes, Sampler};
 
     #[test]
     fn a_sample_asks_a_fresh_process_only_without_the_grant() {
-        assert_eq!(
-            InputMonitoring::sample(true, || panic!("a held grant needs no fresh process")),
-            InputMonitoring::Held
-        );
+        let now = Instant::now();
+        for cause in [Cause::Start, Cause::Heartbeat] {
+            assert_eq!(
+                Sampler::default().sample(cause, now, true, || panic!(
+                    "a held grant needs no fresh process on {cause:?}"
+                )),
+                InputMonitoring::Held
+            );
+        }
         let cases = [
             (Some(true), InputMonitoring::NeedsRelaunch),
             (Some(false), InputMonitoring::Missing),
@@ -134,11 +177,47 @@ mod tests {
         ];
         for (fresh, expected) in cases {
             assert_eq!(
-                InputMonitoring::sample(false, || fresh),
+                Sampler::default().sample(Cause::Start, now, false, || fresh),
                 expected,
                 "fresh process answered {fresh:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_revoke_after_launch_reads_as_missing_until_a_relaunch() {
+        let now = Instant::now();
+        let mut sampler = Sampler::default();
+        // A notification re-checks a held grant; one a fresh process still
+        // holds, or could not answer for, stays held.
+        assert_eq!(
+            sampler.sample(Cause::Notification, now, true, || Some(true)),
+            InputMonitoring::Held
+        );
+        assert_eq!(
+            sampler.sample(Cause::Notification, now, true, || None),
+            InputMonitoring::Held
+        );
+        // The user revoked it: this process still reads it as held, a fresh
+        // process does not.
+        assert_eq!(
+            sampler.sample(Cause::Notification, now, true, || Some(false)),
+            InputMonitoring::Missing
+        );
+        // From here on this process's own answer is stale, so a heartbeat
+        // keeps the revoke instead of reverting to "held"...
+        assert_eq!(
+            sampler.sample(Cause::Heartbeat, now, true, || panic!(
+                "a heartbeat within the period reuses the last answer"
+            )),
+            InputMonitoring::Missing
+        );
+        // ...and a re-grant needs a relaunch to take effect, like any grant
+        // made after this process asked.
+        assert_eq!(
+            sampler.sample(Cause::Notification, now, true, || Some(true)),
+            InputMonitoring::NeedsRelaunch
+        );
     }
 
     #[test]
