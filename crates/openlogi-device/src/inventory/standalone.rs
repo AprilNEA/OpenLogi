@@ -2,12 +2,17 @@
 
 use std::collections::{HashMap, HashSet};
 
-use openlogi_core::device::{Capabilities, DeviceKind, RawDeviceAddress, StandaloneDevice};
+use openlogi_core::device::{
+    Capabilities, DeviceKind, HeadsetBluetooth, RawDeviceAddress, StandaloneDevice,
+};
 use openlogi_device_registry::g600::{G600_DRIVER_ID, G600_NAME, matches_g600};
 use openlogi_device_registry::headset::{GAMING_HEADSET_DRIVER_ID, find_gaming_headset};
 use openlogi_device_registry::litra::find_litra;
+use tokio::time::Instant;
 
 use super::InventoryError;
+pub use crate::astro_a50::HeadsetWatch;
+use crate::astro_a50::{REFRESH_BUDGET, open_headset_watch, query_battery, query_chat_mix};
 use crate::backend::HidBackend;
 use crate::write::litra_capabilities;
 
@@ -16,16 +21,71 @@ use crate::write::litra_capabilities;
 /// The returned descriptors are intentionally separate from receiver
 /// inventories. A raw device has no HID++ pairing slot and must be routed by
 /// its full HID identity tuple.
+/// A failed A50 query leaves the device visible with an unknown reading.
 pub async fn enumerate_standalone(
     backend: &dyn HidBackend,
 ) -> Result<Vec<StandaloneDevice>, InventoryError> {
+    Ok(enumerate_standalone_with_watches(backend).await?.devices)
+}
+
+/// Standalone inventory and the open channels that can report headset changes.
+pub struct StandaloneScan {
+    /// The recognized devices and their initial readings.
+    pub devices: Vec<StandaloneDevice>,
+    /// Headset event readers indexed by the corresponding raw device address.
+    pub headset_watches: Vec<(RawDeviceAddress, HeadsetWatch)>,
+}
+
+/// Enumerate standalone devices and keep A50 headset channels open.
+pub async fn enumerate_standalone_with_watches(
+    backend: &dyn HidBackend,
+) -> Result<StandaloneScan, InventoryError> {
     let devices = backend.enumerate().await?;
-    let devices: Vec<_> = devices
-        .into_iter()
-        .filter_map(|device| standalone_device(&device))
-        .collect();
-    validate_no_ambiguous_nodes(&devices)?;
-    Ok(devices)
+    let mut standalone: Vec<_> = devices.iter().filter_map(standalone_device).collect();
+    validate_no_ambiguous_nodes(&standalone)?;
+    let mut headset_watches = Vec::new();
+    let deadline = Instant::now() + REFRESH_BUDGET;
+    for (device, node) in standalone.iter_mut().filter_map(|device| {
+        devices
+            .iter()
+            .find(|node| {
+                node.identity() == device.address.identity
+                    && node.vendor_id == device.address.vendor_id
+                    && node.product_id == device.address.product_id
+                    && node.usage_page == device.address.usage_page
+                    && node.usage_id == device.address.usage_id
+            })
+            .map(|node| (device, node))
+    }) {
+        if openlogi_device_registry::headset::matches_astro_a50_gen5(
+            node.vendor_id,
+            node.product_id,
+            node.usage_page,
+            node.usage_id,
+        ) {
+            match query_battery(backend, node, deadline).await {
+                Ok(battery) => device.battery = Some(battery),
+                Err(error) => tracing::debug!(%error, "A50 battery unavailable"),
+            }
+            match query_chat_mix(backend, node, deadline).await {
+                Ok(step) => device.chat_mix = Some(step),
+                Err(error) => tracing::debug!(%error, "A50 ChatMix unavailable"),
+            }
+            device.headset_bluetooth = Some(HeadsetBluetooth::Unknown);
+            let watch = open_headset_watch(backend, node, deadline, |reading| {
+                device.apply_headset_reading(reading);
+            })
+            .await;
+            match watch {
+                Ok(watch) => headset_watches.push((device.address.clone(), watch)),
+                Err(error) => tracing::debug!(%error, "A50 headset listener unavailable"),
+            }
+        }
+    }
+    Ok(StandaloneScan {
+        devices: standalone,
+        headset_watches,
+    })
 }
 
 /// Classifies one enumerated HID node against every standalone driver family
@@ -55,6 +115,10 @@ pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<Sta
             light_capabilities: Some(litra_capabilities(descriptor.model)),
             driver_id: descriptor.driver_id.to_owned(),
             registry_model_id: Some(descriptor.registry_model_id.to_owned()),
+            battery: None,
+            chat_mix: None,
+            headset_volume: None,
+            headset_bluetooth: None,
         });
     }
 
@@ -81,7 +145,11 @@ pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<Sta
             capabilities: None,
             light_capabilities: None,
             driver_id: GAMING_HEADSET_DRIVER_ID.to_owned(),
-            registry_model_id: Some(descriptor.registry_model_id.to_owned()),
+            registry_model_id: descriptor.registry_model_id.map(str::to_owned),
+            battery: None,
+            chat_mix: None,
+            headset_volume: None,
+            headset_bluetooth: None,
         });
     }
 
@@ -111,6 +179,10 @@ pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<Sta
             light_capabilities: None,
             driver_id: G600_DRIVER_ID.to_owned(),
             registry_model_id: None,
+            battery: None,
+            chat_mix: None,
+            headset_volume: None,
+            headset_bluetooth: None,
         });
     }
 
@@ -220,6 +292,10 @@ mod tests {
             light_capabilities: None,
             driver_id: "litra".into(),
             registry_model_id: None,
+            battery: None,
+            chat_mix: None,
+            headset_volume: None,
+            headset_bluetooth: None,
         }
     }
 

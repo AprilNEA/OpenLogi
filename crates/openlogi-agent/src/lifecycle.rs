@@ -534,6 +534,12 @@ impl Running {
                     refresh.request_settings_confirmation();
                 }
             }
+            InventoryEvent::HeadsetReadingChanged { address, reading } => {
+                self.orchestrator
+                    .lock()
+                    .await
+                    .update_headset_reading(&address, reading);
+            }
             InventoryEvent::Unavailable => {
                 self.orchestrator.lock().await.mark_inventory_unavailable();
             }

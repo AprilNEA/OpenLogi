@@ -86,6 +86,7 @@ Things OpenLogi does that Options+ won't:
 ### Devices
 
 - Logi Bolt and Unifying receivers, Bluetooth, and wired connections, with battery level and charge state
+- [ASTRO A50 Gen 5](docs/USAGE.md#astro-a50-gen-5) over USB, with battery percentage, ChatMix, headset volume, and Bluetooth link status
 - **Settings → Receivers** lists every pairing slot on each connected receiver, shows which are empty or old pairings of a device, and lets you remove one leftover slot at a time
 - Low-battery notices at the bottom of the screen, once per discharge, with no OS notification permission
 - An on-screen indicator when a keyboard turns Caps Lock on or off, plus Num Lock and Scroll Lock on Windows and Linux

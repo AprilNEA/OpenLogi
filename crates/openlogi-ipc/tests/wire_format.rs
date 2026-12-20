@@ -119,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 46);
+    assert_eq!(PROTOCOL_VERSION, 47);
 }
 
 #[test]
@@ -1275,17 +1275,36 @@ fn standalone_light_dtos_commands_and_errors() {
         light_capabilities: Some(capabilities),
         driver_id: "litra".into(),
         registry_model_id: Some("8c900".into()),
+        battery: None,
+        chat_mix: None,
+        headset_volume: None,
+        headset_bluetooth: None,
     };
 
     assert_wire(
         &standalone,
-        "fb6d04fb00c9fb43fffb02020d73657269616c3a676c6f772d310a4c6974726120476c6f7701044c6f67690106676c6f772d31000000000d010001010114fa010101fb8c0afb641964020000056c6974726101053863393030",
+        "fb6d04fb00c9fb43fffb02020d73657269616c3a676c6f772d310a4c6974726120476c6f7701044c6f67690106676c6f772d31000000000d010001010114fa010101fb8c0afb641964020000056c697472610105386339303000000000",
     );
     let mut legacy = standalone.clone();
     legacy.registry_model_id = None;
     assert_wire(
         &legacy,
-        "fb6d04fb00c9fb43fffb02020d73657269616c3a676c6f772d310a4c6974726120476c6f7701044c6f67690106676c6f772d31000000000d010001010114fa010101fb8c0afb641964020000056c6974726100",
+        "fb6d04fb00c9fb43fffb02020d73657269616c3a676c6f772d310a4c6974726120476c6f7701044c6f67690106676c6f772d31000000000d010001010114fa010101fb8c0afb641964020000056c697472610000000000",
+    );
+    legacy.battery = Some(openlogi_core::device::BatteryInfo {
+        percentage: Some(93),
+        level: openlogi_core::device::BatteryLevel::Unknown,
+        status: openlogi_core::device::BatteryStatus::Unknown,
+    });
+    legacy.chat_mix = Some(6);
+    legacy.headset_volume = Some(17);
+    assert_wire(&openlogi_core::device::HeadsetBluetooth::Unknown, "00");
+    assert_wire(&openlogi_core::device::HeadsetBluetooth::Disconnected, "01");
+    assert_wire(&openlogi_core::device::HeadsetBluetooth::Connected, "02");
+    legacy.headset_bluetooth = Some(openlogi_core::device::HeadsetBluetooth::Connected);
+    assert_wire(
+        &legacy,
+        "fb6d04fb00c9fb43fffb02020d73657269616c3a676c6f772d310a4c6974726120476c6f7701044c6f67690106676c6f772d31000000000d010001010114fa010101fb8c0afb641964020000056c697472610001015d0405010601110102",
     );
     assert_wire(&capabilities, "010114fa010101fb8c0afb641964020000");
     assert_wire(&brightness, "14fa0101");
