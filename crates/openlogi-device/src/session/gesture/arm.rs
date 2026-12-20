@@ -28,7 +28,9 @@ use super::main_wheel::{self, ArmedMainWheel, MainWheelDivert};
 use super::spy::{self, ArmedOnboard};
 use super::{CaptureRole, CaptureSpec, CapturedControl};
 use crate::reprog_controls::{self, CidInfo, ControlId, ReprogControlsV4};
-use crate::session::capture::{ReportingChangeStream, open_device, read_until_stopped};
+use crate::session::capture::{
+    RepairTarget, ReportingChangeStream, open_device, read_until_stopped,
+};
 use crate::session::capture_restore::{
     ArmedReporting, CaptureError, CaptureRestorePlan, CaptureSessionFailure, CaptureSessionStop,
     DivertedControls, HiResWheelRestore, PendingCaptureRestore, PointerDivert, ThumbwheelRestore,
@@ -41,6 +43,8 @@ use crate::{ChannelRegistry, DeviceRoute, SharedChannel};
 
 #[derive(Default)]
 pub(super) struct ArmedControls {
+    /// Identity at arming, before any control was diverted.
+    pub(super) repair_target: Option<RepairTarget>,
     pub(super) reprog: Option<DivertedControls>,
     pub(super) controls: Vec<CapturedControl>,
     pub(super) hires_per_notch: Option<NonZeroU8>,
@@ -112,9 +116,18 @@ impl ArmedThumbwheel {
         Ok(status.reporting_mode == ThumbwheelReportingMode::Native)
     }
 
-    pub(in crate::session) async fn divert(&self) -> Result<(), Hidpp20Error> {
+    async fn divert(&self) -> Result<(), Hidpp20Error> {
         self.feature
             .set_thumbwheel_reporting(ThumbwheelReportingMode::Diverted, self.invert_direction())
+            .await
+    }
+
+    pub(in crate::session) async fn repair(&self) -> Result<(), Hidpp20Error> {
+        self.feature
+            .set_thumbwheel_reporting_write_through(
+                ThumbwheelReportingMode::Diverted,
+                self.invert_direction(),
+            )
             .await
     }
 
@@ -222,6 +235,9 @@ pub(super) async fn arm_controls(
     let mut armed = ArmedControls::default();
     let (device, plan) = read_until_stopped(shutdown, async {
         let device = open_device(shared).await?;
+        if spec.capture_thumbwheel {
+            armed.repair_target = RepairTarget::identify(shared).await;
+        }
         let plan = plan_diverts(&device, chan, slot, spec, &mut armed).await?;
         Ok((device, plan))
     })

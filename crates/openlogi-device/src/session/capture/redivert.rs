@@ -15,7 +15,7 @@ use futures_lite::StreamExt as _;
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
-use super::{ArmedCapture, ArmedReporting, ReportingChangeStream, ReprogControlsV4};
+use super::{ArmedCapture, ArmedReporting, RepairGuard, ReportingChangeStream, ReprogControlsV4};
 use crate::reprog_controls::{CidReportingChangeEcho, ControlId};
 
 const WINDOW: Duration = Duration::from_mins(1);
@@ -112,7 +112,7 @@ impl ReportingChanges {
         &mut self,
         armed: &A,
         wheel_reset: bool,
-        current: impl Fn() -> bool,
+        guard: &RepairGuard<'_>,
     ) {
         if !wheel_reset && !self.verification_pending {
             return;
@@ -120,11 +120,18 @@ impl ReportingChanges {
         self.verification_pending = false;
         if let Some((controls, reporting)) = armed.armed_reporting() {
             for &owned in reporting {
-                if !current() {
+                if !guard.current() {
                     self.verification_pending = true;
                     break;
                 }
-                if !verify_control(controls, owned, &mut self.budget, &current, A::NAME, None).await
+                if !verify_control(
+                    controls,
+                    owned,
+                    &mut self.budget,
+                    A::NAME,
+                    Source::Wheel(guard),
+                )
+                .await
                 {
                     self.verification_pending = true;
                 }
@@ -167,7 +174,12 @@ async fn redivert_after<A: ArmedCapture>(
         ?echo,
         "checking a control changed by another client"
     );
-    verify_control(controls, owned, budget, || true, A::NAME, Some(echo)).await;
+    verify_control(controls, owned, budget, A::NAME, Source::Foreign(echo)).await;
+}
+
+enum Source<'a> {
+    Wheel(&'a RepairGuard<'a>),
+    Foreign(CidReportingChangeEcho),
 }
 
 /// Return true if reporting was intact or the device accepted the repair.
@@ -175,16 +187,14 @@ async fn verify_control(
     controls: &ReprogControlsV4,
     owned: ArmedReporting,
     budget: &mut RedivertBudget,
-    can_write: impl Fn() -> bool,
     capture: &'static str,
-    echo: Option<CidReportingChangeEcho>,
+    trigger: Source<'_>,
 ) -> bool {
     let cid = owned.cid;
     let raw_cid = cid.0;
-    let source = if echo.is_some() {
-        "another client"
-    } else {
-        "wheel recovery"
+    let source = match trigger {
+        Source::Foreign(_) => "another client",
+        Source::Wheel(_) => "wheel recovery",
     };
     // Read the full state. A change notification contains only the fields written.
     let current = match controls.get_cid_reporting(cid).await {
@@ -202,7 +212,9 @@ async fn verify_control(
         );
         return true;
     };
-    if !can_write() {
+    if let Source::Wheel(guard) = trigger
+        && !guard.can_write().await
+    {
         return false;
     }
     match budget.take(cid, Instant::now()) {
@@ -218,7 +230,7 @@ async fn verify_control(
         }
         Redivert::StillExhausted => return false,
     }
-    if let Some(echo) = echo {
+    if let Source::Foreign(echo) = trigger {
         info!(
             capture,
             cid = format_args!("{raw_cid:#06x}"),
@@ -232,7 +244,10 @@ async fn verify_control(
             "restoring a lost control diversion"
         );
     }
-    if let Err(error) = controls.set_cid_reporting(cid, change).await {
+    // A keyboard's accessor can give up on a slow write. A repair must finish
+    // before cleanup, or it can divert the control again after the restore.
+    let repair = controls.clone().drain_writes();
+    if let Err(error) = repair.set_cid_reporting(cid, change).await {
         warn!(capture, source, cid = format_args!("{raw_cid:#06x}"), %error, "failed to restore control diversion");
         return false;
     }
