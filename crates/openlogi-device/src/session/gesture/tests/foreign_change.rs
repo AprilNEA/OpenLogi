@@ -549,6 +549,8 @@ async fn create_test_context() -> (Session, ReplayChannelHandle, ReportingState,
 async fn advance_to_probe() {
     // Advance only the idle timer. The HID channel runs on a separate thread.
     tokio::time::pause();
+    // Let the monitor consume queued input before moving its idle deadline.
+    tokio::time::sleep(Duration::ZERO).await;
     tokio::time::advance(Duration::from_secs(21)).await;
     tokio::time::resume();
 }
