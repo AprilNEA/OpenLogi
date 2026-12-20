@@ -6,9 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU8;
 use std::time::Instant;
 
-use openlogi_core::binding::{
-    Action, Binding, ButtonId, GestureDirection, HeldWheel, default_binding,
-};
+use openlogi_core::binding::{Action, Binding, ButtonId, HeldWheel, default_binding};
 use openlogi_core::config::ThumbwheelSensitivity;
 use openlogi_core::scroll::ScrollDelta;
 use openlogi_hid::CapturedInput;
@@ -219,17 +217,7 @@ impl InputDispatcher {
                     .and_then(|map| map.get(&direction))
                 {
                     debug!(key, %button, ?direction, action = %action.label(), "gesture → action");
-                    // Clicks already have physical feedback. Side gestures also
-                    // run through the OS hook, which never plays a tap.
-                    let tap = plan
-                        .gesture_haptics
-                        .as_ref()
-                        .filter(|_| {
-                            button.is_hidpp_gesture_source()
-                                && direction != GestureDirection::Click
-                                && *action != Action::None
-                        })
-                        .cloned();
+                    let tap = plan.gesture_tap(button, direction, action);
                     if !self
                         .outputs
                         .actions

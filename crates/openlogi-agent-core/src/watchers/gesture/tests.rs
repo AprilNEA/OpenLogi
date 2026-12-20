@@ -1054,14 +1054,12 @@ impl GestureFixture {
 
     async fn swipe(
         &mut self,
-        session: &RunningSession,
+        plan: &DispatchPlan,
         button: ButtonId,
         directions: &[GestureDirection],
     ) -> Vec<ActionRequest> {
-        let mut send = |input| {
-            self.dispatcher
-                .dispatch(session.id(), session.dispatch(), input);
-        };
+        let session = session_id(7);
+        let mut send = |input| self.dispatcher.dispatch(&session, plan, input);
         send(CapturedInput::ButtonDown(button));
         for &direction in directions {
             send(CapturedInput::Gesture(button, direction));
@@ -1071,11 +1069,9 @@ impl GestureFixture {
         // A page turn on the same queue marks the end of this swipe's
         // requests, even if the worker dropped the action.
         self.actions.dispatcher().dispatch_hidpp_button_pulse(
-            session.id(),
+            &session,
             ButtonId::Forward,
-            Some(&openlogi_core::binding::Binding::Single(
-                Action::NextKeypadPage,
-            )),
+            Some(&Binding::Single(Action::NextKeypadPage)),
             None,
         );
         let mut before = Vec::new();
@@ -1093,68 +1089,56 @@ impl GestureFixture {
 }
 
 /// No DPI presets are set, so cycling exercises dispatch without host input.
-fn gesture_plan(button: ButtonId, haptics: bool) -> DeviceCapturePlan {
-    let mut plan = plan();
-    let map = [
-        (GestureDirection::Left, Action::CycleDpiPresets),
-        (GestureDirection::Right, Action::None),
-        (GestureDirection::Down, Action::ShowActionsRing),
-        (GestureDirection::Click, Action::CycleDpiPresets),
-    ]
-    .into();
-    if button.is_hidpp_gesture_source() {
-        plan.dispatch.gesture_bindings.insert(button, map);
-    } else {
-        plan.dispatch.side_gesture_bindings.insert(button, map);
-    }
-    plan.dispatch.gesture_haptics = haptics.then(route);
+fn gesture_plan() -> DispatchPlan {
+    use GestureDirection::{Click, Down, Left, Right};
+
+    let mut plan = plan().dispatch;
+    plan.gesture_haptics = Some(route());
+    plan.gesture_bindings.insert(
+        ButtonId::GestureButton,
+        [
+            (Left, Action::CycleDpiPresets),
+            (Right, Action::None),
+            (Down, Action::ShowActionsRing),
+            (Click, Action::CycleDpiPresets),
+        ]
+        .into(),
+    );
     plan
 }
 
 #[tokio::test]
 async fn a_swipe_that_runs_its_action_taps_its_own_mouse() {
     use GestureDirection::{Click, Left, Right, Up};
+
     let mut fixture = GestureFixture::new();
-    let tap = || ActionRequest::GestureTap { route: route() };
-    for button in [
-        ButtonId::GestureButton,
-        ButtonId::HapticPanel,
-        ButtonId::DpiToggle,
-    ] {
-        let session = live_session_from_plan(7, gesture_plan(button, true));
-        assert_eq!(
-            fixture.swipe(&session, button, &[Left]).await,
-            [tap()],
-            "{button:?}"
-        );
-        assert_eq!(
-            fixture.swipe(&session, button, &[Left, Left]).await,
-            [tap(), tap()]
-        );
-        let silent = fixture.swipe(&session, button, &[Click, Right, Up]).await;
-        assert!(
-            silent.is_empty(),
-            "click, do-nothing and unbound gestures stay silent"
-        );
-    }
+    let plan = gesture_plan();
+    let button = ButtonId::GestureButton;
+    let tap = ActionRequest::GestureTap { route: route() };
+    let repeated = fixture.swipe(&plan, button, &[Left, Left]).await;
+    assert_eq!(repeated, [tap.clone(), tap]);
+
+    let silent = fixture.swipe(&plan, button, &[Click, Right, Up]).await;
+    assert!(
+        silent.is_empty(),
+        "click, do-nothing and unbound gestures stay silent"
+    );
 }
 
 #[tokio::test]
 async fn a_gesture_tap_follows_the_action_request() {
     let mut fixture = GestureFixture::new();
-    let button = ButtonId::GestureButton;
-    let mut plan = gesture_plan(button, true);
+    let mut plan = gesture_plan();
     let mouse = DeviceRoute::Bolt {
         receiver_uid: "receiver".into(),
         slot: 2,
     };
-    plan.target.route = mouse.clone();
-    plan.dispatch.gesture_haptics = Some(mouse.clone());
-    let session = live_session_from_plan(7, plan);
+    plan.gesture_haptics = Some(mouse.clone());
+    let requests = fixture
+        .swipe(&plan, ButtonId::GestureButton, &[GestureDirection::Down])
+        .await;
     assert_eq!(
-        fixture
-            .swipe(&session, button, &[GestureDirection::Down])
-            .await,
+        requests,
         [
             ActionRequest::ShowActionsRing {
                 device_key: Some("mouse-a".into())
@@ -1166,27 +1150,35 @@ async fn a_gesture_tap_follows_the_action_request() {
 
 #[tokio::test]
 async fn gesture_taps_stay_silent_when_off_and_for_side_gestures() {
+    use ButtonId::{Back, GestureButton};
+    use GestureDirection::Down;
+
     let mut fixture = GestureFixture::new();
-    for (button, enabled) in [(ButtonId::GestureButton, false), (ButtonId::Back, true)] {
-        let session = live_session_from_plan(7, gesture_plan(button, enabled));
-        let requests = fixture
-            .swipe(&session, button, &[GestureDirection::Left])
-            .await;
-        assert!(requests.is_empty(), "{button:?}");
-    }
+    let mut plan = gesture_plan();
+    plan.side_gesture_bindings
+        .insert(Back, [(Down, Action::ShowActionsRing)].into());
+    let action_only = [ActionRequest::ShowActionsRing {
+        device_key: Some("mouse-a".into()),
+    }];
+    assert_eq!(fixture.swipe(&plan, Back, &[Down]).await, action_only);
+
+    plan.gesture_haptics = None;
+    assert_eq!(
+        fixture.swipe(&plan, GestureButton, &[Down]).await,
+        action_only
+    );
 }
 
 #[tokio::test]
 async fn a_swipe_whose_action_is_dropped_taps_nothing() {
     let mut fixture = GestureFixture::new();
-    let mut plan = gesture_plan(ButtonId::GestureButton, true);
-    plan.dispatch.pointer = Some(crate::runtime::PointerSelection::new(
+    let mut plan = gesture_plan();
+    plan.pointer = Some(crate::runtime::PointerSelection::new(
         openlogi_hook::PointerTarget::Unsupported,
         std::collections::BTreeSet::from([ButtonId::GestureButton]),
     ));
-    let session = live_session_from_plan(7, plan);
     let requests = fixture
-        .swipe(&session, ButtonId::GestureButton, &[GestureDirection::Left])
+        .swipe(&plan, ButtonId::GestureButton, &[GestureDirection::Left])
         .await;
     assert!(requests.is_empty());
 }

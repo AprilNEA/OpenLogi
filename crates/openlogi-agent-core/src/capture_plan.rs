@@ -87,12 +87,28 @@ pub struct DispatchPlan {
     pub(crate) pointer: Option<PointerSelection>,
     /// Bindings used while G-Shift is held.
     pub shift_bindings: BTreeMap<ButtonId, Binding>,
-    /// Where a swipe of one of this device's gesture sources taps the
-    /// device's haptic engine once it runs its action: the device's route
-    /// while gesture haptics are on and it has a `0x19b0` engine, else
-    /// `None`. Needs the device's capabilities, which [`plan_for_device`]
-    /// cannot see, so the orchestrator fills it in.
+    /// The mouse's route when it supports haptics and the user has opted in.
     pub gesture_haptics: Option<DeviceRoute>,
+}
+
+impl DispatchPlan {
+    /// Which mouse to tap if the worker dispatches this gesture's action.
+    pub(crate) fn gesture_tap(
+        &self,
+        button: ButtonId,
+        direction: GestureDirection,
+        action: &Action,
+    ) -> Option<DeviceRoute> {
+        // Clicks already have physical feedback. Side gestures can also run
+        // through the OS hook, which never taps.
+        if !button.is_hidpp_gesture_source()
+            || direction == GestureDirection::Click
+            || *action == Action::None
+        {
+            return None;
+        }
+        self.gesture_haptics.clone()
+    }
 }
 
 /// One device's independently versioned hardware target and dispatch plan.
@@ -466,6 +482,32 @@ mod tests {
         DeviceRoute::Bolt {
             receiver_uid: "cafe".into(),
             slot: 2,
+        }
+    }
+
+    #[test]
+    fn only_hidpp_swipes_with_an_action_can_tap() {
+        use ButtonId::{Back, DpiToggle, Forward, GestureButton, HapticPanel, MiddleClick};
+        use GestureDirection::{Click, Down, Left, Right, Up};
+
+        let mut plan =
+            plan_for_device(&Config::default(), "mouse", route(), None, 0, true).dispatch;
+        assert_eq!(plan.gesture_tap(GestureButton, Left, &Action::Copy), None);
+
+        plan.gesture_haptics = Some(route());
+        for button in [GestureButton, HapticPanel, DpiToggle] {
+            for direction in [Left, Right, Up, Down] {
+                assert_eq!(
+                    plan.gesture_tap(button, direction, &Action::Copy),
+                    Some(route()),
+                    "{button:?} swipe {direction}"
+                );
+            }
+            assert_eq!(plan.gesture_tap(button, Click, &Action::Copy), None);
+            assert_eq!(plan.gesture_tap(button, Left, &Action::None), None);
+        }
+        for button in [Back, Forward, MiddleClick] {
+            assert_eq!(plan.gesture_tap(button, Left, &Action::Copy), None);
         }
     }
 
