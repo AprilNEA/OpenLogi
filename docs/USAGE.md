@@ -5,22 +5,50 @@ The `openlogi` command-line tool. For install and configuration, see the
 
 For the desktop app's Add Device flow, see [wireless pairing](PAIRING.md).
 
+## Receiver slots in Settings
+
+Open **Settings → Receivers** to inspect every pairing slot on each connected
+receiver: which device sits in each slot, whether it is connected, which slots
+are empty, and which hold an **old pairing** of a device that already appears as
+one card in the device list. An old pairing is a leftover slot the app folded into
+that card; use **Unpair** on that row to drop only that slot.
+
+Bolt and Unifying receivers show all slots up to their fixed capacity (six on
+both families). When the receiver family does not publish a fixed slot count,
+the page lists only the occupied slots. A device on a direct USB or Bluetooth
+link does not appear here — it has no receiver behind it.
+
+`openlogi list` remains the CLI view of receiver slots; the Settings page is the
+same inventory in the GUI.
+
 ```sh
 openlogi list                 # paired devices: slot, codename, kind, online, battery
 openlogi assets sync          # pre-fetch device renders from the fastest available mirror
 openlogi diag features        # dump every HID++ feature the active device reports
 openlogi diag controls        # dump reprogrammable controls and capability flags
+openlogi diag hidpp --feature 0x1b05 --call 0   # call one HID++ 2.0 feature function with raw parameters
+openlogi diag mouse-buttons   # print the 0x8110 slot each G-series mouse button sends
+openlogi diag zones --device G515   # light each 0x8081 keyboard zone alone and record its key
 openlogi diag dpi             # read → write → read-back → restore DPI (smoke test)
 openlogi diag pointer-speed             # test 0x2205 pointer scaling and attempt to restore it
 openlogi diag smartshift                # toggle SmartShift and restore (smoke test)
 openlogi diag smartshift --torque 60    # set scrolling force / feedback intensity (1-100%)
 openlogi diag lighting ff0000           # solid colour for a wired RGB keyboard (any RRGGBB hex)
+openlogi diag host-switch --device "MX Master 3S" --host 1   # move a device to Easy-Switch channel 2
 ```
 
 Running `openlogi` with no subcommand defaults to `list`. Set
 `OPENLOGI_LOG=debug` for verbose tracing in the CLI, GUI, or agent.
 
 `openlogi diag pointer-speed` temporarily changes the selected device's pointer scaling. The command attempts to restore and verify the original scaling even when the test write fails. `--device NAME` selects a device; `--target RAW` sets the temporary 8.8 fixed-point value (`256` is 1×). By default, the command halves the current value, or doubles it when the raw value is `1`. Firmware may accept extreme values without clipping. A restoration error means the original speed could not be confirmed.
+
+`openlogi diag mouse-buttons` starts the HID++ `0x8110` button spy of a G-series mouse and prints the held slots on every press and release, with the G number G HUB shows for each slot. This is the slot order a new model's button layout needs. In onboard mode the active profile drives the buttons, and a button it leaves unbound may report nothing, so the command puts a mouse with `0x8100` in host mode for the watch, where every slot reports and each slot sends the HID button the printed mapping gives it (`0` sends nothing). It listens for `--duration SECS` (default 60), then stops the spy and restores onboard mode. Ctrl-C skips the restore; switch the mouse off and on to leave host mode. The command refuses to run while the OpenLogi agent runs, because the agent arms host mode itself. It also refuses a mouse already in host mode, or one whose mode it cannot read, because G HUB or another program owns the spy then. A mouse left in host mode by an interrupted watch, or by a program that quit without restoring it, leaves host mode only when it is switched off and on.
+
+`openlogi diag hidpp` calls one HID++ 2.0 feature of a device, by feature id, and prints what each call answers: the 16-byte response, or the error the feature returned. `--call "FN HEX"` gives the function number (0–15) and up to sixteen hex parameter bytes, missing bytes zero; repeat it for several calls, sent in order over one connection. A call that gets no answer stops the rest, after the answers before it are printed. Without `--call`, calls are asked for one per line until `:q`. `--device NAME` selects a device; otherwise the first online device that offers the feature is used. The command does not know what a function does, and a call can change the device as easily as read it, so it is for learning undocumented features. It refuses to run while the OpenLogi agent runs, and keeps the agent from starting until it exits.
+
+`openlogi diag zones` lights each HID++ `0x8081` zone of a keyboard alone, in zone-id order, and asks which key lit. Type the key and press Enter; Enter alone records that nothing visible lit, `:b` goes back one zone, and `:q` or the end of input stops; any other answer, a single `q` or `<` included, is a key label. The answers go to `--output FILE` (default `zones.tsv`) as tab-separated zone ids and keys, saved after every answer; a destination that cannot be written stops the walk at the first answer. `--color RRGGBB` sets the lit colour (default white). With an `0x8071` effect engine the walk takes software control of the lighting and hands it back at the end, so the keyboard returns to its own effect. Ctrl-C skips the hand-back; switch the keyboard off and on, or reconnect it, to return it to its own effect, or stop with `:q` instead. The command refuses to run while the OpenLogi agent runs.
+
+`openlogi diag host-switch` asks the running agent to move one device to another Easy-Switch channel through HID++ `0x1814`. `--host` is zero-based, so `--host 1` is channel 2. `--device NAME` must match exactly one online device; a unique exact name wins over longer matches. The agent refuses a channel the device does not have and a channel the device reports as unpaired, before anything is written. Success means the agent sent the switch. It does not confirm that the device arrived, because the device then leaves this computer's radio link.
 
 ## Keyboard backlight
 
@@ -84,6 +112,7 @@ unchanged.
 ```sh
 openlogi api status
 openlogi api devices
+openlogi api reload
 # Copy an exact, non-null id from api devices; quote it as one argument.
 openlogi api dpi --device "$DEVICE_ID"
 openlogi api dpi --device "$DEVICE_ID" --set 1200
@@ -99,6 +128,10 @@ openlogi api report-rate --device "$DEVICE_ID" --set 1000 --save
 openlogi api easy-switch --device "$DEVICE_ID"
 openlogi api easy-switch --device "$DEVICE_ID" --channel 2 --name "Work laptop"
 ```
+
+Run `openlogi api reload` after editing `config.toml` outside OpenLogi to ask
+the running agent to load the file again. The command takes no device ID and
+does not write the file. Use it without `--save`.
 
 ### Output and compatibility
 
@@ -125,6 +158,7 @@ stdout cannot provide a JSON envelope.
 | --- | --- |
 | `status` | `agent_version`, `inventory`, `accessibility_granted`, `input_monitoring_granted`, `hook_installed`, `hid_open_failures`, `launch_at_login` |
 | `devices` | `inventory`, `devices`: array of `id`, `name`, `kind`, `online`, `battery`, `capabilities`, `light_capabilities` |
+| `reload` | `reloaded` (true when the agent acknowledges the reload) |
 | `dpi` | `device`, `persistence`, `current` (integer), `supported` (array of integers) |
 | `smartshift` | `device`, `persistence`, `mode` (`free` or `ratchet`), `auto_disengage` (integer), `tunable_torque` (1–100, percent of the wheel's maximum force, or null) |
 | `fn-lock` | `device`, `persistence`, `fn_lock`, `default_fn_lock` (boolean, or null when the keyboard reports no firmware default) |
@@ -234,6 +268,10 @@ DPI and SmartShift are read back after writes; Fn lock returns the firmware
 echo. Reads and writes are not a transaction against simultaneous GUI changes.
 A timeout, disconnect, or readback error after a write means its outcome may
 be uncertain: read the setting again rather than blindly retrying the write.
+
+For `reload` itself, `config_reload_failed` means the agent rejected the
+reload, and `config_reload_unknown` means the acknowledgement was lost and
+the outcome is unknown.
 
 Stable error codes: `agent_unavailable`, `handshake_failed`, `version_mismatch`,
 `timeout`, `disconnected`, `inventory_not_ready`, `device_not_found`,

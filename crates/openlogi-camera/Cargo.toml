@@ -19,12 +19,54 @@ tracing = { workspace = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { workspace = true }
 block2 = { workspace = true }
+dispatch2 = { workspace = true }
+objc2-av-foundation = { workspace = true, features = [
+    "std",
+    "AVCaptureDevice",
+    "AVCaptureInput",
+    "AVCaptureOutputBase",
+    "AVCaptureSession",
+    "AVCaptureSessionPreset",
+    "AVCaptureVideoDataOutput",
+    "AVMediaFormat",
+    "block2",
+    "dispatch2",
+    "objc2-core-media",
+] }
 objc2-core-foundation = { workspace = true, features = [
     "std",
+    "CFDate",
     "CFDictionary",
     "CFNumber",
+    "CFRunLoop",
     "CFString",
     "CFUUID",
+] }
+objc2-core-media = { workspace = true, features = [
+    "std",
+    "CMFormatDescription",
+    "CMSampleBuffer",
+    "CMTime",
+    "objc2",
+    "objc2-core-video",
+] }
+objc2-core-video = { workspace = true, features = [
+    "std",
+    "CVBase",
+    "CVBuffer",
+    "CVImageBuffer",
+    "CVPixelBuffer",
+    "CVReturn",
+    "objc2",
+] }
+objc2-foundation = { workspace = true, features = [
+    "NSArray",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSError",
+    "NSString",
+    "NSValue",
+    "objc2-core-foundation",
 ] }
 objc2-io-kit = { workspace = true, features = [
     "std",
@@ -37,11 +79,16 @@ objc2-io-kit = { workspace = true, features = [
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.61", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Usb",
     "Win32_Foundation",
     "Win32_Media_DirectShow",
     "Win32_Media_MediaFoundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_IO",
     "Win32_System_Variant",
     "Win32_System_Ole",
 ] }

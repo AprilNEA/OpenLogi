@@ -43,6 +43,26 @@ pub(super) use unifying::{
 /// ping; we err on the side of waiting.
 const ARRIVAL_DRAIN_TIMEOUT: Duration = Duration::from_millis(1500);
 
+/// Short settle tail once every expected paired slot has already emitted an
+/// arrival event: catches a trailing duplicate or status-update frame from the
+/// same trigger burst without waiting out the full [`ARRIVAL_DRAIN_TIMEOUT`].
+const ARRIVAL_COMPLETE_SETTLE: Duration = Duration::from_millis(50);
+
+/// Wait budget for the next arrival event during a receiver drain. Once every
+/// slot reported by `count_pairings` has answered (including 0-pairing
+/// receivers), shorten the tail wait to [`ARRIVAL_COMPLETE_SETTLE`].
+pub(super) fn arrival_wait(
+    seen_distinct_slots: usize,
+    expected_pairings: u8,
+    idle_timeout: Duration,
+) -> Duration {
+    if seen_distinct_slots >= usize::from(expected_pairings) {
+        idle_timeout.min(ARRIVAL_COMPLETE_SETTLE)
+    } else {
+        idle_timeout
+    }
+}
+
 /// A Unifying receiver can transiently stall the first arrival-trigger write
 /// while its previous scan settles. Retry once inside the same probe instead
 /// of making the inventory ledger treat that single write as a dead channel.
@@ -67,7 +87,7 @@ const RECEIVER_UID_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Maximum number of pairing slots a Bolt receiver supports. We iterate this
 /// range to surface paired-but-offline devices that won't fire arrival events.
-const MAX_BOLT_SLOTS: u8 = 6;
+const MAX_BOLT_SLOTS: u8 = openlogi_device_registry::receiver::BOLT_PAIRING_SLOTS;
 
 /// Upper bound on probing one HID node's I/O. `hidpp`'s request/response has
 /// no timeout of its own, so without this a single unresponsive (e.g. asleep)
@@ -88,7 +108,21 @@ const MAX_BOLT_SLOTS: u8 = 6;
 /// table over a link that drops individual reports, which `hidpp::device`
 /// re-asks for per entry. At 6 s one lost report consumed the whole budget and
 /// the walk was abandoned mid-table, surfacing as a mouse that never appeared.
+///
+/// A due refresh of a known device bounds its re-read by
+/// [`REFRESH_WALK_BUDGET`](super::cache::REFRESH_WALK_BUDGET) instead, so that
+/// a device which answered its ping does not use up this budget (#2107).
 const PROBE_TIMEOUT: Duration = Duration::from_secs(25);
+
+// A refresh is a ping, its bounded re-read, a battery read, and, once per
+// connection on a keyboard, a lock-key read. Each read outside the walk is one
+// request.
+const _: () = assert!(
+    super::cache::REFRESH_WALK_BUDGET.as_millis()
+        + 3 * hidpp::channel::SEND_RESPONSE_TIMEOUT.as_millis()
+        < PROBE_TIMEOUT.as_millis(),
+    "a refresh must end inside the direct probe budget"
+);
 
 /// Probe budget for receiver nodes (Bolt/Unifying/Lightspeed dongles).
 ///
@@ -124,7 +158,35 @@ const RECEIVER_PROBE_TIMEOUT: Duration = Duration::from_secs(13);
 /// how many other slots are being probed at the same time.  A timed-out slot
 /// still surfaces in the inventory (kind + wpid from the arrival event) — it
 /// just lacks capabilities / battery until the next reconciliation.
-pub(super) const UNIFYING_SLOT_PROBE_TIMEOUT: Duration = Duration::from_millis(3500);
+///
+/// That next reconciliation only helps if the walk can finish at all. A
+/// cut-off first sight caches nothing, so every retry re-runs the same walk
+/// under the same budget. A K470 on a C534 Nano receiver (20 features, 4
+/// reprogrammable controls, a 20 ms radio poll) sends ~35 sequential requests
+/// at ~100 ms each: the previous 3.5 s cap cut it off on most passes, and the
+/// keyboard stayed an unnamed device without a battery for the whole session
+/// (#2444). 6 s leaves headroom for that walk. The walk runs under the
+/// receiver's register phase, so a healthy phase with this walk must still end
+/// inside [`host_lock::RECEIVER_REGISTER_TIMEOUT`] (asserted below).
+pub(super) const UNIFYING_SLOT_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
+
+// A healthy Unifying probe holds the register phase through up to two arrival
+// drains (the second when the receiver's wireless notifications start off) and
+// then the slot walk. Its register replies take milliseconds. That phase must
+// end before another process waiting for it gives up, and inside the
+// receiver's own probe budget.
+const _: () = {
+    let healthy_phase =
+        2 * ARRIVAL_DRAIN_TIMEOUT.as_millis() + UNIFYING_SLOT_PROBE_TIMEOUT.as_millis();
+    assert!(
+        healthy_phase < host_lock::RECEIVER_REGISTER_TIMEOUT.as_millis(),
+        "a healthy Unifying register phase must end inside a waiter's budget"
+    );
+    assert!(
+        healthy_phase < RECEIVER_PROBE_TIMEOUT.as_millis(),
+        "a healthy Unifying register phase must end inside the receiver probe budget"
+    );
+};
 
 /// Per-slot budget when a Unifying device already has a fresh immutable probe.
 ///
@@ -221,14 +283,20 @@ impl PassContext<'_> {
 /// the invariant lived in a comment at every construction site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ProbeVerdict {
-    /// The node could not be checked (budget timeout, unanswered registers, a
-    /// feature walk that never finished): the ledger replays the last-good
-    /// snapshot instead of presenting the failure as truth.
+    /// The node could not be checked (budget timeout, an unanswered liveness
+    /// register, a feature walk that never finished): the ledger replays the
+    /// last-good snapshot instead of presenting the failure as truth. A
+    /// receiver that answered its pairing count is [`Self::Partial`] instead.
     Failed,
     /// The receiver answered a liveness register, but the only operation that
     /// can produce an authoritative device list failed. The ledger may replay
     /// its last-good snapshot briefly, but must eventually reopen the channel.
     AliveButIncomplete,
+    /// The receiver answered its pairing-count register, but not every
+    /// counted slot was readable. The walk is not authoritative — the ledger
+    /// replays the last-good snapshot as for [`Self::Failed`] — but the link
+    /// is alive, which the ledger's channel-eviction backoff must see.
+    Partial,
     /// The node was not checked at all: another OpenLogi process held its
     /// receiver register phase, so this probe skipped the node's I/O and has
     /// no evidence either way. The ledger replays the last-good snapshot
@@ -247,16 +315,6 @@ pub(super) enum ProbeVerdict {
 }
 
 impl ProbeVerdict {
-    /// `Healthy` with `complete` decided by the walk, `Failed` otherwise —
-    /// for paths where one flag carries both facts.
-    pub(super) fn healthy_when(answered_in_full: bool) -> Self {
-        if answered_in_full {
-            Self::Healthy { complete: true }
-        } else {
-            Self::Failed
-        }
-    }
-
     /// The node produced an authoritative inventory this tick.
     pub(super) fn is_healthy(self) -> bool {
         matches!(self, Self::Healthy { .. })

@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::future::pending;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use clap::Parser as _;
 use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo};
@@ -10,7 +11,9 @@ use openlogi_core::hid::{
 };
 use openlogi_ipc::client::{ConnectError, ProtocolSkew};
 use openlogi_ipc::testing::in_memory_agent;
-use openlogi_ipc::{AgentRequest, AgentResponse, AgentStatus, ForegroundApps, InventoryHealth};
+use openlogi_ipc::{
+    AgentRequest, AgentResponse, AgentStatus, FlowStatus, ForegroundApps, InventoryHealth,
+};
 
 use super::*;
 
@@ -51,6 +54,7 @@ fn snapshot() -> AgentSnapshot {
                 model_info: None,
                 capabilities: None,
                 settings_revision: 0,
+                hidpp10: false,
             }],
         }],
         standalone: Vec::new(),
@@ -61,6 +65,8 @@ fn snapshot() -> AgentSnapshot {
             recent: Vec::new(),
         },
         lights: Vec::new(),
+        flow: FlowStatus::default(),
+        config_revision: openlogi_core::config::ConfigRevision::default(),
     }
 }
 
@@ -103,6 +109,97 @@ async fn run_script_at(
         "expected RPC was not sent"
     );
     result
+}
+
+#[tokio::test]
+async fn reload_reports_acknowledgement() {
+    let step: Step = Box::new(|request| {
+        assert!(matches!(request, AgentRequest::ReloadConfig {}));
+        AgentResponse::ReloadConfig(Ok(()))
+    });
+    let result = run_script(snapshot(), ApiCommand::Reload, vec![step]).await;
+    assert_eq!(
+        result,
+        json!({ "schema_version": 1, "ok": true, "data": { "reloaded": true } })
+    );
+}
+
+#[tokio::test]
+async fn reload_reports_agent_rejection() {
+    let step: Step = Box::new(|request| {
+        assert!(matches!(request, AgentRequest::ReloadConfig {}));
+        AgentResponse::ReloadConfig(Err(openlogi_ipc::ConfigReloadError {
+            message: "invalid config".into(),
+        }))
+    });
+    let result = run_script(snapshot(), ApiCommand::Reload, vec![step]).await;
+    assert_eq!(
+        result,
+        json!({
+            "schema_version": 1,
+            "ok": false,
+            "error": {
+                "code": "config_reload_failed",
+                "message": "agent rejected reload: invalid config",
+            },
+        })
+    );
+}
+
+#[tokio::test]
+async fn reload_reports_lost_acknowledgement() {
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    // Taking the sender twice panics, so a retried reload fails the test.
+    let stop = Arc::new(Mutex::new(Some(stop)));
+    let client = in_memory_agent(
+        move |request| {
+            let response = match request {
+                AgentRequest::Snapshot {} => AgentResponse::Snapshot(snapshot()),
+                AgentRequest::ReloadConfig {} => {
+                    stop.lock().unwrap().take().unwrap().send(()).unwrap();
+                    return Box::pin(pending());
+                }
+                other => panic!("unexpected {other:?}"),
+            };
+            Box::pin(async move { Ok(response) })
+        },
+        async {
+            stopped.await.unwrap();
+        },
+    );
+    // agent::call times out after five seconds; the test must not wait forever if
+    // that guard regresses.
+    let result = envelope(
+        tokio::time::timeout(
+            Duration::from_secs(6),
+            execute(&client, ApiCommand::Reload, None),
+        )
+        .await
+        .expect("reload should finish within the agent call budget"),
+    );
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["error"]["code"], "config_reload_unknown");
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("reload acknowledgement was lost: ")
+    );
+    assert!(result.get("data").is_none());
+    assert!(result["error"].get("persistence").is_none());
+}
+
+#[tokio::test]
+async fn reload_rejects_save_without_sending_an_rpc() {
+    let result = run_script_at(
+        snapshot(),
+        ApiCommand::Reload,
+        vec![],
+        Some(Path::new(openlogi_core::paths::CONFIG_FILE)),
+    )
+    .await;
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["error"]["code"], "invalid_value");
 }
 
 fn dpi_read(current: u16) -> Step {

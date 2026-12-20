@@ -1,6 +1,8 @@
 //! Read-only native HWND hit-testing and exact foreground identity checks.
 #![expect(unsafe_code, reason = "read-only Win32 window and cursor queries")]
 
+use std::sync::{Mutex, PoisonError};
+
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos, GetDesktopWindow, GetForegroundWindow,
@@ -10,8 +12,34 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::hook::application_for_process;
 use crate::{PointerContext, PointerTarget};
 
+/// The previous lookup's root window, keyed with its owning PID so a recycled
+/// HWND cannot inherit another process's identity.
+struct Resolved {
+    window: usize,
+    process_id: Option<i32>,
+    context: PointerContext,
+}
+
+/// Pointer motion within one window repeats the same lookup; this skips the
+/// desktop check and the process image query until the root window changes.
+static LAST_RESOLVED: Mutex<Option<Resolved>> = Mutex::new(None);
+
 pub(crate) fn pointer_context_supported() -> bool {
     true
+}
+
+impl PointerContext {
+    /// **Windows only.** Whether this session can read the cursor at all. It
+    /// cannot while another desktop takes the input — the lock screen, a UAC
+    /// prompt, a disconnected remote session — and every
+    /// [`pointer_context`](crate::pointer_context) lookup then reports
+    /// [`PointerTarget::Unavailable`], for as long as the user is away.
+    #[must_use]
+    pub fn cursor_is_readable() -> bool {
+        let mut point = POINT::default();
+        // SAFETY: point is a live writable out-pointer.
+        unsafe { GetCursorPos(&raw mut point) != 0 }
+    }
 }
 
 fn process_id(window: HWND) -> Option<i32> {
@@ -83,19 +111,40 @@ pub(crate) fn pointer_context() -> Option<PointerContext> {
     if window.is_null() {
         return None;
     }
+    let process_id = process_id(window);
+    if let Some(last) = LAST_RESOLVED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        && last.window == window as usize
+        && last.process_id == process_id
+    {
+        return Some(last.context.clone());
+    }
+    let context = resolve(window, process_id)?;
+    *LAST_RESOLVED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Resolved {
+        window: window as usize,
+        process_id,
+        context: context.clone(),
+    });
+    Some(context)
+}
+
+/// Classify a root window the cache has not seen under this owner.
+fn resolve(window: HWND, process_id: Option<i32>) -> Option<PointerContext> {
     if is_desktop(window) {
         return Some(PointerContext {
             app: None,
             target: PointerTarget::Desktop,
         });
     }
-    let target = window_target(window)?;
-    let PointerTarget::Window { process_id, .. } = target else {
-        return None;
-    };
+    let process_id = process_id?;
     Some(PointerContext {
         app: Some(application_for_process(process_id.cast_unsigned())?),
-        target,
+        target: PointerTarget::Window {
+            process_id,
+            window_id: window as usize as u64,
+        },
     })
 }
 

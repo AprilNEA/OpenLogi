@@ -4,6 +4,138 @@ Durable "why we did it this way" records that are not obvious from the code.
 Add a dated entry when a non-obvious architectural or dependency decision is
 made or revisited.
 
+## 2026-11: The virtual HID keyboard reports Apple's vendor ID
+
+The virtual keyboard first set no vendor or product ID, so both read as 0.
+Built-in keyboards on the FIFO transport report the same: on a `Mac17,9`
+running macOS 27, `Apple Internal Keyboard / Trackpad` has `VendorID` 0 and
+`ProductID` 0. Karabiner-Elements identifies a device by these IDs. It gave
+both keyboards the identifiers `{"is_keyboard": true}`, listed them as one
+device, grabbed both, and applied the built-in keyboard's simple
+modifications to OpenLogi's keys. Its re-posted keys also come from
+Karabiner's own virtual keyboard, so the hook's product-name check no longer
+recognises them as OpenLogi's output. Older built-in keyboards on the SPI
+transport report Apple's vendor ID and a product ID, which is why the clash
+appears only on some Macs.
+
+- **Vendor ID `0x05AC`, product ID `0x4F4C`.** OpenLogi owns no USB vendor
+  ID. Karabiner-Elements' virtual keyboard reports Apple's (`0x05AC`, product
+  591), and OpenLogi follows that convention. Logitech's ID would make
+  `openlogi-hid` open the device as a HID++ candidate.
+- **A product ID no Apple keyboard driver claims.** `AppleHIDKeyboard.kext`
+  binds its keyboard drivers to specific Apple product IDs, 591 among them,
+  which is why Karabiner chose it. `0x4F4C` ("OL" in ASCII) is in neither the
+  USB ID database's Apple list nor any macOS 27 driver personality, so the
+  device keeps the generic HID event driver it had without IDs. A unit test
+  rejects zero IDs, Logitech's vendor ID and the product IDs those
+  personalities list.
+- **Apple may ship a product with this ID.** That risk comes with borrowing
+  Apple's vendor ID. If it happens, pick another unused ID.
+- **With distinct IDs, Karabiner-Elements users can ignore the device.** It
+  appears as its own keyboard (`vendor_id` 1452, `product_id` 20300).
+
+## 2026-11: Only Logitech nodes raise hotplug events
+
+The native backend's `watch` used to report every HID node the host added or
+removed. Every consumer answers an event by rescanning, and a rescan sends HID++
+requests to every Logitech device, so AirPods connecting (about forty Apple
+vendor nodes in four seconds) sent requests to an MX Master 3 and an MX
+Mechanical over BLE while the radio was busy with that connection. On macOS
+26.6 both requests timed out in the kernel within a second of each other, and
+from then on `BTLEServer` delivered neither HID++ replies nor input for either
+device. Turning Bluetooth off and on did not release it; killing `BTLEServer`
+did. The wedge is Apple's, but nothing is gained by touching Logitech devices
+because another vendor's device appeared.
+
+- **Filtered at the native backend.** It is the only layer that can still ask
+  what an arriving node is (`async_hid::HidBackend::query_devices`). Every
+  device OpenLogi drives carries Logitech's vendor id, so the vendor id alone
+  decides.
+  The trait only allows this (a backend may leave out another vendor's nodes),
+  so the scripted and replay backends are unaffected.
+- **Removals use the Logitech nodes not yet seen leaving.** A removed node can
+  no longer be queried, so the backend keeps the Logitech node ids its
+  enumerations and arrivals reported, and drops one only when the hotplug
+  stream reads its removal. Not the handle cache: an enumeration replaces
+  that, and an inventory pass enumerates more than once, so a removal still
+  queued behind a later enumeration would be dropped and the device would stay
+  listed until the recovery scan. An id whose removal never comes (an
+  enumeration that started before it and finished after) stays in the set; it
+  can cost at most one extra rescan, and only on a platform that reuses node
+  ids.
+- **A failed query still raises an arrival.** Hiding a Logitech arrival would
+  leave a device missing until the next recovery scan; one extra rescan for an
+  unknown node costs less.
+- **Rescans are not narrowed.** A hotplug pass still refreshes every known
+  device, so a Logitech node arriving still sends requests to the others.
+  Scoping a hotplug pass to the nodes that changed would cover that case too,
+  but it reaches into the reconcile core and is left for its own change.
+
+## 2026-11: The agent saves a paired Flow computer in `config.toml`
+
+Until now the agent only read `config.toml`; the GUI and `openlogi api` wrote
+it. Flow pairing makes the agent write it, in one place: once both users
+confirmed the code, the agent saves the other computer's public key as a
+`[[flow.peers]]` entry, then reloads the file as it does after a GUI save.
+
+- **The agent, because the ceremony is the agent's.** `openlogi-flow`'s
+  `PairingSession` counts a pairing as complete only after its
+  `PeerKeyStore` saved the key, and only then answers the other computer
+  `PAIRED`. The GUI is an IPC client that can close at any moment. Sending
+  the key to the GUI to save would let a closed window leave the other
+  computer trusting this one while this one does not trust it back.
+- **The same writer as everyone else.** The store goes through
+  `ConfigFile::save`: it checks that the file did not change since it was
+  read, holds the lock, and replaces the file atomically. When another writer
+  changed the file, it reads it again and adds the peer to the new contents;
+  when another writer holds the lock, it waits 20 ms. It gives up after five
+  tries and the pairing fails as `SaveFailed`.
+- **It only adds.** A new key gets an entry with a unique name and no screen
+  edge; the user places the computer in the GUI. A key already saved keeps its
+  entry and name and gains the typed address, if any. Nothing is removed or
+  renamed.
+- **The GUI must read the file again after `Paired`.** A `ConfigFile` it read
+  before the pairing is now stale, so its next save reports a conflict, as it
+  would after a hand edit.
+
+Pairing runs on an endpoint of its own (port 42425, mDNS service
+`_openlogi-pair._udp`) only while the GUI's pairing window keeps it open. It
+trusts no key, so it carries nothing but the ceremony; the Flow runtime's
+endpoint keeps trusting only the pinned keys.
+
+Verified by loopback tests in which two agent pairing endpoints pair through
+real QUIC and save each other in their own config files, and by store tests
+that merge into an existing file. No pairing between two real computers has
+been run yet.
+
+## 2026-11: Flow is set up in its own window, opened from the device list
+
+Flow is configured in a standalone window, as Settings and Add Device are. A
+Flow button in the main window's header, between the view switcher and
+Settings, opens it or focuses it. The button's dot repeats the window's
+status: green when at least one peer can be reached, amber when something
+blocks switching, none when Flow is off or nothing is paired. Its tooltip
+and accessible label say the same in words.
+
+The window puts the arrangement first: this computer in the centre, each peer
+on the edge `[flow.layout]` maps to it, moved by dragging or with the arrow
+keys. Under it, one sentence says which edge reaches which peer and what keeps
+the others from working. An inspector edits the selected peer: link state,
+edge, and each device's Easy-Switch channel on it. The window edits only this
+computer's edges; the way back is set on the peer.
+
+- **Not a Settings page** (as in #1882). Position becomes a "right of this
+  computer" select with no picture of the arrangement, and Flow's status
+  stays out of sight. Flow is an arrangement users come back to when a
+  machine moves or goes offline, not a preference they set once.
+- **Not a tab in the main window.** A Devices | Flow tab squeezes the canvas
+  into the device list's column and truncates names, and the home page stops
+  being the device list. A Flow tab per device (as in #1035) repeats one
+  per-computer arrangement on every device.
+
+The cost is a third top-level window. The header button is what makes it
+discoverable.
+
 ## 2026-10: Backlight writes invalidate other clients' device readings
 
 A successful CLI backlight write could leave the already-open GUI showing the
@@ -223,9 +355,10 @@ creates one at arming and sends shortcut keys through it.
 - **A boot keyboard without outputs.** The descriptor has the modifier bitmap,
   a reserved byte and six key slots: an eight-byte input report without a
   report ID. It declares no LED report, because a device without a dispatch
-  queue receives no output reports. The properties set only the descriptor
-  and `Product`. Without a vendor ID, `openlogi-hid`'s Logitech filter never
-  opens the device.
+  queue receives no output reports. The properties set the descriptor,
+  `Product`, and since 2026-11 a vendor and product ID (see "The virtual HID
+  keyboard reports Apple's vendor ID"). The vendor ID is not Logitech's, so
+  `openlogi-hid`'s Logitech filter never opens the device.
 - **A key is released on the path that pressed it.** A key without a HID usage,
   a press beyond six keys, and an up edge whose down edge the device did not
   carry all go out as `CGEvent`s. A tap reports its release before it returns,
@@ -312,10 +445,24 @@ window that heard the pointer drew a ring of its own.
   When the windows are stacked on one display, the last to hear the pointer
   is the one on top, the only one a click can reach. A window that loses the
   ring also drops its hovered slot.
+- **GNOME needs the companion extension for ring shortcuts.** On GNOME the
+  fallback ring is an ordinary window, so Mutter gives it keyboard focus when
+  it maps ([#1826](https://github.com/AprilNEA/OpenLogi/issues/1826)). The
+  ring itself needs only the pointer, but a slot shortcut (Copy, Paste, Back,
+  ...) goes to the focused window. Without help those shortcuts reach the ring
+  instead of the application. The
+  [`openlogi-frontmost@openlogi.dev`](../../crates/openlogi-hook/gnome-shell-extension/README.md)
+  extension hands keyboard focus back to the window that was focused before
+  the ring. `MetaWindow.focus()` does not raise, so the ring stays on top and
+  keeps pointer input. The same extension publishes focused-window WM_CLASS for
+  per-app profiles and skips GNOME's opening animation for ring windows
+  ([#1210](https://github.com/AprilNEA/OpenLogi/issues/1210)). Install it from
+  the extension README; with the extension disabled, GNOME ring shortcuts and
+  per-app switching on native Wayland apps do not work.
 
 Verified with unit tests and a GPUI test that opens two ring windows for one
-ring. Nobody has run the Wayland paths on screen yet. CI builds and tests
-them on Linux.
+ring. Node.js regression tests cover the extension's focus hand-back. Nobody
+has run the Wayland paths on screen yet. CI builds and tests them on Linux.
 
 ## 2026-10: The lock-key indicator follows Logi Options+ 2.8, without Fn Lock
 

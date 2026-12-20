@@ -12,8 +12,13 @@ struct Diagnostics {
     cases: Vec<String>,
     // Feature ID, version, type bits; control ID, task ID, capability bits.
     features: Vec<(u16, u8, u8)>,
-    controls: Vec<(u16, u16, u16)>,
-    raw_battery: String,
+    // The reviewed control table, or `null` for a device without `0x1b04`,
+    // the same absent split as `raw_battery`.
+    controls: Option<Vec<(u16, u16, u16)>>,
+    // The reviewed battery diagnostic, or `null` for a battery-free device
+    // whose only observation is that the battery feature is absent — the
+    // same unsupported/absent split the profile settings already model.
+    raw_battery: Option<String>,
 }
 
 #[tokio::test]
@@ -61,20 +66,34 @@ async fn contributed_corpus_replays_every_declared_operation() {
                     expected.features,
                     "{specimen}/{case}"
                 ),
-                SemanticObservation::ReprogrammableControls(result) => assert_eq!(
-                    result
-                        .expect("control table")
-                        .iter()
-                        .map(|entry| (entry.cid, entry.task_id, entry.flags.bits()))
-                        .collect::<Vec<_>>(),
-                    expected.controls,
-                    "{specimen}/{case}"
-                ),
-                SemanticObservation::RawBattery(result) => assert_eq!(
-                    result.expect("battery diagnostic"),
-                    expected.raw_battery,
-                    "{specimen}/{case}"
-                ),
+                SemanticObservation::ReprogrammableControls(result) => {
+                    match expected.controls.as_deref() {
+                        Some(expected) => assert_eq!(
+                            result
+                                .expect("control table")
+                                .iter()
+                                .map(|entry| (entry.cid, entry.task_id, entry.flags.bits()))
+                                .collect::<Vec<_>>(),
+                            expected,
+                            "{specimen}/{case}"
+                        ),
+                        None => assert!(
+                            matches!(result, Err(WriteError::FeatureUnsupported { .. })),
+                            "{specimen}/{case}: expected an absent control table, got {result:?}"
+                        ),
+                    }
+                }
+                SemanticObservation::RawBattery(result) => match expected.raw_battery.as_deref() {
+                    Some(expected) => assert_eq!(
+                        result.expect("battery diagnostic"),
+                        expected,
+                        "{specimen}/{case}"
+                    ),
+                    None => assert!(
+                        matches!(result, Err(WriteError::FeatureUnsupported { .. })),
+                        "{specimen}/{case}: expected an absent battery feature, got {result:?}"
+                    ),
+                },
                 SemanticObservation::DpiInfo(result) => {
                     assert_setting(&settings.dpi, result, specimen, case);
                 }
