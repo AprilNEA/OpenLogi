@@ -554,7 +554,7 @@ async fn probe_capture<A: ArmedCapture>(
     let current = || device_io.allows_io() && context.registry.is_current(context.shared);
     let status = match wheel.get_thumbwheel_status().await {
         Ok(status) => status,
-        Err(error) => return probe_outcome::<()>(Err(error)),
+        Err(error) => return probe_error(&error),
     };
     let wheel_reset = status.reporting_mode == ThumbwheelReportingMode::Native;
     if current() {
@@ -594,17 +594,16 @@ async fn ping_outcome(shared: &SharedChannel) -> PingOutcome {
     }
 }
 
-/// Both status reads and root pings need only one response deadline.
-fn probe_outcome<T>(result: Result<T, v20::Hidpp20Error>) -> PingOutcome {
-    match result {
-        Err(v20::Hidpp20Error::Channel(
+/// A failed status read counts the same way as a failed root ping.
+fn probe_error(error: &v20::Hidpp20Error) -> PingOutcome {
+    match error {
+        v20::Hidpp20Error::Channel(
             hidpp::channel::ChannelError::Timeout | hidpp::channel::ChannelError::NoResponse,
-        )) => PingOutcome::AllSilent,
-        // A pong, feature error, or unsupported response all prove that this
-        // channel still receives device replies.
-        Ok(_) | Err(v20::Hidpp20Error::Feature(_) | v20::Hidpp20Error::UnsupportedResponse) => {
+        ) => PingOutcome::AllSilent,
+        // A feature error or unsupported response still proves delivery.
+        v20::Hidpp20Error::Feature(_) | v20::Hidpp20Error::UnsupportedResponse => {
             PingOutcome::Delivered
         }
-        Err(_) => PingOutcome::ChannelFailed,
+        _ => PingOutcome::ChannelFailed,
     }
 }
