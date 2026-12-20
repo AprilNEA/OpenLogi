@@ -276,7 +276,7 @@ pub(super) async fn arm_controls(
     let slot = shared.device_index();
     let mut armed = ArmedControls::default();
     if spec.capture_thumbwheel {
-        armed.repair_target = RepairTarget::identify(shared).await;
+        armed.repair_target = RepairTarget::identify(shared).await?;
     }
     if let Err(error) = arm_controls_into(&device, chan, slot, spec, &mut armed).await {
         let pending = armed.into_pending(shared);

@@ -566,19 +566,20 @@ pub(super) enum RepairTarget {
 }
 
 impl RepairTarget {
-    /// An unknown receiver identity cannot authorize a repair.
-    pub(super) async fn identify(shared: &SharedChannel) -> Option<Self> {
+    /// Only a successful lookup can establish that a receiver has no usable ID.
+    /// A failed lookup at startup must let the supervisor retry before diversion.
+    pub(super) async fn identify(shared: &SharedChannel) -> Result<Option<Self>, CaptureError> {
         match shared.route() {
-            DeviceRoute::Direct { .. } => Some(Self::Direct),
+            DeviceRoute::Direct { .. } => Ok(Some(Self::Direct)),
             DeviceRoute::Bolt { .. } | DeviceRoute::Unifying { .. } => {
-                crate::get_unit_id_on(shared, crate::HidppOperation::ResolveFeature)
+                let unit = crate::get_unit_id_on(shared, crate::HidppOperation::ResolveFeature)
                     .await
-                    .ok()
-                    .flatten()
-                    .filter(|id| *id != [0; 4])
-                    .map(Self::Receiver)
+                    .map_err(|error| {
+                        CaptureError::Hidpp(format!("reading receiver unit ID: {error}"))
+                    })?;
+                Ok(unit.filter(|id| *id != [0; 4]).map(Self::Receiver))
             }
-            DeviceRoute::RawHid { .. } => None,
+            DeviceRoute::RawHid { .. } => Ok(None),
         }
     }
 }
@@ -599,7 +600,9 @@ impl RepairGuard<'_> {
     // Recheck publication after each identity read.
     async fn can_write(&self) -> bool {
         self.current()
-            && RepairTarget::identify(self.shared).await == Some(self.target)
+            && RepairTarget::identify(self.shared)
+                .await
+                .is_ok_and(|found| found == Some(self.target))
             && self.current()
     }
 }
