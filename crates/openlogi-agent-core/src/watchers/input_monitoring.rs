@@ -48,23 +48,34 @@ impl InputMonitoring {
     }
 }
 
-/// Classifies samples, remembering what earlier ones learned.
-#[derive(Debug, Default)]
-struct Sampler {
-    probes: Probes,
-    /// A fresh process denied a grant this process still reads as held: the
-    /// user revoked it after this process asked. This process's own answer is
-    /// not trusted again; only a relaunch makes it current.
-    own_answer_stale: bool,
+/// Where the watcher stands with this process's own reading of the grant —
+/// the one transition in it is [`Sampler::sample`]'s.
+#[derive(Debug)]
+enum Sampler {
+    /// This process's reading is current. `last` is the latest fresh-process
+    /// answer, if one was asked for.
+    Trusted { last: Option<Probe> },
+    /// A fresh process, in `last`, denied a grant this process still read as
+    /// held: the user revoked it after this process asked. This process's
+    /// reading is never trusted again; only a relaunched agent, with a new
+    /// sampler, trusts its own.
+    Stale { last: Probe },
+}
+
+impl Default for Sampler {
+    fn default() -> Self {
+        Self::Trusted { last: None }
+    }
 }
 
 impl Sampler {
     /// Classify one sample. `fresh` costs a process launch, so it runs only
     /// where its answer can change the result: on every sample while this
-    /// process lacks the grant (heartbeats rate-limited by [`Probes`]), and on
-    /// a privacy notification while it holds one — a revoke posts one, and
-    /// probing a held grant on every heartbeat would launch a process each
-    /// minute for as long as the agent runs.
+    /// process lacks the grant or its reading is stale (heartbeats
+    /// rate-limited by [`Probe::after`]), and on a privacy notification while
+    /// it holds one — a revoke posts one, and probing a held grant on every
+    /// heartbeat would launch a process each minute for as long as the agent
+    /// runs.
     fn sample(
         &mut self,
         cause: Cause,
@@ -72,49 +83,73 @@ impl Sampler {
         held_here: bool,
         fresh: impl FnOnce() -> Option<bool>,
     ) -> InputMonitoring {
-        if held_here && !self.own_answer_stale {
-            // An unanswered probe keeps the grant: only a definite "missing"
-            // overrides what this process reads.
-            if cause != Cause::Notification || self.probes.answer(cause, now, fresh) != Some(false)
-            {
-                return InputMonitoring::Held;
+        let (next, state) = match *self {
+            Self::Trusted { last } if held_here => {
+                if cause != Cause::Notification {
+                    return InputMonitoring::Held;
+                }
+                let probe = Probe::after(last, cause, now, fresh);
+                // An unanswered probe keeps the grant: only a definite
+                // "missing" overrides what this process reads.
+                if probe.answer == Some(false) {
+                    (Self::Stale { last: probe }, InputMonitoring::Missing)
+                } else {
+                    (Self::Trusted { last: Some(probe) }, InputMonitoring::Held)
+                }
             }
-            self.own_answer_stale = true;
-            return InputMonitoring::Missing;
-        }
-        match self.probes.answer(cause, now, fresh) {
-            Some(true) => InputMonitoring::NeedsRelaunch,
-            Some(false) | None => InputMonitoring::Missing,
-        }
+            Self::Trusted { last } => {
+                let probe = Probe::after(last, cause, now, fresh);
+                (Self::Trusted { last: Some(probe) }, probe.without_grant())
+            }
+            Self::Stale { last } => {
+                let probe = Probe::after(Some(last), cause, now, fresh);
+                (Self::Stale { last: probe }, probe.without_grant())
+            }
+        };
+        *self = next;
+        state
     }
 }
 
-/// When the watcher last asked a fresh process, and what it answered.
-#[derive(Debug, Default)]
-struct Probes {
-    last: Option<(Instant, Option<bool>)>,
+/// One fresh-process answer, and when it came.
+#[derive(Clone, Copy, Debug)]
+struct Probe {
+    at: Instant,
+    answer: Option<bool>,
 }
 
-impl Probes {
-    /// The fresh process's answer for a sample with `cause` at `now`. It asks
-    /// anew, except that a heartbeat within [`PROBE_HEARTBEAT`] of the last
-    /// answer reuses that answer: repeating it keeps the reported state from
-    /// flapping between probes.
-    fn answer(
-        &mut self,
+impl Probe {
+    /// The fresh process's answer for a sample with `cause` at `now`, after
+    /// `last`. It asks anew, except that a heartbeat within
+    /// [`PROBE_HEARTBEAT`] of `last` reuses it: repeating it keeps the
+    /// reported state from flapping between probes.
+    fn after(
+        last: Option<Self>,
         cause: Cause,
         now: Instant,
         ask: impl FnOnce() -> Option<bool>,
-    ) -> Option<bool> {
-        if let Some((at, answer)) = self.last
-            && cause == Cause::Heartbeat
-            && now.saturating_duration_since(at) < PROBE_HEARTBEAT
-        {
-            return answer;
+    ) -> Self {
+        match last {
+            Some(last)
+                if cause == Cause::Heartbeat
+                    && now.saturating_duration_since(last.at) < PROBE_HEARTBEAT =>
+            {
+                last
+            }
+            _ => Self {
+                at: now,
+                answer: ask(),
+            },
         }
-        let answer = ask();
-        self.last = Some((now, answer));
-        answer
+    }
+
+    /// The state for this answer when this process cannot use a grant of its
+    /// own: a grant a fresh process holds needs a relaunch.
+    fn without_grant(self) -> InputMonitoring {
+        match self.answer {
+            Some(true) => InputMonitoring::NeedsRelaunch,
+            Some(false) | None => InputMonitoring::Missing,
+        }
     }
 }
 
@@ -156,7 +191,7 @@ mod tests {
     use std::cell::Cell;
     use std::time::{Duration, Instant};
 
-    use super::{Cause, InputMonitoring, PROBE_HEARTBEAT, Probes, Sampler};
+    use super::{Cause, InputMonitoring, PROBE_HEARTBEAT, Probe, Sampler};
 
     #[test]
     fn a_sample_asks_a_fresh_process_only_without_the_grant() {
@@ -212,12 +247,23 @@ mod tests {
             )),
             InputMonitoring::Missing
         );
+        // An unanswered probe, or a later heartbeat that asks again, cannot
+        // make this process's reading current again either...
+        assert_eq!(
+            sampler.sample(Cause::Notification, now, true, || None),
+            InputMonitoring::Missing
+        );
+        assert_eq!(
+            sampler.sample(Cause::Heartbeat, now + PROBE_HEARTBEAT, true, || None),
+            InputMonitoring::Missing
+        );
         // ...and a re-grant needs a relaunch to take effect, like any grant
         // made after this process asked.
         assert_eq!(
             sampler.sample(Cause::Notification, now, true, || Some(true)),
             InputMonitoring::NeedsRelaunch
         );
+        assert!(matches!(sampler, Sampler::Stale { .. }));
     }
 
     #[test]
@@ -231,12 +277,14 @@ mod tests {
     fn a_heartbeat_reuses_a_recent_answer_and_anything_else_asks() {
         let start = Instant::now();
         let asked = Cell::new(0);
-        let mut probes = Probes::default();
+        let mut last = None;
         let mut answer = |cause, after: Duration, reply: Option<bool>| {
-            probes.answer(cause, start + after, || {
+            let probe = Probe::after(last, cause, start + after, || {
                 asked.set(asked.get() + 1);
                 reply
-            })
+            });
+            last = Some(probe);
+            probe.answer
         };
 
         // A first heartbeat has nothing to reuse.
