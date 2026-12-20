@@ -94,6 +94,8 @@ pub(super) struct ReportingChanges {
     /// subscription has closed.
     changes: Option<ReportingChangeStream>,
     budget: RedivertBudget,
+    // The wheel may recover before every control has answered.
+    verification_pending: bool,
 }
 
 impl ReportingChanges {
@@ -101,6 +103,7 @@ impl ReportingChanges {
         Self {
             changes,
             budget: RedivertBudget::default(),
+            verification_pending: false,
         }
     }
 
@@ -120,17 +123,26 @@ impl ReportingChanges {
 
     /// A wheel reset can also clear the button diversions. Check each one
     /// before writing so that intact controls and new remaps survive.
-    pub(super) async fn verify_controls<A: ArmedCapture>(
+    pub(super) async fn verify_after_reset<A: ArmedCapture>(
         &mut self,
         armed: &A,
+        wheel_reset: bool,
         current: impl Fn() -> bool,
     ) {
+        if !wheel_reset && !self.verification_pending {
+            return;
+        }
+        self.verification_pending = false;
         if let Some((controls, reporting)) = armed.armed_reporting() {
             for &owned in reporting {
                 if !current() {
+                    self.verification_pending = true;
                     break;
                 }
-                verify_control(controls, owned, &mut self.budget, &current).await;
+                if !verify_control(controls, owned, &mut self.budget, &current, A::NAME, None).await
+                {
+                    self.verification_pending = true;
+                }
             }
         }
     }
@@ -172,49 +184,69 @@ async fn redivert_after<A: ArmedCapture>(
         ?echo,
         "checking a control changed by another client"
     );
-    verify_control(controls, owned, budget, || true).await;
+    verify_control(controls, owned, budget, || true, A::NAME, Some(echo)).await;
 }
 
+/// Return true if reporting was intact or the device accepted the repair.
 async fn verify_control(
     controls: &ReprogControlsV4,
     owned: ArmedReporting,
     budget: &mut RedivertBudget,
     can_write: impl Fn() -> bool,
-) {
+    capture: &'static str,
+    echo: Option<CidReportingChangeEcho>,
+) -> bool {
     let cid = owned.cid;
     // Read the full state. A change notification contains only the fields written.
     let current = match controls.get_cid_reporting(cid).await {
         Ok(current) => current,
         Err(error) => {
-            warn!(cid = format_args!("{cid:#06x}"), %error, "cannot verify captured control");
-            return;
+            warn!(capture, cid = format_args!("{cid:#06x}"), %error, "cannot verify captured control");
+            return false;
         }
     };
     let Some(change) = owned.redivert_change(current) else {
-        debug!(cid = format_args!("{cid:#06x}"), "control remains diverted");
-        return;
+        debug!(
+            capture,
+            cid = format_args!("{cid:#06x}"),
+            "control remains diverted"
+        );
+        return true;
     };
     if !can_write() {
-        return;
+        return false;
     }
     match budget.take(cid, Instant::now()) {
         Redivert::Allowed => {}
         Redivert::Exhausted => {
             warn!(
+                capture,
                 cid = format_args!("{cid:#06x}"),
                 "control repeatedly lost diversion, leaving it native for now"
             );
-            return;
+            return false;
         }
-        Redivert::StillExhausted => return,
+        Redivert::StillExhausted => return false,
     }
-    info!(
-        cid = format_args!("{cid:#06x}"),
-        "restoring a lost control diversion"
-    );
+    if let Some(echo) = echo {
+        info!(
+            capture,
+            cid = format_args!("{cid:#06x}"),
+            ?echo,
+            "another client undid a captured control's diversion, restoring it"
+        );
+    } else {
+        info!(
+            capture,
+            cid = format_args!("{cid:#06x}"),
+            "restoring a lost control diversion"
+        );
+    }
     if let Err(error) = controls.set_cid_reporting_full(cid, change).await {
-        warn!(cid = format_args!("{cid:#06x}"), %error, "failed to restore control diversion");
+        warn!(capture, cid = format_args!("{cid:#06x}"), %error, "failed to restore control diversion");
+        return false;
     }
+    true
 }
 
 #[cfg(test)]

@@ -575,16 +575,19 @@ async fn probe_capture<A: ArmedCapture>(
         Err(_) if current() => return ping_outcome(context.root).await,
         Err(_) => return PingOutcome::AllSilent,
     };
-    if status.mode == ReportingMode::Native && current() {
+    let wheel_reset = status.mode == ReportingMode::Native;
+    if current() {
+        changes
+            .verify_after_reset(&*context.armed, wheel_reset, current)
+            .await;
+    }
+    if wheel_reset && current() {
         warn!(
             index = context.device_index,
-            "thumb wheel reverted to native reporting, checking captured controls"
+            "thumb wheel reverted to native reporting, restoring capture"
         );
         context.armed.reset_thumbwheel_state();
-        changes.verify_controls(&*context.armed, current).await;
-        if current()
-            && let Err(error) = wheel.divert(direction).await
-        {
+        if let Err(error) = wheel.divert(direction).await {
             warn!(
                 ?error,
                 "thumb wheel repair failed, will check again on idle"
