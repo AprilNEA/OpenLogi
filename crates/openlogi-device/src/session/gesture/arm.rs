@@ -110,7 +110,7 @@ impl ArmedThumb {
     /// Divert the wheel's reports to HID++, when arming and again after a wake.
     async fn divert(&self) -> Result<(), Hidpp20Error> {
         match self {
-            Self::Thumbwheel(thumb) => thumb.wheel.divert(thumb.direction()).await,
+            Self::Thumbwheel(thumb) => thumb.divert().await,
             Self::Gesture46(gesture) => gesture
                 .feature
                 .set_thumbwheel_diverted(true)
@@ -120,7 +120,7 @@ impl ArmedThumb {
     }
 }
 
-pub(super) struct ArmedThumbwheel {
+pub(in crate::session) struct ArmedThumbwheel {
     pub(super) wheel: Thumbwheel,
     /// Read before diverting: a wheel whose info cannot be read stays native.
     info: ThumbwheelInfo,
@@ -132,7 +132,15 @@ impl ArmedThumbwheel {
         self.info.resolution
     }
 
-    pub(super) fn direction(&self) -> WheelDirection {
+    pub(in crate::session) async fn is_native(&self) -> Result<bool, Hidpp20Error> {
+        Ok(self.wheel.get_status().await?.mode == ReportingMode::Native)
+    }
+
+    pub(in crate::session) async fn divert(&self) -> Result<(), Hidpp20Error> {
+        self.wheel.divert(self.direction()).await
+    }
+
+    fn direction(&self) -> WheelDirection {
         if self.info.positive_is_forward() {
             WheelDirection::Default
         } else {

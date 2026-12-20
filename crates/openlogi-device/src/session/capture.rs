@@ -38,9 +38,8 @@ use super::capture_restore::{
     CaptureStop, PendingCaptureRestore, drop_listener_after, restore_after_stop,
     stop_for_current_publication, stop_for_dead_channel, wait_for_channel_change,
 };
-use super::gesture::CapturedInput;
+use super::gesture::{ArmedThumbwheel, CapturedInput};
 use crate::reprog_controls::{CidReportingChangeEcho, ReprogControlsV4};
-use crate::thumbwheel::{ReportingMode, Thumbwheel, WheelDirection};
 use crate::{ChannelRegistry, DeviceIoGate, DeviceRoute, SharedChannel};
 
 /// How long a reconnected device gets before its diversions are re-issued.
@@ -162,8 +161,8 @@ pub(super) trait ArmedCapture {
         |_bytes| {}
     }
 
-    /// The captured 0x2150 wheel and the direction selected at arming.
-    fn captured_thumbwheel(&self) -> Option<(&Thumbwheel, WheelDirection)> {
+    /// The captured `0x2150` wheel, if any.
+    fn captured_thumbwheel(&self) -> Option<&ArmedThumbwheel> {
         None
     }
 
@@ -566,18 +565,17 @@ async fn probe_capture<A: ArmedCapture>(
     changes: &mut ReportingChanges,
     device_io: &DeviceIoGate,
 ) -> PingOutcome {
-    let Some((wheel, direction)) = context.armed.captured_thumbwheel() else {
+    let Some(wheel) = context.armed.captured_thumbwheel() else {
         return match context.root.ping(0x5a).await {
             Ok(_) => PingOutcome::Delivered,
             Err(error) => probe_error(&error),
         };
     };
     let current = || device_io.allows_io() && context.registry.is_current(context.shared);
-    let status = match wheel.get_status().await {
-        Ok(status) => status,
+    let wheel_reset = match wheel.is_native().await {
+        Ok(native) => native,
         Err(error) => return probe_error(&error),
     };
-    let wheel_reset = status.mode == ReportingMode::Native;
     if current() {
         changes
             .verify_after_reset(&*context.armed, wheel_reset, current)
@@ -589,7 +587,7 @@ async fn probe_capture<A: ArmedCapture>(
             "thumb wheel reverted to native reporting, restoring capture"
         );
         context.armed.reset_thumbwheel_state();
-        if let Err(error) = wheel.divert(direction).await {
+        if let Err(error) = wheel.divert().await {
             warn!(
                 ?error,
                 "thumb wheel repair failed, will check again on idle"

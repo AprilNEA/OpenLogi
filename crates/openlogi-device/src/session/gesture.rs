@@ -43,8 +43,9 @@ use crate::channel::route::DeviceRoute;
 pub use super::capture::CaptureHost;
 use super::capture::{ArmedCapture, Liveness, ReportingChangeStream, run_capture};
 use accum::CaptureAccum;
+pub(super) use arm::ArmedThumbwheel;
 pub(crate) use arm::enumerate_controls;
-use arm::{ArmedControls, ArmedThumb, ArmedThumbwheel, arm_controls};
+use arm::{ArmedControls, ArmedThumb, arm_controls};
 pub use main_wheel::MainWheelDivert;
 pub(crate) use spy::HostRestore;
 use spy::{ArmedOnboard, SpyEdges};
@@ -404,9 +405,8 @@ impl ArmedCapture for GestureCapture {
         }
     }
 
-    fn captured_thumbwheel(&self) -> Option<(&thumbwheel::Thumbwheel, thumbwheel::WheelDirection)> {
-        let thumb = self.armed.thumb.as_ref()?.as_thumbwheel()?;
-        Some((&thumb.wheel, thumb.direction()))
+    fn captured_thumbwheel(&self) -> Option<&ArmedThumbwheel> {
+        self.armed.thumb.as_ref()?.as_thumbwheel()
     }
 
     fn reset_input_state(&self) {
