@@ -168,6 +168,8 @@ async fn written_until(
 /// A running gesture capture session over `raw`: the gesture button diverted
 /// with raw XY, then the middle button diverted plainly.
 struct Session {
+    incoming: mpsc::UnboundedSender<Vec<u8>>,
+    inputs: mpsc::UnboundedReceiver<CapturedInput>,
     shutdown: oneshot::Sender<CaptureSessionStop>,
     task: tokio::task::JoinHandle<Result<CaptureSessionOutcome, CaptureSessionFailure>>,
 }
@@ -186,18 +188,23 @@ impl Session {
         route: DeviceRoute,
         registry: ChannelRegistry,
     ) -> Self {
+        let incoming = raw.incoming_sender();
         registry.replace_node(
             NodeId::from("mouse-node".to_owned()),
             [route.clone()],
             scripted_channel(raw).await,
         );
-        Self::on_published_route(route, registry)
+        Self::start_published(registry, route, incoming)
     }
 
-    fn on_published_route(route: DeviceRoute, registry: ChannelRegistry) -> Self {
+    fn start_published(
+        registry: ChannelRegistry,
+        route: DeviceRoute,
+        incoming: mpsc::UnboundedSender<Vec<u8>>,
+    ) -> Self {
+        let (sink, inputs) = mpsc::unbounded_channel();
         let (shutdown, shutdown_rx) = oneshot::channel();
         let task = tokio::spawn(async move {
-            let (sink, _inputs) = mpsc::unbounded_channel();
             let (_signal, device_io) = device_io_channel();
             let spec = CaptureSpec {
                 capture_thumbwheel: true,
@@ -214,7 +221,12 @@ impl Session {
             };
             run_capture_session(route, spec, host).await
         });
-        Self { shutdown, task }
+        Self {
+            incoming,
+            inputs,
+            shutdown,
+            task,
+        }
     }
 
     /// Stop the session and require that it handed every control back.
@@ -405,7 +417,7 @@ async fn bolt_wake_cannot_leave_a_partly_armed_session_running() {
         receiver_uid: "receiver".to_owned(),
         slot: 2,
     };
-    let successor = Session::on_published_route(route, registry);
+    let successor = Session::start_published(registry, route, session.incoming);
     written_until(&handle, "both successor diversions", |reports| {
         [GESTURE_CID, MIDDLE_CID].into_iter().all(|cid| {
             requests(reports, 3, cid)
@@ -481,6 +493,38 @@ async fn idle_probe_does_not_infer_a_reset_from_an_unknown_mode() {
     .await;
 
     assert_eq!(*wheel.lock().unwrap(), 0xff);
+    session.stop().await;
+}
+
+#[tokio::test]
+async fn wheel_repair_preserves_the_release_of_a_held_button() {
+    let (mut session, handle, _, wheel) = create_test_context().await;
+    while let Ok(input) = session.inputs.try_recv() {
+        assert!(matches!(input, CapturedInput::ButtonDiverted(_)));
+    }
+    let mut report = vec![0; 20];
+    report[..4].copy_from_slice(&[0x11, 0xff, REPROG_INDEX, 0]);
+    report[4..6].copy_from_slice(&MIDDLE_CID.to_be_bytes());
+    session.incoming.send(report.clone()).unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), session.inputs.recv())
+            .await
+            .unwrap(),
+        Some(CapturedInput::ButtonDown(ButtonId::MiddleClick))
+    );
+
+    *wheel.lock().unwrap() = 0;
+    advance_to_probe().await;
+    written_until(&handle, "wheel repair", |_| *wheel.lock().unwrap() == 1).await;
+    report[4..6].fill(0);
+    session.incoming.send(report).unwrap();
+
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), session.inputs.recv())
+            .await
+            .expect("the held button must still release"),
+        Some(CapturedInput::ButtonUp(ButtonId::MiddleClick))
+    );
     session.stop().await;
 }
 
