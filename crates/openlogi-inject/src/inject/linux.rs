@@ -268,12 +268,86 @@ fn hyprland_session_from_signature(signature: Option<&str>) -> bool {
 const HELPER_PREFIXES: [&str; 2] = ["/usr/bin", "/usr/local/bin"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HyprlandDispatchSyntax {
+    Hyprlang,
+    Lua,
+}
+
+impl HyprlandDispatchSyntax {
+    const fn alternate(self) -> Self {
+        match self {
+            Self::Hyprlang => Self::Lua,
+            Self::Lua => Self::Hyprlang,
+        }
+    }
+}
+
+struct DispatchSyntaxPreference(AtomicBool);
+
+impl DispatchSyntaxPreference {
+    const fn new() -> Self {
+        Self(AtomicBool::new(false))
+    }
+
+    fn get(&self) -> HyprlandDispatchSyntax {
+        if self.0.load(Ordering::Acquire) {
+            HyprlandDispatchSyntax::Lua
+        } else {
+            HyprlandDispatchSyntax::Hyprlang
+        }
+    }
+
+    fn set(&self, syntax: HyprlandDispatchSyntax) {
+        self.0
+            .store(syntax == HyprlandDispatchSyntax::Lua, Ordering::Release);
+    }
+}
+
+static HYPRLAND_DISPATCH_SYNTAX: DispatchSyntaxPreference = DispatchSyntaxPreference::new();
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HelperCommand {
+    Fixed(&'static [&'static str]),
+    HyprlandDispatch {
+        hyprlang: &'static [&'static str],
+        lua: &'static [&'static str],
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HelperAttempt {
+    args: &'static [&'static str],
+    retry_args: Option<&'static [&'static str]>,
+    remember_on_retry: Option<HyprlandDispatchSyntax>,
+}
+
+impl HelperCommand {
+    const fn plan(self, syntax: HyprlandDispatchSyntax) -> HelperAttempt {
+        match self {
+            Self::Fixed(args) => HelperAttempt {
+                args,
+                retry_args: None,
+                remember_on_retry: None,
+            },
+            Self::HyprlandDispatch { hyprlang, lua } => {
+                let (args, retry_args) = match syntax {
+                    HyprlandDispatchSyntax::Hyprlang => (hyprlang, lua),
+                    HyprlandDispatchSyntax::Lua => (lua, hyprlang),
+                };
+                HelperAttempt {
+                    args,
+                    retry_args: Some(retry_args),
+                    remember_on_retry: Some(syntax.alternate()),
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct HelperSpec {
     program: &'static str,
-    args: &'static [&'static str],
-    /// Arguments to run the same program with once more when `args` exits
-    /// unsuccessfully, before the keyboard fallback.
-    retry_args: Option<&'static [&'static str]>,
+    command: HelperCommand,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -287,8 +361,7 @@ fn hyprland_helper(native: NativeAction) -> Option<(HelperSpec, ChordSpec)> {
         NativeAction::LaunchpadShow => Some((
             HelperSpec {
                 program: "omarchy-menu",
-                args: &["toggle"],
-                retry_args: None,
+                command: HelperCommand::Fixed(&["toggle"]),
             },
             ChordSpec {
                 modifiers: &[KeyCode::KEY_LEFTMETA],
@@ -298,10 +371,12 @@ fn hyprland_helper(native: NativeAction) -> Option<(HelperSpec, ChordSpec)> {
         NativeAction::NextDesktop => Some((
             HelperSpec {
                 program: "hyprctl",
-                args: &["dispatch", "workspace", "e+1"],
-                // A Lua config evaluates `dispatch`'s argument as Lua, so the
-                // hyprlang form above fails there.
-                retry_args: Some(&["dispatch", r#"hl.dsp.focus({ workspace = "e+1" })"#]),
+                command: HelperCommand::HyprlandDispatch {
+                    hyprlang: &["dispatch", "workspace", "e+1"],
+                    // A Lua config evaluates `dispatch`'s argument as Lua, so the
+                    // hyprlang form above fails there.
+                    lua: &["dispatch", r#"hl.dsp.focus({ workspace = "e+1" })"#],
+                },
             },
             ChordSpec {
                 modifiers: &[KeyCode::KEY_LEFTMETA],
@@ -311,10 +386,12 @@ fn hyprland_helper(native: NativeAction) -> Option<(HelperSpec, ChordSpec)> {
         NativeAction::PreviousDesktop => Some((
             HelperSpec {
                 program: "hyprctl",
-                args: &["dispatch", "workspace", "e-1"],
-                // A Lua config evaluates `dispatch`'s argument as Lua, so the
-                // hyprlang form above fails there.
-                retry_args: Some(&["dispatch", r#"hl.dsp.focus({ workspace = "e-1" })"#]),
+                command: HelperCommand::HyprlandDispatch {
+                    hyprlang: &["dispatch", "workspace", "e-1"],
+                    // A Lua config evaluates `dispatch`'s argument as Lua, so the
+                    // hyprlang form above fails there.
+                    lua: &["dispatch", r#"hl.dsp.focus({ workspace = "e-1" })"#],
+                },
             },
             ChordSpec {
                 modifiers: &[KeyCode::KEY_LEFTMETA, KeyCode::KEY_LEFTSHIFT],
@@ -328,8 +405,7 @@ fn hyprland_helper(native: NativeAction) -> Option<(HelperSpec, ChordSpec)> {
 fn hyprland_lock_helper() -> HelperSpec {
     HelperSpec {
         program: "omarchy-system-lock",
-        args: &[],
-        retry_args: None,
+        command: HelperCommand::Fixed(&[]),
     }
 }
 
@@ -354,6 +430,14 @@ fn run_helper_or_chord(helper: HelperSpec, fallback: ChordSpec) {
     press_key(fallback.modifiers, fallback.key);
 }
 
+struct InFlightGuard;
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        HELPER_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
+
 /// Spawn one allowlisted absolute helper. Never searches `PATH` and never
 /// shells out through `/bin/sh -c` (that path is only for user
 /// `RunShellCommand`). A concurrent request uses its keyboard fallback instead
@@ -374,18 +458,26 @@ fn run_fixed_argv(helper: HelperSpec, fallback: ChordSpec) -> bool {
         );
         return false;
     }
-    match Command::new(&path).args(helper.args).spawn() {
+    let guard = InFlightGuard;
+    let attempt = helper.command.plan(HYPRLAND_DISPATCH_SYNTAX.get());
+    match Command::new(&path).args(attempt.args).spawn() {
         Ok(child) => {
             std::thread::spawn(move || {
-                if !wait_with_retry(child, &path, helper.retry_args) {
+                let outcome = wait_with_retry(child, &path, attempt.retry_args);
+                if finish_helper_attempt(
+                    outcome,
+                    attempt.remember_on_retry,
+                    &HYPRLAND_DISPATCH_SYNTAX,
+                ) == HelperFallback::PressChord
+                {
                     press_key(fallback.modifiers, fallback.key);
                 }
-                HELPER_IN_FLIGHT.store(false, Ordering::Release);
+                drop(guard);
             });
             true
         }
         Err(error) => {
-            HELPER_IN_FLIGHT.store(false, Ordering::Release);
+            drop(guard);
             tracing::warn!(
                 program = %path.display(),
                 %error,
@@ -399,16 +491,51 @@ fn run_fixed_argv(helper: HelperSpec, fallback: ChordSpec) -> bool {
 const HELPER_TIMEOUT: Duration = Duration::from_secs(2);
 static HELPER_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HelperOutcome {
+    Primary,
+    Retried,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HelperFallback {
+    None,
+    PressChord,
+}
+
+fn finish_helper_attempt(
+    outcome: HelperOutcome,
+    remember_on_retry: Option<HyprlandDispatchSyntax>,
+    preference: &DispatchSyntaxPreference,
+) -> HelperFallback {
+    match outcome {
+        HelperOutcome::Primary => HelperFallback::None,
+        HelperOutcome::Retried => {
+            if let Some(syntax) = remember_on_retry {
+                preference.set(syntax);
+            }
+            HelperFallback::None
+        }
+        HelperOutcome::Failed => HelperFallback::PressChord,
+    }
+}
+
 /// Wait for `child`; when it fails, run `path` once more with `retry_args`.
-/// `true` when either run succeeded.
-fn wait_with_retry(child: Child, path: &Path, retry_args: Option<&[&str]>) -> bool {
-    wait_for_helper(child)
-        || retry_args.is_some_and(|args| {
-            Command::new(path)
-                .args(args)
-                .spawn()
-                .is_ok_and(wait_for_helper)
-        })
+fn wait_with_retry(child: Child, path: &Path, retry_args: Option<&[&str]>) -> HelperOutcome {
+    if wait_for_helper(child) {
+        return HelperOutcome::Primary;
+    }
+    if retry_args.is_some_and(|args| {
+        Command::new(path)
+            .args(args)
+            .spawn()
+            .is_ok_and(wait_for_helper)
+    }) {
+        HelperOutcome::Retried
+    } else {
+        HelperOutcome::Failed
+    }
 }
 
 /// Wait for one helper run; `false` when it failed, timed out, or could not be
@@ -1717,13 +1844,15 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::{
-        HELPER_PREFIXES, KEY_CAPABILITIES, Launch, MediaQueue, MprisBus, ScrollOutput, Spawn,
-        action_scroll, capture_region_mods, classify, combo, desktop_switch_mods, find_entry_in,
-        generic_linux_lock_fallback_chord, hid_usage_to_linux, hyprland_helper,
-        hyprland_lock_fallback_chord, hyprland_lock_helper, hyprland_session_from_signature,
-        is_executable, key_ev, key_phase_events, launch_entry_with, launch_program,
-        modifiers_to_keycodes, on_path, pick_player, rel_ev, resolve_allowlisted_under,
-        scroll_events, spawn_first, syn, try_mpris_command, unheld_modifiers, wait_with_retry,
+        DispatchSyntaxPreference, HELPER_PREFIXES, HelperCommand, HelperFallback, HelperOutcome,
+        HyprlandDispatchSyntax, KEY_CAPABILITIES, Launch, MediaQueue, MprisBus, ScrollOutput,
+        Spawn, action_scroll, capture_region_mods, classify, combo, desktop_switch_mods,
+        find_entry_in, finish_helper_attempt, generic_linux_lock_fallback_chord,
+        hid_usage_to_linux, hyprland_helper, hyprland_lock_fallback_chord, hyprland_lock_helper,
+        hyprland_session_from_signature, is_executable, key_ev, key_phase_events,
+        launch_entry_with, launch_program, modifiers_to_keycodes, on_path, pick_player, rel_ev,
+        resolve_allowlisted_under, scroll_events, spawn_first, syn, try_mpris_command,
+        unheld_modifiers, wait_with_retry,
     };
     use crate::inject::{HeldChordKind, HeldOutput, KeyPhase};
 
@@ -2392,7 +2521,16 @@ printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
         let (helper, fallback) = hyprland_helper(NativeAction::LaunchpadShow)
             .expect("LaunchpadShow must have a Hyprland helper");
         assert_eq!(helper.program, "omarchy-menu");
-        assert_eq!(helper.args, ["toggle"]);
+        assert_eq!(helper.command, HelperCommand::Fixed(&["toggle"]));
+        for syntax in [
+            HyprlandDispatchSyntax::Hyprlang,
+            HyprlandDispatchSyntax::Lua,
+        ] {
+            let attempt = helper.command.plan(syntax);
+            assert_eq!(attempt.args, ["toggle"]);
+            assert_eq!(attempt.retry_args, None);
+            assert_eq!(attempt.remember_on_retry, None);
+        }
         assert_eq!(HELPER_PREFIXES, ["/usr/bin", "/usr/local/bin"]);
         assert_eq!(fallback.modifiers, [KeyCode::KEY_LEFTMETA]);
         assert_eq!(fallback.key, KeyCode::KEY_SPACE);
@@ -2400,30 +2538,96 @@ printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
 
     #[test]
     fn hyprland_desktops_map_to_hyprctl_workspace() {
-        let (next, next_fallback) = hyprland_helper(NativeAction::NextDesktop)
-            .expect("NextDesktop must have a Hyprland helper");
-        assert_eq!(next.program, "hyprctl");
-        assert_eq!(next.args, ["dispatch", "workspace", "e+1"]);
-        assert_eq!(
-            next.retry_args,
-            Some(&["dispatch", r#"hl.dsp.focus({ workspace = "e+1" })"#][..])
-        );
-        assert_eq!(next_fallback.modifiers, [KeyCode::KEY_LEFTMETA]);
-        assert_eq!(next_fallback.key, KeyCode::KEY_TAB);
+        let cases = [
+            (
+                NativeAction::NextDesktop,
+                ["dispatch", "workspace", "e+1"],
+                ["dispatch", r#"hl.dsp.focus({ workspace = "e+1" })"#],
+                &[KeyCode::KEY_LEFTMETA][..],
+            ),
+            (
+                NativeAction::PreviousDesktop,
+                ["dispatch", "workspace", "e-1"],
+                ["dispatch", r#"hl.dsp.focus({ workspace = "e-1" })"#],
+                &[KeyCode::KEY_LEFTMETA, KeyCode::KEY_LEFTSHIFT][..],
+            ),
+        ];
 
-        let (prev, prev_fallback) = hyprland_helper(NativeAction::PreviousDesktop)
-            .expect("PreviousDesktop must have a Hyprland helper");
-        assert_eq!(prev.program, "hyprctl");
-        assert_eq!(prev.args, ["dispatch", "workspace", "e-1"]);
+        for (action, hyprlang, lua, modifiers) in cases {
+            let (helper, fallback) =
+                hyprland_helper(action).expect("desktop action must have a Hyprland helper");
+            assert_eq!(helper.program, "hyprctl");
+            assert_eq!(fallback.modifiers, modifiers);
+            assert_eq!(fallback.key, KeyCode::KEY_TAB);
+
+            let hyprlang_first = helper.command.plan(HyprlandDispatchSyntax::Hyprlang);
+            assert_eq!(hyprlang_first.args, hyprlang);
+            assert_eq!(hyprlang_first.retry_args, Some(&lua[..]));
+            assert_eq!(
+                hyprlang_first.remember_on_retry,
+                Some(HyprlandDispatchSyntax::Lua)
+            );
+
+            let lua_first = helper.command.plan(HyprlandDispatchSyntax::Lua);
+            assert_eq!(lua_first.args, lua);
+            assert_eq!(lua_first.retry_args, Some(&hyprlang[..]));
+            assert_eq!(
+                lua_first.remember_on_retry,
+                Some(HyprlandDispatchSyntax::Hyprlang)
+            );
+        }
+    }
+
+    #[test]
+    fn helper_outcome_updates_syntax_preference_only_after_matching_retry() {
+        let pref = DispatchSyntaxPreference::new();
+        assert_eq!(pref.get(), HyprlandDispatchSyntax::Hyprlang);
+
         assert_eq!(
-            prev.retry_args,
-            Some(&["dispatch", r#"hl.dsp.focus({ workspace = "e-1" })"#][..])
+            finish_helper_attempt(
+                HelperOutcome::Primary,
+                Some(HyprlandDispatchSyntax::Lua),
+                &pref,
+            ),
+            HelperFallback::None
         );
+        assert_eq!(pref.get(), HyprlandDispatchSyntax::Hyprlang);
+
         assert_eq!(
-            prev_fallback.modifiers,
-            [KeyCode::KEY_LEFTMETA, KeyCode::KEY_LEFTSHIFT]
+            finish_helper_attempt(HelperOutcome::Retried, None, &pref),
+            HelperFallback::None
         );
-        assert_eq!(prev_fallback.key, KeyCode::KEY_TAB);
+        assert_eq!(pref.get(), HyprlandDispatchSyntax::Hyprlang);
+
+        assert_eq!(
+            finish_helper_attempt(
+                HelperOutcome::Failed,
+                Some(HyprlandDispatchSyntax::Lua),
+                &pref,
+            ),
+            HelperFallback::PressChord
+        );
+        assert_eq!(pref.get(), HyprlandDispatchSyntax::Hyprlang);
+
+        assert_eq!(
+            finish_helper_attempt(
+                HelperOutcome::Retried,
+                Some(HyprlandDispatchSyntax::Lua),
+                &pref,
+            ),
+            HelperFallback::None
+        );
+        assert_eq!(pref.get(), HyprlandDispatchSyntax::Lua);
+
+        assert_eq!(
+            finish_helper_attempt(
+                HelperOutcome::Retried,
+                Some(HyprlandDispatchSyntax::Hyprlang),
+                &pref,
+            ),
+            HelperFallback::None
+        );
+        assert_eq!(pref.get(), HyprlandDispatchSyntax::Hyprlang);
     }
 
     #[test]
@@ -2435,15 +2639,27 @@ printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
                 .spawn()
                 .expect("spawn /bin/sh")
         };
-        assert!(wait_with_retry(spawn("0"), sh, None));
+        assert_eq!(
+            wait_with_retry(spawn("0"), sh, None),
+            HelperOutcome::Primary
+        );
         // A successful first run must not run the retry: here it would hang
         // until the helper timeout, so returning at once proves it was skipped.
         let started = std::time::Instant::now();
-        assert!(wait_with_retry(spawn("0"), sh, Some(&["-c", "sleep 10"])));
+        assert_eq!(
+            wait_with_retry(spawn("0"), sh, Some(&["-c", "sleep 10"])),
+            HelperOutcome::Primary
+        );
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
-        assert!(!wait_with_retry(spawn("7"), sh, None));
-        assert!(wait_with_retry(spawn("7"), sh, Some(&["-c", "exit 0"])));
-        assert!(!wait_with_retry(spawn("7"), sh, Some(&["-c", "exit 7"])));
+        assert_eq!(wait_with_retry(spawn("7"), sh, None), HelperOutcome::Failed);
+        assert_eq!(
+            wait_with_retry(spawn("7"), sh, Some(&["-c", "exit 0"])),
+            HelperOutcome::Retried
+        );
+        assert_eq!(
+            wait_with_retry(spawn("7"), sh, Some(&["-c", "exit 7"])),
+            HelperOutcome::Failed
+        );
     }
 
     #[test]
@@ -2459,7 +2675,7 @@ printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
     fn hyprland_lock_uses_omarchy_helper_not_logind() {
         let helper = hyprland_lock_helper();
         assert_eq!(helper.program, "omarchy-system-lock");
-        assert_eq!(helper.args, [] as [&str; 0]);
+        assert_eq!(helper.command, HelperCommand::Fixed(&[]));
         assert_eq!(HELPER_PREFIXES, ["/usr/bin", "/usr/local/bin"]);
     }
 
