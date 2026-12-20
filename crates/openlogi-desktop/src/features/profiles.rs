@@ -7,7 +7,7 @@ mod shell;
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
-use gpui::{App, Entity, ParentElement, Styled, Window, div};
+use gpui::{AnyElement, App, Entity, IntoElement, ParentElement, Styled, Window, div};
 use gpui_kit::component::{
     WindowExt as _, button::ButtonVariant, dialog::DialogButtonProps, h_flex,
 };
@@ -83,7 +83,7 @@ pub(super) struct ProfileScopeModel {
     pub(super) choices: AddAppChoices,
 }
 
-type SelectProfile = dyn Fn(Option<String>, &mut App);
+type SelectProfile = dyn Fn(Option<String>, &mut Window, &mut App);
 type ChangeProfile = dyn Fn(ProfileChoice, &mut Window, &mut App);
 
 /// Feature-owned behavior invoked by the profile selector shell.
@@ -97,7 +97,7 @@ pub(super) struct ProfileScopeActions {
 
 impl ProfileScopeActions {
     fn new(
-        select: impl Fn(Option<String>, &mut App) + 'static,
+        select: impl Fn(Option<String>, &mut Window, &mut App) + 'static,
         reset: impl Fn(ProfileChoice, &mut Window, &mut App) + 'static,
         remove: impl Fn(ProfileChoice, &mut Window, &mut App) + 'static,
         remove_all: impl Fn(ProfileChoice, &mut Window, &mut App) + 'static,
@@ -110,8 +110,8 @@ impl ProfileScopeActions {
         }
     }
 
-    pub(super) fn select(&self, app: Option<String>, cx: &mut App) {
-        (self.select)(app, cx);
+    pub(super) fn select(&self, app: Option<String>, window: &mut Window, cx: &mut App) {
+        (self.select)(app, window, cx);
     }
 
     pub(super) fn reset(&self, profile: ProfileChoice, window: &mut Window, cx: &mut App) {
@@ -149,7 +149,7 @@ pub(crate) fn button_profile_scope_bar(
         .collect();
     let model = profile_scope_model(editing_app, profiles, &coverage, &recent_apps, catalog, cx);
     let actions = ProfileScopeActions::new(
-        |app, cx| {
+        |app, _, cx| {
             AppState::apply(cx, |state| state.set_editing_app(app));
         },
         move |profile, window, cx| {
@@ -170,6 +170,53 @@ pub(crate) fn button_profile_scope_bar(
         icons.clone(),
         actions,
     ))
+}
+
+/// The Add app picker for an editor with no profile tabs. It offers the
+/// applications whose identifier `offer` accepts, and answers with the one
+/// picked.
+pub(crate) fn add_application_popover(
+    id_base: &'static str,
+    catalog: &Entity<AppCatalogPicker>,
+    icons: &ProfileIconCache,
+    offer: impl Fn(&str) -> bool,
+    on_select: impl Fn(String, &mut Window, &mut App) + 'static,
+    pal: theme::Palette,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let recent_apps: Vec<(String, String)> = AppState::try_read(cx)?
+        .recent_apps()
+        .map(|(app, name)| (app.to_string(), name.to_string()))
+        .collect();
+    let coverage = ProfileCoverage::new(&[], &AppAliases::default());
+    let mut choices =
+        profile_scope_model(None, Vec::new(), &coverage, &recent_apps, catalog, cx).choices;
+    let free = |choice: &ProfileChoice| offer(&choice.app);
+    choices.recent.retain(free);
+    if let CatalogPresentation::Ready(applications) = &mut choices.catalog {
+        applications.retain(free);
+    }
+    let actions = ProfileScopeActions::new(
+        move |app, window, cx| {
+            if let Some(app) = app {
+                on_select(app, window, cx);
+            }
+        },
+        |_, _, _| {},
+        |_, _, _| {},
+        |_, _, _| {},
+    );
+    Some(
+        picker::add_app_popover(
+            id_base,
+            choices,
+            catalog.clone(),
+            icons.clone(),
+            actions,
+            pal,
+        )
+        .into_any_element(),
+    )
 }
 
 /// Build the Actions Ring workspace's independent profile selector.
@@ -195,7 +242,7 @@ pub(crate) fn action_ring_profile_scope_bar(
         .collect();
     let model = profile_scope_model(editing_app, profiles, &coverage, &recent_apps, catalog, cx);
     let actions = ProfileScopeActions::new(
-        |app, cx| {
+        |app, _, cx| {
             AppState::apply(cx, |state| state.set_editing_action_ring_app(app));
         },
         move |profile, window, cx| {

@@ -284,7 +284,19 @@ mod tests {
         /// Test-only: select a single synthetic record without going through
         /// inventory enumeration, so a test can pin `config_key` / `route_key`
         /// independently of any real HID++ probe.
-        fn set_current_record_for_test(&mut self, config_key: &str, route_key: &str) {
+        pub(crate) fn set_current_record_for_test(&mut self, config_key: &str, route_key: &str) {
+            self.set_current_device_for_test(config_key, route_key, DeviceKind::Mouse, None);
+        }
+
+        /// [`Self::set_current_record_for_test`] for a device of `kind` with
+        /// measured `capabilities`.
+        pub(crate) fn set_current_device_for_test(
+            &mut self,
+            config_key: &str,
+            route_key: &str,
+            kind: DeviceKind,
+            capabilities: Option<openlogi_core::device::Capabilities>,
+        ) {
             let record = DeviceRecord {
                 config_key: config_key.to_string(),
                 canonical_key: None,
@@ -304,8 +316,8 @@ mod tests {
                 route: None,
                 receiver_brand: None,
                 capture_id: None,
-                kind: DeviceKind::Mouse,
-                capabilities: None,
+                kind,
+                capabilities,
                 hidpp10: false,
                 light_capabilities: None,
                 slot: 1,

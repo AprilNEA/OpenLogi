@@ -4,6 +4,34 @@ use super::*;
 use crate::update_feed::UpdateChannel;
 
 #[test]
+fn dictation_toggle_is_omitted_by_default_and_roundtrips() {
+    let body = toml::to_string_pretty(&Config::default()).expect("serialize");
+    assert!(!body.contains("dictation_toggle"));
+
+    let toggle: crate::config::DictationToggle = toml::from_str(
+        r#"
+        button = "HapticPanel"
+        [[apps]]
+        exe = "claude.exe"
+        shortcut = "Ctrl+D"
+        focus = true
+        [[apps]]
+        exe = "handy.exe"
+        shortcut = "Ctrl+Space"
+        "#,
+    )
+    .expect("valid toggle");
+    assert!(toggle.enabled);
+    assert!(toggle.apps[0].focus && !toggle.apps[1].focus);
+    let mut cfg = Config::default();
+    cfg.app_settings.dictation_toggle = Some(toggle.clone());
+    assert_eq!(
+        write_and_read(&cfg).app_settings.dictation_toggle,
+        Some(toggle)
+    );
+}
+
+#[test]
 fn mouse_profile_target_defaults_for_old_configs_and_roundtrips() {
     for body in [
         "schema_version = 7\n",

@@ -10,7 +10,7 @@ use az::SaturatingAs;
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 
-use crate::binding::ButtonId;
+use crate::binding::{ButtonId, KeyCombo};
 use crate::color::Rgb;
 use crate::device::ChangedOnLight;
 use crate::hid::{LightCommand, SmartShiftAutoDisengage, SmartShiftThreshold, TunableTorque};
@@ -316,6 +316,43 @@ pub struct AppSettings {
     /// Logi Options+; off switches instantly. Only macOS reads it.
     #[serde(default = "default_true")]
     pub animate_desktop_switch: bool,
+    /// The button that also ends a running dictation from any window. `None`
+    /// (default) leaves every press as bound. Only Windows acts on it. See
+    /// `docs/CONFIGURATION.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dictation_toggle: Option<DictationToggle>,
+}
+
+/// A button that starts dictation as bound, and ends whichever of `apps` is
+/// recording instead of starting another one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DictationToggle {
+    /// Whether the toggle acts. **On by default** once configured; off keeps
+    /// the button and the apps for later.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// The button, whose bound shortcuts count only when an app lists them.
+    pub button: ButtonId,
+    /// The dictation applications; the first one recording is ended.
+    pub apps: Vec<DictationApp>,
+    /// The bindings the toggle replaced, put back once it lets go of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous: Vec<crate::config::DictationPrevious>,
+}
+
+/// One application of a [`DictationToggle`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DictationApp {
+    /// Executable file name, e.g. `claude.exe`. Case is ignored.
+    pub exe: String,
+    /// The shortcut that both starts and ends its dictation.
+    pub shortcut: KeyCombo,
+    /// Whether the shortcut only reaches the application's own focused
+    /// window, so that window is activated first. Off for a global hotkey.
+    #[serde(default)]
+    pub focus: bool,
 }
 
 const SENSITIVITY_MIN: u8 = 1;
@@ -523,6 +560,7 @@ impl Default for AppSettings {
             low_battery_notifications: true,
             lock_key_notifications: true,
             animate_desktop_switch: true,
+            dictation_toggle: None,
         }
     }
 }
