@@ -557,17 +557,21 @@ async fn probe_capture<A: ArmedCapture>(
         Err(_) if current() => return ping_outcome(context.shared).await,
         Err(_) => return PingOutcome::AllSilent,
     };
-    if status.reporting_mode == ThumbwheelReportingMode::Native && current() {
+    let wheel_reset = status.reporting_mode == ThumbwheelReportingMode::Native;
+    if current() {
+        changes
+            .verify_after_reset(&*context.armed, wheel_reset, current)
+            .await;
+    }
+    if wheel_reset && current() {
         warn!(
             index = context.device_index.get(),
-            "thumb wheel reverted to native reporting, checking captured controls"
+            "thumb wheel reverted to native reporting, restoring capture"
         );
         context.armed.reset_thumbwheel_state();
-        changes.verify_controls(&*context.armed, current).await;
-        if current()
-            && let Err(error) = wheel
-                .set_thumbwheel_reporting(ThumbwheelReportingMode::Diverted, invert_direction)
-                .await
+        if let Err(error) = wheel
+            .set_thumbwheel_reporting(ThumbwheelReportingMode::Diverted, invert_direction)
+            .await
         {
             warn!(
                 ?error,
