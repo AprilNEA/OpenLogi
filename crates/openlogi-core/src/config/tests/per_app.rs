@@ -378,3 +378,268 @@ PLATFORM = ["com.example.editor", "com.example.editorbeta"]
     let reloaded = Config::load_from_path(&path).expect("saved config loads");
     assert_eq!(reloaded.apps, config.apps);
 }
+
+#[test]
+fn an_image_only_profile_shares_the_binding_profile_identity() {
+    use crate::binding::GridKey;
+
+    let button = ButtonId::grid(GridKey::TopLeft);
+    let app = "com.example.Editor";
+    let mut config = Config::default();
+    config.set_binding("keypad", button, Binding::Single(Action::Copy));
+    config.set_key_image_source(
+        "keypad",
+        None,
+        button,
+        Some(KeyImageSource::Custom("images/default.png".into())),
+    );
+    config.set_key_image_source(
+        "keypad",
+        Some(app),
+        button,
+        Some(KeyImageSource::Custom("images/editor.png".into())),
+    );
+
+    assert_eq!(config.app_profiles("keypad").collect::<Vec<_>>(), [app]);
+    assert_eq!(config.app_profile_for("keypad", app), Some(app));
+    assert_eq!(
+        config.effective_bindings("keypad", Some(app)).get(&button),
+        Some(&Binding::Single(Action::Copy))
+    );
+    assert_eq!(
+        config.effective_key_image_source("keypad", Some(app), button),
+        KeyImageSource::Custom("images/editor.png".into())
+    );
+    assert_eq!(config.per_app_override_count("keypad", app), 1);
+    config.set_per_app_binding("keypad", app, button, Some(Action::Paste));
+    assert_eq!(
+        config.per_app_override_count("keypad", app),
+        1,
+        "a button with both override kinds counts once"
+    );
+}
+
+#[test]
+fn app_image_sources_override_and_inherit_the_default_face() {
+    use crate::binding::GridKey;
+
+    let top = ButtonId::grid(GridKey::TopLeft);
+    let middle = ButtonId::grid(GridKey::TopMiddle);
+    let app = "com.example.Editor";
+    let mut config = Config::default();
+    config.set_key_image_source(
+        "keypad",
+        None,
+        top,
+        Some(KeyImageSource::Custom("images/default-top.png".into())),
+    );
+    config.set_key_image_source(
+        "keypad",
+        None,
+        middle,
+        Some(KeyImageSource::Custom("images/default-middle.png".into())),
+    );
+    config.set_key_image_source("keypad", Some(app), top, Some(KeyImageSource::ActionIcon));
+
+    assert_eq!(
+        config.effective_key_image_source("keypad", Some(app), top),
+        KeyImageSource::ActionIcon
+    );
+    assert_eq!(
+        config.effective_key_image_source("keypad", Some(app), middle),
+        KeyImageSource::Custom("images/default-middle.png".into())
+    );
+    assert_eq!(
+        config.stored_key_image_source("keypad", Some(app), top),
+        Some(&KeyImageSource::ActionIcon)
+    );
+    assert_eq!(
+        config.stored_key_image_source("keypad", Some(app), middle),
+        None
+    );
+
+    config.set_key_image_source("keypad", Some(app), top, None);
+    assert_eq!(
+        config.effective_key_image_source("keypad", Some(app), top),
+        KeyImageSource::Custom("images/default-top.png".into())
+    );
+    config.set_key_image_source("keypad", None, top, None);
+    assert_eq!(
+        config.effective_key_image_source("keypad", None, top),
+        KeyImageSource::ActionIcon
+    );
+}
+
+#[test]
+fn removing_a_profile_removes_its_image_overlay() {
+    use crate::binding::GridKey;
+
+    let button = ButtonId::grid(GridKey::TopLeft);
+    let app = "com.example.Editor";
+    let mut config = Config::default();
+    config.set_per_app_binding("keypad", app, button, Some(Action::Undo));
+    config.set_key_image_source(
+        "keypad",
+        Some(app),
+        button,
+        Some(KeyImageSource::Custom("images/editor.png".into())),
+    );
+    config.remove_app_profile("keypad", app);
+
+    assert!(!config.app_profiles("keypad").any(|key| key == app));
+    assert!(config.devices["keypad"].per_app_key_images.is_empty());
+}
+
+#[test]
+fn shrinking_pages_drops_their_image_sources() {
+    use crate::binding::{GridKey, GridSlot, KeypadPage};
+
+    let page = KeypadPage::new(2).expect("second page");
+    let button = ButtonId::Grid(GridSlot {
+        page,
+        key: GridKey::TopLeft,
+    });
+    let app = "com.example.Editor";
+    let mut config = Config::default();
+    config.set_per_app_binding("keypad", app, button, Some(Action::Copy));
+    config.set_key_image_source(
+        "keypad",
+        None,
+        button,
+        Some(KeyImageSource::Custom("images/default.png".into())),
+    );
+    config.set_key_image_source(
+        "keypad",
+        Some(app),
+        button,
+        Some(KeyImageSource::Custom("images/editor.png".into())),
+    );
+    assert!(config.keypad_page_binds("keypad", page));
+
+    config.set_keypad_pages("keypad", KeypadPage::FIRST);
+
+    assert!(!config.keypad_page_binds("keypad", page));
+    assert_eq!(config.stored_key_image_source("keypad", None, button), None);
+    assert_eq!(
+        config.stored_key_image_source("keypad", Some(app), button),
+        None
+    );
+    assert_eq!(config.per_app_overrides("keypad", app), None);
+}
+
+#[test]
+fn shrinking_pages_prunes_empty_exact_profiles_and_restores_alias_fallback() {
+    use crate::binding::{GridKey, GridSlot, KeypadPage};
+
+    let kept = ButtonId::Grid(GridSlot {
+        page: KeypadPage::FIRST,
+        key: GridKey::TopLeft,
+    });
+    let removed = ButtonId::Grid(GridSlot {
+        page: KeypadPage::new(2).expect("second page"),
+        key: GridKey::TopLeft,
+    });
+    let exact = "com.example.editor";
+    let alias = "app:editor";
+    let mut config = Config {
+        apps: toml::from_str(
+            r#"
+            [editor]
+            macos = "com.example.editor"
+            linux = "com.example.editor"
+            windows = "com.example.editor"
+            "#,
+        )
+        .expect("valid aliases"),
+        ..Config::default()
+    };
+    config.set_binding("keypad", kept, Binding::Single(Action::BrowserBack));
+    config.set_key_image_source(
+        "keypad",
+        None,
+        kept,
+        Some(KeyImageSource::Custom("images/default.png".into())),
+    );
+    config.set_per_app_binding("keypad", exact, removed, Some(Action::Redo));
+    config.set_per_app_binding("keypad", alias, kept, Some(Action::Undo));
+    config.set_key_image_source(
+        "keypad",
+        Some(exact),
+        removed,
+        Some(KeyImageSource::Custom("images/exact.png".into())),
+    );
+    config.set_key_image_source(
+        "keypad",
+        Some(alias),
+        kept,
+        Some(KeyImageSource::Custom("images/alias.png".into())),
+    );
+
+    config.set_keypad_pages("keypad", KeypadPage::FIRST);
+
+    let device = &config.devices["keypad"];
+    assert!(!device.per_app_bindings.contains_key(exact));
+    assert!(!device.per_app_key_images.contains_key(exact));
+    assert_eq!(config.app_profile_for("keypad", exact), Some(alias));
+    assert_eq!(
+        config.effective_bindings("keypad", Some(exact)).get(&kept),
+        Some(&Binding::Single(Action::Undo))
+    );
+    assert_eq!(
+        config.effective_key_image_source("keypad", Some(exact), kept),
+        KeyImageSource::Custom("images/alias.png".into())
+    );
+}
+
+#[test]
+fn exact_editor_image_resolution_does_not_apply_foreground_aliases() {
+    let mut config = Config {
+        apps: toml::from_str(
+            r#"
+            [editor]
+            macos = "editor"
+            linux = "editor"
+            windows = "editor"
+            "#,
+        )
+        .expect("valid aliases"),
+        ..Config::default()
+    };
+    let button = ButtonId::Back;
+    config.set_key_image_source(
+        "keypad",
+        None,
+        button,
+        Some(KeyImageSource::Custom("images/default.png".into())),
+    );
+    config.set_key_image_source(
+        "keypad",
+        Some("app:editor"),
+        button,
+        Some(KeyImageSource::Custom("images/alias.png".into())),
+    );
+    config.set_key_image_source(
+        "keypad",
+        Some("com.example.Editor"),
+        button,
+        Some(KeyImageSource::ActionIcon),
+    );
+
+    assert_eq!(
+        config.effective_key_image_source_for_profile("keypad", Some("editor"), button),
+        KeyImageSource::Custom("images/default.png".into())
+    );
+    assert_eq!(
+        config.effective_key_image_source("keypad", Some("editor"), button),
+        KeyImageSource::Custom("images/alias.png".into())
+    );
+    assert_eq!(
+        config.effective_key_image_source_for_profile("keypad", Some("app:editor"), button),
+        KeyImageSource::Custom("images/alias.png".into())
+    );
+    assert_eq!(
+        config
+            .effective_key_image_source_for_profile("keypad", Some("com.example.Editor"), button,),
+        KeyImageSource::ActionIcon
+    );
+}

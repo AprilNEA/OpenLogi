@@ -1,0 +1,1450 @@
+//! Keypad image and portable-profile management for the open profile.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use super::profile_name;
+use crate::app_assets::action_stencil;
+use crate::features::binding_editor::editor_scroll_list;
+use crate::state::{AppState, DeviceKey, KeypadImportReview, StateEvent, StateEvents};
+use crate::ui::theme::{self, Palette, Typography as _};
+use gpui::{
+    App, Context, Entity, Image, ImageFormat, InteractiveElement, ParentElement, PathPromptOptions,
+    SharedString, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _,
+};
+use gpui_kit::component::{
+    WindowExt as _, button::ButtonVariant, dialog::DialogButtonProps, h_flex, v_flex,
+};
+use openlogi_core::binding::{ActionRingIcon, ButtonId, GridKey, GridSlot, KeypadPage};
+use openlogi_core::config::{KeyImageSource, KeypadProfileMetadata, is_safe_relative_image_path};
+use openlogi_core::key_image::render_key_image;
+use openlogi_core::keypad_package::{
+    KeypadPackage, NewKeypadAsset, cleanup_new_keypad_asset, materialize_keypad_image,
+    read_keypad_image,
+};
+use openlogi_core::paths;
+
+const STALE_OPERATION_ERROR: &str = "The selected keypad changed before the operation completed";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProfileScope {
+    key: DeviceKey,
+    app: Option<String>,
+}
+
+struct ImportConfirmation {
+    panel: Entity<ProfilesPanel>,
+    operation: u64,
+    revision: u64,
+    scope: ProfileScope,
+    package: KeypadPackage,
+    metadata: KeypadProfileMetadata,
+    target: String,
+    review: KeypadImportReview,
+    pruned_pages: String,
+}
+
+#[derive(Clone, Copy)]
+struct ScopeSnapshot {
+    keypad: openlogi_core::hid::KeypadDescriptor,
+    pages: KeypadPage,
+    tile_size: u16,
+}
+
+pub(crate) struct KeySnapshot {
+    pub(crate) key: GridKey,
+    pub(crate) action_icon: Option<&'static str>,
+    pub(crate) source: KeyImageSource,
+}
+
+pub(crate) struct RenderSnapshot {
+    pub(crate) tile_size: u16,
+    pub(crate) keys: Vec<KeySnapshot>,
+}
+
+#[derive(Clone)]
+pub(crate) enum Preview {
+    Loading,
+    Ready(Arc<Image>),
+    Failed(String),
+}
+
+enum PanelError {
+    Action(String),
+    Image(String),
+}
+
+type ExportOutcome = (Result<KeypadPackage, String>, String);
+
+impl PanelError {
+    fn text(&self) -> SharedString {
+        match self {
+            Self::Action(error) => tr!("profiles.profile_action_failed", error => error.clone()),
+            Self::Image(error) => tr!("profiles.image_load_failed", error => error.clone()),
+        }
+    }
+}
+
+fn open_import_confirmation(
+    confirmation: ImportConfirmation,
+    window: &mut Window,
+    cx: &mut Context<ProfilesPanel>,
+) {
+    let ImportConfirmation {
+        panel,
+        operation,
+        revision,
+        scope,
+        package,
+        metadata,
+        target,
+        review,
+        pruned_pages,
+    } = confirmation;
+    let cancel_panel = panel.clone();
+    window.open_alert_dialog(cx, move |alert, _, cx| {
+        let pal = theme::palette(cx);
+        alert
+            .title(tr!(
+                "profiles.activate_profile_question",
+                name => metadata.name.clone()
+            ))
+            .description(tr!("profiles.activate_profile_description"))
+            .child(import_review_details(
+                &metadata,
+                &target,
+                &pruned_pages,
+                &review,
+                pal,
+            ))
+            .button_props(
+                DialogButtonProps::default()
+                    .ok_text(tr!("profiles.activate_profile"))
+                    .ok_variant(ButtonVariant::Danger)
+                    .cancel_text(tr!("common.cancel"))
+                    .show_cancel(true),
+            )
+            .on_ok({
+                let panel = panel.clone();
+                let scope = scope.clone();
+                let package = package.clone();
+                move |_, _, cx| {
+                    panel.update(cx, |panel, cx| {
+                        panel.complete_import(operation, revision, &scope, &package, cx);
+                    });
+                    true
+                }
+            })
+            .on_cancel({
+                let cancel_panel = cancel_panel.clone();
+                move |_, _, cx| {
+                    cancel_panel.update(cx, |panel, cx| {
+                        panel.cancel_operation(operation, cx);
+                    });
+                    true
+                }
+            })
+    });
+}
+
+fn import_review_details(
+    metadata: &KeypadProfileMetadata,
+    target: &str,
+    pruned_pages: &str,
+    review: &KeypadImportReview,
+    pal: Palette,
+) -> gpui::Div {
+    v_flex()
+        .gap_2()
+        .child(metadata_row(
+            tr!("profiles.import_target"),
+            target.to_string(),
+            pal,
+        ))
+        .when_some(metadata.author.clone(), |details, author| {
+            details.child(metadata_row(tr!("profiles.profile_author"), author, pal))
+        })
+        .when_some(metadata.description.clone(), |details, description| {
+            details.child(metadata_row(
+                tr!("profiles.profile_description"),
+                description,
+                pal,
+            ))
+        })
+        .when(!pruned_pages.is_empty(), |details| {
+            details.child(
+                div()
+                    .debug_selector(|| "keypad-import-pruned-pages".into())
+                    .text_caption()
+                    .text_color(pal.text_danger)
+                    .child(tr!(
+                        "profiles.import_prunes_pages",
+                        pages => pruned_pages.to_string()
+                    )),
+            )
+        })
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("profiles.import_review_bindings")),
+        )
+        .child(editor_scroll_list(
+            "keypad-import-review",
+            review.bindings.iter().map(|(button, line)| {
+                let selector = format!("keypad-import-binding-{}", button.config_name());
+                div()
+                    .debug_selector(move || selector.clone())
+                    .text_caption()
+                    .child(line.clone())
+            }),
+        ))
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_danger)
+                .child(tr!("profiles.import_unsigned_warning")),
+        )
+}
+
+/// Image and portable-profile operations for the original Keys inspector.
+/// `FunctionRowView` owns page and selection; this entity owns only normalized
+/// preview caches and in-flight work.
+pub(crate) struct ProfilesPanel {
+    scope: Option<ProfileScope>,
+    snapshot: Option<ScopeSnapshot>,
+    config_generation: u64,
+    scope_revision: u64,
+    error: Option<PanelError>,
+    previews: HashMap<PathBuf, BTreeMap<u16, Preview>>,
+    preview_tasks: HashMap<(PathBuf, u16), Task<()>>,
+    tasks: Vec<Task<()>>,
+    config_root: Option<PathBuf>,
+    next_operation: u64,
+    active_operation: Option<u64>,
+    _state_subscription: Subscription,
+}
+
+impl ProfilesPanel {
+    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+        let state_subscription = AppState::repaint_on(cx, profile_content_changed);
+        let mut panel = Self {
+            scope: None,
+            snapshot: None,
+            config_generation: 0,
+            scope_revision: 0,
+            error: None,
+            previews: HashMap::new(),
+            preview_tasks: HashMap::new(),
+            tasks: Vec::new(),
+            config_root: paths::config_dir().ok(),
+            next_operation: 0,
+            active_operation: None,
+            _state_subscription: state_subscription,
+        };
+        panel.sync_from_state(KeypadPage::FIRST, cx);
+        panel
+    }
+
+    fn scope_from_state(state: &AppState) -> Option<(ProfileScope, ScopeSnapshot)> {
+        if !state.current_device_is_persistent() {
+            return None;
+        }
+        let keypad = state.current_keypad()?;
+        let key = state.current_record()?.device_key();
+        Some((
+            ProfileScope {
+                key,
+                app: state.editing_app().map(str::to_string),
+            },
+            ScopeSnapshot {
+                keypad: *keypad,
+                pages: state.current_keypad_pages(),
+                tile_size: keypad.key_display.key_size,
+            },
+        ))
+    }
+
+    fn current_scope(cx: &App) -> Option<(ProfileScope, ScopeSnapshot)> {
+        Self::scope_from_state(AppState::try_read(cx)?)
+    }
+
+    fn advance_revision(&mut self) {
+        self.scope_revision += 1;
+        // Hand-authored images can change at the same path; no cache entry survives a generation.
+        self.previews.clear();
+        self.preview_tasks.clear();
+    }
+
+    fn config_root(&self) -> Result<PathBuf, String> {
+        if let Some(root) = &self.config_root {
+            return Ok(root.clone());
+        }
+        paths::config_dir().map_err(|error| error.to_string())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_config_root(&mut self, root: PathBuf) {
+        self.config_root = Some(root);
+    }
+
+    pub(crate) fn sync_from_state(&mut self, page: KeypadPage, cx: &mut Context<Self>) {
+        let (generation, current) = AppState::try_read(cx)
+            .map_or((self.config_generation, None), |state| {
+                (state.config_generation(), Self::scope_from_state(state))
+            });
+        if generation != self.config_generation {
+            self.config_generation = generation;
+            self.advance_revision();
+        }
+        let Some((scope, snapshot)) = current else {
+            let had_scope = self.scope.take().is_some();
+            let had_snapshot = self.snapshot.take().is_some();
+            if had_scope || had_snapshot {
+                self.advance_revision();
+                self.error = None;
+            }
+            return;
+        };
+        let snapshot_changed = self.snapshot.is_none_or(|current| {
+            current.keypad != snapshot.keypad
+                || current.pages != snapshot.pages
+                || current.tile_size != snapshot.tile_size
+        });
+        if self.scope.as_ref() != Some(&scope) || snapshot_changed {
+            self.scope = Some(scope);
+            self.snapshot = Some(snapshot);
+            self.advance_revision();
+            self.error = None;
+        }
+        self.schedule_current_previews(page, cx);
+    }
+
+    fn schedule_current_previews(&mut self, page: KeypadPage, cx: &mut Context<Self>) {
+        let Some((_, snapshot)) = Self::current_scope(cx) else {
+            return;
+        };
+        let loads = {
+            let Some(state) = AppState::try_read(cx) else {
+                return;
+            };
+            let actions = state.keypad_key_actions();
+            GridKey::ALL
+                .into_iter()
+                .filter_map(|key| {
+                    let button = grid_button(page, key);
+                    if !actions.contains_key(&button) {
+                        return None;
+                    }
+                    match state.keypad_key_image_source(button) {
+                        KeyImageSource::Custom(path) => Some((path, snapshot.tile_size)),
+                        KeyImageSource::ActionIcon => None,
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        if loads.is_empty() {
+            return;
+        }
+        let root = match self.config_root() {
+            Ok(root) => root,
+            Err(error) => {
+                self.error = Some(PanelError::Image(error));
+                cx.notify();
+                return;
+            }
+        };
+        for (path, tile_size) in loads {
+            let task_key = (path.clone(), tile_size);
+            let root = root.clone();
+            let cached = self
+                .previews
+                .get(&path)
+                .is_some_and(|versions| versions.contains_key(&tile_size));
+            if cached || self.preview_tasks.contains_key(&task_key) {
+                continue;
+            }
+            self.previews
+                .entry(path.clone())
+                .or_default()
+                .insert(tile_size, Preview::Loading);
+            let revision = self.scope_revision;
+            let task = cx.spawn(async move |panel, cx| {
+                let load_path = path.clone();
+                let loaded = cx
+                    .background_executor()
+                    .spawn(async move { load_preview(&root, &load_path, tile_size) })
+                    .await;
+                panel
+                    .update(cx, |panel, cx| {
+                        panel.finish_preview(path, tile_size, revision, loaded, cx);
+                    })
+                    .ok();
+            });
+            self.preview_tasks.insert(task_key, task);
+        }
+    }
+
+    fn finish_preview(
+        &mut self,
+        path: PathBuf,
+        tile_size: u16,
+        revision: u64,
+        loaded: Result<Vec<u8>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scope_revision != revision
+            || AppState::try_read(cx)
+                .is_none_or(|state| state.config_generation() != self.config_generation)
+        {
+            return;
+        }
+        self.preview_tasks.remove(&(path.clone(), tile_size));
+        let preview = match loaded {
+            Ok(jpeg) => Preview::Ready(Arc::new(Image::from_bytes(ImageFormat::Jpeg, jpeg))),
+            Err(error) => Preview::Failed(error),
+        };
+        self.previews
+            .entry(path)
+            .or_default()
+            .insert(tile_size, preview);
+        cx.notify();
+    }
+
+    pub(crate) fn render_snapshot(page: KeypadPage, cx: &App) -> Option<RenderSnapshot> {
+        let state = AppState::try_read(cx)?;
+        let (_, snapshot) = Self::scope_from_state(state)?;
+        let page = page.min(snapshot.pages);
+        let actions = state.keypad_key_actions();
+        let keys = GridKey::ALL
+            .into_iter()
+            .map(|key| {
+                let button = grid_button(page, key);
+                let action = actions.get(&button);
+                KeySnapshot {
+                    key,
+                    action_icon: action
+                        .map(|action| ActionRingIcon::for_action(action).asset_path()),
+                    source: if action.is_some() {
+                        state.keypad_key_image_source(button)
+                    } else {
+                        KeyImageSource::ActionIcon
+                    },
+                }
+            })
+            .collect();
+        Some(RenderSnapshot {
+            tile_size: snapshot.tile_size,
+            keys,
+        })
+    }
+
+    pub(crate) fn preview(&self, path: &Path, tile_size: u16) -> Preview {
+        self.previews
+            .get(path)
+            .and_then(|versions| versions.get(&tile_size))
+            .cloned()
+            .unwrap_or(Preview::Loading)
+    }
+
+    pub(crate) fn is_busy(&self) -> bool {
+        self.active_operation.is_some()
+    }
+
+    fn begin_operation(&mut self) -> u64 {
+        self.tasks.retain(|task| !task.is_ready());
+        self.next_operation += 1;
+        self.active_operation = Some(self.next_operation);
+        self.error = None;
+        self.next_operation
+    }
+
+    fn finish_operation(&mut self, operation: u64) {
+        if self.active_operation == Some(operation) {
+            self.active_operation = None;
+        }
+    }
+
+    fn cancel_operation(&mut self, operation: u64, cx: &mut Context<Self>) {
+        self.finish_operation(operation);
+        cx.notify();
+    }
+
+    fn fail_operation(&mut self, operation: u64, error: PanelError, cx: &mut Context<Self>) {
+        self.finish_operation(operation);
+        self.error = Some(error);
+        cx.notify();
+    }
+
+    fn scope_is_current(&self, revision: u64, scope: &ProfileScope, cx: &App) -> bool {
+        self.scope_revision == revision
+            && self.scope.as_ref() == Some(scope)
+            && AppState::try_read(cx).is_some_and(|state| {
+                state.config_generation() == self.config_generation
+                    && state.require_current_keypad(&scope.key).is_ok()
+                    && state.editing_app() == scope.app.as_deref()
+            })
+    }
+
+    fn bound_scope(&self, button: ButtonId, cx: &App) -> Option<ProfileScope> {
+        let state = AppState::try_read(cx)?;
+        let ButtonId::Grid(slot) = button else {
+            return None;
+        };
+        if slot.page > state.current_keypad_pages()
+            || !state.keypad_key_actions().contains_key(&button)
+        {
+            return None;
+        }
+        let scope = self.scope.clone()?;
+        self.scope_is_current(self.scope_revision, &scope, cx)
+            .then_some(scope)
+    }
+
+    pub(crate) fn choose_image(
+        &mut self,
+        button: ButtonId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(scope) = self.bound_scope(button, cx) else {
+            return;
+        };
+        let root = match self.config_root() {
+            Ok(root) => root,
+            Err(error) => {
+                self.error = Some(PanelError::Image(error));
+                cx.notify();
+                return;
+            }
+        };
+        let revision = self.scope_revision;
+        let operation = self.begin_operation();
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr!("profiles.choose_image")),
+        });
+        let task = cx.spawn_in(window, async move |panel, cx| {
+            let selected = match receiver.await {
+                Ok(Ok(paths)) => Ok(paths.and_then(|paths| paths.into_iter().next())),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            let result = match selected {
+                Ok(Some(path)) => cx
+                    .background_executor()
+                    .spawn(async move { materialize_one(&root, &path) })
+                    .await
+                    .map(Some),
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
+            };
+            panel
+                .update_in(cx, |panel, _, cx| {
+                    panel.finish_single_image(operation, revision, &scope, button, result, cx);
+                })
+                .ok();
+        });
+        self.tasks.push(task);
+        cx.notify();
+    }
+
+    pub(crate) fn choose_preset(
+        &mut self,
+        button: ButtonId,
+        bytes: &'static [u8],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.choose_bytes(button, bytes, window, cx);
+    }
+
+    pub(crate) fn choose_stencil(
+        &mut self,
+        button: ButtonId,
+        icon: ActionRingIcon,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, bytes)) = action_stencil(icon) else {
+            self.error = Some(PanelError::Image(format!(
+                "No embedded stencil for {icon:?}"
+            )));
+            cx.notify();
+            return;
+        };
+        self.choose_bytes(button, bytes, window, cx);
+    }
+
+    fn choose_bytes(
+        &mut self,
+        button: ButtonId,
+        bytes: &'static [u8],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(scope) = self.bound_scope(button, cx) else {
+            return;
+        };
+        let root = match self.config_root() {
+            Ok(root) => root,
+            Err(error) => {
+                self.error = Some(PanelError::Image(error));
+                cx.notify();
+                return;
+            }
+        };
+        self.spawn_bytes(button, bytes, root, scope, window, cx);
+    }
+
+    fn spawn_bytes(
+        &mut self,
+        button: ButtonId,
+        bytes: &'static [u8],
+        root: PathBuf,
+        scope: ProfileScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let revision = self.scope_revision;
+        let operation = self.begin_operation();
+        let task = cx.spawn_in(window, async move |panel, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { materialize_bytes(&root, bytes) })
+                .await
+                .map(Some);
+            panel
+                .update_in(cx, |panel, _, cx| {
+                    panel.finish_single_image(operation, revision, &scope, button, result, cx);
+                })
+                .ok();
+        });
+        self.tasks.push(task);
+        cx.notify();
+    }
+
+    fn finish_single_image(
+        &mut self,
+        operation: u64,
+        revision: u64,
+        scope: &ProfileScope,
+        button: ButtonId,
+        result: Result<Option<(PathBuf, Option<NewKeypadAsset>)>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let asset = match result {
+            Ok(Some(asset)) => asset,
+            Ok(None) => {
+                self.finish_operation(operation);
+                cx.notify();
+                return;
+            }
+            Err(error) => {
+                self.finish_operation(operation);
+                self.error = Some(PanelError::Image(error));
+                cx.notify();
+                return;
+            }
+        };
+        if !self.scope_is_current(revision, scope, cx) {
+            match asset.1 {
+                Some(cleanup) => self.spawn_cleanup(vec![cleanup], operation, cx),
+                None => self.finish_operation(operation),
+            }
+            self.error = Some(PanelError::Action(STALE_OPERATION_ERROR.to_string()));
+            cx.notify();
+            return;
+        }
+        self.finish_operation(operation);
+        AppState::apply(cx, |state| {
+            state.commit_keypad_key_image_asset(button, asset.0, asset.1)
+        });
+        cx.notify();
+    }
+
+    fn spawn_cleanup(
+        &mut self,
+        assets: Vec<NewKeypadAsset>,
+        operation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let task = cx.spawn(async move |panel, cx| {
+            cx.background_executor()
+                .spawn(async move { cleanup_assets(assets) })
+                .await;
+            panel
+                .update(cx, |panel, cx| {
+                    panel.finish_operation(operation);
+                    cx.notify();
+                })
+                .ok();
+        });
+        self.tasks.push(task);
+    }
+
+    pub(crate) fn use_action_icon(&mut self, button: ButtonId, cx: &mut Context<Self>) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(scope) = self.bound_scope(button, cx) else {
+            return;
+        };
+        self.error = None;
+        AppState::apply(cx, |state| {
+            state.commit_keypad_key_image(button, scope.app.map(|_| KeyImageSource::ActionIcon))
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn clear_image_override(&mut self, button: ButtonId, cx: &mut Context<Self>) {
+        if self.is_busy() || self.scope.is_none() {
+            return;
+        }
+        self.error = None;
+        AppState::apply(cx, |state| state.commit_keypad_key_image(button, None));
+        cx.notify();
+    }
+
+    pub(crate) fn import_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(scope) = self.scope.clone() else {
+            return;
+        };
+        let revision = self.scope_revision;
+        let operation = self.begin_operation();
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr!("profiles.import_profile")),
+        });
+        let task = cx.spawn_in(window, async move |panel, cx| {
+            let selected = match receiver.await {
+                Ok(Ok(paths)) => Ok(paths.and_then(|paths| paths.into_iter().next())),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            let result = match selected {
+                Ok(Some(path)) => cx
+                    .background_executor()
+                    .spawn(async move {
+                        KeypadPackage::read_from_path(&path).map_err(|error| error.to_string())
+                    })
+                    .await
+                    .map(Some),
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
+            };
+            panel
+                .update_in(cx, |panel, window, cx| {
+                    panel.finish_import_read(operation, revision, scope, result, window, cx);
+                })
+                .ok();
+        });
+        self.tasks.push(task);
+        cx.notify();
+    }
+
+    fn finish_import_read(
+        &mut self,
+        operation: u64,
+        revision: u64,
+        scope: ProfileScope,
+        result: Result<Option<KeypadPackage>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let package = match result {
+            Ok(Some(package)) => package,
+            Ok(None) => {
+                self.cancel_operation(operation, cx);
+                return;
+            }
+            Err(error) => {
+                self.fail_operation(operation, PanelError::Action(error), cx);
+                return;
+            }
+        };
+        if !self.scope_is_current(revision, &scope, cx) {
+            self.fail_operation(
+                operation,
+                PanelError::Action(STALE_OPERATION_ERROR.to_string()),
+                cx,
+            );
+            return;
+        }
+        let metadata = package.manifest().profile.metadata.clone();
+        let review = {
+            let state = AppState::global(cx);
+            state.read(cx).keypad_import_review(&scope.key, &package)
+        };
+        let review = match review {
+            Ok(review) => review,
+            Err(error) => {
+                self.fail_operation(operation, PanelError::Action(error), cx);
+                return;
+            }
+        };
+        let target = package
+            .manifest()
+            .profile
+            .app
+            .clone()
+            .unwrap_or_else(|| tr!("profiles.default_profile").to_string());
+        let pruned_pages = review
+            .pruned_pages
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        open_import_confirmation(
+            ImportConfirmation {
+                panel: cx.entity(),
+                operation,
+                revision,
+                scope,
+                package,
+                metadata,
+                target,
+                review,
+                pruned_pages,
+            },
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn complete_import(
+        &mut self,
+        operation: u64,
+        revision: u64,
+        scope: &ProfileScope,
+        package: &KeypadPackage,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_operation(operation);
+        if !self.scope_is_current(revision, scope, cx) {
+            self.error = Some(PanelError::Action(STALE_OPERATION_ERROR.to_string()));
+            cx.notify();
+            return;
+        }
+        let result = apply_state(cx, |state| {
+            state.import_and_activate_keypad_profile(&scope.key, package)
+        });
+        if let Err(error) = result {
+            self.error = Some(PanelError::Action(error));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn export_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(scope) = self.scope.clone() else {
+            return;
+        };
+        let name = {
+            let state = AppState::global(cx);
+            let state = state.read(cx);
+            scope.app.as_deref().map_or_else(
+                || tr!("profiles.default_profile").to_string(),
+                |app| profile_name(state, app),
+            )
+        };
+        self.begin_export(
+            scope,
+            KeypadProfileMetadata {
+                name: name.clone(),
+                author: None,
+                description: None,
+            },
+            name,
+            window,
+            cx,
+        );
+    }
+
+    fn begin_export(
+        &mut self,
+        scope: ProfileScope,
+        metadata: KeypadProfileMetadata,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let revision = self.scope_revision;
+        let operation = self.begin_operation();
+        let snapshot = {
+            let state = AppState::global(cx);
+            state.read(cx).keypad_export_snapshot(&scope.key)
+        };
+        let snapshot = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                self.fail_operation(operation, PanelError::Action(error), cx);
+                return;
+            }
+        };
+        let background_scope = scope.clone();
+        let task = cx.spawn_in(window, async move |panel, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    snapshot.export_active(
+                        &background_scope.key,
+                        background_scope.app.as_deref(),
+                        metadata,
+                    )
+                })
+                .await;
+            let outcome = (result, name);
+            panel
+                .update_in(cx, move |panel, window, cx| {
+                    panel.finish_export(operation, revision, &scope, outcome, window, cx);
+                })
+                .ok();
+        });
+        self.tasks.push(task);
+        cx.notify();
+    }
+
+    fn finish_export(
+        &mut self,
+        operation: u64,
+        revision: u64,
+        scope: &ProfileScope,
+        outcome: ExportOutcome,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.scope_is_current(revision, scope, cx) {
+            self.fail_operation(
+                operation,
+                PanelError::Action(STALE_OPERATION_ERROR.to_string()),
+                cx,
+            );
+            return;
+        }
+        let (result, name) = outcome;
+        match result {
+            Ok(package) => self.export_package(package, &name, operation, window, cx),
+            Err(error) => self.fail_operation(operation, PanelError::Action(error), cx),
+        }
+    }
+
+    fn export_package(
+        &mut self,
+        package: KeypadPackage,
+        name: &str,
+        operation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let directory = match paths::config_dir() {
+            Ok(directory) => directory,
+            Err(error) => {
+                self.fail_operation(operation, PanelError::Action(error.to_string()), cx);
+                return;
+            }
+        };
+        let suggested_name = export_filename(name);
+        let receiver = cx.prompt_for_new_path(&directory, Some(suggested_name.as_str()));
+        let task = cx.spawn_in(window, async move |panel, cx| {
+            let selected = match receiver.await {
+                Ok(Ok(path)) => Ok(path),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            let result = match selected {
+                Ok(Some(path)) => cx
+                    .background_executor()
+                    .spawn(async move {
+                        package
+                            .write_to_path(&path)
+                            .map_err(|error| error.to_string())
+                    })
+                    .await
+                    .map(Some),
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
+            };
+            panel
+                .update_in(cx, |panel, _, cx| {
+                    panel.finish_operation(operation);
+                    if let Err(error) = result {
+                        panel.error = Some(PanelError::Action(error));
+                    }
+                    cx.notify();
+                })
+                .ok();
+        });
+        self.tasks.push(task);
+        cx.notify();
+    }
+
+    pub(crate) fn render_error(&self, pal: Palette) -> Option<gpui::Div> {
+        self.error.as_ref().map(|error| {
+            div()
+                .mx_4()
+                .flex_shrink_0()
+                .text_caption()
+                .text_color(pal.text_danger)
+                .child(error.text())
+        })
+    }
+}
+
+fn profile_content_changed(event: &StateEvent) -> bool {
+    matches!(
+        event,
+        StateEvent::AgentChanged
+            | StateEvent::SettingsChanged
+            | StateEvent::BindingsChanged(_)
+            | StateEvent::DeviceConfigChanged(_)
+    )
+}
+
+fn grid_button(page: KeypadPage, key: GridKey) -> ButtonId {
+    ButtonId::Grid(GridSlot { page, key })
+}
+
+fn load_preview(root: &Path, relative: &Path, tile_size: u16) -> Result<Vec<u8>, String> {
+    if !is_safe_relative_image_path(relative) {
+        return Err(format!("unsafe image path `{}`", relative.display()));
+    }
+    let bytes = read_keypad_image(&root.join(relative)).map_err(|error| error.to_string())?;
+    render_key_image(&bytes, tile_size).map_err(|error| error.to_string())
+}
+
+fn materialize_one(root: &Path, path: &Path) -> Result<(PathBuf, Option<NewKeypadAsset>), String> {
+    let bytes = read_keypad_image(path).map_err(|error| error.to_string())?;
+    materialize_bytes(root, &bytes)
+}
+
+fn materialize_bytes(
+    root: &Path,
+    bytes: &[u8],
+) -> Result<(PathBuf, Option<NewKeypadAsset>), String> {
+    materialize_keypad_image(root, bytes).map_err(|error| error.to_string())
+}
+
+fn cleanup_assets(assets: Vec<NewKeypadAsset>) {
+    for asset in assets {
+        if let Err(error) = cleanup_new_keypad_asset(asset) {
+            tracing::warn!(%error, "could not remove an uncommitted keypad image");
+        }
+    }
+}
+
+fn apply_state<T>(
+    cx: &mut App,
+    operation: impl FnOnce(&mut AppState) -> (StateEvents, Result<T, String>),
+) -> Result<T, String> {
+    let mut outcome = None;
+    AppState::apply(cx, |state| {
+        let (events, result) = operation(state);
+        outcome = Some(result);
+        events
+    });
+    match outcome {
+        Some(outcome) => outcome,
+        None => unreachable!("AppState::apply always runs its mutation"),
+    }
+}
+
+fn metadata_row(label: SharedString, value: String, pal: Palette) -> gpui::Div {
+    h_flex()
+        .gap_2()
+        .items_start()
+        .child(
+            div()
+                .flex_none()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(label),
+        )
+        .child(div().flex_1().min_w_0().text_caption().child(value))
+}
+
+fn export_filename(name: &str) -> String {
+    let stem: String = name
+        .trim()
+        .chars()
+        .map(|character| {
+            if character.is_control() || "<>:\"/\\|?*".contains(character) {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect();
+    if stem.is_empty() {
+        "profile.openlogi".to_string()
+    } else {
+        format!("{stem}.openlogi")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use gpui::{
+        Context, Entity, Image, ImageFormat, IntoElement, Render, TestAppContext,
+        VisualTestContext, Window,
+    };
+    use gpui_kit::component::v_flex;
+    use openlogi_core::app::ForegroundApp;
+    use openlogi_core::binding::{Action, ActionRingIcon, GridKey, KeypadPage};
+    use openlogi_core::config::KeyImageSource;
+    use openlogi_core::hid::Dpi;
+    use openlogi_ipc::ForegroundApps;
+
+    use super::{
+        AppState, PanelError, Preview, ProfilesPanel, STALE_OPERATION_ERROR, export_filename,
+        grid_button,
+    };
+    use crate::app_assets::{KEYPAD_PRESETS, action_stencil};
+    use crate::services::i18n::LOCALE_LOCK;
+    use crate::state::tests::keypad_pages::keypad_state;
+
+    struct PanelHost(Entity<ProfilesPanel>);
+
+    impl Render for PanelHost {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0.update(cx, |panel, cx| {
+                panel.sync_from_state(KeypadPage::FIRST, cx);
+            });
+            v_flex()
+        }
+    }
+
+    fn show_panel(
+        cx: &mut TestAppContext,
+        state: AppState,
+    ) -> (Entity<ProfilesPanel>, &mut VisualTestContext) {
+        use gpui::AppContext as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::register_builtin_themes(cx);
+            let state = cx.new(|_| state);
+            AppState::set_global(state, cx);
+        });
+        let host = cx.update(|cx| cx.new(|cx| PanelHost(cx.new(ProfilesPanel::new))));
+        let (_, cx) = cx
+            .add_window_view(|window, cx| gpui_kit::component::Root::new(host.clone(), window, cx));
+        let panel = host.read_with(cx, |host, _| host.0.clone());
+        (panel, cx)
+    }
+
+    fn assert_stale(panel: &Entity<ProfilesPanel>, cx: &VisualTestContext) {
+        panel.read_with(cx, |panel, _| {
+            assert!(!panel.is_busy());
+            assert!(matches!(
+                &panel.error,
+                Some(PanelError::Action(error)) if error == STALE_OPERATION_ERROR
+            ));
+        });
+    }
+
+    #[gpui::test]
+    fn preset_and_stencil_bytes_materialize_without_config_lookup(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let (mut state, _commands) = keypad_state();
+        let preset_button = grid_button(KeypadPage::FIRST, GridKey::TopLeft);
+        let stencil_button = grid_button(KeypadPage::FIRST, GridKey::TopMiddle);
+        let _ = state.commit_binding(preset_button, Action::Copy);
+        let _ = state.commit_binding(stencil_button, Action::Paste);
+        let (panel, cx) = show_panel(cx, state);
+        let directory = tempfile::tempdir().unwrap();
+        let stencil = action_stencil(ActionRingIcon::Copy).unwrap().1;
+
+        for (button, expected) in [
+            (preset_button, KEYPAD_PRESETS[0].bytes),
+            (stencil_button, stencil),
+        ] {
+            let scope = panel.read_with(cx, |panel, cx| {
+                panel.bound_scope(button, cx).expect("bound keypad key")
+            });
+            panel.update_in(cx, |panel, window, cx| {
+                panel.spawn_bytes(
+                    button,
+                    expected,
+                    directory.path().to_path_buf(),
+                    scope,
+                    window,
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+
+            let relative = cx.update(|_, cx| {
+                let state = AppState::global(cx);
+                let state = state.read(cx);
+                match state.stored_keypad_key_image_source(button) {
+                    Some(KeyImageSource::Custom(path)) => path,
+                    other => panic!("expected a custom image, got {other:?}"),
+                }
+            });
+            assert_eq!(
+                std::fs::read(directory.path().join(relative)).unwrap(),
+                expected
+            );
+            assert!(!panel.read_with(cx, |panel, _| panel.is_busy()));
+        }
+    }
+
+    #[test]
+    fn export_names_cannot_escape_the_save_dialog() {
+        assert_eq!(export_filename(" ../My:Profile "), ".._My_Profile.openlogi");
+        assert_eq!(export_filename(" \t "), "profile.openlogi");
+    }
+
+    #[gpui::test]
+    fn single_image_completion_rejects_a_key_unbound_after_capture(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let (mut state, _commands) = keypad_state();
+        let button = grid_button(KeypadPage::FIRST, GridKey::TopLeft);
+        let _ = state.commit_binding(button, Action::Copy);
+        let (panel, cx) = show_panel(cx, state);
+        let (operation, revision, scope) = panel.update(cx, |panel, cx| {
+            assert!(panel.bound_scope(button, cx).is_some());
+            let operation = panel.begin_operation();
+            (
+                operation,
+                panel.scope_revision,
+                panel.scope.clone().expect("keypad scope"),
+            )
+        });
+
+        cx.update(|_, cx| AppState::apply(cx, |state| state.clear_binding(button)));
+        panel.update(cx, |panel, cx| {
+            panel.finish_single_image(
+                operation,
+                revision,
+                &scope,
+                button,
+                Ok(Some((PathBuf::from("images/keypad/stale.png"), None))),
+                cx,
+            );
+        });
+
+        assert_stale(&panel, cx);
+        cx.update(|_, cx| {
+            let state = AppState::global(cx);
+            assert_eq!(state.read(cx).stored_keypad_key_image_source(button), None);
+        });
+    }
+
+    #[gpui::test]
+    fn config_changes_invalidate_ready_previews_and_old_completions(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let (mut state, _commands) = keypad_state();
+        let button = grid_button(KeypadPage::FIRST, GridKey::TopLeft);
+        let tile_size = state.current_keypad().unwrap().key_display.key_size;
+        let path = PathBuf::from("images/keypad/external.png");
+        let _ = state.commit_binding(button, Action::Copy);
+        let (panel, cx) = show_panel(cx, state);
+        panel.update(cx, |panel, _| {
+            panel.previews.entry(path.clone()).or_default().insert(
+                tile_size,
+                Preview::Ready(Arc::new(Image::from_bytes(ImageFormat::Jpeg, Vec::new()))),
+            );
+        });
+
+        cx.update(|_, cx| {
+            AppState::apply(cx, |state| state.commit_dpi(Dpi::new(1600)));
+            AppState::apply(cx, |state| {
+                state.set_foreground(ForegroundApps {
+                    current: Some(ForegroundApp {
+                        id: "other-app".to_string(),
+                        display_name: "Other App".to_string(),
+                    }),
+                    recent: Vec::new(),
+                })
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        panel.read_with(cx, |panel, _| {
+            assert!(
+                matches!(
+                    panel
+                        .previews
+                        .get(&path)
+                        .and_then(|versions| versions.get(&tile_size)),
+                    Some(Preview::Ready(_))
+                ),
+                "unrelated device events preserve cached previews"
+            );
+        });
+        let old_revision = panel.read_with(cx, |panel, _| panel.scope_revision);
+        let custom_path = path.clone();
+        cx.update(|_, cx| {
+            AppState::apply(cx, |state| {
+                state.commit_keypad_key_image(button, Some(KeyImageSource::Custom(custom_path)))
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        panel.read_with(cx, |panel, _| {
+            assert!(
+                matches!(
+                    panel
+                        .previews
+                        .get(&path)
+                        .and_then(|versions| versions.get(&tile_size)),
+                    Some(Preview::Loading)
+                ),
+                "a config change replaces the ready entry with a fresh load"
+            );
+            assert!(panel.preview_tasks.contains_key(&(path.clone(), tile_size)));
+        });
+
+        panel.update(cx, |panel, cx| {
+            panel.finish_preview(path.clone(), tile_size, old_revision, Ok(Vec::new()), cx);
+        });
+        panel.read_with(cx, |panel, _| {
+            assert!(
+                matches!(
+                    panel
+                        .previews
+                        .get(&path)
+                        .and_then(|versions| versions.get(&tile_size)),
+                    Some(Preview::Loading)
+                ),
+                "an old generation cannot overwrite the fresh load"
+            );
+            assert!(panel.preview_tasks.contains_key(&(path.clone(), tile_size)));
+        });
+    }
+
+    #[gpui::test]
+    fn noop_config_edit_does_not_stale_import(cx: &mut TestAppContext) {
+        use openlogi_core::config::KeypadProfileMetadata;
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let (mut state, _commands) = keypad_state();
+        let key = state.current_record().unwrap().device_key();
+        let button = grid_button(KeypadPage::FIRST, GridKey::TopLeft);
+        let _ = state.commit_binding(button, Action::Copy);
+        let package = state
+            .keypad_export_snapshot(&key)
+            .unwrap()
+            .export_active(
+                &key,
+                None,
+                KeypadProfileMetadata {
+                    name: "Community".to_string(),
+                    author: Some("Tester".to_string()),
+                    description: None,
+                },
+            )
+            .unwrap();
+        let (panel, cx) = show_panel(cx, state);
+        let (operation, revision, scope) = panel.update(cx, |panel, _| {
+            let operation = panel.begin_operation();
+            (
+                operation,
+                panel.scope_revision,
+                panel.scope.clone().expect("keypad scope"),
+            )
+        });
+
+        cx.update(|_, cx| {
+            AppState::apply(cx, |state| state.commit_keypad_pages(KeypadPage::FIRST));
+        });
+        panel.update(cx, |panel, cx| {
+            panel.complete_import(operation, revision, &scope, &package, cx);
+        });
+
+        panel.read_with(cx, |panel, _| {
+            assert!(!panel.is_busy());
+            assert!(panel.error.is_none(), "a no-op edit stale-dated the import");
+        });
+        cx.update(|_, cx| {
+            let state = AppState::global(cx);
+            let state = state.read(cx);
+            assert_eq!(state.button_bindings().get(&button), Some(&Action::Copy));
+            assert!(state.keypad_profile_library().unwrap().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn import_confirmation_shows_exact_bindings_and_pruning_before_activation(
+        cx: &mut TestAppContext,
+    ) {
+        use openlogi_core::config::KeypadProfileMetadata;
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let (mut state, _commands) = keypad_state();
+        let key = state.current_record().unwrap().device_key();
+        let button = grid_button(KeypadPage::FIRST, GridKey::TopLeft);
+        let _ = state.commit_binding(button, Action::RunShellCommand("echo review".to_string()));
+        let package = state
+            .keypad_export_snapshot(&key)
+            .unwrap()
+            .export_active(
+                &key,
+                None,
+                KeypadProfileMetadata {
+                    name: "Community".to_string(),
+                    author: None,
+                    description: None,
+                },
+            )
+            .unwrap();
+        let second = KeypadPage::new(2).unwrap();
+        let _ = state.commit_keypad_pages(second);
+        let removed = grid_button(second, GridKey::TopRight);
+        let _ = state.commit_binding(removed, Action::Copy);
+        let (panel, cx) = show_panel(cx, state);
+        let (operation, revision, scope) = panel.update(cx, |panel, _| {
+            (
+                panel.begin_operation(),
+                panel.scope_revision,
+                panel.scope.clone().expect("keypad scope"),
+            )
+        });
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.finish_import_read(operation, revision, scope, Ok(Some(package)), window, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(
+            cx.debug_bounds("keypad-import-binding-gridTopLeft")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("keypad-import-pruned-pages").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("keypad-import-binding-gridTopLeft")
+                .is_none()
+        );
+        cx.update(|_, cx| {
+            let state = AppState::global(cx);
+            let state = state.read(cx);
+            assert_eq!(state.current_keypad_pages(), second);
+            assert_eq!(
+                state.keypad_key_actions().get(&removed),
+                Some(&Action::Copy)
+            );
+        });
+    }
+}

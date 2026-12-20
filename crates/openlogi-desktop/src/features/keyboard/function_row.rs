@@ -29,32 +29,39 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, FontWeight, Hsla,
+    Anchor, AnyElement, App, AppContext as _, Bounds, Context, Entity, FontWeight, Hsla,
     InteractiveElement, IntoElement, ParentElement, PathBuilder, Refineable as _, Render,
     RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, TextStyle, Window, canvas, div, hsla, linear_color_stop, linear_gradient, point,
-    prelude::FluentBuilder as _, px, rems, rgb, svg,
+    Subscription, TextStyle, Window, canvas, div, hsla, img, linear_color_stop, linear_gradient,
+    point, prelude::FluentBuilder as _, px, rems, rgb, svg,
 };
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    Selectable as _, h_flex, input::InputState, scroll::ScrollableElement as _, v_flex,
+    Disableable as _, Selectable as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::InputState,
+    popover::Popover,
+    scroll::ScrollableElement as _,
+    v_flex,
 };
 use openlogi_core::binding::{
     Action, ActionRingIcon, ButtonId, GKeyProfile, KeypadPage, WorkflowStep,
 };
-use openlogi_core::config::GamingKeyMode;
+use openlogi_core::config::{GamingKeyMode, KeyImageSource};
 
 use super::editors::{
     PowerUserKind, text_editor_placeholder, text_editor_seed, workflow_editor_seed,
 };
 use crate::app::{glow_canvas, keyboard_glow};
+use crate::app_assets::KEYPAD_PRESETS;
 use crate::features::binding_editor::{
     ActionOffer, PickFn, action_icon_path, action_rows_with, compact_panel, divider,
-    editor_scroll_list, editor_section,
+    editor_scroll_list, editor_section, title,
 };
 use crate::features::mouse::geometry::asset_dimensions_for_png;
-use crate::features::profiles::profile_name;
+use crate::features::profiles::{Preview, ProfilesPanel, profile_name};
 use crate::services::assets::{GlowGeometry, ResolvedAsset};
 use crate::state::{AppState, DeviceKey, DeviceRecord, GamingKeys, StateEvent, StateEvents};
 use crate::ui::action::localized_action_label;
@@ -283,7 +290,9 @@ pub struct FunctionRowView {
     inspector_room: Option<f32>,
     overview_h: Option<f32>,
     overview_scroll: ScrollHandle,
+    profile_panel: Entity<ProfilesPanel>,
     _state_obs: Subscription,
+    _profile_panel_observation: Subscription,
 }
 
 /// Which device's bindings, in which app profile, the view edits — beside
@@ -300,6 +309,8 @@ impl FunctionRowView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state_obs =
             AppState::repaint_on(cx, |event| matches!(event, StateEvent::BindingsChanged(_)));
+        let profile_panel = cx.new(ProfilesPanel::new);
+        let profile_panel_observation = cx.observe(&profile_panel, |_, _, cx| cx.notify());
         Self {
             selected_key: None,
             hovered_key: None,
@@ -312,7 +323,9 @@ impl FunctionRowView {
             inspector_room: None,
             overview_h: None,
             overview_scroll: ScrollHandle::new(),
+            profile_panel,
             _state_obs: state_obs,
+            _profile_panel_observation: profile_panel_observation,
         }
     }
 
@@ -472,6 +485,25 @@ impl FunctionRowView {
         )
     }
 
+    fn attach_key_images(&self, slots: &mut [KeySlot], cx: &App) {
+        let panel = self.profile_panel.read(cx);
+        let Some(snapshot) = ProfilesPanel::render_snapshot(self.keypad_page, cx) else {
+            return;
+        };
+        for slot in slots {
+            let KeyTarget::Grid(grid) = &slot.target else {
+                continue;
+            };
+            let Some(key) = snapshot.keys.iter().find(|key| key.key == grid.key) else {
+                continue;
+            };
+            slot.lcd_icon = key.action_icon;
+            if let KeyImageSource::Custom(path) = &key.source {
+                slot.lcd_preview = Some(panel.preview(path, snapshot.tile_size));
+            }
+        }
+    }
+
     /// The bar over the device: a keypad's binding pages, or a G-series
     /// keyboard's gaming cluster.
     fn device_bar(
@@ -485,7 +517,15 @@ impl FunctionRowView {
     ) -> Option<AnyElement> {
         if keypad {
             return Some(
-                keypad_page_bar(self.keypad_page, last_page, view, pal, cx).into_any_element(),
+                keypad_page_bar(
+                    self.keypad_page,
+                    last_page,
+                    &self.profile_panel,
+                    view,
+                    pal,
+                    cx,
+                )
+                .into_any_element(),
             );
         }
         gaming.map(|gaming| gaming_bar(gaming, self.g_profile, view, pal, cx).into_any_element())
@@ -861,6 +901,9 @@ impl FunctionRowView {
 
 impl Render for FunctionRowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = self.keypad_page;
+        self.profile_panel
+            .update(cx, |panel, cx| panel.sync_from_state(page, cx));
         let state = AppState::try_read(cx);
         let asset = state.and_then(|state| state.current_record()?.asset.as_ref());
         // Without a record there is no device surface to trust, and the F-row
@@ -889,7 +932,8 @@ impl Render for FunctionRowView {
             });
         let last_page = self.sync_edit_scope(state);
         let pal = theme::palette(cx);
-        let slots = self.edited_slots(surface.slots(), state, gaming);
+        let mut slots = self.edited_slots(surface.slots(), state, gaming);
+        self.attach_key_images(&mut slots, cx);
         let panel_w = inspector_width(&slots, window);
         let render_size = if keypad_photo {
             keypad_photo_render_size(asset, viewport_h)
@@ -1148,6 +1192,9 @@ struct KeySlot {
     /// The glyph the keypad's LCD shows for this key's binding — the agent
     /// paints exactly this icon on the device, so the render mirrors it.
     lcd_icon: Option<&'static str>,
+    /// The normalized custom image, when this key has one. Loading and failure
+    /// stay explicit so the preview never silently shows a different face.
+    lcd_preview: Option<Preview>,
 }
 
 impl KeySlot {
@@ -1208,6 +1255,7 @@ fn key_slots_from_layouts(
                     binding_icon: NATIVE_FUNCTION_ICON,
                     bound: profile == scope.g_profile,
                     lcd_icon: None,
+                    lcd_preview: None,
                     target: layout.target,
                 };
             }
@@ -1232,6 +1280,7 @@ fn key_slots_from_layouts(
                 lcd_icon: bound
                     .as_ref()
                     .map(|action| ActionRingIcon::for_action(action).asset_path()),
+                lcd_preview: None,
                 target: layout.target,
             }
         })
@@ -1871,6 +1920,207 @@ fn binding_after_pick(current: Option<&Action>, picked: Action) -> Option<Action
 /// catalog the mouse picker uses, plus a Power User section. Renders the rows
 /// directly (no popover) in a tall card.
 impl FunctionRowView {
+    fn keypad_image_controls(&self, button: ButtonId, cx: &App, pal: &Palette) -> gpui::Div {
+        let panel = self.profile_panel.read(cx);
+        let state = AppState::try_read(cx);
+        let bound = state.is_some_and(|state| state.keypad_key_actions().contains_key(&button));
+        let busy = panel.is_busy();
+        let stored = state.and_then(|state| state.stored_keypad_key_image_source(button));
+        let clear_panel = self.profile_panel.clone();
+        v_flex()
+            .gap_1()
+            .px_2()
+            .pb_2()
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(self.choose_image_popover(button, bound, busy, pal))
+                    .child(self.action_icon_popover(button, bound, busy, pal))
+                    .when(stored.is_some(), |rows| {
+                        rows.child(
+                            control_button("keypad-clear-image")
+                                .ghost()
+                                .debug_selector(|| "keypad-clear-image".into())
+                                .label(tr!("profiles.clear_image_override"))
+                                .disabled(busy)
+                                .on_click(move |_, _, cx| {
+                                    clear_panel.update(cx, |panel, cx| {
+                                        panel.clear_image_override(button, cx);
+                                    });
+                                }),
+                        )
+                    }),
+            )
+            .when_some(panel.render_error(*pal), gpui::ParentElement::child)
+    }
+
+    fn choose_image_popover(
+        &self,
+        button: ButtonId,
+        bound: bool,
+        busy: bool,
+        pal: &Palette,
+    ) -> Popover {
+        let panel = self.profile_panel.clone();
+        let pal = *pal;
+        let trigger = control_button("keypad-choose-image")
+            .ghost()
+            .small()
+            .debug_selector(|| "keypad-choose-image".into())
+            .label(tr!("profiles.choose_image"))
+            .disabled(busy || !bound);
+        Popover::new("keypad-choose-image-popover")
+            .anchor(Anchor::TopLeft)
+            .appearance(false)
+            .trigger(trigger)
+            .content(move |_state, _window, cx| {
+                let popover = cx.entity().downgrade();
+                let presets = KEYPAD_PRESETS
+                    .iter()
+                    .map(|preset| {
+                        let panel = panel.clone();
+                        let dismiss = popover.clone();
+                        let id = format!("keypad-preset-{}", preset.label);
+                        Button::new(id.clone())
+                            .ghost()
+                            .xsmall()
+                            .debug_selector(move || id.clone())
+                            .accessibility_label(
+                                tr!("profiles.preset_image", number => preset.label),
+                            )
+                            .tooltip(tr!("profiles.preset_image", number => preset.label))
+                            .w(px(64.))
+                            .h_auto()
+                            .p_1()
+                            .child(
+                                v_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .w(px(48.))
+                                            .h(px(48.))
+                                            .overflow_hidden()
+                                            .child(img(preset.path).size_full()),
+                                    )
+                                    .child(div().text_caption().child(preset.label)),
+                            )
+                            .on_click(move |_, window, cx| {
+                                panel.update(cx, |panel, cx| {
+                                    panel.choose_preset(button, preset.bytes, window, cx);
+                                });
+                                if let Some(popover) = dismiss.upgrade() {
+                                    popover.update(cx, |state, cx| state.dismiss(window, cx));
+                                }
+                            })
+                    })
+                    .collect::<Vec<_>>();
+                let import_panel = panel.clone();
+                let import_popover = popover.clone();
+                compact_panel(pal)
+                    .w(px(260.))
+                    .child(title(tr!("profiles.choose_image"), pal))
+                    .child(divider(pal))
+                    .child(h_flex().flex_wrap().gap_1().p_2().children(presets))
+                    .child(divider(pal))
+                    .child(
+                        control_button("keypad-import-image")
+                            .ghost()
+                            .small()
+                            .debug_selector(|| "keypad-import-image".into())
+                            .label(tr!("profiles.import_image"))
+                            .on_click(move |_, window, cx| {
+                                import_panel.update(cx, |panel, cx| {
+                                    panel.choose_image(button, window, cx);
+                                });
+                                if let Some(popover) = import_popover.upgrade() {
+                                    popover.update(cx, |state, cx| state.dismiss(window, cx));
+                                }
+                            }),
+                    )
+            })
+    }
+
+    fn action_icon_popover(
+        &self,
+        button: ButtonId,
+        bound: bool,
+        busy: bool,
+        pal: &Palette,
+    ) -> Popover {
+        let panel = self.profile_panel.clone();
+        let pal = *pal;
+        let trigger = control_button("keypad-use-action-icon")
+            .ghost()
+            .small()
+            .debug_selector(|| "keypad-use-action-icon".into())
+            .label(tr!("action_ring.use_action_icon"))
+            .disabled(busy || !bound);
+        Popover::new("keypad-action-icon-popover")
+            .anchor(Anchor::TopLeft)
+            .appearance(false)
+            .trigger(trigger)
+            .content(move |_state, _window, cx| {
+                let popover = cx.entity().downgrade();
+                let stencils = ActionRingIcon::ALL
+                    .into_iter()
+                    .map(|icon| {
+                        let panel = panel.clone();
+                        let dismiss = popover.clone();
+                        let name = format!("{icon:?}");
+                        let label = rust_i18n::t!(icon.translation_key()).into_owned();
+                        Button::new(format!("keypad-stencil-{name}"))
+                            .ghost()
+                            .xsmall()
+                            .debug_selector(move || format!("keypad-stencil-{name}"))
+                            .accessibility_label(label.clone())
+                            .tooltip(label)
+                            .w(px(40.))
+                            .h(px(40.))
+                            .p_1()
+                            .child(
+                                svg()
+                                    .path(icon.asset_path())
+                                    .size_full()
+                                    .text_color(pal.text_primary),
+                            )
+                            .on_click(move |_, window, cx| {
+                                panel.update(cx, |panel, cx| {
+                                    panel.choose_stencil(button, icon, window, cx);
+                                });
+                                if let Some(popover) = dismiss.upgrade() {
+                                    popover.update(cx, |state, cx| state.dismiss(window, cx));
+                                }
+                            })
+                    })
+                    .collect::<Vec<_>>();
+                let reset_panel = panel.clone();
+                let reset_popover = popover.clone();
+                compact_panel(pal)
+                    .w(px(320.))
+                    .child(title(tr!("action_ring.use_action_icon"), pal))
+                    .child(divider(pal))
+                    .child(h_flex().flex_wrap().gap_1().p_2().children(stencils))
+                    .child(divider(pal))
+                    .child(
+                        control_button("keypad-use-bound-action-icon")
+                            .ghost()
+                            .small()
+                            .debug_selector(|| "keypad-use-bound-action-icon".into())
+                            .label(tr!("profiles.use_bound_action_icon"))
+                            .on_click(move |_, window, cx| {
+                                reset_panel.update(cx, |panel, cx| {
+                                    panel.use_action_icon(button, cx);
+                                });
+                                if let Some(popover) = reset_popover.upgrade() {
+                                    popover.update(cx, |state, cx| state.dismiss(window, cx));
+                                }
+                            }),
+                    )
+            })
+    }
+
     fn config_panel(
         &self,
         selected_idx: usize,
@@ -1973,11 +2223,16 @@ impl FunctionRowView {
             &pal,
         ));
 
-        compact_panel(pal)
+        let mut panel = compact_panel(pal)
             .max_h_full()
             .child(title_header(&key_name, app.as_deref(), &pal))
-            .child(divider(pal))
-            .child(editor_scroll_list("key-panel-scroll", rows))
+            .child(divider(pal));
+        if let KeyTarget::Grid(slot) = &target {
+            panel = panel
+                .child(self.keypad_image_controls(ButtonId::Grid(*slot), cx, &pal))
+                .child(divider(pal));
+        }
+        panel.child(editor_scroll_list("key-panel-scroll", rows))
     }
 }
 

@@ -22,6 +22,7 @@ fn spec(route: DeviceRoute, generation: u64, copy_on: &[GridKey]) -> KeyDisplayS
         route,
         display: DISPLAY,
         generation,
+        config_revision: 0,
         faces: GridKey::ALL
             .into_iter()
             .map(|key| {
@@ -40,13 +41,26 @@ fn keys(paints: &[Paint]) -> Vec<GridKey> {
     paints.iter().map(|paint| paint.key).collect()
 }
 
+fn custom_spec(config_revision: u64) -> KeyDisplaySpec {
+    let mut spec = spec(keypad(0xc354), 0, &[]);
+    spec.config_revision = config_revision;
+    spec.faces.insert(
+        GridKey::Middle,
+        KeyFace::Custom {
+            path: "images/keypad/shared.png".into(),
+            fallback: ActionRingIcon::Copy,
+        },
+    );
+    spec
+}
+
 /// A write of `spec`'s first key — the one a failing keypad fails on.
 fn first_key(spec: &KeyDisplaySpec) -> Paint<'_> {
     let (key, face) = spec.faces.first_key_value().unwrap();
     Paint {
         spec,
         key: *key,
-        face: *face,
+        face: face.clone(),
     }
 }
 
@@ -83,6 +97,28 @@ fn only_keys_whose_face_changed_are_repainted() {
         keys(&painted.plan(&rebound, Instant::now())),
         [GridKey::TopLeft, GridKey::Middle]
     );
+}
+
+#[test]
+fn a_config_revision_repaints_a_custom_face_at_the_same_path() {
+    let mut painted = Painted::default();
+    let before = [custom_spec(0)];
+    let stale = painted.plan(&before, Instant::now());
+    record_all(&mut painted, &stale);
+    assert!(painted.plan(&before, Instant::now()).is_empty());
+
+    let after = [custom_spec(1)];
+    let current = painted.plan(&after, Instant::now());
+    assert_eq!(keys(&current), [GridKey::Middle]);
+    record_all(&mut painted, &current);
+    assert!(painted.plan(&after, Instant::now()).is_empty());
+
+    let stale = stale
+        .iter()
+        .find(|paint| paint.key == GridKey::Middle)
+        .unwrap();
+    painted.record(stale);
+    assert!(painted.plan(&after, Instant::now()).is_empty());
 }
 
 #[test]
@@ -162,17 +198,77 @@ fn panels_are_tracked_independently() {
     assert_eq!(changed[0].key, GridKey::TopRight);
 }
 
-#[test]
-fn identical_faces_render_once() {
+#[tokio::test]
+async fn identical_faces_render_once() {
     let mut tiles = Tiles::default();
     let face = KeyFace::Icon(ActionRingIcon::Copy);
-    let first = tiles.get(face, 118).unwrap();
-    let second = tiles.get(face, 118).unwrap();
+    let first = tiles.get(face.clone(), 118, 0).await.unwrap();
+    let second = tiles.get(face, 118, 0).await.unwrap();
     assert!(Arc::ptr_eq(&first, &second));
     assert!(!Arc::ptr_eq(
         &first,
-        &tiles.get(KeyFace::Blank, 118).unwrap()
+        &tiles.get(KeyFace::Blank, 118, 0).await.unwrap()
     ));
+}
+
+#[tokio::test]
+async fn custom_images_load_and_invalidate_with_the_config_revision() {
+    use std::fs;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("key.jpg");
+    fs::write(
+        &path,
+        render_tile(&KeyFace::Icon(ActionRingIcon::Paste), 118)
+            .unwrap()
+            .as_bytes(),
+    )
+    .expect("write initial image");
+    let mut tiles = Tiles::default();
+    tiles.custom.set_root(dir.path().to_path_buf());
+    let face = KeyFace::Custom {
+        path: "key.jpg".into(),
+        fallback: ActionRingIcon::Copy,
+    };
+
+    let loaded = tiles.get(face.clone(), 118, 0).await.unwrap();
+    assert_ne!(
+        loaded.as_bytes(),
+        render_tile(&KeyFace::Icon(ActionRingIcon::Copy), 118)
+            .unwrap()
+            .as_bytes()
+    );
+    let cached = tiles.get(face.clone(), 118, 0).await.unwrap();
+    assert!(Arc::ptr_eq(&loaded, &cached));
+
+    fs::write(
+        &path,
+        render_tile(&KeyFace::Icon(ActionRingIcon::Copy), 118)
+            .unwrap()
+            .as_bytes(),
+    )
+    .expect("replace image");
+    let reloaded = tiles.get(face, 118, 1).await.unwrap();
+    assert!(!Arc::ptr_eq(&loaded, &reloaded));
+    assert_ne!(loaded.as_bytes(), reloaded.as_bytes());
+
+    let fallback = tiles
+        .get(
+            KeyFace::Custom {
+                path: "missing.jpg".into(),
+                fallback: ActionRingIcon::Copy,
+            },
+            118,
+            1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fallback.as_bytes(),
+        render_tile(&KeyFace::Icon(ActionRingIcon::Copy), 118)
+            .unwrap()
+            .as_bytes()
+    );
 }
 
 #[test]

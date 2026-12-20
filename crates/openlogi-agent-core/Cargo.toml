@@ -12,7 +12,7 @@ publish = false
 
 [dependencies]
 axwatch = { workspace = true }
-openlogi-core = { path = "../openlogi-core", features = ["worker"] }
+openlogi-core = { path = "../openlogi-core", features = ["worker", "images"] }
 openlogi-flow = { path = "../openlogi-flow" }
 openlogi-inject = { path = "../openlogi-inject" }
 openlogi-hid = { path = "../openlogi-hid" }

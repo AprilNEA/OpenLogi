@@ -21,7 +21,9 @@ mod flow;
 mod function_key;
 mod gestures;
 mod identity;
+mod key_image;
 mod key_trigger;
+pub(crate) mod keypad_profile;
 mod migrate;
 mod per_app;
 mod per_device;
@@ -38,8 +40,8 @@ mod tests;
 pub use device::{DeviceConfig, DeviceIdentity, DisableKey, LinkConfig, LinkOverrides};
 #[cfg(feature = "fs")]
 pub use edit::{ConfigEdit, DeviceEdit, DeviceEditError, DeviceSetting};
-#[cfg(all(test, feature = "fs", unix))]
-use file::resolve_symlinks;
+#[cfg(any(feature = "packages", all(test, feature = "fs", unix)))]
+pub(crate) use file::resolve_symlinks;
 #[cfg(feature = "fs")]
 pub use file::{ConfigError, ConfigFile};
 #[cfg(all(test, feature = "fs"))]
@@ -50,7 +52,9 @@ pub use flow::{
 };
 pub use function_key::FunctionKey;
 pub use identity::canonical_device_key;
+pub use key_image::{KeyImageSource, is_safe_relative_image_path};
 pub use key_trigger::{KeyModifiers, KeyTrigger, KeyboardConfig, ParseTriggerError};
+pub use keypad_profile::{KeypadProfileError, KeypadProfileMetadata, StoredKeypadProfile};
 pub use revision::ConfigRevision;
 pub use settings::LightSettings;
 pub use settings::{
@@ -68,6 +72,10 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// The schema version the current build produces. Bumped whenever the
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file.
+///
+/// v12 adds default and per-application keypad image sources plus inactive,
+/// independently paged keypad profile libraries. Older files omit them and
+/// keep action icons and only active default/app profiles; no rewriting is needed.
 ///
 /// v11 adds the `[flow]` section for cross-machine device handoff. Nothing
 /// older needs migrating, and a file without it loads as disabled Flow. The
@@ -132,7 +140,7 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// next save; [`Config::load_from_path`] accepts supported versions `1` through
 /// [`SCHEMA_VERSION`] so an invalid or forward file fails loudly instead of
 /// silently losing bindings.
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,6 +208,20 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Whether two configs have the same persisted content.
+    ///
+    /// The process-local `ephemeral` flag is deliberately excluded.
+    #[must_use]
+    pub fn same_persisted_content(&self, other: &Self) -> bool {
+        self.schema_version == other.schema_version
+            && self.app_settings == other.app_settings
+            && self.selected_device == other.selected_device
+            && self.flow == other.flow
+            && self.devices == other.devices
+            && self.keyboard == other.keyboard
+            && self.apps == other.apps
+    }
+
     /// A config that never touches the on-disk file: [`Self::save_atomic`] is
     /// a no-op. For tests that drive the state layer's persistence paths —
     /// with a default config those would overwrite the developer's real

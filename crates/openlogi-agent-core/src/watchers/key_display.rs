@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use openlogi_core::binding::GridKey;
+use openlogi_core::config::KeyImageSource;
 use openlogi_hid::{DeviceRoute, HidppOperation, KeyDisplay, KeyImageJpeg, write_key_image_on};
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
@@ -38,7 +39,7 @@ use crate::hardware::DeviceAccess;
 pub mod render;
 
 pub use render::KeyFace;
-use render::{RenderError, render_tile};
+use render::{ImageCache, RenderError, render_tile};
 
 /// What one keypad's LCD keys should show.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +53,8 @@ pub struct KeyDisplaySpec {
     /// — and a moved generation means the panel must be assumed to have lost
     /// what was painted on it.
     pub generation: u64,
+    /// Configuration revision used to invalidate rendered and loaded images.
+    pub config_revision: u64,
     /// Every key's face.
     pub faces: BTreeMap<GridKey, KeyFace>,
 }
@@ -63,11 +66,17 @@ pub type SharedKeyDisplaySpecs = watch::Receiver<Arc<Vec<KeyDisplaySpec>>>;
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
 
 /// One key to paint, on the panel `spec` describes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Paint<'a> {
     spec: &'a KeyDisplaySpec,
     key: GridKey,
     face: KeyFace,
+}
+
+#[derive(Debug)]
+struct PaintedFace {
+    face: KeyFace,
+    config_revision: u64,
 }
 
 /// What the watcher believes is on one panel.
@@ -75,7 +84,7 @@ struct Paint<'a> {
 struct PaintedPanel {
     route: DeviceRoute,
     generation: u64,
-    faces: BTreeMap<GridKey, KeyFace>,
+    faces: BTreeMap<GridKey, PaintedFace>,
 }
 
 /// The next delay `backoff` yields. It is built without a retry limit, so it
@@ -89,17 +98,22 @@ fn unpainted<'a>(
     panels: &[PaintedPanel],
     spec: &'a KeyDisplaySpec,
 ) -> impl Iterator<Item = Paint<'a>> {
-    let painted = panels
-        .iter()
-        .find(|panel| panel.route == spec.route)
-        .map(|panel| &panel.faces);
+    let painted = panels.iter().find(|panel| panel.route == spec.route);
     spec.faces
         .iter()
-        .filter(move |(key, face)| painted.and_then(|faces| faces.get(key)) != Some(face))
+        .filter(move |(key, face)| {
+            painted
+                .and_then(|panel| panel.faces.get(*key))
+                .is_none_or(|current| {
+                    current.face != **face
+                        || (matches!(face, KeyFace::Custom { .. })
+                            && current.config_revision != spec.config_revision)
+                })
+        })
         .map(move |(key, face)| Paint {
             spec,
             key: *key,
-            face: *face,
+            face: face.clone(),
         })
 }
 
@@ -175,7 +189,19 @@ impl Painted {
             .find(|panel| panel.route == spec.route)
         {
             Some(panel) if panel.generation == spec.generation => {
-                panel.faces.insert(paint.key, paint.face);
+                let stale = panel
+                    .faces
+                    .get(&paint.key)
+                    .is_some_and(|current| current.config_revision > spec.config_revision);
+                if !stale {
+                    panel.faces.insert(
+                        paint.key,
+                        PaintedFace {
+                            face: paint.face.clone(),
+                            config_revision: spec.config_revision,
+                        },
+                    );
+                }
             }
             // A newer generation was planned meanwhile: this paint predates a
             // reset, so it proves nothing about the panel now.
@@ -183,7 +209,13 @@ impl Painted {
             None => self.panels.push(PaintedPanel {
                 route: spec.route.clone(),
                 generation: spec.generation,
-                faces: BTreeMap::from([(paint.key, paint.face)]),
+                faces: BTreeMap::from([(
+                    paint.key,
+                    PaintedFace {
+                        face: paint.face.clone(),
+                        config_revision: spec.config_revision,
+                    },
+                )]),
             }),
         }
     }
@@ -203,7 +235,13 @@ impl Painted {
             .iter_mut()
             .find(|panel| panel.route == spec.route)
         {
-            panel.faces.remove(&paint.key);
+            let stale = panel
+                .faces
+                .get(&paint.key)
+                .is_some_and(|current| current.config_revision > spec.config_revision);
+            if !stale {
+                panel.faces.remove(&paint.key);
+            }
         }
         if let Some(failing) = self
             .failing
@@ -235,36 +273,65 @@ impl Painted {
     }
 }
 
-/// Rendered tiles, by face and tile size: the same icon on two keys, or
-/// again after a rebind, is encoded once.
+/// Rendered tiles and custom images, invalidated together on config reload.
 #[derive(Default)]
 struct Tiles {
     rendered: HashMap<(KeyFace, u16), Arc<KeyImageJpeg>>,
+    custom: ImageCache,
+    config_revision: Option<u64>,
 }
 
 impl Tiles {
-    fn get(&mut self, face: KeyFace, size: u16) -> Result<Arc<KeyImageJpeg>, RenderError> {
-        if let Some(tile) = self.rendered.get(&(face, size)) {
+    async fn get(
+        &mut self,
+        face: KeyFace,
+        size: u16,
+        config_revision: u64,
+    ) -> Result<Arc<KeyImageJpeg>, RenderError> {
+        if self.config_revision != Some(config_revision) {
+            self.rendered.clear();
+            self.custom.clear();
+            self.config_revision = Some(config_revision);
+        }
+        if let Some(tile) = self.rendered.get(&(face.clone(), size)) {
             return Ok(Arc::clone(tile));
         }
-        let tile = Arc::new(render_tile(face, size)?);
+        if let KeyFace::Custom { path, fallback } = &face {
+            let source = KeyImageSource::Custom(path.clone());
+            let mut cache = std::mem::take(&mut self.custom);
+            let (tile, returned) = tokio::task::spawn_blocking(move || {
+                let tile = cache.load(&source, size);
+                (tile, cache)
+            })
+            .await
+            .map_err(|error| RenderError::Load(error.to_string()))?;
+            self.custom = returned;
+            let tile = match tile {
+                Some(image) => Arc::new(image),
+                None => Arc::new(render_tile(&KeyFace::Icon(*fallback), size)?),
+            };
+            self.rendered.insert((face, size), Arc::clone(&tile));
+            return Ok(tile);
+        }
+        let tile = Arc::new(render_tile(&face, size)?);
         self.rendered.insert((face, size), Arc::clone(&tile));
         Ok(tile)
     }
 
-    /// The tile for `face`, or a blank one when `face` cannot be rendered —
-    /// so the key never keeps showing the glyph of an action it is no longer
-    /// bound to. `None` only when not even a blank tile renders.
-    ///
-    /// A render failure is a defect in the artwork, not the device: rendering
-    /// again cannot fix it, so the blank stands in for `face` until the
-    /// binding changes.
-    fn get_or_blank(&mut self, face: KeyFace, size: u16) -> Option<Arc<KeyImageJpeg>> {
-        match self.get(face, size) {
+    /// The tile for `face`, or a blank one when its icon cannot be rendered.
+    /// Custom-image failures have already fallen back to the action icon.
+    async fn get_or_blank(
+        &mut self,
+        face: &KeyFace,
+        size: u16,
+        config_revision: u64,
+    ) -> Option<Arc<KeyImageJpeg>> {
+        match self.get(face.clone(), size, config_revision).await {
             Ok(tile) => Some(tile),
             Err(error) => {
                 warn!(%error, ?face, "key image could not be rendered — showing it blank");
-                self.get(KeyFace::Blank, size)
+                self.get(KeyFace::Blank, size, config_revision)
+                    .await
                     .inspect_err(|error| warn!(%error, "blank key image could not be rendered"))
                     .ok()
             }
@@ -326,7 +393,14 @@ async fn paint_all(
         if failed.contains(&route) {
             continue;
         }
-        let Some(tile) = tiles.get_or_blank(paint.face, paint.spec.display.key_size) else {
+        let Some(tile) = tiles
+            .get_or_blank(
+                &paint.face,
+                paint.spec.display.key_size,
+                paint.spec.config_revision,
+            )
+            .await
+        else {
             continue;
         };
         let (display, key) = (paint.spec.display, paint.key);

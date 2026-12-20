@@ -7,15 +7,16 @@
 //! draw the keypad and report clicks and hovers back to it.
 
 use gpui::{
-    App, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled, Window, div, hsla,
+    AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window, div, hsla, img,
     prelude::FluentBuilder as _, px, rgb, svg,
 };
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    Disableable as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _, h_flex,
+    spinner::Spinner, v_flex,
 };
 use openlogi_core::binding::{Cid, GridKey, KeypadPage};
 
@@ -28,11 +29,13 @@ use super::{
     KeySlot, binding_line, image_or_fallback, key_is_highlighted,
 };
 use crate::features::mouse::geometry::asset_dimensions_for_png;
+use crate::features::profiles::{Preview, ProfilesPanel};
 use crate::services::assets::ResolvedAsset;
 use crate::state::AppState;
 use crate::ui::theme::{
     self, ACCENT_BLUE, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
 };
+use openlogi_ui::action_icons::GLYPH_SCALE;
 
 /// A keypad's last binding page — the one the page bar can remove.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +52,7 @@ pub(super) struct LastPage {
 pub(super) fn keypad_page_bar(
     page: KeypadPage,
     last_page: LastPage,
+    profile_panel: &Entity<ProfilesPanel>,
     view: &Entity<FunctionRowView>,
     pal: &Palette,
     cx: &App,
@@ -118,6 +122,7 @@ pub(super) fn keypad_page_bar(
                     })
             });
         });
+    let (import, export) = profile_transfer_buttons(profile_panel, cx);
     h_flex()
         .gap_2()
         .items_center()
@@ -130,6 +135,37 @@ pub(super) fn keypad_page_bar(
         .child(group)
         .child(add)
         .child(remove)
+        .child(import)
+        .child(export)
+}
+
+fn profile_transfer_buttons(profile_panel: &Entity<ProfilesPanel>, cx: &App) -> (Button, Button) {
+    let busy = profile_panel.read(cx).is_busy();
+    let import = {
+        let panel = profile_panel.clone();
+        Button::new("keypad-import-profile")
+            .ghost()
+            .small()
+            .debug_selector(|| "keypad-import-profile".into())
+            .label(tr!("profiles.import_profile"))
+            .disabled(busy)
+            .on_click(move |_, window, cx| {
+                panel.update(cx, |panel, cx| panel.import_profile(window, cx));
+            })
+    };
+    let export = {
+        let panel = profile_panel.clone();
+        Button::new("keypad-export-profile")
+            .ghost()
+            .small()
+            .debug_selector(|| "keypad-export-profile".into())
+            .label(tr!("profiles.export_profile"))
+            .disabled(busy)
+            .on_click(move |_, window, cx| {
+                panel.update(cx, |panel, cx| panel.export_active(window, cx));
+            })
+    };
+    (import, export)
 }
 
 /// A markerless keypad: the device photo beside keycaps drawn from the
@@ -283,8 +319,6 @@ impl RenderOnce for KeypadPhotoPane {
     }
 }
 
-/// Share of the face the glyph spans when the face also carries a caption.
-const LCD_GLYPH_FRAC: f32 = 0.38;
 /// Gap between a key's edge and its selection ring, in px.
 const PHOTO_RING_GAP: f32 = 3.;
 const PHOTO_RING_W: f32 = 2.;
@@ -323,7 +357,7 @@ struct PhotoKey {
 }
 
 impl RenderOnce for PhotoKey {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let shape = self.shape;
         let idx = self.slot.idx;
         let state = self.state;
@@ -336,8 +370,18 @@ impl RenderOnce for PhotoKey {
             KeyState::Hovered => hsla(0., 0., 1., 0.55),
             KeyState::Rest => hsla(0., 0., 0., 0.),
         };
-        let face = matches!(self.slot.target, KeyTarget::Grid(_))
-            .then(|| lcd_face(self.slot.lcd_icon, self.slot.binding.clone(), shape, state));
+        let pal = theme::palette(cx);
+        let face = matches!(&self.slot.target, KeyTarget::Grid(_)).then(|| {
+            lcd_face(
+                self.slot.idx,
+                self.slot.lcd_icon,
+                self.slot.lcd_preview.clone(),
+                self.slot.binding.clone(),
+                shape,
+                state,
+                &pal,
+            )
+        });
         // The ring follows the key's own curve, one gap further out.
         let [tl, tr, br, bl] = shape.radii.map(|r| px(r + outer));
         let view_hover = self.view.clone();
@@ -376,14 +420,18 @@ impl RenderOnce for PhotoKey {
 /// does nothing — a blank key offers a faint plus while it is hovered or
 /// selected.
 fn lcd_face(
+    idx: usize,
     icon: Option<&'static str>,
+    preview: Option<Preview>,
     binding: SharedString,
     key: KeyShape,
     state: KeyState,
+    pal: &Palette,
 ) -> gpui::Div {
-    let glyph = key.w * LCD_GLYPH_FRAC;
+    let glyph = key.w * GLYPH_SCALE;
     let [tl, tr, br, bl] = key.radii.map(px);
     let face = v_flex()
+        .debug_selector(move || format!("keypad-photo-face-{idx}"))
         .size_full()
         .items_center()
         .justify_center()
@@ -394,32 +442,36 @@ fn lcd_face(
         .rounded_bl(bl)
         .bg(hsla(0., 0., 0., 1.))
         .overflow_hidden();
-    match icon {
-        Some(icon) => face
-            .child(
-                svg()
-                    .path(icon)
-                    .size(px(glyph))
-                    .flex_none()
-                    .text_color(hsla(0., 0., 1., 1.)),
-            )
-            .child(
-                div()
-                    .max_w(px(key.w - 16.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_caption()
-                    .text_color(hsla(0., 0., 1., 0.72))
-                    .child(binding),
-            ),
-        None => face.when(state != KeyState::Rest, |face| {
-            face.child(
-                Icon::new(IconName::Plus)
-                    .size(px(glyph * 0.6))
-                    .text_color(hsla(0., 0., 1., 0.45)),
-            )
-        }),
+    match preview {
+        Some(preview) => face.child(custom_face(&preview, pal, idx)),
+        None => match icon {
+            Some(icon) => face
+                .child(
+                    svg()
+                        .debug_selector(move || format!("keypad-photo-action-icon-{idx}"))
+                        .path(icon)
+                        .size(px(glyph))
+                        .flex_none()
+                        .text_color(hsla(0., 0., 1., 1.)),
+                )
+                .child(
+                    div()
+                        .max_w(px(key.w - 16.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_caption()
+                        .text_color(hsla(0., 0., 1., 0.72))
+                        .child(binding),
+                ),
+            None => face.when(state != KeyState::Rest, |face| {
+                face.child(
+                    Icon::new(IconName::Plus)
+                        .size(px(glyph * 0.6))
+                        .text_color(hsla(0., 0., 1., 0.45)),
+                )
+            }),
+        },
     }
 }
 
@@ -435,6 +487,104 @@ pub(super) fn keypad_photo_render_size(
     };
     let target_h = (viewport_h - KEYS_VERTICAL_RESERVE).max(KEYBOARD_MIN_IMG_H);
     asset_dimensions_for_png(asset, target_h, KEYBOARD_W)
+}
+
+fn custom_face(preview: &Preview, pal: &Palette, idx: usize) -> gpui::Div {
+    match preview {
+        Preview::Ready(image) => div()
+            .debug_selector(move || format!("keypad-custom-image-{idx}"))
+            .size_full()
+            .overflow_hidden()
+            .child(img(image.clone()).size_full()),
+        Preview::Loading => v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .child(Spinner::new().small().color(pal.text_muted)),
+        Preview::Failed(error) => v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .px_1()
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .size_4()
+                    .text_color(pal.text_danger),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_caption()
+                    .text_color(pal.text_danger)
+                    .child(error.clone()),
+            ),
+    }
+}
+
+fn keycap_face(
+    slot: &KeySlot,
+    cap_w: f32,
+    cap_h: f32,
+    highlighted: bool,
+    pal: &Palette,
+) -> AnyElement {
+    let idx = slot.idx;
+    let glyph = keycap_glyph(&slot.target);
+    let legend = slot.label.clone();
+    let is_grid = matches!(&slot.target, KeyTarget::Grid(_));
+    let preview = slot.lcd_preview.clone();
+    let lcd_icon = slot.lcd_icon;
+    let face_edge = (cap_h - 24.).max(16.);
+    let legend_face = div()
+        .max_w(px(cap_w - 8.))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_base()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(if highlighted {
+            rgb(ACCENT_BLUE).into()
+        } else {
+            pal.text_primary
+        });
+    if is_grid && let Some(preview) = preview {
+        div()
+            .debug_selector(move || format!("keypad-custom-face-{idx}"))
+            .w(px(face_edge))
+            .h(px(face_edge))
+            .child(custom_face(&preview, pal, idx))
+            .into_any_element()
+    } else if is_grid && let Some(icon) = lcd_icon {
+        v_flex()
+            .debug_selector(move || format!("keypad-action-face-{idx}"))
+            .w(px(face_edge))
+            .h(px(face_edge))
+            .items_center()
+            .justify_center()
+            .child(
+                svg()
+                    .debug_selector(move || format!("keypad-action-icon-{idx}"))
+                    .path(icon)
+                    .size(px(cap_w * GLYPH_SCALE))
+                    .text_color(if highlighted {
+                        rgb(ACCENT_BLUE).into()
+                    } else {
+                        pal.text_primary
+                    }),
+            )
+            .into_any_element()
+    } else {
+        legend_face
+            .child(match glyph {
+                Some(glyph) => glyph.to_string(),
+                None => legend.to_string(),
+            })
+            .into_any_element()
+    }
 }
 
 /// One keycap: face, binding line, click behavior. The keycap itself is the
@@ -457,10 +607,9 @@ impl RenderOnce for KeyCap {
         let (cap_w, cap_h) = self.cap;
         let pal = theme::palette(cx);
         let idx = self.slot.idx;
-        let glyph = keycap_glyph(&self.slot.target);
         let highlighted = self.highlighted;
         let tooltip = self.slot.label.clone();
-        let legend = self.slot.label;
+        let face = keycap_face(&self.slot, cap_w, cap_h, highlighted, &pal);
         let binding = self.slot.binding;
         let binding_icon = self.slot.bound.then_some(self.slot.binding_icon);
         let left = self.slot.x_frac * w - cap_w / 2.;
@@ -495,24 +644,7 @@ impl RenderOnce for KeyCap {
             })
             .cursor_pointer()
             .pressable_fill(highlighted, pal)
-            .child(
-                div()
-                    .max_w(px(cap_w - 8.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_base()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if highlighted {
-                        rgb(ACCENT_BLUE).into()
-                    } else {
-                        pal.text_primary
-                    })
-                    .child(match glyph {
-                        Some(glyph) => glyph.to_string(),
-                        None => legend.to_string(),
-                    }),
-            )
+            .child(face)
             .child(binding_line(
                 binding,
                 binding_icon,

@@ -59,47 +59,139 @@ fn failed_profile_reset_or_removal_keeps_both_profiles_and_editors() {
 }
 
 #[test]
-fn removing_all_app_profiles_saves_both_sections_once_and_preserves_other_settings() {
-    use openlogi_core::config::ConfigFile;
+fn failed_bulk_image_save_cleans_every_new_asset_without_reloading() {
+    use std::io::Cursor;
 
-    for (buttons, ring) in [(true, true), (true, false), (false, true), (false, false)] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
-        let (mut config, mut file) = ConfigFile::load_from_path(&path).unwrap();
-        for key in [KNOWN_MOUSE_KEY, "other-device"] {
-            for app in ["Safari", "Chrome"] {
-                config.set_per_app_binding(key, app, ButtonId::Back, Some(Action::Undo));
-                let device = config.devices.get_mut(key).unwrap();
-                let mut layout = device.action_ring.default.clone();
-                layout.set_action(
-                    ActionRingSlot::Top,
-                    Some(RingAction::new(Action::Redo).unwrap()),
-                );
-                device.action_ring.per_app.insert(app.into(), layout);
-            }
+    use openlogi_core::binding::GridKey;
+    use openlogi_core::config::KeyImageSource;
+    use openlogi_core::keypad_package::materialize_keypad_image;
+
+    fn png(color: [u8; 3]) -> Vec<u8> {
+        let image = image::RgbImage::from_pixel(2, 2, image::Rgb(color));
+        let mut bytes = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let first = materialize_keypad_image(dir.path(), &png([255, 0, 0])).unwrap();
+    let second = materialize_keypad_image(dir.path(), &png([0, 0, 255])).unwrap();
+    let first_path = dir.path().join(&first.0);
+    let second_path = dir.path().join(&second.0);
+    assert!(first_path.exists() && second_path.exists());
+
+    let resolver = AssetResolver::new();
+    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        persistence: ConfigPersistence::ReadOnly("read-only".into()),
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+    let _ = state.commit_keypad_key_images_inner(vec![
+        (
+            ButtonId::grid(GridKey::TopLeft),
+            Some(KeyImageSource::Custom(first.0)),
+            first.1,
+        ),
+        (
+            ButtonId::grid(GridKey::Middle),
+            Some(KeyImageSource::Custom(second.0)),
+            second.1,
+        ),
+    ]);
+
+    assert!(!first_path.exists());
+    assert!(!second_path.exists());
+    assert_eq!(state.config_issue(), Some("read-only"));
+    assert!(receiver.try_recv().is_err());
+}
+
+struct RemovalFixture {
+    _dir: tempfile::TempDir,
+    path: std::path::PathBuf,
+    state: AppState,
+    receiver: tokio::sync::mpsc::UnboundedReceiver<crate::services::ipc::Command>,
+    before: Config,
+}
+
+fn removal_fixture(buttons: bool, images: bool, ring: bool) -> RemovalFixture {
+    use openlogi_core::config::{ConfigFile, KeyImageSource};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    let (mut config, mut file) = ConfigFile::load_from_path(&path).unwrap();
+    for key in [KNOWN_MOUSE_KEY, "other-device"] {
+        for app in ["Safari", "Chrome"] {
+            config.set_per_app_binding(key, app, ButtonId::Back, Some(Action::Undo));
+            config.set_key_image_source(
+                key,
+                Some(app),
+                ButtonId::Back,
+                Some(KeyImageSource::Custom("images/back.png".into())),
+            );
+            let device = config.devices.get_mut(key).unwrap();
+            let mut layout = device.action_ring.default.clone();
+            layout.set_action(
+                ActionRingSlot::Top,
+                Some(RingAction::new(Action::Redo).unwrap()),
+            );
+            device.action_ring.per_app.insert(app.into(), layout);
         }
-        let device = config.devices.get_mut(KNOWN_MOUSE_KEY).unwrap();
-        if !buttons {
-            device.per_app_bindings.remove("Safari");
-        }
-        if !ring {
-            device.action_ring.per_app.remove("Safari");
-        }
-        file.save(&config).unwrap();
-        let before = config.clone();
-        let resolver = AssetResolver::new();
-        let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        let mut state = AppState::new(Sources {
-            inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
-            persistence: ConfigPersistence::UserFile(file),
-            ..Sources::in_memory(config, &resolver, commands)
-        });
-        // Discard only the initial load; the command itself must reload at most once.
-        receiver.try_recv().unwrap();
-        let _ = state.set_editing_app(Some("Safari".into()));
-        let _ = state.set_editing_action_ring_app(Some("Safari".into()));
+    }
+    let device = config.devices.get_mut(KNOWN_MOUSE_KEY).unwrap();
+    if !buttons {
+        device.per_app_bindings.remove("Safari");
+    }
+    if !images {
+        device.per_app_key_images.remove("Safari");
+    }
+    if !ring {
+        device.action_ring.per_app.remove("Safari");
+    }
+    file.save(&config).unwrap();
+    let before = config.clone();
+    let resolver = AssetResolver::new();
+    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        persistence: ConfigPersistence::UserFile(file),
+        ..Sources::in_memory(config, &resolver, commands)
+    });
+    // Discard only the initial load; the command itself must reload at most once.
+    receiver.try_recv().unwrap();
+    let _ = state.set_editing_app(Some("Safari".into()));
+    let _ = state.set_editing_action_ring_app(Some("Safari".into()));
+    RemovalFixture {
+        _dir: dir,
+        path,
+        state,
+        receiver,
+        before,
+    }
+}
+
+#[test]
+fn removing_all_app_profiles_saves_all_sections_once_and_preserves_other_settings() {
+    for (buttons, images, ring) in [
+        (true, true, true),
+        (true, true, false),
+        (true, false, true),
+        (true, false, false),
+        (false, true, true),
+        (false, true, false),
+        (false, false, true),
+        (false, false, false),
+    ] {
+        let RemovalFixture {
+            _dir,
+            path,
+            mut state,
+            mut receiver,
+            before,
+        } = removal_fixture(buttons, images, ring);
         let inherited = state.config.action_ring(KNOWN_MOUSE_KEY).default;
-
         let events = state.remove_all_app_profiles(&DeviceKey::from(KNOWN_MOUSE_KEY), "Safari");
         assert_eq!(
             events,
@@ -119,6 +211,16 @@ fn removing_all_app_profiles_saves_both_sections_once_and_preserves_other_settin
                 .per_app
                 .contains_key("Safari")
         );
+        assert!(
+            !saved.devices[KNOWN_MOUSE_KEY]
+                .per_app_key_images
+                .contains_key("Safari")
+        );
+        assert!(
+            saved.devices[KNOWN_MOUSE_KEY]
+                .per_app_key_images
+                .contains_key("Chrome")
+        );
         assert_eq!(
             saved.devices["other-device"],
             before.devices["other-device"]
@@ -136,7 +238,7 @@ fn removing_all_app_profiles_saves_both_sections_once_and_preserves_other_settin
             saved.stored_bindings(KNOWN_MOUSE_KEY),
             before.stored_bindings(KNOWN_MOUSE_KEY)
         );
-        if buttons || ring {
+        if buttons || images || ring {
             assert!(matches!(
                 receiver.try_recv(),
                 Ok(crate::services::ipc::Command::ReloadConfig(_))

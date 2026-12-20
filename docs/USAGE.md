@@ -5,6 +5,72 @@ The `openlogi` command-line tool. For install and configuration, see the
 
 For the desktop app's Add Device flow, see [wireless pairing](PAIRING.md).
 
+## MX Creative Keypad images and profiles
+
+Open the keypad's existing **Keys** view. The device photo or render, drawn
+keycaps, paging keys, page controls, and named key list keep their existing
+layout; there is no separate profile workspace.
+
+- Select a page and a key, then **Choose image** to pick one of 12 embedded
+  images or choose **Import…** for a PNG or JPEG. A key must have an action
+  before it can show artwork; an unbound key stays blank.
+- **Use action icon** opens 57 embedded action stencils rendered by the same
+  keypad renderer as the device. Choosing one stores that tile as custom art
+  without changing the key's action. **Use bound action's icon** at the bottom
+  explicitly restores the glyph derived from the current action, including in
+  an app profile where Default has custom art. **Clear image override** removes
+  an app override so it inherits Default again; in Default it removes the
+  custom art.
+- Images are center-cropped square, composited over black, resized to the
+  key's tile, and encoded as baseline JPEG. The original keycaps and photo
+  faces display those same normalized bytes, centered in the key face. Desktop
+  previews show a load failure; the physical keypad falls back to the bound
+  action's icon. Image changes repaint the selected key without requiring a
+  different selection. Save or reload the configuration after replacing an
+  image file externally; image files are not watched independently.
+
+Picked and imported images are stored by content hash under `images/keypad`.
+Image paths in `config.toml` are relative to that file and confined to normal
+subdirectories. Absolute paths and `..` components are rejected. Package
+entries use `.png`, `.jpg`, or `.jpeg`, and their extensions must match the
+decoded format.
+
+OpenLogi does not garbage-collect this directory. Clearing an image or deleting
+a profile can leave an unused file behind; shared content is never deleted
+automatically.
+
+### Importing and exporting profiles
+
+**Import profile…** and **Export profile…** sit beside the existing keypad page
+controls. A `.openlogi` profile is a ZIP containing `profile.toml` and only the
+PNG/JPEG files referenced by that manifest. OpenLogi validates the manifest,
+button names, application aliases, model (`mx-creative-keypad`), LCD geometry
+version, paths, entry counts, and image formats before changing the active
+configuration. The current limits are 16 MiB per encoded image and 128 MiB for
+the package and its uncompressed contents.
+
+Import asks for confirmation before activating the package. The dialog shows
+the target app key, every binding with its exact payload, and any live pages
+that will be pruned. Activation replaces the target active keypad bindings,
+images, and page count; non-keypad settings are preserved. Page count is
+device-wide, so entries beyond the new last page in other active profiles are
+pruned. After successful activation, the temporary inactive copy is removed and
+the configuration is saved once. Export writes the effective active bindings,
+pages, custom images, and profile metadata through a temporary sibling,
+atomically replacing the destination only after the complete package passes
+validation. App exports prefer an app alias, then an `exe:<filename>` selector;
+a local executable path with no portable form is rejected instead of embedded.
+
+Exports also include action payloads verbatim, including typed text, commands,
+and local paths in actions. Review a package before sharing it.
+
+Packages are **not signed**. Review the bindings and activate only profiles you
+trust. Asset files and `config.toml` are not one transaction, so a failed save
+can leave an orphaned image file; OpenLogi deliberately leaves it rather than
+risking deletion of content another profile references. Schema 12 is a
+compatibility boundary: older OpenLogi builds reject the newer configuration,
+so keep a backup before downgrading.
+
 ## Receiver slots in Settings
 
 Open **Settings → Receivers** to inspect every pairing slot on each connected

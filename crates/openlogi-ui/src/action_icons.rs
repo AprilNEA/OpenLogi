@@ -17,6 +17,10 @@ use std::borrow::Cow;
 #[cfg(feature = "gpui")]
 use gpui::{AssetSource, Result, SharedString};
 
+/// Fraction of a keypad tile's side occupied by an action glyph. The agent's
+/// rasterizer and the desktop preview both use this owner so they agree.
+pub const GLYPH_SCALE: f32 = 0.55;
+
 /// Vendored [lucide](https://lucide.dev) icons (ISC license), embedded so they
 /// resolve identically in a packaged `.app` and a dev build. Served under the
 /// `action-icons/` path prefix and rendered via `svg().path(..)` or

@@ -1,5 +1,5 @@
 # OpenLogi configuration example. Copy only the sections you need.
-schema_version = 11
+schema_version = 12
 selected_device = "receiver:aabbccdd:slot:1"
 
 [app_settings]
@@ -150,6 +150,19 @@ KeyG2 = "VolumeDown"
 
 [devices."serial:G915EXAMPLE".g_key_profile_names]
 M2 = "Work"
+
+# MX Creative Keypad custom LCD art (schema 12). Paths are relative to
+# config.toml; absolute paths and parent components are rejected. Art appears
+# only on bound keys, and a missing or invalid image falls back to the action
+# icon. Save/reload the config after replacing an image file. Later pages use
+# names such as "page2:gridMiddle". A per-app entry overrides the default;
+# "action_icon" explicitly returns that key to its action glyph.
+# [devices."serial:MXCREATIVEEXAMPLE".key_images]
+# gridTopLeft = { custom = "images/keypad/default-left.png" }
+# "page2:gridMiddle" = { custom = "images/keypad/page2-middle.jpg" }
+# [devices."serial:MXCREATIVEEXAMPLE".per_app_key_images."app:zoom"]
+# gridTopLeft = { custom = "images/keypad/zoom-left.png" }
+# gridMiddle = "action_icon"
 
 # Since schema 5 a device is keyed by what it *is* — `unit:<hex>` or
 # `serial:<s>` — rather than by the route it was reached on, so its settings

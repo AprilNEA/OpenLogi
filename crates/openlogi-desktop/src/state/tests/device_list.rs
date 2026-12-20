@@ -297,6 +297,18 @@ fn a_card_missing_from_snapshots_stays_as_last_listed_through_the_grace() {
 }
 
 #[test]
+fn identical_inventory_refresh_does_not_advance_config_generation() {
+    let resolver = AssetResolver::new();
+    let (mut state, _commands) = state_with(&[receiver_inventory()]);
+    let _ = state.refresh_inventories(&[receiver_inventory()], &[], &resolver, &[]);
+    let generation = state.config_generation();
+
+    let _ = state.refresh_inventories(&[receiver_inventory()], &[], &resolver, &[]);
+
+    assert_eq!(state.config_generation(), generation);
+}
+
+#[test]
 fn canonical_profile_light_setting_errors_reach_desktop_state() {
     let profile = canonical_device_profile();
     let raw_settings = profile

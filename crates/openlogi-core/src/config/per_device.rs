@@ -660,22 +660,29 @@ impl Config {
     }
 
     /// Give `device_key` pages `1..=last`. Shrinking drops every grid binding
-    /// on a removed page — device-wide and in each per-app overlay — so a
-    /// page re-added later starts empty instead of resurrecting old keys.
+    /// and image source on a removed page — device-wide and in each per-app
+    /// overlay — so a page re-added later starts empty instead of resurrecting
+    /// old keys or faces.
     pub fn set_keypad_pages(&mut self, device_key: &str, last: KeypadPage) {
         let device = self.devices.entry(device_key.to_string()).or_default();
         device.keypad_pages = last;
         let kept = |button: &ButtonId| button.grid_slot().is_none_or(|slot| slot.page <= last);
         device.bindings.retain(|button, _| kept(button));
         device.disabled_gestures.retain(|button, _| kept(button));
-        for overlay in device.per_app_bindings.values_mut() {
+        device.key_images.retain(|button, _| kept(button));
+        device.per_app_bindings.retain(|_, overlay| {
             overlay.retain(|button, _| kept(button));
-        }
+            !overlay.is_empty()
+        });
+        device.per_app_key_images.retain(|_, overlay| {
+            overlay.retain(|button, _| kept(button));
+            !overlay.is_empty()
+        });
     }
 
-    /// Whether any grid key on `page` of `device_key` is bound — device-wide
-    /// or in any per-app overlay — i.e. whether shrinking past `page`
-    /// ([`Self::set_keypad_pages`]) would drop a binding.
+    /// Whether any grid key on `page` of `device_key` has a binding or image
+    /// source — device-wide or in any per-app overlay — i.e. whether shrinking
+    /// past `page` ([`Self::set_keypad_pages`]) would drop configuration.
     #[must_use]
     pub fn keypad_page_binds(&self, device_key: &str, page: KeypadPage) -> bool {
         let Some(device) = self.devices.get(device_key) else {
@@ -691,6 +698,12 @@ impl Config {
                 .values()
                 .flatten()
                 .any(|(button, action)| on_page(button) && *action != Action::None)
+            || device.key_images.keys().any(&on_page)
+            || device
+                .per_app_key_images
+                .values()
+                .flatten()
+                .any(|(button, _)| on_page(button))
     }
 
     /// The effective thumb-wheel sensitivity for `device_key`: the device's

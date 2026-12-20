@@ -16,11 +16,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{
-    ActionRingIcon, Binding, ButtonId, GamingButtons, GamingLayout, GridKey, KeypadPage, ModeKey,
+    ActionRingIcon, Binding, ButtonId, GamingButtons, GamingLayout, GridKey, GridSlot, KeypadPage,
+    ModeKey,
 };
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for, oshook_gestures_for};
 use openlogi_core::config::{
-    AppSettings, Config, ConfigRevision, GKeyOwner, GamingKeyMode, LightSettings,
+    AppSettings, Config, ConfigRevision, GKeyOwner, GamingKeyMode, KeyImageSource, LightSettings,
     MouseProfileTarget, canonical_device_key,
 };
 use openlogi_core::device::{
@@ -667,6 +668,8 @@ impl SharedHandles {
 /// Owns the config + device selection and keeps [`SharedHandles`] in sync.
 pub struct Orchestrator {
     config: Config,
+    /// Monotonic replacement count used by display watchers to invalidate images.
+    config_revision: u64,
     devices: Vec<AgentDevice>,
     current: usize,
     current_app: Option<String>,
@@ -934,6 +937,7 @@ impl Orchestrator {
         };
         let orch = Self {
             config,
+            config_revision: 0,
             devices: Vec::new(),
             current: 0,
             current_app: None,
@@ -1394,23 +1398,52 @@ impl Orchestrator {
             .filter_map(|dev| {
                 let route = dev.route.clone()?;
                 let display = key_display_for(&route)?;
-                let bindings = self.current_page_of(
-                    &dev.config_key,
-                    &self.foreground_key_bindings(&dev.config_key),
-                );
+                let stored = self.foreground_key_bindings(&dev.config_key);
+                let page = self.keypad_page(&dev.config_key);
+                let bindings = bindings_on_page(&stored, page);
                 let faces = GridKey::ALL
                     .into_iter()
-                    .map(|key| (key, key_face(bindings.get(&ButtonId::grid(key)))))
+                    .map(|key| {
+                        // Image maps keep the stored page-qualified identity;
+                        // only binding lookup uses the projected physical key.
+                        let button = ButtonId::Grid(GridSlot { page, key });
+                        let face = self.key_face(
+                            &dev.config_key,
+                            button,
+                            bindings.get(&ButtonId::grid(key)),
+                        );
+                        (key, face)
+                    })
                     .collect();
                 let generation = self.panel_generations.get(&route).copied().unwrap_or(0);
                 Some(KeyDisplaySpec {
                     route,
                     display,
                     generation,
+                    config_revision: self.config_revision,
                     faces,
                 })
             })
             .collect()
+    }
+
+    /// Resolve one bound key's face without file I/O. The display watcher
+    /// loads custom art and falls back to the captured icon on failure.
+    fn key_face(&self, config_key: &str, button: ButtonId, binding: Option<&Binding>) -> KeyFace {
+        let Some(action) = binding.and_then(Binding::key_action) else {
+            return KeyFace::Blank;
+        };
+        let icon = ActionRingIcon::for_action(&action);
+        let source =
+            self.config
+                .effective_key_image_source(config_key, self.current_app.as_deref(), button);
+        match source {
+            KeyImageSource::ActionIcon => KeyFace::Icon(icon),
+            KeyImageSource::Custom(path) => KeyFace::Custom {
+                path,
+                fallback: icon,
+            },
+        }
     }
 
     /// Hand Flow its configuration and the devices it may move. Both
@@ -2412,6 +2445,7 @@ impl Orchestrator {
     fn replace_config_from(&mut self, config: Config, source: ConfigSource<'_>) -> Vec<LightWrite> {
         let previous_lights = self.effective_online_lights();
         let previous = std::mem::replace(&mut self.config, config);
+        self.config_revision = self.config_revision.wrapping_add(1);
         self.forget_saved_light_changes(&previous, source);
         // Parameter-only edits must not erase a transient manual choice while
         // the light remains camera-linked. Changing the policy invalidates it.
@@ -2692,16 +2726,6 @@ impl KeyboardDivertSet {
 /// decide "does this key do anything" there.
 fn is_bound_key(binding: &Binding) -> bool {
     binding.key_action().is_some()
-}
-
-/// What a keypad grid key shows for `binding`: blank exactly when the key does
-/// nothing, else the glyph of [`Binding::key_action`].
-fn key_face(binding: Option<&Binding>) -> KeyFace {
-    binding
-        .and_then(Binding::key_action)
-        .map_or(KeyFace::Blank, |action| {
-            KeyFace::Icon(ActionRingIcon::for_action(&action))
-        })
 }
 
 /// Which of `bindings` the keyboard capture session takes over.

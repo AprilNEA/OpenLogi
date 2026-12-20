@@ -1619,7 +1619,7 @@ fn the_lcd_follows_the_current_page_and_turns_wrap() {
     use crate::watchers::key_display::KeyFace;
     use openlogi_core::binding::ActionRingIcon;
     let mut orch = paged_keypad();
-    let face = |orch: &Orchestrator, key| orch.key_display_specs_for()[0].faces[&key];
+    let face = |orch: &Orchestrator, key| orch.key_display_specs_for()[0].faces[&key].clone();
     let icon = |action: Action| KeyFace::Icon(ActionRingIcon::for_action(&action));
 
     assert_eq!(face(&orch, GridKey::Middle), icon(Action::Copy));
@@ -1639,6 +1639,46 @@ fn the_lcd_follows_the_current_page_and_turns_wrap() {
         icon(Action::Copy),
         "2 wraps on to 1"
     );
+}
+
+#[test]
+fn lcd_custom_images_follow_their_page_qualified_profile_keys() {
+    use std::path::Path;
+
+    use crate::runtime::PageTurn;
+    use crate::watchers::key_display::KeyFace;
+    use openlogi_core::binding::ActionRingIcon;
+    use openlogi_core::config::KeyImageSource;
+
+    let mut orch = paged_keypad();
+    for (page, file) in [(1, "first.jpg"), (2, "second.jpg")] {
+        orch.config.set_key_image_source(
+            "keypad",
+            None,
+            on_page(page, GridKey::Middle),
+            Some(KeyImageSource::Custom(file.into())),
+        );
+    }
+    let face = |orch: &Orchestrator, key| orch.key_display_specs_for()[0].faces[&key].clone();
+
+    let first = face(&orch, GridKey::Middle);
+    assert!(
+        matches!(&first, KeyFace::Custom { path, .. } if path.as_path() == Path::new("first.jpg"))
+    );
+    orch.turn_keypad_page(Some("keypad"), PageTurn::Next);
+    let second = face(&orch, GridKey::Middle);
+    assert!(
+        matches!(&second, KeyFace::Custom { path, .. } if path.as_path() == Path::new("second.jpg"))
+    );
+    assert_ne!(first, second, "each page resolves its own image path");
+    assert_eq!(
+        face(&orch, GridKey::TopLeft),
+        KeyFace::Icon(ActionRingIcon::for_action(&Action::Undo)),
+        "a key without custom art keeps its action icon"
+    );
+
+    orch.turn_keypad_page(Some("keypad"), PageTurn::Next);
+    assert_eq!(face(&orch, GridKey::Middle), first);
 }
 
 /// A single-page device has nothing to turn, a turn with no device is

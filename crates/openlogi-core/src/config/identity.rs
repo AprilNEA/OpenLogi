@@ -9,7 +9,7 @@
 use crate::binding::{Action, ButtonId};
 use crate::config::{Config, DeviceConfig, GKeyOwner, GamingKeyMode};
 #[cfg(test)]
-use crate::config::{LightSettings, Lighting, LinkConfig};
+use crate::config::{KeyImageSource, LightSettings, Lighting, LinkConfig};
 use crate::device::Capabilities;
 use crate::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 #[cfg(test)]
@@ -431,6 +431,9 @@ fn fold_maps(device: &mut DeviceConfig, legacy: &mut DeviceConfig, route_key: &s
     fold_map_field!(bindings);
     fold_map_field!(disabled_gestures);
     fold_map_field!(per_app_bindings);
+    fold_map_field!(key_images);
+    fold_map_field!(per_app_key_images);
+    fold_map_field!(keypad_profiles);
     fold_map_field!(camera_profiles);
     fold_map_field!(g_key_profile_names);
 }
@@ -1060,5 +1063,43 @@ mod tests {
             !config.devices["unit:6be9d300"].enabled,
             "the legacy opt-out survives adoption"
         );
+    }
+
+    #[test]
+    fn image_maps_survive_route_adoption() {
+        let mut canonical = DeviceConfig::default();
+        let mut legacy = DeviceConfig::default();
+        canonical.key_images.insert(
+            ButtonId::Back,
+            KeyImageSource::Custom("images/canonical.png".into()),
+        );
+        legacy.key_images.insert(
+            ButtonId::Back,
+            KeyImageSource::Custom("images/legacy.png".into()),
+        );
+        legacy.key_images.insert(
+            ButtonId::Forward,
+            KeyImageSource::Custom("images/forward.png".into()),
+        );
+        legacy
+            .per_app_key_images
+            .entry("app:editor".to_string())
+            .or_default()
+            .insert(
+                ButtonId::Back,
+                KeyImageSource::Custom("images/editor.png".into()),
+            );
+
+        fold_maps(&mut canonical, &mut legacy, "receiver:test");
+
+        assert_eq!(
+            canonical.key_images.get(&ButtonId::Back),
+            Some(&KeyImageSource::Custom("images/canonical.png".into()))
+        );
+        assert_eq!(
+            canonical.key_images.get(&ButtonId::Forward),
+            Some(&KeyImageSource::Custom("images/forward.png".into()))
+        );
+        assert!(canonical.per_app_key_images.contains_key("app:editor"));
     }
 }
