@@ -81,15 +81,7 @@ impl ArmedThumb {
 
     async fn divert(&self) -> Result<(), Hidpp20Error> {
         match self {
-            Self::Thumbwheel(thumb) => {
-                thumb
-                    .feature
-                    .set_thumbwheel_reporting(
-                        ThumbwheelReportingMode::Diverted,
-                        thumb.invert_direction(),
-                    )
-                    .await
-            }
+            Self::Thumbwheel(thumb) => thumb.divert().await,
             Self::Gesture46(gesture) => gesture
                 .feature
                 .set_thumbwheel_diverted(true)
@@ -99,8 +91,8 @@ impl ArmedThumb {
     }
 }
 
-pub(super) struct ArmedThumbwheel {
-    pub(super) feature: ThumbwheelFeature,
+pub(in crate::session) struct ArmedThumbwheel {
+    feature: ThumbwheelFeature,
     pub(super) feature_index: FeatureIndex,
     /// Read before diverting: a wheel whose info cannot be read stays native.
     info: ThumbwheelInfo,
@@ -115,8 +107,19 @@ impl ArmedThumbwheel {
         }
     }
 
+    pub(in crate::session) async fn is_native(&self) -> Result<bool, Hidpp20Error> {
+        let status = self.feature.get_thumbwheel_status().await?;
+        Ok(status.reporting_mode == ThumbwheelReportingMode::Native)
+    }
+
+    pub(in crate::session) async fn divert(&self) -> Result<(), Hidpp20Error> {
+        self.feature
+            .set_thumbwheel_reporting(ThumbwheelReportingMode::Diverted, self.invert_direction())
+            .await
+    }
+
     /// Whether a positive rotation must be inverted to mean forward.
-    pub(super) fn invert_direction(&self) -> bool {
+    fn invert_direction(&self) -> bool {
         self.info.default_direction != ThumbwheelDirection::PositiveWhenRightOrFront
     }
 }

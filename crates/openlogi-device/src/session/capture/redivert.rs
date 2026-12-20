@@ -181,11 +181,16 @@ async fn verify_control(
 ) -> bool {
     let cid = owned.cid;
     let raw_cid = cid.0;
+    let source = if echo.is_some() {
+        "another client"
+    } else {
+        "wheel recovery"
+    };
     // Read the full state. A change notification contains only the fields written.
     let current = match controls.get_cid_reporting(cid).await {
         Ok(current) => current,
         Err(error) => {
-            warn!(capture, cid = format_args!("{raw_cid:#06x}"), %error, "cannot verify captured control");
+            warn!(capture, source, cid = format_args!("{raw_cid:#06x}"), %error, "cannot verify captured control");
             return false;
         }
     };
@@ -205,6 +210,7 @@ async fn verify_control(
         Redivert::Exhausted => {
             warn!(
                 capture,
+                source,
                 cid = format_args!("{raw_cid:#06x}"),
                 "control repeatedly lost diversion, leaving it native for now"
             );
@@ -227,7 +233,7 @@ async fn verify_control(
         );
     }
     if let Err(error) = controls.set_cid_reporting(cid, change).await {
-        warn!(capture, cid = format_args!("{raw_cid:#06x}"), %error, "failed to restore control diversion");
+        warn!(capture, source, cid = format_args!("{raw_cid:#06x}"), %error, "failed to restore control diversion");
         return false;
     }
     true
