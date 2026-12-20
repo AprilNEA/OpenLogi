@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::runtime::ActionRequest;
 use crate::watchers::retry::wait_for_deadline;
 use openlogi_core::binding::{Action, Binding, ButtonId, GestureDirection};
 use openlogi_core::config::{ThumbwheelSensitivity, VerticalScrollSensitivity};
@@ -199,12 +200,7 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
             capture_plans,
             receiver_requests: access.subscribe_requests(),
             access: device_access,
-            outputs: GestureOutputs::new(
-                actions.dispatcher(),
-                scroll.input(),
-                Arc::default(),
-                GestureTaps::channel().0,
-            ),
+            outputs: GestureOutputs::new(actions.dispatcher(), scroll.input(), Arc::default()),
             shutdown,
         }));
 
@@ -965,32 +961,8 @@ async fn pending_restore_follows_a_disabled_devices_latest_route() {
 
 #[tokio::test]
 async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
-    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
-
-    let (_signal, device_io) = openlogi_hid::device_io_channel();
-    let (ring, _ring_rx) = mpsc::unbounded_channel();
-    let device_access = DeviceAccess {
-        channel: CaptureChannelSlot::default(),
-        registry: openlogi_hid::ChannelRegistry::default(),
-        receiver_access: ReceiverAccess::default(),
-        device_io,
-        transport_turns: crate::hardware::TransportTurns::default(),
-    };
-    let mut actions =
-        crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), device_access, ring)
-            .unwrap();
-    let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
-        false,
-        VerticalScrollSensitivity::default(),
-    )))
-    .unwrap();
-    let mut dispatcher = InputDispatcher::new(GestureOutputs::new(
-        actions.dispatcher(),
-        scroll.input(),
-        Arc::default(),
-        GestureTaps::channel().0,
-    ));
-
+    let mut fixture = GestureFixture::new();
+    let dispatcher = &mut fixture.dispatcher;
     let mut held = plan();
     held.dispatch.gesture_bindings.insert(
         ButtonId::GestureButton,
@@ -1015,7 +987,7 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
     reconcile_session(
         &mut session,
         Some((&moved.target, &moved.dispatch)),
-        &mut dispatcher,
+        dispatcher,
     );
     assert!(
         dispatcher.holds_gesture_press(&id, ButtonId::GestureButton),
@@ -1031,99 +1003,102 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
     reconcile_session(
         &mut session,
         Some((&rebound.target, &rebound.dispatch)),
-        &mut dispatcher,
+        dispatcher,
     );
     assert!(!dispatcher.holds_gesture_press(&id, ButtonId::GestureButton));
-
-    scroll.shutdown();
-    actions.shutdown();
 }
 
-/// The route a probe swipe taps, unlike `route()`.
-fn probe_route() -> DeviceRoute {
-    DeviceRoute::Direct {
-        vendor_id: 0x046d,
-        product_id: 0xb042,
-    }
+struct GestureFixture {
+    dispatcher: InputDispatcher,
+    requests: mpsc::UnboundedReceiver<ActionRequest>,
+    actions: crate::runtime::ActionRuntime,
+    _scroll: crate::runtime::scroll::ScrollRuntime,
+    _signal: openlogi_hid::DeviceIoSignal,
 }
 
-/// Every tap sent before a probe swipe's. The button worker sends a tap only
-/// after it dispatches the swipe's action, and it handles swipes in order,
-/// so once the probe's tap arrives every earlier swipe has had its chance.
-async fn taps_before_probe(
-    dispatcher: &mut InputDispatcher,
-    taps: &mut mpsc::UnboundedReceiver<DeviceRoute>,
-) -> Vec<DeviceRoute> {
-    let mut probe = gesture_plan(ButtonId::GestureButton, true);
-    probe.dispatch.gesture_haptics = Some(probe_route());
-    let probe = live_session_from_plan(99, probe);
-    press_and_swipe(
-        dispatcher,
-        &probe,
-        ButtonId::GestureButton,
-        &[GestureDirection::Left],
-    );
-    let mut before = Vec::new();
-    loop {
-        let tap = tokio::time::timeout(Duration::from_secs(5), taps.recv())
-            .await
-            .expect("the probe swipe should tap within five seconds")
-            .expect("the tap channel should stay open");
-        if tap == probe_route() {
-            return before;
+impl GestureFixture {
+    fn new() -> Self {
+        use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+
+        let (signal, device_io) = openlogi_hid::device_io_channel();
+        let (tx, requests) = mpsc::unbounded_channel();
+        let device_access = DeviceAccess {
+            channel: CaptureChannelSlot::default(),
+            registry: openlogi_hid::ChannelRegistry::default(),
+            receiver_access: ReceiverAccess::default(),
+            device_io,
+            transport_turns: crate::hardware::TransportTurns::default(),
+        };
+        let actions =
+            crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), device_access, tx)
+                .unwrap();
+        let scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
+            false,
+            VerticalScrollSensitivity::default(),
+        )))
+        .unwrap();
+        let dispatcher = InputDispatcher::new(GestureOutputs::new(
+            actions.dispatcher(),
+            scroll.input(),
+            Arc::default(),
+        ));
+
+        Self {
+            dispatcher,
+            requests,
+            actions,
+            _scroll: scroll,
+            _signal: signal,
         }
-        before.push(tap);
+    }
+
+    async fn swipe(
+        &mut self,
+        session: &RunningSession,
+        button: ButtonId,
+        directions: &[GestureDirection],
+    ) -> Vec<ActionRequest> {
+        let mut send = |input| {
+            self.dispatcher
+                .dispatch(session.id(), session.dispatch(), input);
+        };
+        send(CapturedInput::ButtonDown(button));
+        for &direction in directions {
+            send(CapturedInput::Gesture(button, direction));
+        }
+        send(CapturedInput::ButtonUp(button));
+
+        // A page turn on the same queue marks the end of this swipe's
+        // requests, even if the worker dropped the action.
+        self.actions.dispatcher().dispatch_hidpp_button_pulse(
+            session.id(),
+            ButtonId::Forward,
+            Some(&openlogi_core::binding::Binding::Single(
+                Action::NextKeypadPage,
+            )),
+            None,
+        );
+        let mut before = Vec::new();
+        loop {
+            let request = tokio::time::timeout(Duration::from_secs(5), self.requests.recv())
+                .await
+                .expect("timed out waiting for the page turn")
+                .expect("action worker stopped");
+            if matches!(request, ActionRequest::TurnKeypadPage { .. }) {
+                return before;
+            }
+            before.push(request);
+        }
     }
 }
 
-/// A dispatcher whose taps the test reads, with the runtimes and the
-/// device-I/O signal it needs kept alive.
-fn tapping_dispatcher() -> (
-    (
-        crate::runtime::ActionRuntime,
-        crate::runtime::scroll::ScrollRuntime,
-        openlogi_hid::DeviceIoSignal,
-    ),
-    InputDispatcher,
-    mpsc::UnboundedReceiver<DeviceRoute>,
-) {
-    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
-
-    let (signal, device_io) = openlogi_hid::device_io_channel();
-    let (ring, _ring_rx) = mpsc::unbounded_channel();
-    let device_access = DeviceAccess {
-        channel: CaptureChannelSlot::default(),
-        registry: openlogi_hid::ChannelRegistry::default(),
-        receiver_access: ReceiverAccess::default(),
-        device_io,
-        transport_turns: crate::hardware::TransportTurns::default(),
-    };
-    let actions =
-        crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), device_access, ring)
-            .unwrap();
-    let scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
-        false,
-        VerticalScrollSensitivity::default(),
-    )))
-    .unwrap();
-    let (taps, routes) = GestureTaps::channel();
-    let dispatcher = InputDispatcher::new(GestureOutputs::new(
-        actions.dispatcher(),
-        scroll.input(),
-        Arc::default(),
-        taps,
-    ));
-    ((actions, scroll, signal), dispatcher, routes)
-}
-
-/// A plan whose `button` swipes left to cycle DPI presets (none are set, so
-/// nothing reaches the test host), swipes right to do nothing, and clicks to
-/// cycle too; it taps `route()` while `haptics` is on.
+/// No DPI presets are set, so cycling exercises dispatch without host input.
 fn gesture_plan(button: ButtonId, haptics: bool) -> DeviceCapturePlan {
     let mut plan = plan();
     let map = [
         (GestureDirection::Left, Action::CycleDpiPresets),
         (GestureDirection::Right, Action::None),
+        (GestureDirection::Down, Action::ShowActionsRing),
         (GestureDirection::Click, Action::CycleDpiPresets),
     ]
     .into();
@@ -1136,110 +1111,82 @@ fn gesture_plan(button: ButtonId, haptics: bool) -> DeviceCapturePlan {
     plan
 }
 
-/// Press `button`, make each gesture in `directions`, and release.
-fn press_and_swipe(
-    dispatcher: &mut InputDispatcher,
-    session: &RunningSession,
-    button: ButtonId,
-    directions: &[GestureDirection],
-) {
-    let id = session.id().clone();
-    let plan = session.dispatch();
-    dispatcher.dispatch(&id, plan, CapturedInput::ButtonDown(button));
-    for &direction in directions {
-        dispatcher.dispatch(&id, plan, CapturedInput::Gesture(button, direction));
-    }
-    dispatcher.dispatch(&id, plan, CapturedInput::ButtonUp(button));
-}
-
-/// A swipe of a HID++ gesture source that runs an action taps the device it
-/// came from, once per swipe; a click, an unbound swipe, and a swipe bound to
-/// "do nothing" tap nothing.
 #[tokio::test]
 async fn a_swipe_that_runs_its_action_taps_its_own_mouse() {
-    let ((mut actions, mut scroll, _signal), mut dispatcher, mut taps) = tapping_dispatcher();
-    for button in [ButtonId::GestureButton, ButtonId::HapticPanel] {
+    use GestureDirection::{Click, Left, Right, Up};
+    let mut fixture = GestureFixture::new();
+    let tap = || ActionRequest::GestureTap { route: route() };
+    for button in [
+        ButtonId::GestureButton,
+        ButtonId::HapticPanel,
+        ButtonId::DpiToggle,
+    ] {
         let session = live_session_from_plan(7, gesture_plan(button, true));
-        press_and_swipe(&mut dispatcher, &session, button, &[GestureDirection::Left]);
         assert_eq!(
-            taps_before_probe(&mut dispatcher, &mut taps).await,
-            vec![route()],
-            "{button:?} swipe taps"
-        );
-        press_and_swipe(
-            &mut dispatcher,
-            &session,
-            button,
-            &[GestureDirection::Left, GestureDirection::Left],
+            fixture.swipe(&session, button, &[Left]).await,
+            [tap()],
+            "{button:?}"
         );
         assert_eq!(
-            taps_before_probe(&mut dispatcher, &mut taps).await.len(),
-            2,
-            "one tap per swipe"
+            fixture.swipe(&session, button, &[Left, Left]).await,
+            [tap(), tap()]
         );
-        press_and_swipe(
-            &mut dispatcher,
-            &session,
-            button,
-            &[
-                GestureDirection::Click,
-                GestureDirection::Right,
-                GestureDirection::Up,
-            ],
-        );
-        assert_eq!(
-            taps_before_probe(&mut dispatcher, &mut taps).await,
-            vec![],
-            "a click, a do-nothing swipe and an unbound swipe tap nothing"
+        let silent = fixture.swipe(&session, button, &[Click, Right, Up]).await;
+        assert!(
+            silent.is_empty(),
+            "click, do-nothing and unbound gestures stay silent"
         );
     }
-    scroll.shutdown();
-    actions.shutdown();
 }
 
-/// Nothing taps while gesture haptics are off, nor for a side gesture,
-/// which can also run through the OS hook where nothing taps.
+#[tokio::test]
+async fn a_gesture_tap_follows_the_action_request() {
+    let mut fixture = GestureFixture::new();
+    let button = ButtonId::GestureButton;
+    let mut plan = gesture_plan(button, true);
+    let mouse = DeviceRoute::Bolt {
+        receiver_uid: "receiver".into(),
+        slot: 2,
+    };
+    plan.target.route = mouse.clone();
+    plan.dispatch.gesture_haptics = Some(mouse.clone());
+    let session = live_session_from_plan(7, plan);
+    assert_eq!(
+        fixture
+            .swipe(&session, button, &[GestureDirection::Down])
+            .await,
+        [
+            ActionRequest::ShowActionsRing {
+                device_key: Some("mouse-a".into())
+            },
+            ActionRequest::GestureTap { route: mouse }
+        ]
+    );
+}
+
 #[tokio::test]
 async fn gesture_taps_stay_silent_when_off_and_for_side_gestures() {
-    let ((mut actions, mut scroll, _signal), mut dispatcher, mut taps) = tapping_dispatcher();
-    let off = live_session_from_plan(7, gesture_plan(ButtonId::GestureButton, false));
-    press_and_swipe(
-        &mut dispatcher,
-        &off,
-        ButtonId::GestureButton,
-        &[GestureDirection::Left],
-    );
-    let side = live_session_from_plan(8, gesture_plan(ButtonId::Back, true));
-    press_and_swipe(
-        &mut dispatcher,
-        &side,
-        ButtonId::Back,
-        &[GestureDirection::Left],
-    );
-    assert_eq!(taps_before_probe(&mut dispatcher, &mut taps).await, vec![]);
-    scroll.shutdown();
-    actions.shutdown();
+    let mut fixture = GestureFixture::new();
+    for (button, enabled) in [(ButtonId::GestureButton, false), (ButtonId::Back, true)] {
+        let session = live_session_from_plan(7, gesture_plan(button, enabled));
+        let requests = fixture
+            .swipe(&session, button, &[GestureDirection::Left])
+            .await;
+        assert!(requests.is_empty(), "{button:?}");
+    }
 }
 
-/// A swipe whose action the button worker drops taps nothing. Here the press
-/// captured a pointer target that admits no action, as a hovered window
-/// without focus does for a button it binds unlike the focused app.
 #[tokio::test]
 async fn a_swipe_whose_action_is_dropped_taps_nothing() {
-    let ((mut actions, mut scroll, _signal), mut dispatcher, mut taps) = tapping_dispatcher();
+    let mut fixture = GestureFixture::new();
     let mut plan = gesture_plan(ButtonId::GestureButton, true);
     plan.dispatch.pointer = Some(crate::runtime::PointerSelection::new(
         openlogi_hook::PointerTarget::Unsupported,
         std::collections::BTreeSet::from([ButtonId::GestureButton]),
     ));
     let session = live_session_from_plan(7, plan);
-    press_and_swipe(
-        &mut dispatcher,
-        &session,
-        ButtonId::GestureButton,
-        &[GestureDirection::Left],
-    );
-    assert_eq!(taps_before_probe(&mut dispatcher, &mut taps).await, vec![]);
-    scroll.shutdown();
-    actions.shutdown();
+    let requests = fixture
+        .swipe(&session, ButtonId::GestureButton, &[GestureDirection::Left])
+        .await;
+    assert!(requests.is_empty());
 }

@@ -21,7 +21,7 @@ use tracing::{debug, info, warn};
 use self::button::{
     ButtonInputHandle, ButtonRuntimeEvent, ButtonRuntimeOwner, EndReason, PressControl,
 };
-pub(crate) use self::button::{HidppSessionId, OnDispatched, PressToken};
+pub(crate) use self::button::{HidppSessionId, PressToken};
 pub(crate) use self::pointer::{FocusBinding, PointerPress, PointerSelection};
 use crate::dpi::DpiBeforeShift;
 use crate::hardware::{
@@ -89,6 +89,11 @@ pub enum ActionRequest {
         device_key: Option<String>,
         /// The zero-based channel.
         slot: u8,
+    },
+    /// Confirm a dispatched swipe on the mouse that produced it.
+    GestureTap {
+        /// The originating mouse, including its receiver slot.
+        route: DeviceRoute,
     },
     /// A DPI or pointer-speed write an action made to the mouse at `route`
     /// settled. The mouse broadcasts nothing for a host write, so the agent
@@ -717,30 +722,16 @@ impl ButtonEventHandler {
                     if matches!(action, Action::ShowActionsRing) {
                         self.ring_triggers.insert(press.token().clone());
                     }
-                    self.start_action(
-                        press.token(),
-                        action,
-                        press.device_key(),
-                        press.target(),
-                        None,
-                    );
+                    let key = press.device_key();
+                    self.start_action(press.token(), action, key, press.target(), None);
                 }
             }
-            ButtonRuntimeEvent::Triggered {
-                press,
-                action,
-                on_dispatched,
-            } => {
+            ButtonRuntimeEvent::Triggered { press, action, tap } => {
                 if press.captured_by_os_hook() {
                     log_bound_action(press.control(), &action);
                 }
-                self.start_action(
-                    press.token(),
-                    &action,
-                    press.device_key(),
-                    press.target(),
-                    on_dispatched,
-                );
+                let key = press.device_key();
+                self.start_action(press.token(), &action, key, press.target(), tap);
             }
             ButtonRuntimeEvent::Ended { press, reason } => {
                 self.held.end(press.token());
@@ -771,30 +762,31 @@ impl ButtonEventHandler {
         }
     }
 
-    /// Start `action` for `press`, then run `on_dispatched` if the action was
-    /// dispatched. A press whose pointer target no longer admits the action
-    /// drops both.
     fn start_action(
         &mut self,
         press: &PressToken,
         action: &Action,
         device_key: Option<&str>,
         target: ActionDispatchTarget,
-        on_dispatched: Option<OnDispatched>,
+        tap: Option<DeviceRoute>,
     ) {
         if (action.held_chord().is_some() || action.held_modifier().is_some())
             && target.resolve(action).is_none()
         {
             return;
         }
-        let dispatched = if matches!(action, Action::DpiShift) {
+        if matches!(action, Action::DpiShift) {
             self.held_dpi.start(&self.executor, press, device_key);
-            true
-        } else {
-            self.held.start(press, action) || self.executor.dispatch_to(action, device_key, target)
-        };
-        if dispatched && let Some(on_dispatched) = on_dispatched {
-            on_dispatched.run();
+        } else if !self.held.start(press, action)
+            && !self.executor.dispatch_to(action, device_key, target)
+        {
+            return;
+        }
+        if let Some(route) = tap {
+            let _ = self
+                .executor
+                .requests
+                .send(ActionRequest::GestureTap { route });
         }
     }
 }
@@ -914,16 +906,14 @@ impl ActionDispatcher {
     }
 
     /// Execute a semantic gesture action only if its exact press is still live.
-    /// `on_dispatched` runs after the action is dispatched, and never when the
-    /// worker drops it.
+    /// The worker requests `tap` only after it accepts the action.
     pub(crate) fn try_dispatch_while_pressed(
         &self,
         press: &PressToken,
         action: &Action,
-        on_dispatched: Option<OnDispatched>,
+        tap: Option<DeviceRoute>,
     ) -> bool {
-        self.buttons
-            .try_trigger_while_pressed(press, action, on_dispatched)
+        self.buttons.try_trigger_while_pressed(press, action, tap)
     }
 
     /// Record that the wheel moved while `press` was down, so a wheel-hold

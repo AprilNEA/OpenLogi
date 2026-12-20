@@ -676,14 +676,7 @@ async fn a_gesture_tap_plays_once_through_the_client_lane_and_hands_the_engine_b
     bounded(async {
         let config = Arc::new(StdMutex::new(DISARMED));
         let (player, handle) = player_for(Arc::clone(&config), BOTH_WAVEFORMS).await;
-        let (taps, routes) = tokio::sync::mpsc::unbounded_channel();
-        let forwarder = tokio::spawn(super::super::play_gesture_taps(
-            routes,
-            Arc::new(openlogi_agent_core::action_ring::ActionRingManager::default()),
-            player,
-        ));
-
-        taps.send(mouse()).expect("the forwarder listens");
+        player.play_gesture_tap(mouse(), &Arc::default());
         until(|| !plays(&handle).is_empty()).await;
         assert_eq!(plays(&handle), vec![1], "one damped confirmation tap");
         assert_eq!(
@@ -697,11 +690,6 @@ async fn a_gesture_tap_plays_once_through_the_client_lane_and_hands_the_engine_b
             vec![[0x83, 60], [0x82, 60]],
             "the enable the tap made was handed back once the taps stopped"
         );
-
-        drop(taps);
-        forwarder
-            .await
-            .expect("the forwarder ends with the gesture watcher");
     })
     .await;
 }

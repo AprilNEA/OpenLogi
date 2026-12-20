@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use openlogi_core::binding::{Action, Binding, ButtonId, LONG_PRESS_THRESHOLD};
 use tracing::warn;
 
-use super::ActionDispatchTarget;
+use super::{ActionDispatchTarget, DeviceRoute};
 
 /// OS-hook callbacks must fail open rather than block.
 const EVENT_QUEUE_CAPACITY: usize = 128;
@@ -340,24 +340,8 @@ pub(crate) enum ButtonRuntimeEvent {
     Triggered {
         press: ActivePress,
         action: Action,
-        on_dispatched: Option<OnDispatched>,
+        tap: Option<DeviceRoute>,
     },
-}
-
-/// Feedback a triggered action owes only once it is dispatched, such as the
-/// haptic tap that confirms a gesture swipe. It is dropped unrun when the
-/// action never runs: its press ended first, or the pointer target the press
-/// captured no longer admits the action.
-pub(crate) struct OnDispatched(Box<dyn FnOnce() + Send>);
-
-impl OnDispatched {
-    pub(crate) fn new(run: impl FnOnce() + Send + 'static) -> Self {
-        Self(Box::new(run))
-    }
-
-    pub(crate) fn run(self) {
-        (self.0)();
-    }
 }
 
 /// Inputs cannot represent `Up + action` or a source-authored `Cancel`.
@@ -371,7 +355,7 @@ enum ButtonInput {
     TriggerWhilePressed {
         token: PressToken,
         action: Action,
-        on_dispatched: Option<OnDispatched>,
+        tap: Option<DeviceRoute>,
     },
     /// The wheel moved while the press `token` was down.
     WheelWhilePressed {
@@ -635,7 +619,7 @@ impl ButtonInputHandle {
         &self,
         token: &PressToken,
         action: &Action,
-        on_dispatched: Option<OnDispatched>,
+        tap: Option<DeviceRoute>,
     ) -> bool {
         let generation = self.generation.load(Ordering::Acquire);
         if token.generation != generation {
@@ -646,7 +630,7 @@ impl ButtonInputHandle {
             ButtonInput::TriggerWhilePressed {
                 token: token.clone(),
                 action: action.clone(),
-                on_dispatched,
+                tap,
             },
         )
     }

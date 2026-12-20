@@ -289,7 +289,7 @@ pub(super) fn process_input(
                     emit(ButtonRuntimeEvent::Triggered {
                         press: press.clone(),
                         action,
-                        on_dispatched: None,
+                        tap: None,
                     });
                 }
                 emit_released(press, emit);
@@ -307,17 +307,9 @@ pub(super) fn process_input(
                 emit_released(press, emit);
             }
         }
-        ButtonInput::TriggerWhilePressed {
-            token,
-            action,
-            on_dispatched,
-        } => {
+        ButtonInput::TriggerWhilePressed { token, action, tap } => {
             if let Some(press) = state.active(&token).cloned() {
-                emit(ButtonRuntimeEvent::Triggered {
-                    press,
-                    action,
-                    on_dispatched,
-                });
+                emit(ButtonRuntimeEvent::Triggered { press, action, tap });
             }
         }
         ButtonInput::WheelWhilePressed { token } => state.wheel_moved(&token),
@@ -334,7 +326,7 @@ pub(super) fn emit_selected_long_presses(
         emit(ButtonRuntimeEvent::Triggered {
             press,
             action,
-            on_dispatched: None,
+            tap: None,
         });
     }
 }
@@ -344,7 +336,7 @@ fn emit_released(press: ActivePress, emit: &mut impl FnMut(ButtonRuntimeEvent)) 
         emit(ButtonRuntimeEvent::Triggered {
             press: press.clone(),
             action,
-            on_dispatched: None,
+            tap: None,
         });
     }
     emit(ButtonRuntimeEvent::Ended {

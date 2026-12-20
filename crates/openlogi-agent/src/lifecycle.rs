@@ -369,6 +369,9 @@ impl Armed {
                             .await
                             .switch_host_for_action(device_key.as_deref(), slot);
                     }
+                    ActionRequest::GestureTap { route } => {
+                        running.ring_haptics.play_gesture_tap(route, &running.inputs.ring);
+                    }
                     ActionRequest::SettingsWritten { route } => {
                         running
                             .orchestrator
@@ -758,11 +761,8 @@ impl Running {
         // The agent stays — at startup, or after a replacement that did not
         // happen — so ring sessions arm the haptic engine again.
         self.ring_haptics.resume();
-        self.hidpp_watchers = WatcherFleet::Running(startup::spawn_hidpp_watchers(
-            &self.shared,
-            &self.inputs,
-            &self.ring_haptics,
-        ));
+        self.hidpp_watchers =
+            WatcherFleet::Running(startup::spawn_hidpp_watchers(&self.shared, &self.inputs));
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]

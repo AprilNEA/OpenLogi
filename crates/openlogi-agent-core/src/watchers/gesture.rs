@@ -51,7 +51,7 @@ use crate::hardware::DeviceAccess;
 use crate::receiver_access::{ReceiverAccess, ReceiverRequestState, SessionReceiverLease};
 use crate::runtime::hook::SharedHookMaps;
 use crate::runtime::scroll::ScrollInputHandle;
-use crate::runtime::{ActionDispatcher, HidppSessionId, OnDispatched};
+use crate::runtime::{ActionDispatcher, HidppSessionId};
 
 /// Output capabilities shared by every HID++ gesture capture session.
 #[derive(Clone)]
@@ -59,24 +59,20 @@ pub struct GestureOutputs {
     actions: ActionDispatcher,
     scroll: ScrollInputHandle,
     hook_maps: SharedHookMaps,
-    taps: GestureTaps,
 }
 
 impl GestureOutputs {
-    /// Build gesture outputs backed by the shared action and scroll runtimes
-    /// and the agent's gesture taps.
+    /// Build gesture outputs backed by the shared action and scroll runtimes.
     #[must_use]
     pub fn new(
         actions: ActionDispatcher,
         scroll: ScrollInputHandle,
         hook_maps: SharedHookMaps,
-        taps: GestureTaps,
     ) -> Self {
         Self {
             actions,
             scroll,
             hook_maps,
-            taps,
         }
     }
 
@@ -106,39 +102,6 @@ impl GestureOutputs {
             // `direct` is already scaled by the wheel's sensitivity.
             openlogi_inject::post_scroll(direct);
         }
-    }
-}
-
-/// Where the gesture dispatcher sends a tap for a haptic mouse: the route of
-/// the device a swipe of one of its HID++ gesture sources ran its action on.
-///
-/// The button worker sends each tap once the swipe's action is dispatched,
-/// so an action the worker drops taps nothing. The agent plays each tap on
-/// the haptic worker's client lane (`RingHapticPlayer::play_external` in
-/// `openlogi-agent`), which arms the engine once for taps close together and
-/// hands back an enable the arming made after they stop. Sending never
-/// blocks.
-#[derive(Clone, Debug)]
-pub struct GestureTaps {
-    taps: mpsc::UnboundedSender<DeviceRoute>,
-}
-
-impl GestureTaps {
-    /// A handle and the receiver the agent plays its taps from.
-    #[must_use]
-    pub fn channel() -> (Self, mpsc::UnboundedReceiver<DeviceRoute>) {
-        let (taps, receiver) = mpsc::unbounded_channel();
-        (Self { taps }, receiver)
-    }
-
-    /// The tap on `route` that a swipe's action owes once it is dispatched.
-    fn once_dispatched(&self, route: DeviceRoute) -> OnDispatched {
-        let taps = self.taps.clone();
-        OnDispatched::new(move || {
-            // A closed receiver means the agent stopped playing haptics,
-            // which leaves nothing to confirm.
-            let _ = taps.send(route);
-        })
     }
 }
 
@@ -343,8 +306,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         momentum,
         pointer: _,
         shift_bindings,
-        // Haptics only confirm a swipe; turning them on or off must not
-        // cancel a held press.
+        // Changing feedback alone must not cancel a held gesture.
         gesture_haptics: _,
     } = a;
     *config_key == b.config_key

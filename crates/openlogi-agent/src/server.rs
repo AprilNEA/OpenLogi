@@ -1182,6 +1182,22 @@ impl RingHapticPlayer {
         self.sessions().resume();
     }
 
+    /// Share the client burst without making the agent loop wait for hardware.
+    pub(crate) fn play_gesture_tap(&self, route: DeviceRoute, ring: &Arc<ActionRingManager>) {
+        let player = self.clone();
+        let ring = Arc::clone(ring);
+        tokio::spawn(async move {
+            if let Err(error) = player
+                .play_external(route, HapticWaveform::DampStateChange, || {
+                    ring.reserve_session_id()
+                })
+                .await
+            {
+                debug!(%error, "gesture haptic tap not played");
+            }
+        });
+    }
+
     /// Play `waveform` on `route` for a client other than the ring, and
     /// answer with how it went.
     ///
@@ -1364,35 +1380,6 @@ async fn arm_session(
     *breaker = HapticBreaker::default();
     let restore = arm_firmware_haptics(shared, route).await;
     ledger.opened(session, route.clone(), restore, Instant::now());
-}
-
-/// Play the gesture watcher's taps until the watcher stops.
-///
-/// Each tap is a client play ([`RingHapticPlayer::play_external`]): taps
-/// close together share one arming, and an enable the arming made is handed
-/// back once they stop and no ring plays on the engine either. Session IDs
-/// come from the ring's own counter, so they order against the ring's.
-pub(crate) async fn play_gesture_taps(
-    mut taps: tokio::sync::mpsc::UnboundedReceiver<DeviceRoute>,
-    ring: Arc<ActionRingManager>,
-    haptics: RingHapticPlayer,
-) {
-    while let Some(route) = taps.recv().await {
-        let ring = Arc::clone(&ring);
-        let haptics = haptics.clone();
-        // A play waits for the worker's answer, which must not hold up the
-        // next tap.
-        tokio::spawn(async move {
-            if let Err(error) = haptics
-                .play_external(route, HapticWaveform::DampStateChange, || {
-                    ring.reserve_session_id()
-                })
-                .await
-            {
-                debug!(%error, "gesture haptic tap not played");
-            }
-        });
-    }
 }
 
 /// Bind the agent's IPC socket and serve [`Agent`] requests until the process

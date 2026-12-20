@@ -219,8 +219,17 @@ impl InputDispatcher {
                     .and_then(|map| map.get(&direction))
                 {
                     debug!(key, %button, ?direction, action = %action.label(), "gesture → action");
-                    let tap = tap_route(plan, button, direction, action)
-                        .map(|route| self.outputs.taps.once_dispatched(route));
+                    // Clicks already have physical feedback. Side gestures also
+                    // run through the OS hook, which never plays a tap.
+                    let tap = plan
+                        .gesture_haptics
+                        .as_ref()
+                        .filter(|_| {
+                            button.is_hidpp_gesture_source()
+                                && direction != GestureDirection::Click
+                                && *action != Action::None
+                        })
+                        .cloned();
                     if !self
                         .outputs
                         .actions
@@ -445,24 +454,6 @@ impl HeldShift {
 /// The held G-Shift layer's binding for `button`.
 fn shift_binding(plan: &DispatchPlan, button: ButtonId, shifted: bool) -> Option<&Binding> {
     shifted.then(|| plan.shift_bindings.get(&button)).flatten()
-}
-
-/// The device a swipe that ran `action` taps: the plan's haptic route, for a
-/// recognized swipe of a HID++ gesture source bound to something other than
-/// "do nothing". A click is the button's own press, felt in the switch, and
-/// side gestures can also run through the OS hook, which never taps, so
-/// neither does.
-fn tap_route(
-    plan: &DispatchPlan,
-    button: ButtonId,
-    direction: GestureDirection,
-    action: &Action,
-) -> Option<openlogi_hid::DeviceRoute> {
-    (button.is_hidpp_gesture_source()
-        && direction != GestureDirection::Click
-        && *action != Action::None)
-        .then(|| plan.gesture_haptics.clone())
-        .flatten()
 }
 
 fn press_binding(plan: &DispatchPlan, button: ButtonId, shifted: bool) -> Option<&Binding> {
