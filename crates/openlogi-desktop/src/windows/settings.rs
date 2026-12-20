@@ -496,7 +496,7 @@ impl Render for SettingsView {
         // Registered only where grants exist to manage — see the `mod
         // permissions` cfg for why Windows skips it.
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let settings = settings.page(permissions::permissions_page(view.clone(), has_camera));
+        let settings = settings.page(permissions::permissions_page(view.clone(), has_camera, cx));
         let settings = settings
             .page(appearance::appearance_page(
                 view.clone(),

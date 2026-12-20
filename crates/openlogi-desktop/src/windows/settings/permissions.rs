@@ -32,10 +32,14 @@ use openlogi_permissions::udev::{GrantError, RulesManager};
     not(any(target_os = "macos", target_os = "linux")),
     expect(
         unused_variables,
-        reason = "`has_camera` only gates a macOS/Linux row; elsewhere the page is empty"
+        reason = "`has_camera` and `cx` only feed macOS/Linux rows; elsewhere the page is empty"
     )
 )]
-pub(super) fn permissions_page(view: Entity<SettingsView>, has_camera: bool) -> SettingPage {
+pub(super) fn permissions_page(
+    view: Entity<SettingsView>,
+    has_camera: bool,
+    cx: &App,
+) -> SettingPage {
     let page = SettingPage::new(tr!("permissions.permissions"))
         .icon(IconName::Info)
         .resettable(false);
@@ -62,7 +66,7 @@ pub(super) fn permissions_page(view: Entity<SettingsView>, has_camera: bool) -> 
                     }
                 },
             ))
-            .item(input_monitoring_item())
+            .item(input_monitoring_item(cx))
             .item(permission_item(
                 "perm-bluetooth",
                 tr!("permissions.bluetooth"),
@@ -86,7 +90,7 @@ pub(super) fn permissions_page(view: Entity<SettingsView>, has_camera: bool) -> 
     };
 
     #[cfg(not(target_os = "macos"))]
-    let _ = has_camera;
+    let _ = (has_camera, cx);
     // Only Linux's row starts work that reports back into the view. Elsewhere
     // the handle is consumed here: `let _ = view` would not move it, and the
     // by-value parameter would then trip `clippy::needless_pass_by_value`.
@@ -324,63 +328,97 @@ fn guide_button(url: &'static str) -> impl IntoElement {
         .on_click(move |_, _, cx| cx.open_url(url))
 }
 
+/// What the Input Monitoring row shows for the agent's current status.
 #[cfg(target_os = "macos")]
-fn input_monitoring_item() -> SettingItem {
+struct InputMonitoringRow {
+    badge: PermissionStatus,
+    /// The several-sentence explanation the badge alone cannot give.
+    hint: Option<SharedString>,
+}
+
+#[cfg(target_os = "macos")]
+impl InputMonitoringRow {
+    fn read(cx: &App) -> Self {
+        Self::from_status(
+            AppState::try_global(cx)
+                .map(|state| state.read(cx))
+                .and_then(AppState::agent_status),
+        )
+    }
+
+    fn from_status(status: Option<&openlogi_ipc::AgentStatus>) -> Self {
+        // Granted-but-still-failing is the one state the badge alone cannot
+        // express: the grant exists, yet every open is refused — an exclusive
+        // open elsewhere (Logi Options+, or Karabiner-Elements seizing a
+        // Bluetooth keyboard, #2171), or a TCC session only a re-login
+        // refreshes (#704).
+        let stalled = status
+            .as_ref()
+            .is_some_and(|s| s.input_monitoring_granted && s.hid_open_failures);
+        let badge = match status {
+            Some(s) if s.input_monitoring_granted => PermissionStatus::Granted,
+            Some(_) => PermissionStatus::Denied,
+            None => PermissionStatus::Unknown,
+        };
+        let hint = if stalled {
+            Some(tr!("permissions.input_monitoring_granted_but_unavailable"))
+        } else if badge == PermissionStatus::Denied {
+            // The background agent reads the devices, so the grant has to
+            // name it; one given to OpenLogi itself or to Terminal does not
+            // reach it (#1851). Denied also covers an enabled entry the agent
+            // cannot use: a stale one, a grant revoked after launch, or a
+            // grant made after launch whose automatic relaunch was refused
+            // (`InputMonitoring::NeedsRelaunch`). The hint covers all three.
+            Some(tr!("permissions.input_monitoring_agent_instructions"))
+        } else {
+            None
+        };
+        Self { badge, hint }
+    }
+
+    /// Horizontal like the other permission rows. A hint runs to several
+    /// sentences, which the right-hand slot would clip at the card edge, so a
+    /// row showing one stacks its field below the title, where it wraps.
+    fn layout(&self) -> Axis {
+        if self.hint.is_some() {
+            Axis::Vertical
+        } else {
+            Axis::Horizontal
+        }
+    }
+}
+
+/// Built per render, so the row's layout follows the agent's status.
+#[cfg(target_os = "macos")]
+fn input_monitoring_item(cx: &App) -> SettingItem {
+    let row = InputMonitoringRow::read(cx);
+    let layout = row.layout();
     SettingItem::new(
         tr!("permissions.input_monitoring"),
         SettingField::render(move |_, _, cx| {
-            let status = AppState::try_global(cx)
-                .map(|state| state.read(cx))
-                .and_then(AppState::agent_status);
-            // Granted-but-still-failing is the one state the badge
-            // alone cannot express: the grant exists, yet every
-            // open is refused — an exclusive open elsewhere (Logi
-            // Options+, or Karabiner-Elements seizing a Bluetooth
-            // keyboard, #2171), or a TCC session only a re-login
-            // refreshes (#704).
-            let stalled = status
-                .as_ref()
-                .is_some_and(|s| s.input_monitoring_granted && s.hid_open_failures);
-            let badge = match status {
-                Some(s) if s.input_monitoring_granted => PermissionStatus::Granted,
-                Some(_) => PermissionStatus::Denied,
-                None => PermissionStatus::Unknown,
+            let field = permission_field(
+                "perm-input-monitoring",
+                row.badge,
+                Permission::InputMonitoring,
+                cx,
+            );
+            let Some(hint) = row.hint.clone() else {
+                return field;
             };
-            let denied = badge == PermissionStatus::Denied;
-            let field = gpui_kit::component::v_flex()
+            gpui_kit::component::v_flex()
                 .w_full()
                 .gap_1()
-                .child(permission_field(
-                    "perm-input-monitoring",
-                    badge,
-                    Permission::InputMonitoring,
-                    cx,
-                ));
-            let pal = theme::palette(cx);
-            let hint = if stalled {
-                Some(tr!("permissions.input_monitoring_granted_but_unavailable"))
-            } else if denied {
-                // The background agent reads the devices, so the grant has to
-                // name it; one given to OpenLogi itself or to Terminal does
-                // not reach it (#1851). Denied also covers an enabled entry
-                // the agent cannot use: a stale one, or a grant made after
-                // launch whose automatic relaunch was refused
-                // (`InputMonitoring::NeedsRelaunch`). The hint covers both.
-                Some(tr!("permissions.input_monitoring_agent_instructions"))
-            } else {
-                None
-            };
-            if let Some(text) = hint {
-                field.child(div().text_caption().text_color(pal.text_muted).child(text))
-            } else {
-                field
-            }
+                .child(field)
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(theme::palette(cx).text_muted)
+                        .child(hint),
+                )
         }),
     )
     .description(tr!("permissions.input_monitoring_permission_description"))
-    // Vertical: either hint runs to several sentences, which the right-hand
-    // slot would clip at the card edge; stacked below the title it wraps.
-    .layout(Axis::Vertical)
+    .layout(layout)
 }
 
 #[cfg(target_os = "macos")]
@@ -483,4 +521,57 @@ fn permission_field(
                     crate::platform::permission_guide::open(permission, event, window, cx);
                 }),
         )
+}
+
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+mod tests {
+    use super::{Axis, InputMonitoringRow, PermissionStatus};
+
+    fn status(granted: bool, open_failures: bool) -> openlogi_ipc::AgentStatus {
+        openlogi_ipc::AgentStatus {
+            accessibility_granted: true,
+            hook_installed: true,
+            launch_at_login: false,
+            inventory: openlogi_ipc::InventoryHealth::Ready,
+            protocol_version: openlogi_ipc::PROTOCOL_VERSION,
+            agent_version: "test".to_string(),
+            input_monitoring_granted: granted,
+            hid_open_failures: open_failures,
+            secure_input: openlogi_ipc::SecureInput::Off,
+            virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
+        }
+    }
+
+    #[test]
+    fn input_monitoring_stacks_only_to_fit_a_hint() {
+        let cases = [
+            // A plain grant, or no agent to ask: status and button on the
+            // right, like the other permission rows.
+            (
+                Some(status(true, false)),
+                PermissionStatus::Granted,
+                Axis::Horizontal,
+            ),
+            (None, PermissionStatus::Unknown, Axis::Horizontal),
+            // Missing (including revoked after launch), or granted yet every
+            // open refused: a hint explains it, so the row stacks.
+            (
+                Some(status(false, false)),
+                PermissionStatus::Denied,
+                Axis::Vertical,
+            ),
+            (
+                Some(status(true, true)),
+                PermissionStatus::Granted,
+                Axis::Vertical,
+            ),
+        ];
+        for (status, badge, layout) in cases {
+            let row = InputMonitoringRow::from_status(status.as_ref());
+            assert_eq!(row.badge, badge, "{status:?}");
+            assert_eq!(row.hint.is_some(), layout == Axis::Vertical, "{status:?}");
+            assert_eq!(row.layout(), layout, "{status:?}");
+        }
+    }
 }
