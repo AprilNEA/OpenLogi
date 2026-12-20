@@ -193,7 +193,10 @@ pub enum GuiUpdate {
     SidetoneWritten {
         /// The headset that was written.
         key: DeviceKey,
-        /// The confirmed level, or why the write did not land.
+        /// Which write this answers: [`SetSidetone::write`].
+        write: u64,
+        /// The confirmed level, or why the write did not land. A write the
+        /// agent superseded before its turn answers with a plain read.
         result: Result<SidetoneLevel, WriteError>,
     },
     /// What a force-sensing button reports after a press-force write the GUI
