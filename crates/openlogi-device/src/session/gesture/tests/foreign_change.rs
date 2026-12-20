@@ -488,6 +488,11 @@ async fn idle_probe_leaves_a_healthy_mouse_alone() {
 
     session.stop().await;
     let reports = handle.written_reports();
+    assert_eq!(
+        reports.len() - before,
+        4,
+        "one probe and three restore writes"
+    );
     assert_eq!(requests(&reports, 3, MIDDLE_CID).len(), 2);
     assert_eq!(
         requests(&reports, 3, GESTURE_CID).len(),
@@ -616,7 +621,6 @@ async fn suspension_during_the_probe_defers_repair_until_resume() {
     })
     .await;
     advance_to_probe().await;
-    assert_eq!(handle.written_reports().len(), before + 1);
     assert!(session.signal.resume());
     advance_to_probe().await;
 
@@ -624,6 +628,10 @@ async fn suspension_during_the_probe_defers_repair_until_resume() {
         wheel.lock().unwrap().mode == 1
     })
     .await;
+    // The first request after the suspended read must be a fresh status
+    // check. A repair based on the old response would precede that check.
+    let reports = handle.written_reports();
+    assert_eq!(reports[before + 1][2..4], reports[before][2..4]);
     session.stop().await;
 }
 
