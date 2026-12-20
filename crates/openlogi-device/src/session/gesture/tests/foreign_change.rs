@@ -216,20 +216,8 @@ impl Session {
     }
 
     async fn start_on(raw: ScriptedRawHidChannel, route: DeviceRoute) -> Self {
-        Self::on_route(raw, route, ChannelRegistry::default()).await
-    }
-
-    async fn on_route(
-        raw: ScriptedRawHidChannel,
-        route: DeviceRoute,
-        registry: ChannelRegistry,
-    ) -> Self {
         let incoming = raw.incoming_sender();
-        registry.replace_node(
-            NodeId::from("mouse-node".to_owned()),
-            [route.clone()],
-            scripted_channel(raw).await,
-        );
+        let registry = publish(raw, &route).await;
         Self::start_published(registry, route, incoming)
     }
 
@@ -392,16 +380,13 @@ async fn missed_wake_write() -> (Session, ChannelRegistry, ReplayChannelHandle) 
         None,
     );
     let incoming = raw.incoming_sender();
-    let registry = ChannelRegistry::default();
     let route = DeviceRoute::Bolt {
         receiver_uid: "receiver".to_owned(),
         slot: 2,
     };
-    let session = Session::on_route(raw, route, registry.clone()).await;
-    written_until(&handle, "the wake feature lookup", |reports| {
-        reports.iter().any(|r| r[2] == 0 && r[4..6] == [0x1d, 0x4b])
-    })
-    .await;
+    let registry = publish(raw, &route).await;
+    let session = Session::start_published(registry.clone(), route, incoming.clone());
+    wait_until_armed(&handle).await;
     // The monitor answers a foreign change only after it has subscribed
     // to wake reports. Wait for its read before sending the broadcast.
     let mut echo = undivert_response(FOREIGN_SW_ID, GESTURE_CID, [0, 0]);
@@ -649,6 +634,69 @@ async fn suspension_during_the_probe_defers_repair_until_resume() {
 }
 
 #[tokio::test]
+async fn receiver_identity_timeout_retries_before_diverting_and_can_recover() {
+    let route = bolt_route();
+    let (raw, handle, state, wheel) = create_mouse();
+    let incoming = raw.incoming_sender();
+    let registry = publish(raw, &route).await;
+    let held = handle.hold_next_response(
+        openlogi_fixture::RequestMatch::Hidpp20,
+        &[0x10, 1, 4, 0, 0, 0, 0],
+    );
+    let first = Session::start_published(registry.clone(), route.clone(), incoming.clone());
+    tokio::time::timeout(Duration::from_secs(2), held.request_written())
+        .await
+        .expect("the first unit ID request reached the receiver");
+
+    let deadline = hidpp::channel::SEND_RESPONSE_TIMEOUT + Duration::from_secs(2);
+    let failure = tokio::time::timeout(deadline, first.task)
+        .await
+        .expect("a timeout must end arming so the supervisor can retry")
+        .unwrap()
+        .err()
+        .expect("arming must fail");
+    assert!(failure.into_parts().1.is_none());
+    assert!(
+        !handle
+            .written_reports()
+            .iter()
+            .any(|r| matches!((r[2], r[3] >> 4), (REPROG_INDEX, 3) | (3, 2)))
+    );
+
+    held.release();
+    let session = Session::start_published(registry, route, incoming);
+    wait_until_armed(&handle).await;
+    wheel.lock().unwrap().mode = 0;
+    state.lock().unwrap().insert(GESTURE_CID, (0, [0, 0]));
+    advance_to_probe().await;
+    written_until(&handle, "wheel repair", |_| wheel.lock().unwrap().mode == 1).await;
+    assert_eq!(state.lock().unwrap()[&GESTURE_CID].0, DIVERTED_RAW_XY);
+    session.stop().await;
+}
+
+#[tokio::test]
+async fn zero_receiver_unit_allows_capture_but_never_adopts_a_later_identity() {
+    let (raw, handle, state, wheel) = create_mouse();
+    wheel.lock().unwrap().unit_id = [0; 4];
+    let session = Session::start_on(raw, bolt_route()).await;
+    wait_until_armed(&handle).await;
+    assert_eq!(wheel.lock().unwrap().mode, 1);
+    let before = handle.written_reports().len();
+
+    {
+        let mut wheel = wheel.lock().unwrap();
+        wheel.unit_id = ORIGINAL_UNIT;
+        wheel.mode = 0;
+    }
+    state.lock().unwrap().insert(GESTURE_CID, (0, [0, 0]));
+    advance_to_probe().await;
+    written_until(&handle, "idle probe", |reports| reports.len() > before).await;
+    session.stop().await;
+
+    assert_eq!(repair_count(&handle.written_reports()[before..]), 0);
+}
+
+#[tokio::test]
 async fn idle_repair_checks_the_receiver_unit_before_each_write() {
     for (unit_id, replace_after_button, expected_repairs) in [
         (ORIGINAL_UNIT, false, 3),
@@ -656,11 +704,7 @@ async fn idle_repair_checks_the_receiver_unit_before_each_write() {
         ([0; 4], false, 0),
         (ORIGINAL_UNIT, true, 1),
     ] {
-        let route = DeviceRoute::Bolt {
-            receiver_uid: "receiver".into(),
-            slot: 1,
-        };
-        let (session, handle, state, wheel) = create_test_context_on(route).await;
+        let (session, handle, state, wheel) = create_test_context_on(bolt_route()).await;
         let before = handle.written_reports().len();
         {
             let mut wheel = wheel.lock().unwrap();
@@ -679,14 +723,7 @@ async fn idle_repair_checks_the_receiver_unit_before_each_write() {
         session.stop().await;
 
         let reports = handle.written_reports();
-        let repairs = reports[before..]
-            .iter()
-            .filter(|r| match (r[2], r[3] >> 4) {
-                (REPROG_INDEX, 3) => r[6] & 1 != 0,
-                (3, 2) => r[4] == 1,
-                _ => false,
-            })
-            .count();
+        let repairs = repair_count(&reports[before..]);
         assert_eq!(repairs, expected_repairs, "only divert the original mouse");
     }
 }
@@ -739,6 +776,24 @@ async fn assert_shutdown_waits_for_repair(feature: u8) {
     assert_eq!(state.lock().unwrap()[&GESTURE_CID].0, 0);
 }
 
+fn repair_count(reports: &[Vec<u8>]) -> usize {
+    reports
+        .iter()
+        .filter(|r| match (r[2], r[3] >> 4) {
+            (REPROG_INDEX, 3) => r[6] & 1 != 0,
+            (3, 2) => r[4] == 1,
+            _ => false,
+        })
+        .count()
+}
+
+fn bolt_route() -> DeviceRoute {
+    DeviceRoute::Bolt {
+        receiver_uid: "receiver".into(),
+        slot: 1,
+    }
+}
+
 fn direct_route() -> DeviceRoute {
     DeviceRoute::Direct {
         vendor_id: 0x046d,
@@ -763,6 +818,18 @@ async fn create_test_context_on(
     ReportingState,
     Arc<Mutex<Wheel>>,
 ) {
+    let (raw, handle, state, wheel) = create_mouse();
+    let session = Session::start_on(raw, route).await;
+    wait_until_armed(&handle).await;
+    (session, handle, state, wheel)
+}
+
+fn create_mouse() -> (
+    ScriptedRawHidChannel,
+    ReplayChannelHandle,
+    ReportingState,
+    Arc<Mutex<Wheel>>,
+) {
     let state = native_controls();
     let wheel = Arc::new(Mutex::new(Wheel {
         unit_id: ORIGINAL_UNIT,
@@ -773,14 +840,26 @@ async fn create_test_context_on(
         OtherClient::default(),
         Some(Arc::clone(&wheel)),
     );
-    let session = Session::start_on(raw, route).await;
-    written_until(&handle, "the wireless lookup", |reports| {
+    (raw, handle, state, wheel)
+}
+
+async fn publish(raw: ScriptedRawHidChannel, route: &DeviceRoute) -> ChannelRegistry {
+    let registry = ChannelRegistry::default();
+    registry.replace_node(
+        NodeId::from("mouse-node".to_owned()),
+        [route.clone()],
+        scripted_channel(raw).await,
+    );
+    registry
+}
+
+async fn wait_until_armed(handle: &ReplayChannelHandle) {
+    written_until(handle, "the wireless lookup", |reports| {
         reports
             .iter()
             .any(|r| r[2] == 0 && r[3] >> 4 == 0 && r[4..6] == [0x1d, 0x4b])
     })
     .await;
-    (session, handle, state, wheel)
 }
 
 async fn advance_to_probe() {
