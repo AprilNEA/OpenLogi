@@ -374,7 +374,7 @@ fn run_fixed_argv(helper: HelperSpec, fallback: ChordSpec) -> bool {
         );
         return false;
     }
-    match Command::new(&path).args(helper.args).spawn() {
+    match spawn_helper(&path, helper.args) {
         Ok(child) => {
             std::thread::spawn(move || {
                 if !wait_with_retry(child, &path, helper.retry_args) {
@@ -399,16 +399,21 @@ fn run_fixed_argv(helper: HelperSpec, fallback: ChordSpec) -> bool {
 const HELPER_TIMEOUT: Duration = Duration::from_secs(2);
 static HELPER_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
+/// Null `stdin`/`stdout` (never piped, so backgrounded helpers cannot hang
+/// the wait, and `hyprctl`'s `ok`/parse output stays out of the journal).
+fn spawn_helper(path: &Path, args: &[&str]) -> io::Result<Child> {
+    Command::new(path)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+}
+
 /// Wait for `child`; when it fails, run `path` once more with `retry_args`.
 /// `true` when either run succeeded.
 fn wait_with_retry(child: Child, path: &Path, retry_args: Option<&[&str]>) -> bool {
     wait_for_helper(child)
-        || retry_args.is_some_and(|args| {
-            Command::new(path)
-                .args(args)
-                .spawn()
-                .is_ok_and(wait_for_helper)
-        })
+        || retry_args.is_some_and(|args| spawn_helper(path, args).is_ok_and(wait_for_helper))
 }
 
 /// Wait for one helper run; `false` when it failed, timed out, or could not be
@@ -1723,7 +1728,8 @@ mod tests {
         hyprland_lock_fallback_chord, hyprland_lock_helper, hyprland_session_from_signature,
         is_executable, key_ev, key_phase_events, launch_entry_with, launch_program,
         modifiers_to_keycodes, on_path, pick_player, rel_ev, resolve_allowlisted_under,
-        scroll_events, spawn_first, syn, try_mpris_command, unheld_modifiers, wait_with_retry,
+        scroll_events, spawn_first, spawn_helper, syn, try_mpris_command, unheld_modifiers,
+        wait_for_helper, wait_with_retry,
     };
     use crate::inject::{HeldChordKind, HeldOutput, KeyPhase};
 
@@ -2429,12 +2435,8 @@ printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
     #[test]
     fn a_failed_helper_run_is_retried_once_with_its_retry_args() {
         let sh = Path::new("/bin/sh");
-        let spawn = |code: &str| {
-            Command::new(sh)
-                .args(["-c", &format!("exit {code}")])
-                .spawn()
-                .expect("spawn /bin/sh")
-        };
+        let spawn =
+            |code: &str| spawn_helper(sh, &["-c", &format!("exit {code}")]).expect("spawn /bin/sh");
         assert!(wait_with_retry(spawn("0"), sh, None));
         // A successful first run must not run the retry: here it would hang
         // until the helper timeout, so returning at once proves it was skipped.
@@ -2444,6 +2446,19 @@ printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
         assert!(!wait_with_retry(spawn("7"), sh, None));
         assert!(wait_with_retry(spawn("7"), sh, Some(&["-c", "exit 0"])));
         assert!(!wait_with_retry(spawn("7"), sh, Some(&["-c", "exit 7"])));
+    }
+
+    #[test]
+    fn spawn_helper_disconnects_stdin_and_stdout() {
+        let child = spawn_helper(
+            Path::new("/bin/sh"),
+            &[
+                "-c",
+                r#"test "$(readlink /proc/$$/fd/0)" = /dev/null && test "$(readlink /proc/$$/fd/1)" = /dev/null"#,
+            ],
+        )
+        .expect("spawn /bin/sh");
+        assert!(wait_for_helper(child));
     }
 
     #[test]
