@@ -343,15 +343,18 @@ Hyprland/Omarchy-compatible commands below:
 
 | OpenLogi action | Linux behavior |
 |---|---|
+| `MissionControl` | `hyprctl dispatch hyprexpo:expo toggle` (requires HyprExpo; no-ops otherwise) |
 | `LaunchpadShow` | `omarchy-menu toggle` |
 | `PreviousDesktop` | `hyprctl dispatch workspace e-1` |
 | `NextDesktop` | `hyprctl dispatch workspace e+1` |
 | `LockScreen` | `omarchy-system-lock` |
 
 The lock action never sends `Super+L` on Hyprland because Omarchy uses that
-shortcut to change the workspace layout. If an Omarchy helper is unavailable
-or exits unsuccessfully, OpenLogi falls back to the corresponding compositor
-shortcut; the lock fallback is `Super+Ctrl+L`.
+shortcut to change the workspace layout. If a helper with a keyboard fallback
+is unavailable or exits unsuccessfully, OpenLogi falls back to the
+corresponding compositor shortcut; the lock fallback is `Super+Ctrl+L`, while
+`MissionControl` has no keyboard fallback and quietly skips when HyprExpo is
+not loaded.
 
 The agent selects this behavior when `HYPRLAND_INSTANCE_SIGNATURE` is present.
 Because the agent normally runs as a systemd user service, verify that its

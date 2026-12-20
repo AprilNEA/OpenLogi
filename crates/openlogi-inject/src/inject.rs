@@ -426,14 +426,15 @@ fn run_workflow(steps: &[WorkflowStep]) {
 ///
 /// On Linux, key and scroll events are injected via a lazily-created `uinput`
 /// virtual device. Mouse clicks inject `BTN_*` events. When
-/// `HYPRLAND_INSTANCE_SIGNATURE` is non-empty, `LaunchpadShow` runs
+/// `HYPRLAND_INSTANCE_SIGNATURE` is non-empty, `MissionControl` runs
+/// `hyprctl dispatch hyprexpo:expo toggle` (with a Lua-config retry, no-oping
+/// cleanly when HyprExpo is not loaded), `LaunchpadShow` runs
 /// `omarchy-menu toggle`, desktop switches run `hyprctl dispatch workspace`,
 /// and `LockScreen` runs `omarchy-system-lock` when available (never Super+L;
 /// the fallback is Super+Ctrl+L). Helpers run asynchronously with a bounded
-/// wait, then fall back to their compositor shortcut. Otherwise macOS-only
-/// window manager actions (`MissionControl`, `AppExpose`, `ShowDesktop`,
-/// `LaunchpadShow`) have no universal Linux equivalent and are silently skipped
-/// (debug-logged). `CustomShortcut` maps macOS `kVK_*` codes to Linux key codes;
+/// wait, then fall back to their compositor shortcut when one is configured.
+/// Otherwise macOS-only window manager actions (`AppExpose`, `ShowDesktop`)
+/// have no universal Linux equivalent and are silently skipped (debug-logged). `CustomShortcut` maps macOS `kVK_*` codes to Linux key codes;
 /// macOS Cmd maps to Ctrl.
 ///
 /// On Windows, key and mouse events are synthesised via `SendInput`. The

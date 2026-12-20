@@ -563,6 +563,12 @@ and the desktop's media-key daemon picks the player. A player that does not
 report its status within 250 ms counts as unknown, and the D-Bus calls run on
 their own thread, so a hung player never delays other buttons.
 
+On Hyprland, `MissionControl` toggles the
+[HyprExpo](https://github.com/sandwichfarm/hyprexpo) workspace overview via
+`hyprctl` (with an automatic Lua-config retry on Hyprland 0.57+). When
+HyprExpo is not loaded or `hyprctl` is unavailable, the action quietly skips
+with no keyboard fallback.
+
 `TogglePrecisionMode` switches a mouse between its saved speed and its
 slowest speed, as in Logi Options+:
 

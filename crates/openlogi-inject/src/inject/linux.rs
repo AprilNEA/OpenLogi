@@ -230,21 +230,56 @@ fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
     }
 }
 
-fn dispatch_hyprland_native(action: &Action, native: NativeAction) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HyprlandDispatch {
+    Helper {
+        helper: HelperSpec,
+        fallback: Option<ChordSpec>,
+    },
+    LockScreen,
+    Screenshot,
+    Sleep,
+    Skip,
+}
+
+fn hyprland_dispatch_plan(native: NativeAction) -> HyprlandDispatch {
     match native {
-        NativeAction::MissionControl | NativeAction::AppExpose | NativeAction::ShowDesktop => {
-            skip_unsupported_native(action);
-        }
+        NativeAction::MissionControl => HyprlandDispatch::Helper {
+            helper: hyprland_overview_helper(),
+            fallback: None,
+        },
+        NativeAction::AppExpose | NativeAction::ShowDesktop => HyprlandDispatch::Skip,
         NativeAction::LaunchpadShow | NativeAction::PreviousDesktop | NativeAction::NextDesktop => {
-            if let Some((helper, fallback)) = hyprland_helper(native) {
-                run_helper_or_chord(helper, fallback);
+            match hyprland_helper(native) {
+                Some((helper, fallback)) => HyprlandDispatch::Helper {
+                    helper,
+                    fallback: Some(fallback),
+                },
+                None => HyprlandDispatch::Skip,
             }
         }
-        NativeAction::LockScreen => lock_screen_hyprland(),
-        NativeAction::Screenshot | NativeAction::CaptureRegion => {
-            press_key(&[], KeyCode::KEY_SYSRQ);
+        NativeAction::LockScreen => HyprlandDispatch::LockScreen,
+        NativeAction::Screenshot | NativeAction::CaptureRegion => HyprlandDispatch::Screenshot,
+        NativeAction::Sleep => HyprlandDispatch::Sleep,
+    }
+}
+
+fn dispatch_hyprland_native(action: &Action, native: NativeAction) {
+    match hyprland_dispatch_plan(native) {
+        HyprlandDispatch::Helper {
+            helper,
+            fallback: Some(fallback),
+        } => run_helper_or_chord(helper, fallback),
+        HyprlandDispatch::Helper {
+            helper,
+            fallback: None,
+        } => {
+            let _ = run_fixed_argv(helper, None);
         }
-        NativeAction::Sleep => sleep_system(),
+        HyprlandDispatch::LockScreen => lock_screen_hyprland(),
+        HyprlandDispatch::Screenshot => press_key(&[], KeyCode::KEY_SYSRQ),
+        HyprlandDispatch::Sleep => sleep_system(),
+        HyprlandDispatch::Skip => skip_unsupported_native(action),
     }
 }
 
@@ -272,7 +307,7 @@ struct HelperSpec {
     program: &'static str,
     args: &'static [&'static str],
     /// Arguments to run the same program with once more when `args` exits
-    /// unsuccessfully, before the keyboard fallback.
+    /// unsuccessfully, before any keyboard fallback.
     retry_args: Option<&'static [&'static str]>,
 }
 
@@ -325,6 +360,19 @@ fn hyprland_helper(native: NativeAction) -> Option<(HelperSpec, ChordSpec)> {
     }
 }
 
+fn hyprland_overview_helper() -> HelperSpec {
+    HelperSpec {
+        program: "hyprctl",
+        args: &["dispatch", "hyprexpo:expo", "toggle"],
+        // A Lua config evaluates `dispatch`'s argument as Lua and expects a
+        // dispatcher or Lua function, so the hyprlang form above fails there.
+        retry_args: Some(&[
+            "dispatch",
+            r#"function() hl.plugin.hyprexpo.expo("toggle") end"#,
+        ]),
+    }
+}
+
 fn hyprland_lock_helper() -> HelperSpec {
     HelperSpec {
         program: "omarchy-system-lock",
@@ -348,38 +396,48 @@ fn generic_linux_lock_fallback_chord() -> ChordSpec {
 }
 
 fn run_helper_or_chord(helper: HelperSpec, fallback: ChordSpec) {
-    if run_fixed_argv(helper, fallback) {
+    if run_fixed_argv(helper, Some(fallback)) {
         return;
     }
     press_key(fallback.modifiers, fallback.key);
 }
 
+fn maybe_press_fallback(
+    succeeded: bool,
+    fallback: Option<ChordSpec>,
+    press: impl FnOnce(ChordSpec),
+) {
+    if !succeeded && let Some(fallback) = fallback {
+        press(fallback);
+    }
+}
+
 /// Spawn one allowlisted absolute helper. Never searches `PATH` and never
 /// shells out through `/bin/sh -c` (that path is only for user
-/// `RunShellCommand`). A concurrent request uses its keyboard fallback instead
-/// of creating another process.
-fn run_fixed_argv(helper: HelperSpec, fallback: ChordSpec) -> bool {
+/// `RunShellCommand`). A concurrent request falls back (or skips when no chord
+/// fallback is configured) instead of creating another process.
+fn run_fixed_argv(helper: HelperSpec, fallback: Option<ChordSpec>) -> bool {
     let program = helper.program;
+    let has_fallback = fallback.is_some();
     let Some(path) = resolve_allowlisted(program) else {
         tracing::debug!(
             program,
-            "Hyprland helper not in an allowlisted directory — using chord fallback"
+            has_fallback,
+            "Hyprland helper not in an allowlisted directory"
         );
         return false;
     };
     if HELPER_IN_FLIGHT.swap(true, Ordering::AcqRel) {
-        tracing::debug!(
-            program,
-            "Hyprland helper already in flight — using chord fallback"
-        );
+        tracing::debug!(program, has_fallback, "Hyprland helper already in flight");
         return false;
     }
     match Command::new(&path).args(helper.args).spawn() {
         Ok(child) => {
             std::thread::spawn(move || {
-                if !wait_with_retry(child, &path, helper.retry_args) {
-                    press_key(fallback.modifiers, fallback.key);
-                }
+                let succeeded = wait_with_retry(child, &path, helper.retry_args);
+                maybe_press_fallback(succeeded, fallback, |fb| {
+                    press_key(fb.modifiers, fb.key);
+                });
                 HELPER_IN_FLIGHT.store(false, Ordering::Release);
             });
             true
@@ -389,7 +447,8 @@ fn run_fixed_argv(helper: HelperSpec, fallback: ChordSpec) -> bool {
             tracing::warn!(
                 program = %path.display(),
                 %error,
-                "failed to spawn Hyprland helper — using chord fallback"
+                has_fallback,
+                "failed to spawn Hyprland helper"
             );
             false
         }
@@ -1717,13 +1776,15 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::{
-        HELPER_PREFIXES, KEY_CAPABILITIES, Launch, MediaQueue, MprisBus, ScrollOutput, Spawn,
-        action_scroll, capture_region_mods, classify, combo, desktop_switch_mods, find_entry_in,
-        generic_linux_lock_fallback_chord, hid_usage_to_linux, hyprland_helper,
-        hyprland_lock_fallback_chord, hyprland_lock_helper, hyprland_session_from_signature,
+        ChordSpec, HELPER_PREFIXES, HyprlandDispatch, KEY_CAPABILITIES, Launch, MediaQueue,
+        MprisBus, ScrollOutput, Spawn, action_scroll, capture_region_mods, classify, combo,
+        desktop_switch_mods, find_entry_in, generic_linux_lock_fallback_chord, hid_usage_to_linux,
+        hyprland_dispatch_plan, hyprland_helper, hyprland_lock_fallback_chord,
+        hyprland_lock_helper, hyprland_overview_helper, hyprland_session_from_signature,
         is_executable, key_ev, key_phase_events, launch_entry_with, launch_program,
-        modifiers_to_keycodes, on_path, pick_player, rel_ev, resolve_allowlisted_under,
-        scroll_events, spawn_first, syn, try_mpris_command, unheld_modifiers, wait_with_retry,
+        maybe_press_fallback, modifiers_to_keycodes, on_path, pick_player, rel_ev,
+        resolve_allowlisted_under, scroll_events, spawn_first, syn, try_mpris_command,
+        unheld_modifiers, wait_with_retry,
     };
     use crate::inject::{HeldChordKind, HeldOutput, KeyPhase};
 
@@ -2447,12 +2508,60 @@ printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
     }
 
     #[test]
-    fn hyprland_mac_only_natives_stay_skipped() {
+    fn hyprland_helper_excludes_dedicated_and_skipped_natives() {
         assert_eq!(hyprland_helper(NativeAction::MissionControl), None);
         assert_eq!(hyprland_helper(NativeAction::AppExpose), None);
         assert_eq!(hyprland_helper(NativeAction::ShowDesktop), None);
         assert_eq!(hyprland_helper(NativeAction::LockScreen), None);
         assert_eq!(hyprland_helper(NativeAction::Screenshot), None);
+    }
+
+    #[test]
+    fn hyprland_mission_control_uses_hyprexpo_with_lua_retry() {
+        let helper = hyprland_overview_helper();
+        assert_eq!(helper.program, "hyprctl");
+        assert_eq!(helper.args, ["dispatch", "hyprexpo:expo", "toggle"]);
+        assert_eq!(
+            helper.retry_args,
+            Some(
+                &[
+                    "dispatch",
+                    r#"function() hl.plugin.hyprexpo.expo("toggle") end"#
+                ][..]
+            )
+        );
+        assert_eq!(
+            hyprland_dispatch_plan(NativeAction::MissionControl),
+            HyprlandDispatch::Helper {
+                helper,
+                fallback: None,
+            }
+        );
+        assert_eq!(
+            hyprland_dispatch_plan(NativeAction::AppExpose),
+            HyprlandDispatch::Skip
+        );
+        assert_eq!(
+            hyprland_dispatch_plan(NativeAction::ShowDesktop),
+            HyprlandDispatch::Skip
+        );
+    }
+
+    #[test]
+    fn helper_fallback_chord_fires_only_on_failure_when_configured() {
+        let chord = ChordSpec {
+            modifiers: &[KeyCode::KEY_LEFTMETA],
+            key: KeyCode::KEY_TAB,
+        };
+        let mut emitted = Vec::new();
+        maybe_press_fallback(false, None, |fb| emitted.push(fb));
+        assert!(emitted.is_empty(), "None fallback must emit no keys");
+
+        maybe_press_fallback(true, Some(chord), |fb| emitted.push(fb));
+        assert!(emitted.is_empty(), "successful helper must emit no keys");
+
+        maybe_press_fallback(false, Some(chord), |fb| emitted.push(fb));
+        assert_eq!(emitted, vec![chord]);
     }
 
     #[test]
