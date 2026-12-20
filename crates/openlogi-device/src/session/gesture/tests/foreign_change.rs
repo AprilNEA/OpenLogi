@@ -508,16 +508,27 @@ async fn idle_probe_does_not_infer_a_reset_from_an_unknown_mode() {
     let (session, handle, _, wheel) = create_test_context().await;
     wheel.lock().unwrap().mode = 0xff;
 
+    let before = handle.written_reports().len();
     advance_to_probe().await;
-    written_until(&handle, "a fallback ping", |reports| {
-        reports
-            .iter()
-            .any(|r| r[2] == 0 && r[3] >> 4 == 1 && r[6] == 0x5a)
-    })
-    .await;
+    written_until(&handle, "the idle probe", |reports| reports.len() > before).await;
 
     assert_eq!(wheel.lock().unwrap().mode, 0xff);
     session.stop().await;
+    let reports = handle.written_reports();
+    assert!(
+        !reports[before..]
+            .iter()
+            .any(|r| r[2] == 0 && r[3] >> 4 == 1),
+        "a status response already proves delivery"
+    );
+    assert_eq!(
+        reports
+            .iter()
+            .filter(|r| r[2] == 3 && r[3] >> 4 == 2)
+            .count(),
+        2,
+        "arm and restore only"
+    );
 }
 
 #[tokio::test]
