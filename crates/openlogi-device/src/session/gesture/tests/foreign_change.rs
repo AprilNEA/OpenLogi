@@ -26,6 +26,13 @@ type ReportingState = Arc<Mutex<BTreeMap<u16, (u8, [u8; 2])>>>;
 /// Where another client's response is injected; `None` once used.
 type OtherClient = Arc<Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>>;
 
+#[derive(Default)]
+struct Wheel {
+    mode: u8,
+    fail_next: Option<(u8, u8)>,
+    suspend_on_status: Option<crate::DeviceIoSignal>,
+}
+
 /// Both controls native and mapped to themselves.
 fn native_controls() -> ReportingState {
     Arc::new(Mutex::new(BTreeMap::from([
@@ -44,7 +51,7 @@ fn native_controls() -> ReportingState {
 fn mouse(
     state: ReportingState,
     other_client: OtherClient,
-    wheel: Option<Arc<Mutex<u8>>>,
+    wheel: Option<Arc<Mutex<Wheel>>>,
 ) -> (ScriptedRawHidChannel, ReplayChannelHandle) {
     wireless_mouse(state, other_client, Arc::default(), wheel)
 }
@@ -53,7 +60,7 @@ fn wireless_mouse(
     state: ReportingState,
     other_client: OtherClient,
     lose_write: Arc<AtomicBool>,
-    wheel: Option<Arc<Mutex<u8>>>,
+    wheel: Option<Arc<Mutex<Wheel>>>,
 ) -> (ScriptedRawHidChannel, ReplayChannelHandle) {
     ScriptedRawHidChannel::with_dynamic_responder(move |request| {
         let mut response = vec![0; 20];
@@ -62,16 +69,31 @@ fn wireless_mouse(
         // A feature id for the root lookup, a control id for reporting.
         let id = u16::from_be_bytes([request[4], request[5]]);
         let mut state = state.lock().unwrap();
-        match (request[2], request[3] >> 4) {
+        let command = (request[2], request[3] >> 4);
+        if let Some(wheel) = &wheel {
+            let mut wheel = wheel.lock().unwrap();
+            if wheel.fail_next == Some(command) && (command.0 != REPROG_INDEX || id == GESTURE_CID)
+            {
+                wheel.fail_next = None;
+                return Some(crate::channel::scripted::feature_error(request, 0x08));
+            }
+        }
+        match command {
             (0, 1) => response[4] = 4,
             (0, 0) if id == reprog_controls::FEATURE_ID => response[4] = REPROG_INDEX,
             (0, 0) if id == 0x1d4b => response[4] = WIRELESS,
             (0, 0) if id == thumbwheel::FEATURE_ID && wheel.is_some() => response[4] = 3,
             (0, 0) => {}
             (3, 0) => response[4..9].copy_from_slice(&[0, 20, 0, 120, 1]),
-            (3, 1) => response[4] = *wheel.as_ref().unwrap().lock().unwrap(),
+            (3, 1) => {
+                let mut wheel = wheel.as_ref().unwrap().lock().unwrap();
+                if let Some(signal) = wheel.suspend_on_status.take() {
+                    assert!(signal.suspend());
+                }
+                response[4] = wheel.mode;
+            }
             (3, 2) => {
-                *wheel.as_ref().unwrap().lock().unwrap() = request[4];
+                wheel.as_ref().unwrap().lock().unwrap().mode = request[4];
                 return Some(request.to_vec());
             }
             (REPROG_INDEX, 0) => response[4] = 2,
@@ -168,6 +190,7 @@ async fn written_until(
 /// A running gesture capture session over `raw`: the gesture button diverted
 /// with raw XY, then the middle button diverted plainly.
 struct Session {
+    signal: crate::DeviceIoSignal,
     incoming: mpsc::UnboundedSender<Vec<u8>>,
     inputs: mpsc::UnboundedReceiver<CapturedInput>,
     shutdown: oneshot::Sender<CaptureSessionStop>,
@@ -204,8 +227,8 @@ impl Session {
     ) -> Self {
         let (sink, inputs) = mpsc::unbounded_channel();
         let (shutdown, shutdown_rx) = oneshot::channel();
+        let (signal, device_io) = device_io_channel();
         let task = tokio::spawn(async move {
-            let (_signal, device_io) = device_io_channel();
             let spec = CaptureSpec {
                 capture_thumbwheel: true,
                 divert_gesture_sources: vec![GESTURE_CID],
@@ -222,6 +245,7 @@ impl Session {
             run_capture_session(route, spec, host).await
         });
         Self {
+            signal,
             incoming,
             inputs,
             shutdown,
@@ -432,17 +456,17 @@ async fn bolt_wake_cannot_leave_a_partly_armed_session_running() {
 #[tokio::test]
 async fn idle_probe_recovers_a_silent_reset_on_a_responsive_mouse() {
     let (session, handle, state, wheel) = create_test_context().await;
-    assert_eq!(*wheel.lock().unwrap(), 1);
+    assert_eq!(wheel.lock().unwrap().mode, 1);
     assert_eq!(state.lock().unwrap()[&GESTURE_CID].0, DIVERTED_RAW_XY);
 
     // The mouse still replies, but lost its volatile settings without a broadcast.
-    *wheel.lock().unwrap() = 0;
+    wheel.lock().unwrap().mode = 0;
     let remap = [0, 0x56];
     state.lock().unwrap().insert(GESTURE_CID, (0, remap));
     advance_to_probe().await;
 
     written_until(&handle, "the wheel and gesture repairs", |reports| {
-        requests(reports, 3, GESTURE_CID).len() == 2 && *wheel.lock().unwrap() == 1
+        requests(reports, 3, GESTURE_CID).len() == 2 && wheel.lock().unwrap().mode == 1
     })
     .await;
     assert_eq!(
@@ -451,7 +475,7 @@ async fn idle_probe_recovers_a_silent_reset_on_a_responsive_mouse() {
     );
     assert_eq!(requests(&handle.written_reports(), 3, MIDDLE_CID).len(), 1);
     session.stop().await;
-    assert_eq!(*wheel.lock().unwrap(), 0);
+    assert_eq!(wheel.lock().unwrap().mode, 0);
 }
 
 #[tokio::test]
@@ -464,7 +488,7 @@ async fn idle_probe_leaves_a_healthy_mouse_alone() {
 
     session.stop().await;
     let reports = handle.written_reports();
-    assert_eq!((reports[before][2], reports[before][3] >> 4), (3, 1));
+    assert_eq!(requests(&reports, 3, MIDDLE_CID).len(), 2);
     assert_eq!(
         requests(&reports, 3, GESTURE_CID).len(),
         2,
@@ -482,7 +506,7 @@ async fn idle_probe_leaves_a_healthy_mouse_alone() {
 #[tokio::test]
 async fn idle_probe_does_not_infer_a_reset_from_an_unknown_mode() {
     let (session, handle, _, wheel) = create_test_context().await;
-    *wheel.lock().unwrap() = 0xff;
+    wheel.lock().unwrap().mode = 0xff;
 
     advance_to_probe().await;
     written_until(&handle, "a fallback ping", |reports| {
@@ -492,7 +516,7 @@ async fn idle_probe_does_not_infer_a_reset_from_an_unknown_mode() {
     })
     .await;
 
-    assert_eq!(*wheel.lock().unwrap(), 0xff);
+    assert_eq!(wheel.lock().unwrap().mode, 0xff);
     session.stop().await;
 }
 
@@ -513,9 +537,9 @@ async fn wheel_repair_preserves_the_release_of_a_held_button() {
         Some(CapturedInput::ButtonDown(ButtonId::MiddleClick))
     );
 
-    *wheel.lock().unwrap() = 0;
+    wheel.lock().unwrap().mode = 0;
     advance_to_probe().await;
-    written_until(&handle, "wheel repair", |_| *wheel.lock().unwrap() == 1).await;
+    written_until(&handle, "wheel repair", |_| wheel.lock().unwrap().mode == 1).await;
     report[4..6].fill(0);
     session.incoming.send(report).unwrap();
 
@@ -528,9 +552,78 @@ async fn wheel_repair_preserves_the_release_of_a_held_button() {
     session.stop().await;
 }
 
-async fn create_test_context() -> (Session, ReplayChannelHandle, ReportingState, Arc<Mutex<u8>>) {
+#[tokio::test]
+async fn idle_probe_retries_failed_button_reads_and_writes_after_the_wheel_recovers() {
+    for function in [2, 3] {
+        let (session, handle, state, wheel) = create_test_context().await;
+        wheel.lock().unwrap().mode = 0;
+        wheel.lock().unwrap().fail_next = Some((REPROG_INDEX, function));
+        state.lock().unwrap().insert(GESTURE_CID, (0, [0, 0]));
+
+        advance_to_probe().await;
+        written_until(&handle, "wheel repair", |_| wheel.lock().unwrap().mode == 1).await;
+        assert_eq!(state.lock().unwrap()[&GESTURE_CID].0, 0);
+        advance_to_probe().await;
+
+        written_until(&handle, "gesture retry", |_| {
+            state.lock().unwrap()[&GESTURE_CID].0 == DIVERTED_RAW_XY
+        })
+        .await;
+        assert_eq!(requests(&handle.written_reports(), 3, MIDDLE_CID).len(), 1);
+        session.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn idle_probe_retries_a_refused_wheel_write() {
+    let (session, handle, _, wheel) = create_test_context().await;
+    wheel.lock().unwrap().mode = 0;
+    wheel.lock().unwrap().fail_next = Some((3, 2));
+
+    advance_to_probe().await;
+    written_until(&handle, "first repair attempt", |_| {
+        wheel.lock().unwrap().fail_next.is_none()
+    })
+    .await;
+    assert_eq!(wheel.lock().unwrap().mode, 0);
+    advance_to_probe().await;
+
+    written_until(&handle, "wheel retry", |_| wheel.lock().unwrap().mode == 1).await;
+    session.stop().await;
+}
+
+#[tokio::test]
+async fn suspension_during_the_probe_defers_repair_until_resume() {
+    let (session, handle, _, wheel) = create_test_context().await;
+    wheel.lock().unwrap().mode = 0;
+    wheel.lock().unwrap().suspend_on_status = Some(session.signal.clone());
+    let before = handle.written_reports().len();
+
+    advance_to_probe().await;
+    written_until(&handle, "status read", |_| {
+        wheel.lock().unwrap().suspend_on_status.is_none()
+    })
+    .await;
+    advance_to_probe().await;
+    assert_eq!(handle.written_reports().len(), before + 1);
+    assert!(session.signal.resume());
+    advance_to_probe().await;
+
+    written_until(&handle, "repair after resume", |_| {
+        wheel.lock().unwrap().mode == 1
+    })
+    .await;
+    session.stop().await;
+}
+
+async fn create_test_context() -> (
+    Session,
+    ReplayChannelHandle,
+    ReportingState,
+    Arc<Mutex<Wheel>>,
+) {
     let state = native_controls();
-    let wheel = Arc::new(Mutex::new(0));
+    let wheel = Arc::new(Mutex::new(Wheel::default()));
     let (raw, handle) = mouse(
         Arc::clone(&state),
         OtherClient::default(),
