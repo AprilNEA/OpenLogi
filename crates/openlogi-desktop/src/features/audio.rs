@@ -12,12 +12,13 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
     Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
-    button::{Button, ButtonGroup, ButtonVariants as _},
+    button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
     slider::{Slider, SliderEvent, SliderState},
@@ -36,8 +37,9 @@ use crate::ui::theme::{self, Palette, Typography as _};
 pub const AUDIO_ICON: &str = "action-icons/volume-2.svg";
 
 const CONTROLS_W: f32 = 348.;
-const CONTROLS_MIN_W: f32 = 310.;
-const STAGE_MIN_W: f32 = 360.;
+/// Available tab-body width below which the controls card and right workspace
+/// stack vertically so neither column overflows at narrow window sizes.
+const TWO_COL_BREAKPOINT: f32 = 760.;
 const EQ_FADER_H: f32 = 220.;
 const METER_SEGMENTS: usize = 24;
 
@@ -343,17 +345,22 @@ impl Render for AudioPanel {
 
         let switcher = show_mic_tab.then(|| section_switcher(self.section, &panel));
 
+        let available_w =
+            (f32::from(window.viewport_size().width) - theme::DETAIL_RAIL_W - 48.0).max(240.0);
+        let stacked = available_w < TWO_COL_BREAKPOINT;
+
         let workspace: AnyElement = match self.section {
             AudioSection::Headset => self
-                .render_headset_workspace(sidetone_facts, eq_facts, &panel, pal)
+                .render_headset_workspace(sidetone_facts, eq_facts, &panel, stacked, pal)
                 .into_any_element(),
             AudioSection::Microphone => self
-                .render_microphone_workspace(eq_facts, &panel, pal)
+                .render_microphone_workspace(eq_facts, &panel, stacked, pal)
                 .into_any_element(),
         };
 
         v_flex()
             .w_full()
+            .min_w_0()
             .gap_4()
             .children(switcher)
             .child(workspace)
@@ -364,35 +371,37 @@ fn section_switcher(section: AudioSection, panel: &Entity<AudioPanel>) -> impl I
     let p_headset = panel.clone();
     let p_mic = panel.clone();
     let is_headset = section == AudioSection::Headset;
-    h_flex().w_full().child(
-        ButtonGroup::new("audio-section-switcher")
-            .outline()
-            .compact()
-            .child(
-                Button::new("audio-section-headset")
-                    .compact()
-                    .selected(is_headset)
-                    .label(tr!("audio.section_headset"))
-                    .on_click(move |_, _, cx| {
-                        p_headset.update(cx, |this, cx| {
-                            this.section = AudioSection::Headset;
-                            cx.notify();
-                        });
-                    }),
-            )
-            .child(
-                Button::new("audio-section-microphone")
-                    .compact()
-                    .selected(!is_headset)
-                    .label(tr!("audio.section_microphone"))
-                    .on_click(move |_, _, cx| {
-                        p_mic.update(cx, |this, cx| {
-                            this.section = AudioSection::Microphone;
-                            cx.notify();
-                        });
-                    }),
-            ),
-    )
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .flex_wrap()
+        .gap_1p5()
+        .child(
+            Button::new("audio-section-headset")
+                .compact()
+                .outline()
+                .selected(is_headset)
+                .label(tr!("audio.section_headset"))
+                .on_click(move |_, _, cx| {
+                    p_headset.update(cx, |this, cx| {
+                        this.section = AudioSection::Headset;
+                        cx.notify();
+                    });
+                }),
+        )
+        .child(
+            Button::new("audio-section-microphone")
+                .compact()
+                .outline()
+                .selected(!is_headset)
+                .label(tr!("audio.section_microphone"))
+                .on_click(move |_, _, cx| {
+                    p_mic.update(cx, |this, cx| {
+                        this.section = AudioSection::Microphone;
+                        cx.notify();
+                    });
+                }),
+        )
 }
 
 impl AudioPanel {
@@ -401,9 +410,10 @@ impl AudioPanel {
         sidetone_facts: Option<SidetoneFacts>,
         eq_facts: Option<EqualizerFacts>,
         panel: &Entity<Self>,
+        stacked: bool,
         pal: Palette,
     ) -> impl IntoElement {
-        let mut left = v_flex().w_full().gap_4();
+        let mut left = v_flex().w_full().min_w_0().gap_4();
 
         if let Some(audio) = &self.host_audio {
             if let (Some(out), Some(slider)) = (audio.output, &self.output_vol) {
@@ -437,8 +447,8 @@ impl AudioPanel {
             left = left.child(presets_section(ed, panel, pal));
         }
 
-        let right_eq =
-            eq_facts.map(|facts| equalizer_stage_card(facts, self.equalizer.as_ref(), panel, pal));
+        let right_eq = eq_facts
+            .map(|facts| equalizer_stage_card(facts, self.equalizer.as_ref(), panel, stacked, pal));
 
         let surround_card = surround_status_card(
             self.host_audio
@@ -447,42 +457,44 @@ impl AudioPanel {
             pal,
         );
 
-        h_flex()
+        let left_card =
+            PanelCard::new(tr!("audio.acoustics"), Icon::empty().path(AUDIO_ICON), left).fill();
+        let right_col = v_flex()
+            .flex_1()
             .w_full()
-            .flex_wrap()
-            .items_start()
+            .min_w_0()
             .gap_4()
-            .child(
-                div()
-                    .w(px(CONTROLS_W))
-                    .min_w(px(CONTROLS_MIN_W))
-                    .flex_none()
-                    .child(
-                        PanelCard::new(
-                            tr!("audio.acoustics"),
-                            Icon::empty().path(AUDIO_ICON),
-                            left,
-                        )
-                        .fill(),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(STAGE_MIN_W))
-                    .gap_4()
-                    .children(right_eq)
-                    .child(surround_card),
-            )
+            .children(right_eq)
+            .child(surround_card);
+
+        if stacked {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_4()
+                .child(div().w_full().min_w_0().child(left_card))
+                .child(right_col)
+                .into_any_element()
+        } else {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_start()
+                .gap_4()
+                .child(div().w(px(CONTROLS_W)).flex_none().child(left_card))
+                .child(right_col)
+                .into_any_element()
+        }
     }
 
     fn render_microphone_workspace(
         &self,
         eq_facts: Option<EqualizerFacts>,
         panel: &Entity<Self>,
+        stacked: bool,
         pal: Palette,
     ) -> impl IntoElement {
-        let mut left = v_flex().w_full().gap_4();
+        let mut left = v_flex().w_full().min_w_0().gap_4();
 
         if let Some(audio) = &self.host_audio {
             if let (Some(mic), Some(slider)) = (audio.mic, &self.mic_vol) {
@@ -506,6 +518,8 @@ impl AudioPanel {
         {
             left = left.child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .pt_3()
                     .border_t_1()
                     .border_color(pal.border)
@@ -539,33 +553,38 @@ impl AudioPanel {
             pal,
         );
 
-        h_flex()
+        let left_card = PanelCard::new(
+            tr!("audio.mic_noise_reduction"),
+            Icon::new(IconName::Settings2),
+            left,
+        )
+        .fill();
+        let right_col = v_flex()
+            .flex_1()
             .w_full()
-            .flex_wrap()
-            .items_start()
+            .min_w_0()
             .gap_4()
-            .child(
-                div()
-                    .w(px(CONTROLS_W))
-                    .min_w(px(CONTROLS_MIN_W))
-                    .flex_none()
-                    .child(
-                        PanelCard::new(
-                            tr!("audio.mic_noise_reduction"),
-                            Icon::new(IconName::Settings2),
-                            left,
-                        )
-                        .fill(),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(STAGE_MIN_W))
-                    .gap_4()
-                    .child(mic_test_card)
-                    .child(voice_card),
-            )
+            .child(mic_test_card)
+            .child(voice_card);
+
+        if stacked {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_4()
+                .child(div().w_full().min_w_0().child(left_card))
+                .child(right_col)
+                .into_any_element()
+        } else {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_start()
+                .gap_4()
+                .child(div().w(px(CONTROLS_W)).flex_none().child(left_card))
+                .child(right_col)
+                .into_any_element()
+        }
     }
 }
 
@@ -737,32 +756,51 @@ fn volume_slider_row(
     };
     v_flex()
         .w_full()
+        .min_w_0()
         .gap_1p5()
+        .debug_selector(|| "audio-volume-row".into())
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
                 .justify_between()
                 .items_center()
-                .gap_2()
+                .gap_x_2()
+                .gap_y_1()
                 .child(
                     h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .flex_wrap()
                         .items_center()
                         .gap_1p5()
-                        .child(div().text_body().text_color(pal.text_primary).child(label))
                         .child(
-                            Button::new(mute_id)
-                                .small()
-                                .ghost()
-                                .selected(muted)
-                                .label(if muted {
-                                    tr!("audio.unmute")
-                                } else {
-                                    tr!("audio.mute")
-                                })
-                                .on_click(move |_, _, cx| on_toggle_mute(cx)),
+                            div()
+                                .min_w_0()
+                                .text_body()
+                                .text_color(pal.text_primary)
+                                .child(label),
+                        )
+                        .child(
+                            div().flex_shrink_0().child(
+                                Button::new(mute_id)
+                                    .small()
+                                    .ghost()
+                                    .selected(muted)
+                                    .label(if muted {
+                                        tr!("audio.unmute")
+                                    } else {
+                                        tr!("audio.mute")
+                                    })
+                                    .on_click(move |_, _, cx| on_toggle_mute(cx)),
+                            ),
                         ),
                 )
                 .child(
                     div()
+                        .debug_selector(|| "audio-volume-value".into())
+                        .flex_shrink_0()
                         .text_body()
                         .text_color(if muted {
                             pal.text_muted
@@ -928,7 +966,7 @@ fn surround_status_card(apo_name: Option<&str>, pal: Palette) -> impl IntoElemen
             )
             .when(host_audio::is_supported(), |col| {
                 col.child(
-                    h_flex().pt_1().child(
+                    h_flex().w_full().flex_wrap().pt_1().child(
                         Button::new("audio-open-sound-settings-surround")
                             .compact()
                             .outline()
@@ -961,7 +999,7 @@ fn blue_voice_status_card(apo_name: Option<&str>, pal: Palette) -> impl IntoElem
             )
             .when(host_audio::is_supported(), |col| {
                 col.child(
-                    h_flex().pt_1().child(
+                    h_flex().w_full().flex_wrap().pt_1().child(
                         Button::new("audio-open-sound-settings-voice")
                             .compact()
                             .outline()
@@ -1076,18 +1114,26 @@ fn sidetone_section(
     v_flex()
         .gap_1p5()
         .w_full()
+        .min_w_0()
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
                 .justify_between()
                 .items_baseline()
+                .gap_2()
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_body()
                         .text_color(pal.text_primary)
                         .child(tr!("audio.sidetone")),
                 )
                 .children(shown.map(|level| {
                     div()
+                        .flex_shrink_0()
                         .text_body()
                         .text_color(pal.text_primary)
                         .child(tr!("audio.sidetone_percent", percent => level.percent()))
@@ -1329,13 +1375,16 @@ fn equalizer_stage_card(
     facts: EqualizerFacts,
     editor: Option<&EqualizerEditor>,
     panel: &Entity<AudioPanel>,
+    stacked: bool,
     pal: Palette,
 ) -> AnyElement {
     let EqualizerFacts { key, load, online } = facts;
 
     let body: AnyElement = match (load, editor) {
         _ if !online => status_line(tr!("audio.eq_offline"), pal).into_any_element(),
-        (Load::Ready(_), Some(ed)) => equalizer_fader_stage(ed, panel, pal).into_any_element(),
+        (Load::Ready(_), Some(ed)) => {
+            equalizer_fader_stage(ed, panel, stacked, pal).into_any_element()
+        }
         (Load::Ready(_), None) | (Load::Unknown | Load::Loading, _) => {
             status_line(tr!("audio.eq_reading"), pal).into_any_element()
         }
@@ -1401,6 +1450,7 @@ fn eq_band_column(
     };
     v_flex()
         .flex_1()
+        .min_w_0()
         .items_center()
         .gap_2()
         .child(
@@ -1434,6 +1484,7 @@ fn eq_band_column(
 fn equalizer_fader_stage(
     ed: &EqualizerEditor,
     panel: &Entity<AudioPanel>,
+    stacked: bool,
     pal: Palette,
 ) -> impl IntoElement {
     let band_cols = ed.freq_hz.iter().enumerate().filter_map(|(idx, &freq)| {
@@ -1448,21 +1499,26 @@ fn equalizer_fader_stage(
 
     v_flex()
         .w_full()
+        .min_w_0()
         .gap_4()
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
                 .justify_between()
                 .items_baseline()
                 .flex_wrap()
                 .gap_2()
                 .child(
                     div()
+                        .min_w_0()
                         .text_body()
                         .text_color(pal.text_primary)
                         .child(ed.active_preset_title()),
                 )
                 .child(
                     div()
+                        .min_w_0()
                         .text_caption()
                         .text_color(pal.text_muted)
                         .child(tr!("audio.eq_saved_on_dac")),
@@ -1471,16 +1527,28 @@ fn equalizer_fader_stage(
         .child(
             h_flex()
                 .w_full()
+                .min_w_0()
                 .items_stretch()
                 .justify_between()
-                .gap_3()
+                .when(stacked, gpui::Styled::gap_1p5)
+                .when(!stacked, gpui::Styled::gap_3)
                 .py_3()
-                .child(eq_scale_column("", ed.db_min, ed.db_max, pal))
+                .child(eq_scale_column(
+                    if stacked { "Hz" } else { "" },
+                    ed.db_min,
+                    ed.db_max,
+                    pal,
+                ))
                 .children(band_cols)
-                .child(eq_scale_column("Hz", ed.db_min, ed.db_max, pal)),
+                .when(!stacked, |row| {
+                    row.child(eq_scale_column("Hz", ed.db_min, ed.db_max, pal))
+                }),
         )
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
                 .justify_end()
                 .gap_2()
                 .pt_3()
@@ -1545,4 +1613,57 @@ fn format_timer_ms(ms: u32) -> String {
     let mins = total_secs / 60;
     let secs = total_secs % 60;
     format!("{mins:02}:{secs:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::i18n::LOCALE_LOCK;
+    use gpui::{TestAppContext, size};
+
+    struct NarrowFrenchAudioHost;
+
+    impl Render for NarrowFrenchAudioHost {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let pal = theme::palette(cx);
+            div()
+                .w(px(300.))
+                .debug_selector(|| "audio-host".into())
+                .child(PanelCard::new(
+                    tr!("audio.surround_title"),
+                    Icon::empty().path(AUDIO_ICON),
+                    volume_slider_row(
+                        "test-mute",
+                        tr!("audio.mic_input_level"),
+                        100,
+                        false,
+                        div().h(px(12.)).w_full(),
+                        |_| {},
+                        pal,
+                    ),
+                ))
+        }
+    }
+
+    #[gpui::test]
+    fn long_french_audio_card_and_volume_row_stay_inside_narrow_host(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("fr");
+        cx.update(gpui_kit::init);
+        let (_view, cx) = cx.add_window_view(|_, _| NarrowFrenchAudioHost);
+        cx.simulate_resize(size(px(720.), px(600.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let host = cx.debug_bounds("audio-host").expect("audio host renders");
+        let row = cx
+            .debug_bounds("audio-volume-row")
+            .expect("volume row renders");
+        let value = cx
+            .debug_bounds("audio-volume-value")
+            .expect("volume value renders");
+        assert!(
+            row.right() <= host.right() && value.right() <= host.right(),
+            "volume row {row:?} / value {value:?} overflowed host {host:?}"
+        );
+    }
 }

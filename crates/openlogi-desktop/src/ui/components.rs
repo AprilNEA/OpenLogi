@@ -340,15 +340,25 @@ impl RenderOnce for PanelCard {
             .p(theme::CARD_PAD.rems())
             .child(
                 v_flex()
+                    .w_full()
+                    .min_w_0()
                     .gap(theme::CARD_GAP.rems())
                     .when(!self.title.is_empty(), |this| {
                         this.child(
                             h_flex()
-                                .items_center()
+                                .w_full()
+                                .min_w_0()
+                                .items_start()
                                 .gap_2()
                                 .text_color(pal.text_primary)
-                                .child(self.icon.size_4().text_color(pal.text_muted))
-                                .child(div().text_subheading().child(self.title))
+                                .child(
+                                    self.icon
+                                        .size_4()
+                                        .flex_none()
+                                        .mt_0p5()
+                                        .text_color(pal.text_muted),
+                                )
+                                .child(div().flex_1().min_w_0().text_subheading().child(self.title))
                                 .children(self.title_suffix),
                         )
                     })

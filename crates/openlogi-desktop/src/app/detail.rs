@@ -1216,6 +1216,7 @@ fn lighting_timeouts_section(power_cfg: LightingPowerConfig, pal: Palette) -> im
         };
         Button::new(("dim-timeout-btn", i))
             .compact()
+            .outline()
             .selected(power_cfg.dim_after_secs == secs)
             .label(label)
             .on_click(move |_, _, cx| {
@@ -1237,6 +1238,7 @@ fn lighting_timeouts_section(power_cfg: LightingPowerConfig, pal: Palette) -> im
         };
         Button::new(("off-timeout-btn", i))
             .compact()
+            .outline()
             .selected(power_cfg.off_after_secs == secs)
             .label(label)
             .on_click(move |_, _, cx| {
@@ -1251,6 +1253,8 @@ fn lighting_timeouts_section(power_cfg: LightingPowerConfig, pal: Palette) -> im
     });
 
     v_flex()
+        .w_full()
+        .min_w_0()
         .gap_3()
         .child(
             div()
@@ -1260,31 +1264,35 @@ fn lighting_timeouts_section(power_cfg: LightingPowerConfig, pal: Palette) -> im
         )
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
                 .justify_between()
                 .items_center()
                 .flex_wrap()
                 .gap_2()
-                .child(div().text_caption().child(tr!("device.dim_after")))
                 .child(
-                    ButtonGroup::new("lighting-dim-after")
-                        .outline()
-                        .compact()
-                        .children(dim_btns),
-                ),
+                    div()
+                        .min_w_0()
+                        .text_caption()
+                        .child(tr!("device.dim_after")),
+                )
+                .child(h_flex().flex_wrap().gap_1p5().children(dim_btns)),
         )
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
                 .justify_between()
                 .items_center()
                 .flex_wrap()
                 .gap_2()
-                .child(div().text_caption().child(tr!("device.turn_off_after")))
                 .child(
-                    ButtonGroup::new("lighting-off-after")
-                        .outline()
-                        .compact()
-                        .children(off_btns),
-                ),
+                    div()
+                        .min_w_0()
+                        .text_caption()
+                        .child(tr!("device.turn_off_after")),
+                )
+                .child(h_flex().flex_wrap().gap_1p5().children(off_btns)),
         )
 }
 

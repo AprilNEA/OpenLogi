@@ -42,9 +42,11 @@ use crate::ui::theme::{self, FocusRingStyle as _, Palette, Typography as _};
 
 const SWATCH: f32 = 28.;
 const CONTROLS_W: f32 = 348.;
-const CONTROLS_MIN_W: f32 = 310.;
-const STAGE_MIN_W: f32 = 340.;
-const STAGE_MIN_H: f32 = 430.;
+/// Available tab-body width below which controls and preview stack vertically
+/// so neither column overflows at narrow window sizes (down to 720 px).
+const TWO_COL_BREAKPOINT: f32 = 760.;
+const STAGE_MIN_H_WIDE: f32 = 380.;
+const STAGE_MIN_H_STACKED: f32 = 240.;
 /// Maximum hero render box inside the preview stage.
 const HERO_MAX_W_KEYBOARD: f32 = 640.;
 const HERO_MAX_H_KEYBOARD: f32 = 260.;
@@ -362,6 +364,7 @@ fn effect_selector_section(
         .map(|(i, &effect)| {
             Button::new(("lighting-effect-btn", i))
                 .compact()
+                .outline()
                 .selected(current == effect)
                 .label(effect_label(effect))
                 .on_click(move |_event, _window, cx| {
@@ -375,6 +378,8 @@ fn effect_selector_section(
         })
         .collect();
     v_flex()
+        .w_full()
+        .min_w_0()
         .gap_1p5()
         .child(
             div()
@@ -382,13 +387,7 @@ fn effect_selector_section(
                 .text_color(pal.text_muted)
                 .child(tr!("lighting.effect")),
         )
-        .child(
-            ButtonGroup::new("lighting-effect-group")
-                .outline()
-                .compact()
-                .flex_wrap()
-                .children(buttons),
-        )
+        .child(h_flex().w_full().flex_wrap().gap_1p5().children(buttons))
 }
 
 fn color_picker_section(
@@ -403,22 +402,34 @@ fn color_picker_section(
         .map(|&color| swatch(color, active_color, zone, lighting, pal))
         .collect();
     v_flex()
+        .w_full()
+        .min_w_0()
         .gap_2()
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
                 .justify_between()
                 .items_center()
+                .gap_2()
                 .child(
                     div()
+                        .min_w_0()
                         .text_caption()
                         .text_color(pal.text_muted)
                         .child(tr!("lighting.custom_hex")),
                 )
                 .when_some(hex_input, |row, input| {
-                    row.child(div().w(px(108.)).child(Input::new(input).small()))
+                    row.child(
+                        div()
+                            .w(px(108.))
+                            .flex_shrink_0()
+                            .child(Input::new(input).small()),
+                    )
                 }),
         )
-        .child(h_flex().gap_2().flex_wrap().children(swatches))
+        .child(h_flex().w_full().gap_2().flex_wrap().children(swatches))
 }
 
 fn zone_selector_section(
@@ -431,13 +442,20 @@ fn zone_selector_section(
     let p_secondary = panel.clone();
     let is_primary = zone == LightingZoneSelection::Primary;
     v_flex()
+        .w_full()
+        .min_w_0()
         .gap_1p5()
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
                 .justify_between()
                 .items_center()
+                .gap_2()
                 .child(
                     div()
+                        .min_w_0()
                         .text_caption()
                         .text_color(pal.text_muted)
                         .child(tr!("lighting.zone")),
@@ -466,6 +484,7 @@ fn zone_selector_section(
                 .child(
                     Button::new("lighting-zone-primary")
                         .flex_1()
+                        .min_w_0()
                         .compact()
                         .selected(is_primary)
                         .label(tr!("lighting.primary_zone"))
@@ -479,6 +498,7 @@ fn zone_selector_section(
                 .child(
                     Button::new("lighting-zone-secondary")
                         .flex_1()
+                        .min_w_0()
                         .compact()
                         .selected(!is_primary)
                         .label(tr!("lighting.secondary_zone"))
@@ -520,33 +540,47 @@ impl Render for LightingPanel {
         let sync_card = (snapshot.sync_summary.compatible.len() > 1
             || !snapshot.sync_summary.incompatible.is_empty())
         .then(|| lighting_sync_card(&snapshot.sync_summary, &lighting, pal));
-        let hero_stage = device_preview_stage(snapshot, &lighting, glow_spec, pal);
+        let available_w =
+            (f32::from(window.viewport_size().width) - theme::DETAIL_RAIL_W - 48.0).max(240.0);
+        let stacked = available_w < TWO_COL_BREAKPOINT;
+        let stage_w = if stacked {
+            available_w
+        } else {
+            (available_w - CONTROLS_W - 16.0).max(280.0)
+        };
+        let hero_stage =
+            device_preview_stage(snapshot, &lighting, glow_spec, stage_w, stacked, pal);
+        let controls_card = PanelCard::new(
+            SharedString::default(),
+            Icon::new(IconName::Palette),
+            controls_body,
+        )
+        .fill();
+
+        let top_layout: gpui::AnyElement = if stacked {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_4()
+                .child(div().w_full().min_w_0().child(controls_card))
+                .child(hero_stage)
+                .into_any_element()
+        } else {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_stretch()
+                .gap_4()
+                .child(div().w(px(CONTROLS_W)).flex_none().child(controls_card))
+                .child(hero_stage)
+                .into_any_element()
+        };
 
         v_flex()
             .w_full()
+            .min_w_0()
             .gap_4()
-            .child(
-                h_flex()
-                    .w_full()
-                    .flex_wrap()
-                    .items_stretch()
-                    .gap_4()
-                    .child(
-                        div()
-                            .w(px(CONTROLS_W))
-                            .min_w(px(CONTROLS_MIN_W))
-                            .flex_none()
-                            .child(
-                                PanelCard::new(
-                                    SharedString::default(),
-                                    Icon::new(IconName::Palette),
-                                    controls_body,
-                                )
-                                .fill(),
-                            ),
-                    )
-                    .child(hero_stage),
-            )
+            .child(top_layout)
             .children(sync_card)
     }
 }
@@ -565,12 +599,16 @@ fn lighting_sync_card(
     let all_lighting = source_lighting.clone();
 
     let header = h_flex()
+        .w_full()
+        .min_w_0()
         .justify_between()
         .items_center()
         .flex_wrap()
         .gap_3()
         .child(
             v_flex()
+                .flex_1()
+                .min_w(px(180.))
                 .gap_0p5()
                 .child(
                     div()
@@ -587,15 +625,17 @@ fn lighting_sync_card(
         )
         .when(show_sync_all, |row| {
             row.child(
-                Button::new("lighting-sync-all")
-                    .compact()
-                    .outline()
-                    .icon(Icon::new(IconName::Palette))
-                    .label(tr!("lighting.sync_all_devices"))
-                    .on_click(move |_, _, cx| {
-                        let cfg = all_lighting.clone();
-                        AppState::apply(cx, |state| state.commit_lighting_to_all(&cfg));
-                    }),
+                div().flex_shrink_0().child(
+                    Button::new("lighting-sync-all")
+                        .compact()
+                        .outline()
+                        .icon(Icon::new(IconName::Palette))
+                        .label(tr!("lighting.sync_all_devices"))
+                        .on_click(move |_, _, cx| {
+                            let cfg = all_lighting.clone();
+                            AppState::apply(cx, |state| state.commit_lighting_to_all(&cfg));
+                        }),
+                ),
             )
         });
 
@@ -608,6 +648,8 @@ fn lighting_sync_card(
     let incompatible_line = (!summary.incompatible.is_empty()).then(|| {
         let names = summary.incompatible.join(", ");
         div()
+            .w_full()
+            .min_w_0()
             .text_caption()
             .text_color(pal.text_muted)
             .pt_2()
@@ -618,6 +660,7 @@ fn lighting_sync_card(
 
     v_flex()
         .w_full()
+        .min_w_0()
         .gap_3()
         .rounded(pal.card_radius)
         .border_1()
@@ -626,9 +669,28 @@ fn lighting_sync_card(
         .p_4()
         .child(header)
         .when(!summary.compatible.is_empty(), |col| {
-            col.child(h_flex().w_full().flex_wrap().gap_3().children(tiles))
+            col.child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap_3()
+                    .children(tiles),
+            )
         })
         .children(incompatible_line)
+}
+
+fn sync_status_display(status: LightingSyncStatus, pal: Palette) -> (SharedString, gpui::Hsla) {
+    match status {
+        LightingSyncStatus::Current => (tr!("lighting.sync_status_current"), theme::accent()),
+        LightingSyncStatus::Synced => (tr!("lighting.sync_status_synced"), theme::accent()),
+        LightingSyncStatus::NotSynced => (tr!("lighting.sync_status_not_synced"), pal.text_muted),
+        LightingSyncStatus::EffectFallback => {
+            (tr!("lighting.sync_status_effect_fallback"), pal.text_muted)
+        }
+        LightingSyncStatus::Offline => (tr!("lighting.sync_status_offline"), pal.text_muted),
+    }
 }
 
 fn lighting_sync_tile(
@@ -638,7 +700,8 @@ fn lighting_sync_tile(
     pal: Palette,
 ) -> impl IntoElement {
     let is_keyboard = matches!(device.kind, DeviceKind::Keyboard | DeviceKind::Numpad);
-    let (max_w, max_h) = if is_keyboard { (118., 46.) } else { (52., 46.) };
+    let (max_w, max_h) = if is_keyboard { (92., 40.) } else { (44., 40.) };
+    let thumb_box_w = if is_keyboard { 96. } else { 48. };
     let thumb = match device.asset.as_ref() {
         Some(asset) => {
             let path = asset
@@ -663,26 +726,21 @@ fn lighting_sync_tile(
             .into_any_element(),
     };
 
-    let (status_label, status_color) = match device.status {
-        LightingSyncStatus::Current => (tr!("lighting.sync_status_current"), theme::accent()),
-        LightingSyncStatus::Synced => (tr!("lighting.sync_status_synced"), theme::accent()),
-        LightingSyncStatus::NotSynced => (tr!("lighting.sync_status_not_synced"), pal.text_muted),
-        LightingSyncStatus::EffectFallback => {
-            (tr!("lighting.sync_status_effect_fallback"), pal.text_muted)
-        }
-        LightingSyncStatus::Offline => (tr!("lighting.sync_status_offline"), pal.text_muted),
-    };
+    let (status_label, status_color) = sync_status_display(device.status, pal);
 
     let can_sync = device.status.can_sync();
     let target_key = device.config_key.clone();
     let target_lighting = source_lighting.clone();
 
     h_flex()
+        .flex_1()
+        .min_w(px(210.))
+        .max_w_full()
+        .flex_wrap()
         .items_center()
         .gap_3()
         .px_3()
         .py_2p5()
-        .min_w(px(240.))
         .rounded(pal.control_radius)
         .border_1()
         .border_color(if device.status.is_highlighted() {
@@ -693,8 +751,8 @@ fn lighting_sync_tile(
         .bg(pal.page)
         .child(
             div()
-                .w(px(120.))
-                .h(px(48.))
+                .w(px(thumb_box_w))
+                .h(px(44.))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -704,7 +762,7 @@ fn lighting_sync_tile(
         .child(
             v_flex()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(90.))
                 .gap_0p5()
                 .child(
                     div()
@@ -722,15 +780,19 @@ fn lighting_sync_tile(
         )
         .when(can_sync, |row| {
             row.child(
-                Button::new(("lighting-sync-one", idx))
-                    .compact()
-                    .outline()
-                    .label(tr!("lighting.sync_device_action"))
-                    .on_click(move |_, _, cx| {
-                        let key = target_key.clone();
-                        let cfg = target_lighting.clone();
-                        AppState::apply(cx, |state| state.commit_lighting_to_device(&key, &cfg));
-                    }),
+                div().flex_shrink_0().child(
+                    Button::new(("lighting-sync-one", idx))
+                        .compact()
+                        .outline()
+                        .label(tr!("lighting.sync_device_action"))
+                        .on_click(move |_, _, cx| {
+                            let key = target_key.clone();
+                            let cfg = target_lighting.clone();
+                            AppState::apply(cx, |state| {
+                                state.commit_lighting_to_device(&key, &cfg)
+                            });
+                        }),
+                ),
             )
         })
 }
@@ -739,13 +801,15 @@ fn device_preview_visual(
     snapshot: &LightingViewSnapshot,
     lighting: &Lighting,
     glow_spec: ZoneGlowSpec,
+    stage_w: f32,
     pal: Palette,
 ) -> gpui::AnyElement {
-    let (max_w, max_h) = if snapshot.is_keyboard {
+    let (base_max_w, max_h) = if snapshot.is_keyboard {
         (HERO_MAX_W_KEYBOARD, HERO_MAX_H_KEYBOARD)
     } else {
         (HERO_MAX_W_MOUSE, HERO_MAX_H_MOUSE)
     };
+    let max_w = (stage_w - 40.0).clamp(160.0, base_max_w);
     let (render_w, render_h) =
         fit_dimensions(snapshot.png_dims.0, snapshot.png_dims.1, max_w, max_h);
     let Some(path) = snapshot.image_path.clone() else {
@@ -785,12 +849,7 @@ fn device_preview_visual(
         .into_any_element()
 }
 
-fn device_preview_stage(
-    snapshot: LightingViewSnapshot,
-    lighting: &Lighting,
-    glow_spec: ZoneGlowSpec,
-    pal: Palette,
-) -> impl IntoElement {
+fn stage_footer(lighting: &Lighting, pal: Palette) -> impl IntoElement + use<> {
     let status_text = if lighting.enabled {
         effect_label(lighting.effect)
     } else {
@@ -801,9 +860,11 @@ fn device_preview_stage(
         h_flex()
             .items_center()
             .gap_1p5()
+            .min_w_0()
             .child(color_dot(c, pal))
             .child(
                 div()
+                    .min_w_0()
                     .text_caption()
                     .text_color(pal.text_muted)
                     .child(format!(
@@ -813,12 +874,59 @@ fn device_preview_stage(
                     )),
             )
     });
-    let hero_visual = device_preview_visual(&snapshot, lighting, glow_spec, pal);
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .justify_between()
+        .items_center()
+        .flex_wrap()
+        .gap_3()
+        .pt_3()
+        .border_t_1()
+        .border_color(pal.border)
+        .child(div().min_w_0().text_caption().child(status_text))
+        .child(
+            h_flex()
+                .min_w_0()
+                .items_center()
+                .gap_3()
+                .flex_wrap()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(color_dot(lighting.color, pal))
+                        .child(
+                            div()
+                                .text_caption()
+                                .text_color(pal.text_muted)
+                                .child(primary_hex),
+                        ),
+                )
+                .children(secondary_chip),
+        )
+}
+
+fn device_preview_stage(
+    snapshot: LightingViewSnapshot,
+    lighting: &Lighting,
+    glow_spec: ZoneGlowSpec,
+    stage_w: f32,
+    stacked: bool,
+    pal: Palette,
+) -> impl IntoElement {
+    let hero_visual = device_preview_visual(&snapshot, lighting, glow_spec, stage_w, pal);
+    let min_h = if stacked {
+        STAGE_MIN_H_STACKED
+    } else {
+        STAGE_MIN_H_WIDE
+    };
 
     v_flex()
         .flex_1()
-        .min_w(px(STAGE_MIN_W))
-        .min_h(px(STAGE_MIN_H))
+        .w_full()
+        .min_w_0()
+        .min_h(px(min_h))
         .rounded(pal.card_radius)
         .border_1()
         .border_color(pal.border)
@@ -827,18 +935,25 @@ fn device_preview_stage(
         .justify_between()
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
                 .justify_between()
                 .items_center()
                 .gap_3()
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_caption()
                         .text_color(pal.text_muted)
+                        .truncate()
                         .child(snapshot.display_name),
                 )
                 .when_some(snapshot.battery_pct, |row, pct| {
                     row.child(
                         div()
+                            .flex_shrink_0()
                             .text_caption()
                             .text_color(pal.text_muted)
                             .child(format!("{pct}%")),
@@ -849,42 +964,14 @@ fn device_preview_stage(
             div()
                 .flex_1()
                 .w_full()
+                .min_w_0()
                 .flex()
                 .items_center()
                 .justify_center()
                 .py_4()
                 .child(hero_visual),
         )
-        .child(
-            h_flex()
-                .justify_between()
-                .items_center()
-                .flex_wrap()
-                .gap_3()
-                .pt_3()
-                .border_t_1()
-                .border_color(pal.border)
-                .child(div().text_caption().child(status_text))
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_3()
-                        .flex_wrap()
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_1p5()
-                                .child(color_dot(lighting.color, pal))
-                                .child(
-                                    div()
-                                        .text_caption()
-                                        .text_color(pal.text_muted)
-                                        .child(primary_hex),
-                                ),
-                        )
-                        .children(secondary_chip),
-                ),
-        )
+        .child(stage_footer(lighting, pal))
 }
 
 fn color_dot(color: Rgb, pal: Palette) -> impl IntoElement {
