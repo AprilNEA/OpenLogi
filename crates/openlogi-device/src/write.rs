@@ -23,12 +23,15 @@ mod backlight;
 mod button_spy;
 mod diagnostics;
 mod disable_keys;
+mod disable_keys_by_usage;
 mod dpi;
 mod dpi_led;
 mod easy_switch;
+mod equalizer;
 mod error;
 mod fn_lock;
 mod force_sensing;
+mod gkeys;
 mod haptic;
 mod hires_wheel;
 mod key_display;
@@ -48,11 +51,13 @@ pub use diagnostics::{
     FeatureEntry, FirmwareEntity, FirmwareEntityInfo, RAW_BATTERY_FEATURES, RAW_FEATURE_PARAMS,
     RawFeatureAnswers, RawFeatureCall, RawFeatureReply, ReprogControlEntry, dump_features,
     dump_firmware_entities, dump_reprog_controls, raw_feature_calls, read_battery_raw,
+    read_firmware_entries_on,
 };
 pub use disable_keys::{
     get_disable_keys, get_disable_keys_on, set_disable_keys, set_disable_keys_on,
     set_disable_keys_write_through_on,
 };
+pub use disable_keys_by_usage::set_disabled_usages_on;
 pub use dpi::{
     Dpi, DpiCapabilities, DpiInfo, DpiTarget, get_dpi, get_dpi_info, get_dpi_info_on, set_dpi,
     set_dpi_on, set_dpi_target_on,
@@ -63,9 +68,14 @@ pub use easy_switch::{
     get_easy_switch_hosts, get_easy_switch_hosts_on, rename_easy_switch_host,
     rename_easy_switch_host_on,
 };
+pub use equalizer::{
+    get_equalizer, get_equalizer_on, set_equalizer_gains, set_equalizer_gains_on,
+    set_mic_noise_reduction, set_mic_noise_reduction_on,
+};
 pub use error::{HidppFeatureErrorKind, HidppOperation, WriteError};
 pub use fn_lock::{get_fn_lock, get_fn_lock_on, set_fn_lock, set_fn_lock_on};
 pub use force_sensing::{get_force_sensing_on, set_force_sensing_on};
+pub use gkeys::{enable_gkey_events_on, set_mkey_state_on};
 pub use haptic::{
     HapticRestore, HapticRestoreOutcome, ensure_haptics_armed_on, play_haptic, play_haptic_on,
     restore_haptics_on,
@@ -79,9 +89,11 @@ pub use hires_wheel::{
 };
 pub use key_display::{KeyDisplay, KeyImageJpeg, key_display_for, write_key_image_on};
 pub use lighting::{
-    LightingMethod, LightingWrite, LitZone, RgbControlLease, ZoneWalkStep, release_rgb_control,
-    set_keyboard_color, set_keyboard_color_on, set_keyboard_color_with, set_keyboard_color_with_on,
-    walk_per_key_zones, walk_per_key_zones_on,
+    LightingMethod, LightingWrite, LitZone, RgbControlLease, ZoneWalkStep,
+    apply_lighting_effect_on, read_lighting_info_on, release_rgb_control, set_keyboard_color,
+    set_keyboard_color_on, set_keyboard_color_with, set_keyboard_color_with_on,
+    set_lighting_power_config_on, set_startup_effect_on, walk_per_key_zones,
+    walk_per_key_zones_on,
 };
 pub(crate) use litra::litra_capabilities;
 pub use litra::{
@@ -96,7 +108,8 @@ pub use openlogi_core::hid::{
     EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind,
 };
 pub use openlogi_core::hid::{
-    ForceSensingInfo, PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel,
+    EqualizerBand, EqualizerState, ForceSensingInfo, PointerSpeed, ReportRate, ReportRateInfo,
+    SidetoneLevel,
 };
 pub use os_layout::{HostOs, OsLayoutOutcome, OsVersion, keep_os_layout_on};
 pub use pointer_scaling::{

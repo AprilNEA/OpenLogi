@@ -124,11 +124,11 @@ pub(super) async fn probe_direct(
     }
     // Hybrid peripheral discriminator. A genuine directly-attached device is
     // either wireless/Bluetooth — which reports a battery — or exposes a
-    // configuration feature (buttons / pointer / lighting / sidetone). Wired
-    // HID++ headsets such as PRO X carry no battery and expose 0x8300
-    // Sidetone, whereas a Bolt receiver's secondary HID interface also answers
-    // DeviceInformation at 0xff, but exposes neither battery nor those features,
-    // so it's filtered out here.
+    // configuration feature (buttons / pointer / lighting / sidetone /
+    // equalizer). Wired HID++ headsets such as PRO X carry no battery and
+    // expose 0x8300 Sidetone and 0x8310 Equalizer, whereas a Bolt receiver's
+    // secondary HID interface also answers DeviceInformation at 0xff, but
+    // exposes neither battery nor those features, so it's filtered out here.
     // Without this guard a Bolt setup ends up with two entries in `device_list`:
     // the real mouse (via the Bolt path) and a phantom "direct device" pointing
     // at the receiver, which sits at index 0 and steals every DPI / SmartShift
@@ -151,7 +151,8 @@ pub(super) async fn probe_direct(
         || caps.buttons
         || caps.pointer
         || caps.lighting
-        || caps.sidetone;
+        || caps.sidetone
+        || caps.equalizer;
     // A walk that never completed says nothing about what this node is: the
     // discriminator below would read "no battery, no config feature" off an
     // empty probe and reject a real mouse as a receiver's secondary interface.
@@ -199,13 +200,20 @@ pub(super) async fn probe_direct(
             wpid: None,
             // No receiver pairing register here, so the kind comes from `0x0005`
             // with the identity registry as this path's register (the MX Creative
-            // Keypad reports no DeviceType). Kind is just identity now; the UI
-            // gates on the capabilities below, so a misread kind can't hide the
-            // panels (#127).
-            kind: resolve_device_kind(
-                probe.kind,
-                direct_identity_kind(info.vendor_id, info.product_id),
-            ),
+            // Keypad reports no DeviceType). Curated HID++ headsets (PRO X
+            // `046d:0aaa`) can report byte 0 (`Keyboard`) from `0x0005`, so
+            // trust the registry's `Headset` identity when audio capabilities
+            // (`sidetone` / `equalizer`) confirm it is a headset.
+            kind: {
+                let registry_kind = direct_identity_kind(info.vendor_id, info.product_id);
+                if registry_kind == openlogi_core::device::DeviceKind::Headset
+                    && (caps.sidetone || caps.equalizer)
+                {
+                    registry_kind
+                } else {
+                    resolve_device_kind(probe.kind, registry_kind)
+                }
+            },
             // The HID node is present, but for a headset dongle that says
             // nothing about the headset: its battery feature does.
             online: !probe.unlinked,

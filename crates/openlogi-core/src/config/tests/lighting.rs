@@ -11,6 +11,7 @@ fn lighting_roundtrips_per_device() {
             enabled: true,
             color: "00aabb".parse().expect("valid hex"),
             brightness: 75,
+            ..Lighting::default()
         },
     );
     let restored = write_and_read(&cfg);
@@ -20,6 +21,7 @@ fn lighting_roundtrips_per_device() {
             enabled: true,
             color: "00aabb".parse().expect("valid hex"),
             brightness: 75,
+            ..Lighting::default()
         })
     );
     assert_eq!(restored.lighting("absent"), None);

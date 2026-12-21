@@ -19,9 +19,9 @@ use hidpp::channel::{LONG_REPORT_ID, SHORT_REPORT_ID};
 use hidpp::{async_trait, channel::RawHidChannel};
 #[cfg(target_os = "windows")]
 use tokio::sync::Mutex;
+use tokio::sync::mpsc::UnboundedReceiver;
 #[cfg(target_os = "windows")]
 use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::mpsc::UnboundedReceiver;
 #[cfg(target_os = "windows")]
 use tokio::sync::mpsc::unbounded_channel;
 #[cfg(target_os = "windows")]
@@ -203,21 +203,21 @@ where
     G: DerefMut<Target = R>,
     R: AsyncHidRead,
 {
+    enum Outcome {
+        Polled(Option<Vec<u8>>),
+        Interrupt(HidResult<usize>),
+    }
+
     let Some(rx) = polled_rx else {
         return read_first(readers, buf).await;
     };
     if let Ok(report) = rx.try_recv() {
         return copy_report(&report, report.len(), buf);
     }
-    enum Outcome {
-        Polled(Option<Vec<u8>>),
-        Interrupt(HidResult<usize>),
-    }
     let mut interrupt_buf = vec![0u8; buf.len()];
-    match (
-        async { Outcome::Polled(rx.recv().await) },
-        async { Outcome::Interrupt(read_first(readers, &mut interrupt_buf).await) },
-    )
+    match (async { Outcome::Polled(rx.recv().await) }, async {
+        Outcome::Interrupt(read_first(readers, &mut interrupt_buf).await)
+    })
         .race()
         .await
     {
@@ -378,34 +378,63 @@ struct ControlReplyPoller {
     reader: NativeHidInputReader,
     tx: UnboundedSender<Vec<u8>>,
     rx: Mutex<UnboundedReceiver<Vec<u8>>>,
+    last_exchange: Mutex<Option<(Vec<u8>, Vec<u8>)>>,
 }
 
 /// How many `GET_REPORT(Input)` reads one control-pipe request may take.
 #[cfg(target_os = "windows")]
-const CONTROL_REPLY_MAX_ATTEMPTS: usize = 16;
+const CONTROL_REPLY_MAX_ATTEMPTS: usize = 24;
 
-/// Pause between control-pipe reads. The PRO X needs ~2-3 ms to stage some
-/// replies (`0x0003`), failing earlier reads with `ERROR_GEN_FAILURE`.
+/// Pause between control-pipe reads. The PRO X USB DAC stages fresh
+/// `GET_REPORT(Input, 0x11)` replies in ~12–18 ms; polling at 5 ms lets us
+/// catch the transition promptly without spinning.
 #[cfg(target_os = "windows")]
-const CONTROL_REPLY_POLL_DELAY: Duration = Duration::from_millis(2);
+const CONTROL_REPLY_POLL_DELAY: Duration = Duration::from_millis(5);
+
+/// How many early reads ignore an exact byte-for-byte duplicate of the
+/// previous reply when the new request differs from the previous request
+/// (e.g. `FeatureSet::get_feature_id(idx)` stepping `idx = 1..=5`, where the
+/// holding register can still hold the previous index's reply for ~16 ms).
+#[cfg(target_os = "windows")]
+const CONTROL_REPLY_DIFF_REQ_DEDUP_ATTEMPTS: usize = 10;
+
+/// Shorter dedup window when the exact same request is sent twice in a row
+/// (e.g. reading `sidetone = 0%` twice), so a genuine identical reply still
+/// completes quickly after one USB staging window.
+#[cfg(target_os = "windows")]
+const CONTROL_REPLY_SAME_REQ_DEDUP_ATTEMPTS: usize = 4;
 
 #[cfg(target_os = "windows")]
 impl ControlReplyPoller {
-    /// Poll the control-pipe reply register until it holds the reply to
+    /// Poll the control-pipe reply register until it holds the fresh reply to
     /// `request`, then queue it for [`RawHidChannel::read_report`]. Gives up
     /// after [`CONTROL_REPLY_MAX_ATTEMPTS`]; the HID++ request then times out.
     async fn poll_reply(&self, name: &str, request: &[u8]) {
+        let previous = self.last_exchange.lock().await.clone();
+        let dedup_attempts = match &previous {
+            Some((prev_req, _)) if prev_req.as_slice() == request => {
+                CONTROL_REPLY_SAME_REQ_DEDUP_ATTEMPTS
+            }
+            _ => CONTROL_REPLY_DIFF_REQ_DEDUP_ATTEMPTS,
+        };
         let mut last_error = None;
         let mut saw_stale = false;
         for attempt in 0..CONTROL_REPLY_MAX_ATTEMPTS {
-            if attempt > 0 {
-                tokio::time::sleep(CONTROL_REPLY_POLL_DELAY).await;
-            }
+            tokio::time::sleep(CONTROL_REPLY_POLL_DELAY).await;
             match self
                 .reader
                 .read_input_report(LONG_REPORT_ID, LONG_REPORT_LENGTH)
             {
                 Ok(reply) if reply_matches_hidpp_request(request, &reply) => {
+                    if attempt < dedup_attempts
+                        && previous.as_ref().is_some_and(|(_, prev_reply)| {
+                            prev_reply.as_slice() == reply.as_slice()
+                        })
+                    {
+                        saw_stale = true;
+                        continue;
+                    }
+                    *self.last_exchange.lock().await = Some((request.to_vec(), reply.clone()));
                     let _ = self.tx.send(reply);
                     return;
                 }
@@ -500,6 +529,7 @@ impl WindowsHidppChannel {
                     reader,
                     tx,
                     rx: Mutex::new(rx),
+                    last_exchange: Mutex::new(None),
                 }
             })
         } else {
@@ -1033,11 +1063,8 @@ mod tests {
     struct DisconnectedReader;
 
     impl AsyncHidRead for DisconnectedReader {
-        fn read_input_report<'a>(
-            &'a mut self,
-            _buf: &'a mut [u8],
-        ) -> impl Future<Output = HidResult<usize>> + Send + 'a {
-            async { Err(HidError::Disconnected) }
+        fn read_input_report(&mut self, _buf: &mut [u8]) -> impl Future<Output = HidResult<usize>> {
+            std::future::ready(Err(HidError::Disconnected))
         }
     }
 

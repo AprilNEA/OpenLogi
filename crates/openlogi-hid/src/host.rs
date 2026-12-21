@@ -26,9 +26,9 @@ use openlogi_device::inventory::hid_only::HidOnlyProduct;
 use openlogi_device::inventory::{Enumerator, InventoryError};
 use openlogi_device::pairing::PairingReceiver;
 use openlogi_device::write::{
-    self as device, Dpi, DpiInfo, FeatureEntry, FirmwareEntity, HapticWaveform, LightingMethod,
-    LitraModel, PointerScaling, ReprogControlEntry, ScrollResolution, ScrollWheelMode,
-    SidetoneLevel,
+    self as device, Dpi, DpiInfo, EqualizerState, FeatureEntry, FirmwareEntity, HapticWaveform,
+    LightingMethod, LitraModel, PointerScaling, ReprogControlEntry, ScrollResolution,
+    ScrollWheelMode, SidetoneLevel,
 };
 use openlogi_device::{ButtonSpyError, ButtonSpyWatch, LightWatch};
 use openlogi_device::{DeviceIoGate, DeviceIoSignal, DeviceRoute};
@@ -83,6 +83,27 @@ pub async fn set_sidetone(
     level: SidetoneLevel,
 ) -> Result<SidetoneLevel, WriteError> {
     device::set_sidetone(&*native_backend(), route, level).await
+}
+
+/// Read the equalizer table and optional mic noise-reduction state of the
+/// headset `route` reaches.
+pub async fn get_equalizer(route: &DeviceRoute) -> Result<EqualizerState, WriteError> {
+    device::get_equalizer(&*native_backend(), route).await
+}
+
+/// Write per-band equalizer gains (dB) to the headset `route` reaches and
+/// return the gains it confirms.
+pub async fn set_equalizer_gains(route: &DeviceRoute, gains: &[i8]) -> Result<Vec<i8>, WriteError> {
+    device::set_equalizer_gains(&*native_backend(), route, gains).await
+}
+
+/// Enable or disable hardware microphone noise reduction on the headset
+/// `route` reaches.
+pub async fn set_mic_noise_reduction(
+    route: &DeviceRoute,
+    enabled: bool,
+) -> Result<bool, WriteError> {
+    device::set_mic_noise_reduction(&*native_backend(), route, enabled).await
 }
 
 /// Read the pointer-motion scaling of the device `route` reaches.

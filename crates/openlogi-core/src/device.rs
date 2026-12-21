@@ -247,6 +247,27 @@ pub struct Capabilities {
     /// identity.
     #[serde(default)]
     pub change_host: bool,
+    /// Arbitrary key disabling by HID usage — HID++ `0x4522
+    /// DisableKeysByUsage` (G-series Game Mode, e.g. G915). Appended after
+    /// `change_host`.
+    #[serde(default)]
+    pub disable_keys_by_usage: bool,
+    /// Software-controllable indicator LEDs — HID++ `0x1300 LedControl` (for
+    /// example G502's DPI LED always-on toggle).
+    #[serde(default)]
+    pub led_control: bool,
+    /// Modern RGB cluster engine with inactivity power timeouts — HID++
+    /// `0x8071 RgbEffects` (e.g. G915).
+    #[serde(default)]
+    pub rgb_power_config: bool,
+    /// Per-zone RGB engine with non-volatile boot-up effect — HID++ `0x8070
+    /// ColorLedEffects` (e.g. G502).
+    #[serde(default)]
+    pub color_led_nv: bool,
+    /// Headset hardware equalizer (and optional mic noise reduction) — HID++
+    /// `0x8310 Equalizer` (e.g. PRO X). Appended after `color_led_nv`.
+    #[serde(default)]
+    pub equalizer: bool,
 }
 
 impl Capabilities {
@@ -307,6 +328,11 @@ impl Capabilities {
             m_keys: ids.contains(&0x8020),
             macro_record: ids.contains(&0x8030),
             change_host: ids.contains(&0x1814),
+            disable_keys_by_usage: ids.contains(&0x4522),
+            led_control: ids.contains(&0x1300),
+            rgb_power_config: ids.contains(&0x8071),
+            color_led_nv: ids.contains(&0x8070),
+            equalizer: ids.contains(&0x8310),
         }
     }
 
@@ -937,6 +963,11 @@ mod tests {
                     m_keys: false,
                     macro_record: false,
                     change_host: false,
+                    disable_keys_by_usage: false,
+                    led_control: false,
+                    rgb_power_config: false,
+                    color_led_nv: false,
+                    equalizer: false,
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -1066,6 +1097,11 @@ mod tests {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                disable_keys_by_usage: false,
+                led_control: false,
+                rgb_power_config: false,
+                color_led_nv: false,
+                equalizer: false,
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);
@@ -1099,6 +1135,11 @@ mod tests {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                disable_keys_by_usage: false,
+                led_control: false,
+                rgb_power_config: false,
+                color_led_nv: false,
+                equalizer: false,
             }
         );
         // A G713: the gaming-key features and onboard profiles, no

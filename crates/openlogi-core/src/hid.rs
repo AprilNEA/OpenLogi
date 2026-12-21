@@ -12,10 +12,13 @@ pub mod backlight;
 pub mod disable_keys;
 pub mod dpi;
 pub mod easy_switch;
+pub mod equalizer;
 pub mod error;
+pub mod firmware;
 pub mod fn_lock;
 pub mod force_sensing;
 pub mod light;
+pub mod lighting_info;
 pub mod onboard;
 pub mod pairing;
 pub mod pointer_speed;
@@ -32,10 +35,16 @@ pub use backlight::{
 pub use disable_keys::{DisableKeysMask, DisableKeysState};
 pub use dpi::{Dpi, DpiCapabilities, DpiInfo};
 pub use easy_switch::{EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind};
+pub use equalizer::{EqualizerBand, EqualizerState};
 pub use error::{HidppFeatureErrorKind, HidppOperation, WriteError};
+pub use firmware::FirmwareEntry;
 pub use fn_lock::FnLockState;
 pub use force_sensing::ForceSensingInfo;
 pub use light::{LightCommand, commands_for_light_settings};
+pub use lighting_info::{
+    DeviceLightingCaps, DeviceLightingInfo, LightingEffect, LightingPowerConfig, LightingZoneInfo,
+    MKeyLayer,
+};
 pub use onboard::{OnboardMode, OnboardProfile, OnboardState, ProfileIndex};
 pub use pairing::{Click, PairingError, PasskeyMethod, ReceiverSelector};
 pub use pointer_speed::PointerSpeed;

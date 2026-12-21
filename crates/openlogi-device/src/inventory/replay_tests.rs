@@ -1542,6 +1542,7 @@ async fn wired_sidetone_headset_enumerates_as_direct_headset_without_battery() {
         device.capabilities,
         Some(openlogi_core::device::Capabilities {
             sidetone: true,
+            equalizer: true,
             ..openlogi_core::device::Capabilities::default()
         })
     );
