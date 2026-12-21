@@ -706,6 +706,13 @@ impl ProfilesPanel {
             cx.notify();
             return;
         }
+        if self.previews.get(&asset.0).is_some_and(|versions| {
+            versions
+                .values()
+                .any(|entry| matches!(entry, PreviewEntry::Failed(_)))
+        }) {
+            self.previews.remove(&asset.0);
+        }
         self.finish_operation(operation);
         AppState::apply(cx, |state| {
             state.commit_keypad_key_image_asset(button, asset.0, asset.1)
@@ -748,7 +755,13 @@ impl ProfilesPanel {
     }
 
     pub(crate) fn clear_image_override(&mut self, button: ButtonId, cx: &mut Context<Self>) {
-        if self.is_busy() || self.scope.ready().is_none() {
+        if self.is_busy() {
+            return;
+        }
+        let Some(scope) = self.scope.ready().map(|(scope, _)| scope.clone()) else {
+            return;
+        };
+        if !self.scope_is_current(self.scope_revision, &scope, cx) {
             return;
         }
         self.error = None;
@@ -1032,7 +1045,7 @@ impl ProfilesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let directory = match paths::config_dir() {
+        let directory = match paths::home_dir() {
             Ok(directory) => directory,
             Err(error) => {
                 self.fail_operation(operation, PanelError::Action(error.to_string()), cx);
@@ -1193,7 +1206,7 @@ mod tests {
     use openlogi_core::config::{KeyImageSource, KeypadProfileMetadata};
     use openlogi_core::device::DeviceKind;
     use openlogi_core::hid::Dpi;
-    use openlogi_core::keypad_package::KeypadPackage;
+    use openlogi_core::keypad_package::{KeypadPackage, materialize_keypad_image};
     use openlogi_ipc::ForegroundApps;
 
     use super::{
@@ -1340,6 +1353,88 @@ mod tests {
             );
             assert!(!panel.read_with(cx, |panel, _| panel.is_busy()));
         }
+    }
+
+    #[gpui::test]
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "Locale must stay fixed across awaits to serialize parallel tests"
+    )]
+    async fn restoring_a_failed_preview_reloads_the_same_asset(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let (relative, _asset) =
+            materialize_keypad_image(directory.path(), KEYPAD_PRESETS[0].bytes).unwrap();
+        std::fs::remove_file(directory.path().join(&relative)).unwrap();
+        let (mut state, _commands) = keypad_state();
+        let tile_size = state.current_keypad().unwrap().key_display.key_size;
+        let button = grid_button(KeypadPage::FIRST, GridKey::TopLeft);
+        let _ = state.commit_binding(button, Action::Copy);
+        let _ =
+            state.commit_keypad_key_image(button, Some(KeyImageSource::Custom(relative.clone())));
+        let (panel, cx) = show_panel(cx, state);
+        panel.update(cx, |panel, cx| {
+            panel.advance_revision();
+            panel.set_config_root(directory.path().to_path_buf());
+            panel.sync_from_state(KeypadPage::FIRST, cx);
+        });
+        cx.cx
+            .condition(&panel, |panel, _| {
+                matches!(panel.preview(&relative, tile_size), Preview::Failed(_))
+            })
+            .await;
+
+        std::fs::write(directory.path().join(&relative), KEYPAD_PRESETS[0].bytes).unwrap();
+        let (operation, revision, scope) = panel.update(cx, |panel, _| {
+            let operation = panel.begin_operation();
+            let scope = ready_scope(panel);
+            (operation, panel.scope_revision, scope)
+        });
+        panel.update(cx, |panel, cx| {
+            panel.finish_single_image(
+                operation,
+                revision,
+                &scope,
+                button,
+                Ok(Some((relative.clone(), None))),
+                cx,
+            );
+            panel.sync_from_state(KeypadPage::FIRST, cx);
+        });
+        cx.cx
+            .condition(&panel, |panel, _| {
+                matches!(panel.preview(&relative, tile_size), Preview::Ready(_))
+            })
+            .await;
+    }
+
+    #[gpui::test]
+    fn clearing_an_image_cannot_target_a_scope_changed_after_render(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let (mut state, _commands) = keypad_state();
+        let button = grid_button(KeypadPage::FIRST, GridKey::TopLeft);
+        let _ = state.commit_binding(button, Action::Copy);
+        let _ = state.commit_keypad_key_image(
+            button,
+            Some(KeyImageSource::Custom("images/keypad/default.png".into())),
+        );
+        let (panel, cx) = show_panel(cx, state);
+        let zoom = KeyImageSource::Custom("images/keypad/zoom.png".into());
+        cx.update(|_, cx| {
+            // A click can arrive before the repaint from this state change.
+            let _ = AppState::update(cx, |state, _| {
+                let _ = state.set_editing_app(Some("app:zoom".into()));
+                state.commit_keypad_key_image(button, Some(zoom.clone()))
+            });
+        });
+        panel.update(cx, |panel, cx| panel.clear_image_override(button, cx));
+        cx.update(|_, cx| {
+            let state = AppState::global(cx);
+            assert_eq!(
+                state.read(cx).stored_keypad_key_image_source(button),
+                Some(zoom)
+            );
+        });
     }
 
     #[test]
