@@ -1705,7 +1705,7 @@ async fn keypad_export_and_last_stencil_are_reachable_at_125_percent_in_the_mini
     cx: &mut gpui::TestAppContext,
 ) {
     use crate::state::tests::keypad_pages::keypad_state;
-    use gpui::{AppContext as _, Modifiers, ScrollDelta, ScrollEvent};
+    use gpui::{AppContext as _, Modifiers};
     use openlogi_core::config::UiScale;
 
     // The authored main-window floor in windows/main_window.rs.
@@ -1750,24 +1750,22 @@ async fn keypad_export_and_last_stencil_are_reachable_at_125_percent_in_the_mini
     assert_approx_eq(cx.update(|window, _| window.scale_factor()), 1.25);
 
     scroll_keypad_control_into_view(cx, "keypad-min-window-body", "keypad-export-profile");
-    let page_bar = cx.debug_bounds("keypad-page-bar-scroll").unwrap();
+    let page_bar = cx.debug_bounds("keypad-page-bar").unwrap();
+    let body = cx.debug_bounds("keypad-min-window-body").unwrap();
     let export = cx.debug_bounds("keypad-export-profile").unwrap();
     assert!(
-        export.right() > page_bar.right(),
-        "the scaled fixture must overflow horizontally: bar {page_bar:?}, Export {export:?}"
+        export.left() >= body.left() - px(1.)
+            && export.right() <= body.right() + px(1.)
+            && export.top() >= body.top() - px(1.)
+            && export.bottom() <= body.bottom() + px(1.),
+        "Export is not visible without horizontal scrolling: body {body:?}, Export {export:?}"
     );
-    cx.simulate_event(ScrollEvent {
-        position: page_bar.center(),
-        delta: ScrollDelta::Pixels(point(px(-4000.), px(0.))),
-        ..Default::default()
-    });
-    settle(cx);
-
-    let page_bar = cx.debug_bounds("keypad-page-bar-scroll").unwrap();
-    let export = cx.debug_bounds("keypad-export-profile").unwrap();
     assert!(
-        export.left() >= page_bar.left() - px(1.) && export.right() <= page_bar.right() + px(1.),
-        "horizontal scrolling did not reach Export: bar {page_bar:?}, Export {export:?}"
+        export.left() >= page_bar.left() - px(1.)
+            && export.right() <= page_bar.right() + px(1.)
+            && export.top() >= page_bar.top() - px(1.)
+            && export.bottom() <= page_bar.bottom() + px(1.),
+        "Export escaped the wrapped page bar: bar {page_bar:?}, Export {export:?}"
     );
     cx.simulate_click(export.center(), Modifiers::default());
     let test_cx = cx.cx.clone();

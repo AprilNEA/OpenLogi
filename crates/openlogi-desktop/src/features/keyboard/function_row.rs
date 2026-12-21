@@ -516,22 +516,16 @@ impl FunctionRowView {
         cx: &App,
     ) -> Option<AnyElement> {
         if keypad {
-            // Scaled page controls scroll horizontally rather than pushing Export offscreen.
             return Some(
-                h_flex()
-                    .id("keypad-page-bar-scroll")
-                    .debug_selector(|| "keypad-page-bar-scroll".into())
-                    .w_full()
-                    .overflow_x_scroll()
-                    .child(div().flex_none().mx_auto().child(keypad_page_bar(
-                        self.keypad_page,
-                        last_page,
-                        &self.profile_panel,
-                        view,
-                        pal,
-                        cx,
-                    )))
-                    .into_any_element(),
+                keypad_page_bar(
+                    self.keypad_page,
+                    last_page,
+                    &self.profile_panel,
+                    view,
+                    pal,
+                    cx,
+                )
+                .into_any_element(),
             );
         }
         gaming.map(|gaming| gaming_bar(gaming, self.g_profile, view, pal, cx).into_any_element())

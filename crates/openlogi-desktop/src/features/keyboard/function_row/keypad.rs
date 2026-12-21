@@ -124,6 +124,10 @@ pub(super) fn keypad_page_bar(
         });
     let (import, export) = profile_transfer_buttons(profile_panel, cx);
     h_flex()
+        .debug_selector(|| "keypad-page-bar".into())
+        .w_full()
+        .flex_wrap()
+        .justify_center()
         .gap_2()
         .items_center()
         .child(
