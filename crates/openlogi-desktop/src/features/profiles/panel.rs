@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use super::profile_name;
 use crate::app_assets::action_stencil;
-use crate::features::binding_editor::editor_scroll_list;
 use crate::state::{
     AppState, DeviceKey, KeypadImportOutcome, KeypadImportReview, StateEvent, StateEvents,
 };
@@ -215,16 +214,17 @@ fn import_review_details(
                 .text_color(pal.text_muted)
                 .child(tr!("profiles.import_review_bindings")),
         )
-        .child(editor_scroll_list(
-            "keypad-import-review",
-            review.bindings.iter().map(|(button, line)| {
-                let selector = format!("keypad-import-binding-{}", button.config_name());
-                div()
-                    .debug_selector(move || selector.clone())
-                    .text_caption()
-                    .child(line.clone())
-            }),
-        ))
+        .child(
+            v_flex()
+                .gap_1()
+                .children(review.bindings.iter().map(|(button, line)| {
+                    let selector = format!("keypad-import-binding-{}", button.config_name());
+                    div()
+                        .debug_selector(move || selector.clone())
+                        .text_caption()
+                        .child(line.clone())
+                })),
+        )
         .child(
             div()
                 .text_caption()
@@ -1796,6 +1796,84 @@ mod tests {
             .await;
 
         assert_stale(&panel, cx);
+    }
+
+    #[gpui::test]
+    fn import_confirmation_fits_and_scrolls_at_125_percent_in_the_minimum_window(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{ScrollDelta, ScrollEvent, point, px};
+        use openlogi_core::config::UiScale;
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let (mut state, _commands) = keypad_state();
+        for (index, key) in GridKey::ALL.into_iter().enumerate() {
+            let _ = state.commit_binding(
+                grid_button(KeypadPage::FIRST, key),
+                Action::RunShellCommand(format!("echo {index}")),
+            );
+        }
+        let key = state.current_record().unwrap().device_key();
+        let package = state
+            .keypad_export_snapshot(&key)
+            .unwrap()
+            .export_active(
+                &key,
+                None,
+                KeypadProfileMetadata {
+                    name: "Review".to_string(),
+                    author: Some("Tester".to_string()),
+                    description: Some("Long description ".repeat(30)),
+                },
+            )
+            .unwrap();
+        let _ = state.commit_ui_scale(UiScale::ExtraLarge);
+        let (panel, cx) = show_panel(cx, state);
+        cx.simulate_resize(gpui::size(px(720.), px(680.)));
+        cx.simulate_scale_factor_change(1.25);
+        cx.update(|window, cx| crate::ui::theme::apply_ui_scale(window, cx));
+        let (operation, revision, scope) = panel.update(cx, |panel, _| {
+            let operation = panel.begin_operation();
+            let scope = ready_scope(panel);
+            (operation, panel.scope_revision, scope)
+        });
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.finish_import_read(operation, revision, scope, Ok(Some(package)), window, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let dialog = cx.debug_bounds("dialog-0").expect("import dialog");
+        assert!(
+            dialog.left() >= px(0.)
+                && dialog.right() <= px(720.)
+                && dialog.top() >= px(0.)
+                && dialog.bottom() <= px(680.),
+            "import dialog escaped the minimum window: {dialog:?}"
+        );
+        assert!(
+            cx.debug_bounds("keypad-import-binding-gridTopLeft")
+                .is_some()
+        );
+        cx.simulate_event(ScrollEvent {
+            position: dialog.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let last = cx
+            .debug_bounds("keypad-import-binding-gridBottomRight")
+            .expect("last binding");
+        assert!(
+            last.top() >= dialog.top() && last.bottom() <= dialog.bottom(),
+            "last binding is unreachable: dialog {dialog:?}, last {last:?}"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("keypad-import-binding-gridTopLeft")
+                .is_none()
+        );
     }
 
     #[gpui::test]
