@@ -1064,22 +1064,26 @@ fn thumbwheel_spec() -> CaptureSpec {
 #[tokio::test]
 async fn a_failed_thumbwheel_wake_write_ends_capture() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    let responder = thumbwheel_responder([0, 0], true);
-    let diverted = AtomicBool::new(false);
-    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
-        if request[2] == 3 && request[3] >> 4 == 2 && diverted.swap(true, Ordering::SeqCst) {
-            return Some(feature_error(request, 0x02));
-        }
-        responder(request)
-    });
-    let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
-    let mut armed = ArmedControls::default();
-    arm_controls_into(&device, &channel, 0xff, &thumbwheel_spec(), &mut armed)
-        .await
-        .unwrap();
-    assert!(!armed.rearm().await);
-    assert_eq!(reporting_writes(&handle).len(), 2);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let responder = thumbwheel_responder([0, 0], true);
+        let diverted = AtomicBool::new(false);
+        let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+            if request[2] == 3 && request[3] >> 4 == 2 && diverted.swap(true, Ordering::SeqCst) {
+                return Some(feature_error(request, 0x02));
+            }
+            responder(request)
+        });
+        let channel = scripted_channel(raw).await;
+        let device = Device::new(channel.clone(), 0xff).await.unwrap();
+        let mut armed = ArmedControls::default();
+        arm_controls_into(&device, &channel, 0xff, &thumbwheel_spec(), &mut armed)
+            .await
+            .unwrap();
+        assert!(!armed.rearm().await);
+        assert_eq!(reporting_writes(&handle).len(), 2);
+    })
+    .await
+    .expect("timed out checking capture after a refused thumb wheel wake write");
 }
 
 /// Arm the thumb wheel, then hand it back through the capture restore path,

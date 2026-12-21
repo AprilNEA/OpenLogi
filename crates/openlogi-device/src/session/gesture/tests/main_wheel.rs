@@ -460,11 +460,15 @@ async fn a_hand_back_the_wheel_does_not_take_stays_owed() {
 /// The wheel starts diverted but refuses the write after a power cycle.
 #[tokio::test]
 async fn a_failed_main_wheel_wake_write_ends_capture() {
-    let armed = arm(0, DIVERTED, SetReply::Refuse, &spec(None, None)).await;
-    armed.result.as_ref().unwrap();
-    *armed.mode.lock().unwrap() = [0, PRIORITY, RATE];
-    assert!(!armed.controls.rearm().await);
-    assert_eq!(mode_writes(&armed.handle), [[DIVERTED, PRIORITY, RATE]]);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let armed = arm(0, DIVERTED, SetReply::Refuse, &spec(None, None)).await;
+        armed.result.as_ref().unwrap();
+        *armed.mode.lock().unwrap() = [0, PRIORITY, RATE];
+        assert!(!armed.controls.rearm().await);
+        assert_eq!(mode_writes(&armed.handle), [[DIVERTED, PRIORITY, RATE]]);
+    })
+    .await
+    .expect("timed out checking capture after a refused main wheel wake write");
 }
 
 /// A wake re-arm diverts again a wheel that came back native.
