@@ -77,7 +77,7 @@ pub use request::{
     ReadReportRate, ReadSidetone, ReadSmartShift, ReloadConfig, RenameEasySwitchHost,
     RequestAccessibilityPrompt, RetryConnection, SetBacklight, SetDisableKeys, SetDisabledUsages,
     SetDpi, SetDpiLed, SetEqualizerGains, SetFnLock, SetForceSensing, SetLight,
-    SetLightManualPower, SetLighting, SetLightingPowerConfig, SetMKeyState, SetMicNoiseReduction,
+    SetLightManualPower, SetLighting, SetLightingPowerConfig, SetMicNoiseReduction,
     SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, SetStartupEffect, StartFlowPairing,
     StartPairing, StopFlowPairing, UnpairDevice,
 };

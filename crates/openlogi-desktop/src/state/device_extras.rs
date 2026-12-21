@@ -1,10 +1,10 @@
 //! G HUB parity state: firmware reads, RGB lighting info/power config,
 //! DPI shift preset marker, DPI LED always-on, Game Mode (`0x4522`), and
-//! G-Key / M-Key layers (`0x8010` / `0x8020`).
+//! headset equalizer (`0x8310`).
 
-use openlogi_core::binding::{Action, GamingLayout};
+use openlogi_core::binding::GamingLayout;
 use openlogi_core::hid::{
-    DeviceLightingInfo, Dpi, EqualizerState, FirmwareEntry, LightingPowerConfig, MKeyLayer,
+    DeviceLightingInfo, Dpi, EqualizerState, FirmwareEntry, LightingPowerConfig,
 };
 use tokio::sync::oneshot;
 
@@ -284,61 +284,6 @@ impl AppState {
         events
     }
 
-    // ---- G-Keys (`0x8010`) & M-Key layers (`0x8020`) ------------------------
-
-    #[must_use]
-    pub fn current_mkey_layer(&self) -> MKeyLayer {
-        self.current_record()
-            .and_then(|r| self.active_mkey_layer.get(&r.device_key()).copied())
-            .unwrap_or(MKeyLayer::M1)
-    }
-
-    pub fn commit_mkey_layer(&mut self, layer: MKeyLayer) -> StateEvents {
-        let events = self.for_current_device(StateEvent::BindingsChanged);
-        let Some(record) = self.current_record() else {
-            return events;
-        };
-        let key = record.device_key();
-        let route = record.route.clone();
-        let caps_mkeys = record.capabilities.is_some_and(|c| c.mkeys);
-        self.active_mkey_layer.insert(key, layer);
-        if caps_mkeys && let Some(route) = route {
-            self.send_ipc(crate::services::ipc::SetMKeyState {
-                route,
-                mask: layer.led_mask(),
-            });
-        }
-        events
-    }
-
-    #[must_use]
-    pub fn current_gkey_binding(&self, layer: MKeyLayer, index: u8) -> Option<Action> {
-        let key = self
-            .current_record()
-            .and_then(DeviceRecord::persistent_config_key)?;
-        self.config.gkey_binding(key, layer, index).cloned()
-    }
-
-    pub fn commit_gkey_binding(
-        &mut self,
-        layer: MKeyLayer,
-        index: u8,
-        action: Option<Action>,
-    ) -> StateEvents {
-        let events = self.for_current_device(StateEvent::BindingsChanged);
-        let Some(key) = self
-            .current_record()
-            .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
-        else {
-            return events;
-        };
-        self.config
-            .edit(|config| config.set_gkey_binding(&key, layer, index, action));
-        self.persist_and_reload("g-key binding");
-        events
-    }
-
     // ---- Equalizer & hardware mic noise reduction (`0x8310`) ----------------
 
     #[must_use]
@@ -358,7 +303,7 @@ impl AppState {
     pub(super) fn load_current_equalizer(&mut self, cx: &mut gpui::Context<Self>) {
         let Some((key, route)) = self
             .current_record()
-            .filter(|record| record.online && record.capabilities.is_some_and(|c| c.equalizer))
+            .filter(|record| record.is_online() && record.capabilities.is_some_and(|c| c.equalizer))
             .and_then(|record| Some((record.device_key(), record.route.clone()?)))
         else {
             return;
@@ -377,7 +322,7 @@ impl AppState {
             .devices
             .records
             .iter()
-            .find(|r| r.device_key() == *key && r.online)
+            .find(|r| r.device_key() == *key && r.is_online())
             .and_then(|r| r.route.clone())
         else {
             return;
@@ -414,7 +359,7 @@ impl AppState {
         let events = self.for_current_device(StateEvent::EqualizerChanged);
         let Some(record) = self
             .current_record()
-            .filter(|r| r.online && r.capabilities.is_some_and(|c| c.equalizer))
+            .filter(|r| r.is_online() && r.capabilities.is_some_and(|c| c.equalizer))
         else {
             return events;
         };
@@ -441,7 +386,7 @@ impl AppState {
         let events = self.for_current_device(StateEvent::EqualizerChanged);
         let Some(record) = self
             .current_record()
-            .filter(|r| r.online && r.capabilities.is_some_and(|c| c.equalizer))
+            .filter(|r| r.is_online() && r.capabilities.is_some_and(|c| c.equalizer))
         else {
             return events;
         };

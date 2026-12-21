@@ -246,7 +246,7 @@ impl LightingViewSnapshot {
         Self {
             display_name: record.map_or_else(String::new, |r| r.display_name.clone()),
             is_keyboard: matches!(kind, DeviceKind::Keyboard | DeviceKind::Numpad),
-            online: record.is_some_and(|r| r.online),
+            online: record.is_some_and(crate::state::DeviceRecord::is_online),
             battery_pct: record
                 .and_then(|r| r.battery.as_ref())
                 .and_then(|b| b.percentage),

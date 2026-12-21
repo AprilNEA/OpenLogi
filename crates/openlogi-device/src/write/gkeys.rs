@@ -38,7 +38,5 @@ pub async fn enable_gkey_events_on(
     } else {
         feature.release_row().await
     };
-    res.map_err(|e| {
-        classify_hidpp_error(e, HidppOperation::ResolveFeature, GamingGKeysFeature::ID)
-    })
+    res.map_err(|e| classify_hidpp_error(e, HidppOperation::ResolveFeature, GamingGKeysFeature::ID))
 }

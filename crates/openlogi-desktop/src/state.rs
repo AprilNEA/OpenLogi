@@ -21,8 +21,7 @@ use openlogi_core::binding::GamingLayout;
 use openlogi_core::config::Config;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_core::hid::{
-    DeviceLightingInfo, Dpi, EqualizerState, FirmwareEntry, LightingPowerConfig, MKeyLayer,
-    SmartShiftStatus,
+    DeviceLightingInfo, Dpi, EqualizerState, FirmwareEntry, LightingPowerConfig, SmartShiftStatus,
 };
 use tokio::sync::mpsc;
 use tracing::warn;
@@ -217,7 +216,6 @@ pub struct AppState {
     /// Cached `0x8310` equalizer table and mic noise-reduction state per device.
     equalizer_cache: BTreeMap<DeviceKey, Load<EqualizerState>>,
     /// Active M1–M3 layer per device (`0x8020`).
-    active_mkey_layer: BTreeMap<DeviceKey, MKeyLayer>,
     /// Last read/written `0x8070` startup effect flag per device.
     startup_effect_state: BTreeMap<DeviceKey, bool>,
     /// Last read/written `0x8071` inactivity timeout config per device.
@@ -348,7 +346,6 @@ impl AppState {
             firmware_cache: BTreeMap::new(),
             lighting_info_cache: BTreeMap::new(),
             equalizer_cache: BTreeMap::new(),
-            active_mkey_layer: BTreeMap::new(),
             startup_effect_state: BTreeMap::new(),
             power_config_state: BTreeMap::new(),
             pointer: PointerState::default(),

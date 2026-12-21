@@ -1366,7 +1366,7 @@ fn headset_noise_reduction_card(
     if !state.current_equalizer_supported() {
         return None;
     }
-    let online = state.current_record().is_some_and(|r| r.online);
+    let online = state.current_record().is_some_and(DeviceRecord::is_online);
     let Load::Ready(eq) = state.current_equalizer_load() else {
         return None;
     };

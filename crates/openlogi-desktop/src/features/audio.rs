@@ -1119,7 +1119,7 @@ impl EqualizerFacts {
         Some(Self {
             key: record.device_key(),
             load: state.current_equalizer_load(),
-            online: record.online,
+            online: record.is_online(),
         })
     }
 }

@@ -25,7 +25,7 @@ pub use index::{
 };
 pub use manifest::{DepotManifest, ManifestDevice, ManifestResource, variant_model_id};
 pub use metadata::{
-    Assignment, Direction, ImageEntry, LightingZoneRect, LightingZoneRole, Metadata, Origin, Point,
-    Zone, ZoneComponent, ZoneRect, ZoneRendering,
+    Assignment, ImageEntry, LightingZoneRect, LightingZoneRole, Metadata, Origin, Point, Zone,
+    ZoneComponent, ZoneRect, ZoneRendering,
 };
 pub use source::{AssetRegistry, AssetSource};

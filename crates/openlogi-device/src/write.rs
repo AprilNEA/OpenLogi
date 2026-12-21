@@ -92,8 +92,7 @@ pub use lighting::{
     LightingMethod, LightingWrite, LitZone, RgbControlLease, ZoneWalkStep,
     apply_lighting_effect_on, read_lighting_info_on, release_rgb_control, set_keyboard_color,
     set_keyboard_color_on, set_keyboard_color_with, set_keyboard_color_with_on,
-    set_lighting_power_config_on, set_startup_effect_on, walk_per_key_zones,
-    walk_per_key_zones_on,
+    set_lighting_power_config_on, set_startup_effect_on, walk_per_key_zones, walk_per_key_zones_on,
 };
 pub(crate) use litra::litra_capabilities;
 pub use litra::{

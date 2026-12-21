@@ -145,7 +145,7 @@ impl AppState {
             let unsupported_effect = self.effect_unsupported_on(&device_key, caps, source.effect);
             let status = if is_current {
                 LightingSyncStatus::Current
-            } else if !record.online {
+            } else if !record.is_online() {
                 LightingSyncStatus::Offline
             } else if unsupported_effect {
                 LightingSyncStatus::EffectFallback
@@ -158,7 +158,7 @@ impl AppState {
                 config_key: config_key.to_string(),
                 display_name: record.display_name.clone(),
                 kind: record.kind,
-                online: record.online,
+                online: record.is_online(),
                 status,
                 lighting: if is_current {
                     source.clone()

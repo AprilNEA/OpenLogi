@@ -229,8 +229,6 @@ impl AppState {
             .retain(|key, _| present.contains(key.as_str()));
         self.equalizer_cache
             .retain(|key, _| present.contains(key.as_str()));
-        self.active_mkey_layer
-            .retain(|key, _| present.contains(key.as_str()));
         self.startup_effect_state
             .retain(|key, _| present.contains(key.as_str()));
         self.power_config_state

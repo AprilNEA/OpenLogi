@@ -204,16 +204,7 @@ pub(super) async fn probe_direct(
             // `046d:0aaa`) can report byte 0 (`Keyboard`) from `0x0005`, so
             // trust the registry's `Headset` identity when audio capabilities
             // (`sidetone` / `equalizer`) confirm it is a headset.
-            kind: {
-                let registry_kind = direct_identity_kind(info.vendor_id, info.product_id);
-                if registry_kind == openlogi_core::device::DeviceKind::Headset
-                    && (caps.sidetone || caps.equalizer)
-                {
-                    registry_kind
-                } else {
-                    resolve_device_kind(probe.kind, registry_kind)
-                }
-            },
+            kind: direct_device_kind(info, probe.kind, caps),
             // The HID node is present, but for a headset dongle that says
             // nothing about the headset: its battery feature does.
             online: !probe.unlinked,
@@ -240,6 +231,21 @@ fn rejected_node() -> NodeProbe {
         inventory: None,
         verdict: ProbeVerdict::Healthy { complete: true },
         outcomes: vec![CacheOutcome::Unkeyed],
+    }
+}
+
+fn direct_device_kind(
+    info: &NodeInfo,
+    probe_kind: Option<openlogi_core::device::DeviceKind>,
+    caps: openlogi_core::device::Capabilities,
+) -> openlogi_core::device::DeviceKind {
+    let registry_kind = direct_identity_kind(info.vendor_id, info.product_id);
+    if registry_kind == openlogi_core::device::DeviceKind::Headset
+        && (caps.sidetone || caps.equalizer)
+    {
+        registry_kind
+    } else {
+        resolve_device_kind(probe_kind, registry_kind)
     }
 }
 
