@@ -1,15 +1,19 @@
 //! Testable state and timing for the macOS HID tap safety watchdogs.
 
 use std::panic::Location;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::thread::Thread;
 use std::time::{Duration, Instant};
 
 use tracing::error;
 
 pub(super) const CALLBACK_STUCK_BUDGET: Duration = Duration::from_millis(200);
-/// How often the callback watchdog polls.
+/// How often the callback watchdog polls while input is active.
 pub(super) const CALLBACK_POLL_INTERVAL: Duration = Duration::from_millis(20);
+/// How long the callback watchdog stays warm after the last callback before
+/// parking at zero wakeups until the next callback entry unparks it.
+pub(super) const CALLBACK_IDLE_PARK_AFTER: Duration = Duration::from_millis(250);
 /// The callback watchdog's [`OBSERVATION_GAP`]: the most stall one poll may
 /// charge for a gap that spanned a kernel sleep or wake. The freeze that
 /// leaves the lifecycle watchdog unscheduled leaves this thread unscheduled
@@ -146,29 +150,87 @@ struct OutOfOrder {
     found: Option<TapPhase>,
 }
 
-/// Whether the tap callback is idle or the monotonic millisecond when it entered.
+/// High bit set while the tap callback is executing; the lower 63 bits hold
+/// the most recent entry timestamp in monotonic milliseconds.
+const CALLBACK_ACTIVE_BIT: u64 = 1 << 63;
+const CALLBACK_TIMESTAMP_MASK: u64 = !CALLBACK_ACTIVE_BIT;
+
+/// Whether the tap callback is idle or the monotonic millisecond when it entered,
+/// plus the lock-free park/unpark handoff for the callback watchdog thread.
 ///
-/// Zero is idle; [`WatchdogSignals::now_millis`] reserves nonzero values for
-/// entries. One Release store publishes each whole state, so an Acquire load
-/// cannot observe "entered" without its matching timestamp as it could with
-/// separate flag and timestamp atomics.
+/// Zero means no callback has entered yet; [`WatchdogSignals::now_millis`]
+/// reserves nonzero 63-bit values for entries. The high bit marks an active
+/// callback and the lower 63 bits retain the latest entry timestamp after
+/// `exit()`, so one atomic store publishes each whole state (no torn
+/// flag/timestamp pair) while also letting the watchdog see recent fast
+/// callbacks that completed between 20 ms polls.
+///
+/// While input is active `watchdog_parked` stays `false`, so `enter` performs
+/// no syscall. Once the watchdog parks after [`CALLBACK_IDLE_PARK_AFTER`] of
+/// silence, `SeqCst` ordering between `enter` (`state` store then
+/// `watchdog_parked` load) and `enter_park_if_idle` (`watchdog_parked` store
+/// then `state` load) guarantees no callback entry can miss a wake.
 #[derive(Debug, Default)]
-pub(super) struct CallbackActivity(AtomicU64);
+pub(super) struct CallbackActivity {
+    state: AtomicU64,
+    watchdog_parked: AtomicBool,
+    watchdog: OnceLock<Thread>,
+}
 
 impl CallbackActivity {
+    pub fn register_watchdog(&self, thread: Thread) {
+        let _ = self.watchdog.set(thread);
+    }
+
     pub fn enter(&self, entered_at_ms: u64) {
         debug_assert_ne!(entered_at_ms, 0);
-        self.0.store(entered_at_ms, Ordering::Release);
+        debug_assert_eq!(entered_at_ms & CALLBACK_ACTIVE_BIT, 0);
+        self.state.store(
+            CALLBACK_ACTIVE_BIT | (entered_at_ms & CALLBACK_TIMESTAMP_MASK),
+            Ordering::SeqCst,
+        );
+        if self.watchdog_parked.load(Ordering::SeqCst) {
+            self.wake_watchdog();
+        }
     }
 
     pub fn exit(&self) {
-        self.0.store(0, Ordering::Release);
+        // Single writer (tap thread): clearing the active bit preserves the
+        // latest entry timestamp without an RMW instruction.
+        let latest = self.state.load(Ordering::Relaxed) & CALLBACK_TIMESTAMP_MASK;
+        self.state.store(latest, Ordering::Release);
     }
 
     pub fn entered_at_ms(&self) -> Option<u64> {
-        match self.0.load(Ordering::Acquire) {
-            0 => None,
-            entered_at_ms => Some(entered_at_ms),
+        let raw = self.state.load(Ordering::Acquire);
+        ((raw & CALLBACK_ACTIVE_BIT) != 0).then_some(raw & CALLBACK_TIMESTAMP_MASK)
+    }
+
+    /// Monotonic millisecond of the most recent callback entry, even after it
+    /// has already exited, or `None` before the first callback runs.
+    pub fn last_activity_ms(&self) -> Option<u64> {
+        let ts = self.state.load(Ordering::Acquire) & CALLBACK_TIMESTAMP_MASK;
+        (ts != 0).then_some(ts)
+    }
+
+    /// Arm the parked flag and verify no callback entered concurrently. Returns
+    /// `true` when it is safe for the watchdog to `thread::park()`.
+    pub fn enter_park_if_idle(&self) -> bool {
+        self.watchdog_parked.store(true, Ordering::SeqCst);
+        if (self.state.load(Ordering::SeqCst) & CALLBACK_ACTIVE_BIT) != 0 {
+            self.watchdog_parked.store(false, Ordering::Release);
+            return false;
+        }
+        true
+    }
+
+    pub fn leave_park(&self) {
+        self.watchdog_parked.store(false, Ordering::Release);
+    }
+
+    pub fn wake_watchdog(&self) {
+        if let Some(thread) = self.watchdog.get() {
+            thread.unpark();
         }
     }
 }
@@ -237,7 +299,8 @@ impl WatchdogSignals {
 
     pub fn now_millis(&self) -> u64 {
         u64::try_from(self.now().as_millis())
-            .unwrap_or(u64::MAX - 1)
+            .unwrap_or(CALLBACK_TIMESTAMP_MASK - 1)
+            .min(CALLBACK_TIMESTAMP_MASK - 1)
             .saturating_add(1)
     }
 
@@ -359,7 +422,6 @@ pub(super) struct LifecycleObservation {
     pub phase: TapPhase,
     pub stop_requested: bool,
     pub tap_progress_at: Duration,
-    pub power: PowerEpoch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,8 +447,10 @@ pub(super) enum LifecycleDecision {
 #[derive(Debug, Default)]
 pub(super) struct LifecycleWatchdog {
     stop_at: Option<Duration>,
-    /// When the previous evaluation ran, and the power epoch it saw.
-    last_evaluated: Option<(Duration, PowerEpoch)>,
+    /// When the previous evaluation ran.
+    last_evaluated: Option<Duration>,
+    /// The power epoch read at spawn or on the latest gap exceeding [`OBSERVATION_GAP`].
+    power: Option<PowerEpoch>,
     /// The stall being timed, if any.
     stall: Option<Stall>,
 }
@@ -424,22 +488,43 @@ const fn budget_for(phase: TapPhase) -> Duration {
 }
 
 impl LifecycleWatchdog {
+    /// A watchdog seeded with the kernel's power epoch at spawn, so normal
+    /// polls within [`OBSERVATION_GAP`] need zero `sysctlbyname` calls.
+    pub fn watching_since(power: PowerEpoch) -> Self {
+        Self {
+            power: Some(power),
+            ..Self::default()
+        }
+    }
+
     pub fn evaluate(
         &mut self,
         now: Duration,
         observation: LifecycleObservation,
+        read_power: impl FnOnce() -> PowerEpoch,
     ) -> LifecycleDecision {
-        // The whole gap counts, unless a kernel sleep or wake fell inside it:
-        // then the process was frozen for an unknown part of it, and at most
-        // `OBSERVATION_GAP` is charged.
+        // The whole gap counts, unless it exceeded `OBSERVATION_GAP` and a
+        // kernel sleep or wake fell inside it: then the process was frozen for
+        // an unknown part of it, and at most `OBSERVATION_GAP` is charged.
+        // Gaps at or below `OBSERVATION_GAP` are unchanged by capping, so
+        // ordinary 100 ms polls skip `read_power` (two sysctl calls each).
         let gap = self
             .last_evaluated
-            .map_or(Duration::ZERO, |(last, _)| now.saturating_sub(last));
-        let credit = match self.last_evaluated {
-            Some((_, power)) if power != observation.power => gap.min(OBSERVATION_GAP),
-            _ => gap,
+            .map_or(Duration::ZERO, |last| now.saturating_sub(last));
+        let credit = if gap > OBSERVATION_GAP {
+            let power = read_power();
+            if self.power.replace(power).is_some_and(|prev| prev != power) {
+                OBSERVATION_GAP
+            } else {
+                gap
+            }
+        } else {
+            if self.power.is_none() {
+                self.power = Some(read_power());
+            }
+            gap
         };
-        self.last_evaluated = Some((now, observation.power));
+        self.last_evaluated = Some(now);
 
         match observation.phase {
             TapPhase::Starting => return LifecycleDecision::Continue,
@@ -591,6 +676,9 @@ pub(super) struct CallbackWatchdog {
     power: Option<PowerEpoch>,
     /// The entry being timed and how much of it the watchdog was awake to see.
     entry: Option<(u64, Duration)>,
+    /// First idle poll timestamp since the last callback sighting, used to park
+    /// the watchdog after [`CALLBACK_IDLE_PARK_AFTER`] of silence.
+    idle_since_ms: Option<u64>,
 }
 
 impl CallbackWatchdog {
@@ -603,6 +691,7 @@ impl CallbackWatchdog {
             last_polled_ms: Some(now_ms),
             power: Some(power),
             entry: None,
+            idle_since_ms: Some(now_ms),
         }
     }
 
@@ -621,8 +710,10 @@ impl CallbackWatchdog {
         self.last_polled_ms = Some(now_ms);
         let Some(entered_at_ms) = entered_at_ms else {
             self.entry = None;
+            self.idle_since_ms.get_or_insert(now_ms);
             return None;
         };
+        self.idle_since_ms = None;
         let power = read_power();
         let credit = if self.power.replace(power) == Some(power) {
             gap
@@ -638,6 +729,29 @@ impl CallbackWatchdog {
         };
         self.entry = Some((entered_at_ms, watched));
         (watched >= CALLBACK_STUCK_BUDGET).then_some(StuckCallback { watched, stalled })
+    }
+
+    /// Whether the watchdog has stayed idle long enough to park until the next
+    /// callback entry unparks it. `last_activity_ms` prevents parking mid-stream
+    /// when fast callbacks enter and finish between 20 ms polls.
+    pub fn should_park(&self, now_ms: u64, last_activity_ms: Option<u64>) -> bool {
+        if self.entry.is_some() {
+            return false;
+        }
+        let Some(idle_since) = self.idle_since_ms else {
+            return false;
+        };
+        let quiet_since = last_activity_ms.map_or(idle_since, |last| idle_since.max(last));
+        Duration::from_millis(now_ms.saturating_sub(quiet_since)) >= CALLBACK_IDLE_PARK_AFTER
+    }
+
+    /// Reset the poll clock after waking from an idle park so the parked time
+    /// is never charged as scheduling delay, while keeping the last observed
+    /// power epoch so a sleep while parked still discounts a first sighting.
+    pub fn note_unparked(&mut self, now_ms: u64) {
+        self.last_polled_ms = Some(now_ms);
+        self.idle_since_ms = None;
+        self.entry = None;
     }
 }
 
@@ -855,18 +969,6 @@ mod tests {
             phase,
             stop_requested,
             tap_progress_at,
-            power: PowerEpoch::default(),
-        }
-    }
-
-    /// `observation` as seen after the kernel slept and woke once more.
-    fn after_sleep(observation: LifecycleObservation) -> LifecycleObservation {
-        LifecycleObservation {
-            power: PowerEpoch {
-                slept_us: observation.power.slept_us + 1,
-                woke_us: observation.power.woke_us + 1,
-            },
-            ..observation
         }
     }
 
@@ -878,18 +980,27 @@ mod tests {
         until: Duration,
         observation: LifecycleObservation,
     ) -> LifecycleDecision {
+        watched_with_epoch(watchdog, until, observation, epoch(0))
+    }
+
+    fn watched_with_epoch(
+        watchdog: &mut LifecycleWatchdog,
+        until: Duration,
+        observation: LifecycleObservation,
+        power: PowerEpoch,
+    ) -> LifecycleDecision {
         let mut tick = watchdog
             .last_evaluated
-            .map_or(Duration::ZERO, |(last, _)| last + LIFECYCLE_POLL_INTERVAL);
+            .map_or(Duration::ZERO, |last| last + LIFECYCLE_POLL_INTERVAL);
         while tick < until {
             assert_eq!(
-                watchdog.evaluate(tick, observation),
+                watchdog.evaluate(tick, observation, || power),
                 LifecycleDecision::Continue,
                 "no decision before {until:?} (tick {tick:?})"
             );
             tick += LIFECYCLE_POLL_INTERVAL;
         }
-        watchdog.evaluate(until, observation)
+        watchdog.evaluate(until, observation, || power)
     }
 
     fn exit(
@@ -922,11 +1033,12 @@ mod tests {
         );
 
         let mut completed = LifecycleWatchdog::default();
-        let _ = completed.evaluate(Duration::ZERO, stalled);
+        let _ = completed.evaluate(Duration::ZERO, stalled, || epoch(0));
         assert_eq!(
             completed.evaluate(
                 LIFECYCLE_POLL_INTERVAL,
-                observation(TapPhase::TapStopped, false, Duration::ZERO)
+                observation(TapPhase::TapStopped, false, Duration::ZERO),
+                || epoch(0),
             ),
             LifecycleDecision::Complete
         );
@@ -998,7 +1110,8 @@ mod tests {
         assert_eq!(
             watchdog.evaluate(
                 Duration::ZERO,
-                observation(TapPhase::Armed, false, signals.tap_progress_at())
+                observation(TapPhase::Armed, false, signals.tap_progress_at()),
+                || epoch(0),
             ),
             LifecycleDecision::Continue
         );
@@ -1010,7 +1123,8 @@ mod tests {
         assert_eq!(
             watchdog.evaluate(
                 probe_returned,
-                observation(signals.phase(), false, signals.tap_progress_at())
+                observation(signals.phase(), false, signals.tap_progress_at()),
+                || epoch(0),
             ),
             LifecycleDecision::Continue
         );
@@ -1041,7 +1155,11 @@ mod tests {
             let probe_duration = Duration::from_millis(1_600);
             let mut watchdog = LifecycleWatchdog::default();
             assert_eq!(
-                watchdog.evaluate(probe_returned.checked_sub(probe_duration).unwrap(), probing),
+                watchdog.evaluate(
+                    probe_returned.checked_sub(probe_duration).unwrap(),
+                    probing,
+                    || epoch(0),
+                ),
                 LifecycleDecision::Continue
             );
             assert_eq!(
@@ -1049,7 +1167,7 @@ mod tests {
                 LifecycleDecision::Continue
             );
             assert_eq!(
-                watchdog.evaluate(probe_returned, teardown),
+                watchdog.evaluate(probe_returned, teardown, || epoch(0)),
                 LifecycleDecision::Continue,
                 "a completed probe must not consume the teardown budget"
             );
@@ -1095,7 +1213,8 @@ mod tests {
         assert_eq!(
             watchdog.evaluate(
                 back_in_the_loop,
-                observation(TapPhase::Armed, true, probe_returned)
+                observation(TapPhase::Armed, true, probe_returned),
+                || epoch(0),
             ),
             LifecycleDecision::Continue,
             "1.6 s under the probe budget does not exhaust the stop budget"
@@ -1137,22 +1256,18 @@ mod tests {
         // The 11:54:19 exit on the reporting host: 2515 ms since the mark,
         // with the kernel's System Sleep and System Wake inside the gap.
         let thawed = Duration::from_millis(2_815);
-        let after_thaw = after_sleep(before_freeze);
         assert_eq!(
-            watchdog.evaluate(thawed, after_thaw),
+            watchdog.evaluate(thawed, before_freeze, || epoch(1)),
             LifecycleDecision::Continue,
             "300 ms watched + one capped gap is under budget"
         );
         // The thawed tap thread marks progress on its next slice boundary.
         assert_eq!(
-            watched(
+            watched_with_epoch(
                 &mut watchdog,
                 thawed + TAP_SHUTDOWN_BUDGET,
-                after_sleep(observation(
-                    TapPhase::Armed,
-                    false,
-                    thawed + Duration::from_millis(40)
-                ))
+                observation(TapPhase::Armed, false, thawed + Duration::from_millis(40)),
+                epoch(1),
             ),
             LifecycleDecision::Continue
         );
@@ -1161,11 +1276,11 @@ mod tests {
         // budget runs out once the stall the watchdog saw reaches it.
         let mut wedged = LifecycleWatchdog::default();
         let _ = watched(&mut wedged, Duration::from_millis(300), before_freeze);
-        let _ = wedged.evaluate(thawed, after_thaw);
+        let _ = wedged.evaluate(thawed, before_freeze, || epoch(1));
         // 1.5 s budget, less the 300 ms watched and the 500 ms capped gap.
         let remaining = Duration::from_millis(700);
         assert_eq!(
-            watched(&mut wedged, thawed + remaining, after_thaw),
+            watched_with_epoch(&mut wedged, thawed + remaining, before_freeze, epoch(1)),
             exit(
                 LifecycleExitReason::TapThreadStalled,
                 TAP_SHUTDOWN_BUDGET,
@@ -1183,7 +1298,7 @@ mod tests {
         let _ = watched(&mut watchdog, Duration::from_millis(1_000), stalled);
         let late = Duration::from_millis(1_000) + OBSERVATION_GAP;
         assert_eq!(
-            watchdog.evaluate(late, stalled),
+            watchdog.evaluate(late, stalled, || epoch(0)),
             exit(LifecycleExitReason::TapThreadStalled, late, late)
         );
     }
@@ -1197,12 +1312,12 @@ mod tests {
         let mut watchdog = LifecycleWatchdog::default();
         let stalled = observation(TapPhase::Armed, false, Duration::ZERO);
         assert_eq!(
-            watchdog.evaluate(Duration::ZERO, stalled),
+            watchdog.evaluate(Duration::ZERO, stalled, || epoch(0)),
             LifecycleDecision::Continue
         );
         let delayed = Duration::from_secs(3);
         assert_eq!(
-            watchdog.evaluate(delayed, stalled),
+            watchdog.evaluate(delayed, stalled, || epoch(0)),
             exit(LifecycleExitReason::TapThreadStalled, delayed, delayed)
         );
     }
@@ -1213,22 +1328,20 @@ mod tests {
         // wedged across a DarkWake cycle is still caught after a few cycles.
         let mut watchdog = LifecycleWatchdog::default();
         let cycle = Duration::from_secs(3);
-        let mut stalled = observation(TapPhase::Armed, false, Duration::ZERO);
+        let stalled = observation(TapPhase::Armed, false, Duration::ZERO);
         assert_eq!(
-            watchdog.evaluate(Duration::ZERO, stalled),
+            watchdog.evaluate(Duration::ZERO, stalled, || epoch(0)),
             LifecycleDecision::Continue
         );
         for n in 1..3 {
-            stalled = after_sleep(stalled);
             assert_eq!(
-                watchdog.evaluate(cycle * n, stalled),
+                watchdog.evaluate(cycle * n, stalled, || epoch(i64::from(n))),
                 LifecycleDecision::Continue,
                 "cycle {n}: {n} capped gaps are under budget"
             );
         }
-        stalled = after_sleep(stalled);
         assert_eq!(
-            watchdog.evaluate(cycle * 3, stalled),
+            watchdog.evaluate(cycle * 3, stalled, || epoch(3)),
             exit(
                 LifecycleExitReason::TapThreadStalled,
                 OBSERVATION_GAP * 3,
@@ -1243,15 +1356,14 @@ mod tests {
         let stopping = observation(TapPhase::Armed, true, Duration::ZERO);
         let _ = watched(&mut watchdog, Duration::from_millis(200), stopping);
         let thawed = Duration::from_secs(5);
-        let after_thaw = after_sleep(stopping);
         assert_eq!(
-            watchdog.evaluate(thawed, after_thaw),
+            watchdog.evaluate(thawed, stopping, || epoch(1)),
             LifecycleDecision::Continue
         );
         // 1.5 s budget, less the 200 ms watched and the 500 ms capped gap.
         let remaining = Duration::from_millis(800);
         assert_eq!(
-            watched(&mut watchdog, thawed + remaining, after_thaw),
+            watched_with_epoch(&mut watchdog, thawed + remaining, stopping, epoch(1)),
             exit(
                 LifecycleExitReason::StopTimedOut,
                 TAP_SHUTDOWN_BUDGET,
@@ -1284,6 +1396,7 @@ mod tests {
         let _ = watchdog.evaluate(
             Duration::ZERO,
             observation(TapPhase::Armed, true, Duration::ZERO),
+            || epoch(0),
         );
         let tap_stopped = observation(TapPhase::TapStopped, true, Duration::ZERO);
         assert_eq!(
@@ -1303,11 +1416,13 @@ mod tests {
         let _ = completed.evaluate(
             Duration::ZERO,
             observation(TapPhase::Armed, true, Duration::ZERO),
+            || epoch(0),
         );
         assert_eq!(
             completed.evaluate(
                 LIFECYCLE_POLL_INTERVAL,
-                observation(TapPhase::ThreadExited, true, Duration::ZERO)
+                observation(TapPhase::ThreadExited, true, Duration::ZERO),
+                || epoch(0),
             ),
             LifecycleDecision::Complete
         );
@@ -1359,7 +1474,7 @@ mod tests {
         // The withdrawn exit leaves a fresh stall that gets the full budget.
         let fresh = observation(TapPhase::Armed, false, returned);
         assert_eq!(
-            watchdog.evaluate(returned, fresh),
+            watchdog.evaluate(returned, fresh, || epoch(0)),
             LifecycleDecision::Continue
         );
         assert_eq!(
@@ -1411,7 +1526,7 @@ mod tests {
         // reported so an exit log tells a starved process from a wedged tap.
         let late = Duration::from_millis(1_050);
         assert_eq!(
-            watchdog.evaluate(late, stalled),
+            watchdog.evaluate(late, stalled, || epoch(0)),
             LifecycleDecision::Continue
         );
         assert_eq!(watchdog.largest_gap(), Duration::from_millis(450));
@@ -1421,7 +1536,8 @@ mod tests {
         assert_eq!(
             watchdog.evaluate(
                 late + LIFECYCLE_POLL_INTERVAL,
-                observation(TapPhase::Armed, false, restarted)
+                observation(TapPhase::Armed, false, restarted),
+                || epoch(0),
             ),
             LifecycleDecision::Continue
         );
@@ -1452,10 +1568,104 @@ mod tests {
         assert_eq!(
             watchdog.evaluate(
                 progress + LIFECYCLE_POLL_INTERVAL,
-                observation(TapPhase::ThreadExited, false, Duration::ZERO)
+                observation(TapPhase::ThreadExited, false, Duration::ZERO),
+                || epoch(0),
             ),
             LifecycleDecision::Complete
         );
+    }
+
+    #[test]
+    fn normal_lifecycle_polls_do_not_read_the_power_epoch() {
+        let reads = std::cell::Cell::new(0_u32);
+        let read = || {
+            reads.set(reads.get() + 1);
+            epoch(1)
+        };
+        let mut watchdog = LifecycleWatchdog::watching_since(epoch(0));
+        for tick in 0..50_u32 {
+            let now = LIFECYCLE_POLL_INTERVAL * tick;
+            assert_eq!(
+                watchdog.evaluate(now, observation(TapPhase::Armed, false, now), read),
+                LifecycleDecision::Continue
+            );
+        }
+        assert_eq!(
+            reads.get(),
+            0,
+            "polls within OBSERVATION_GAP never need a power-epoch sysctl"
+        );
+        let after_freeze = LIFECYCLE_POLL_INTERVAL * 49 + Duration::from_secs(3);
+        assert_eq!(
+            watchdog.evaluate(
+                after_freeze,
+                observation(TapPhase::Armed, false, LIFECYCLE_POLL_INTERVAL * 49),
+                read,
+            ),
+            LifecycleDecision::Continue
+        );
+        assert_eq!(reads.get(), 1, "a gap past OBSERVATION_GAP reads the epoch");
+    }
+
+    #[test]
+    fn callback_watchdog_parks_after_idle_and_catches_stuck_callback_after_unpark() {
+        let poll = u64::try_from(CALLBACK_POLL_INTERVAL.as_millis()).unwrap();
+        let mut watchdog = CallbackWatchdog::watching_since(0, epoch(0));
+        assert!(!watchdog.should_park(0, None));
+        for tick in 1..=12 {
+            let now = tick * poll;
+            assert_eq!(watchdog.evaluate(now, None, || epoch(0)), None);
+            assert!(!watchdog.should_park(now, None));
+        }
+        let idle_boundary = 13 * poll; // 260 ms >= 250 ms
+        assert_eq!(watchdog.evaluate(idle_boundary, None, || epoch(0)), None);
+        // Fast callbacks completing between polls keep the watchdog warm so
+        // continuous mouse motion never incurs park/unpark syscalls.
+        assert!(!watchdog.should_park(idle_boundary, Some(idle_boundary - 10)));
+        assert!(watchdog.should_park(idle_boundary, None));
+        assert!(watchdog.should_park(idle_boundary + 250, Some(idle_boundary)));
+
+        // After an hour parked, waking up for a fresh callback must not charge
+        // the parked hour, and must still catch a genuinely stuck callback at 200 ms.
+        let wake = idle_boundary + 3_600_000;
+        watchdog.note_unparked(wake);
+        assert!(!watchdog.should_park(wake, Some(wake)));
+        let entered = wake;
+        let mut now = wake + poll;
+        while now.saturating_sub(entered) < 200 {
+            assert_eq!(watchdog.evaluate(now, Some(entered), || epoch(0)), None);
+            now += poll;
+        }
+        assert_eq!(
+            watchdog.evaluate(now, Some(entered), || epoch(0)),
+            Some(StuckCallback {
+                watched: Duration::from_millis(200),
+                stalled: Duration::from_millis(200),
+            })
+        );
+    }
+
+    #[test]
+    fn callback_activity_tracks_active_entry_and_preserves_last_timestamp() {
+        let activity = CallbackActivity::default();
+        assert_eq!(activity.entered_at_ms(), None);
+        assert_eq!(activity.last_activity_ms(), None);
+        assert!(activity.enter_park_if_idle());
+        activity.leave_park();
+
+        activity.enter(42);
+        assert_eq!(activity.entered_at_ms(), Some(42));
+        assert_eq!(activity.last_activity_ms(), Some(42));
+        assert!(
+            !activity.enter_park_if_idle(),
+            "must refuse parking while a callback is entered"
+        );
+
+        activity.exit();
+        assert_eq!(activity.entered_at_ms(), None);
+        assert_eq!(activity.last_activity_ms(), Some(42));
+        assert!(activity.enter_park_if_idle());
+        activity.leave_park();
     }
 
     #[test]

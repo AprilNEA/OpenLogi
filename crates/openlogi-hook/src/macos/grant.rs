@@ -16,7 +16,7 @@ use tracing::warn;
 /// so this is the backstop for a lost notification, not the cadence: a
 /// revocation nobody announced is caught within this period plus one run-loop
 /// slice.
-pub(super) const PROBE_HEARTBEAT: Duration = Duration::from_secs(5);
+pub(super) const PROBE_HEARTBEAT: Duration = Duration::from_secs(15);
 
 /// Can this process create an *active* (event-filtering) tap right now?
 ///
