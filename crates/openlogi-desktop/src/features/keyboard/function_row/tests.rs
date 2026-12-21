@@ -1470,7 +1470,13 @@ fn removing_the_edited_page_drops_its_draft(cx: &mut gpui::TestAppContext) {
 /// Removing the edited page must clamp before the profile panel schedules
 /// previews; otherwise the first frame after removal loads the removed page.
 #[gpui::test]
-fn removing_the_edited_page_loads_previews_for_the_clamped_page(cx: &mut gpui::TestAppContext) {
+#[expect(
+    clippy::await_holding_lock,
+    reason = "Locale must stay fixed across awaits to serialize parallel tests"
+)]
+async fn removing_the_edited_page_loads_previews_for_the_clamped_page(
+    cx: &mut gpui::TestAppContext,
+) {
     use crate::app_assets::KEYPAD_PRESETS;
     use crate::state::tests::keypad_pages::keypad_state;
     use gpui::AppContext as _;
@@ -1514,7 +1520,6 @@ fn removing_the_edited_page_loads_previews_for_the_clamped_page(cx: &mut gpui::T
     });
     cx.simulate_resize(gpui::size(px(1296.), px(828.)));
     settle(cx);
-    cx.cx.run_until_parked();
 
     cx.update(|_, cx| {
         AppState::apply(cx, |state| state.commit_keypad_pages(KeypadPage::FIRST));
@@ -1522,9 +1527,13 @@ fn removing_the_edited_page_loads_previews_for_the_clamped_page(cx: &mut gpui::T
     // This is deliberately the first frame after removal. A second frame would
     // hide the old ordering bug because the view has then clamped its page.
     redraw(cx);
-    cx.cx.run_until_parked();
-
     let tile_size = mx_keypad().unwrap().key_display.key_size;
+    cx.cx
+        .condition(&panel, |panel, _| {
+            !matches!(panel.preview(&relative, tile_size), Preview::Loading)
+        })
+        .await;
+
     let preview = view.read_with(cx, |view, cx| {
         view.profile_panel.read(cx).preview(&relative, tile_size)
     });
@@ -1647,7 +1656,11 @@ fn scroll_keypad_control_into_view(
     clippy::too_many_lines,
     reason = "Keep Export and final-stencil pointer interactions in one minimum-window regression"
 )]
-fn keypad_export_and_last_stencil_are_reachable_at_125_percent_in_the_minimum_window(
+#[expect(
+    clippy::await_holding_lock,
+    reason = "Locale must stay fixed across awaits to serialize parallel tests"
+)]
+async fn keypad_export_and_last_stencil_are_reachable_at_125_percent_in_the_minimum_window(
     cx: &mut gpui::TestAppContext,
 ) {
     use crate::state::tests::keypad_pages::keypad_state;
@@ -1691,7 +1704,6 @@ fn keypad_export_and_last_stencil_are_reachable_at_125_percent_in_the_minimum_wi
     // ExtraLarge is the app's 125% interface scale; also cover GPUI's display scale.
     cx.simulate_scale_factor_change(1.25);
     settle(cx);
-    cx.cx.run_until_parked();
     redraw(cx);
     assert_eq!(cx.update(|window, _| window.rem_size()), px(20.));
     assert_approx_eq(cx.update(|window, _| window.scale_factor()), 1.25);
@@ -1717,13 +1729,21 @@ fn keypad_export_and_last_stencil_are_reachable_at_125_percent_in_the_minimum_wi
         "horizontal scrolling did not reach Export: bar {page_bar:?}, Export {export:?}"
     );
     cx.simulate_click(export.center(), Modifiers::default());
-    cx.cx.run_until_parked();
+    let test_cx = cx.cx.clone();
+    cx.cx
+        .condition(&panel, move |_, _| test_cx.did_prompt_for_new_path())
+        .await;
     assert!(
         cx.did_prompt_for_new_path(),
         "clicking the visible Export control did not start an export"
     );
     cx.simulate_new_path_selection(|_| None);
-    cx.cx.run_until_parked();
+    let prompt_cx = cx.cx.clone();
+    cx.cx
+        .condition(&panel, move |panel, _| {
+            !panel.is_busy() && !prompt_cx.did_prompt_for_paths()
+        })
+        .await;
     redraw(cx);
     let busy = view.read_with(cx, |view, cx| view.profile_panel.read(cx).is_busy());
     assert!(!busy, "cancelling Export left the profile panel busy");
@@ -1750,8 +1770,16 @@ fn keypad_export_and_last_stencil_are_reachable_at_125_percent_in_the_minimum_wi
             && last.right() <= MIN_WINDOW.width,
         "the final stencil is clipped by the minimum window: {last:?}"
     );
+    let initial_source = cx.update(|_, cx| {
+        let state = AppState::global(cx);
+        state.read(cx).stored_keypad_key_image_source(button)
+    });
+    assert!(
+        !matches!(initial_source, Some(KeyImageSource::Custom(_))),
+        "the test must start without custom art"
+    );
     cx.simulate_click(last.center(), Modifiers::default());
-    cx.cx.run_until_parked();
+    cx.cx.condition(&panel, |panel, _| !panel.is_busy()).await;
     redraw(cx);
     let source = cx.update(|_, cx| {
         let state = AppState::global(cx);
@@ -1895,6 +1923,59 @@ fn original_keypad_shows_image_and_profile_controls(cx: &mut gpui::TestAppContex
     ] {
         assert!(cx.debug_bounds(selector).is_some(), "{selector}");
     }
+}
+
+#[gpui::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "Locale must stay fixed across awaits to serialize parallel tests"
+)]
+async fn keypad_import_error_is_visible_in_the_key_overview(cx: &mut gpui::TestAppContext) {
+    use crate::state::tests::keypad_pages::keypad_state;
+    use gpui::{AppContext as _, Modifiers};
+
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (state, _commands) = keypad_state();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::register_builtin_themes(cx);
+        let state = cx.new(|_| state);
+        AppState::set_global(state, cx);
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
+    let panel = view.read_with(cx, |view, _| view.profile_panel.clone());
+    view.update(cx, |view, cx| {
+        view.sync_edit_scope(AppState::try_read(cx));
+    });
+    cx.simulate_resize(gpui::size(px(1296.), px(828.)));
+    settle(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.selected_key), None);
+    assert!(cx.debug_bounds("key-overview").is_some());
+
+    let import = cx
+        .debug_bounds("keypad-import-profile")
+        .expect("Import is available without a selected key");
+    cx.simulate_click(import.center(), Modifiers::default());
+    redraw(cx);
+    assert!(
+        cx.did_prompt_for_paths(),
+        "clicking Import did not open the package picker"
+    );
+    assert!(panel.read_with(cx, |panel, _| panel.is_busy()));
+    let directory = tempfile::tempdir().unwrap();
+    let invalid = directory.path().join("invalid.openlogi");
+    std::fs::write(&invalid, b"not a keypad package").unwrap();
+    cx.simulate_path_prompt_response(|_| Some(vec![invalid]));
+    cx.cx.condition(&panel, |panel, _| !panel.is_busy()).await;
+    redraw(cx);
+
+    let error = cx
+        .debug_bounds("keypad-profile-error")
+        .expect("the import error is rendered above the key overview");
+    assert!(error.size.width > px(0.) && error.size.height > px(0.));
+    assert!(cx.debug_bounds("key-overview").is_some());
+    assert_eq!(view.read_with(cx, |view, _| view.selected_key), None);
 }
 
 #[gpui::test]

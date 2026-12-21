@@ -1019,7 +1019,8 @@ impl Render for FunctionRowView {
         let page_bar = self.device_bar(keypad || keypad_photo, last_page, gaming, &view, &pal, cx);
 
         let row = InspectorRow::new(device, inspector, (panel_w, column_h));
-        keys_tab_content(page_bar, row, &view)
+        let profile_error = self.profile_panel.read(cx).render_error(pal);
+        keys_tab_content(page_bar, profile_error, row, &view)
     }
 }
 
@@ -1029,6 +1030,7 @@ impl Render for FunctionRowView {
 /// height, inset by its padding. The next frame fits the column to it.
 fn keys_tab_content(
     page_bar: Option<impl IntoElement>,
+    profile_error: Option<gpui::Div>,
     row: InspectorRow,
     view: &Entity<FunctionRowView>,
 ) -> gpui::Div {
@@ -1039,6 +1041,7 @@ fn keys_tab_content(
             .w_full()
             .items_center()
             .gap_3()
+            .children(profile_error)
             .children(page_bar)
             .child(row)
             .on_prepaint(move |content, window, cx| {
@@ -1933,32 +1936,27 @@ impl FunctionRowView {
         let busy = panel.is_busy();
         let stored = state.and_then(|state| state.stored_keypad_key_image_source(button));
         let clear_panel = self.profile_panel.clone();
-        v_flex()
-            .gap_1()
-            .px_2()
-            .pb_2()
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .child(self.choose_image_popover(button, bound, busy, pal))
-                    .child(self.action_icon_popover(button, bound, busy, pal))
-                    .when(stored.is_some(), |rows| {
-                        rows.child(
-                            control_button("keypad-clear-image")
-                                .ghost()
-                                .debug_selector(|| "keypad-clear-image".into())
-                                .label(tr!("profiles.clear_image_override"))
-                                .disabled(busy)
-                                .on_click(move |_, _, cx| {
-                                    clear_panel.update(cx, |panel, cx| {
-                                        panel.clear_image_override(button, cx);
-                                    });
-                                }),
-                        )
-                    }),
-            )
-            .when_some(panel.render_error(*pal), gpui::ParentElement::child)
+        v_flex().gap_1().px_2().pb_2().child(
+            h_flex()
+                .flex_wrap()
+                .gap_1()
+                .child(self.choose_image_popover(button, bound, busy, pal))
+                .child(self.action_icon_popover(button, bound, busy, pal))
+                .when(stored.is_some(), |rows| {
+                    rows.child(
+                        control_button("keypad-clear-image")
+                            .ghost()
+                            .debug_selector(|| "keypad-clear-image".into())
+                            .label(tr!("profiles.clear_image_override"))
+                            .disabled(busy)
+                            .on_click(move |_, _, cx| {
+                                clear_panel.update(cx, |panel, cx| {
+                                    panel.clear_image_override(button, cx);
+                                });
+                            }),
+                    )
+                }),
+        )
     }
 
     fn choose_image_popover(

@@ -87,6 +87,12 @@ pub(crate) enum Preview {
     Failed(String),
 }
 
+enum PreviewEntry {
+    Loading { _task: Task<()> },
+    Ready(Arc<Image>),
+    Failed(String),
+}
+
 enum PanelError {
     Action(String),
     Image(String),
@@ -235,8 +241,7 @@ pub(crate) struct ProfilesPanel {
     config_generation: u64,
     scope_revision: u64,
     error: Option<PanelError>,
-    previews: HashMap<PathBuf, BTreeMap<u16, Preview>>,
-    preview_tasks: HashMap<(PathBuf, u16), Task<()>>,
+    previews: HashMap<PathBuf, BTreeMap<u16, PreviewEntry>>,
     tasks: Vec<Task<()>>,
     config_root: Option<PathBuf>,
     next_operation: u64,
@@ -253,7 +258,6 @@ impl ProfilesPanel {
             scope_revision: 0,
             error: None,
             previews: HashMap::new(),
-            preview_tasks: HashMap::new(),
             tasks: Vec::new(),
             config_root: paths::config_dir().ok(),
             next_operation: 0,
@@ -315,7 +319,6 @@ impl ProfilesPanel {
         self.scope_revision += 1;
         // Hand-authored images can change at the same path; no cache entry survives a generation.
         self.previews.clear();
-        self.preview_tasks.clear();
     }
 
     fn config_root(&self) -> Result<PathBuf, String> {
@@ -382,19 +385,15 @@ impl ProfilesPanel {
             }
         };
         for (path, tile_size) in loads {
-            let task_key = (path.clone(), tile_size);
-            let root = root.clone();
-            let cached = self
+            if self
                 .previews
                 .get(&path)
-                .is_some_and(|versions| versions.contains_key(&tile_size));
-            if cached || self.preview_tasks.contains_key(&task_key) {
+                .is_some_and(|versions| versions.contains_key(&tile_size))
+            {
                 continue;
             }
-            self.previews
-                .entry(path.clone())
-                .or_default()
-                .insert(tile_size, Preview::Loading);
+            let key = path.clone();
+            let root = root.clone();
             let revision = self.scope_revision;
             let task = cx.spawn(async move |panel, cx| {
                 let load_path = path.clone();
@@ -404,17 +403,20 @@ impl ProfilesPanel {
                     .await;
                 panel
                     .update(cx, |panel, cx| {
-                        panel.finish_preview(path, tile_size, revision, loaded, cx);
+                        panel.finish_preview(&path, tile_size, revision, loaded, cx);
                     })
                     .ok();
             });
-            self.preview_tasks.insert(task_key, task);
+            self.previews
+                .entry(key)
+                .or_default()
+                .insert(tile_size, PreviewEntry::Loading { _task: task });
         }
     }
 
     fn finish_preview(
         &mut self,
-        path: PathBuf,
+        path: &Path,
         tile_size: u16,
         revision: u64,
         loaded: Result<Vec<u8>, String>,
@@ -426,15 +428,20 @@ impl ProfilesPanel {
         {
             return;
         }
-        self.preview_tasks.remove(&(path.clone(), tile_size));
-        let preview = match loaded {
-            Ok(jpeg) => Preview::Ready(Arc::new(Image::from_bytes(ImageFormat::Jpeg, jpeg))),
-            Err(error) => Preview::Failed(error),
+        let Some(entry) = self
+            .previews
+            .get_mut(path)
+            .and_then(|versions| versions.get_mut(&tile_size))
+        else {
+            return;
         };
-        self.previews
-            .entry(path)
-            .or_default()
-            .insert(tile_size, preview);
+        if !matches!(&*entry, PreviewEntry::Loading { .. }) {
+            return;
+        }
+        *entry = match loaded {
+            Ok(jpeg) => PreviewEntry::Ready(Arc::new(Image::from_bytes(ImageFormat::Jpeg, jpeg))),
+            Err(error) => PreviewEntry::Failed(error),
+        };
         cx.notify();
     }
 
@@ -467,11 +474,15 @@ impl ProfilesPanel {
     }
 
     pub(crate) fn preview(&self, path: &Path, tile_size: u16) -> Preview {
-        self.previews
+        match self
+            .previews
             .get(path)
             .and_then(|versions| versions.get(&tile_size))
-            .cloned()
-            .unwrap_or(Preview::Loading)
+        {
+            Some(PreviewEntry::Ready(image)) => Preview::Ready(image.clone()),
+            Some(PreviewEntry::Failed(error)) => Preview::Failed(error.clone()),
+            Some(PreviewEntry::Loading { .. }) | None => Preview::Loading,
+        }
     }
 
     pub(crate) fn is_busy(&self) -> bool {
@@ -1066,6 +1077,7 @@ impl ProfilesPanel {
     pub(crate) fn render_error(&self, pal: Palette) -> Option<gpui::Div> {
         self.error.as_ref().map(|error| {
             div()
+                .debug_selector(|| "keypad-profile-error".into())
                 .mx_4()
                 .flex_shrink_0()
                 .text_caption()
@@ -1185,8 +1197,8 @@ mod tests {
     use openlogi_ipc::ForegroundApps;
 
     use super::{
-        AppState, PanelError, PanelScope, Preview, ProfileScope, ProfilesPanel, export_filename,
-        grid_button,
+        AppState, PanelError, PanelScope, Preview, PreviewEntry, ProfileScope, ProfilesPanel,
+        export_filename, grid_button,
     };
     use crate::app_assets::{KEYPAD_PRESETS, action_stencil};
     use crate::services::assets::AssetResolver;
@@ -1417,7 +1429,7 @@ mod tests {
         panel.update(cx, |panel, _| {
             panel.previews.entry(path.clone()).or_default().insert(
                 tile_size,
-                Preview::Ready(Arc::new(Image::from_bytes(ImageFormat::Jpeg, Vec::new()))),
+                PreviewEntry::Ready(Arc::new(Image::from_bytes(ImageFormat::Jpeg, Vec::new()))),
             );
         });
 
@@ -1441,7 +1453,7 @@ mod tests {
                         .previews
                         .get(&path)
                         .and_then(|versions| versions.get(&tile_size)),
-                    Some(Preview::Ready(_))
+                    Some(PreviewEntry::Ready(_))
                 ),
                 "unrelated device events preserve cached previews"
             );
@@ -1461,15 +1473,14 @@ mod tests {
                         .previews
                         .get(&path)
                         .and_then(|versions| versions.get(&tile_size)),
-                    Some(Preview::Loading)
+                    Some(PreviewEntry::Loading { .. })
                 ),
                 "a config change replaces the ready entry with a fresh load"
             );
-            assert!(panel.preview_tasks.contains_key(&(path.clone(), tile_size)));
         });
 
         panel.update(cx, |panel, cx| {
-            panel.finish_preview(path.clone(), tile_size, old_revision, Ok(Vec::new()), cx);
+            panel.finish_preview(&path, tile_size, old_revision, Ok(Vec::new()), cx);
         });
         panel.read_with(cx, |panel, _| {
             assert!(
@@ -1478,16 +1489,97 @@ mod tests {
                         .previews
                         .get(&path)
                         .and_then(|versions| versions.get(&tile_size)),
-                    Some(Preview::Loading)
+                    Some(PreviewEntry::Loading { .. })
                 ),
                 "an old generation cannot overwrite the fresh load"
             );
-            assert!(panel.preview_tasks.contains_key(&(path.clone(), tile_size)));
         });
     }
 
     #[gpui::test]
-    fn noop_config_edit_does_not_stale_import(cx: &mut TestAppContext) {
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "Locale must stay fixed across awaits to serialize parallel tests"
+    )]
+    async fn duplicate_preview_starts_and_completions_are_rejected(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let (mut state, _commands) = keypad_state();
+        let button = grid_button(KeypadPage::FIRST, GridKey::TopLeft);
+        let tile_size = state.current_keypad().unwrap().key_display.key_size;
+        let path = PathBuf::from("images/keypad/duplicate.png");
+        let _ = state.commit_binding(button, Action::Copy);
+        let (panel, cx) = show_panel(cx, state);
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        for root in [&first, &second] {
+            std::fs::create_dir_all(root.path().join("images/keypad")).unwrap();
+        }
+        std::fs::write(first.path().join(&path), KEYPAD_PRESETS[0].bytes).unwrap();
+        std::fs::write(second.path().join(&path), b"not an image").unwrap();
+        panel.update(cx, |panel, _| {
+            panel.set_config_root(first.path().to_path_buf());
+        });
+        cx.update(|_, cx| {
+            AppState::apply(cx, |state| {
+                state.commit_keypad_key_image(button, Some(KeyImageSource::Custom(path.clone())))
+            });
+        });
+        panel.update(cx, |panel, cx| {
+            panel.sync_from_state(KeypadPage::FIRST, cx);
+            panel.set_config_root(second.path().to_path_buf());
+            panel.schedule_current_previews(KeypadPage::FIRST, cx);
+        });
+
+        cx.cx
+            .condition(&panel, |panel, _| {
+                !matches!(panel.preview(&path, tile_size), Preview::Loading)
+            })
+            .await;
+        panel.read_with(cx, |panel, _| {
+            assert!(
+                matches!(panel.preview(&path, tile_size), Preview::Ready(_)),
+                "a duplicate start replaced the first load"
+            );
+        });
+
+        let revision = panel.read_with(cx, |panel, _| panel.scope_revision);
+        panel.update(cx, |panel, cx| {
+            panel.finish_preview(&path, tile_size, revision, Err("duplicate".to_string()), cx);
+        });
+        panel.read_with(cx, |panel, _| {
+            assert!(
+                matches!(panel.preview(&path, tile_size), Preview::Ready(_)),
+                "a duplicate completion replaced a ready preview"
+            );
+        });
+
+        let failed = PathBuf::from("images/keypad/failed.png");
+        panel.update(cx, |panel, cx| {
+            panel
+                .previews
+                .entry(failed.clone())
+                .or_default()
+                .insert(tile_size, PreviewEntry::Failed("original".to_string()));
+            panel.finish_preview(&failed, tile_size, revision, Ok(Vec::new()), cx);
+        });
+        panel.read_with(cx, |panel, _| {
+            let entry = panel
+                .previews
+                .get(&failed)
+                .and_then(|versions| versions.get(&tile_size));
+            match entry {
+                Some(PreviewEntry::Failed(error)) => assert_eq!(error, "original"),
+                _ => panic!("a duplicate completion replaced a failed preview"),
+            }
+        });
+    }
+
+    #[gpui::test]
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "Locale must stay fixed across awaits to serialize parallel tests"
+    )]
+    async fn noop_config_edit_does_not_stale_import(cx: &mut TestAppContext) {
         let _locale = LOCALE_LOCK.lock().unwrap();
         let (mut state, _commands) = keypad_state();
         let button = grid_button(KeypadPage::FIRST, GridKey::TopLeft);
@@ -1507,7 +1599,7 @@ mod tests {
             panel.complete_import(operation, revision, &scope, &Arc::new(package), cx);
             assert!(panel.is_busy(), "import remains active during preparation");
         });
-        cx.run_until_parked();
+        cx.cx.condition(&panel, |panel, _| !panel.is_busy()).await;
 
         panel.read_with(cx, |panel, _| {
             assert!(!panel.is_busy());
@@ -1522,7 +1614,11 @@ mod tests {
     }
 
     #[gpui::test]
-    fn import_preparation_discards_an_outcome_after_leaving_ready(cx: &mut TestAppContext) {
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "Locale must stay fixed across awaits to serialize parallel tests"
+    )]
+    async fn import_preparation_discards_an_outcome_after_leaving_ready(cx: &mut TestAppContext) {
         let _locale = LOCALE_LOCK.lock().unwrap();
         let (mut state, _commands) = keypad_state();
         let button = grid_button(KeypadPage::FIRST, GridKey::TopLeft);
@@ -1540,7 +1636,11 @@ mod tests {
             assert!(panel.is_busy(), "import remains active during preparation");
         });
         leave_ready_scope(&panel, cx);
-        cx.run_until_parked();
+        cx.cx
+            .condition(&panel, |panel, _| {
+                matches!(&panel.error, Some(PanelError::StaleOperation))
+            })
+            .await;
 
         assert_stale(&panel, cx);
     }
@@ -1569,7 +1669,11 @@ mod tests {
     }
 
     #[gpui::test]
-    fn export_completion_rejects_an_unavailable_scope(cx: &mut TestAppContext) {
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "Locale must stay fixed across awaits to serialize parallel tests"
+    )]
+    async fn export_completion_rejects_an_unavailable_scope(cx: &mut TestAppContext) {
         let _locale = LOCALE_LOCK.lock().unwrap();
         let (mut state, _commands) = keypad_state();
         let _ = state.commit_binding(
@@ -1590,7 +1694,11 @@ mod tests {
             assert!(panel.is_busy());
         });
         leave_ready_scope(&panel, cx);
-        cx.run_until_parked();
+        cx.cx
+            .condition(&panel, |panel, _| {
+                matches!(&panel.error, Some(PanelError::StaleOperation))
+            })
+            .await;
 
         assert_stale(&panel, cx);
     }
