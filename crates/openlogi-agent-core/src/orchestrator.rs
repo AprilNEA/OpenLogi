@@ -744,6 +744,8 @@ pub struct Orchestrator {
     /// broader mouse-remapping path is available so losing the hook leaves the
     /// side buttons native.
     os_mouse_hook_available: bool,
+    #[cfg(test)]
+    published_scroll_inversion: std::sync::atomic::AtomicBool,
     /// Private producer halves for the read-only runtime projections in
     /// `shared`, keeping the orchestrator's single-writer contract structural.
     capture_plans_tx: watch::Sender<Arc<CapturePublication>>,
@@ -957,6 +959,8 @@ impl Orchestrator {
             follower_cookies: Arc::default(),
             keypad_pages: BTreeMap::new(),
             os_mouse_hook_available: false,
+            #[cfg(test)]
+            published_scroll_inversion: std::sync::atomic::AtomicBool::new(false),
             capture_plans_tx,
             keyboard_specs_tx,
             key_display_specs_tx,
@@ -1339,7 +1343,12 @@ impl Orchestrator {
                         })
                     })
             });
+        #[cfg(not(test))]
         openlogi_hook::set_scroll_inversion(wanted);
+        // Parallel unit tests each observe their own hook publication.
+        #[cfg(test)]
+        self.published_scroll_inversion
+            .store(wanted, Ordering::Relaxed);
     }
 
     /// Republish the runtime views derived from the device set + config: the
