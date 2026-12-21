@@ -1766,9 +1766,20 @@ impl Orchestrator {
             self.publish_device_runtime();
             return;
         }
-        self.devices = devices;
+        let previous = std::mem::replace(&mut self.devices, devices);
         self.current = next_current;
         self.rebuild();
+        // The receiver can report the mouse online before its wheel answers.
+        // A later probe may be the first chance to apply the saved mode, even
+        // after the last confirmation. Leave other volatile settings alone.
+        for (idx, dev) in self.devices.iter().enumerate() {
+            if !targets.contains(&idx)
+                && self.config.device_enabled(&dev.config_key)
+                && devices::wheel_support_appeared(&previous, dev)
+            {
+                self.apply_native_wheel_mode(dev);
+            }
+        }
     }
 
     /// Start each planned Disable Keys recovery and announce it to clients,
@@ -2148,19 +2159,23 @@ impl Orchestrator {
     /// still recovers a device whose earlier write timed out while it was waking.
     fn apply_native_wheel_modes(&self) {
         for dev in self.devices.iter().filter(|dev| dev.online) {
-            let Some(route) = dev.route.clone() else {
-                continue;
-            };
-            let Some(change) = self.wheel_mode_change(dev) else {
-                debug!("no configured wheel mode fields — write skipped");
-                continue;
-            };
-            crate::hardware::write_scroll_wheel_mode_in_background(
-                self.shared.device(&route),
-                change,
-                self.shared.capture_plans.clone(),
-            );
+            self.apply_native_wheel_mode(dev);
         }
+    }
+
+    fn apply_native_wheel_mode(&self, dev: &AgentDevice) {
+        let Some(route) = &dev.route else {
+            return;
+        };
+        let Some(change) = self.wheel_mode_change(dev) else {
+            debug!("no configured wheel mode fields — write skipped");
+            return;
+        };
+        crate::hardware::write_scroll_wheel_mode_in_background(
+            self.shared.device(route),
+            change,
+            self.shared.capture_plans.clone(),
+        );
     }
 
     /// The native wheel mode the agent's own writes (the reconnect re-apply

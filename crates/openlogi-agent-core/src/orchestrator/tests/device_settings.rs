@@ -281,6 +281,110 @@ fn native_wheel_inversion_stays_on_unselected_devices() {
     );
 }
 
+#[test]
+fn wheel_refresh_only_repairs_new_support_on_the_same_online_mouse() {
+    use crate::orchestrator::devices::wheel_support_appeared;
+
+    let mouse = |caps| AgentDevice {
+        capabilities: caps,
+        unit_id: [1, 2, 3, 4],
+        ..dev("mouse", 1, true)
+    };
+    let wheel = Capabilities {
+        hires_wheel: true,
+        ..Capabilities::default()
+    };
+    let both = Capabilities {
+        scroll_inversion: true,
+        ..wheel
+    };
+    let mut next = mouse(Some(both));
+    assert!(wheel_support_appeared(&[mouse(None)], &mouse(Some(wheel))));
+    assert!(wheel_support_appeared(&[mouse(Some(wheel))], &next));
+    assert!(!wheel_support_appeared(&[mouse(Some(both))], &next));
+    assert!(!wheel_support_appeared(
+        &[mouse(Some(both))],
+        &mouse(Some(wheel))
+    ));
+    assert!(!wheel_support_appeared(&[], &next));
+    let mut old = mouse(None);
+    old.online = false;
+    assert!(!wheel_support_appeared(&[old], &next));
+    next.online = false;
+    assert!(!wheel_support_appeared(&[mouse(None)], &next));
+    next.online = true;
+    next.unit_id = [5, 6, 7, 8];
+    assert!(!wheel_support_appeared(&[mouse(None)], &next));
+}
+
+/// A Bolt mouse can report its wheel before the query for the invert bit
+/// succeeds. No new arrival or settings reload follows that later probe.
+#[tokio::test]
+async fn wheel_refresh_recovers_inversion_after_the_last_confirmation() {
+    use std::sync::atomic::AtomicU8;
+    use std::time::Duration;
+
+    let mut inventory = direct_inventory(None, [1, 2, 3, 4]);
+    inventory.receiver.product_id = 0xc548;
+    inventory.receiver.unique_id = Some("AA00".into());
+    inventory.paired[0].slot = 1;
+    let mut caps = Capabilities {
+        hires_wheel: true,
+        ..Capabilities::default()
+    };
+    inventory.paired[0].capabilities = Some(caps);
+    let mut config = Config::default();
+    let key = "receiver:aa00:slot:1";
+    config.set_invert_scroll(key, true);
+    let mut orch = orchestrator(config);
+    let snapshot = std::slice::from_ref(&inventory);
+    orch.refresh_inventory(snapshot, &[], false);
+    for _ in 0..VOLATILE_REAPPLY_CONFIRM_RETRIES {
+        orch.refresh_inventory_for_settings_confirmation(snapshot, &[], false);
+    }
+    assert_eq!(orch.current_key(), Some(key));
+    assert!(!orch.needs_reapply_confirmation());
+
+    let mode = AtomicU8::new(0);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let route = DeviceRoute::for_slot(&inventory, 1).unwrap();
+    let _channel = openlogi_device::test_support::publish_scripted_channel(
+        &orch.shared.channel_registry,
+        "wheel",
+        route,
+        move |r| {
+            let data = match (r[2], r[3] >> 4) {
+                (0, 1) => [4, 0, 0],
+                (0, 0) if r[4..6] == [0x21, 0x21] => [7, 0, 0],
+                (7, 0) => [8, 0b1100, 24],
+                (7, 1) => [mode.load(Ordering::SeqCst), 0, 0],
+                (7, 2) => {
+                    mode.store(r[4], Ordering::SeqCst);
+                    let _ = tx.send(r[4]);
+                    [r[4], 0, 0]
+                }
+                _ => return None,
+            };
+            let mut reply = r[..4].to_vec();
+            reply.extend(data);
+            Some(reply)
+        },
+    )
+    .await;
+    caps.scroll_inversion = true;
+    inventory.paired[0].capabilities = Some(caps);
+    orch.refresh_inventory(&[inventory], &[], false);
+    let written = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .expect("inventory should reconcile the wheel without a config reload")
+        .expect("wheel channel open");
+    assert_eq!(written, 0b100, "only the native inversion bit changes");
+    assert!(
+        !orch.needs_reapply_confirmation(),
+        "wheel recovery must not restart the full reapply"
+    );
+}
+
 /// Toggling Accessibility must swap firmware and software inversion without
 /// leaving both on or neither on.
 #[test]

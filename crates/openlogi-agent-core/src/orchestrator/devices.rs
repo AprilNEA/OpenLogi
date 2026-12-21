@@ -764,6 +764,23 @@ pub(super) fn settings_moved(prev: &[AgentDevice], next: &[AgentDevice]) -> Vec<
         .collect()
 }
 
+/// Did a mouse that stayed online gain either independently probed wheel
+/// capability? Arrivals, replacements and reconnects get a full reapply.
+pub(super) fn wheel_support_appeared(previous: &[AgentDevice], dev: &AgentDevice) -> bool {
+    let Some(now) = dev.capabilities else {
+        return false;
+    };
+    dev.online
+        && dev.route.is_some()
+        && previous.iter().any(|old| {
+            let before = old.capabilities.unwrap_or_default();
+            ((now.scroll_inversion && !before.scroll_inversion)
+                || (now.hires_wheel && !before.hires_wheel))
+                && old.online
+                && same_device_lifecycle(old, dev)
+        })
+}
+
 /// Indices into `next` of online devices that report the `os_layout`
 /// capability on a route that was already online without it, such as a Bolt
 /// keyboard whose feature walk failed until after its reconnect reapply. A
