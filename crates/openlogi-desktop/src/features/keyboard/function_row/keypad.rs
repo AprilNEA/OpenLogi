@@ -240,7 +240,10 @@ impl RenderOnce for KeypadPane {
         // The render keeps the device's identity; the keycaps, sized to the
         // same height, form the aligned pair that replaces photo-plus-band.
         h_flex()
+            .max_w_full()
+            .flex_wrap()
             .items_center()
+            .justify_center()
             .gap_6()
             .when_some(self.image, |row, path| {
                 row.child(image_or_fallback(Some(path), photo_w, photo_h, &pal))
@@ -569,7 +572,7 @@ fn keycap_face(
                 svg()
                     .debug_selector(move || format!("keypad-action-icon-{idx}"))
                     .path(icon)
-                    .size(px(cap_w * GLYPH_SCALE))
+                    .size(px(face_edge * GLYPH_SCALE))
                     .text_color(if highlighted {
                         rgb(ACCENT_BLUE).into()
                     } else {
@@ -619,6 +622,7 @@ impl RenderOnce for KeyCap {
 
         div()
             .id(("keycap", idx))
+            .debug_selector(move || format!("keypad-cap-{idx}"))
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .absolute()
             .top(px(top))

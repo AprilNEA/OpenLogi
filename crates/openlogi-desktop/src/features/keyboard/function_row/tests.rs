@@ -1592,6 +1592,47 @@ impl Render for OriginalKeypadHarness {
     }
 }
 
+struct NarrowKeypadPaneHarness {
+    view: Entity<FunctionRowView>,
+    slots: Vec<KeySlot>,
+}
+
+impl Render for NarrowKeypadPaneHarness {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        use super::keypad::KeypadPane;
+        use gpui_kit::component::scroll::ScrollableElement as _;
+
+        crate::ui::theme::apply_scale(window, openlogi_core::config::UiScale::ExtraLarge);
+        h_flex()
+            .size_full()
+            .child(div().w(px(theme::DETAIL_RAIL_W)).flex_shrink_0())
+            .child(
+                v_flex()
+                    .flex_1()
+                    .w_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .items_center()
+                    .justify_center()
+                    .overflow_y_scrollbar()
+                    .id("narrow-keypad-body")
+                    .debug_selector(|| "narrow-keypad-body".into())
+                    .p(theme::SCREEN_PAD.rems())
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(theme::ContentWidth::DoubleExtraLarge.rems())
+                            .child(KeypadPane::new(
+                                self.slots.clone(),
+                                Some(PathBuf::from("missing-keypad.png")),
+                                (204., 286.),
+                                self.view.clone(),
+                            )),
+                    ),
+            )
+    }
+}
+
 /// The real Keys view inside the main window's rail and scrolling tab body.
 struct MinimumWindowKeypadHarness {
     view: Entity<FunctionRowView>,
@@ -1872,6 +1913,13 @@ fn original_keypad_centers_action_icons_and_custom_images(cx: &mut gpui::TestApp
             && (f32::from(action_face.center().y) - f32::from(action_icon.center().y)).abs() < 0.5,
         "action icon is off-center: face {action_face:?}, icon {action_icon:?}"
     );
+    assert!(
+        action_icon.left() >= action_face.left()
+            && action_icon.right() <= action_face.right()
+            && action_icon.top() >= action_face.top()
+            && action_icon.bottom() <= action_face.bottom(),
+        "action icon spills outside its face: face {action_face:?}, icon {action_icon:?}"
+    );
 
     let custom_face = cx.debug_bounds("keypad-custom-face-1").unwrap();
     let custom_image = cx.debug_bounds("keypad-custom-image-1").unwrap();
@@ -1886,6 +1934,60 @@ fn original_keypad_centers_action_icons_and_custom_images(cx: &mut gpui::TestApp
                 < 0.5,
         "custom image does not fill its face: face {custom_face:?}, image {custom_image:?}"
     );
+}
+
+#[gpui::test]
+fn keypad_keycap_map_wraps_within_narrow_content(cx: &mut gpui::TestAppContext) {
+    use crate::services::i18n::LOCALE_LOCK;
+    use crate::state::tests::keypad_pages::keypad_state;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (state, _commands) = keypad_state();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::register_builtin_themes(cx);
+        let state = cx.new(|_| state);
+        AppState::set_global(state, cx);
+    });
+    let slots = key_slots_from_layouts(
+        key_slots(None, mx_keypad()),
+        None,
+        KeyEditScope {
+            page: KeypadPage::FIRST,
+            g_profile: openlogi_core::binding::GKeyProfile::M1,
+            gaming_mode: openlogi_core::config::GamingKeyMode::default(),
+        },
+    );
+    let (_host, cx) = cx.add_window_view(|_, cx| {
+        let view = cx.new(FunctionRowView::new);
+        NarrowKeypadPaneHarness { view, slots }
+    });
+    cx.simulate_resize(gpui::size(px(720.), px(680.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let body = cx.debug_bounds("narrow-keypad-body").unwrap();
+    for selector in [
+        "keypad-cap-0",
+        "keypad-cap-1",
+        "keypad-cap-2",
+        "keypad-cap-3",
+        "keypad-cap-4",
+        "keypad-cap-5",
+        "keypad-cap-6",
+        "keypad-cap-7",
+        "keypad-cap-8",
+        "keypad-cap-9",
+        "keypad-cap-10",
+    ] {
+        let cap = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not rendered"));
+        assert!(
+            cap.left() >= body.left() - px(1.) && cap.right() <= body.right() + px(1.),
+            "{selector} is clipped horizontally in narrow content: body {body:?}, cap {cap:?}"
+        );
+    }
 }
 
 #[gpui::test]
