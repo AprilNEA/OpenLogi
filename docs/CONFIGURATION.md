@@ -770,6 +770,18 @@ An Actions Ring entry wraps the action and may add an icon or literal label:
 Top = { action = { CustomShortcut = "Cmd+Shift+P" }, icon = "Keyboard", label = "Command Palette" }
 ```
 
+`icon` takes the name of any glyph in the desktop app's icon picker. For a
+slot bound to a meeting app's shortcut, `Microphone`, `MicrophoneOff`,
+`VideoCamera`, `VideoCameraOff` and `EndCall` show a mute, camera or hang-up
+glyph. The glyph is fixed: it does not follow whether the call is actually
+muted or the camera is on. Use the shortcut that your meeting app assigns:
+
+```toml
+Left = { action = { CustomShortcut = "Cmd+Shift+M" }, icon = "MicrophoneOff", label = "Mute" }
+Right = { action = { CustomShortcut = "Cmd+Shift+V" }, icon = "VideoCameraOff", label = "Camera" }
+Bottom = { action = { CustomShortcut = "Cmd+Shift+H" }, icon = "EndCall", label = "Leave" }
+```
+
 `ShowActionsRing` is rejected inside a ring slot to prevent recursive rings.
 
 The ring chooses a slot by direction. A slot lights up as soon as the pointer
