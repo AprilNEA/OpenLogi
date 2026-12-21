@@ -90,13 +90,12 @@ impl GestureOutputs {
     }
 
     fn post_magnify(&self, session: &HidppSessionId, magnification: f64) {
-        if !self.scroll.try_hidpp_magnify(session, magnification) {
-            // Fail-open burst when the scroll worker is unavailable or full:
-            // `Began` with a non-zero delta emits `Began(0)` + `Changed(delta)`,
-            // and `Ended(0)` closes the gesture immediately.
-            openlogi_inject::post_magnify(magnification, openlogi_inject::SmoothScrollPhase::Began);
-            openlogi_inject::post_magnify(0.0, openlogi_inject::SmoothScrollPhase::Ended);
-        }
+        // The scroll worker is the sole owner of magnification gesture phases
+        // (`Began` / `Changed` / `Ended`). When the queue is saturated or the
+        // worker is unavailable, drop the tick instead of posting a direct
+        // `Began`/`Ended` burst from this thread that would interleave into an
+        // in-flight gesture; `try_hidpp_magnify` already logs the rejection.
+        let _ = self.scroll.try_hidpp_magnify(session, magnification);
     }
 
     /// Post a diverted main wheel's scroll, eased by the scroll runtime
