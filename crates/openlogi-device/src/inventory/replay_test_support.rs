@@ -551,8 +551,115 @@ fn h20(request: Vec<u8>, response: Vec<u8>) -> CassetteExchange {
     }
 }
 
+pub(super) fn wired_pro_x_fixture() -> HeadsetFixture {
+    const PRO_X_CHANNEL: &str = "scenario-pro-x";
+    let node_id = NodeId::from("scenario-pro-x-node".to_string());
+    let exchanges = vec![
+        h20(
+            long(0xff, 0x00, 0x10, &[0, 0, 0]),
+            long(0xff, 0x00, 0x10, &[4, 2, 0]),
+        ),
+        h20(
+            long(0xff, 0x00, 0x00, &[0x00, 0x01, 0]),
+            long(0xff, 0x00, 0x00, &[0x01, 0, 0]),
+        ),
+        h20(
+            long(0xff, 0x01, 0x00, &[0, 0, 0]),
+            long(0xff, 0x01, 0x00, &[5, 0, 0]),
+        ),
+        h20(
+            long(0xff, 0x01, 0x10, &[1, 0, 0]),
+            long(0xff, 0x01, 0x10, &[0x00, 0x01, 0]),
+        ),
+        h20(
+            long(0xff, 0x01, 0x10, &[2, 0, 0]),
+            long(0xff, 0x01, 0x10, &[0x00, 0x03, 0]),
+        ),
+        h20(
+            long(0xff, 0x01, 0x10, &[3, 0, 0]),
+            long(0xff, 0x01, 0x10, &[0x00, 0x05, 0]),
+        ),
+        h20(
+            long(0xff, 0x01, 0x10, &[4, 0, 0]),
+            long(0xff, 0x01, 0x10, &[0x83, 0x10, 0]),
+        ),
+        h20(
+            long(0xff, 0x01, 0x10, &[5, 0, 0]),
+            long(0xff, 0x01, 0x10, &[0x83, 0x00, 0]),
+        ),
+        // DeviceInformation.get_device_info, as the hardware answers it.
+        h20(
+            long(0xff, 0x02, 0x00, &[0, 0, 0]),
+            long(
+                0xff,
+                0x02,
+                0x00,
+                &[
+                    0x01, 0xff, 0xff, 0xff, 0xff, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x0a, 0xaa,
+                    0xff, 0x00, 0x00,
+                ],
+            ),
+        ),
+        // DeviceTypeAndName: type Headset, then the five-byte name.
+        h20(
+            long(0xff, 0x03, 0x20, &[0, 0, 0]),
+            long(0xff, 0x03, 0x20, &[0x08, 0, 0]),
+        ),
+        h20(
+            long(0xff, 0x03, 0x00, &[0, 0, 0]),
+            long(0xff, 0x03, 0x00, &[0x05, 0, 0]),
+        ),
+        h20(
+            long(0xff, 0x03, 0x10, &[0, 0, 0]),
+            long(0xff, 0x03, 0x10, b"PRO X"),
+        ),
+    ];
+    HeadsetFixture {
+        node: ReplayNode {
+            info: NodeInfo {
+                id: node_id,
+                vendor_id: 0x046d,
+                product_id: 0x0aaa,
+                usage_page: 0xff43,
+                usage_id: 0x0202,
+                name: "PRO X".to_string(),
+                manufacturer: Some("Logitech".to_string()),
+                serial_number: None,
+            },
+            presence: NodePresence::Present,
+            open_outcome: OpenOutcome::Hidpp,
+            channel: Some(PRO_X_CHANNEL.to_string()),
+            raw_writer: RawWriterAvailability::Unavailable,
+            receiver_slots: Vec::new(),
+        },
+        channel: ReplayChannel {
+            id: PRO_X_CHANNEL.to_string(),
+            connection: ChannelConnection::Connected,
+            report_support: ReportSupport::LongOnly,
+        },
+        cassette: HidCassette {
+            schema_version: FIXTURE_SCHEMA_VERSION,
+            name: "scenario-wired-pro-x-probes".to_string(),
+            channel: PRO_X_CHANNEL.to_string(),
+            report_support: ReportSupport::LongOnly,
+            exchanges,
+        },
+    }
+}
+
 pub(super) fn short(device: u8, feature: u8, function: u8, payload: [u8; 3]) -> Vec<u8> {
     vec![
         0x10, device, feature, function, payload[0], payload[1], payload[2],
     ]
+}
+
+fn long(device: u8, feature: u8, function: u8, payload: &[u8]) -> Vec<u8> {
+    let mut report = vec![0; 20];
+    report[0] = 0x11;
+    report[1] = device;
+    report[2] = feature;
+    report[3] = function;
+    let len = payload.len().min(16);
+    report[4..4 + len].copy_from_slice(&payload[..len]);
+    report
 }

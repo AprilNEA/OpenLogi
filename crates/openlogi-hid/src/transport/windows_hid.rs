@@ -1,4 +1,4 @@
-#![expect(unsafe_code, reason = "Win32 HID report writes require FFI")]
+#![expect(unsafe_code, reason = "Win32 HID report I/O requires FFI")]
 
 use std::{
     io,
@@ -11,8 +11,8 @@ use tracing::debug;
 use windows_sys::Win32::{
     Devices::HumanInterfaceDevice::{
         HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS, HidD_FreePreparsedData,
-        HidD_GetAttributes, HidD_GetPreparsedData, HidD_SetFeature, HidD_SetOutputReport,
-        HidP_GetCaps, PHIDP_PREPARSED_DATA,
+        HidD_GetAttributes, HidD_GetInputReport, HidD_GetPreparsedData, HidD_SetFeature,
+        HidD_SetOutputReport, HidP_GetCaps, PHIDP_PREPARSED_DATA,
     },
     Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE},
     Storage::FileSystem::{
@@ -68,6 +68,44 @@ impl NativeHidWriter {
         }
 
         Err(NativeHidError::AllMethodsFailed(errors))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct NativeHidInputReader {
+    path: Vec<u16>,
+}
+
+impl NativeHidInputReader {
+    pub(crate) fn new(info: &DeviceInfo) -> Option<Self> {
+        nul_terminated_path(info).map(|path| Self { path })
+    }
+
+    /// Read the current `report_id` input report over the control pipe
+    /// (`GET_REPORT(Input)`), for devices whose firmware answers HID++ requests
+    /// in that register instead of pushing interrupt-IN reports.
+    pub(crate) fn read_input_report(
+        &self,
+        report_id: u8,
+        report_len: usize,
+    ) -> Result<Vec<u8>, NativeHidError> {
+        let handle = HidHandle::open(&self.path, 0)
+            .map_err(|e| NativeHidError::LastOsError("CreateFileW", e))?;
+        let mut buffer = vec![0u8; report_len.max(1)];
+        buffer[0] = report_id;
+        // SAFETY: `handle.raw()` is a live HID handle owned by `handle`;
+        // `buffer` is a valid initialized mutable slice whose first byte selects
+        // `report_id`, and its pointer + length describe writable bytes for the
+        // duration of the call.
+        let ok = unsafe {
+            HidD_GetInputReport(
+                handle.raw(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len().try_into().unwrap_or(u32::MAX),
+            )
+        };
+        bool_result(ok).map_err(|e| NativeHidError::LastOsError("HidD_GetInputReport", e))?;
+        Ok(buffer)
     }
 }
 

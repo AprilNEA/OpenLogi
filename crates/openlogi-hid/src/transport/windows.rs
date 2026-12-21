@@ -2,6 +2,8 @@ use std::ops::DerefMut;
 #[cfg(target_os = "windows")]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(target_os = "windows")]
+use std::time::Duration;
+#[cfg(target_os = "windows")]
 use std::{error::Error, io};
 
 use async_hid::{AsyncHidRead, HidError, HidResult};
@@ -10,19 +12,26 @@ use async_hid::{AsyncHidWrite, DeviceInfo, DeviceReader, DeviceWriter};
 use futures_concurrency::future::Race as _;
 #[cfg(target_os = "windows")]
 use futures_lite::StreamExt as _;
+#[cfg(target_os = "windows")]
+use hidpp::channel::LONG_REPORT_LENGTH;
 use hidpp::channel::{LONG_REPORT_ID, SHORT_REPORT_ID};
 #[cfg(target_os = "windows")]
 use hidpp::{async_trait, channel::RawHidChannel};
 #[cfg(target_os = "windows")]
 use tokio::sync::Mutex;
 #[cfg(target_os = "windows")]
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::UnboundedReceiver;
+#[cfg(target_os = "windows")]
+use tokio::sync::mpsc::unbounded_channel;
+#[cfg(target_os = "windows")]
 use tracing::debug;
 
 #[cfg(target_os = "windows")]
-use openlogi_device::DeviceIoGate;
+use openlogi_device::{DeviceIoGate, uses_control_input_report};
 
 #[cfg(target_os = "windows")]
-use super::windows_hid::{NativeHidWriter, ReportLengths};
+use super::windows_hid::{NativeHidInputReader, NativeHidWriter, ReportLengths};
 
 #[cfg(target_os = "windows")]
 use super::HID_BACKEND;
@@ -156,6 +165,69 @@ fn copy_report(src: &[u8], len: usize, dst: &mut [u8]) -> HidResult<usize> {
     };
     dst.copy_from_slice(report);
     Ok(len)
+}
+
+/// Whether `reply` retrieved from `GET_REPORT(Input, 0x11)` matches the
+/// outgoing long HID++ `request`.
+///
+/// Control-pipe `GET_REPORT(Input)` returns a holding register that keeps
+/// serving the previous reply until the firmware overwrites it, so a valid
+/// reply is correlated by `(report_id, device_index, feature/sub_id, func/sw_id)`
+/// — accepting normal replies as well as HID++ 2.0 (`0xff`) and HID++ 1.0
+/// (`0x8f`) error frames whose payload echoes bytes `2..=3` at `3..=4`.
+#[cfg(any(target_os = "windows", test))]
+fn reply_matches_hidpp_request(request: &[u8], reply: &[u8]) -> bool {
+    if request.first() != Some(&LONG_REPORT_ID) || reply.first() != Some(&LONG_REPORT_ID) {
+        return false;
+    }
+    let Some(req_hdr) = request.get(1..=3) else {
+        return false;
+    };
+    if reply.get(1..=3) == Some(req_hdr) {
+        return true;
+    }
+    reply.get(1) == Some(&req_hdr[0])
+        && matches!(reply.get(2), Some(0xff | 0x8f))
+        && reply.get(3..=4) == Some(&req_hdr[1..=2])
+}
+
+/// Read either an already-buffered control-pipe reply, or race control-pipe
+/// notifications against the handle's interrupt-IN readers so both normal
+/// deliveries and silent-handle `Disconnected` transitions are observed.
+async fn read_first_or_polled<G, R>(
+    readers: &mut [G],
+    polled_rx: Option<&mut UnboundedReceiver<Vec<u8>>>,
+    buf: &mut [u8],
+) -> HidResult<usize>
+where
+    G: DerefMut<Target = R>,
+    R: AsyncHidRead,
+{
+    let Some(rx) = polled_rx else {
+        return read_first(readers, buf).await;
+    };
+    if let Ok(report) = rx.try_recv() {
+        return copy_report(&report, report.len(), buf);
+    }
+    enum Outcome {
+        Polled(Option<Vec<u8>>),
+        Interrupt(HidResult<usize>),
+    }
+    let mut interrupt_buf = vec![0u8; buf.len()];
+    match (
+        async { Outcome::Polled(rx.recv().await) },
+        async { Outcome::Interrupt(read_first(readers, &mut interrupt_buf).await) },
+    )
+        .race()
+        .await
+    {
+        Outcome::Polled(Some(report)) => copy_report(&report, report.len(), buf),
+        Outcome::Polled(None) => read_first(readers, buf).await,
+        Outcome::Interrupt(res) => {
+            let len = res?;
+            copy_report(&interrupt_buf, len, buf)
+        }
+    }
 }
 
 /// One collection's output path: the async-hid writer, with the native Win32
@@ -301,6 +373,62 @@ impl VendorCollection {
 }
 
 #[cfg(target_os = "windows")]
+struct ControlReplyPoller {
+    turn: Mutex<()>,
+    reader: NativeHidInputReader,
+    tx: UnboundedSender<Vec<u8>>,
+    rx: Mutex<UnboundedReceiver<Vec<u8>>>,
+}
+
+/// How many `GET_REPORT(Input)` reads one control-pipe request may take.
+#[cfg(target_os = "windows")]
+const CONTROL_REPLY_MAX_ATTEMPTS: usize = 16;
+
+/// Pause between control-pipe reads. The PRO X needs ~2-3 ms to stage some
+/// replies (`0x0003`), failing earlier reads with `ERROR_GEN_FAILURE`.
+#[cfg(target_os = "windows")]
+const CONTROL_REPLY_POLL_DELAY: Duration = Duration::from_millis(2);
+
+#[cfg(target_os = "windows")]
+impl ControlReplyPoller {
+    /// Poll the control-pipe reply register until it holds the reply to
+    /// `request`, then queue it for [`RawHidChannel::read_report`]. Gives up
+    /// after [`CONTROL_REPLY_MAX_ATTEMPTS`]; the HID++ request then times out.
+    async fn poll_reply(&self, name: &str, request: &[u8]) {
+        let mut last_error = None;
+        let mut saw_stale = false;
+        for attempt in 0..CONTROL_REPLY_MAX_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(CONTROL_REPLY_POLL_DELAY).await;
+            }
+            match self
+                .reader
+                .read_input_report(LONG_REPORT_ID, LONG_REPORT_LENGTH)
+            {
+                Ok(reply) if reply_matches_hidpp_request(request, &reply) => {
+                    let _ = self.tx.send(reply);
+                    return;
+                }
+                Ok(_) => saw_stale = true,
+                Err(error) => last_error = Some(error),
+            }
+        }
+        if let Some(error) = last_error {
+            debug!(
+                name,
+                %error,
+                "Windows control-pipe HID++ reply read failed after retries"
+            );
+        } else if saw_stale {
+            debug!(
+                name,
+                "ignoring stale or unrelated control-pipe HID++ report after retries"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
 pub(super) struct WindowsHidppChannel {
     info: DeviceInfo,
     short: Option<HidEndpoint>,
@@ -308,6 +436,10 @@ pub(super) struct WindowsHidppChannel {
     /// Sibling collections that carry the device's other vendor reports, such
     /// as the MX Creative Keypad's grid input `0x13` and image output `0x14`.
     vendor: Vec<VendorCollection>,
+    /// Optional control-pipe poller (`HidD_GetInputReport`) for headsets whose
+    /// USB DAC returns HID++ replies in `GET_REPORT(Input, 0x11)` instead of
+    /// Interrupt IN.
+    control_poller: Option<ControlReplyPoller>,
     /// Rotates which handle [`read_first`] polls first, so a busy handle cannot
     /// starve the others.
     read_turn: AtomicUsize,
@@ -355,11 +487,30 @@ impl WindowsHidppChannel {
             None => None,
         };
         let vendor = open_vendor_collections(&long_info, &siblings).await;
+        let control_poller = if uses_control_input_report(
+            long_info.vendor_id,
+            long_info.product_id,
+            long_info.usage_page,
+            long_info.usage_id,
+        ) {
+            NativeHidInputReader::new(&long_info).map(|reader| {
+                let (tx, rx) = unbounded_channel();
+                ControlReplyPoller {
+                    turn: Mutex::new(()),
+                    reader,
+                    tx,
+                    rx: Mutex::new(rx),
+                }
+            })
+        } else {
+            None
+        };
         debug!(
             name = %long_info.name,
             pid = format_args!("{:04x}", long_info.product_id),
             supports_short = short.is_some(),
             supports_long = true,
+            control_input_report = control_poller.is_some(),
             vendor_reports = ?vendor.iter().map(|c| c.report_id).collect::<Vec<_>>(),
             "opened Windows HID++ composite channel"
         );
@@ -368,6 +519,7 @@ impl WindowsHidppChannel {
             short,
             long,
             vendor,
+            control_poller,
             read_turn: AtomicUsize::new(0),
             connected: AtomicBool::new(true),
             device_io,
@@ -548,14 +700,34 @@ impl RawHidChannel for WindowsHidppChannel {
             io::Error::new(io::ErrorKind::InvalidInput, "empty HID output report")
         })?;
         let writer = self.writer_for(report_id)?;
-        self.device_io.ensure_allowed()?;
-        let result = writer.write_report(src).await;
-        if let Err(e) = &result
-            && is_permanent_disconnect(e.as_ref())
+        if let Some(poller) = &self.control_poller
+            && report_id == LONG_REPORT_ID
         {
-            self.mark_disconnected();
+            let _turn = poller.turn.lock().await;
+            self.device_io.ensure_allowed()?;
+            let result = writer.write_report(src).await;
+            match result {
+                Ok(written) => {
+                    poller.poll_reply(&self.info.name, src).await;
+                    Ok(written)
+                }
+                Err(e) => {
+                    if is_permanent_disconnect(e.as_ref()) {
+                        self.mark_disconnected();
+                    }
+                    Err(e)
+                }
+            }
+        } else {
+            self.device_io.ensure_allowed()?;
+            let result = writer.write_report(src).await;
+            if let Err(e) = &result
+                && is_permanent_disconnect(e.as_ref())
+            {
+                self.mark_disconnected();
+            }
+            result
         }
-        result
     }
 
     async fn read_report(&self, buf: &mut [u8]) -> Result<usize, Box<dyn Error + Send + Sync>> {
@@ -575,7 +747,11 @@ impl RawHidChannel for WindowsHidppChannel {
         }
         let turn = self.read_turn.fetch_add(1, Ordering::Relaxed) % readers.len();
         readers.rotate_left(turn);
-        match read_first(&mut readers, buf).await {
+        let mut polled_rx = match &self.control_poller {
+            Some(poller) => Some(poller.rx.lock().await),
+            None => None,
+        };
+        match read_first_or_polled(&mut readers, polled_rx.as_deref_mut(), buf).await {
             Ok(len) => Ok(len),
             Err(async_hid::HidError::Disconnected) => self.park_disconnected().await,
             Err(e) => Err(e.into()),
@@ -806,5 +982,77 @@ mod tests {
         let unrelated: Box<dyn Error + Send + Sync> =
             Box::new(io::Error::other("write failed for some other reason"));
         assert!(!is_permanent_disconnect(unrelated.as_ref()));
+    }
+
+    #[test]
+    fn control_reply_matcher_accepts_direct_and_error_replies_and_rejects_stale_register() {
+        // PRO X Root.ping request -> protocol 4.2 reply.
+        let ping_req = [0x11, 0xff, 0x00, 0x15, 0x00, 0x00, 0x99, 0x00];
+        let ping_ok = [0x11, 0xff, 0x00, 0x15, 0x04, 0x02, 0x99, 0x00];
+        assert!(reply_matches_hidpp_request(&ping_req, &ping_ok));
+
+        // PRO X Sidetone fn 2 -> HID++ 2.0 InvalidFunctionId (0xff error).
+        let fn2_req = [0x11, 0xff, 0x05, 0x27, 0x00, 0x00, 0x00, 0x00];
+        let fn2_err = [0x11, 0xff, 0xff, 0x05, 0x27, 0x07, 0x00, 0x00];
+        assert!(reply_matches_hidpp_request(&fn2_req, &fn2_err));
+
+        // HID++ 1.0 error response echoes bytes 2..=3 at 3..=4 behind 0x8f.
+        let h10_err = [0x11, 0xff, 0x8f, 0x05, 0x27, 0x01, 0x00, 0x00];
+        assert!(reply_matches_hidpp_request(&fn2_req, &h10_err));
+
+        // Stale reply from an earlier request must be rejected.
+        assert!(!reply_matches_hidpp_request(&fn2_req, &ping_ok));
+        assert!(!reply_matches_hidpp_request(
+            &[0x11, 0xff, 0x05, 0x28],
+            &fn2_err
+        ));
+        assert!(!reply_matches_hidpp_request(
+            &[0x10, 0xff, 0x00, 0x15],
+            &ping_ok
+        ));
+    }
+
+    #[test]
+    fn polled_control_reply_wakes_read_while_interrupt_handle_idles() {
+        let mut handle = ScriptedReader(None);
+        let mut readers = [&mut handle];
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let expected = [0x11, 0xff, 0x05, 0x06, 0x32, 0x00, 0x00, 0x00];
+        tx.send(expected.to_vec()).expect("channel open");
+
+        let mut buf = [0u8; 64];
+        let len = futures_lite::future::block_on(read_first_or_polled(
+            &mut readers,
+            Some(&mut rx),
+            &mut buf,
+        ))
+        .expect("polled control reply should wake read");
+        assert_eq!(&buf[..len], &expected);
+    }
+
+    struct DisconnectedReader;
+
+    impl AsyncHidRead for DisconnectedReader {
+        fn read_input_report<'a>(
+            &'a mut self,
+            _buf: &'a mut [u8],
+        ) -> impl Future<Output = HidResult<usize>> + Send + 'a {
+            async { Err(HidError::Disconnected) }
+        }
+    }
+
+    #[test]
+    fn silent_interrupt_handle_still_surfaces_disconnect_when_poller_is_idle() {
+        let mut handle = DisconnectedReader;
+        let mut readers = [&mut handle];
+        let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut buf = [0u8; 64];
+        let err = futures_lite::future::block_on(read_first_or_polled(
+            &mut readers,
+            Some(&mut rx),
+            &mut buf,
+        ))
+        .expect_err("unplug must propagate as Disconnected");
+        assert!(matches!(err, HidError::Disconnected), "{err:?}");
     }
 }

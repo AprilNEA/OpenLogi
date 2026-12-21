@@ -46,8 +46,9 @@ pub use channel::route::{
 pub use channel::{ChannelPool, ChannelRegistry, SharedChannel, WeakSharedChannel};
 pub use device_io::{DeviceIoGate, DeviceIoSignal, IoSuspended, device_io_channel};
 pub use inventory::hotplug::watch_hotplug;
-pub use inventory::standalone::enumerate_standalone;
+pub use inventory::standalone::{enumerate_standalone, matches_standalone_device};
 pub use inventory::{Enumerator, InventoryError, enumerate};
+pub use openlogi_device_registry::headset::uses_control_input_report;
 pub use openlogi_core::hid::FnLockState;
 pub use openlogi_core::hid::smartshift;
 pub use openlogi_core::hid::smartshift::{

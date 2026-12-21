@@ -16,6 +16,7 @@ use hidpp::register::battery::{
     StatusReading,
 };
 use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind};
+use openlogi_device_registry::headset::find_hidpp_headset;
 use openlogi_device_registry::keypad::find_keypad;
 
 /// Trim NUL padding and whitespace from a `DeviceInformation` serial; an
@@ -112,13 +113,17 @@ pub(crate) fn resolve_device_kind(probed: Option<DeviceKind>, register: DeviceKi
 /// The direct path's register: a per-product kind claim over the identity
 /// registry, for attached devices that answer HID++ but report no usable
 /// `0x0005` type and have no pairing register to fall back on. Without it
-/// such a device classifies `Unknown` and silently leaves the keyboard capture
-/// plane, so its bound keys stay native (the MX Creative Keypad, whose
-/// `DeviceType` is `None`, is why this exists). Unknown products return
-/// `Unknown`, exactly what the direct path passed before this source existed.
+/// such a device classifies `Unknown` and either silently leaves the keyboard
+/// capture plane (e.g. the MX Creative Keypad, whose `DeviceType` is `None`)
+/// or drops its device-family identity in the CLI/UI. Registered wired HID++
+/// headsets (the PRO X) claim `Headset` here as the fallback for when their
+/// `0x0005` answer is absent or unread. Unknown products return `Unknown`,
+/// exactly what the direct path passed before this source existed.
 pub(crate) fn direct_identity_kind(vendor_id: u16, product_id: u16) -> DeviceKind {
     if find_keypad(vendor_id, product_id).is_some() {
         DeviceKind::Numpad
+    } else if find_hidpp_headset(vendor_id, product_id).is_some() {
+        DeviceKind::Headset
     } else {
         DeviceKind::Unknown
     }
@@ -708,16 +713,23 @@ mod tests {
     }
 
     #[test]
-    fn direct_identity_kind_only_claims_known_keypads() {
-        // The MX Creative Keypad gets a kind despite reporting DeviceType None;
-        // every other product must stay Unknown so no other device is affected.
+    fn direct_identity_kind_claims_known_keypads_and_hidpp_headsets() {
+        // The MX Creative Keypad and wired HID++ headsets (PRO X) get a kind
+        // despite reporting no `0x0005` DeviceType; every other product must
+        // stay Unknown so no other device is affected.
         assert_eq!(
             direct_identity_kind(0x046d, 0xc354),
             DeviceKind::Numpad,
             "known wired keypad must claim a kind"
         );
+        assert_eq!(
+            direct_identity_kind(0x046d, 0x0aaa),
+            DeviceKind::Headset,
+            "known wired HID++ headset must claim Headset"
+        );
         assert_eq!(direct_identity_kind(0x046d, 0xb034), DeviceKind::Unknown);
         assert_eq!(direct_identity_kind(0x1234, 0xc354), DeviceKind::Unknown);
+        assert_eq!(direct_identity_kind(0x1234, 0x0aaa), DeviceKind::Unknown);
     }
 
     #[test]
