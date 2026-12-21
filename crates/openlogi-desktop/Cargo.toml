@@ -71,6 +71,18 @@ gpui-tcc = { git = "https://github.com/AprilNEA/gpui-tcc", tag = "v0.1.1" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 winreg = "0.55"
+windows = { version = "0.61", features = [
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
 
 [lints]
 workspace = true

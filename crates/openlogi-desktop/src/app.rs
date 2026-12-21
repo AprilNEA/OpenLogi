@@ -163,13 +163,13 @@ impl DetailTab {
         if shows_keys_tab {
             tabs.push(Self::Keys);
         }
-        // A key can be bound to the Actions Ring action from the Keys panel
-        // (it's in the generic action catalog, not gated on haptics or a
-        // mouse model), so any keyboard that gets a Keys tab needs the ring
-        // editor too — otherwise the ring opens but has nothing configured
-        // in it and no way to configure it (#1833).
-        // A G-series mouse gets no ring: its buttons are for games.
-        if caps.haptic_panel || (buttons && can_show_mouse_model && !gaming) || shows_keys_tab {
+        // A G-series mouse gets no ring (its buttons are for games), and
+        // keyboards do not carry an Actions Ring tab. Keypads (`Numpad`) keep
+        // it because their LCD grid keys can trigger the ring.
+        if caps.haptic_panel
+            || (buttons && can_show_mouse_model && !gaming)
+            || (shows_keys_tab && record.kind != DeviceKind::Keyboard)
+        {
             tabs.push(Self::ActionsRing);
         }
         let has_software_scroll = openlogi_hook::SOFTWARE_SCROLL_INVERSION
@@ -189,7 +189,7 @@ impl DetailTab {
         if record.light_capabilities.is_some() {
             tabs.push(Self::Light);
         }
-        if caps.sidetone {
+        if caps.sidetone || caps.equalizer {
             tabs.push(Self::Audio);
         }
         tabs.push(Self::Device);
@@ -415,7 +415,8 @@ impl AppView {
             StateEvent::DpiChanged(key)
             | StateEvent::FnLockChanged(key)
             | StateEvent::BacklightChanged(key)
-            | StateEvent::EasySwitchChanged(key) => {
+            | StateEvent::EasySwitchChanged(key)
+            | StateEvent::EqualizerChanged(key) => {
                 !on_home && self.active_tab == DetailTab::Device && is_current(key)
             }
             StateEvent::LightingChanged(key) => {

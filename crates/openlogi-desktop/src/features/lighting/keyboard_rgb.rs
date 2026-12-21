@@ -1,38 +1,57 @@
-//! RGB keyboard lighting controls.
+//! RGB device lighting controls and live hero preview.
 //!
-//! A palette of color swatches, an on/off toggle, and a brightness slider,
-//! persisted per device via [`AppState::commit_lighting`] and pushed to the
-//! keyboard through `openlogi_agent_core::hardware::set_lighting_in_background`
-//! (the agent, over IPC — the GUI has no device I/O of its own).
+//! Renders a two-column G HUB-style workspace:
+//! - Left column: on/off toggle, zone selector (`Primary` / `Logo`), effect
+//!   picker, color swatches + `#RRGGBB` input, speed & brightness sliders, and
+//!   one-click cross-device lighting sync when multiple RGB devices exist.
+//! - Right column: the device's real `front.png` render with live zone glow
+//!   overlays painted from `metadata.json` lighting zones (or a keyboard's
+//!   baked `glow` geometry as fallback), plus a compact status footer.
 
-use crate::ui::theme::FocusRingStyle as _;
+use std::sync::Arc;
+
 use gpui::{
-    App, AppContext as _, Context, Entity, Focusable as _, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, Rgba, Role, StatefulInteractiveElement as _, Styled, Subscription,
-    Toggled, Window, div, prelude::FluentBuilder as _, px, rgb,
+    AppContext as _, Context, Entity, Focusable as _, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement as _, Styled,
+    StyledImage as _, Subscription, Toggled, Window, div, img, prelude::FluentBuilder as _, px,
+    rgb,
 };
 use gpui_kit::base::Button as BaseButton;
-use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
-use gpui_kit::component::input::InputEvent;
-use gpui_kit::component::slider::{Slider, SliderEvent};
-use gpui_kit::component::{IconName, Selectable as _, Sizable as _, Size, h_flex, v_flex};
+use gpui_kit::component::{
+    Icon, IconName, Selectable as _, Sizable as _,
+    button::{Button, ButtonGroup, ButtonVariants as _},
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    slider::Slider,
+    v_flex,
+};
 use openlogi_core::color::Rgb;
 use openlogi_core::config::Lighting;
+use openlogi_core::device::DeviceKind;
+use openlogi_core::hid::LightingEffect;
 
-use crate::state::{AppState, DeviceRecord, StateEvent};
+use super::zone_preview::{ZoneGlowSpec, ZonePreview, zone_backlight_canvas};
+use crate::app::{glow_canvas, keyboard_glow};
+use crate::state::{
+    AppState, LightingSyncDevice, LightingSyncStatus, LightingSyncSummary, Load, StateEvent,
+};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
-use crate::ui::components::{Toggle, toggle_row};
+use crate::ui::components::{PanelCard, Toggle, toggle_row};
 use crate::ui::slider_row::SliderRow;
-use crate::ui::theme::{self, Palette};
+use crate::ui::theme::{self, FocusRingStyle as _, Palette, Typography as _};
 
-/// The coloured face of a swatch.
-const SWATCH: f32 = 24.;
-/// The selection ring around a swatch, and the clear gap between the two.
-const SWATCH_RING: f32 = 2.;
-const SWATCH_RING_GAP: f32 = 2.;
+const SWATCH: f32 = 28.;
+const CONTROLS_W: f32 = 348.;
+const CONTROLS_MIN_W: f32 = 310.;
+const STAGE_MIN_W: f32 = 340.;
+const STAGE_MIN_H: f32 = 430.;
+/// Maximum hero render box inside the preview stage.
+const HERO_MAX_W_KEYBOARD: f32 = 640.;
+const HERO_MAX_H_KEYBOARD: f32 = 260.;
+const HERO_MAX_W_MOUSE: f32 = 320.;
+const HERO_MAX_H_MOUSE: f32 = 380.;
 
-/// Preset colors. Deliberately small — covering the common keyboard accent
-/// colors.
+/// Preset colors. Deliberately small — covering common RGB accent colors.
 const PALETTE: &[Rgb] = &[
     Rgb::new(0xff, 0x3b, 0x30),
     Rgb::new(0xff, 0x95, 0x00),
@@ -45,138 +64,30 @@ const PALETTE: &[Rgb] = &[
     Rgb::WHITE,
 ];
 
-/// The color the custom control stands for: the current color when the
-/// lighting is on and it is none of the presets.
-fn custom_color(current: &Lighting) -> Option<Rgb> {
-    (current.enabled && !PALETTE.contains(&current.color)).then_some(current.color)
-}
-
-/// A picker color as the 8-bit RGB the keyboard takes. The keys have no
-/// alpha, so a translucent pick lights them at full color.
-fn rgb_of(color: Hsla) -> Rgb {
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "clamped to 0.0..=255.0 before the cast"
-    )]
-    fn channel(value: f32) -> u8 {
-        (value.clamp(0., 1.) * 255.).round() as u8
-    }
-    let color = Rgba::from(color);
-    Rgb::new(channel(color.r), channel(color.g), channel(color.b))
-}
-
-/// One report from the custom-color picker.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PickerReport {
-    /// It opened, closed or redrew, showing `shown`.
-    Notified { shown: Option<Rgb> },
-    /// Its color changed to this one.
-    Changed(Rgb),
-    /// A slider thumb was let go on this color.
-    Released(Rgb),
-    /// Its hex field was typed in.
-    Typed,
-    /// Its hex field lost focus, showing `shown`. Leaving the page does that
-    /// too, by no longer drawing the field.
-    FieldLeft { shown: Option<Rgb> },
-}
-
-/// Where an edit in the custom-color picker stands.
-///
-/// A palette pick or a hex commit closes the picker before it reports the
-/// color, so a color a closed picker reports is final. A slider drag reports
-/// every step while the picker stays open; its release writes it, the way
-/// [`CommitSlider`] does, because leaving the page does not close the picker.
-/// A typed hex color is only previewed, so it is written on Enter, when the
-/// picker is dismissed, or when the field loses focus — which leaving the
-/// page does without closing the picker.
-///
-/// Those last two can come after the selection moved to another device: a
-/// deep link opens it before the old field stops drawing, and the one panel
-/// serves every device. A typed color therefore keeps the device it was typed
-/// for, and is dropped unless that device is still the selected one.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum PickerEdit {
-    /// The picker is closed and holds nothing to write.
-    Closed,
-    /// The picker is open with nothing waiting to be written.
-    Open,
-    /// The picker is open on a color typed for `owner`, only previewed.
-    Typed { owner: Owner },
-}
-
-/// The device an edit is for: the selected record's key, if any.
-type Owner = Option<String>;
-
-impl PickerEdit {
-    /// The edit after the picker, now `open` with `current` selected, sent
-    /// `report`, and the color to write now, if any.
-    fn next(self, open: bool, current: &Owner, report: PickerReport) -> (Self, Option<Rgb>) {
-        let resting = if open { Self::Open } else { Self::Closed };
-        match report {
-            PickerReport::Changed(color) if !open => (Self::Closed, Some(color)),
-            // A drag step; it replaces a typed color, and its release writes.
-            PickerReport::Changed(_) => (Self::Open, None),
-            PickerReport::Released(color) => (resting, Some(color)),
-            PickerReport::Typed if open => (
-                Self::Typed {
-                    owner: current.clone(),
-                },
-                None,
-            ),
-            PickerReport::Typed => (Self::Closed, None),
-            PickerReport::FieldLeft { shown } => (resting, self.typed_for(current, shown)),
-            PickerReport::Notified { shown } => match (self, open) {
-                (edit @ Self::Typed { .. }, false) => {
-                    (Self::Closed, edit.typed_for(current, shown))
-                }
-                (Self::Closed, true) => (Self::Open, None),
-                (edit, true) => (edit, None),
-                (_, false) => (Self::Closed, None),
-            },
-        }
-    }
-
-    /// `shown`, when this edit is a color typed for `current`.
-    fn typed_for(&self, current: &Owner, shown: Option<Rgb>) -> Option<Rgb> {
-        match self {
-            Self::Typed { owner } if owner == current => shown,
-            _ => None,
-        }
-    }
-}
-
-/// Turn the lighting on in `color`. Every explicit pick is written, even one
-/// that matches what the panel shows: with nothing saved, that is only the
-/// default.
-fn light_the_keys(color: Rgb, cx: &mut App) {
-    AppState::apply(cx, |state| {
-        let mut next = state.lighting();
-        next.enabled = true;
-        next.color = color;
-        state.commit_lighting(next)
-    });
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum LightingZoneSelection {
+    #[default]
+    Primary,
+    Secondary,
 }
 
 pub struct LightingPanel {
     brightness: CommitSlider<u8>,
-    /// The picker behind the custom-color control.
-    picker: Entity<ColorPickerState>,
-    /// The edit in that picker. Only [`Self::picker_reported`] moves it.
-    edit: PickerEdit,
+    period_ms: CommitSlider<u16>,
+    zone: LightingZoneSelection,
+    hex_input: Option<Entity<InputState>>,
+    hex_sub: Option<Subscription>,
     _state_obs: Subscription,
-    _picker_subscriptions: Vec<Subscription>,
 }
 
 impl LightingPanel {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let initial = AppState::try_read(cx).map_or(100, |s| s.lighting().brightness);
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let initial_lighting = AppState::try_read(cx).map_or_default(AppState::lighting);
         // The slider drives the device only on release, to avoid streaming a
-        // frame burst to the keyboard for every intermediate drag value.
+        // frame burst to the hardware for every intermediate drag value.
         let brightness = CommitSlider::new(
             SliderRange::new(0, 100).step(5.),
-            initial,
+            initial_lighting.brightness,
             cx,
             |_, pct, cx| {
                 AppState::apply(cx, |state| {
@@ -187,162 +98,217 @@ impl LightingPanel {
                 });
             },
         );
-        let state_obs =
-            AppState::repaint_on(cx, |event| matches!(event, StateEvent::LightingChanged(_)));
-        let picker = cx.new(|cx| ColorPickerState::new(window, cx));
-        let (hex_input, sliders) = {
-            let picker = picker.read(cx);
-            (picker.hex_input().clone(), picker.sliders().clone())
-        };
-        let hex_focus = hex_input.read(cx).focus_handle(cx);
-        let mut subscriptions = vec![
-            cx.subscribe(&picker, |this, _, event: &ColorPickerEvent, cx| {
-                if let ColorPickerEvent::Change(Some(color)) = event {
-                    this.picker_reported(PickerReport::Changed(rgb_of(*color)), cx);
-                }
-            }),
-            // Opening and closing only notify.
-            cx.observe(&picker, |this, picker, cx| {
-                let shown = picker.read(cx).displayed_color().map(rgb_of);
-                this.picker_reported(PickerReport::Notified { shown }, cx);
-            }),
-            // Only a typed edit changes the field; the picker writes it
-            // without an event.
-            cx.subscribe(&hex_input, |this, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.picker_reported(PickerReport::Typed, cx);
-                }
-            }),
-            cx.on_blur(&hex_focus, window, |this, _, cx| {
-                let shown = this.picker.read(cx).displayed_color().map(rgb_of);
-                this.picker_reported(PickerReport::FieldLeft { shown }, cx);
-            }),
-        ];
-        for slider in [
-            sliders.hue(),
-            sliders.saturation(),
-            sliders.lightness(),
-            sliders.alpha(),
-        ] {
-            // Each drag step already moved the picker's color, so it holds
-            // the released one.
-            subscriptions.push(cx.subscribe(slider, |this, _, event: &SliderEvent, cx| {
-                if let SliderEvent::Release(_) = event
-                    && let Some(color) = this.picker.read(cx).value()
-                {
-                    this.picker_reported(PickerReport::Released(rgb_of(color)), cx);
-                }
-            }));
-        }
+        let period_ms = CommitSlider::new(
+            SliderRange::new(1000_u16, 10_000_u16).step(500.),
+            initial_lighting.period_ms.unwrap_or(3000),
+            cx,
+            |_, ms, cx| {
+                AppState::apply(cx, |state| {
+                    let mut lighting = state.lighting();
+                    lighting.enabled = true;
+                    lighting.period_ms = Some(ms);
+                    state.commit_lighting(lighting)
+                });
+            },
+        );
+        let state_obs = AppState::repaint_on(cx, |event| {
+            matches!(
+                event,
+                StateEvent::LightingChanged(_)
+                    | StateEvent::InventoryChanged
+                    | StateEvent::DeviceSelected(_)
+            )
+        });
         Self {
             brightness,
-            picker,
-            edit: PickerEdit::Closed,
+            period_ms,
+            zone: LightingZoneSelection::Primary,
+            hex_input: None,
+            hex_sub: None,
             _state_obs: state_obs,
-            _picker_subscriptions: subscriptions,
         }
     }
 
-    /// Move the picker edit on a picker report, and write what it settles.
-    fn picker_reported(&mut self, report: PickerReport, cx: &mut Context<Self>) {
-        let open = self.picker.read(cx).is_open();
-        let current = AppState::try_read(cx)
-            .and_then(AppState::current_record)
-            .map(DeviceRecord::record_key);
-        let (edit, write) =
-            std::mem::replace(&mut self.edit, PickerEdit::Closed).next(open, &current, report);
-        self.edit = edit;
-        if let Some(color) = write {
-            light_the_keys(color, cx);
+    fn ensure_hex_input(&mut self, color: Rgb, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hex_input.is_some() {
+            return;
         }
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("#RRGGBB");
+            state.set_value(format!("#{:06X}", color.packed()), window, cx);
+            state
+        });
+        let sub = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                let raw = input.read(cx).value().to_string();
+                let trimmed = raw.trim().trim_start_matches('#');
+                if trimmed.len() == 6
+                    && let Ok(parsed) = trimmed.parse::<Rgb>()
+                {
+                    let zone = this.zone;
+                    AppState::apply(cx, |state| {
+                        let mut next = state.lighting();
+                        next.enabled = true;
+                        match zone {
+                            LightingZoneSelection::Primary => next.color = parsed,
+                            LightingZoneSelection::Secondary => next.secondary_color = Some(parsed),
+                        }
+                        state.commit_lighting(next)
+                    });
+                }
+            }
+        });
+        self.hex_input = Some(input);
+        self.hex_sub = Some(sub);
     }
 
-    /// The custom-color control: the picker's trigger in a swatch-sized ring.
-    /// It shows the current color when that is none of the presets, and a
-    /// palette icon otherwise.
-    fn custom_control(
-        &self,
-        current: &Lighting,
-        pal: Palette,
-        window: &Window,
-        cx: &App,
-    ) -> impl IntoElement {
-        let custom = custom_color(current);
-        // The trigger is the picker's own focus target, so the ring it shares
-        // with the swatches goes on this frame, under the same keyboard-only
-        // rule as `focus_visible`.
-        let focus_visible = self.picker.read(cx).focus_handle(cx).is_focused(window)
-            && window.last_input_was_keyboard();
-        let label = match custom {
-            Some(color) => format!("{} #{:06X}", tr!("lighting.custom_color"), color.packed()),
-            None => tr!("lighting.custom_color").to_string(),
-        };
-        let outer = SWATCH_RING + SWATCH_RING_GAP;
-        div()
-            .debug_selector(|| "lighting-custom-color".into())
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(SWATCH + 2. * outer))
-            .p(px(SWATCH_RING_GAP))
-            .rounded(pal.control_radius + px(outer))
-            .border(px(SWATCH_RING))
-            .border_color(if custom.is_some() {
-                theme::accent()
-            } else {
-                gpui::transparent_black()
-            })
-            .when(focus_visible, |frame| frame.focus_ring(pal))
-            .child(
-                ColorPicker::new(&self.picker)
-                    .with_size(Size::Size(px(SWATCH)))
-                    .featured_colors(
-                        PALETTE
-                            .iter()
-                            .map(|color| Hsla::from(rgb(color.packed())))
-                            .collect(),
-                    )
-                    .accessibility_label(label)
-                    .when(custom.is_none(), |picker| picker.icon(IconName::Palette)),
-            )
+    fn sync_hex_input(&self, color: Rgb, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = &self.hex_input {
+            let expected = format!("#{:06X}", color.packed());
+            let focused = input.read(cx).focus_handle(cx).is_focused(window);
+            if !focused && input.read(cx).value().as_ref() != expected {
+                input.update(cx, |state, cx| state.set_value(expected, window, cx));
+            }
+        }
     }
 }
 
-impl Render for LightingPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let pal = theme::palette(cx);
-        let lighting = AppState::try_read(cx).map_or_else(Default::default, AppState::lighting);
+struct LightingViewSnapshot {
+    display_name: String,
+    is_keyboard: bool,
+    online: bool,
+    battery_pct: Option<u8>,
+    image_path: Option<std::path::PathBuf>,
+    png_dims: (u32, u32),
+    zone_preview: Option<Arc<ZonePreview>>,
+    fallback_glow: Option<(Arc<crate::services::assets::GlowGeometry>, gpui::Hsla)>,
+    has_multi_zone: bool,
+    effects: Vec<LightingEffect>,
+    sync_summary: LightingSyncSummary,
+}
 
-        // Pull the slider thumb to the active device's brightness whenever it
-        // changed in `AppState` (device switch / external edit), without
-        // disturbing an in-progress drag.
-        self.brightness.sync(lighting.brightness, window, cx);
-
-        // Keep the closed picker on the device's color, so it opens there
-        // after a device switch or a preset pick.
-        let color = Hsla::from(rgb(lighting.color.packed()));
-        let picker = self.picker.read(cx);
-        if !picker.is_open() && picker.value() != Some(color) {
-            self.picker
-                .update(cx, |picker, cx| picker.set_value(color, window, cx));
+impl LightingViewSnapshot {
+    fn read(cx: &gpui::App, lighting: &Lighting) -> Self {
+        let Some(state) = AppState::try_read(cx) else {
+            return Self {
+                display_name: String::new(),
+                is_keyboard: true,
+                online: false,
+                battery_pct: None,
+                image_path: None,
+                png_dims: (0, 0),
+                zone_preview: None,
+                fallback_glow: None,
+                has_multi_zone: false,
+                effects: vec![
+                    LightingEffect::Solid,
+                    LightingEffect::Breathing,
+                    LightingEffect::ColorCycle,
+                ],
+                sync_summary: LightingSyncSummary::default(),
+            };
+        };
+        let record = state.current_record();
+        let kind = record.map_or(DeviceKind::Keyboard, |r| r.kind);
+        let asset = record.and_then(|r| r.asset.as_ref());
+        let zone_preview = asset.and_then(ZonePreview::for_asset);
+        let caps = record.and_then(|r| r.capabilities);
+        let multi_from_caps = caps.is_some_and(|c| c.color_led_nv || c.rgb_power_config);
+        let preview_has_both = zone_preview
+            .as_ref()
+            .is_some_and(|z| z.has_primary_zone() && z.has_branding_zone());
+        let (has_multi_zone, effects) = match state.current_lighting_info_load() {
+            Load::Ready(info) => {
+                let multi = info.caps.zones.len() >= 2 || preview_has_both || multi_from_caps;
+                let mut list: Vec<LightingEffect> = LightingEffect::ALL
+                    .into_iter()
+                    .filter(|eff| {
+                        info.caps
+                            .zones
+                            .iter()
+                            .any(|z| z.supported_effects.contains(eff))
+                    })
+                    .collect();
+                if list.is_empty() {
+                    list.push(LightingEffect::Solid);
+                }
+                (multi, list)
+            }
+            _ => (
+                multi_from_caps || preview_has_both,
+                vec![
+                    LightingEffect::Solid,
+                    LightingEffect::Breathing,
+                    LightingEffect::ColorCycle,
+                ],
+            ),
+        };
+        Self {
+            display_name: record.map_or_else(String::new, |r| r.display_name.clone()),
+            is_keyboard: matches!(kind, DeviceKind::Keyboard | DeviceKind::Numpad),
+            online: record.is_some_and(|r| r.online),
+            battery_pct: record
+                .and_then(|r| r.battery.as_ref())
+                .and_then(|b| b.percentage),
+            image_path: asset.map(|a| {
+                a.hero_image_path
+                    .clone()
+                    .unwrap_or_else(|| a.image_path.clone())
+            }),
+            png_dims: asset.map_or((0, 0), |a| (a.png_width, a.png_height)),
+            zone_preview,
+            fallback_glow: record.and_then(|r| keyboard_glow(state, r)),
+            has_multi_zone,
+            effects,
+            sync_summary: state.lighting_sync_summary(lighting),
         }
+    }
+}
 
-        let swatches: Vec<_> = PALETTE
-            .iter()
-            .map(|&color| swatch(color, &lighting, pal))
-            .collect();
-        let custom = self.custom_control(&lighting, pal, window, cx);
+impl LightingPanel {
+    fn render_controls(
+        &self,
+        snapshot: &LightingViewSnapshot,
+        lighting: &Lighting,
+        active_color: Rgb,
+        panel: &Entity<Self>,
+        pal: Palette,
+    ) -> impl IntoElement + use<> {
+        let zone_row = snapshot.has_multi_zone.then(|| {
+            zone_selector_section(self.zone, lighting.secondary_color.is_some(), panel, pal)
+        });
+        let effect_row = (snapshot.effects.len() > 1)
+            .then(|| effect_selector_section(&snapshot.effects, lighting.effect, pal));
+        let color_row = (lighting.effect != LightingEffect::ColorCycle).then(|| {
+            color_picker_section(
+                active_color,
+                self.zone,
+                lighting,
+                self.hex_input.as_ref(),
+                pal,
+            )
+        });
+        let show_speed = lighting.effect != LightingEffect::Solid;
+        let (toggle_title, toggle_desc) = if snapshot.is_keyboard {
+            (
+                tr!("device.light_the_keys"),
+                tr!("lighting.keyboard_lighting_description"),
+            )
+        } else {
+            (
+                tr!("device.light_the_device"),
+                tr!("lighting.device_lighting_description"),
+            )
+        };
 
         v_flex()
-            .gap_3()
+            .gap_4()
             .w_full()
-            // The tab and the card already say "Lighting"; the row names what
-            // the switch does to the keyboard instead.
             .child(toggle_row(
                 "light-row",
                 pal,
-                tr!("device.light_the_keys"),
-                tr!("lighting.keyboard_lighting_description"),
+                toggle_title,
+                toggle_desc,
                 Toggle::new("light-toggle")
                     .selected(lighting.enabled)
                     .on_change(|enabled, _window, cx| {
@@ -353,15 +319,25 @@ impl Render for LightingPanel {
                         });
                     }),
             ))
-            // The rings' clear gaps already space the faces; a full gap on top
-            // would spread the row.
-            .child(
-                h_flex()
-                    .gap_1()
-                    .flex_wrap()
-                    .children(swatches)
-                    .child(custom),
-            )
+            .children(zone_row)
+            .children(effect_row)
+            .children(color_row)
+            .when(show_speed, |col| {
+                col.child(
+                    SliderRow::new(
+                        tr!("lighting.speed"),
+                        Slider::new(self.period_ms.slider()).horizontal(),
+                    )
+                    .value(
+                        format!(
+                            "{:.1} s",
+                            f32::from(self.period_ms.shown(lighting.period_ms.unwrap_or(3000)))
+                                / 1000.0
+                        ),
+                        ["10.0 s"],
+                    ),
+                )
+            })
             .child(
                 SliderRow::new(
                     tr!("camera.brightness"),
@@ -375,15 +351,584 @@ impl Render for LightingPanel {
     }
 }
 
-/// One color swatch. Clicking it turns lighting on and sets that color.
-///
-/// The selection ring sits a gap outside the colour, the way the keypad's
-/// photo keys are ringed: a ring drawn on the swatch's own edge vanishes
-/// against a blue or indigo swatch. The ring also shows, muted, under the
-/// pointer, so the swatches read as pressable before one is pressed.
-fn swatch(color: Rgb, current: &Lighting, pal: Palette) -> impl IntoElement {
-    let selected = current.enabled && current.color == color;
-    let outer = SWATCH_RING + SWATCH_RING_GAP;
+fn effect_selector_section(
+    effects: &[LightingEffect],
+    current: LightingEffect,
+    pal: Palette,
+) -> impl IntoElement + use<> {
+    let buttons: Vec<_> = effects
+        .iter()
+        .enumerate()
+        .map(|(i, &effect)| {
+            Button::new(("lighting-effect-btn", i))
+                .compact()
+                .selected(current == effect)
+                .label(effect_label(effect))
+                .on_click(move |_event, _window, cx| {
+                    AppState::apply(cx, |state| {
+                        let mut next = state.lighting();
+                        next.enabled = true;
+                        next.effect = effect;
+                        state.commit_lighting(next)
+                    });
+                })
+        })
+        .collect();
+    v_flex()
+        .gap_1p5()
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("lighting.effect")),
+        )
+        .child(
+            ButtonGroup::new("lighting-effect-group")
+                .outline()
+                .compact()
+                .flex_wrap()
+                .children(buttons),
+        )
+}
+
+fn color_picker_section(
+    active_color: Rgb,
+    zone: LightingZoneSelection,
+    lighting: &Lighting,
+    hex_input: Option<&Entity<InputState>>,
+    pal: Palette,
+) -> impl IntoElement + use<> {
+    let swatches: Vec<_> = PALETTE
+        .iter()
+        .map(|&color| swatch(color, active_color, zone, lighting, pal))
+        .collect();
+    v_flex()
+        .gap_2()
+        .child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!("lighting.custom_hex")),
+                )
+                .when_some(hex_input, |row, input| {
+                    row.child(div().w(px(108.)).child(Input::new(input).small()))
+                }),
+        )
+        .child(h_flex().gap_2().flex_wrap().children(swatches))
+}
+
+fn zone_selector_section(
+    zone: LightingZoneSelection,
+    has_secondary: bool,
+    panel: &Entity<LightingPanel>,
+    pal: Palette,
+) -> impl IntoElement {
+    let p_primary = panel.clone();
+    let p_secondary = panel.clone();
+    let is_primary = zone == LightingZoneSelection::Primary;
+    v_flex()
+        .gap_1p5()
+        .child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!("lighting.zone")),
+                )
+                .when(!is_primary && has_secondary, |row| {
+                    row.child(
+                        Button::new("lighting-sync-zones")
+                            .small()
+                            .ghost()
+                            .label(tr!("lighting.sync_zones"))
+                            .on_click(|_, _, cx| {
+                                AppState::apply(cx, |state| {
+                                    let mut next = state.lighting();
+                                    next.secondary_color = None;
+                                    state.commit_lighting(next)
+                                });
+                            }),
+                    )
+                }),
+        )
+        .child(
+            ButtonGroup::new("lighting-zone-group")
+                .w_full()
+                .outline()
+                .compact()
+                .child(
+                    Button::new("lighting-zone-primary")
+                        .flex_1()
+                        .compact()
+                        .selected(is_primary)
+                        .label(tr!("lighting.primary_zone"))
+                        .on_click(move |_, _, cx| {
+                            p_primary.update(cx, |this, cx| {
+                                this.zone = LightingZoneSelection::Primary;
+                                cx.notify();
+                            });
+                        }),
+                )
+                .child(
+                    Button::new("lighting-zone-secondary")
+                        .flex_1()
+                        .compact()
+                        .selected(!is_primary)
+                        .label(tr!("lighting.secondary_zone"))
+                        .on_click(move |_, _, cx| {
+                            p_secondary.update(cx, |this, cx| {
+                                this.zone = LightingZoneSelection::Secondary;
+                                cx.notify();
+                            });
+                        }),
+                ),
+        )
+}
+
+impl Render for LightingPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = theme::palette(cx);
+        let lighting = AppState::try_read(cx).map_or_default(AppState::lighting);
+        let snapshot = LightingViewSnapshot::read(cx, &lighting);
+
+        if !snapshot.has_multi_zone {
+            self.zone = LightingZoneSelection::Primary;
+        }
+        let active_color = match self.zone {
+            LightingZoneSelection::Primary => lighting.color,
+            LightingZoneSelection::Secondary => lighting.secondary_color.unwrap_or(lighting.color),
+        };
+        let panel = cx.entity();
+
+        // Pull sliders and hex input to match active device state without
+        // disturbing an in-progress drag or text edit.
+        self.brightness.sync(lighting.brightness, window, cx);
+        self.period_ms
+            .sync(lighting.period_ms.unwrap_or(3000), window, cx);
+        self.ensure_hex_input(active_color, window, cx);
+        self.sync_hex_input(active_color, window, cx);
+
+        let controls_body = self.render_controls(&snapshot, &lighting, active_color, &panel, pal);
+        let glow_spec = ZoneGlowSpec::from_lighting(&lighting);
+        let sync_card = (snapshot.sync_summary.compatible.len() > 1
+            || !snapshot.sync_summary.incompatible.is_empty())
+        .then(|| lighting_sync_card(&snapshot.sync_summary, &lighting, pal));
+        let hero_stage = device_preview_stage(snapshot, &lighting, glow_spec, pal);
+
+        v_flex()
+            .w_full()
+            .gap_4()
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .items_stretch()
+                    .gap_4()
+                    .child(
+                        div()
+                            .w(px(CONTROLS_W))
+                            .min_w(px(CONTROLS_MIN_W))
+                            .flex_none()
+                            .child(
+                                PanelCard::new(
+                                    SharedString::default(),
+                                    Icon::new(IconName::Palette),
+                                    controls_body,
+                                )
+                                .fill(),
+                            ),
+                    )
+                    .child(hero_stage),
+            )
+            .children(sync_card)
+    }
+}
+
+fn lighting_sync_card(
+    summary: &LightingSyncSummary,
+    source_lighting: &Lighting,
+    pal: Palette,
+) -> impl IntoElement + use<> {
+    let unsynced_count = summary
+        .compatible
+        .iter()
+        .filter(|d| d.status.can_sync())
+        .count();
+    let show_sync_all = summary.compatible.len() >= 2 && unsynced_count > 0;
+    let all_lighting = source_lighting.clone();
+
+    let header = h_flex()
+        .justify_between()
+        .items_center()
+        .flex_wrap()
+        .gap_3()
+        .child(
+            v_flex()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_body()
+                        .text_color(pal.text_primary)
+                        .child(tr!("lighting.sync_section_title")),
+                )
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!("lighting.sync_all_description")),
+                ),
+        )
+        .when(show_sync_all, |row| {
+            row.child(
+                Button::new("lighting-sync-all")
+                    .compact()
+                    .outline()
+                    .icon(Icon::new(IconName::Palette))
+                    .label(tr!("lighting.sync_all_devices"))
+                    .on_click(move |_, _, cx| {
+                        let cfg = all_lighting.clone();
+                        AppState::apply(cx, |state| state.commit_lighting_to_all(&cfg));
+                    }),
+            )
+        });
+
+    let tiles = summary
+        .compatible
+        .iter()
+        .enumerate()
+        .map(|(idx, device)| lighting_sync_tile(idx, device, source_lighting, pal));
+
+    let incompatible_line = (!summary.incompatible.is_empty()).then(|| {
+        let names = summary.incompatible.join(", ");
+        div()
+            .text_caption()
+            .text_color(pal.text_muted)
+            .pt_2()
+            .border_t_1()
+            .border_color(pal.border)
+            .child(tr!("lighting.sync_incompatible", devices => names))
+    });
+
+    v_flex()
+        .w_full()
+        .gap_3()
+        .rounded(pal.card_radius)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.panel)
+        .p_4()
+        .child(header)
+        .when(!summary.compatible.is_empty(), |col| {
+            col.child(h_flex().w_full().flex_wrap().gap_3().children(tiles))
+        })
+        .children(incompatible_line)
+}
+
+fn lighting_sync_tile(
+    idx: usize,
+    device: &LightingSyncDevice,
+    source_lighting: &Lighting,
+    pal: Palette,
+) -> impl IntoElement {
+    let is_keyboard = matches!(device.kind, DeviceKind::Keyboard | DeviceKind::Numpad);
+    let (max_w, max_h) = if is_keyboard { (118., 46.) } else { (52., 46.) };
+    let thumb = match device.asset.as_ref() {
+        Some(asset) => {
+            let path = asset
+                .hero_image_path
+                .clone()
+                .unwrap_or_else(|| asset.image_path.clone());
+            let (rw, rh) = fit_dimensions(asset.png_width, asset.png_height, max_w, max_h);
+            let preview = ZonePreview::for_asset(asset);
+            let spec = ZoneGlowSpec::from_lighting(&device.lighting);
+            div()
+                .relative()
+                .w(px(rw))
+                .h(px(rh))
+                .opacity(if device.online { 1.0 } else { 0.45 })
+                .when_some(preview, |c, p| c.child(zone_backlight_canvas(p, spec)))
+                .child(img(path).size_full().object_fit(ObjectFit::Contain))
+                .into_any_element()
+        }
+        None => Icon::new(IconName::Palette)
+            .size(px(22.))
+            .text_color(pal.text_muted)
+            .into_any_element(),
+    };
+
+    let (status_label, status_color) = match device.status {
+        LightingSyncStatus::Current => (tr!("lighting.sync_status_current"), theme::accent()),
+        LightingSyncStatus::Synced => (tr!("lighting.sync_status_synced"), theme::accent()),
+        LightingSyncStatus::NotSynced => (tr!("lighting.sync_status_not_synced"), pal.text_muted),
+        LightingSyncStatus::EffectFallback => {
+            (tr!("lighting.sync_status_effect_fallback"), pal.text_muted)
+        }
+        LightingSyncStatus::Offline => (tr!("lighting.sync_status_offline"), pal.text_muted),
+    };
+
+    let can_sync = device.status.can_sync();
+    let target_key = device.config_key.clone();
+    let target_lighting = source_lighting.clone();
+
+    h_flex()
+        .items_center()
+        .gap_3()
+        .px_3()
+        .py_2p5()
+        .min_w(px(240.))
+        .rounded(pal.control_radius)
+        .border_1()
+        .border_color(if device.status.is_highlighted() {
+            theme::accent()
+        } else {
+            pal.border
+        })
+        .bg(pal.page)
+        .child(
+            div()
+                .w(px(120.))
+                .h(px(48.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .child(thumb),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_body()
+                        .text_color(pal.text_primary)
+                        .truncate()
+                        .child(device.display_name.clone()),
+                )
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(status_color)
+                        .child(status_label),
+                ),
+        )
+        .when(can_sync, |row| {
+            row.child(
+                Button::new(("lighting-sync-one", idx))
+                    .compact()
+                    .outline()
+                    .label(tr!("lighting.sync_device_action"))
+                    .on_click(move |_, _, cx| {
+                        let key = target_key.clone();
+                        let cfg = target_lighting.clone();
+                        AppState::apply(cx, |state| state.commit_lighting_to_device(&key, &cfg));
+                    }),
+            )
+        })
+}
+
+fn device_preview_visual(
+    snapshot: &LightingViewSnapshot,
+    lighting: &Lighting,
+    glow_spec: ZoneGlowSpec,
+    pal: Palette,
+) -> gpui::AnyElement {
+    let (max_w, max_h) = if snapshot.is_keyboard {
+        (HERO_MAX_W_KEYBOARD, HERO_MAX_H_KEYBOARD)
+    } else {
+        (HERO_MAX_W_MOUSE, HERO_MAX_H_MOUSE)
+    };
+    let (render_w, render_h) =
+        fit_dimensions(snapshot.png_dims.0, snapshot.png_dims.1, max_w, max_h);
+    let Some(path) = snapshot.image_path.clone() else {
+        return div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(140.))
+            .rounded(pal.card_radius)
+            .border_1()
+            .border_color(pal.border)
+            .child(
+                Icon::new(IconName::Palette)
+                    .size(px(36.))
+                    .text_color(pal.text_muted),
+            )
+            .into_any_element();
+    };
+    let has_zone_preview = snapshot.zone_preview.is_some();
+    div()
+        .relative()
+        .w(px(render_w))
+        .h(px(render_h))
+        .opacity(if snapshot.online { 1.0 } else { 0.55 })
+        // Paint the dynamic backlit color stencil BEHIND the PNG so only
+        // the real engraved key legends, G logo, and DPI bars light up.
+        .when_some(snapshot.zone_preview.clone(), |container, preview| {
+            container.child(zone_backlight_canvas(preview, glow_spec))
+        })
+        .child(img(path).size_full().object_fit(ObjectFit::Contain))
+        .when(!has_zone_preview, |container| {
+            container.when_some(
+                snapshot.fallback_glow.clone().filter(|_| lighting.enabled),
+                |container, (geom, color)| container.child(glow_canvas(geom, color)),
+            )
+        })
+        .into_any_element()
+}
+
+fn device_preview_stage(
+    snapshot: LightingViewSnapshot,
+    lighting: &Lighting,
+    glow_spec: ZoneGlowSpec,
+    pal: Palette,
+) -> impl IntoElement {
+    let status_text = if lighting.enabled {
+        effect_label(lighting.effect)
+    } else {
+        tr!("lighting.lighting_off")
+    };
+    let primary_hex = format!("#{:06X}", lighting.color.packed());
+    let secondary_chip = lighting.secondary_color.map(|c| {
+        h_flex()
+            .items_center()
+            .gap_1p5()
+            .child(color_dot(c, pal))
+            .child(
+                div()
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(format!(
+                        "{} #{:06X}",
+                        tr!("lighting.secondary_zone"),
+                        c.packed()
+                    )),
+            )
+    });
+    let hero_visual = device_preview_visual(&snapshot, lighting, glow_spec, pal);
+
+    v_flex()
+        .flex_1()
+        .min_w(px(STAGE_MIN_W))
+        .min_h(px(STAGE_MIN_H))
+        .rounded(pal.card_radius)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.panel)
+        .p_5()
+        .justify_between()
+        .child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(snapshot.display_name),
+                )
+                .when_some(snapshot.battery_pct, |row, pct| {
+                    row.child(
+                        div()
+                            .text_caption()
+                            .text_color(pal.text_muted)
+                            .child(format!("{pct}%")),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .py_4()
+                .child(hero_visual),
+        )
+        .child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .flex_wrap()
+                .gap_3()
+                .pt_3()
+                .border_t_1()
+                .border_color(pal.border)
+                .child(div().text_caption().child(status_text))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_3()
+                        .flex_wrap()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(color_dot(lighting.color, pal))
+                                .child(
+                                    div()
+                                        .text_caption()
+                                        .text_color(pal.text_muted)
+                                        .child(primary_hex),
+                                ),
+                        )
+                        .children(secondary_chip),
+                ),
+        )
+}
+
+fn color_dot(color: Rgb, pal: Palette) -> impl IntoElement {
+    div()
+        .size(px(10.))
+        .rounded_full()
+        .border_1()
+        .border_color(pal.border)
+        .bg(rgb(color.packed()))
+}
+
+fn fit_dimensions(png_w: u32, png_h: u32, max_w: f32, max_h: f32) -> (f32, f32) {
+    if png_w == 0 || png_h == 0 {
+        return (max_w, max_h * 0.6);
+    }
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "depot image dimensions are a few thousand pixels at most"
+    )]
+    let (w, h) = (png_w as f32, png_h as f32);
+    let scale = (max_w / w).min(max_h / h);
+    (w * scale, h * scale)
+}
+
+fn effect_label(effect: LightingEffect) -> SharedString {
+    match effect {
+        LightingEffect::Solid => tr!("lighting.effect_solid"),
+        LightingEffect::Breathing => tr!("lighting.effect_breathing"),
+        LightingEffect::ColorCycle => tr!("lighting.effect_color_cycle"),
+        LightingEffect::ColorWave => tr!("lighting.effect_color_wave"),
+        LightingEffect::Ripple => tr!("lighting.effect_ripple"),
+    }
+}
+
+/// One color swatch. Clicking it turns lighting on and sets the active zone's
+/// color.
+fn swatch(
+    color: Rgb,
+    active_color: Rgb,
+    zone: LightingZoneSelection,
+    current: &Lighting,
+    pal: Palette,
+) -> impl IntoElement {
+    let selected = current.enabled && active_color == color;
     BaseButton::new(("light-swatch", color.packed()))
         .role(Role::RadioButton)
         .selected(selected)
@@ -398,36 +943,26 @@ fn swatch(color: Rgb, current: &Lighting, pal: Palette) -> impl IntoElement {
             Toggled::False
         })
         .aria_selected(selected)
-        .size(px(SWATCH + 2. * outer))
-        .p(px(SWATCH_RING_GAP))
-        // The ring follows the swatch's corner, one gap further out.
-        .rounded(pal.control_radius + px(outer))
-        .border(px(SWATCH_RING))
+        .size(px(SWATCH))
+        .rounded(pal.control_radius)
+        .border_2()
         .border_color(if selected {
             theme::accent()
         } else {
-            gpui::transparent_black()
+            pal.border
         })
-        .hover(move |style| {
-            style.border_color(if selected {
-                theme::accent()
-            } else {
-                pal.text_muted
-            })
-        })
+        .bg(rgb(color.packed()))
         .cursor_pointer()
         .focus_visible(move |style| style.focus_ring(pal))
-        .child(
-            // The hairline keeps a white or pale swatch visible on the card.
-            div()
-                .size_full()
-                .rounded(pal.control_radius)
-                .border_1()
-                .border_color(pal.border)
-                .bg(rgb(color.packed())),
-        )
-        .on_click(move |_event, _window, cx| light_the_keys(color, cx))
+        .on_click(move |_event, _window, cx| {
+            AppState::apply(cx, |state| {
+                let mut next = state.lighting();
+                next.enabled = true;
+                match zone {
+                    LightingZoneSelection::Primary => next.color = color,
+                    LightingZoneSelection::Secondary => next.secondary_color = Some(color),
+                }
+                state.commit_lighting(next)
+            });
+        })
 }
-
-#[cfg(test)]
-mod tests;

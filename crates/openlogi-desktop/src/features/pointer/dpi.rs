@@ -185,6 +185,7 @@ impl DpiPanel {
 
         // Highlight at most one chip: when several presets snap to the same
         // supported value as the current DPI, only the first is "active".
+        let shift_preset = AppState::try_read(cx).and_then(AppState::current_dpi_shift_preset);
         let mut already_highlighted = false;
         let preset_chips: Vec<_> = snapshot
             .presets
@@ -194,8 +195,9 @@ impl DpiPanel {
                 let normalized = AppState::try_read(cx)
                     .map_or(*value, |state| state.normalize_active_dpi(*value));
                 let active = !already_highlighted && normalized == snapshot.dpi;
+                let is_shift = shift_preset == Some(*value);
                 already_highlighted |= active;
-                preset_chip(idx, *value, active, &snapshot.presets)
+                preset_chip(idx, *value, active, is_shift, &snapshot.presets, pal)
             })
             .collect();
 
@@ -226,10 +228,24 @@ impl DpiPanel {
                 v_flex()
                     .gap_2()
                     .child(
-                        div()
-                            .text_caption()
-                            .text_color(pal.text_muted)
-                            .child(tr!("common.presets")),
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_caption()
+                                    .text_color(pal.text_muted)
+                                    .child(tr!("common.presets")),
+                            )
+                            .child(
+                                Button::new("dpi-presets-restore-defaults")
+                                    .small()
+                                    .ghost()
+                                    .label(tr!("pointer.restore_defaults"))
+                                    .on_click(|_event, _window, cx| {
+                                        AppState::apply(cx, AppState::restore_default_dpi_presets);
+                                    }),
+                            ),
                     )
                     .child(
                         h_flex()
@@ -237,6 +253,12 @@ impl DpiPanel {
                             .flex_wrap()
                             .children(preset_chips)
                             .child(add_preset_chip()),
+                    )
+                    .child(
+                        div()
+                            .text_caption()
+                            .text_color(pal.text_muted)
+                            .child(tr!("pointer.dpi_shift_description")),
                     ),
             )
             .into_any_element()
@@ -348,12 +370,38 @@ fn slider_element(
 const CHIP_H: f32 = 28.;
 
 /// One DPI preset rendered as a chip. Clicking the chip writes that DPI to
-/// the device and updates `AppState.dpi`; the small × removes the preset.
-fn preset_chip(idx: usize, value: Dpi, active: bool, presets: &[Dpi]) -> impl IntoElement {
+/// the device and updates `AppState.dpi`; the diamond toggles the G HUB-style
+/// DPI shift target marker; the small × removes the preset.
+fn preset_chip(
+    idx: usize,
+    value: Dpi,
+    active: bool,
+    is_shift: bool,
+    presets: &[Dpi],
+    pal: Palette,
+) -> impl IntoElement {
     let presets_for_remove: Vec<Dpi> = presets.to_vec();
     let remove_label = tr!("common.remove_named_item", name => format!("{value} DPI"));
+    let shift_label = tr!("pointer.set_dpi_shift_target");
     PresetChip::new(("dpi-preset-chip", idx))
         .selected(active)
+        .child(
+            Button::new(("dpi-preset-shift", idx))
+                .small()
+                .ghost()
+                .label("◆")
+                .text_color(if is_shift {
+                    gpui::rgb(0xFF_B3_00).into()
+                } else {
+                    pal.text_muted
+                })
+                .accessibility_label(shift_label.clone())
+                .tooltip(shift_label)
+                .on_click(move |_event, _window, cx| {
+                    let next = (!is_shift).then_some(value);
+                    AppState::apply(cx, |state| state.commit_dpi_shift_preset(next));
+                }),
+        )
         .child(
             Button::new(("dpi-preset-apply", idx))
                 .compact()

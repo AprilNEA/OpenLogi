@@ -32,6 +32,7 @@ use super::thumbwheel::ThumbwheelDirection;
 use crate::app::{glow_canvas, keyboard_glow};
 use crate::features::binding_editor::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
+use crate::features::lighting::zone_preview::{ZoneGlowSpec, ZonePreview, zone_backlight_canvas};
 use crate::features::profiles::{profile_canvas_status, profile_name};
 use crate::services::assets::{GlowGeometry, ResolvedAsset};
 use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord, StateEvent};
@@ -99,6 +100,7 @@ struct MouseWorkspaceData<'a> {
     bindings: &'a BTreeMap<ButtonId, Action>,
     gesture_maps: &'a BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     glow: Option<(Arc<GlowGeometry>, Hsla)>,
+    zone_lighting: Option<(Arc<ZonePreview>, ZoneGlowSpec)>,
     thumbwheel: bool,
     dpi_gestures: bool,
     virtual_thumbwheel: bool,
@@ -126,6 +128,19 @@ impl<'a> MouseWorkspaceData<'a> {
             glow: state
                 .current_record()
                 .and_then(|record| keyboard_glow(state, record)),
+            zone_lighting: state.current_record().and_then(|record| {
+                let asset = record.asset.as_ref()?;
+                let preview = ZonePreview::for_asset(asset)?;
+                let lighting = state
+                    .lighting_for(&record.config_key, &record.route_key)
+                    .or_else(|| {
+                        record
+                            .capabilities
+                            .is_some_and(|c| c.lighting)
+                            .then(openlogi_core::config::Lighting::default)
+                    })?;
+                Some((preview, ZoneGlowSpec::from_lighting(&lighting)))
+            }),
             thumbwheel: state
                 .current_record()
                 .and_then(|record| record.capabilities)
@@ -172,6 +187,7 @@ impl<'a> MouseWorkspaceData<'a> {
             bindings: &NO_BINDINGS,
             gesture_maps: &NO_GESTURE_MAPS,
             glow: None,
+            zone_lighting: None,
             thumbwheel: false,
             dpi_gestures: false,
             virtual_thumbwheel: false,
@@ -555,6 +571,7 @@ impl Render for MouseModelView {
             bindings,
             gesture_maps,
             glow,
+            zone_lighting,
             thumbwheel,
             dpi_gestures,
             virtual_thumbwheel,
@@ -596,7 +613,7 @@ impl Render for MouseModelView {
         let hotspots_outer = hotspots.clone();
         let labels_outer = labels.clone();
         let leader_canvas = leader_canvas(hotspots, labels, highlight, mouse_left, mouse_w);
-        let breathing_art = breathing_art(asset, mouse_left, mouse_w, mouse_h, glow);
+        let breathing_art = breathing_art(asset, mouse_left, mouse_w, mouse_h, glow, zone_lighting);
         let model = ModelRect {
             left: mouse_left,
             width: mouse_w,
@@ -921,6 +938,7 @@ fn breathing_art(
     mouse_w: f32,
     mouse_h: f32,
     glow: Option<(Arc<GlowGeometry>, Hsla)>,
+    zone_lighting: Option<(Arc<ZonePreview>, ZoneGlowSpec)>,
 ) -> impl IntoElement {
     let device_art: AnyElement = match asset {
         Some(a) => {
@@ -934,11 +952,22 @@ fn breathing_art(
                         mouse_h,
                     ))
                 })
-                .child(crate::services::assets::ScaledImage::exact(
-                    a.image_path.clone(),
-                    main_w,
-                    mouse_h,
-                ))
+                .child(
+                    div()
+                        .relative()
+                        .w(px(main_w))
+                        .h(px(mouse_h))
+                        // Dynamic behind-image RGB stencil for G-series mice
+                        // (e.g. G502 logo + 3 slanted DPI LED bars).
+                        .when_some(zone_lighting, |this, (preview, spec)| {
+                            this.child(zone_backlight_canvas(preview, spec))
+                        })
+                        .child(crate::services::assets::ScaledImage::exact(
+                            a.image_path.clone(),
+                            main_w,
+                            mouse_h,
+                        )),
+                )
                 .into_any_element()
         }
         None => Silhouette {

@@ -18,6 +18,7 @@ use gpui_kit::component::{
 };
 use openlogi_core::config::{OnboardMemory, ScrollResolution};
 use openlogi_core::device::DeviceKind;
+use openlogi_core::hid::LightingPowerConfig;
 
 use super::widgets::{
     Connectivity, agent_live, back_button, bar_action, connection_summary, kind_label,
@@ -827,33 +828,22 @@ fn wheel_resolution_control(
         })
 }
 
-/// Audio tab: the headset's sidetone in one untitled card — the rail already
-/// names the page "Audio", as with Lighting.
+/// Audio tab: G HUB-style two-column headset workspace owned by [`AudioPanel`].
 fn audio_tab(audio_panel: &gpui::Entity<AudioPanel>) -> impl IntoElement {
     tab_body(
         DetailTab::Audio,
-        ContentWidth::Small,
-        PanelCard::new(
-            SharedString::default(),
-            Icon::empty().path(AUDIO_ICON),
-            audio_panel.clone().into_any_element(),
-        ),
+        ContentWidth::DoubleExtraLarge,
+        audio_panel.clone().into_any_element(),
     )
 }
 
-/// Lighting tab: the RGB controls (swatches, on/off, brightness) in an
-/// untitled card — the rail already names the page "Lighting", so a card
-/// title would only repeat it. Shown when the device reports a lighting
-/// capability — see [`DetailTab::tabs_for`].
+/// Lighting tab: G HUB-style two-column RGB workspace owned by
+/// [`LightingPanel`] (controls on the left, live device preview on the right).
 fn lighting_tab(lighting_panel: &gpui::Entity<LightingPanel>) -> impl IntoElement {
     tab_body(
         DetailTab::Lighting,
-        ContentWidth::Small,
-        PanelCard::new(
-            SharedString::default(),
-            Icon::new(IconName::Palette),
-            lighting_panel.clone().into_any_element(),
-        ),
+        ContentWidth::DoubleExtraLarge,
+        lighting_panel.clone().into_any_element(),
     )
 }
 
@@ -1000,6 +990,10 @@ fn device_tab(
                     crate::features::keyboard::host_switch::target_table(cx),
                 ))
             })
+            .children(onboard_card(pal, cx))
+            .children(device_lighting_card(pal, cx))
+            .children(game_mode_card(pal, cx))
+            .children(headset_noise_reduction_card(pal, cx))
             .child(configuration_card(pal, cx))
             .children(show_disable_keys.then(|| disable_keys_panel.clone())),
     )
@@ -1077,6 +1071,7 @@ fn keyboard_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
 }
 
 fn device_details_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
+    let firmware = AppState::try_read(cx).map(AppState::current_firmware_load);
     let content = AppState::try_read(cx)
         .and_then(AppState::current_record)
         .cloned()
@@ -1089,6 +1084,25 @@ fn device_details_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElem
                     .into_any_element()
             },
             |record| {
+                let firmware_rows: Vec<(SharedString, String)> = match firmware {
+                    Some(Load::Ready(entries)) => entries
+                        .iter()
+                        .filter(|e| e.active)
+                        .map(|e| {
+                            let label = if e.entity_type.to_lowercase().contains("receiver") {
+                                tr!("device.receiver_firmware")
+                            } else {
+                                tr!("device.firmware")
+                            };
+                            let val = match e.pid {
+                                Some(pid) => format!("{} {} ({pid:04x})", e.name, e.version),
+                                None => format!("{} {}", e.name, e.version),
+                            };
+                            (label, val)
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
                 v_flex()
                     .gap_3()
                     .child(device_summary(
@@ -1102,6 +1116,9 @@ fn device_details_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElem
                         this.child(BatteryIndicator::summary(battery))
                     })
                     .child(device_description_list(record, pal))
+                    .when(!firmware_rows.is_empty(), |this| {
+                        this.child(detail_list(firmware_rows, pal))
+                    })
                     .into_any_element()
             },
         );
@@ -1111,6 +1128,266 @@ fn device_details_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElem
         Icon::new(IconName::Info),
         content,
     )
+}
+
+/// Device-level lighting indicators and power preferences: DPI LED always-on
+/// (`0x1300`), startup animation (`0x8070` NV), inactivity timeouts (`0x8071`),
+/// and low-battery red pulse mode.
+fn device_lighting_card(pal: Palette, cx: &mut Context<AppView>) -> Option<impl IntoElement> {
+    let state = AppState::try_read(cx)?;
+    let caps = state.current_record()?.capabilities?;
+    let show_dpi_led = caps.led_control;
+    let show_startup = caps.color_led_nv;
+    let show_timeouts = caps.rgb_power_config;
+    let show_low_battery = caps.lighting;
+    if !(show_dpi_led || show_startup || show_timeouts || show_low_battery) {
+        return None;
+    }
+
+    let dpi_led_on = state.current_dpi_led_always_on();
+    let startup_on = state.current_startup_effect();
+    let power_cfg = state.current_lighting_power_config();
+    let low_battery_pulse = state.lighting().low_battery_pulse;
+
+    let mut body = v_flex().gap_4();
+    if show_dpi_led {
+        body = body.child(toggle_row(
+            "dpi-led-always-on-row",
+            pal,
+            tr!("device.dpi_led_always_on"),
+            tr!("device.dpi_led_always_on_description"),
+            Toggle::new("dpi-led-always-on-toggle")
+                .selected(dpi_led_on)
+                .on_change(|on, _window, cx| {
+                    AppState::apply(cx, |state| state.commit_dpi_led_always_on(*on));
+                }),
+        ));
+    }
+    if show_startup {
+        body = body.child(toggle_row(
+            "startup-effect-row",
+            pal,
+            tr!("device.startup_effect"),
+            tr!("device.startup_effect_description"),
+            Toggle::new("startup-effect-toggle")
+                .selected(startup_on)
+                .on_change(|on, _window, cx| {
+                    AppState::apply(cx, |state| state.commit_startup_effect(*on));
+                }),
+        ));
+    }
+    if show_low_battery {
+        body = body.child(toggle_row(
+            "low-battery-pulse-row",
+            pal,
+            tr!("device.low_battery_pulse"),
+            tr!("device.low_battery_pulse_description"),
+            Toggle::new("low-battery-pulse-toggle")
+                .selected(low_battery_pulse)
+                .on_change(|on, _window, cx| {
+                    AppState::apply(cx, |state| {
+                        let mut next = state.lighting();
+                        next.low_battery_pulse = *on;
+                        state.commit_lighting(next)
+                    });
+                }),
+        ));
+    }
+    if show_timeouts {
+        body = body.child(lighting_timeouts_section(power_cfg, pal));
+    }
+
+    Some(PanelCard::new(
+        tr!("device.device_lighting"),
+        Icon::empty().path("action-icons/sun.svg"),
+        body,
+    ))
+}
+
+fn lighting_timeouts_section(power_cfg: LightingPowerConfig, pal: Palette) -> impl IntoElement {
+    const DIM_STEPS: &[(u16, u16)] = &[(60, 1), (300, 5), (600, 10), (0, 0)];
+    const OFF_STEPS: &[(u16, u16)] = &[(300, 5), (600, 10), (900, 15), (1800, 30), (0, 0)];
+
+    let dim_btns = DIM_STEPS.iter().enumerate().map(|(i, &(secs, mins))| {
+        let label = if mins == 0 {
+            tr!("device.never")
+        } else {
+            tr!("device.minutes_value", minutes => mins)
+        };
+        Button::new(("dim-timeout-btn", i))
+            .compact()
+            .selected(power_cfg.dim_after_secs == secs)
+            .label(label)
+            .on_click(move |_, _, cx| {
+                let off = power_cfg.off_after_secs;
+                AppState::apply(cx, |state| {
+                    state.commit_lighting_power_config(LightingPowerConfig {
+                        dim_after_secs: secs,
+                        off_after_secs: off,
+                    })
+                });
+            })
+    });
+
+    let off_btns = OFF_STEPS.iter().enumerate().map(|(i, &(secs, mins))| {
+        let label = if mins == 0 {
+            tr!("device.never")
+        } else {
+            tr!("device.minutes_value", minutes => mins)
+        };
+        Button::new(("off-timeout-btn", i))
+            .compact()
+            .selected(power_cfg.off_after_secs == secs)
+            .label(label)
+            .on_click(move |_, _, cx| {
+                let dim = power_cfg.dim_after_secs;
+                AppState::apply(cx, |state| {
+                    state.commit_lighting_power_config(LightingPowerConfig {
+                        dim_after_secs: dim,
+                        off_after_secs: secs,
+                    })
+                });
+            })
+    });
+
+    v_flex()
+        .gap_3()
+        .child(
+            div()
+                .text_body()
+                .text_color(pal.text_muted)
+                .child(tr!("device.inactivity_lighting")),
+        )
+        .child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .child(div().text_caption().child(tr!("device.dim_after")))
+                .child(
+                    ButtonGroup::new("lighting-dim-after")
+                        .outline()
+                        .compact()
+                        .children(dim_btns),
+                ),
+        )
+        .child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .child(div().text_caption().child(tr!("device.turn_off_after")))
+                .child(
+                    ButtonGroup::new("lighting-off-after")
+                        .outline()
+                        .compact()
+                        .children(off_btns),
+                ),
+        )
+}
+
+/// Game Mode (`0x4522 DisableKeysByUsage`) toggles for keyboards that support
+/// disabling keys by HID usage code.
+fn game_mode_card(pal: Palette, cx: &mut Context<AppView>) -> Option<impl IntoElement> {
+    let state = AppState::try_read(cx)?;
+    if !state.current_record()?.capabilities?.disable_keys_by_usage {
+        return None;
+    }
+    let disabled = state.current_game_mode_disabled_usages();
+    let usages: [(u8, &'static str, SharedString); 7] = [
+        (
+            0xe3,
+            "game-mode-win-left",
+            tr!("keyboard.game_mode_win_left"),
+        ),
+        (
+            0xe7,
+            "game-mode-win-right",
+            tr!("keyboard.game_mode_win_right"),
+        ),
+        (0x65, "game-mode-menu", tr!("keyboard.game_mode_menu")),
+        (
+            0x39,
+            "game-mode-caps-lock",
+            tr!("keyboard.game_mode_caps_lock"),
+        ),
+        (0x49, "game-mode-insert", tr!("keyboard.game_mode_insert")),
+        (
+            0x47,
+            "game-mode-scroll-lock",
+            tr!("keyboard.game_mode_scroll_lock"),
+        ),
+        (
+            0x53,
+            "game-mode-num-lock",
+            tr!("keyboard.game_mode_num_lock"),
+        ),
+    ];
+
+    let rows = usages.into_iter().map(|(usage, selector, label)| {
+        let is_disabled = disabled.contains(&usage);
+        toggle_row(
+            selector,
+            pal,
+            label,
+            SharedString::default(),
+            Toggle::new(("game-mode-toggle", u64::from(usage)))
+                .selected(is_disabled)
+                .on_change(move |checked, _window, cx| {
+                    AppState::apply(cx, |state| state.commit_game_mode_usage(usage, *checked));
+                }),
+        )
+    });
+
+    Some(PanelCard::new(
+        tr!("keyboard.game_mode"),
+        Icon::empty().path("action-icons/keyboard.svg"),
+        v_flex()
+            .gap_3()
+            .child(
+                div()
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(tr!("keyboard.game_mode_description")),
+            )
+            .children(rows),
+    ))
+}
+
+/// Headset hardware microphone noise reduction (`0x8310` functions 4/5),
+/// mirrored on the Device tab just like G HUB's PRO X settings page.
+fn headset_noise_reduction_card(
+    pal: Palette,
+    cx: &mut Context<AppView>,
+) -> Option<impl IntoElement> {
+    let state = AppState::try_read(cx)?;
+    if !state.current_equalizer_supported() {
+        return None;
+    }
+    let online = state.current_record().is_some_and(|r| r.online);
+    let Load::Ready(eq) = state.current_equalizer_load() else {
+        return None;
+    };
+    let enabled = eq.mic_noise_reduction?;
+    Some(PanelCard::new(
+        tr!("audio.mic_noise_reduction"),
+        Icon::empty().path(AUDIO_ICON),
+        toggle_row(
+            "device-mic-noise-reduction-row",
+            pal,
+            tr!("audio.mic_noise_reduction_toggle"),
+            tr!("audio.mic_noise_reduction_description"),
+            Toggle::new("device-mic-noise-reduction-toggle")
+                .selected(enabled)
+                .disabled(!online)
+                .on_change(|next, _window, cx| {
+                    let val = *next;
+                    AppState::apply(cx, |state| state.commit_mic_noise_reduction(val));
+                }),
+        ),
+    ))
 }
 
 fn configuration_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {

@@ -19,8 +19,9 @@ use std::pin::Pin;
 
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
-    BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PointerSpeed,
+    BacklightChange, BacklightState, DeviceLightingInfo, DeviceRoute, DisableKeysMask,
+    DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, EqualizerState, FirmwareEntry, FnLockState,
+    ForceSensingInfo, LightCommand, LightingPowerConfig, OnboardState, PointerSpeed,
     ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::{
@@ -797,6 +798,212 @@ impl Request for ReadOnboard {
     }
 }
 
+/// Read firmware entities (`0x0003`) for the device and its receiver.
+pub struct ReadFirmware {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<Vec<FirmwareEntry>, WriteError>>,
+}
+
+impl Request for ReadFirmware {
+    type Answer = Result<Vec<FirmwareEntry>, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_firmware(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Set the device's `0x1300` DPI indicator LED state.
+pub struct SetDpiLed {
+    pub route: DeviceRoute,
+    pub on: bool,
+}
+
+impl Request for SetDpiLed {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_dpi_led(context::current(), self.route.clone(), self.on)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        if let Ok(Err(error)) = outcome {
+            warn!(%error, "agent rejected DPI LED command");
+        }
+    }
+}
+
+/// Read device RGB lighting capabilities, zones, and power timeouts.
+pub struct ReadLightingInfo {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<DeviceLightingInfo, WriteError>>,
+}
+
+impl Request for ReadLightingInfo {
+    type Answer = Result<DeviceLightingInfo, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_lighting_info(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Enable or disable the device's `0x8070` boot-up lighting animation.
+pub struct SetStartupEffect {
+    pub route: DeviceRoute,
+    pub enabled: bool,
+}
+
+impl Request for SetStartupEffect {
+    type Answer = Result<(), WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_startup_effect(context::current(), self.route.clone(), self.enabled)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        log_rejection("startup effect", outcome);
+    }
+}
+
+/// Set `0x8071` inactivity dim/off timeouts.
+pub struct SetLightingPowerConfig {
+    pub route: DeviceRoute,
+    pub config: LightingPowerConfig,
+}
+
+impl Request for SetLightingPowerConfig {
+    type Answer = Result<(), WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_lighting_power_config(context::current(), self.route.clone(), self.config)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        log_rejection("lighting power config", outcome);
+    }
+}
+
+/// Replace Game Mode (`0x4522`) disabled HID keyboard usage codes.
+pub struct SetDisabledUsages {
+    pub route: DeviceRoute,
+    pub usages: Vec<u8>,
+}
+
+impl Request for SetDisabledUsages {
+    type Answer = Result<(), WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_disabled_usages(context::current(), self.route.clone(), self.usages.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        log_rejection("game mode disabled usages", outcome);
+    }
+}
+
+/// Update `0x8020` M1–M3 indicator LED bitmask.
+pub struct SetMKeyState {
+    pub route: DeviceRoute,
+    pub mask: u8,
+}
+
+impl Request for SetMKeyState {
+    type Answer = Result<(), WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mkey_state(context::current(), self.route.clone(), self.mask)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        log_rejection("m-key state", outcome);
+    }
+}
+
+/// Read the `0x8310` equalizer bands and optional mic noise reduction.
+pub struct ReadEqualizer {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<EqualizerState, WriteError>>,
+}
+
+impl Request for ReadEqualizer {
+    type Answer = Result<EqualizerState, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_equalizer(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Write per-band `0x8310` equalizer gains (dB) to DAC memory.
+pub struct SetEqualizerGains {
+    pub route: DeviceRoute,
+    pub gains: Vec<i8>,
+}
+
+impl Request for SetEqualizerGains {
+    type Answer = Result<Vec<i8>, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_equalizer_gains(context::current(), self.route.clone(), self.gains.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        if let Ok(Err(error)) = outcome {
+            warn!(%error, "agent rejected equalizer gains");
+        }
+    }
+}
+
+/// Enable or disable `0x8310` hardware microphone noise reduction.
+pub struct SetMicNoiseReduction {
+    pub route: DeviceRoute,
+    pub enabled: bool,
+}
+
+impl Request for SetMicNoiseReduction {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mic_noise_reduction(context::current(), self.route.clone(), self.enabled)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        if let Ok(Err(error)) = outcome {
+            warn!(%error, "agent rejected mic noise reduction");
+        }
+    }
+}
+
 /// Have the agent re-read the `config.toml` the GUI just saved
 /// ([`openlogi_ipc::Agent::reload_saved_config`]).
 ///
@@ -1285,6 +1492,16 @@ commands! {
     ReadDisableKeys,
     SetDisableKeys,
     ReadOnboard,
+    ReadFirmware,
+    SetDpiLed,
+    ReadLightingInfo,
+    SetStartupEffect,
+    SetLightingPowerConfig,
+    SetDisabledUsages,
+    SetMKeyState,
+    ReadEqualizer,
+    SetEqualizerGains,
+    SetMicNoiseReduction,
     ReloadConfig,
     RequestAccessibilityPrompt,
     RetryConnection,

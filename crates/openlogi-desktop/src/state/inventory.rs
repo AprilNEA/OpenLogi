@@ -178,6 +178,9 @@ impl AppState {
         self.devices.replace(merged_list, new_index);
         for key in &rerouted {
             self.pointer.reads.remove(key);
+            self.firmware_cache.remove(key);
+            self.lighting_info_cache.remove(key);
+            self.equalizer_cache.remove(key);
             if let Some(entry) = self.devices.sessions.get_mut(key) {
                 entry.smartshift.reset();
             }
@@ -191,10 +194,24 @@ impl AppState {
             self.pointer_speed_reconnected(key);
             self.sidetone_reconnected(key);
             self.force_sensing_reconnected(key);
+            self.lighting_info_cache.remove(key);
+            self.equalizer_cache.remove(key);
         }
         for key in &disable_keys_invalidated {
             self.invalidate_disable_keys(key);
         }
+        self.prune_device_caches();
+        // The active device may have changed (selection fell back to index 0
+        // when the previous one vanished); re-seed the displayed DPI so it
+        // tracks the now-current device rather than the old one.
+        self.pointer.dpi = self.dpi_for_current();
+        self.refresh_binding_projections();
+        // Display state only — the agent runs its own inventory watcher and
+        // rebuilds the live binding/DPI maps itself.
+        StateEvent::InventoryChanged.into()
+    }
+
+    fn prune_device_caches(&mut self) {
         let present: HashSet<_> = self
             .devices
             .records
@@ -206,14 +223,18 @@ impl AppState {
             .retain_present(|key| present.contains(key));
         self.disable_keys_reads
             .retain_present(|key| present.contains(key));
-        // The active device may have changed (selection fell back to index 0
-        // when the previous one vanished); re-seed the displayed DPI so it
-        // tracks the now-current device rather than the old one.
-        self.pointer.dpi = self.dpi_for_current();
-        self.refresh_binding_projections();
-        // Display state only — the agent runs its own inventory watcher and
-        // rebuilds the live binding/DPI maps itself.
-        StateEvent::InventoryChanged.into()
+        self.firmware_cache
+            .retain(|key, _| present.contains(key.as_str()));
+        self.lighting_info_cache
+            .retain(|key, _| present.contains(key.as_str()));
+        self.equalizer_cache
+            .retain(|key, _| present.contains(key.as_str()));
+        self.active_mkey_layer
+            .retain(|key, _| present.contains(key.as_str()));
+        self.startup_effect_state
+            .retain(|key, _| present.contains(key.as_str()));
+        self.power_config_state
+            .retain(|key, _| present.contains(key.as_str()));
     }
 
     /// A receiver's slots can change while every card stays the same — a

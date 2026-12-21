@@ -1317,6 +1317,11 @@ fn tabs_prefer_buttons_when_a_keyboard_kind_measures_a_pointer() {
         m_keys: false,
         macro_record: false,
         change_host: false,
+        disable_keys_by_usage: false,
+        led_control: false,
+        rgb_power_config: false,
+        color_led_nv: false,
+        equalizer: false,
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1360,6 +1365,11 @@ fn tabs_follow_capabilities_not_kind() {
         m_keys: false,
         macro_record: false,
         change_host: false,
+        disable_keys_by_usage: false,
+        led_control: false,
+        rgb_power_config: false,
+        color_led_nv: false,
+        equalizer: false,
     });
     // After 0x0005 kind-correction the record has kind=Mouse, not Keyboard.
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, caps));
@@ -1450,6 +1460,11 @@ fn keyboard_without_asset_hides_buttons_tab() {
         m_keys: false,
         macro_record: false,
         change_host: false,
+        disable_keys_by_usage: false,
+        led_control: false,
+        rgb_power_config: false,
+        color_led_nv: false,
+        equalizer: false,
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1487,16 +1502,19 @@ fn keyboard_with_buttons_shows_keys_tab() {
         m_keys: false,
         macro_record: false,
         change_host: false,
+        disable_keys_by_usage: false,
+        led_control: false,
+        rgb_power_config: false,
+        color_led_nv: false,
+        equalizer: false,
     });
     let keyboard = record(DeviceKind::Keyboard, caps);
     let tabs = DetailTab::tabs_for(&keyboard);
     assert!(tabs.contains(&DetailTab::Keys));
     assert!(!tabs.contains(&DetailTab::Buttons));
-    // A key can be bound to the Actions Ring action, so the ring needs its
-    // own editor tab even on a keyboard that has no mouse model (#1833).
-    assert!(tabs.contains(&DetailTab::ActionsRing));
-    // Keys stays the keyboard's opening tab: adding the ring editor must not
-    // reassign `default_for` away from the main keyboard screen.
+    // Keyboards do not carry an Actions Ring tab.
+    assert!(!tabs.contains(&DetailTab::ActionsRing));
+    // Keys stays the keyboard's opening tab.
     assert_eq!(DetailTab::default_for(&keyboard), DetailTab::Keys);
 }
 
