@@ -459,6 +459,93 @@ impl Agent for TestAgent {
         unreachable!("profile capture must not drive the Actions Ring")
     }
 
+    async fn read_firmware(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<Vec<openlogi_core::hid::FirmwareEntry>, WriteError> {
+        unreachable!("profile capture must not read firmware")
+    }
+
+    async fn set_dpi_led(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _on: bool,
+    ) -> Result<bool, WriteError> {
+        unreachable!("profile capture must not drive LEDs")
+    }
+
+    async fn read_lighting_info(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::DeviceLightingInfo, WriteError> {
+        unreachable!("profile capture must not read lighting info")
+    }
+
+    async fn set_startup_effect(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _enabled: bool,
+    ) -> Result<(), WriteError> {
+        unreachable!("profile capture must not write lighting")
+    }
+
+    async fn set_lighting_power_config(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _config: openlogi_core::hid::LightingPowerConfig,
+    ) -> Result<(), WriteError> {
+        unreachable!("profile capture must not write lighting")
+    }
+
+    async fn set_disabled_usages(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _usages: Vec<u8>,
+    ) -> Result<(), WriteError> {
+        unreachable!("profile capture must not write disabled usages")
+    }
+
+    async fn set_mkey_state(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _mask: u8,
+    ) -> Result<(), WriteError> {
+        unreachable!("profile capture must not write M-key LEDs")
+    }
+
+    async fn read_equalizer(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::EqualizerState, WriteError> {
+        unreachable!("profile capture must not read equalizer")
+    }
+
+    async fn set_equalizer_gains(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _gains: Vec<i8>,
+    ) -> Result<Vec<i8>, WriteError> {
+        unreachable!("profile capture must not write equalizer")
+    }
+
+    async fn set_mic_noise_reduction(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _enabled: bool,
+    ) -> Result<bool, WriteError> {
+        unreachable!("profile capture must not write mic noise reduction")
+    }
+
     async fn reload_saved_config(
         self,
         _: TarpcContext,

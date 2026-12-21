@@ -16,6 +16,7 @@ use openlogi_hid::{DeviceRoute, dump_features};
 pub mod battery;
 pub mod controls;
 pub mod dpi;
+pub mod equalizer;
 pub mod features;
 pub mod hidpp;
 pub mod host_switch;
@@ -58,6 +59,8 @@ pub enum DiagCmd {
     Sidetone(sidetone::SidetoneArgs),
     /// Light each HID++ 0x8081 zone of a keyboard alone and record its key.
     Zones(zones::ZonesArgs),
+    /// Read a headset's HID++ 0x8310 equalizer and mic noise reduction.
+    Equalizer(equalizer::EqualizerArgs),
 }
 
 impl DiagCmd {
@@ -82,6 +85,7 @@ impl DiagCmd {
             Self::HostSwitch(args) => host_switch::run(args).await,
             Self::Sidetone(args) => sidetone::run(args).await,
             Self::Zones(args) => zones::run(args).await,
+            Self::Equalizer(args) => equalizer::run(args).await,
         }
     }
 

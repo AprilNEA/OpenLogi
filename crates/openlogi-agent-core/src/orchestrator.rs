@@ -1485,6 +1485,7 @@ impl Orchestrator {
                 .map_or_else(Default::default, |state| state.before_shift.clone());
             let nearest = current.and_then(|dpi| crate::dpi::nearest_preset(&presets, dpi));
             let same_presets = previous.filter(|state| state.presets == presets);
+            let shift_target = self.config.dpi_shift_preset(&dev.config_key);
             by_key.insert(
                 dev.config_key.clone(),
                 DpiCycleState {
@@ -1494,6 +1495,7 @@ impl Orchestrator {
                     target: Some(route),
                     current,
                     committed,
+                    shift_target,
                     before_shift,
                 },
             );
@@ -2006,6 +2008,16 @@ impl Orchestrator {
         }
         if let Some(force) = configured_force_sensing(&self.config, dev) {
             self.shared.write_force_sensing_in_background(&route, force);
+        }
+        if let Some(on) = self.config.dpi_led_always_on(key) {
+            crate::hardware::write_dpi_led_in_background(self.shared.device(&route), on);
+        }
+        let disabled_usages = self.config.game_mode_disabled_usages(key);
+        if !disabled_usages.is_empty() {
+            crate::hardware::write_disabled_usages_in_background(
+                self.shared.device(&route),
+                disabled_usages,
+            );
         }
         if let Some(write) = speed_write {
             self.write_pointer_speed(write);
