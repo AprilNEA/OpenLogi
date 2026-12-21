@@ -96,6 +96,7 @@ objc2-service-management = { version = "0.3.2", default-features = false }
 objc2-security = { version = "0.3.2", default-features = false }
 objc2-av-foundation = { version = "0.3.2", default-features = false }
 objc2-core-media = { version = "0.3.2", default-features = false }
+objc2-core-media-io = { version = "0.3.2", default-features = false }
 objc2-core-video = { version = "0.3.2", default-features = false }
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
