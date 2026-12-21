@@ -433,9 +433,10 @@ mod tests {
 
     #[test]
     fn key_iterators_use_the_same_specificity_order() {
-        let table = aliases(
-            "[apps.portable]\nwindows = 'd:\\portable\\code.exe'\n[apps.code]\nwindows = \"exe:code.exe\"\n",
-        );
+        let platform = AppPlatform::CURRENT.field();
+        let table = aliases(&format!(
+            "[apps.portable]\n{platform} = 'd:\\portable\\code.exe'\n[apps.code]\n{platform} = \"exe:code.exe\"\n"
+        ));
         let path = r"d:\portable\code.exe";
         let candidates = ["app:code", "app:portable"];
         assert_eq!(
