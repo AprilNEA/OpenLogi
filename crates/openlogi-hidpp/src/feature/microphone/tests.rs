@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use super::{HeadphoneVolumeFeature, MicSettingsFeature, PolarPattern, PolarPatternFeature};
+use super::{
+    BlendFeature, HeadphoneVolumeFeature, MicSettingsFeature, PolarPattern, PolarPatternFeature,
+};
 use crate::{
     channel::mock::{MockRawHidChannel, MockRawHidHandle, channel_with_reader},
     feature::{CreatableFeature, registry},
@@ -31,6 +33,7 @@ fn reply(feature_index: u8, function: u8, payload: &[u8]) -> Message {
 fn registry_accepts_the_version_zero_features() {
     for id in [
         PolarPatternFeature::ID,
+        BlendFeature::ID,
         HeadphoneVolumeFeature::ID,
         MicSettingsFeature::ID,
     ] {
@@ -289,5 +292,64 @@ fn a_reply_that_does_not_echo_the_leading_zero_is_refused() {
             feature.set_gain(62).await,
             Err(Hidpp20Error::UnsupportedResponse)
         ));
+    });
+}
+
+/// A `0x8350` call without the leading `1` is the read: the same function
+/// with it would write.
+#[test]
+fn reads_the_blend_without_the_write_flag() {
+    futures::executor::block_on(async {
+        let (channel, handle) = channel().await;
+        let feature = BlendFeature::new(channel, 0xff, 6);
+        handle.queue_response(reply(6, 2, &[0, 0, 51, 0]).into());
+        assert_eq!(feature.get_blend().await.unwrap(), 51);
+        assert_eq!(
+            handle.written_reports(),
+            [vec![0x10, 0xff, 6, 0x21, 0, 0, 0]]
+        );
+    });
+}
+
+#[test]
+fn writes_the_blend_with_the_write_flag() {
+    futures::executor::block_on(async {
+        let (channel, handle) = channel().await;
+        let feature = BlendFeature::new(channel, 0xff, 6);
+        handle.queue_response(reply(6, 2, &[1, 0, 30, 1]).into());
+        assert_eq!(feature.set_blend(30).await.unwrap(), 30);
+        assert_eq!(
+            handle.written_reports(),
+            [vec![0x10, 0xff, 6, 0x21, 1, 0, 30]]
+        );
+    });
+}
+
+#[test]
+fn a_blend_reply_to_the_other_call_or_out_of_range_is_refused() {
+    futures::executor::block_on(async {
+        let (channel, handle) = channel().await;
+        let feature = BlendFeature::new(channel, 0xff, 6);
+        // A write's answer, a reply without the echoed zero, and 101 %.
+        for answer in [[1, 0, 51, 1], [0, 1, 51, 0], [0, 0, 101, 0]] {
+            handle.queue_response(reply(6, 2, &answer).into());
+            assert!(
+                matches!(
+                    feature.get_blend().await,
+                    Err(Hidpp20Error::UnsupportedResponse)
+                ),
+                "read answered {answer:?}"
+            );
+        }
+        for answer in [[0, 0, 51, 0], [1, 1, 51, 1], [1, 0, 101, 1]] {
+            handle.queue_response(reply(6, 2, &answer).into());
+            assert!(
+                matches!(
+                    feature.set_blend(51).await,
+                    Err(Hidpp20Error::UnsupportedResponse)
+                ),
+                "write answered {answer:?}"
+            );
+        }
     });
 }
