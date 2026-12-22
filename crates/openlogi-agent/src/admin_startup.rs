@@ -178,10 +178,7 @@ fn protected_program_files() -> io::Result<PathBuf> {
     }
     // SAFETY: path is a non-null Windows string terminated by a NUL.
     let result = unsafe {
-        let length = (0..).take_while(|offset| *path.add(*offset) != 0).count();
-        let directory = PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(
-            path, length,
-        )));
+        let directory = PathBuf::from(widestring::U16CStr::from_ptr_str(path).to_os_string());
         CoTaskMemFree(path.cast());
         directory
     };

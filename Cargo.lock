@@ -6044,6 +6044,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "widestring",
  "windows-sys 0.61.2",
  "winreg",
  "zbus",
