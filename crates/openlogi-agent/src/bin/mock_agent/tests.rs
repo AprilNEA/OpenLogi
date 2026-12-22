@@ -648,6 +648,8 @@ mod control;
 mod corpus;
 #[path = "tests/flow_pairing.rs"]
 mod flow_pairing;
+#[path = "tests/microphone.rs"]
+mod microphone;
 
 fn test_state_with_easy_switch(hosts: openlogi_core::hid::EasySwitchHosts) -> State {
     let mut profile = built_in_profile().expect("built-in profile should construct");
