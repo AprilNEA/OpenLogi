@@ -11,6 +11,11 @@
 //! write is numbered, and only the newest write of a control is answered. An
 //! answer moves only the control it wrote: the rest of its reading can be
 //! older than another write's.
+//!
+//! The snapshots arrive in the order the agent read the microphones, and the
+//! agent publishes a write before it answers it. So an answer moves its
+//! control only when no snapshot came after the choice. One that did may
+//! already hold the write and a later change made on the microphone.
 
 use std::collections::HashMap;
 use std::mem::{Discriminant, discriminant};
@@ -55,6 +60,8 @@ pub(crate) struct MicrophoneSession {
 struct PendingWrite {
     write: u64,
     change: MicrophoneChange,
+    /// Whether a snapshot arrived after the change was sent.
+    snapshot_since: bool,
 }
 
 impl MicrophoneSession {
@@ -65,18 +72,22 @@ impl MicrophoneSession {
         self.next_write += 1;
         self.pending.insert(
             (id.to_owned(), discriminant(&change)),
-            PendingWrite { write, change },
+            PendingWrite {
+                write,
+                change,
+                snapshot_since: false,
+            },
         );
         write
     }
 
-    /// Settle `write` and return its change. `None` when a newer write of the
-    /// same control replaced it, so its answer no longer says anything.
-    fn settle_write(&mut self, write: u64) -> Option<MicrophoneChange> {
+    /// Settle `write` and return it. `None` when a newer write of the same
+    /// control replaced it, so its answer no longer says anything.
+    fn settle_write(&mut self, write: u64) -> Option<PendingWrite> {
         self.pending
             .extract_if(|_, pending| pending.write == write)
             .next()
-            .map(|(_, pending)| pending.change)
+            .map(|(_, pending)| pending)
     }
 }
 
@@ -125,6 +136,11 @@ impl AppState {
 
     /// Adopt the microphones a snapshot carries.
     pub(super) fn set_microphones(&mut self, microphones: &[Microphone]) -> StateEvents {
+        // Also when the list is the same: the write and its undoing can share
+        // one snapshot.
+        for pending in self.microphones.pending.values_mut() {
+            pending.snapshot_since = true;
+        }
         if self.microphones.list == microphones {
             return StateEvents::none();
         }
@@ -147,27 +163,28 @@ impl AppState {
     /// Fold in the agent's answer to the [`Self::change_microphone`] numbered
     /// `write`: what the microphone read back for that control, or why it
     /// refused. `None` means the agent was unreachable. Either way the control
-    /// shows the microphone's reading again. The answer to a write that a
-    /// newer one replaced changes nothing.
+    /// shows the microphone's reading again, which is a snapshot's when one
+    /// arrived after the choice. The answer to a write that a newer one
+    /// replaced changes nothing.
     pub(crate) fn apply_microphone_written(
         &mut self,
         id: String,
         write: u64,
         result: Option<Result<Microphone, MicrophoneError>>,
     ) -> StateEvents {
-        let Some(change) = self.microphones.settle_write(write) else {
+        let Some(settled) = self.microphones.settle_write(write) else {
             return StateEvents::none();
         };
         match result {
+            Some(Ok(_)) if settled.snapshot_since => {}
             Some(Ok(microphone)) => {
-                // One unplugged meanwhile is not listed any more.
                 if let Some(listed) = self
                     .microphones
                     .list
                     .iter_mut()
                     .find(|listed| listed.id == microphone.id)
                 {
-                    listed.controls.adopt(change, &microphone.controls);
+                    listed.controls.adopt(settled.change, &microphone.controls);
                 }
             }
             Some(Err(error)) => self.microphones.failure = Some(Failure { id, error }),
