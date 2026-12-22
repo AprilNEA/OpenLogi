@@ -35,6 +35,22 @@ fn output_inventory(headphone_volume: bool, mic_pattern: bool) -> DeviceInventor
     inventory
 }
 
+/// A Yeti X with every setting it has, selected in an app over `config`.
+pub(crate) fn yeti_x_state(
+    config: Config,
+) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
+    let mut inventory = direct_inventory([0x0a, 0xaf, 0x00, 0x01]);
+    inventory.paired[0].kind = DeviceKind::Unknown;
+    inventory.paired[0].capabilities = Some(Capabilities {
+        mic_gain: true,
+        mic_mute: true,
+        headphone_volume: true,
+        mic_pattern: true,
+        ..Capabilities::default()
+    });
+    state_over(inventory, config)
+}
+
 /// The write number of the one microphone write `commands` holds; other
 /// commands queued alongside it are ignored.
 fn written_number(commands: &[Command]) -> u64 {
@@ -346,11 +362,18 @@ fn mic_inventory(mic_gain: bool, mic_mute: bool) -> DeviceInventory {
 fn mic_state_from(
     inventory: DeviceInventory,
 ) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
+    state_over(inventory, Config::ephemeral())
+}
+
+fn state_over(
+    inventory: DeviceInventory,
+    config: Config,
+) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
     let resolver = AssetResolver::new();
     let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(config, &resolver, commands)
     });
     (state, receiver)
 }
