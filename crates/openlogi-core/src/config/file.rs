@@ -222,6 +222,8 @@ impl ConfigFile {
             path: lock_path,
             source: source.into(),
         })?;
+        #[cfg(all(test, unix))]
+        tests::capture_save_lock(&lock);
         let _lock = SaveLock(lock);
         let current = match fs::read_to_string(&target) {
             Ok(source) => Some(source),
@@ -557,33 +559,39 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
-    use std::fs::{File, TryLockError};
+    use std::{cell::Cell, fs::File, sync::mpsc};
 
-    use super::SaveLock;
+    use super::ConfigFile;
+
+    thread_local! {
+        static SAVE_LOCK_CAPTURE: Cell<Option<mpsc::Sender<File>>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn capture_save_lock(lock: &File) {
+        if let Some(sender) = SAVE_LOCK_CAPTURE.take() {
+            sender
+                .send(lock.try_clone().expect("duplicate the locked save handle"))
+                .expect("capture the save lock for the test");
+        }
+    }
 
     #[test]
     fn save_lock_releases_even_while_a_duplicate_is_open() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("config.toml.lock");
-        let file = File::create(&path).expect("create writer lock");
-        file.try_lock().expect("hold writer lock");
-        let guard = SaveLock(file);
-        let duplicate = guard.0.try_clone().expect("duplicate locked handle");
-        let next_writer = File::options()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .expect("open independent writer lock");
-        assert!(matches!(
-            next_writer.try_lock(),
-            Err(TryLockError::WouldBlock)
-        ));
+        let path = dir.path().join("config.toml");
+        let (config, mut file) = ConfigFile::load_from_path(&path).expect("load new config");
+        let (sender, receiver) = mpsc::channel();
+        SAVE_LOCK_CAPTURE.set(Some(sender));
+        file.save(&config).expect("save config");
 
-        drop(guard);
+        // Keep the first save's file description open through a second save,
+        // as when a child inherits the descriptor before it execs.
+        let duplicate = receiver.try_recv().expect("captured the actual save lock");
+        let (mut config, mut next_writer) = ConfigFile::load_from_path(&path).expect("reload");
+        config.set_selected_device(Some("mx-master-4".into()));
         next_writer
-            .try_lock()
-            .expect("save released the writer lock");
+            .save(&config)
+            .expect("the next save can acquire the writer lock");
         drop(duplicate);
-        next_writer.unlock().expect("release next writer lock");
     }
 }
