@@ -11,7 +11,7 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, Task, Window, div,
+    Subscription, Task, Window, prelude::FluentBuilder as _,
 };
 use gpui_kit::component::{
     Selectable as _,
@@ -23,10 +23,10 @@ use openlogi_core::hid::{HeadphoneVolume, MicGain, MicPattern, SidetoneLevel};
 
 use crate::state::{AppState, ConfigKey, Load, StateEvent, StateEvents};
 use crate::ui::commit_slider::{DeviceSlider, SliderRange, SliderUnit};
-use crate::ui::components::{Toggle, toggle_row};
+use crate::ui::components::{Toggle, stacked_row, toggle_row};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::status::{retry_line, status_line};
-use crate::ui::theme::{self, Palette, SelectableStyle as _, Typography as _};
+use crate::ui::theme::{self, Palette, SelectableStyle as _};
 
 /// The Audio tab's icon, from the shared action-icon set.
 pub const AUDIO_ICON: &str = "action-icons/volume-2.svg";
@@ -270,6 +270,7 @@ fn sync_slider<V: SliderUnit, P: 'static>(
 }
 
 struct LevelCopy {
+    selector: &'static str,
     retry_id: &'static str,
     title: SharedString,
     description: SharedString,
@@ -283,6 +284,7 @@ struct LevelCopy {
 impl LevelCopy {
     fn sidetone() -> Self {
         Self {
+            selector: "sidetone",
             retry_id: "sidetone-retry",
             title: tr!("audio.sidetone"),
             description: tr!("audio.sidetone_description"),
@@ -296,6 +298,7 @@ impl LevelCopy {
 
     fn mic_gain() -> Self {
         Self {
+            selector: "mic-gain",
             retry_id: "mic-gain-retry",
             title: tr!("audio.mic_gain"),
             description: tr!("audio.mic_gain_description"),
@@ -309,6 +312,7 @@ impl LevelCopy {
 
     fn headphone_volume() -> Self {
         Self {
+            selector: "headphone-volume",
             retry_id: "headphone-volume-retry",
             title: tr!("audio.headphone_volume"),
             description: tr!("audio.headphone_volume_description"),
@@ -336,6 +340,7 @@ fn level_section<V: SliderUnit>(
         _ if !facts.reachable => status_line(copy.offline.clone(), pal).into_any_element(),
         (Load::Ready(_), Some(slider)) => Slider::new(slider.slider.slider())
             .horizontal()
+            .accessibility_label(copy.title.clone())
             .into_any_element(),
         (Load::Ready(_), None) | (Load::Unknown | Load::Loading, _) => {
             status_line(copy.reading.clone(), pal).into_any_element()
@@ -350,6 +355,7 @@ fn level_section<V: SliderUnit>(
         (Load::Unsupported(_), _) => status_line(copy.unsupported.clone(), pal).into_any_element(),
     };
     SliderRow::new(copy.title.clone(), body)
+        .selector(copy.selector)
         .description(copy.description.clone())
         .when_some(shown, |row, value| {
             row.value((copy.percent)(percent(value)), [(copy.percent)(100)])
@@ -357,12 +363,12 @@ fn level_section<V: SliderUnit>(
         .into_any_element()
 }
 
-/// The mute row: the switch once the microphone's state is read, or the
-/// title over a status line until then.
+/// The mute row: the switch once the microphone's state is read, or a status
+/// line under the caption until then.
 fn mute_section(facts: ReadFacts<bool>, pal: Palette) -> AnyElement {
     if let Some(muted) = facts.value() {
         return toggle_row(
-            "mic-mute-row",
+            "mic-mute",
             pal,
             tr!("audio.mic_mute"),
             tr!("audio.mic_mute_description"),
@@ -396,22 +402,18 @@ fn mute_section(facts: ReadFacts<bool>, pal: Palette) -> AnyElement {
             status_line(tr!("audio.mic_mute_unsupported"), pal).into_any_element()
         }
     };
-    v_flex()
-        .gap_3()
-        .w_full()
-        .child(
-            div()
-                .text_body()
-                .text_color(pal.text_muted)
-                .child(tr!("audio.mic_mute")),
-        )
-        .child(body)
-        .into_any_element()
+    stacked_row(
+        "mic-mute",
+        pal,
+        tr!("audio.mic_mute"),
+        tr!("audio.mic_mute_description"),
+        body,
+    )
+    .into_any_element()
 }
 
-/// The polar pattern row: a header, the patterns as a segmented control once
-/// the microphone's pattern is read (a status line until then), and what the
-/// setting does.
+/// The polar pattern row: the patterns as a segmented control once the
+/// microphone's pattern is read, or a status line until then.
 fn pattern_section(facts: ReadFacts<MicPattern>, pal: Palette, cx: &App) -> AnyElement {
     let body: AnyElement = if let Some(current) = facts.value() {
         pattern_segment(current, cx).into_any_element()
@@ -440,23 +442,14 @@ fn pattern_section(facts: ReadFacts<MicPattern>, pal: Palette, cx: &App) -> AnyE
             }
         }
     };
-    v_flex()
-        .gap_3()
-        .w_full()
-        .child(
-            div()
-                .text_body()
-                .text_color(pal.text_muted)
-                .child(tr!("audio.mic_pattern")),
-        )
-        .child(body)
-        .child(
-            div()
-                .text_caption()
-                .text_color(pal.text_muted)
-                .child(tr!("audio.mic_pattern_description")),
-        )
-        .into_any_element()
+    stacked_row(
+        "mic-pattern",
+        pal,
+        tr!("audio.mic_pattern"),
+        tr!("audio.mic_pattern_description"),
+        body,
+    )
+    .into_any_element()
 }
 
 /// Every pattern, in [`MicPattern::ALL`] order. Each button commits its own
