@@ -10,7 +10,7 @@ use openlogi_core::device::DeviceInventory;
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightMode, BacklightState, BacklightStatus,
     DisableKeysMask, DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState,
-    ForceSensingInfo, HeadphoneVolume, HostConnection, LightCommand, MicGain, MicPattern,
+    ForceSensingInfo, HeadphoneVolume, HostConnection, LightCommand, MicBlend, MicGain, MicPattern,
     PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
     SidetoneLevel, SmartShiftStatus,
 };
@@ -54,6 +54,7 @@ enum ReadFamily {
     MicMute,
     HeadphoneVolume,
     MicPattern,
+    MicBlend,
 }
 
 #[derive(Clone)]
@@ -624,6 +625,28 @@ impl Agent for TestAgent {
         _pattern: MicPattern,
     ) -> Result<MicPattern, WriteError> {
         unreachable!("profile capture must never write the polar pattern")
+    }
+
+    async fn read_mic_blend(
+        self,
+        _: TarpcContext,
+        route: DeviceRoute,
+    ) -> Result<MicBlend, WriteError> {
+        self.read(
+            ReadFamily::MicBlend,
+            &route,
+            |settings| &settings.mic_blend,
+            0x8350,
+        )
+    }
+
+    async fn set_mic_blend(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _blend: MicBlend,
+    ) -> Result<MicBlend, WriteError> {
+        unreachable!("profile capture must never write the blend")
     }
 
     async fn read_disable_keys(

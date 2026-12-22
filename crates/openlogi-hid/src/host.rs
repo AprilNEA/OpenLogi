@@ -27,7 +27,7 @@ use openlogi_device::inventory::{Enumerator, InventoryError};
 use openlogi_device::pairing::PairingReceiver;
 use openlogi_device::write::{
     self as device, Dpi, DpiInfo, FeatureEntry, FirmwareEntity, HapticWaveform, HeadphoneVolume,
-    LightingMethod, LitraModel, MicGain, MicPattern, PointerScaling, ReprogControlEntry,
+    LightingMethod, LitraModel, MicBlend, MicGain, MicPattern, PointerScaling, ReprogControlEntry,
     ScrollResolution, ScrollWheelMode, SidetoneLevel,
 };
 use openlogi_device::{ButtonSpyError, ButtonSpyWatch, LightWatch};
@@ -122,6 +122,17 @@ pub async fn set_mic_pattern(
     pattern: MicPattern,
 ) -> Result<MicPattern, WriteError> {
     device::set_mic_pattern(&*native_backend(), route, pattern).await
+}
+
+/// Read what the headphone output of the microphone `route` reaches plays.
+pub async fn get_mic_blend(route: &DeviceRoute) -> Result<MicBlend, WriteError> {
+    device::get_mic_blend(&*native_backend(), route).await
+}
+
+/// Write a blend to the microphone `route` reaches and return the blend it
+/// confirms.
+pub async fn set_mic_blend(route: &DeviceRoute, blend: MicBlend) -> Result<MicBlend, WriteError> {
+    device::set_mic_blend(&*native_backend(), route, blend).await
 }
 
 /// Read whether the microphone `route` reaches is muted.

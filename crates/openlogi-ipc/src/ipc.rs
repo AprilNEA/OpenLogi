@@ -20,8 +20,8 @@ use openlogi_core::device::{
 };
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, HeadphoneVolume, LightCommand, MicGain,
-    MicPattern, OnboardState, PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, HeadphoneVolume, LightCommand, MicBlend,
+    MicGain, MicPattern, OnboardState, PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector,
     ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_core::microphone::{Microphone, MicrophoneChange, MicrophoneError};
@@ -213,6 +213,10 @@ pub use succession::Identity;
 ///      `Agent::set_microphone` appended after those — USB microphones
 ///      (the Blue Yeti) and their gain, mute, headphone and monitoring
 ///      controls.
+///      `Capabilities::mic_blend`, `HidppOperation::{ReadMicBlend,
+///      WriteMicBlend}` and `Agent::{read_mic_blend, set_mic_blend}`
+///      appended after those — the Yeti X's `0x8350` blend as a
+///      [`MicBlend`].
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -1348,4 +1352,12 @@ pub trait Agent {
         id: String,
         change: MicrophoneChange,
     ) -> Result<Microphone, MicrophoneError>;
+
+    /// Read what the headphone output of the microphone on `route` plays,
+    /// from only the microphone to only the computer (HID++ `0x8350`).
+    async fn read_mic_blend(route: DeviceRoute) -> Result<MicBlend, WriteError>;
+    /// Write what the headphone output of the microphone on `route` plays now
+    /// and answer with the blend the microphone confirms. The microphone
+    /// keeps it, so nothing is saved to the config.
+    async fn set_mic_blend(route: DeviceRoute, blend: MicBlend) -> Result<MicBlend, WriteError>;
 }

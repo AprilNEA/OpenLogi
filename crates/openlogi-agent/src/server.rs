@@ -26,7 +26,7 @@ use openlogi_core::microphone::{Microphone, MicrophoneChange, MicrophoneError};
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
     ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform, HeadphoneVolume,
-    HidppOperation, LightCommand, MicGain, MicPattern, OnboardState, PointerSpeed,
+    HidppOperation, LightCommand, MicBlend, MicGain, MicPattern, OnboardState, PointerSpeed,
     ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
     WriteError,
 };
@@ -677,6 +677,19 @@ impl Agent for AgentServer {
         pattern: MicPattern,
     ) -> Result<MicPattern, WriteError> {
         self.shared.set_mic_pattern(&route, pattern).await
+    }
+
+    async fn read_mic_blend(self, _: Context, route: DeviceRoute) -> Result<MicBlend, WriteError> {
+        self.shared.read_mic_blend(&route).await
+    }
+
+    async fn set_mic_blend(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        blend: MicBlend,
+    ) -> Result<MicBlend, WriteError> {
+        self.shared.set_mic_blend(&route, blend).await
     }
 }
 

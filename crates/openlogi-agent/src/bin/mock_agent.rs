@@ -71,7 +71,7 @@ use openlogi_core::single_instance::{self, InstanceError, Role};
 use openlogi_fixture::{DeviceProfile, FixtureError, ProfileDeviceSettings, ProfileSetting};
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, HeadphoneVolume, LightCommand, MicGain, MicPattern, OnboardState,
+    ForceSensingInfo, HeadphoneVolume, LightCommand, MicBlend, MicGain, MicPattern, OnboardState,
     PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
     SidetoneLevel, SmartShiftStatus, WriteError,
 };
@@ -1413,6 +1413,23 @@ impl Agent for MockAgent {
         *stored = pattern;
         info!(%route, ?pattern, "set_mic_pattern");
         Ok(pattern)
+    }
+    async fn read_mic_blend(self, _: Context, route: DeviceRoute) -> Result<MicBlend, WriteError> {
+        let state = self.state.lock().await;
+        profile_value(&state.settings_for(&route)?.mic_blend, &route, 0x8350).copied()
+    }
+    async fn set_mic_blend(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        blend: MicBlend,
+    ) -> Result<MicBlend, WriteError> {
+        let mut state = self.state.lock().await;
+        let settings = state.settings_for_mut(&route)?;
+        let stored = profile_value_mut(&mut settings.mic_blend, &route, 0x8350)?;
+        *stored = blend;
+        info!(%route, %blend, "set_mic_blend");
+        Ok(blend)
     }
     async fn set_backlight(
         self,

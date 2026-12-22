@@ -31,9 +31,9 @@ use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDevice
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, GamingWanted, HeadphoneVolume, HidppOperation, HostOs, MicGain, MicPattern,
-    PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
-    commands_for_light_settings, is_reserved_keyboard_control, key_display_for,
+    ForceSensingInfo, GamingWanted, HeadphoneVolume, HidppOperation, HostOs, MicBlend, MicGain,
+    MicPattern, PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
+    WriteError, commands_for_light_settings, is_reserved_keyboard_control, key_display_for,
 };
 #[cfg(test)]
 use openlogi_ipc::ChosenLight;
@@ -208,6 +208,8 @@ pub struct SharedHandles {
     headphone_volume_order: WriteOrder,
     /// Orders the GUI's polar pattern writes per microphone.
     mic_pattern_order: WriteOrder,
+    /// Orders the GUI's blend writes per microphone.
+    mic_blend_order: WriteOrder,
     /// Orders the GUI's backlight writes per keyboard.
     backlight_order: WriteOrder,
     /// Orders host renames per device.
@@ -361,6 +363,15 @@ impl SharedHandles {
         self.device(route)
             .run(HidppOperation::ReadMicPattern, |c| async move {
                 openlogi_hid::get_mic_pattern_on(&c).await
+            })
+            .await
+    }
+
+    /// Read what the headphone output of the microphone at `route` plays.
+    pub async fn read_mic_blend(&self, route: &DeviceRoute) -> Result<MicBlend, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadMicBlend, |c| async move {
+                openlogi_hid::get_mic_blend_on(&c).await
             })
             .await
     }
@@ -568,6 +579,22 @@ impl SharedHandles {
         self.device(route)
             .run_unless_superseded(HidppOperation::WriteMicPattern, &ticket, |c| async move {
                 openlogi_hid::set_mic_pattern_on(&c, pattern).await
+            })
+            .await
+    }
+
+    /// Write what the headphone output of the microphone at `route` plays and
+    /// return the blend it confirms. A newer blend write supersedes it as in
+    /// [`Self::set_mic_gain`].
+    pub async fn set_mic_blend(
+        &self,
+        route: &DeviceRoute,
+        blend: MicBlend,
+    ) -> Result<MicBlend, WriteError> {
+        let ticket = self.mic_blend_order.request(route);
+        self.device(route)
+            .run_unless_superseded(HidppOperation::WriteMicBlend, &ticket, |c| async move {
+                openlogi_hid::set_mic_blend_on(&c, blend).await
             })
             .await
     }
@@ -1022,6 +1049,7 @@ impl Orchestrator {
             mic_mute_order: WriteOrder::default(),
             headphone_volume_order: WriteOrder::default(),
             mic_pattern_order: WriteOrder::default(),
+            mic_blend_order: WriteOrder::default(),
             backlight_order: WriteOrder::default(),
             host_name_order: WriteOrder::default(),
             host_switch_order: WriteOrder::default(),

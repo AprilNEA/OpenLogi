@@ -42,6 +42,7 @@ fn device_identity_roundtrips_and_is_iterable() {
             mic_mute: false,
             headphone_volume: false,
             mic_pattern: false,
+            mic_blend: false,
         },
         light_capabilities: None,
         driver_id: None,

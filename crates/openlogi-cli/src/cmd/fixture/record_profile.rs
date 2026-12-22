@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
 use openlogi_core::device::{Capabilities, DeviceInventory, PairedDevice, StandaloneDevice};
 use openlogi_core::hid::{
-    DeviceRoute, HeadphoneVolume, MicGain, MicPattern, SidetoneLevel, WriteError,
+    DeviceRoute, HeadphoneVolume, MicBlend, MicGain, MicPattern, SidetoneLevel, WriteError,
 };
 use openlogi_fixture::{
     DeviceProfile, FIXTURE_SCHEMA_VERSION, ProfileDeviceSettings, ProfileSetting, ProfileSupport,
@@ -354,6 +354,7 @@ async fn capture_hidpp_settings(
         mic_mute,
         headphone_volume,
         mic_pattern,
+        mic_blend,
     } = capture_audio_settings(client, source_route, device.online, capabilities).await?;
 
     Ok(ProfileDeviceSettings {
@@ -373,19 +374,21 @@ async fn capture_hidpp_settings(
         mic_mute,
         headphone_volume,
         mic_pattern,
+        mic_blend,
         lighting: profile_support(capabilities.lighting),
         light: ProfileSupport::Unsupported,
     })
 }
 
 /// The audio families of one HID++ device: a headset's sidetone and a
-/// microphone's gain, mute, headphone volume and polar pattern.
+/// microphone's gain, mute, headphone volume, polar pattern and blend.
 struct AudioSettings {
     sidetone: ProfileSetting<SidetoneLevel>,
     mic_gain: ProfileSetting<MicGain>,
     mic_mute: ProfileSetting<bool>,
     headphone_volume: ProfileSetting<HeadphoneVolume>,
     mic_pattern: ProfileSetting<MicPattern>,
+    mic_blend: ProfileSetting<MicBlend>,
 }
 
 async fn capture_audio_settings(
@@ -417,12 +420,17 @@ async fn capture_audio_settings(
         agent::call(client.read_mic_pattern(context::current(), source_route.clone()))
     })
     .await?;
+    let mic_blend = gated_read("microphone blend", online, capabilities.mic_blend, || {
+        agent::call(client.read_mic_blend(context::current(), source_route.clone()))
+    })
+    .await?;
     Ok(AudioSettings {
         sidetone,
         mic_gain,
         mic_mute,
         headphone_volume,
         mic_pattern,
+        mic_blend,
     })
 }
 
@@ -507,6 +515,7 @@ fn capture_standalone(source: &StandaloneDevice) -> Result<ProfileCaptureParts> 
         mic_mute: ProfileSetting::Unsupported,
         headphone_volume: ProfileSetting::Unsupported,
         mic_pattern: ProfileSetting::Unsupported,
+        mic_blend: ProfileSetting::Unsupported,
         lighting: ProfileSupport::Unsupported,
         light: profile_support(light_supported),
     };

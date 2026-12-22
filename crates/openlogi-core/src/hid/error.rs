@@ -386,9 +386,15 @@ pub enum HidppOperation {
     /// Read the `0x8330` microphone polar pattern. Appended after
     /// `WriteHeadphoneVolume` — variant order is wire format.
     ReadMicPattern,
-    /// Write the `0x8330` microphone polar pattern. Appended last — variant
-    /// order is wire format.
+    /// Write the `0x8330` microphone polar pattern. Appended after
+    /// `ReadMicPattern` — variant order is wire format.
     WriteMicPattern,
+    /// Read the `0x8350` microphone blend. Appended after `WriteMicPattern` —
+    /// variant order is wire format.
+    ReadMicBlend,
+    /// Write the `0x8350` microphone blend. Appended last — variant order is
+    /// wire format.
+    WriteMicBlend,
 }
 
 /// HID++ feature error kind in a serializable wire-safe form.

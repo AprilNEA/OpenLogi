@@ -1,6 +1,6 @@
 //! HID++ microphone reads and writes for Logitech's USB microphones: the
-//! `0x8370` gain and mute, the `0x8360` headphone volume and the `0x8330`
-//! polar pattern.
+//! `0x8370` gain and mute, the `0x8360` headphone volume, the `0x8350` blend
+//! and the `0x8330` polar pattern.
 //!
 //! The layouts were worked out on a Yeti X, not read from a spec; see
 //! `hidpp::feature::microphone`. The mic keeps every one of these settings
@@ -17,11 +17,11 @@ use hidpp::{
     device::Device,
     feature::CreatableFeature,
     feature::microphone::{
-        HeadphoneVolumeFeature, MicSettingsFeature, PolarPattern, PolarPatternFeature,
+        BlendFeature, HeadphoneVolumeFeature, MicSettingsFeature, PolarPattern, PolarPatternFeature,
     },
     protocol::v20::Hidpp20Error,
 };
-use openlogi_core::hid::{HeadphoneVolume, MicGain, MicPattern};
+use openlogi_core::hid::{HeadphoneVolume, MicBlend, MicGain, MicPattern};
 use tracing::info;
 
 use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
@@ -140,6 +140,15 @@ entry_points! {
     set: set_mic_pattern, set_mic_pattern_on => write_pattern as WriteMicPattern;
 }
 
+entry_points! {
+    BlendFeature, MicBlend,
+    /// Read what the microphone's headphone output plays.
+    get: get_mic_blend, get_mic_blend_on => read_blend as ReadMicBlend;
+    /// Write what the microphone's headphone output plays and return the
+    /// blend it confirms.
+    set: set_mic_blend, set_mic_blend_on => write_blend as WriteMicBlend;
+}
+
 async fn read_gain(feature: &MicSettingsFeature) -> Result<MicGain, WriteError> {
     const OP: HidppOperation = HidppOperation::ReadMicGain;
     let raw = feature
@@ -242,6 +251,32 @@ async fn write_pattern(
     Ok(applied)
 }
 
+async fn read_blend(feature: &BlendFeature) -> Result<MicBlend, WriteError> {
+    const OP: HidppOperation = HidppOperation::ReadMicBlend;
+    let raw = feature
+        .get_blend()
+        .await
+        .map_err(|e| classify_blend(e, OP))?;
+    MicBlend::try_new(raw).map_err(|_| classify_blend(Hidpp20Error::UnsupportedResponse, OP))
+}
+
+/// The confirmation is the write's own echo.
+async fn write_blend(
+    feature: &BlendFeature,
+    index: u8,
+    blend: MicBlend,
+) -> Result<MicBlend, WriteError> {
+    const OP: HidppOperation = HidppOperation::WriteMicBlend;
+    let raw = feature
+        .set_blend(blend.into_inner())
+        .await
+        .map_err(|e| classify_blend(e, OP))?;
+    let applied = MicBlend::try_new(raw)
+        .map_err(|_| classify_blend(Hidpp20Error::UnsupportedResponse, OP))?;
+    info!(index, %blend, %applied, "microphone blend written");
+    Ok(applied)
+}
+
 /// The protocol crate's pattern and the wire-safe one name the same four
 /// patterns; this boundary is the only place they meet.
 const fn from_wire(pattern: PolarPattern) -> MicPattern {
@@ -272,6 +307,10 @@ fn classify_volume(error: Hidpp20Error, operation: HidppOperation) -> WriteError
 
 fn classify_pattern(error: Hidpp20Error, operation: HidppOperation) -> WriteError {
     classify_hidpp_error(error, operation, PolarPatternFeature::ID)
+}
+
+fn classify_blend(error: Hidpp20Error, operation: HidppOperation) -> WriteError {
+    classify_hidpp_error(error, operation, BlendFeature::ID)
 }
 
 /// Reach the microphone and look its feature up for `operation`, each step

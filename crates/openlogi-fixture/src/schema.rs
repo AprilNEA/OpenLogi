@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use openlogi_core::device::{Capabilities, DeviceInventory, LightCapabilities, StandaloneDevice};
 use openlogi_core::hid::{
     BacklightState, BacklightStatus, DIRECT_DEVICE_INDEX, DeviceRoute, DisableKeysState, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, HeadphoneVolume, MicGain, MicPattern,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, HeadphoneVolume, MicBlend, MicGain, MicPattern,
     PointerSpeed, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
 };
 use serde::{Deserialize, Deserializer, Serialize, de};
@@ -230,6 +230,10 @@ pub struct ProfileDeviceSettings {
     /// unsupported so profiles recorded before it existed keep loading.
     #[serde(default = "ProfileSetting::unsupported")]
     pub mic_pattern: ProfileSetting<MicPattern>,
+    /// Microphone blend (`0x8350`) read state. Defaults to unsupported so
+    /// profiles recorded before it existed keep loading.
+    #[serde(default = "ProfileSetting::unsupported")]
+    pub mic_blend: ProfileSetting<MicBlend>,
     /// RGB keyboard-lighting write support.
     pub lighting: ProfileSupport,
     /// Standalone-light command support.
@@ -696,6 +700,7 @@ fn validate_standalone_settings(
         || settings.mic_mute.supports_feature()
         || settings.headphone_volume.supports_feature()
         || settings.mic_pattern.supports_feature()
+        || settings.mic_blend.supports_feature()
         || settings.lighting.is_supported()
     {
         return Err(FixtureError::invalid(
@@ -802,6 +807,11 @@ fn validate_hidpp_settings(
                 "polar pattern",
                 settings.mic_pattern.supports_feature(),
                 capabilities.mic_pattern,
+            ),
+            (
+                "microphone blend",
+                settings.mic_blend.supports_feature(),
+                capabilities.mic_blend,
             ),
         ];
         for (family, declared, advertised) in families {
