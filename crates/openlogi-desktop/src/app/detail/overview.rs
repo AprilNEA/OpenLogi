@@ -7,7 +7,6 @@ use gpui::{
     prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::component::{Selectable as _, h_flex};
-use openlogi_core::device::DeviceKind;
 
 use super::TabColumns;
 use crate::app::home::{device_photo, rename_action};
@@ -84,13 +83,6 @@ pub(super) fn overview_card(columns: TabColumns, cx: &App) -> Option<AnyElement>
 /// Ends with the identifier a support question asks for: the serial, or the
 /// configuration key for a device that reports none.
 fn identity_rows(record: &DeviceRecord, pal: Palette) -> impl Iterator<Item = AnyElement> + use<> {
-    // Cameras are plain UVC over the cable — no HID++ route, and their slot is
-    // a synthetic 0 that would only mislead next to real receiver slots.
-    let connection = if matches!(record.kind, DeviceKind::Camera) {
-        tr!("device.usb").to_string()
-    } else {
-        connection_summary(record)
-    };
     let model = record
         .custom_name()
         .map(|_| (kind_label(record.kind).into(), record.model_name.clone()));
@@ -106,7 +98,7 @@ fn identity_rows(record: &DeviceRecord, pal: Palette) -> impl Iterator<Item = An
     );
     let facts = [
         model,
-        Some((tr!("device.connection"), connection)),
+        Some((tr!("device.connection"), connection_summary(record))),
         battery,
         Some(identifier),
     ];
