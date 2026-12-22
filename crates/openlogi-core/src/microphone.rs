@@ -96,9 +96,31 @@ impl MicrophoneControls {
     ///
     /// [`MicrophoneError::NoSuchControl`] when the microphone lacks the
     /// control `change` is for.
-    pub fn apply(&mut self, _change: MicrophoneChange) -> Result<(), MicrophoneError> {
-        let _ = &self;
-        Err(MicrophoneError::NoSuchControl)
+    pub fn apply(&mut self, change: MicrophoneChange) -> Result<(), MicrophoneError> {
+        fn set_level(
+            stage: &mut Option<GainStage>,
+            level: MilliDecibels,
+        ) -> Result<(), MicrophoneError> {
+            let stage = stage.as_mut().ok_or(MicrophoneError::NoSuchControl)?;
+            stage.level = stage.clamp(level);
+            Ok(())
+        }
+        fn set_switch(switch: &mut Option<bool>, on: bool) -> Result<(), MicrophoneError> {
+            *switch.as_mut().ok_or(MicrophoneError::NoSuchControl)? = on;
+            Ok(())
+        }
+        match change {
+            MicrophoneChange::Gain(level) => set_level(&mut self.gain, level),
+            MicrophoneChange::Muted(on) => set_switch(&mut self.muted, on),
+            MicrophoneChange::HeadphoneVolume(level) => {
+                set_level(&mut self.headphone_volume, level)
+            }
+            MicrophoneChange::HeadphonesMuted(on) => set_switch(&mut self.headphones_muted, on),
+            MicrophoneChange::Monitoring(on) => set_switch(&mut self.monitoring, on),
+            MicrophoneChange::MonitoringLevel(level) => {
+                set_level(&mut self.monitoring_level, level)
+            }
+        }
     }
 }
 

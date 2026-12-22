@@ -6,6 +6,7 @@
 //! `config.toml`. The OS remembers a USB audio device's levels itself, and a
 //! second copy would only fight it.
 //!
+//! A choice shows at once, over the reading, until its write is answered.
 //! Writes run side by side, so their answers can arrive out of order. Each
 //! write is numbered, and only the newest write of a control is answered.
 
@@ -13,6 +14,7 @@ use std::collections::HashMap;
 use std::mem::{Discriminant, discriminant};
 
 use openlogi_core::microphone::{Microphone, MicrophoneChange, MicrophoneError};
+use tracing::debug;
 
 use super::{AppState, DeviceRecord, StateEvent, StateEvents};
 
@@ -29,8 +31,15 @@ pub(crate) struct MicrophoneSession {
     list: Vec<Microphone>,
     failure: Option<Failure>,
     /// The newest unanswered write of each control.
-    pending: HashMap<(String, Discriminant<MicrophoneChange>), u64>,
+    pending: HashMap<(String, Discriminant<MicrophoneChange>), PendingWrite>,
     next_write: u64,
+}
+
+/// A change sent to the agent and not answered yet.
+#[derive(Debug, Clone, Copy)]
+struct PendingWrite {
+    write: u64,
+    change: MicrophoneChange,
 }
 
 impl MicrophoneSession {
@@ -39,8 +48,10 @@ impl MicrophoneSession {
     fn begin_write(&mut self, id: &str, change: MicrophoneChange) -> u64 {
         let write = self.next_write;
         self.next_write += 1;
-        self.pending
-            .insert((id.to_owned(), discriminant(&change)), write);
+        self.pending.insert(
+            (id.to_owned(), discriminant(&change)),
+            PendingWrite { write, change },
+        );
         write
     }
 
@@ -48,7 +59,7 @@ impl MicrophoneSession {
     /// replaced it, so its answer no longer says anything.
     fn settle_write(&mut self, write: u64) -> bool {
         let unanswered = self.pending.len();
-        self.pending.retain(|_, pending| *pending != write);
+        self.pending.retain(|_, pending| pending.write != write);
         self.pending.len() < unanswered
     }
 }
@@ -66,13 +77,25 @@ impl AppState {
         &self.microphones.list
     }
 
-    /// The microphone behind `record`, while it is connected.
+    /// The microphone behind `record`, while it is connected: its reading,
+    /// with every choice still being written in place of the value it
+    /// replaces.
     pub(crate) fn microphone_for(&self, record: &DeviceRecord) -> Option<Microphone> {
-        self.microphones
+        let mut microphone = self
+            .microphones
             .list
             .iter()
-            .find(|microphone| microphone_record_key(&microphone.id) == record.config_key)
-            .cloned()
+            .find(|microphone| microphone_record_key(&microphone.id) == record.config_key)?
+            .clone();
+        for ((id, _), pending) in &self.microphones.pending {
+            if *id == microphone.id
+                && let Err(error) = microphone.controls.apply(pending.change)
+            {
+                // The agent refuses the write for the same reason.
+                debug!(%error, change = ?pending.change, "a microphone lost the control being written");
+            }
+        }
+        Some(microphone)
     }
 
     /// Why the last write to microphone `id` was refused, if it was.
@@ -95,28 +118,21 @@ impl AppState {
 
     /// Ask the agent to apply `change` to microphone `id`.
     pub(crate) fn change_microphone(&mut self, id: &str, change: MicrophoneChange) -> StateEvents {
-        let cleared = self
-            .microphones
-            .failure
-            .take_if(|failure| failure.id == id)
-            .is_some();
+        self.microphones.failure.take_if(|failure| failure.id == id);
         let write = self.microphones.begin_write(id, change);
         self.send_ipc(crate::services::ipc::SetMicrophone {
             id: id.to_owned(),
             change,
             write,
         });
-        if cleared {
-            StateEvent::HostMicrophonesChanged.into()
-        } else {
-            StateEvents::none()
-        }
+        StateEvent::HostMicrophonesChanged.into()
     }
 
     /// Fold in the agent's answer to the [`Self::change_microphone`] numbered
     /// `write`: what the microphone read back, or why it refused. `None` means
-    /// the agent was unreachable; the next snapshot shows the microphone as it
-    /// is. The answer to a write that a newer one replaced changes nothing.
+    /// the agent was unreachable. Either way the control shows the
+    /// microphone's reading again. The answer to a write that a newer one
+    /// replaced changes nothing.
     pub(crate) fn apply_microphone_written(
         &mut self,
         id: String,
@@ -128,21 +144,18 @@ impl AppState {
         }
         match result {
             Some(Ok(microphone)) => {
-                let Some(listed) = self
+                // One unplugged meanwhile is not listed any more.
+                if let Some(listed) = self
                     .microphones
                     .list
                     .iter_mut()
                     .find(|listed| listed.id == microphone.id)
-                else {
-                    return StateEvents::none();
-                };
-                if *listed == microphone {
-                    return StateEvents::none();
+                {
+                    *listed = microphone;
                 }
-                *listed = microphone;
             }
             Some(Err(error)) => self.microphones.failure = Some(Failure { id, error }),
-            None => return StateEvents::none(),
+            None => {}
         }
         StateEvent::HostMicrophonesChanged.into()
     }
