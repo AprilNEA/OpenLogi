@@ -1,8 +1,9 @@
-//! Microphone gain, mute, headphone volume and polar pattern: a USB
+//! Microphone gain, mute, headphone volume, blend and polar pattern: a USB
 //! microphone's input level, whether it is muted, the level of the
-//! headphones plugged into it, and the directions it picks sound up from.
+//! headphones plugged into it, how those mix the microphone with the
+//! computer's sound, and the directions it picks sound up from.
 //!
-//! The microphone stores all four itself, so nothing is persisted here. Each
+//! The microphone stores all five itself, so nothing is persisted here. Each
 //! reading is the swr-backed device query the device-read service owns, and
 //! the Audio tab shows it, as for headset sidetone.
 //!
@@ -13,26 +14,35 @@
 //! answer is the value the microphone confirms. A refusal reads the
 //! microphone again, so the control returns to the microphone's own value.
 
-use openlogi_core::hid::{DeviceRoute, HeadphoneVolume, MicGain, MicPattern, WriteError};
+use openlogi_core::hid::{DeviceRoute, HeadphoneVolume, MicBlend, MicGain, MicPattern, WriteError};
 use tracing::{debug, warn};
 
 use super::device_key::DeviceKey;
 use super::devices::DeviceRecord;
 use super::events::StateEvents;
-use super::load::{HeadphoneVolumeLoad, Load, MicGainLoad, MicMuteLoad, MicPatternLoad};
+use super::load::{
+    HeadphoneVolumeLoad, Load, MicBlendLoad, MicGainLoad, MicMuteLoad, MicPatternLoad,
+};
 use super::{AppState, StateEvent};
 
-/// The four microphone settings, each written and answered on its own.
+/// The five microphone settings, each written and answered on its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum MicSetting {
     Gain,
     Mute,
     HeadphoneVolume,
+    Blend,
     Pattern,
 }
 
 impl MicSetting {
-    const ALL: [Self; 4] = [Self::Gain, Self::Mute, Self::HeadphoneVolume, Self::Pattern];
+    const ALL: [Self; 5] = [
+        Self::Gain,
+        Self::Mute,
+        Self::HeadphoneVolume,
+        Self::Blend,
+        Self::Pattern,
+    ];
 }
 
 impl AppState {
@@ -55,6 +65,12 @@ impl AppState {
     #[must_use]
     pub fn current_headphone_volume_supported(&self) -> bool {
         self.current_record().is_some_and(has_headphone_volume)
+    }
+
+    /// Whether the active device is a microphone with HID++ `0x8350` blend.
+    #[must_use]
+    pub fn current_mic_blend_supported(&self) -> bool {
+        self.current_record().is_some_and(has_mic_blend)
     }
 
     /// Whether the active device is a microphone with HID++ `0x8330` polar
@@ -83,6 +99,13 @@ impl AppState {
     #[must_use]
     pub fn current_headphone_volume_route(&self) -> Option<&DeviceRoute> {
         self.writable(has_headphone_volume).map(|(_, route)| route)
+    }
+
+    /// The route to write the active microphone's blend on, or
+    /// `None` when it has no `0x8350` or is offline.
+    #[must_use]
+    pub fn current_mic_blend_route(&self) -> Option<&DeviceRoute> {
+        self.writable(has_mic_blend).map(|(_, route)| route)
     }
 
     /// The route to write the active microphone's polar pattern on, or
@@ -127,6 +150,15 @@ impl AppState {
                     .reads
                     .headphone_volume_load(&record.device_key())
             })
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// What is known of the active microphone's blend reading.
+    #[must_use]
+    pub fn current_mic_blend_load(&self) -> MicBlendLoad {
+        self.current_record()
+            .and_then(|record| self.pointer.reads.mic_blend_load(&record.device_key()))
             .cloned()
             .unwrap_or_default()
     }
@@ -204,6 +236,29 @@ impl AppState {
         self.send_ipc(crate::services::ipc::SetHeadphoneVolume {
             route,
             volume,
+            key,
+            write,
+        });
+        events
+    }
+
+    /// Write `blend` to the active microphone through the agent. The slider
+    /// shows `blend` at once; the microphone's confirmation arrives as
+    /// [`Self::apply_mic_blend_written`]. No-op when no device is selected,
+    /// it has no `0x8350`, or it is offline.
+    pub fn commit_mic_blend(&mut self, blend: MicBlend) -> StateEvents {
+        let events = self.for_current_device(StateEvent::MicrophoneChanged);
+        let Some((key, route)) = self
+            .writable(has_mic_blend)
+            .map(|(record, route)| (record.device_key(), route.clone()))
+        else {
+            return events;
+        };
+        self.pointer.reads.set_mic_blend_ready(&key, blend);
+        let write = self.next_mic_write(&key, MicSetting::Blend);
+        self.send_ipc(crate::services::ipc::SetMicBlend {
+            route,
+            blend,
             key,
             write,
         });
@@ -302,6 +357,28 @@ impl AppState {
         StateEvent::MicrophoneChanged(key.clone()).into()
     }
 
+    /// The microphone's answer to a [`Self::commit_mic_blend`] write,
+    /// handled as [`Self::apply_mic_gain_written`] handles a gain write.
+    pub fn apply_mic_blend_written(
+        &mut self,
+        key: &DeviceKey,
+        write: u64,
+        result: Result<MicBlend, WriteError>,
+    ) -> StateEvents {
+        if !self.take_mic_write(key, MicSetting::Blend, write) {
+            debug!(key = %key, write, "microphone blend write is no longer current, ignoring its answer");
+            return StateEvents::none();
+        }
+        match result {
+            Ok(blend) => self.pointer.reads.set_mic_blend_ready(key, blend),
+            Err(error) => {
+                warn!(%error, key = %key, "blend write did not land — re-reading the microphone");
+                self.pointer.reads.refresh_mic_blend(key);
+            }
+        }
+        StateEvent::MicrophoneChanged(key.clone()).into()
+    }
+
     /// The microphone's answer to a [`Self::commit_mic_pattern`] write,
     /// handled as [`Self::apply_mic_gain_written`] handles a gain write.
     pub fn apply_mic_pattern_written(
@@ -366,6 +443,12 @@ impl AppState {
         StateEvent::MicrophoneChanged(key.clone()).into()
     }
 
+    /// Re-run `key`'s exhausted blend read.
+    pub(crate) fn retry_mic_blend_read(&mut self, key: &DeviceKey) -> StateEvents {
+        self.pointer.reads.retry_mic_blend(key);
+        StateEvent::MicrophoneChanged(key.clone()).into()
+    }
+
     /// Re-run `key`'s exhausted polar pattern read.
     pub(crate) fn retry_mic_pattern_read(&mut self, key: &DeviceKey) -> StateEvents {
         self.pointer.reads.retry_mic_pattern(key);
@@ -412,6 +495,7 @@ impl AppState {
                 has_mic_gain(record)
                     || has_mic_mute(record)
                     || has_headphone_volume(record)
+                    || has_mic_blend(record)
                     || has_mic_pattern(record)
             })
             .map(DeviceRecord::device_key)
@@ -426,6 +510,7 @@ impl AppState {
             MicSetting::HeadphoneVolume => {
                 reads.headphone_volume_load(key).is_some_and(Load::is_ready)
             }
+            MicSetting::Blend => reads.mic_blend_load(key).is_some_and(Load::is_ready),
             MicSetting::Pattern => reads.mic_pattern_load(key).is_some_and(Load::is_ready),
         }
     }
@@ -447,6 +532,7 @@ impl AppState {
                 MicSetting::Gain => reads.refresh_mic_gain(key),
                 MicSetting::Mute => reads.refresh_mic_mute(key),
                 MicSetting::HeadphoneVolume => reads.refresh_headphone_volume(key),
+                MicSetting::Blend => reads.refresh_mic_blend(key),
                 MicSetting::Pattern => reads.refresh_mic_pattern(key),
             }
         }
@@ -456,13 +542,14 @@ impl AppState {
         let Some(record) = self.current_record() else {
             return;
         };
-        let (gain, mute, volume, pattern) = (
+        let (gain, mute, volume, blend, pattern) = (
             has_mic_gain(record),
             has_mic_mute(record),
             has_headphone_volume(record),
+            has_mic_blend(record),
             has_mic_pattern(record),
         );
-        if !(gain || mute || volume || pattern) {
+        if !(gain || mute || volume || blend || pattern) {
             return;
         }
         let Some(route) = record.route.clone() else {
@@ -482,6 +569,10 @@ impl AppState {
         if volume {
             debug!(key = %key, "reading the microphone's headphone volume");
             reads.ensure_headphone_volume(key.clone(), route.clone(), commands.clone(), cx);
+        }
+        if blend {
+            debug!(key = %key, "reading the microphone's blend");
+            reads.ensure_mic_blend(key.clone(), route.clone(), commands.clone(), cx);
         }
         if pattern {
             debug!(key = %key, "reading the microphone's polar pattern");
@@ -506,6 +597,12 @@ fn has_headphone_volume(record: &DeviceRecord) -> bool {
     record
         .capabilities
         .is_some_and(|capabilities| capabilities.headphone_volume)
+}
+
+fn has_mic_blend(record: &DeviceRecord) -> bool {
+    record
+        .capabilities
+        .is_some_and(|capabilities| capabilities.mic_blend)
 }
 
 fn has_mic_pattern(record: &DeviceRecord) -> bool {

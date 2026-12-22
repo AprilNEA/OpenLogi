@@ -1,6 +1,6 @@
 //! SWR-backed device-setting reads (DPI, SmartShift, Fn lock, report rate,
-//! pointer speed, sidetone, microphone gain, mute, headphone volume and polar
-//! pattern, press force, backlight, Easy-Switch hosts) keyed by device
+//! pointer speed, sidetone, microphone gain, mute, headphone volume, blend and
+//! polar pattern, press force, backlight, Easy-Switch hosts) keyed by device
 //! identity.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,7 +10,7 @@ use std::time::Duration;
 use gpui::{Context, Subscription};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, HeadphoneVolume, MicGain, MicPattern, OnboardState, PointerSpeed,
+    ForceSensingInfo, HeadphoneVolume, MicBlend, MicGain, MicPattern, OnboardState, PointerSpeed,
     ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use swr_core::{
@@ -22,13 +22,14 @@ use tokio::sync::mpsc;
 
 use super::ipc::{
     Command, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
-    ReadHeadphoneVolume, ReadMicGain, ReadMicMute, ReadMicPattern, ReadOnboard, ReadPointerSpeed,
-    ReadReportRate, ReadSidetone, ReadSmartShift,
+    ReadHeadphoneVolume, ReadMicBlend, ReadMicGain, ReadMicMute, ReadMicPattern, ReadOnboard,
+    ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
 };
 use crate::state::{
     AppState, BacklightLoad, DeviceKey, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
-    HeadphoneVolumeLoad, HostRenameRefusal, Load, MicGainLoad, MicMuteLoad, MicPatternLoad,
-    OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad, StateEvent,
+    HeadphoneVolumeLoad, HostRenameRefusal, Load, MicBlendLoad, MicGainLoad, MicMuteLoad,
+    MicPatternLoad, OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
+    StateEvent,
 };
 
 const ROOT: &str = "device-read";
@@ -41,6 +42,7 @@ const SIDETONE: &str = "sidetone";
 const MIC_GAIN: &str = "mic-gain";
 const MIC_MUTE: &str = "mic-mute";
 const HEADPHONE_VOLUME: &str = "headphone-volume";
+const MIC_BLEND: &str = "mic-blend";
 const MIC_PATTERN: &str = "mic-pattern";
 const FORCE_SENSING: &str = "force-sensing";
 const BACKLIGHT: &str = "backlight";
@@ -86,6 +88,7 @@ pub(crate) struct DeviceReads {
     mic_gain: BTreeMap<DeviceKey, DeviceRead<MicGain>>,
     mic_mute: BTreeMap<DeviceKey, DeviceRead<bool>>,
     headphone_volume: BTreeMap<DeviceKey, DeviceRead<HeadphoneVolume>>,
+    mic_blend: BTreeMap<DeviceKey, DeviceRead<MicBlend>>,
     mic_pattern: BTreeMap<DeviceKey, DeviceRead<MicPattern>>,
     force_sensing: BTreeMap<DeviceKey, DeviceRead<ForceSensingInfo>>,
     backlight: BTreeMap<DeviceKey, DeviceRead<BacklightState>>,
@@ -1173,6 +1176,111 @@ impl DeviceReads {
         self.headphone_volume.get(key).map(|read| &read.load)
     }
 
+    /// Start the blend query unless the same microphone route is
+    /// already subscribed. A write answers through
+    /// [`Self::set_mic_blend_ready`], or
+    /// [`Self::refresh_mic_blend`] when the microphone refused it.
+    pub(crate) fn ensure_mic_blend(
+        &mut self,
+        key: DeviceKey,
+        route: DeviceRoute,
+        commands: mpsc::UnboundedSender<Command>,
+        cx: &mut Context<AppState>,
+    ) {
+        if self
+            .mic_blend
+            .get(&key)
+            .is_some_and(|read| read.route == route)
+        {
+            return;
+        }
+        self.remove_mic_blend(&key);
+        let Some((client, runtime)) = self.cache() else {
+            return;
+        };
+        let flight = self.take_flight();
+        let fetch_route = route.clone();
+        let fetcher = Retry::new(
+            runtime,
+            move |_| {
+                let commands = commands.clone();
+                let route = fetch_route.clone();
+                read_ipc(move |reply| ReadMicBlend { route, reply }.into(), commands)
+            },
+            READ_RETRY_POLICY,
+        )
+        .retry_if(|error| !unsupported_error_is_permanent(error));
+        let handle = client.subscribe(
+            query_key(MIC_BLEND, &key),
+            fetcher,
+            QueryOptions::immutable(),
+        );
+        read_through(&client, MIC_BLEND, &key, &handle);
+        let query = Query::new(&client, handle, cx);
+        let load = project_load(query.read(cx), unsupported_error_is_permanent);
+        let observed_key = key.clone();
+        let observer = cx.observe(query.state(), move |state, query_state, cx| {
+            let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
+            if state
+                .device_reads_mut()
+                .update_mic_blend(&observed_key, flight, load)
+            {
+                cx.emit(StateEvent::MicrophoneChanged(observed_key.clone()));
+            }
+        });
+        self.mic_blend.insert(
+            key,
+            DeviceRead {
+                route,
+                flight,
+                load,
+                query,
+                _observer: observer,
+            },
+        );
+    }
+
+    /// Show `blend` as `key`'s blend reading now, as
+    /// [`Self::set_mic_gain_ready`] shows a gain.
+    pub(crate) fn set_mic_blend_ready(&mut self, key: &DeviceKey, blend: MicBlend) {
+        let value = Arc::new(blend);
+        if let Some(client) = &self.client {
+            client.set::<_, Cached<MicBlend>, WriteError>(
+                query_key(MIC_BLEND, key),
+                Some(value.clone()),
+            );
+        }
+        if let Some(read) = self.mic_blend.get_mut(key) {
+            read.load = Load::Ready(value);
+        }
+    }
+
+    /// Re-read `key`'s blend from the microphone, keeping the last
+    /// value on screen while it answers, as [`Self::refresh_mic_gain`] does.
+    pub(crate) fn refresh_mic_blend(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.mic_blend.get_mut(key) {
+            read.query.revalidate();
+        }
+    }
+
+    /// Retry an exhausted blend query.
+    pub(crate) fn retry_mic_blend(&mut self, key: &DeviceKey) {
+        let Some(read) = self.mic_blend.get_mut(key) else {
+            return;
+        };
+        if !matches!(read.load, Load::Ready(_)) {
+            read.load = Load::Loading;
+        }
+        read.query.revalidate();
+    }
+
+    /// `key`'s blend load, or `None` while nothing has subscribed
+    /// to it.
+    #[must_use]
+    pub(crate) fn mic_blend_load(&self, key: &DeviceKey) -> Option<&MicBlendLoad> {
+        self.mic_blend.get(key).map(|read| &read.load)
+    }
+
     /// Start the polar pattern query unless the same microphone route is
     /// already subscribed. A write answers through
     /// [`Self::set_mic_pattern_ready`], or [`Self::refresh_mic_pattern`] when
@@ -1775,6 +1883,7 @@ impl DeviceReads {
         self.refresh_mic_gain(key);
         self.refresh_mic_mute(key);
         self.refresh_headphone_volume(key);
+        self.refresh_mic_blend(key);
         self.refresh_mic_pattern(key);
         if let Some(read) = self.report_rate.get_mut(key) {
             read.query.revalidate();
@@ -1888,6 +1997,7 @@ impl DeviceReads {
         self.remove_mic_gain(key);
         self.remove_mic_mute(key);
         self.remove_headphone_volume(key);
+        self.remove_mic_blend(key);
         self.remove_mic_pattern(key);
         self.remove_force_sensing(key);
         self.remove_backlight(key);
@@ -1965,6 +2075,13 @@ impl DeviceReads {
         }
     }
 
+    fn remove_mic_blend(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.mic_blend.remove(key) {
+            drop(read);
+            self.clear::<MicBlend>(MIC_BLEND, key);
+        }
+    }
+
     fn remove_mic_pattern(&mut self, key: &DeviceKey) {
         if let Some(read) = self.mic_pattern.remove(key) {
             drop(read);
@@ -2008,6 +2125,7 @@ impl DeviceReads {
             .chain(self.mic_gain.keys())
             .chain(self.mic_mute.keys())
             .chain(self.headphone_volume.keys())
+            .chain(self.mic_blend.keys())
             .chain(self.mic_pattern.keys())
             .chain(self.force_sensing.keys())
             .chain(self.backlight.keys())
@@ -2148,6 +2266,21 @@ impl DeviceReads {
     ) -> bool {
         let Some(read) = self
             .headphone_volume
+            .get_mut(key)
+            .filter(|read| read.flight == flight)
+        else {
+            return false;
+        };
+        if read.load == load {
+            return false;
+        }
+        read.load = load;
+        true
+    }
+
+    fn update_mic_blend(&mut self, key: &DeviceKey, flight: u64, load: MicBlendLoad) -> bool {
+        let Some(read) = self
+            .mic_blend
             .get_mut(key)
             .filter(|read| read.flight == flight)
         else {

@@ -449,6 +449,13 @@ impl Runtime {
                     });
                 });
             }
+            ipc::GuiUpdate::MicBlendWritten { key, write, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_mic_blend_written(&key, write, result)
+                    });
+                });
+            }
             ipc::GuiUpdate::MicPatternWritten { key, write, result } => {
                 cx.update(|cx| {
                     AppState::apply(cx, |state| {

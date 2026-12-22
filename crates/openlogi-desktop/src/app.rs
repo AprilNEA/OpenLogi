@@ -200,6 +200,7 @@ impl DetailTab {
             || caps.mic_gain
             || caps.mic_mute
             || caps.headphone_volume
+            || caps.mic_blend
             || caps.mic_pattern
             || matches!(record.kind, DeviceKind::Microphone)
         {

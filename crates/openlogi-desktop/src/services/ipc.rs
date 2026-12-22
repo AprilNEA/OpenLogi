@@ -45,7 +45,7 @@ use std::time::{Duration, Instant};
 
 use openlogi_core::hid::{
     BacklightState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, HeadphoneVolume, LightCommand, MicGain, MicPattern, PointerSpeed,
+    ForceSensingInfo, HeadphoneVolume, LightCommand, MicBlend, MicGain, MicPattern, PointerSpeed,
     ReportRateInfo, SidetoneLevel, WriteError,
 };
 use openlogi_core::microphone::{Microphone, MicrophoneError};
@@ -75,13 +75,13 @@ pub use request::PollEventMonitor;
 pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig, PairDevice,
     PairFlowPeer, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock,
-    ReadForceSensing, ReadHeadphoneVolume, ReadMicGain, ReadMicMute, ReadMicPattern, ReadOnboard,
-    ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift, ReloadConfig,
+    ReadForceSensing, ReadHeadphoneVolume, ReadMicBlend, ReadMicGain, ReadMicMute, ReadMicPattern,
+    ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift, ReloadConfig,
     RenameEasySwitchHost, RequestAccessibilityPrompt, RetryConnection, SetBacklight,
     SetDisableKeys, SetDpi, SetFnLock, SetForceSensing, SetHeadphoneVolume, SetLight,
-    SetLightManualPower, SetLighting, SetMicGain, SetMicMute, SetMicPattern, SetMicrophone,
-    SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing, StartPairing,
-    StopFlowPairing, UnpairDevice,
+    SetLightManualPower, SetLighting, SetMicBlend, SetMicGain, SetMicMute, SetMicPattern,
+    SetMicrophone, SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing,
+    StartPairing, StopFlowPairing, UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -240,6 +240,16 @@ pub enum GuiUpdate {
         write: u64,
         /// The confirmed volume, or why the write did not land.
         result: Result<HeadphoneVolume, WriteError>,
+    },
+    /// What a microphone confirms after a blend write the GUI asked for: the
+    /// blend it took, or the typed refusal. Answers [`SetMicBlend`].
+    MicBlendWritten {
+        /// The microphone that was written.
+        key: DeviceKey,
+        /// Which write this answers: [`SetMicBlend::write`].
+        write: u64,
+        /// The confirmed blend, or why the write did not land.
+        result: Result<MicBlend, WriteError>,
     },
     /// What a microphone confirms after a polar pattern write the GUI asked
     /// for: the pattern it took, or the typed refusal. Answers

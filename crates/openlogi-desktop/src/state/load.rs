@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use openlogi_core::hid::{
     BacklightState, DisableKeysState, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo,
-    HeadphoneVolume, MicGain, MicPattern, OnboardState, PointerSpeed, ReportRateInfo,
+    HeadphoneVolume, MicBlend, MicGain, MicPattern, OnboardState, PointerSpeed, ReportRateInfo,
     SidetoneLevel, SmartShiftStatus,
 };
 
@@ -71,6 +71,9 @@ pub type MicMuteLoad = Load<Arc<bool>>;
 /// Per-microphone headphone volume (`0x8360`) load state. See [`Load`]. The
 /// microphone stores the volume itself, so the read is the only record.
 pub type HeadphoneVolumeLoad = Load<Arc<HeadphoneVolume>>;
+/// Per-microphone blend (`0x8350`) load state. See [`Load`]. The microphone
+/// stores the blend itself, so the read is the only record.
+pub type MicBlendLoad = Load<Arc<MicBlend>>;
 /// Per-microphone polar pattern (`0x8330`) load state. See [`Load`]. The
 /// microphone stores the pattern itself, so the read is the only record.
 pub type MicPatternLoad = Load<Arc<MicPattern>>;

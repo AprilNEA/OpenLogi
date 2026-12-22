@@ -20,8 +20,8 @@ use std::pin::Pin;
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, HeadphoneVolume, LightCommand, MicGain,
-    MicPattern, OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, HeadphoneVolume, LightCommand, MicBlend,
+    MicGain, MicPattern, OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
     SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_core::microphone::{Microphone, MicrophoneChange, MicrophoneError};
@@ -449,6 +449,36 @@ impl Request for SetHeadphoneVolume {
 
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::HeadphoneVolumeWritten {
+            key: self.key,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Write a microphone's blend now, answered as
+/// [`GuiUpdate::MicBlendWritten`] with the blend the microphone
+/// confirms.
+pub struct SetMicBlend {
+    pub route: DeviceRoute,
+    pub blend: MicBlend,
+    pub key: DeviceKey,
+    /// Which write this is, echoed in the answer so an older answer can be
+    /// told from the newest.
+    pub write: u64,
+}
+
+impl Request for SetMicBlend {
+    type Answer = Result<MicBlend, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mic_blend(context::current(), self.route.clone(), self.blend)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::MicBlendWritten {
             key: self.key,
             write: self.write,
             result: or_unavailable(outcome),
@@ -898,6 +928,26 @@ impl Request for ReadHeadphoneVolume {
     async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
         client
             .read_headphone_volume(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Read a microphone's blend; the answer goes back over `reply`.
+pub struct ReadMicBlend {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<MicBlend, WriteError>>,
+}
+
+impl Request for ReadMicBlend {
+    type Answer = Result<MicBlend, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_mic_blend(context::current(), self.route.clone())
             .await
     }
 
@@ -1503,6 +1553,7 @@ commands! {
     SetMicGain,
     SetMicMute,
     SetHeadphoneVolume,
+    SetMicBlend,
     SetMicPattern,
     SetForceSensing,
     SetBacklight,
@@ -1516,6 +1567,7 @@ commands! {
     ReadMicGain,
     ReadMicMute,
     ReadHeadphoneVolume,
+    ReadMicBlend,
     ReadMicPattern,
     ReadForceSensing,
     ReadBacklight,
