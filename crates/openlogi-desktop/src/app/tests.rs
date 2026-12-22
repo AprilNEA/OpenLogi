@@ -1673,6 +1673,7 @@ fn a_microphone_opens_on_the_audio_tab() {
         mic_mute: true,
         headphone_volume: true,
         mic_pattern: true,
+        mic_blend: false,
         ..Capabilities::default()
     };
     let one_each = [
@@ -1690,6 +1691,7 @@ fn a_microphone_opens_on_the_audio_tab() {
         },
         Capabilities {
             mic_pattern: true,
+            mic_blend: false,
             ..Capabilities::default()
         },
     ];

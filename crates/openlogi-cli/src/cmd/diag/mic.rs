@@ -1,11 +1,12 @@
 //! `openlogi diag mic` — read or set a USB microphone's HID++ `0x8370` gain
-//! and mute, `0x8360` headphone volume and `0x8330` polar pattern.
+//! and mute, `0x8360` headphone volume, `0x8350` blend and `0x8330` polar
+//! pattern.
 
 use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Args, Command, FromArgMatches, Id, ValueEnum};
 use openlogi_core::hid::WriteError;
 use openlogi_core::single_instance::{self, Role};
-use openlogi_hid::{HeadphoneVolume, MicGain, MicPattern};
+use openlogi_hid::{HeadphoneVolume, MicBlend, MicGain, MicPattern};
 use openlogi_ipc::client::ConnectError;
 
 use crate::cmd::diag::select_device;
@@ -20,6 +21,11 @@ pub struct MicArgs {
     /// Headphone volume to write, in percent (0 to 100).
     #[arg(long, value_parser = clap::value_parser!(u8).range(0..=100))]
     pub volume: Option<u8>,
+
+    /// What the microphone's headphone output plays, from 0 (only the
+    /// microphone) to 100 (only the computer).
+    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=100))]
+    pub blend: Option<u8>,
 
     /// Polar pattern to select.
     #[arg(long, value_enum)]
@@ -151,6 +157,10 @@ pub async fn run(args: MicArgs) -> Result<()> {
         Some(volume) => println!("  current headphone volume: {volume}%"),
         None => println!("  headphone volume: not supported"),
     }
+    match optional(openlogi_hid::get_mic_blend(&route).await).context("read microphone blend")? {
+        Some(blend) => println!("  current blend: {blend}% computer"),
+        None => println!("  blend: not supported"),
+    }
     match optional(openlogi_hid::get_mic_pattern(&route).await).context("read polar pattern")? {
         Some(pattern) => println!("  current pattern: {pattern:?}"),
         None => println!("  pattern: not supported"),
@@ -178,6 +188,19 @@ pub async fn run(args: MicArgs) -> Result<()> {
             );
         }
         println!("✓ headphone volume set to {applied}%");
+    }
+
+    if let Some(raw) = args.blend {
+        let requested = MicBlend::try_new(raw).context("microphone blend")?;
+        let applied = openlogi_hid::set_mic_blend(&route, requested)
+            .await
+            .context("set microphone blend")?;
+        if applied != requested {
+            bail!(
+                "blend write not applied: requested {requested}%, microphone confirms {applied}%"
+            );
+        }
+        println!("✓ blend set to {applied}% computer");
     }
 
     if let Some(arg) = args.pattern {

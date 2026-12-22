@@ -41,6 +41,7 @@ enum ReadFamily {
     MicMute,
     HeadphoneVolume,
     MicPattern,
+    MicBlend,
 }
 
 #[derive(Clone)]
@@ -188,6 +189,12 @@ fn test_client(agent: TestAgent) -> AgentClient {
                 AgentRequest::ReadMicPattern { route } => AgentResponse::ReadMicPattern(
                     agent.read(ReadFamily::MicPattern, &route, |s| &s.mic_pattern, 0x8330),
                 ),
+                AgentRequest::ReadMicBlend { route } => AgentResponse::ReadMicBlend(agent.read(
+                    ReadFamily::MicBlend,
+                    &route,
+                    |s| &s.mic_blend,
+                    0x8350,
+                )),
                 other => panic!("profile capture must only snapshot and read settings: {other:?}"),
             };
             Box::pin(async move { Ok(response) })

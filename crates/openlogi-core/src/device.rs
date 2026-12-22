@@ -257,6 +257,12 @@ pub struct Capabilities {
     /// IPC and the persisted identity.
     #[serde(default)]
     pub mic_pattern: bool,
+    /// What a microphone's headphone output plays, from only the microphone
+    /// to only the computer, can be read and changed — HID++ `0x8350 Blend`.
+    /// Appended after `mic_pattern`: crosses the IPC and the persisted
+    /// identity.
+    #[serde(default)]
+    pub mic_blend: bool,
 }
 
 impl Capabilities {
@@ -320,6 +326,7 @@ impl Capabilities {
             mic_mute: ids.contains(&0x8370),
             headphone_volume: ids.contains(&0x8360),
             mic_pattern: ids.contains(&0x8330),
+            mic_blend: ids.contains(&0x8350),
         }
     }
 

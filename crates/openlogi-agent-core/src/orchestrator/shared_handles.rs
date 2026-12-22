@@ -9,7 +9,7 @@ use openlogi_core::hid::HostSlot;
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, DpiTarget, EasySwitchHosts,
-    FnLockState, ForceSensingInfo, HeadphoneVolume, HidppOperation, MicGain, MicPattern,
+    FnLockState, ForceSensingInfo, HeadphoneVolume, HidppOperation, MicBlend, MicGain, MicPattern,
     PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use tracing::warn;
@@ -107,6 +107,7 @@ pub(super) struct WriteOrders {
     mic_mute: WriteOrder,
     headphone_volume: WriteOrder,
     mic_pattern: WriteOrder,
+    mic_blend: WriteOrder,
     backlight: WriteOrder,
     host_name: WriteOrder,
     pub(super) host_switch: WriteOrder,
@@ -294,6 +295,15 @@ impl SharedHandles {
         self.device(route)
             .run(HidppOperation::ReadMicPattern, |c| async move {
                 openlogi_hid::get_mic_pattern_on(&c).await
+            })
+            .await
+    }
+
+    /// Read what the headphone output of the microphone at `route` plays.
+    pub async fn read_mic_blend(&self, route: &DeviceRoute) -> Result<MicBlend, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadMicBlend, |c| async move {
+                openlogi_hid::get_mic_blend_on(&c).await
             })
             .await
     }
@@ -492,6 +502,22 @@ impl SharedHandles {
         self.device(route)
             .run_unless_superseded(HidppOperation::WriteMicPattern, &ticket, |c| async move {
                 openlogi_hid::set_mic_pattern_on(&c, pattern).await
+            })
+            .await
+    }
+
+    /// Write what the headphone output of the microphone at `route` plays and
+    /// return the blend it confirms. A newer blend write supersedes it as in
+    /// [`Self::set_mic_gain`].
+    pub async fn set_mic_blend(
+        &self,
+        route: &DeviceRoute,
+        blend: MicBlend,
+    ) -> Result<MicBlend, WriteError> {
+        let ticket = self.write_orders.mic_blend.request(route);
+        self.device(route)
+            .run_unless_superseded(HidppOperation::WriteMicBlend, &ticket, |c| async move {
+                openlogi_hid::set_mic_blend_on(&c, blend).await
             })
             .await
     }
