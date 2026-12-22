@@ -4,10 +4,10 @@
 //!
 //! No public spec covers these features. The layouts here were worked out on
 //! the wire from Yeti X microphones that identify as `046d:0aaf`. One of them
-//! reports `0x8330`, `0x8360` and `0x8370` at version 0. Each was matched to a control by moving that control on the
-//! mic and watching which value changed. A Yeti X that identifies as
-//! `046d:0ad1` answers the four reads in the same layouts; no write was tried
-//! on it.
+//! reports `0x8330`, `0x8360` and `0x8370` at version 0. Each was matched to
+//! a control by moving that control on the mic and watching which value
+//! changed. A Yeti X that identifies as `046d:0ad1` answers the four reads in
+//! the same layouts; no write was tried on it.
 //!
 //! `0x8360` and `0x8370` share a field layout:
 //!
@@ -39,8 +39,8 @@ use crate::{feature::FeatureEndpoint, protocol::v20::Hidpp20Error};
 /// `InvalidArgument`.
 pub const MAX_HEADPHONE_VOLUME: u8 = 100;
 
-/// The highest blend. The Yeti X accepts a write of 100, and its knob stops
-/// at 97.
+/// The highest blend, where only the computer plays. The knob of one Yeti X
+/// stops at 97.
 pub const MAX_BLEND: u8 = 100;
 
 /// The highest microphone gain. The Yeti X's knob stops at 100.
