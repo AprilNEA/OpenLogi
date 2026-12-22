@@ -399,8 +399,8 @@ user. Uninstall that copy before switching to the all-users package.
 This grants administrator rights to the background agent, which reads your
 configuration and handles requests from your account. Only use trusted
 configurations. Shell-command shortcuts are disabled while elevated.
-The desktop runs with ordinary permissions. If Windows cannot supply a
-limited token, open the desktop from Start instead of the tray. If the
+The desktop runs with ordinary permissions. If the ordinary Windows Explorer
+session is unavailable, open the desktop from Start instead of the tray. If the
 scheduled task fails to start, the agent tries ordinary startup and logs the
 failure. The setting belongs to the Windows account and is not in the TOML file.
 
