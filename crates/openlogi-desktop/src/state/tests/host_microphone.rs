@@ -312,6 +312,27 @@ fn writes_of_different_controls_do_not_supersede_each_other() {
     assert_eq!(state.microphones(), &[yeti(true)]);
 }
 
+/// An answer describes the whole microphone as it was at that write, so a
+/// late one must not take back what a newer write of another control settled.
+#[test]
+fn a_late_answer_keeps_a_newer_write_of_another_control() {
+    let (mut state, mut rx) = microphone_state();
+    let _ = state.apply_agent_snapshot(&snapshot(vec![yeti(false)]), &AssetResolver::new(), &[]);
+    let gain = change(
+        &mut state,
+        &mut rx,
+        MicrophoneChange::Gain(MilliDecibels::new(3_000)),
+    );
+    let mute = change(&mut state, &mut rx, MicrophoneChange::Muted(true));
+    let mut latest = yeti_with_gain(3_000);
+    latest.controls.muted = Some(true);
+
+    let _ = state.apply_microphone_written("yeti-1".into(), mute, Some(Ok(latest.clone())));
+    let _ = state.apply_microphone_written("yeti-1".into(), gain, Some(Ok(yeti_with_gain(3_000))));
+
+    assert_eq!(state.microphones(), &[latest]);
+}
+
 #[test]
 fn a_change_goes_to_the_agent() {
     let (mut state, mut rx) = microphone_state();
