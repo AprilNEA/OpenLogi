@@ -149,7 +149,7 @@ fn a_volume_release_writes_the_microphone_and_saves_nothing() {
         }),
     ] = commands.as_slice()
     else {
-        panic!("expected one volume write and no config reload: the microphone keeps the volume");
+        panic!("expected one volume write and no config reload");
     };
     assert_eq!(*written_route, route);
     assert_eq!(*written, volume(40));
@@ -177,7 +177,7 @@ fn a_pattern_pick_writes_the_microphone_and_saves_nothing() {
         }),
     ] = commands.as_slice()
     else {
-        panic!("expected one pattern write and no config reload: the microphone keeps it");
+        panic!("expected one pattern write and no config reload");
     };
     assert_eq!(*written_route, route);
     assert_eq!(*pattern, MicPattern::Omnidirectional);
@@ -305,8 +305,8 @@ fn volume_and_pattern_land_and_a_refusal_reads_them_again(cx: &mut gpui::TestApp
     );
 }
 
-/// The microphone's knobs work while it is unplugged from this host too, so
-/// a reconnect reads its volume and pattern again.
+/// A microphone can come back with other settings than it left with, so a
+/// reconnect reads its volume and pattern again.
 #[gpui::test]
 fn a_reconnect_reads_volume_and_pattern_again(cx: &mut gpui::TestAppContext) {
     let (state, mut receiver) = output_state(true, true);
@@ -440,7 +440,7 @@ fn a_gain_release_writes_the_microphone_and_saves_nothing() {
         }),
     ] = commands.as_slice()
     else {
-        panic!("expected one gain write and no config reload: the microphone keeps the gain");
+        panic!("expected one gain write and no config reload");
     };
     assert_eq!(*written_route, route);
     assert_eq!(*written, gain(60));
@@ -468,7 +468,7 @@ fn a_mute_flip_writes_the_microphone_and_saves_nothing() {
         }),
     ] = commands.as_slice()
     else {
-        panic!("expected one mute write and no config reload: the microphone keeps it");
+        panic!("expected one mute write and no config reload");
     };
     assert_eq!(*written_route, route);
     assert!(*mute);
@@ -863,7 +863,7 @@ fn a_blend_release_writes_the_microphone_and_saves_nothing() {
     assert_eq!(events, [StateEvent::MicrophoneChanged(key.clone())]);
     let commands = drain(&mut receiver);
     let [Command::SetMicBlend(write)] = commands.as_slice() else {
-        panic!("expected one blend write and no config reload: the microphone keeps the blend");
+        panic!("expected one blend write and no config reload");
     };
     assert_eq!(
         (&write.route, write.blend, &write.key),

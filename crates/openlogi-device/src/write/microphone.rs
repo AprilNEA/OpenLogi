@@ -3,8 +3,8 @@
 //! and the `0x8330` polar pattern.
 //!
 //! The layouts were worked out on a Yeti X, not read from a spec; see
-//! `hidpp::feature::microphone`. The mic keeps every one of these settings
-//! itself, so nothing here is saved or written again on reconnect.
+//! `hidpp::feature::microphone`. None of these settings is saved, or written
+//! again on reconnect.
 
 #[cfg(test)]
 mod tests;

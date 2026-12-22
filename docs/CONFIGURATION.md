@@ -44,11 +44,11 @@ and are not saved. The sidetone submenu offers fixed steps; a level the app set
 between them, such as 40%, shows checked in its place but greyed out, because
 choosing the level the headset already holds would change nothing.
 
-The Audio tab's microphone controls are never saved here. A Yeti X (gain, mute,
-polar pattern, headphone volume and headphone blend) keeps its settings itself.
-A Blue Yeti (gain, mute, headphone volume and mute, and mic monitoring) is
-driven through macOS, so a change also shows in the system's sound settings.
-A Yeti X's own knobs and buttons change its settings without telling the
+The Audio tab's microphone controls are never saved here, and OpenLogi does not
+set them again when a microphone reconnects. A Yeti X has gain, mute, polar
+pattern, headphone volume and headphone blend. A Blue Yeti has gain, mute,
+headphone volume and mute, and mic monitoring; it is driven through macOS, so a
+change also shows in the system's sound settings. A Yeti X's own knobs and buttons change its settings without telling the
 computer, so the open tab reads them again every two seconds while its window
 is active.
 

@@ -4,8 +4,8 @@
 //! headphone volume, mic monitoring — are UAC feature-unit controls, and the
 //! host's class driver already owns them: CoreAudio on macOS publishes each
 //! one as a device property. Going through that stack instead of sending
-//! control requests to the device keeps the system volume UI, other apps, and
-//! the OS's own per-device level memory in step with what OpenLogi sets.
+//! control requests to the device keeps the system volume UI and other apps in
+//! step with what OpenLogi sets.
 //!
 //! [`microphones`] finds the recognized microphones and reads every control;
 //! [`apply`] changes one control and reads the microphone back. Both block on

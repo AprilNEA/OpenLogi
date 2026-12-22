@@ -1315,23 +1315,22 @@ pub trait Agent {
     /// `0x8370`).
     async fn read_mic_gain(route: DeviceRoute) -> Result<MicGain, WriteError>;
     /// Write the input gain of the microphone on `route` now and answer with
-    /// the gain the microphone confirms. The microphone keeps it, so nothing
-    /// is saved to the config.
+    /// the gain the microphone confirms. Nothing is saved to the config.
     async fn set_mic_gain(route: DeviceRoute, gain: MicGain) -> Result<MicGain, WriteError>;
     /// Read whether the microphone on `route` is muted (field 0 of HID++
     /// `0x8370`).
     async fn read_mic_mute(route: DeviceRoute) -> Result<bool, WriteError>;
     /// Mute (`true`) or unmute (`false`) the microphone on `route` now and
-    /// answer with the state the microphone confirms. The microphone keeps
-    /// it, so nothing is saved to the config.
+    /// answer with the state the microphone confirms. Nothing is saved to the
+    /// config.
     async fn set_mic_mute(route: DeviceRoute, mute: bool) -> Result<bool, WriteError>;
 
     /// Read the headphone output level of the microphone on `route` (HID++
     /// `0x8360`).
     async fn read_headphone_volume(route: DeviceRoute) -> Result<HeadphoneVolume, WriteError>;
     /// Write the headphone output level of the microphone on `route` now and
-    /// answer with the level the microphone confirms. The microphone keeps
-    /// it, so nothing is saved to the config.
+    /// answer with the level the microphone confirms. Nothing is saved to the
+    /// config.
     async fn set_headphone_volume(
         route: DeviceRoute,
         volume: HeadphoneVolume,
@@ -1339,8 +1338,8 @@ pub trait Agent {
     /// Read the polar pattern of the microphone on `route` (HID++ `0x8330`).
     async fn read_mic_pattern(route: DeviceRoute) -> Result<MicPattern, WriteError>;
     /// Select the polar pattern of the microphone on `route` now and answer
-    /// with the pattern the microphone confirms. The microphone keeps it, so
-    /// nothing is saved to the config.
+    /// with the pattern the microphone confirms. Nothing is saved to the
+    /// config.
     async fn set_mic_pattern(
         route: DeviceRoute,
         pattern: MicPattern,
@@ -1357,7 +1356,7 @@ pub trait Agent {
     /// from only the microphone to only the computer (HID++ `0x8350`).
     async fn read_mic_blend(route: DeviceRoute) -> Result<MicBlend, WriteError>;
     /// Write what the headphone output of the microphone on `route` plays now
-    /// and answer with the blend the microphone confirms. The microphone
-    /// keeps it, so nothing is saved to the config.
+    /// and answer with the blend the microphone confirms. Nothing is saved to
+    /// the config.
     async fn set_mic_blend(route: DeviceRoute, blend: MicBlend) -> Result<MicBlend, WriteError>;
 }

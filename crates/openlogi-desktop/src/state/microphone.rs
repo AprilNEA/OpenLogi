@@ -3,9 +3,9 @@
 //! headphones plugged into it, how those mix the microphone with the
 //! computer's sound, and the directions it picks sound up from.
 //!
-//! The microphone stores all five itself, so nothing is persisted here. Each
-//! reading is the swr-backed device query the device-read service owns, and
-//! the Audio tab shows it, as for headset sidetone.
+//! OpenLogi saves none of the five and does not write them again after a
+//! reconnect. Each reading is the swr-backed device query the device-read
+//! service owns, and the Audio tab shows it, as for headset sidetone.
 //!
 //! A release of a slider, a flip of the mute switch or a pick of a pattern
 //! writes the microphone. Each write is numbered per setting, and only the

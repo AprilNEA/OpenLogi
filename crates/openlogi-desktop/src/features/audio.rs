@@ -7,10 +7,10 @@
 //! headphone volume slider (`0x8360`) run from 0 % to 100 % too. Its blend
 //! slider (`0x8350`) runs from the microphone alone to the computer's sound
 //! alone. Its mute (field 0 of `0x8370`) is a switch, and its polar pattern
-//! (`0x8330`) is a segmented control. A release of a slider, a flip of the switch or a pick
-//! of a pattern goes through [`AppState`], which writes the device; the
-//! device keeps the value itself, so nothing is saved. When the device
-//! refuses the write, the control returns to the value the device reads back.
+//! (`0x8330`) is a segmented control. A release of a slider, a flip of the
+//! switch or a pick of a pattern goes through [`AppState`], which writes the
+//! device and saves nothing. When the device refuses the write, the control
+//! returns to the value the device reads back.
 
 use std::sync::Arc;
 use std::time::Duration;

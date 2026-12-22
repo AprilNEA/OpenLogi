@@ -3,8 +3,8 @@
 //!
 //! The agent re-reads every microphone about once a second and after each
 //! write, so the list here is the device's own state; nothing is kept in
-//! `config.toml`. The OS remembers a USB audio device's levels itself, and a
-//! second copy would only fight it.
+//! `config.toml`. Other apps, the system's sound settings and the microphone's
+//! own buttons change the same controls, and a saved copy would fight them.
 //!
 //! A choice shows at once, over the reading, until its write is answered.
 //! Writes run side by side, so their answers can arrive out of order. Each
