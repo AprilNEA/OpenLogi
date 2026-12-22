@@ -207,7 +207,9 @@ OPENLOGI_PROFILE=dev cargo run -p openlogi-agent --bin openlogi-agent-mock -- \
 OPENLOGI_PROFILE=dev OPENLOGI_DEV_AGENT=0 cargo run -p openlogi-desktop
 ```
 
-Each microphone opens on its Audio tab. Changes stay until the mock stops. Type a command in the mock's terminal to change the Yeti X itself, as its knobs and buttons do. The open tab follows within two seconds:
+Add `OPENLOGI_ALLOW_EXTERNAL_AGENT=1` to the second command when the installed OpenLogi is running. The app also lists the computer's own Logitech webcams.
+
+Open a microphone and select its Audio tab. Changes stay until the mock stops. Type a command in the mock's terminal to change the Yeti X itself, as its knobs and buttons do. While the app's window is active, the open tab follows within two seconds:
 
 ```text
 mic 1 gain 40        # also: volume, blend
