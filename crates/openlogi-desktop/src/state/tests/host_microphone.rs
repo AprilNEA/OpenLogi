@@ -53,6 +53,12 @@ fn snapshot(microphones: Vec<Microphone>) -> AgentSnapshot {
     }
 }
 
+fn with_inventory(inventory: InventoryHealth, microphones: Vec<Microphone>) -> AgentSnapshot {
+    let mut snapshot = snapshot(microphones);
+    snapshot.status.inventory = inventory;
+    snapshot
+}
+
 fn microphone_state() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources::in_memory(
@@ -114,6 +120,73 @@ fn an_unplugged_microphone_loses_its_controls() {
     let _ = state.apply_agent_snapshot(&snapshot(Vec::new()), &AssetResolver::new(), &[]);
 
     assert_eq!(state.microphone_for(&record), None);
+}
+
+/// The microphone watcher drops failed reads itself, so a list without the
+/// microphone means it is gone, and no later snapshot has to follow.
+#[test]
+fn an_unplugged_microphone_loses_its_card() {
+    for inventory in [InventoryHealth::Ready, InventoryHealth::Unavailable] {
+        let (mut state, _rx) = microphone_state();
+        let _ =
+            state.apply_agent_snapshot(&snapshot(vec![yeti(false)]), &AssetResolver::new(), &[]);
+
+        let changes = state.apply_agent_snapshot(
+            &with_inventory(inventory, Vec::new()),
+            &AssetResolver::new(),
+            &[],
+        );
+
+        assert_eq!(microphone_record(&state), None, "{inventory:?}");
+        assert!(changes.events.contains(&StateEvent::InventoryChanged));
+    }
+}
+
+/// The audio stack finds microphones without HID, so a HID enumeration that
+/// has not finished, or cannot, must not hide one that works.
+#[test]
+fn a_microphone_is_listed_while_the_hid_inventory_is_not_ready() {
+    for inventory in [InventoryHealth::Scanning, InventoryHealth::Unavailable] {
+        let (mut state, _rx) = microphone_state();
+
+        let changes = state.apply_agent_snapshot(
+            &with_inventory(inventory, vec![yeti(false)]),
+            &AssetResolver::new(),
+            &[],
+        );
+
+        let record = microphone_record(&state)
+            .unwrap_or_else(|| panic!("no microphone card while {inventory:?}"))
+            .clone();
+        assert_eq!(state.microphone_for(&record), Some(&yeti(false)));
+        assert!(changes.events.contains(&StateEvent::InventoryChanged));
+    }
+}
+
+/// The empty device list of an unfinished enumeration says nothing about the
+/// HID devices, however many microphone changes arrive with it.
+#[test]
+fn a_microphone_listed_without_an_inventory_keeps_the_other_devices() {
+    let (mut state, _rx) = microphone_state();
+    let mut ready = snapshot(Vec::new());
+    ready.inventory = vec![direct_inventory([1, 2, 3, 4])];
+    let _ = state.apply_agent_snapshot(&ready, &AssetResolver::new(), &[]);
+    let mouse = state.current_record().expect("mouse record").clone();
+
+    for muted in [false, true, false, true] {
+        let _ = state.apply_agent_snapshot(
+            &with_inventory(InventoryHealth::Unavailable, vec![yeti(muted)]),
+            &AssetResolver::new(),
+            &[],
+        );
+    }
+
+    assert!(microphone_record(&state).is_some());
+    assert_eq!(
+        state.current_record(),
+        Some(&mouse),
+        "the mouse stays selected, and as it was last read"
+    );
 }
 
 /// Ask for `change` and return the number of the write it sent.
