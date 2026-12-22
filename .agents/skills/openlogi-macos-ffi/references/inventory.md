@@ -23,6 +23,7 @@ rg -l '^[^/]*\bunsafe (\{|extern|impl|fn)' crates -g '*.rs' -g '!**/tests.rs' -g
 | `openlogi-agent/src/status_item.rs` | safe `objc2` wrappers over `NSStatusItem` / `NSMenu` / `NSMenuItem` |
 | `openlogi-agent/src/tray.rs` | the menu-bar semantics, `MenuTarget` + `SessionTarget` + the `NSApplicationDelegate` `AppDelegate` (`define_class!`), the Accessory `NSApplication` loop, the `NSWorkspace` session (fast-user-switch) notifications, `terminate:` routed to the graceful exit, the `NSRunningApplication` quit of a running GUI |
 | `openlogi-agent-core/src/watchers/camera.rs` | the CoreMediaIO "camera is running" property read |
+| `openlogi-audio/src/macos.rs` | the CoreAudio HAL property reads and writes behind a Blue Yeti's controls (gain, mute, headphone volume, monitoring) |
 | `openlogi-camera/src/capture_macos.rs` | `AVCaptureSession` capture + the `define_class!` frame delegate, and the Camera TCC prompt |
 | `openlogi-camera/src/macos.rs` | `AVCaptureDevice` enumeration (`objc2-av-foundation`), with `modelID` read as nullable |
 | `openlogi-camera/src/uvc_macos.rs`, `.../uvc_macos/iokit.rs` | IOKit USB / UVC control transfers; every `unsafe` in the macOS UVC backend lives in `iokit.rs` |
