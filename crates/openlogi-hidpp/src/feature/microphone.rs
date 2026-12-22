@@ -1,10 +1,13 @@
-//! Implements the polar pattern (`0x8330`), headphone volume (`0x8360`) and
-//! microphone settings (`0x8370`) features of Logitech's USB microphones.
+//! Implements the polar pattern (`0x8330`), blend (`0x8350`), headphone
+//! volume (`0x8360`) and microphone settings (`0x8370`) features of
+//! Logitech's USB microphones.
 //!
 //! No public spec covers these features. The layouts here were worked out on
-//! the wire from one Yeti X (`046d:0aaf`), which reports all three at
-//! version 0. Each was matched to a control by moving that control on the
-//! mic and watching which value changed.
+//! the wire from Yeti X microphones that identify as `046d:0aaf`. One of them
+//! reports `0x8330`, `0x8360` and `0x8370` at version 0. Each was matched to a control by moving that control on the
+//! mic and watching which value changed. A Yeti X that identifies as
+//! `046d:0ad1` answers the four reads in the same layouts; no write was tried
+//! on it.
 //!
 //! `0x8360` and `0x8370` share a field layout:
 //!
@@ -19,9 +22,10 @@
 //! field 1 too, but with mute `1` meaning unmuted and a different write
 //! layout. On the Yeti X mute `1` means muted.
 //!
-//! The Yeti X also carries `0x8350`, which follows its blend (mix) knob
-//! mode. Its replies repeat the bytes of the request, so no reader for it is
-//! known and it is not modeled.
+//! `0x8350` holds one value and has one known function, 2. Its first request
+//! byte picks the direction: `[0]` reads and answers `[0, 0, blend]`, and
+//! `[1, 0, blend]` writes and answers `[1, 0, blend, 1]`. A write that leaves
+//! the value out sets the blend to 0, so a caller never sends the `1` alone.
 
 #[cfg(test)]
 mod tests;
@@ -35,6 +39,10 @@ use crate::{feature::FeatureEndpoint, protocol::v20::Hidpp20Error};
 /// `InvalidArgument`.
 pub const MAX_HEADPHONE_VOLUME: u8 = 100;
 
+/// The highest blend. The Yeti X accepts a write of 100, and its knob stops
+/// at 97.
+pub const MAX_BLEND: u8 = 100;
+
 /// The highest microphone gain. The Yeti X's knob stops at 100.
 pub const MAX_MIC_GAIN: u8 = 100;
 
@@ -43,6 +51,12 @@ const LEVEL_KIND: u8 = 0x02;
 
 /// The `kind` byte of an on/off field, read back and written with.
 const SWITCH_KIND: u8 = 0x00;
+
+/// The leading `0x8350` byte of a read, in the request and in its answer.
+const BLEND_READ: u8 = 0;
+
+/// The leading `0x8350` byte of a write, in the request and in its answer.
+const BLEND_WRITE: u8 = 1;
 
 /// The only `0x8360` field, which holds the volume.
 const VOLUME_FIELD: u8 = 0;
@@ -93,6 +107,41 @@ impl PolarPatternFeature {
                 .await?
                 .extend_payload()[0],
         )
+    }
+}
+
+/// Implements the blend / `0x8350` feature: how much of the headphone output
+/// is the microphone itself and how much is the computer's sound.
+///
+/// 0 plays only the microphone and [`MAX_BLEND`] only the computer.
+#[derive(Clone, Feature)]
+#[creatable(id = 0x8350, version = 0)]
+pub struct BlendFeature {
+    /// The endpoint this feature talks to.
+    endpoint: FeatureEndpoint,
+}
+
+impl BlendFeature {
+    /// Retrieves the blend, in the `0..=100` range.
+    ///
+    /// A blend above 100 is an [`Hidpp20Error::UnsupportedResponse`].
+    pub async fn get_blend(&self) -> Result<u8, Hidpp20Error> {
+        self.call([BLEND_READ, 0, 0]).await
+    }
+
+    /// Sets the blend and returns the blend the device echoes.
+    pub async fn set_blend(&self, blend: u8) -> Result<u8, Hidpp20Error> {
+        self.call([BLEND_WRITE, 0, blend]).await
+    }
+
+    /// Function 2 in the direction `request` leads with. A reply that does
+    /// not echo that direction is not this call's answer.
+    async fn call(&self, request: [u8; 3]) -> Result<u8, Hidpp20Error> {
+        let payload = self.endpoint.call(2, request).await?.extend_payload();
+        if payload[..2] != request[..2] {
+            return Err(Hidpp20Error::UnsupportedResponse);
+        }
+        level(payload[2], MAX_BLEND)
     }
 }
 
