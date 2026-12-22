@@ -98,6 +98,7 @@ pub(super) fn general_page(
 
     let group = group
         .item(low_battery_notifications_item())
+        .item(mouse_power_saving_item())
         .item(lock_key_notifications_item());
 
     // Momentum scrolling's app-wide default. A mouse can set its own on its
@@ -191,6 +192,20 @@ fn low_battery_notifications_item() -> SettingItem {
         ),
     )
     .description(tr!("app.low_battery_notifications_description"))
+}
+
+/// Adjust the idle watchdog without interrupting capture.
+fn mouse_power_saving_item() -> SettingItem {
+    SettingItem::new(
+        tr!("app.mouse_power_saving"),
+        SettingField::switch(
+            |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().mouse_power_saving),
+            |enabled, cx| {
+                AppState::apply(cx, |state| state.commit_mouse_power_saving(enabled));
+            },
+        ),
+    )
+    .description(tr!("app.mouse_power_saving_description"))
 }
 
 /// The switch for the overlay's lock-key indicator.
