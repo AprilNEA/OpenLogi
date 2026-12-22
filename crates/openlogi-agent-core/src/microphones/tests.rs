@@ -1,8 +1,11 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use openlogi_core::microphone::{
     Microphone, MicrophoneChange, MicrophoneControls, MicrophoneError,
 };
+
+use tokio::sync::oneshot;
 
 use super::{MicrophoneBackend, Microphones};
 use crate::observable::ObservableState;
@@ -21,21 +24,53 @@ fn yeti(muted: bool) -> Microphone {
     }
 }
 
-/// An audio stack with one microphone, which can stop answering.
+/// An audio stack with one microphone, which can stop answering or take long
+/// over one call.
 struct FakeAudio {
     microphone: Mutex<Result<Microphone, MicrophoneError>>,
+    /// Every change, in the order it reached the microphone.
+    applied: Mutex<Vec<MicrophoneChange>>,
+    slow_call: Mutex<Option<SlowCall>>,
+}
+
+/// A call that has begun and does not finish until it is released.
+struct SlowCall {
+    begun: oneshot::Sender<()>,
+    released: mpsc::Receiver<()>,
+}
+
+impl FakeAudio {
+    /// The longest a slow call waits. A caller that rightly waits for the
+    /// call cannot release it, so then this is how long it takes.
+    const LONGEST_CALL: Duration = Duration::from_millis(300);
+
+    /// Make the next call slow. Returns when it has begun, and its release.
+    fn slow_down_next_call(&self) -> (oneshot::Receiver<()>, mpsc::Sender<()>) {
+        let (begun, has_begun) = oneshot::channel();
+        let (release, released) = mpsc::channel();
+        *self.slow_call.lock().unwrap() = Some(SlowCall { begun, released });
+        (has_begun, release)
+    }
+
+    fn take_time(&self) {
+        let slow_call = self.slow_call.lock().unwrap().take();
+        if let Some(SlowCall { begun, released }) = slow_call {
+            begun.send(()).unwrap();
+            let _ = released.recv_timeout(Self::LONGEST_CALL);
+        }
+    }
 }
 
 impl MicrophoneBackend for FakeAudio {
     fn microphones(&self) -> Result<Vec<Microphone>, MicrophoneError> {
-        self.microphone
-            .lock()
-            .unwrap()
-            .clone()
-            .map(|microphone| vec![microphone])
+        let read = self.microphone.lock().unwrap().clone();
+        self.take_time();
+        read.map(|microphone| vec![microphone])
     }
 
     fn apply(&self, _: &str, change: MicrophoneChange) -> Result<Microphone, MicrophoneError> {
+        self.take_time();
+        self.applied.lock().unwrap().push(change);
         let mut answer = self.microphone.lock().unwrap();
         let microphone = answer.as_mut().map_err(|error| *error)?;
         microphone.controls.apply(change)?;
@@ -43,6 +78,7 @@ impl MicrophoneBackend for FakeAudio {
     }
 }
 
+/// A microphone that is connected, listed and not muted.
 struct TestContext {
     audio: Arc<FakeAudio>,
     observable: Arc<ObservableState>,
@@ -52,8 +88,11 @@ struct TestContext {
 fn create_test_context() -> TestContext {
     let audio = Arc::new(FakeAudio {
         microphone: Mutex::new(Ok(yeti(false))),
+        applied: Mutex::default(),
+        slow_call: Mutex::default(),
     });
     let observable = Arc::new(ObservableState::new("test".into()));
+    observable.set_microphones(vec![yeti(false)]);
     let microphones = Microphones::over(Arc::clone(&audio) as _, Arc::clone(&observable));
     TestContext {
         audio,
@@ -65,7 +104,6 @@ fn create_test_context() -> TestContext {
 #[tokio::test]
 async fn a_write_publishes_what_the_microphone_read_back() {
     let context = create_test_context();
-    context.microphones.refresh().unwrap();
 
     let written = context
         .microphones
@@ -76,10 +114,94 @@ async fn a_write_publishes_what_the_microphone_read_back() {
     assert_eq!(context.observable.snapshot().microphones, [yeti(true)]);
 }
 
+/// Two quick choices of one control: the slower first write must not land on
+/// the microphone, or in the snapshot, after the second.
+#[tokio::test]
+async fn a_slow_write_does_not_replace_a_later_one() {
+    let context = create_test_context();
+    let (begun, release) = context.audio.slow_down_next_call();
+    let microphones = context.microphones.clone();
+    let first = tokio::spawn(async move {
+        microphones
+            .apply("yeti".into(), MicrophoneChange::Muted(true))
+            .await
+    });
+    begun.await.unwrap();
+
+    let second = context
+        .microphones
+        .apply("yeti".into(), MicrophoneChange::Muted(false))
+        .await;
+    let _ = release.send(());
+    let first = first.await.unwrap();
+
+    assert_eq!(
+        *context.audio.applied.lock().unwrap(),
+        [
+            MicrophoneChange::Muted(true),
+            MicrophoneChange::Muted(false)
+        ]
+    );
+    assert_eq!((first, second), (Ok(yeti(true)), Ok(yeti(false))));
+    assert_eq!(context.observable.snapshot().microphones, [yeti(false)]);
+}
+
+/// A client can hang up, or stop waiting, while its write is under way. The
+/// audio stack still finishes that write, so a later one waits for it.
+#[tokio::test]
+async fn an_abandoned_write_still_lands_before_a_later_one() {
+    let context = create_test_context();
+    let (begun, release) = context.audio.slow_down_next_call();
+    let microphones = context.microphones.clone();
+    let abandoned = tokio::spawn(async move {
+        microphones
+            .apply("yeti".into(), MicrophoneChange::Muted(true))
+            .await
+    });
+    begun.await.unwrap();
+    abandoned.abort();
+
+    let later = context
+        .microphones
+        .apply("yeti".into(), MicrophoneChange::Muted(false))
+        .await;
+    let _ = release.send(());
+
+    assert_eq!(
+        *context.audio.applied.lock().unwrap(),
+        [
+            MicrophoneChange::Muted(true),
+            MicrophoneChange::Muted(false)
+        ]
+    );
+    assert_eq!(later, Ok(yeti(false)));
+    assert_eq!(context.observable.snapshot().microphones, [yeti(false)]);
+}
+
+/// A poll that read the microphones before a write must not publish that
+/// older reading over the write's result.
+#[tokio::test]
+async fn a_poll_does_not_publish_a_reading_older_than_a_write() {
+    let context = create_test_context();
+    let (begun, release) = context.audio.slow_down_next_call();
+    let microphones = context.microphones.clone();
+    let poll = tokio::task::spawn_blocking(move || microphones.refresh());
+    begun.await.unwrap();
+
+    let written = context
+        .microphones
+        .apply("yeti".into(), MicrophoneChange::Muted(true))
+        .await;
+    let _ = release.send(());
+    poll.await.unwrap().unwrap();
+
+    assert_eq!(written, Ok(yeti(true)));
+    assert_eq!(context.observable.snapshot().microphones, [yeti(true)]);
+}
+
 #[test]
 fn a_failed_read_keeps_the_last_list() {
     let context = create_test_context();
-    context.microphones.refresh().unwrap();
     *context.audio.microphone.lock().unwrap() = Err(MicrophoneError::Rejected(-1));
 
     let failed = context.microphones.refresh();
