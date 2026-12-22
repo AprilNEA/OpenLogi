@@ -17,6 +17,7 @@ use tracing::warn;
 use crate::capture_plan::SharedCapturePlans;
 use crate::flow::FlowController;
 use crate::hardware::{DeviceAccess, DeviceOp, HardwareContext, WriteOrder, show_precision_led};
+use crate::microphones::Microphones;
 use crate::observable::ObservableState;
 use crate::pointer_speed::{SavedSpeed, SpeedPlace};
 use crate::receiver_access::ReceiverAccess;
@@ -83,6 +84,8 @@ pub struct SharedHandles {
     pub linked_host_switch: LinkedHostSwitch,
     /// The online lights to watch for changes made on the light itself.
     pub watched_lights: WatchedLights,
+    /// The USB microphones the host's audio stack drives.
+    pub microphones: Microphones,
     pub(super) pointer_speeds: Arc<PointerSpeeds>,
     pub(super) write_orders: WriteOrders,
     /// `None` while no watcher runs.
@@ -160,6 +163,7 @@ impl SharedHandles {
             linked_host_switch: LinkedHostSwitch::new(&host_switch_links),
             host_switch_links,
             watched_lights: publications.watched_lights.subscribe(),
+            microphones: Microphones::new(Arc::clone(observable)),
             pointer_speeds: Arc::default(),
             write_orders: WriteOrders::default(),
             inventory_refresh: Arc::default(),

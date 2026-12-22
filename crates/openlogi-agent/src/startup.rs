@@ -244,8 +244,6 @@ pub(crate) enum WatcherEvent {
     InputMonitoring(watchers::input_monitoring::InputMonitoring),
     SecureInput(openlogi_ipc::SecureInput),
     Light(watchers::light::LightEvent),
-    /// The microphones or one of their controls changed.
-    Microphones(Vec<openlogi_core::microphone::Microphone>),
     /// Emitted once; the source then leaves the merge, so a dead watcher cannot
     /// busy-wake the loop.
     Lost(Watcher),
@@ -261,7 +259,6 @@ pub(crate) enum Watcher {
     InputMonitoring,
     SecureInput,
     Light,
-    Microphone,
 }
 
 pub(crate) fn spawn_state_watchers(
@@ -339,11 +336,6 @@ pub(crate) fn spawn_state_watchers(
             ),
             Watcher::InputMonitoring,
             WatcherEvent::InputMonitoring,
-        ),
-        tagged(
-            watchers::microphone::spawn(watchers::microphone::PERIOD),
-            Watcher::Microphone,
-            WatcherEvent::Microphones,
         ),
         tagged(
             watchers::secure_input::spawn(watchers::secure_input::PERIOD),
