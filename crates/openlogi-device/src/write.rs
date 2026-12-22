@@ -92,10 +92,10 @@ pub use litra::{
     read_state as read_litra_state, watch as watch_litra,
 };
 pub use microphone::{
-    get_headphone_volume, get_headphone_volume_on, get_mic_gain, get_mic_gain_on, get_mic_mute,
-    get_mic_mute_on, get_mic_pattern, get_mic_pattern_on, set_headphone_volume,
-    set_headphone_volume_on, set_mic_gain, set_mic_gain_on, set_mic_mute, set_mic_mute_on,
-    set_mic_pattern, set_mic_pattern_on,
+    MICROPHONE_OPERATION_BUDGET, get_headphone_volume, get_headphone_volume_on, get_mic_gain,
+    get_mic_gain_on, get_mic_mute, get_mic_mute_on, get_mic_pattern, get_mic_pattern_on,
+    set_headphone_volume, set_headphone_volume_on, set_mic_gain, set_mic_gain_on, set_mic_mute,
+    set_mic_mute_on, set_mic_pattern, set_mic_pattern_on,
 };
 pub use onboard::{get_onboard, get_onboard_on};
 pub use openlogi_core::hid::{DisableKeysMask, DisableKeysState};

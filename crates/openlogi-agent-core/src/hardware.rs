@@ -2756,6 +2756,14 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn a_microphone_operation_ends_before_the_turn_that_runs_it() {
+        assert!(
+            openlogi_hid::MICROPHONE_OPERATION_BUDGET < WRITE_TIMEOUT,
+            "the turn would cut off a microphone operation that is still in its own budget"
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_lost_led_reply_gives_up_before_the_speed_write_times_out() {
         let outcome = tokio::time::timeout(WRITE_TIMEOUT, async {
