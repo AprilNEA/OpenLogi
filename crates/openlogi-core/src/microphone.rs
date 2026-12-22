@@ -89,6 +89,19 @@ pub struct MicrophoneControls {
     pub monitoring_level: Option<GainStage>,
 }
 
+impl MicrophoneControls {
+    /// Take on what `change` asks for, within the range of its control.
+    ///
+    /// # Errors
+    ///
+    /// [`MicrophoneError::NoSuchControl`] when the microphone lacks the
+    /// control `change` is for.
+    pub fn apply(&mut self, _change: MicrophoneChange) -> Result<(), MicrophoneError> {
+        let _ = &self;
+        Err(MicrophoneError::NoSuchControl)
+    }
+}
+
 /// One connected USB microphone and the state of its controls.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Microphone {
@@ -148,7 +161,83 @@ pub enum MicrophoneError {
 
 #[cfg(test)]
 mod tests {
-    use super::{GainStage, MilliDecibels};
+    use super::{GainStage, MicrophoneChange, MicrophoneControls, MicrophoneError, MilliDecibels};
+
+    #[test]
+    fn a_change_moves_only_its_own_control_and_stays_in_range() {
+        let stage = |level| {
+            Some(GainStage {
+                level: MilliDecibels::new(level),
+                min: MilliDecibels::new(-10_000),
+                max: MilliDecibels::new(10_000),
+            })
+        };
+        let controls = MicrophoneControls {
+            gain: stage(1_000),
+            muted: Some(false),
+            headphone_volume: stage(2_000),
+            headphones_muted: Some(false),
+            monitoring: Some(false),
+            monitoring_level: stage(3_000),
+        };
+        let level = MilliDecibels::new(50_000);
+        let max = stage(10_000);
+        let on = Some(true);
+        let cases = [
+            (
+                MicrophoneChange::Gain(level),
+                MicrophoneControls {
+                    gain: max,
+                    ..controls
+                },
+            ),
+            (
+                MicrophoneChange::Muted(true),
+                MicrophoneControls {
+                    muted: on,
+                    ..controls
+                },
+            ),
+            (
+                MicrophoneChange::HeadphoneVolume(level),
+                MicrophoneControls {
+                    headphone_volume: max,
+                    ..controls
+                },
+            ),
+            (
+                MicrophoneChange::HeadphonesMuted(true),
+                MicrophoneControls {
+                    headphones_muted: on,
+                    ..controls
+                },
+            ),
+            (
+                MicrophoneChange::Monitoring(true),
+                MicrophoneControls {
+                    monitoring: on,
+                    ..controls
+                },
+            ),
+            (
+                MicrophoneChange::MonitoringLevel(level),
+                MicrophoneControls {
+                    monitoring_level: max,
+                    ..controls
+                },
+            ),
+        ];
+
+        for (change, expected) in cases {
+            let mut changed = controls;
+            assert_eq!(changed.apply(change), Ok(()), "{change:?}");
+            assert_eq!(changed, expected, "{change:?}");
+
+            let mut absent = MicrophoneControls::default();
+            assert_eq!(absent.apply(change), Err(MicrophoneError::NoSuchControl));
+            assert_eq!(absent, MicrophoneControls::default());
+        }
+    }
 
     #[test]
     fn decibels_round_to_the_nearest_thousandth() {
