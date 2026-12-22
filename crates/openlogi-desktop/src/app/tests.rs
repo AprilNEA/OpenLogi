@@ -1834,6 +1834,26 @@ fn receiver_slot_is_named_only_for_receiver_routes() {
     assert_eq!(connection_summary(&direct), "Direct connection");
 }
 
+/// The asset registry gives a Yeti X the same kind as a Blue Yeti, but its
+/// settings are on HID++, so its page needs the panel that reads them there.
+#[gpui::test]
+fn a_hidpp_microphone_opens_on_its_hidpp_controls(cx: &mut gpui::TestAppContext) {
+    use crate::services::i18n::LOCALE_LOCK;
+    use crate::state::tests::direct_inventory;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let mut inventory = direct_inventory([0x0a, 0xaf, 0x00, 0x01]);
+    inventory.paired[0].kind = DeviceKind::Microphone;
+    inventory.paired[0].capabilities = Some(Capabilities {
+        mic_gain: true,
+        ..Capabilities::default()
+    });
+
+    let (_view, cx) = open_device_detail(cx, inventory, openlogi_core::config::Config::ephemeral());
+
+    assert!(cx.debug_bounds("mic-gain").is_some());
+}
+
 /// A webcam and a USB microphone have no HID++ route, yet both are connected
 /// by a cable. A mouse without a route is really out of reach.
 #[test]
