@@ -119,6 +119,8 @@ optional physical device key.
   or runs workflows only while the hovered window is focused, and is skipped
   otherwise. Global actions such as desktop switching can run without changing
   application focus.
+- `mouse_power_saving` (default `false`) reduces idle mouse capture probes.
+  See [Mouse power saving](#mouse-power-saving) for the timing and trade-offs.
 - `low_battery_notifications` (default `true`): the agent shows a notice at the
   bottom of the screen when a connected device's battery runs low. Low means
   20% or less while the device is not charging, or a low or critical level from
@@ -366,6 +368,47 @@ Common device fields are:
 `[keyboard.bindings]` contains global key triggers such as `f1` or
 `shift+command+f5`. Supported trigger modifiers are `shift`, `control`,
 `option`, and `command`; aliases such as `ctrl`, `alt`, and `cmd` are accepted.
+
+### Mouse power saving
+
+Open **Settings → General → Mouse power saving**. This optional setting applies
+immediately to mouse capture sessions. With the switch off, the agent probes an
+idle channel every 20 seconds. With it on, the agent waits 60 seconds, then 120,
+240 and finally 300 seconds between successful idle checks. Device activity
+resets the interval. A silent probe gets one retry after five seconds.
+
+The agent still acts on reconnect notifications immediately. If the connection
+fails without a notification, the agent can take more than five minutes to
+notice and restore mappings. Turn the switch off if this affects your mouse.
+The setting does not change pairing. Battery savings depend on the device.
+
+### Windows administrator startup
+
+**Run background agent as administrator** is off by default. It requires an
+all-users installation in Program Files built with the WiX option
+`-d ProtectedInstall=yes`. The ordinary release MSI installs for the current
+user. Uninstall that copy before switching to the all-users package.
+
+1. Sign in with a Windows administrator account that uses UAC.
+2. In **Settings → General**, enable **Run background agent as administrator**
+   and approve the prompt as the same user. Enable **Launch at login** separately
+   if you want the agent to start at sign-in.
+3. Sign out and back in, or quit OpenLogi from the tray and start it again.
+   Test a mapped shortcut in an elevated application.
+
+This grants administrator rights to the background agent, which reads your
+configuration and handles requests from your account. Only use trusted
+configurations. Shell-command shortcuts are disabled while elevated.
+The desktop runs with ordinary permissions. If Windows cannot supply a
+limited token, open the desktop from Start instead of the tray. If the
+scheduled task fails to start, the agent tries ordinary startup and logs the
+failure. The setting belongs to the Windows account and is not in the TOML file.
+
+To revert, choose **Disable** in the same settings, approve the prompt and
+restart the agent. Disable it before uninstalling to remove the scheduled task.
+All-users installations can check for versions but cannot install updates
+from the per-user feed. Install a newer all-users MSI manually, even if the
+administrator startup setting is off.
 
 ### Disabled keys
 
