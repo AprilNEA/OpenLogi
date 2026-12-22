@@ -238,6 +238,13 @@ impl AppState {
         Self::update(cx, |state, cx| mutate(state).emit(cx));
     }
 
+    pub(crate) fn apply_with_cx(
+        cx: &mut App,
+        mutate: impl FnOnce(&mut Self, &mut Context<Self>) -> StateEvents,
+    ) {
+        Self::update(cx, |state, cx| mutate(state, cx).emit(cx));
+    }
+
     /// Repaint `cx`'s view — a panel of the active device — whenever that
     /// device or what is known about it changes, and on every event `topic`
     /// picks that is app-wide or about that device. An event about another

@@ -215,11 +215,13 @@ pub struct AppState {
     lighting_info_cache: BTreeMap<DeviceKey, Load<DeviceLightingInfo>>,
     /// Cached `0x8310` equalizer table and mic noise-reduction state per device.
     equalizer_cache: BTreeMap<DeviceKey, Load<EqualizerState>>,
-    /// Active M1–M3 layer per device (`0x8020`).
     /// Last read/written `0x8070` startup effect flag per device.
     startup_effect_state: BTreeMap<DeviceKey, bool>,
     /// Last read/written `0x8071` inactivity timeout config per device.
     power_config_state: BTreeMap<DeviceKey, LightingPowerConfig>,
+    /// Tracks active `(kind, device)` read flights so stale replies arriving
+    /// after a reconnect or route change are discarded.
+    extras_reads: device_extras::ExtrasReadFlights,
     /// DPI/SmartShift reads and the active pointer editor value.
     pointer: PointerState,
     /// Dedicated generation-fenced Disable Keys read owner.
@@ -348,6 +350,7 @@ impl AppState {
             equalizer_cache: BTreeMap::new(),
             startup_effect_state: BTreeMap::new(),
             power_config_state: BTreeMap::new(),
+            extras_reads: device_extras::ExtrasReadFlights::default(),
             pointer: PointerState::default(),
             lights: LightSession::default(),
             duration_steps: DurationSteps::Short,

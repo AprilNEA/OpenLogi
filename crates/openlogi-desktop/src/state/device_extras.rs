@@ -2,9 +2,11 @@
 //! DPI shift preset marker, DPI LED always-on, Game Mode (`0x4522`), and
 //! headset equalizer (`0x8310`).
 
+use std::collections::BTreeMap;
+
 use openlogi_core::binding::GamingLayout;
 use openlogi_core::hid::{
-    DeviceLightingInfo, Dpi, EqualizerState, FirmwareEntry, LightingPowerConfig,
+    DeviceLightingInfo, DeviceRoute, Dpi, EqualizerState, FirmwareEntry, LightingPowerConfig,
 };
 use tokio::sync::oneshot;
 
@@ -17,7 +19,74 @@ use super::{AppState, StateEvent};
 /// Default DPI presets restored when a mouse has no dumped gaming layout.
 const FALLBACK_DPI_PRESETS: [u16; 4] = [400, 800, 1600, 3200];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ExtrasReadKind {
+    Firmware,
+    LightingInfo,
+    Equalizer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReadFlight {
+    id: u64,
+    route: DeviceRoute,
+}
+
+/// Generation/route ledger rejecting late read replies after reconnects,
+/// route changes, or superseded retries.
+#[derive(Default)]
+pub(super) struct ExtrasReadFlights {
+    next_id: u64,
+    active: BTreeMap<(ExtrasReadKind, DeviceKey), ReadFlight>,
+}
+
+impl ExtrasReadFlights {
+    fn begin(&mut self, kind: ExtrasReadKind, key: &DeviceKey, route: &DeviceRoute) -> u64 {
+        self.next_id = self.next_id.wrapping_add(1);
+        let id = self.next_id;
+        self.active.insert(
+            (kind, key.clone()),
+            ReadFlight {
+                id,
+                route: route.clone(),
+            },
+        );
+        id
+    }
+
+    fn is_current(
+        &self,
+        kind: ExtrasReadKind,
+        key: &DeviceKey,
+        id: u64,
+        route: &DeviceRoute,
+        live_route: Option<&DeviceRoute>,
+    ) -> bool {
+        live_route == Some(route)
+            && self
+                .active
+                .get(&(kind, key.clone()))
+                .is_some_and(|flight| flight.id == id && flight.route == *route)
+    }
+
+    pub(super) fn invalidate_device(&mut self, key: &DeviceKey) {
+        self.active.retain(|(_, k), _| k != key);
+    }
+
+    pub(super) fn retain_present(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.active.retain(|(_, k), _| keep(k.as_str()));
+    }
+}
+
 impl AppState {
+    fn live_route_for(&self, key: &DeviceKey) -> Option<&DeviceRoute> {
+        self.devices
+            .records
+            .iter()
+            .find(|r| r.device_key() == *key && r.is_online())
+            .and_then(|r| r.route.as_ref())
+    }
+
     // ---- Firmware (`0x0003`) ------------------------------------------------
 
     #[must_use]
@@ -41,12 +110,27 @@ impl AppState {
         ) {
             return;
         }
+        let flight = self
+            .extras_reads
+            .begin(ExtrasReadKind::Firmware, &key, &route);
         self.firmware_cache.insert(key.clone(), Load::Loading);
         let (reply, rx) = oneshot::channel();
-        self.send_ipc(crate::services::ipc::ReadFirmware { route, reply });
+        self.send_ipc(crate::services::ipc::ReadFirmware {
+            route: route.clone(),
+            reply,
+        });
         cx.spawn(async move |this, cx| {
             let result = rx.await.ok();
             let _ = this.update(cx, |state, cx| {
+                if !state.extras_reads.is_current(
+                    ExtrasReadKind::Firmware,
+                    &key,
+                    flight,
+                    &route,
+                    state.live_route_for(&key),
+                ) {
+                    return;
+                }
                 let next = match result {
                     Some(Ok(entries)) => Load::Ready(entries),
                     Some(Err(err)) => Load::Failed(err.to_string()),
@@ -88,12 +172,27 @@ impl AppState {
         ) {
             return;
         }
+        let flight = self
+            .extras_reads
+            .begin(ExtrasReadKind::LightingInfo, &key, &route);
         self.lighting_info_cache.insert(key.clone(), Load::Loading);
         let (reply, rx) = oneshot::channel();
-        self.send_ipc(crate::services::ipc::ReadLightingInfo { route, reply });
+        self.send_ipc(crate::services::ipc::ReadLightingInfo {
+            route: route.clone(),
+            reply,
+        });
         cx.spawn(async move |this, cx| {
             let result = rx.await.ok();
             let _ = this.update(cx, |state, cx| {
+                if !state.extras_reads.is_current(
+                    ExtrasReadKind::LightingInfo,
+                    &key,
+                    flight,
+                    &route,
+                    state.live_route_for(&key),
+                ) {
+                    return;
+                }
                 let next = match result {
                     Some(Ok(info)) => {
                         if let Some(enabled) = info.startup_effect {
@@ -125,17 +224,41 @@ impl AppState {
             .unwrap_or(true)
     }
 
-    pub fn commit_startup_effect(&mut self, enabled: bool) -> StateEvents {
+    pub fn commit_startup_effect(
+        &mut self,
+        enabled: bool,
+        cx: &mut gpui::Context<Self>,
+    ) -> StateEvents {
         let events = self.for_current_device(StateEvent::DeviceConfigChanged);
         let Some(record) = self.current_record() else {
             return events;
         };
         let key = record.device_key();
-        let route = record.route.clone();
-        self.startup_effect_state.insert(key, enabled);
-        if let Some(route) = route {
-            self.send_ipc(crate::services::ipc::SetStartupEffect { route, enabled });
-        }
+        let Some(route) = record.route.clone() else {
+            return events;
+        };
+        let (reply, rx) = oneshot::channel();
+        self.send_ipc(crate::services::ipc::SetStartupEffect {
+            route: route.clone(),
+            enabled,
+            reply,
+        });
+        cx.spawn(async move |this, cx| {
+            let result = rx.await.ok();
+            let _ = this.update(cx, |state, cx| {
+                if state.live_route_for(&key) != Some(&route) {
+                    return;
+                }
+                if matches!(result, Some(Ok(()))) {
+                    state.startup_effect_state.insert(key.clone(), enabled);
+                } else {
+                    state.lighting_info_cache.remove(&key);
+                }
+                cx.emit(StateEvent::DeviceConfigChanged(key));
+                cx.notify();
+            });
+        })
+        .detach();
         events
     }
 
@@ -149,17 +272,41 @@ impl AppState {
             })
     }
 
-    pub fn commit_lighting_power_config(&mut self, config: LightingPowerConfig) -> StateEvents {
+    pub fn commit_lighting_power_config(
+        &mut self,
+        config: LightingPowerConfig,
+        cx: &mut gpui::Context<Self>,
+    ) -> StateEvents {
         let events = self.for_current_device(StateEvent::DeviceConfigChanged);
         let Some(record) = self.current_record() else {
             return events;
         };
         let key = record.device_key();
-        let route = record.route.clone();
-        self.power_config_state.insert(key, config);
-        if let Some(route) = route {
-            self.send_ipc(crate::services::ipc::SetLightingPowerConfig { route, config });
-        }
+        let Some(route) = record.route.clone() else {
+            return events;
+        };
+        let (reply, rx) = oneshot::channel();
+        self.send_ipc(crate::services::ipc::SetLightingPowerConfig {
+            route: route.clone(),
+            config,
+            reply,
+        });
+        cx.spawn(async move |this, cx| {
+            let result = rx.await.ok();
+            let _ = this.update(cx, |state, cx| {
+                if state.live_route_for(&key) != Some(&route) {
+                    return;
+                }
+                if matches!(result, Some(Ok(()))) {
+                    state.power_config_state.insert(key.clone(), config);
+                } else {
+                    state.lighting_info_cache.remove(&key);
+                }
+                cx.emit(StateEvent::DeviceConfigChanged(key));
+                cx.notify();
+            });
+        })
+        .detach();
         events
     }
 
@@ -234,7 +381,9 @@ impl AppState {
         if let Some(key) = key {
             self.config
                 .edit(|config| config.set_dpi_led_always_on(&key, Some(always_on)));
-            self.persist_and_reload("DPI LED always on");
+            if !self.persist_and_reload("DPI LED always on") {
+                return events;
+            }
         }
         if let Some(route) = route {
             self.send_ipc(crate::services::ipc::SetDpiLed {
@@ -276,7 +425,9 @@ impl AppState {
         if let Some(key) = key {
             self.config
                 .edit(|config| config.set_game_mode_disabled_usages(&key, usages.clone()));
-            self.persist_and_reload("game mode disabled usages");
+            if !self.persist_and_reload("game mode disabled usages") {
+                return events;
+            }
         }
         if let Some(route) = route {
             self.send_ipc(crate::services::ipc::SetDisabledUsages { route, usages });
@@ -318,13 +469,7 @@ impl AppState {
     }
 
     pub(crate) fn retry_equalizer_read(&mut self, key: &DeviceKey, cx: &mut gpui::Context<Self>) {
-        let Some(route) = self
-            .devices
-            .records
-            .iter()
-            .find(|r| r.device_key() == *key && r.is_online())
-            .and_then(|r| r.route.clone())
-        else {
+        let Some(route) = self.live_route_for(key).cloned() else {
             return;
         };
         self.start_equalizer_read(key.clone(), route, cx);
@@ -333,15 +478,30 @@ impl AppState {
     fn start_equalizer_read(
         &mut self,
         key: DeviceKey,
-        route: openlogi_core::hid::DeviceRoute,
+        route: DeviceRoute,
         cx: &mut gpui::Context<Self>,
     ) {
+        let flight = self
+            .extras_reads
+            .begin(ExtrasReadKind::Equalizer, &key, &route);
         self.equalizer_cache.insert(key.clone(), Load::Loading);
         let (reply, rx) = oneshot::channel();
-        self.send_ipc(crate::services::ipc::ReadEqualizer { route, reply });
+        self.send_ipc(crate::services::ipc::ReadEqualizer {
+            route: route.clone(),
+            reply,
+        });
         cx.spawn(async move |this, cx| {
             let result = rx.await.ok();
             let _ = this.update(cx, |state, cx| {
+                if !state.extras_reads.is_current(
+                    ExtrasReadKind::Equalizer,
+                    &key,
+                    flight,
+                    &route,
+                    state.live_route_for(&key),
+                ) {
+                    return;
+                }
                 let next = match result {
                     Some(Ok(eq)) => Load::Ready(eq),
                     Some(Err(err)) => Load::Failed(err.to_string()),
@@ -355,7 +515,11 @@ impl AppState {
         .detach();
     }
 
-    pub fn commit_equalizer_gains(&mut self, gains: Vec<i8>) -> StateEvents {
+    pub fn commit_equalizer_gains(
+        &mut self,
+        gains: Vec<i8>,
+        cx: &mut gpui::Context<Self>,
+    ) -> StateEvents {
         let events = self.for_current_device(StateEvent::EqualizerChanged);
         let Some(record) = self
             .current_record()
@@ -367,22 +531,48 @@ impl AppState {
         let Some(route) = record.route.clone() else {
             return events;
         };
-        let clamped = if let Some(Load::Ready(eq)) = self.equalizer_cache.get_mut(&key) {
-            let next = eq.with_gains(&gains);
-            let clamped = next.gains();
-            *eq = next;
-            clamped
+        let clamped = if let Some(Load::Ready(eq)) = self.equalizer_cache.get(&key) {
+            eq.with_gains(&gains).gains()
         } else {
             gains
         };
+        let (reply, rx) = oneshot::channel();
         self.send_ipc(crate::services::ipc::SetEqualizerGains {
-            route,
+            route: route.clone(),
             gains: clamped,
+            reply,
         });
+        // Update `equalizer_cache` ONLY after the DAC confirms the gains; on
+        // failure keep/refresh the real hardware reading instead of looking saved.
+        cx.spawn(async move |this, cx| {
+            let result = rx.await.ok();
+            let _ = this.update(cx, |state, cx| {
+                if state.live_route_for(&key) != Some(&route) {
+                    return;
+                }
+                match result {
+                    Some(Ok(confirmed)) => {
+                        if let Some(Load::Ready(eq)) = state.equalizer_cache.get_mut(&key) {
+                            *eq = eq.with_gains(&confirmed);
+                        }
+                    }
+                    _ => {
+                        state.start_equalizer_read(key.clone(), route, cx);
+                    }
+                }
+                cx.emit(StateEvent::EqualizerChanged(key));
+                cx.notify();
+            });
+        })
+        .detach();
         events
     }
 
-    pub fn commit_mic_noise_reduction(&mut self, enabled: bool) -> StateEvents {
+    pub fn commit_mic_noise_reduction(
+        &mut self,
+        enabled: bool,
+        cx: &mut gpui::Context<Self>,
+    ) -> StateEvents {
         let events = self.for_current_device(StateEvent::EqualizerChanged);
         let Some(record) = self
             .current_record()
@@ -394,10 +584,62 @@ impl AppState {
         let Some(route) = record.route.clone() else {
             return events;
         };
-        if let Some(Load::Ready(eq)) = self.equalizer_cache.get_mut(&key) {
-            eq.mic_noise_reduction = Some(enabled);
-        }
-        self.send_ipc(crate::services::ipc::SetMicNoiseReduction { route, enabled });
+        let (reply, rx) = oneshot::channel();
+        self.send_ipc(crate::services::ipc::SetMicNoiseReduction {
+            route: route.clone(),
+            enabled,
+            reply,
+        });
+        cx.spawn(async move |this, cx| {
+            let result = rx.await.ok();
+            let _ = this.update(cx, |state, cx| {
+                if state.live_route_for(&key) != Some(&route) {
+                    return;
+                }
+                match result {
+                    Some(Ok(confirmed)) => {
+                        if let Some(Load::Ready(eq)) = state.equalizer_cache.get_mut(&key) {
+                            eq.mic_noise_reduction = Some(confirmed);
+                        }
+                    }
+                    _ => {
+                        state.start_equalizer_read(key.clone(), route, cx);
+                    }
+                }
+                cx.emit(StateEvent::EqualizerChanged(key));
+                cx.notify();
+            });
+        })
+        .detach();
         events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn route(slot: u8) -> DeviceRoute {
+        DeviceRoute::Bolt {
+            receiver_uid: "TEST".to_string(),
+            slot,
+        }
+    }
+
+    #[test]
+    fn stale_read_replies_are_rejected_after_route_change_or_retry() {
+        let mut flights = ExtrasReadFlights::default();
+        let key = DeviceKey::from("unit:abc");
+        let r1 = route(1);
+        let r2 = route(2);
+
+        let f1 = flights.begin(ExtrasReadKind::Equalizer, &key, &r1);
+        assert!(flights.is_current(ExtrasReadKind::Equalizer, &key, f1, &r1, Some(&r1)));
+
+        // Reconnect on slot 2 starts a newer read; old flight f1 must be rejected.
+        flights.invalidate_device(&key);
+        let f2 = flights.begin(ExtrasReadKind::Equalizer, &key, &r2);
+        assert!(!flights.is_current(ExtrasReadKind::Equalizer, &key, f1, &r1, Some(&r2)));
+        assert!(flights.is_current(ExtrasReadKind::Equalizer, &key, f2, &r2, Some(&r2)));
     }
 }

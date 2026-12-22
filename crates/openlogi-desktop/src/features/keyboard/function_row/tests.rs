@@ -652,6 +652,8 @@ fn legacy_asset(
         },
         png_width: png.0,
         png_height: png.1,
+        hero_png_width: png.0,
+        hero_png_height: png.1,
         side_view: None,
     }
 }
@@ -690,6 +692,8 @@ fn asset_with_controls(controls: &[(u16, f32, f32)]) -> ResolvedAsset {
         },
         png_width: 1872,
         png_height: 728,
+        hero_png_width: 1872,
+        hero_png_height: 728,
         side_view: None,
     }
 }
@@ -738,6 +742,8 @@ fn keypad_marker_asset() -> ResolvedAsset {
         },
         png_width: 935,
         png_height: 1105,
+        hero_png_width: 935,
+        hero_png_height: 1105,
         side_view: None,
     }
 }

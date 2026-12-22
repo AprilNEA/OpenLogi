@@ -33,7 +33,8 @@ use openlogi_core::hid::LightingEffect;
 use super::zone_preview::{ZoneGlowSpec, ZonePreview, zone_backlight_canvas};
 use crate::app::{glow_canvas, keyboard_glow};
 use crate::state::{
-    AppState, LightingSyncDevice, LightingSyncStatus, LightingSyncSummary, Load, StateEvent,
+    AppState, DeviceKey, LightingSyncDevice, LightingSyncStatus, LightingSyncSummary, Load,
+    StateEvent,
 };
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::components::{PanelCard, Toggle, toggle_row};
@@ -41,10 +42,6 @@ use crate::ui::slider_row::SliderRow;
 use crate::ui::theme::{self, FocusRingStyle as _, Palette, Typography as _};
 
 const SWATCH: f32 = 28.;
-const CONTROLS_W: f32 = 348.;
-/// Available tab-body width below which controls and preview stack vertically
-/// so neither column overflows at narrow window sizes (down to 720 px).
-const TWO_COL_BREAKPOINT: f32 = 760.;
 const STAGE_MIN_H_WIDE: f32 = 380.;
 const STAGE_MIN_H_STACKED: f32 = 240.;
 /// Maximum hero render box inside the preview stage.
@@ -73,10 +70,21 @@ enum LightingZoneSelection {
     Secondary,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HexEdit {
+    Clean,
+    Editing {
+        key: crate::state::DeviceKey,
+        zone: LightingZoneSelection,
+        baseline: Rgb,
+    },
+}
+
 pub struct LightingPanel {
     brightness: CommitSlider<u8>,
     period_ms: CommitSlider<u16>,
     zone: LightingZoneSelection,
+    hex_edit: HexEdit,
     hex_input: Option<Entity<InputState>>,
     hex_sub: Option<Subscription>,
     _state_obs: Subscription,
@@ -125,6 +133,7 @@ impl LightingPanel {
             brightness,
             period_ms,
             zone: LightingZoneSelection::Primary,
+            hex_edit: HexEdit::Clean,
             hex_input: None,
             hex_sub: None,
             _state_obs: state_obs,
@@ -140,14 +149,50 @@ impl LightingPanel {
             state.set_value(format!("#{:06X}", color.packed()), window, cx);
             state
         });
-        let sub = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                let raw = input.read(cx).value().to_string();
-                let trimmed = raw.trim().trim_start_matches('#');
-                if trimmed.len() == 6
-                    && let Ok(parsed) = trimmed.parse::<Rgb>()
+        let sub = cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
+            InputEvent::Change => {
+                let Some(key) = AppState::try_read(cx).and_then(|s| {
+                    s.current_record()
+                        .map(crate::state::DeviceRecord::device_key)
+                }) else {
+                    return;
+                };
+                let zone = this.zone;
+                let baseline = AppState::try_read(cx).map_or(Rgb::WHITE, |state| {
+                    let lighting = state.lighting();
+                    match zone {
+                        LightingZoneSelection::Primary => lighting.color,
+                        LightingZoneSelection::Secondary => {
+                            lighting.secondary_color.unwrap_or(lighting.color)
+                        }
+                    }
+                });
+                let expected = format!("#{:06X}", baseline.packed());
+                if input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .eq_ignore_ascii_case(&expected)
                 {
-                    let zone = this.zone;
+                    this.hex_edit = HexEdit::Clean;
+                } else {
+                    this.hex_edit = HexEdit::Editing {
+                        key,
+                        zone,
+                        baseline,
+                    };
+                }
+            }
+            InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                let draft = std::mem::replace(&mut this.hex_edit, HexEdit::Clean);
+                let current_key = AppState::try_read(cx).and_then(|s| {
+                    s.current_record()
+                        .map(crate::state::DeviceRecord::device_key)
+                });
+                let raw = input.read(cx).value().to_string();
+                if let Some((zone, parsed)) =
+                    resolve_hex_commit(draft, current_key.as_ref(), this.zone, &raw)
+                {
                     AppState::apply(cx, |state| {
                         let mut next = state.lighting();
                         next.enabled = true;
@@ -159,6 +204,7 @@ impl LightingPanel {
                     });
                 }
             }
+            InputEvent::Focus => {}
         });
         self.hex_input = Some(input);
         self.hex_sub = Some(sub);
@@ -173,6 +219,31 @@ impl LightingPanel {
             }
         }
     }
+}
+
+fn resolve_hex_commit(
+    draft: HexEdit,
+    current_key: Option<&DeviceKey>,
+    current_zone: LightingZoneSelection,
+    raw: &str,
+) -> Option<(LightingZoneSelection, Rgb)> {
+    let HexEdit::Editing {
+        key,
+        zone,
+        baseline,
+    } = draft
+    else {
+        return None;
+    };
+    if current_key != Some(&key) || current_zone != zone {
+        return None;
+    }
+    let trimmed = raw.trim().trim_start_matches('#');
+    if trimmed.len() != 6 {
+        return None;
+    }
+    let parsed = trimmed.parse::<Rgb>().ok()?;
+    (parsed != baseline).then_some((zone, parsed))
 }
 
 struct LightingViewSnapshot {
@@ -202,11 +273,7 @@ impl LightingViewSnapshot {
                 zone_preview: None,
                 fallback_glow: None,
                 has_multi_zone: false,
-                effects: vec![
-                    LightingEffect::Solid,
-                    LightingEffect::Breathing,
-                    LightingEffect::ColorCycle,
-                ],
+                effects: vec![LightingEffect::Solid],
                 sync_summary: LightingSyncSummary::default(),
             };
         };
@@ -237,12 +304,11 @@ impl LightingViewSnapshot {
                 (multi, list)
             }
             _ => (
+                // Never guess Breathing/Color Cycle when the device's lighting
+                // capability read is unknown or failed; offer only Solid until
+                // measured support arrives.
                 multi_from_caps || preview_has_both,
-                vec![
-                    LightingEffect::Solid,
-                    LightingEffect::Breathing,
-                    LightingEffect::ColorCycle,
-                ],
+                vec![LightingEffect::Solid],
             ),
         };
         Self {
@@ -257,7 +323,10 @@ impl LightingViewSnapshot {
                     .clone()
                     .unwrap_or_else(|| a.image_path.clone())
             }),
-            png_dims: asset.map_or((0, 0), |a| (a.png_width, a.png_height)),
+            png_dims: asset.map_or(
+                (0, 0),
+                crate::services::assets::ResolvedAsset::preview_dimensions,
+            ),
             zone_preview,
             fallback_glow: record.and_then(|r| keyboard_glow(state, r)),
             has_multi_zone,
@@ -540,13 +609,15 @@ impl Render for LightingPanel {
         let sync_card = (snapshot.sync_summary.compatible.len() > 1
             || !snapshot.sync_summary.incompatible.is_empty())
         .then(|| lighting_sync_card(&snapshot.sync_summary, &lighting, pal));
-        let available_w =
-            (f32::from(window.viewport_size().width) - theme::DETAIL_RAIL_W - 48.0).max(240.0);
-        let stacked = available_w < TWO_COL_BREAKPOINT;
+        let rem = window.rem_size();
+        let available_w = theme::detail_body_width(window);
+        let stacked = theme::detail_should_stack(window);
+        let controls_w = f32::from(theme::DETAIL_CONTROLS_W.to_pixels(rem));
+        let gap = theme::detail_column_gap(window);
         let stage_w = if stacked {
             available_w
         } else {
-            (available_w - CONTROLS_W - 16.0).max(280.0)
+            (available_w - controls_w - gap).max(280.0)
         };
         let hero_stage =
             device_preview_stage(snapshot, &lighting, glow_spec, stage_w, stacked, pal);
@@ -571,7 +642,12 @@ impl Render for LightingPanel {
                 .min_w_0()
                 .items_stretch()
                 .gap_4()
-                .child(div().w(px(CONTROLS_W)).flex_none().child(controls_card))
+                .child(
+                    div()
+                        .w(theme::DETAIL_CONTROLS_W)
+                        .flex_none()
+                        .child(controls_card),
+                )
                 .child(hero_stage)
                 .into_any_element()
         };
@@ -1052,4 +1128,69 @@ fn swatch(
                 state.commit_lighting(next)
             });
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_draft_rejects_untouched_blur_and_device_or_zone_switch() {
+        let a = DeviceKey::from("unit:a");
+        let b = DeviceKey::from("unit:b");
+        let blue = Rgb::new(0x00, 0x80, 0xff);
+        let red = Rgb::new(0xff, 0x00, 0x00);
+
+        // Untouched Blur (Clean state) must never commit or enable lighting.
+        assert_eq!(
+            resolve_hex_commit(
+                HexEdit::Clean,
+                Some(&a),
+                LightingZoneSelection::Primary,
+                "#FF0000"
+            ),
+            None
+        );
+
+        let draft = HexEdit::Editing {
+            key: a.clone(),
+            zone: LightingZoneSelection::Primary,
+            baseline: blue,
+        };
+        // Switching to device B before Blur must reject A's draft.
+        assert_eq!(
+            resolve_hex_commit(
+                draft.clone(),
+                Some(&b),
+                LightingZoneSelection::Primary,
+                "#FF0000"
+            ),
+            None
+        );
+        // Switching zone before Blur must reject Primary's draft.
+        assert_eq!(
+            resolve_hex_commit(
+                draft.clone(),
+                Some(&a),
+                LightingZoneSelection::Secondary,
+                "#FF0000"
+            ),
+            None
+        );
+        // Unchanged color relative to baseline must not commit.
+        assert_eq!(
+            resolve_hex_commit(
+                draft.clone(),
+                Some(&a),
+                LightingZoneSelection::Primary,
+                "#0080FF"
+            ),
+            None
+        );
+        // Matching device + zone + changed color commits cleanly.
+        assert_eq!(
+            resolve_hex_commit(draft, Some(&a), LightingZoneSelection::Primary, "#FF0000"),
+            Some((LightingZoneSelection::Primary, red))
+        );
+    }
 }

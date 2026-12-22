@@ -181,6 +181,7 @@ impl AppState {
             self.firmware_cache.remove(key);
             self.lighting_info_cache.remove(key);
             self.equalizer_cache.remove(key);
+            self.extras_reads.invalidate_device(key);
             if let Some(entry) = self.devices.sessions.get_mut(key) {
                 entry.smartshift.reset();
             }
@@ -196,6 +197,7 @@ impl AppState {
             self.force_sensing_reconnected(key);
             self.lighting_info_cache.remove(key);
             self.equalizer_cache.remove(key);
+            self.extras_reads.invalidate_device(key);
         }
         for key in &disable_keys_invalidated {
             self.invalidate_disable_keys(key);
@@ -233,6 +235,8 @@ impl AppState {
             .retain(|key, _| present.contains(key.as_str()));
         self.power_config_state
             .retain(|key, _| present.contains(key.as_str()));
+        self.extras_reads
+            .retain_present(|key| present.contains(key));
     }
 
     /// A receiver's slots can change while every card stays the same — a

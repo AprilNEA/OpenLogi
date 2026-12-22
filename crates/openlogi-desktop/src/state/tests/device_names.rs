@@ -199,6 +199,8 @@ fn persist_identities_keeps_persisted_product_name_without_resolved_asset() {
         metadata: openlogi_assets::Metadata::default(),
         png_width: 640,
         png_height: 480,
+        hero_png_width: 640,
+        hero_png_height: 480,
         side_view: None,
     });
     records[0].model_name = "MX Vertical Ergonomic".to_string();

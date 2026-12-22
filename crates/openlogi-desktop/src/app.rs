@@ -163,13 +163,10 @@ impl DetailTab {
         if shows_keys_tab {
             tabs.push(Self::Keys);
         }
-        // A G-series mouse gets no ring (its buttons are for games), and
-        // keyboards do not carry an Actions Ring tab. Keypads (`Numpad`) keep
-        // it because their LCD grid keys can trigger the ring.
-        if caps.haptic_panel
-            || (buttons && can_show_mouse_model && !gaming)
-            || (shows_keys_tab && record.kind != DeviceKind::Keyboard)
-        {
+        // A G-series mouse gets no ring (its buttons are for games). Keyboards
+        // and keypads keep the editor reachable while they offer
+        // `ShowActionsRing` in the Keys action picker.
+        if caps.haptic_panel || (buttons && can_show_mouse_model && !gaming) || shows_keys_tab {
             tabs.push(Self::ActionsRing);
         }
         let has_software_scroll = openlogi_hook::SOFTWARE_SCROLL_INVERSION

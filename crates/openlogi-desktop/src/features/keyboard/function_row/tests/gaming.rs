@@ -15,6 +15,8 @@ fn g913_asset(depot: &str, display_name: &str) -> ResolvedAsset {
         metadata: Metadata { images: Vec::new() },
         png_width: 3600,
         png_height: 1125,
+        hero_png_width: 3600,
+        hero_png_height: 1125,
         side_view: None,
     }
 }

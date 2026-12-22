@@ -532,6 +532,8 @@ mod tests {
             metadata,
             png_width: 1391,
             png_height: 2700,
+            hero_png_width: 1391,
+            hero_png_height: 2700,
             side_view: Some(crate::services::assets::SideView {
                 image_path: "side.png".into(),
                 png_width: 936,
@@ -981,6 +983,8 @@ mod tests {
             },
             png_width: png.0,
             png_height: png.1,
+            hero_png_width: png.0,
+            hero_png_height: png.1,
             side_view: None,
         }
     }

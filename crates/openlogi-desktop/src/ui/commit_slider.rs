@@ -24,6 +24,21 @@ pub(crate) trait SliderUnit: Copy + PartialEq + 'static {
     fn from_slider(raw: f32) -> Self;
 }
 
+impl SliderUnit for i8 {
+    fn to_slider(self) -> f32 {
+        f32::from(self)
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the value is rounded and clamped into the i8 range before the cast"
+    )]
+    fn from_slider(raw: f32) -> Self {
+        raw.clamp(f32::from(Self::MIN), f32::from(Self::MAX))
+            .round() as Self
+    }
+}
+
 impl SliderUnit for u8 {
     fn to_slider(self) -> f32 {
         f32::from(self)
@@ -152,7 +167,7 @@ impl<T: SliderUnit> SliderRange<T> {
     /// `SliderState` starts as `0..=100` and clamps against the bound it has
     /// not been given yet, so the bound that cannot cross the default goes
     /// first: the maximum unless the whole range is negative.
-    fn state(self, initial: T) -> SliderState {
+    pub(crate) fn state(self, initial: T) -> SliderState {
         let (min, max) = (self.min.to_slider(), self.max.to_slider());
         let bounded = if max >= 0. {
             SliderState::new().max(max).min(min)
@@ -163,8 +178,13 @@ impl<T: SliderUnit> SliderRange<T> {
     }
 
     /// The value under a raw thumb position, which never leaves the range.
-    fn value_at(self, raw: f32) -> T {
+    pub(crate) fn value_at(self, raw: f32) -> T {
         T::from_slider(raw.clamp(self.min.to_slider(), self.max.to_slider()))
+    }
+
+    /// The `(min, max)` bounds of this range.
+    pub(crate) const fn bounds(self) -> (T, T) {
+        (self.min, self.max)
     }
 
     /// `value`, pulled inside the range.

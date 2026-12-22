@@ -1550,6 +1550,8 @@ fn keyboard_with_a_depot_but_no_capabilities_shows_keys_tab() {
         metadata: openlogi_assets::Metadata::default(),
         png_width: 1872,
         png_height: 728,
+        hero_png_width: 1872,
+        hero_png_height: 728,
         side_view: None,
     });
     assert!(DetailTab::tabs_for(&keyboard).contains(&DetailTab::Keys));

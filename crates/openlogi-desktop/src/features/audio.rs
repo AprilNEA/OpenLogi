@@ -26,7 +26,7 @@ use gpui_kit::component::{
 };
 use openlogi_core::hid::{EqualizerState, SidetoneLevel};
 
-use crate::services::host_audio::{self, HostAudioState, MicTestPhase, MicTester};
+use crate::services::host_audio::{self, HostAudioState, MicTestError, MicTestPhase, MicTester};
 use crate::state::{AppState, DeviceKey, Load, SidetoneLoad, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::components::{PanelCard, Toggle, toggle_row};
@@ -36,10 +36,6 @@ use crate::ui::theme::{self, Palette, Typography as _};
 /// The Audio tab's icon, from the shared action-icon set.
 pub const AUDIO_ICON: &str = "action-icons/volume-2.svg";
 
-const CONTROLS_W: f32 = 348.;
-/// Available tab-body width below which the controls card and right workspace
-/// stack vertically so neither column overflows at narrow window sizes.
-const TWO_COL_BREAKPOINT: f32 = 760.;
 const EQ_FADER_H: f32 = 220.;
 const METER_SEGMENTS: usize = 24;
 
@@ -111,19 +107,83 @@ const EQ_PRESETS: &[EqPreset] = &[
     },
 ];
 
+struct RunningHostPoller {
+    run_id: u64,
+    key: DeviceKey,
+    name: String,
+    audio: Option<HostAudioState>,
+    output_vol: Option<HostVolumeSlider>,
+    mic_vol: Option<HostVolumeSlider>,
+    _task: Task<()>,
+}
+
+/// Single state-machine owner for the background host-audio poller and its
+/// device-scoped state. A worker exit only clears the poller when its `run_id`
+/// still matches, so returning to the same headset always restarts polling.
+enum HostAudioPollerState {
+    Stopped,
+    Running(Box<RunningHostPoller>),
+}
+
+impl HostAudioPollerState {
+    fn running_name(&self) -> &str {
+        match self {
+            Self::Stopped => "",
+            Self::Running(r) => r.name.as_str(),
+        }
+    }
+
+    fn audio(&self) -> Option<&HostAudioState> {
+        match self {
+            Self::Stopped => None,
+            Self::Running(r) => r.audio.as_ref(),
+        }
+    }
+
+    fn audio_mut(&mut self) -> Option<&mut HostAudioState> {
+        match self {
+            Self::Stopped => None,
+            Self::Running(r) => r.audio.as_mut(),
+        }
+    }
+
+    fn output_vol(&self) -> Option<&HostVolumeSlider> {
+        match self {
+            Self::Stopped => None,
+            Self::Running(r) => r.output_vol.as_ref(),
+        }
+    }
+
+    fn mic_vol(&self) -> Option<&HostVolumeSlider> {
+        match self {
+            Self::Stopped => None,
+            Self::Running(r) => r.mic_vol.as_ref(),
+        }
+    }
+
+    fn is_running_for(&self, key: &DeviceKey, name: &str) -> bool {
+        matches!(self, Self::Running(r) if r.key == *key && r.name == name)
+    }
+
+    fn clear_if_run_matches(&mut self, run_id: u64) -> bool {
+        if matches!(self, Self::Running(r) if r.run_id == run_id) {
+            *self = Self::Stopped;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// The Audio tab's body, kept across frames for sliders, presets, host audio
 /// polling, and the in-memory WASAPI mic tester.
 pub struct AudioPanel {
     section: AudioSection,
     sidetone: Option<SidetoneSlider>,
     equalizer: Option<EqualizerEditor>,
-    host_device_key: Option<DeviceKey>,
-    host_device_name: String,
-    host_audio: Option<HostAudioState>,
-    output_vol: Option<HostVolumeSlider>,
-    mic_vol: Option<HostVolumeSlider>,
+    next_poll_run: u64,
+    poller: HostAudioPollerState,
     mic_tester: MicTester,
-    poll_task: Option<Task<()>>,
     _state_obs: Subscription,
 }
 
@@ -148,145 +208,149 @@ impl AudioPanel {
             section: AudioSection::Headset,
             sidetone: None,
             equalizer: None,
-            host_device_key: None,
-            host_device_name: String::new(),
-            host_audio: None,
-            output_vol: None,
-            mic_vol: None,
+            next_poll_run: 0,
+            poller: HostAudioPollerState::Stopped,
             mic_tester: MicTester::default(),
-            poll_task: None,
             _state_obs: state_obs,
         }
     }
 
     fn stop_host_audio_poller(&mut self) {
-        if self.poll_task.is_some() || self.host_device_key.is_some() || self.host_audio.is_some() {
+        if !matches!(self.poller, HostAudioPollerState::Stopped) {
             self.mic_tester.stop();
-            self.poll_task = None;
-            self.host_device_key = None;
-            self.host_device_name.clear();
-            self.host_audio = None;
-            self.output_vol = None;
-            self.mic_vol = None;
+            self.poller = HostAudioPollerState::Stopped;
         }
     }
 
     fn ensure_host_audio_poller(&mut self, key: DeviceKey, name: String, cx: &mut Context<Self>) {
-        if !host_audio::is_supported() {
-            return;
-        }
-        if self.host_device_key.as_ref() == Some(&key)
-            && self.host_device_name == name
-            && self.poll_task.is_some()
-        {
+        if !host_audio::is_supported() || self.poller.is_running_for(&key, &name) {
             return;
         }
         self.mic_tester.stop();
-        self.host_device_key = Some(key);
-        self.host_device_name.clone_from(&name);
-        self.host_audio = None;
-        self.output_vol = None;
-        self.mic_vol = None;
-
+        self.next_poll_run = self.next_poll_run.wrapping_add(1);
+        let run_id = self.next_poll_run;
+        let poll_name = name.clone();
         let task = cx.spawn(async move |this, cx| {
-            let mut full_ticks = 0_u8;
-            let mut last_phase = MicTestPhase::Idle;
-            loop {
-                let query_name = name.clone();
-                let Ok((section, phase, is_headset)) = this.read_with(cx, |panel, cx| {
-                    let is_headset = AppState::try_read(cx).is_some_and(|state| {
-                        state.current_sidetone_supported() || state.current_equalizer_supported()
-                    });
-                    (panel.section, panel.mic_tester.phase(), is_headset)
-                }) else {
-                    break;
-                };
-
-                if !is_headset {
-                    break;
-                }
-                let active_test = matches!(
-                    phase,
-                    MicTestPhase::Recording { .. } | MicTestPhase::Playing { .. }
-                );
-                let phase_changed = phase != last_phase;
-                last_phase = phase;
-
-                let do_full = full_ticks == 0 || (section == AudioSection::Headset && !active_test);
-                let bg = cx.background_executor().clone();
-                if do_full {
-                    let snapshot = bg
-                        .spawn(async move { host_audio::read_audio_state(&query_name) })
-                        .await;
-                    let Ok(()) = this.update(cx, |panel, cx| {
-                        let changed =
-                            host_audio_changed(panel.host_audio.as_ref(), snapshot.as_ref());
-                        panel.host_audio = snapshot;
-                        if changed || phase_changed || active_test {
-                            cx.notify();
-                        }
-                    }) else {
-                        break;
-                    };
-                } else {
-                    let peak = bg
-                        .spawn(async move { host_audio::read_mic_peak(&query_name) })
-                        .await;
-                    let Ok(()) = this.update(cx, |panel, cx| {
-                        let mut changed = phase_changed || active_test;
-                        if let (Some(audio), Some(p)) = (panel.host_audio.as_mut(), peak) {
-                            if (audio.mic_peak - p).abs() > 0.005 {
-                                changed = true;
-                            }
-                            audio.mic_peak = p;
-                        }
-                        if changed {
-                            cx.notify();
-                        }
-                    }) else {
-                        break;
-                    };
-                }
-                full_ticks = (full_ticks + 1) % 10;
-
-                let delay = if active_test {
-                    Duration::from_millis(65)
-                } else if section == AudioSection::Microphone {
-                    Duration::from_millis(140)
-                } else {
-                    Duration::from_millis(1500)
-                };
-                cx.background_executor().timer(delay).await;
-            }
+            run_host_audio_poll_loop(this, cx, run_id, poll_name).await;
         });
-        self.poll_task = Some(task);
+        self.poller = HostAudioPollerState::Running(Box::new(RunningHostPoller {
+            run_id,
+            key,
+            name,
+            audio: None,
+            output_vol: None,
+            mic_vol: None,
+            _task: task,
+        }));
     }
 
     fn sync_host_volume_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(audio) = &self.host_audio {
-            if let Some(out) = audio.output {
-                HostVolumeSlider::sync_output(
-                    &mut self.output_vol,
-                    &self.host_device_name,
-                    out.volume,
-                    window,
-                    cx,
-                );
-            } else {
-                self.output_vol = None;
-            }
-            if let Some(mic) = audio.mic {
-                HostVolumeSlider::sync_mic(
-                    &mut self.mic_vol,
-                    &self.host_device_name,
-                    mic.volume,
-                    window,
-                    cx,
-                );
-            } else {
-                self.mic_vol = None;
-            }
+        let HostAudioPollerState::Running(r) = &mut self.poller else {
+            return;
+        };
+        let name = r.name.clone();
+        let out_vol = r.audio.as_ref().and_then(|a| a.output.map(|o| o.volume));
+        let mic_vol = r.audio.as_ref().and_then(|a| a.mic.map(|m| m.volume));
+        let mut next_out = r.output_vol.take();
+        let mut next_mic = r.mic_vol.take();
+        if let Some(level) = out_vol {
+            HostVolumeSlider::sync_output(&mut next_out, &name, level, window, cx);
+        } else {
+            next_out = None;
         }
+        if let Some(level) = mic_vol {
+            HostVolumeSlider::sync_mic(&mut next_mic, &name, level, window, cx);
+        } else {
+            next_mic = None;
+        }
+        if let HostAudioPollerState::Running(r) = &mut self.poller {
+            r.output_vol = next_out;
+            r.mic_vol = next_mic;
+        }
+    }
+}
+
+async fn run_host_audio_poll_loop(
+    this: gpui::WeakEntity<AudioPanel>,
+    cx: &mut gpui::AsyncApp,
+    run_id: u64,
+    poll_name: String,
+) {
+    let mut full_ticks = 0_u8;
+    let mut last_phase = MicTestPhase::Idle;
+    loop {
+        let query_name = poll_name.clone();
+        let Ok((section, phase, is_headset)) = this.read_with(cx, |panel, cx| {
+            let is_headset = AppState::try_read(cx).is_some_and(|state| {
+                state.current_sidetone_supported() || state.current_equalizer_supported()
+            });
+            (panel.section, panel.mic_tester.phase(), is_headset)
+        }) else {
+            break;
+        };
+        if !is_headset {
+            let _ = this.update(cx, |panel, _| {
+                panel.poller.clear_if_run_matches(run_id);
+            });
+            break;
+        }
+        let active_test = matches!(
+            phase,
+            MicTestPhase::Recording { .. } | MicTestPhase::Stopping | MicTestPhase::Playing { .. }
+        );
+        let phase_changed = phase != last_phase;
+        last_phase = phase;
+
+        let do_full = full_ticks == 0 || (section == AudioSection::Headset && !active_test);
+        let bg = cx.background_executor().clone();
+        let updated = if do_full {
+            let snapshot = bg
+                .spawn(async move { host_audio::read_audio_state(&query_name) })
+                .await;
+            this.update(cx, |panel, cx| {
+                if let HostAudioPollerState::Running(r) = &mut panel.poller
+                    && r.run_id == run_id
+                {
+                    let changed = host_audio_changed(r.audio.as_ref(), snapshot.as_ref());
+                    r.audio = snapshot;
+                    if changed || phase_changed || active_test {
+                        cx.notify();
+                    }
+                }
+            })
+        } else {
+            let peak = bg
+                .spawn(async move { host_audio::read_mic_peak(&query_name) })
+                .await;
+            this.update(cx, |panel, cx| {
+                if let HostAudioPollerState::Running(r) = &mut panel.poller
+                    && r.run_id == run_id
+                {
+                    let mut changed = phase_changed || active_test;
+                    if let (Some(state), Some(p)) = (r.audio.as_mut(), peak) {
+                        if (state.mic_peak - p).abs() > 0.005 {
+                            changed = true;
+                        }
+                        state.mic_peak = p;
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                }
+            })
+        };
+        if updated.is_err() {
+            break;
+        }
+        full_ticks = (full_ticks + 1) % 10;
+        let delay = if active_test {
+            Duration::from_millis(65)
+        } else if section == AudioSection::Microphone {
+            Duration::from_millis(140)
+        } else {
+            Duration::from_millis(1500)
+        };
+        cx.background_executor().timer(delay).await;
     }
 }
 
@@ -334,7 +398,7 @@ impl Render for AudioPanel {
         self.sync_host_volume_sliders(window, cx);
 
         let panel = cx.entity();
-        let show_mic_tab = self.host_audio.as_ref().is_some_and(|a| a.mic.is_some())
+        let show_mic_tab = self.poller.audio().is_some_and(|a| a.mic.is_some())
             || eq_facts.as_ref().is_some_and(
                 |f| matches!(&f.load, Load::Ready(eq) if eq.mic_noise_reduction.is_some()),
             );
@@ -344,10 +408,7 @@ impl Render for AudioPanel {
         }
 
         let switcher = show_mic_tab.then(|| section_switcher(self.section, &panel));
-
-        let available_w =
-            (f32::from(window.viewport_size().width) - theme::DETAIL_RAIL_W - 48.0).max(240.0);
-        let stacked = available_w < TWO_COL_BREAKPOINT;
+        let stacked = theme::detail_should_stack(window);
 
         let workspace: AnyElement = match self.section {
             AudioSection::Headset => self
@@ -414,25 +475,26 @@ impl AudioPanel {
         pal: Palette,
     ) -> impl IntoElement {
         let mut left = v_flex().w_full().min_w_0().gap_4();
+        let host_name = self.poller.running_name();
 
-        if let Some(audio) = &self.host_audio {
-            if let (Some(out), Some(slider)) = (audio.output, &self.output_vol) {
+        if let Some(audio) = self.poller.audio() {
+            if let (Some(out), Some(slider)) = (audio.output, self.poller.output_vol()) {
                 left = left.child(output_volume_row(
                     "audio-output-mute",
                     out,
                     slider,
-                    &self.host_device_name,
+                    host_name,
                     panel,
                     pal,
                 ));
             }
-            if let (Some(mic), Some(slider)) = (audio.mic, &self.mic_vol) {
+            if let (Some(mic), Some(slider)) = (audio.mic, self.poller.mic_vol()) {
                 left = left.child(mic_volume_row(
                     "audio-headset-mic-mute",
                     tr!("audio.mic_gain"),
                     mic,
                     slider,
-                    &self.host_device_name,
+                    host_name,
                     panel,
                     pal,
                 ));
@@ -451,8 +513,8 @@ impl AudioPanel {
             .map(|facts| equalizer_stage_card(facts, self.equalizer.as_ref(), panel, stacked, pal));
 
         let surround_card = surround_status_card(
-            self.host_audio
-                .as_ref()
+            self.poller
+                .audio()
                 .and_then(|a| a.surround_apo_name.as_deref()),
             pal,
         );
@@ -481,7 +543,12 @@ impl AudioPanel {
                 .min_w_0()
                 .items_start()
                 .gap_4()
-                .child(div().w(px(CONTROLS_W)).flex_none().child(left_card))
+                .child(
+                    div()
+                        .w(theme::DETAIL_CONTROLS_W)
+                        .flex_none()
+                        .child(left_card),
+                )
                 .child(right_col)
                 .into_any_element()
         }
@@ -495,15 +562,16 @@ impl AudioPanel {
         pal: Palette,
     ) -> impl IntoElement {
         let mut left = v_flex().w_full().min_w_0().gap_4();
+        let host_name = self.poller.running_name();
 
-        if let Some(audio) = &self.host_audio {
-            if let (Some(mic), Some(slider)) = (audio.mic, &self.mic_vol) {
+        if let Some(audio) = self.poller.audio() {
+            if let (Some(mic), Some(slider)) = (audio.mic, self.poller.mic_vol()) {
                 left = left.child(mic_volume_row(
                     "audio-mic-tab-mute",
                     tr!("audio.mic_input_level"),
                     mic,
                     slider,
-                    &self.host_device_name,
+                    host_name,
                     panel,
                     pal,
                 ));
@@ -533,7 +601,9 @@ impl AudioPanel {
                             .disabled(!facts.online)
                             .on_change(|next, _, cx| {
                                 let val = *next;
-                                AppState::apply(cx, |state| state.commit_mic_noise_reduction(val));
+                                AppState::apply_with_cx(cx, |state, cx| {
+                                    state.commit_mic_noise_reduction(val, cx)
+                                });
                             }),
                     )),
             );
@@ -541,14 +611,14 @@ impl AudioPanel {
 
         let mic_test_card = mic_test_card(
             &self.mic_tester,
-            &self.host_device_name,
-            self.host_audio.as_ref().is_some_and(|a| a.mic.is_some()),
+            host_name,
+            self.poller.audio().is_some_and(|a| a.mic.is_some()),
             panel,
             pal,
         );
         let voice_card = blue_voice_status_card(
-            self.host_audio
-                .as_ref()
+            self.poller
+                .audio()
                 .and_then(|a| a.voice_apo_name.as_deref()),
             pal,
         );
@@ -581,7 +651,12 @@ impl AudioPanel {
                 .min_w_0()
                 .items_start()
                 .gap_4()
-                .child(div().w(px(CONTROLS_W)).flex_none().child(left_card))
+                .child(
+                    div()
+                        .w(theme::DETAIL_CONTROLS_W)
+                        .flex_none()
+                        .child(left_card),
+                )
                 .child(right_col)
                 .into_any_element()
         }
@@ -607,13 +682,33 @@ fn output_volume_row(
         Slider::new(slider.slider.slider()).horizontal(),
         move |cx| {
             let target = name.clone();
-            cx.background_executor()
-                .spawn(async move {
-                    let _ = host_audio::set_output_muted(&target, next_muted);
-                })
-                .detach();
+            let err_panel = p.clone();
+            cx.spawn(async move |cx| {
+                let bg = cx.background_executor().clone();
+                let res = bg
+                    .spawn(async move {
+                        let write = host_audio::set_output_muted(&target, next_muted);
+                        let refreshed = if write.is_err() {
+                            host_audio::read_audio_state(&target)
+                        } else {
+                            None
+                        };
+                        (write, refreshed)
+                    })
+                    .await;
+                if let (Err(err), refreshed) = res {
+                    tracing::warn!(error = %err, "failed to toggle host output mute");
+                    err_panel.update(cx, |this, cx| {
+                        if let HostAudioPollerState::Running(r) = &mut this.poller {
+                            r.audio = refreshed;
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
             p.update(cx, |this, cx| {
-                if let Some(out) = this.host_audio.as_mut().and_then(|a| a.output.as_mut()) {
+                if let Some(out) = this.poller.audio_mut().and_then(|a| a.output.as_mut()) {
                     out.muted = next_muted;
                 }
                 cx.notify();
@@ -643,13 +738,33 @@ fn mic_volume_row(
         Slider::new(slider.slider.slider()).horizontal(),
         move |cx| {
             let target = name.clone();
-            cx.background_executor()
-                .spawn(async move {
-                    let _ = host_audio::set_mic_muted(&target, next_muted);
-                })
-                .detach();
+            let err_panel = p.clone();
+            cx.spawn(async move |cx| {
+                let bg = cx.background_executor().clone();
+                let res = bg
+                    .spawn(async move {
+                        let write = host_audio::set_mic_muted(&target, next_muted);
+                        let refreshed = if write.is_err() {
+                            host_audio::read_audio_state(&target)
+                        } else {
+                            None
+                        };
+                        (write, refreshed)
+                    })
+                    .await;
+                if let (Err(err), refreshed) = res {
+                    tracing::warn!(error = %err, "failed to toggle host mic mute");
+                    err_panel.update(cx, |this, cx| {
+                        if let HostAudioPollerState::Running(r) = &mut this.poller {
+                            r.audio = refreshed;
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
             p.update(cx, |this, cx| {
-                if let Some(mic) = this.host_audio.as_mut().and_then(|a| a.mic.as_mut()) {
+                if let Some(mic) = this.poller.audio_mut().and_then(|a| a.mic.as_mut()) {
                     mic.muted = next_muted;
                 }
                 cx.notify();
@@ -685,10 +800,12 @@ impl HostVolumeSlider {
                 let name = target.clone();
                 cx.background_executor()
                     .spawn(async move {
-                        let _ = host_audio::set_output_volume(&name, pct);
+                        if let Err(err) = host_audio::set_output_volume(&name, pct) {
+                            tracing::warn!(error = %err, "failed to set host output volume");
+                        }
                     })
                     .detach();
-                if let Some(out) = panel.host_audio.as_mut().and_then(|a| a.output.as_mut()) {
+                if let Some(out) = panel.poller.audio_mut().and_then(|a| a.output.as_mut()) {
                     out.volume = pct;
                 }
                 cx.notify();
@@ -720,10 +837,12 @@ impl HostVolumeSlider {
                 let name = target.clone();
                 cx.background_executor()
                     .spawn(async move {
-                        let _ = host_audio::set_mic_volume(&name, pct);
+                        if let Err(err) = host_audio::set_mic_volume(&name, pct) {
+                            tracing::warn!(error = %err, "failed to set host mic volume");
+                        }
                     })
                     .detach();
-                if let Some(mic) = panel.host_audio.as_mut().and_then(|a| a.mic.as_mut()) {
+                if let Some(mic) = panel.poller.audio_mut().and_then(|a| a.mic.as_mut()) {
                     mic.volume = pct;
                 }
                 cx.notify();
@@ -850,6 +969,17 @@ fn mic_level_meter(peak: f32, pal: Palette) -> impl IntoElement {
         )
 }
 
+fn mic_error_label(err: &MicTestError) -> SharedString {
+    match err {
+        MicTestError::UnsupportedPlatform => tr!("audio.mic_error_unsupported"),
+        MicTestError::EndpointMissing => tr!("audio.mic_error_endpoint_missing"),
+        MicTestError::EndpointAmbiguous => tr!("audio.mic_error_endpoint_ambiguous"),
+        MicTestError::AudioSystemFailed(detail) => {
+            tr!("audio.mic_error_audio_failed", detail => detail.as_str())
+        }
+    }
+}
+
 fn mic_test_card(
     tester: &MicTester,
     device_name: &str,
@@ -857,14 +987,16 @@ fn mic_test_card(
     panel: &Entity<AudioPanel>,
     pal: Palette,
 ) -> impl IntoElement {
-    let phase = tester.phase();
-    let error = tester.last_error();
-    let (is_recording, is_playing, has_clip, timer_ms) = match phase {
+    let snap = tester.snapshot();
+    let error = snap.last_error.as_ref().map(mic_error_label);
+    let (is_recording, is_stopping, is_playing, timer_ms) = match snap.phase {
         MicTestPhase::Idle => (false, false, false, 0),
         MicTestPhase::Recording { elapsed_ms } => (true, false, false, elapsed_ms),
-        MicTestPhase::Ready { total_ms } => (false, false, true, total_ms),
-        MicTestPhase::Playing { elapsed_ms, .. } => (false, true, true, elapsed_ms),
+        MicTestPhase::Stopping => (false, true, false, 0),
+        MicTestPhase::Ready { total_ms } => (false, false, false, total_ms),
+        MicTestPhase::Playing { elapsed_ms, .. } => (false, false, true, elapsed_ms),
     };
+    let has_clip = snap.has_clip;
 
     let rec_tester = tester.clone();
     let rec_name = device_name.to_string();
@@ -886,7 +1018,7 @@ fn mic_test_card(
                     Button::new("mic-test-record-btn")
                         .compact()
                         .primary()
-                        .disabled(!has_mic || is_playing)
+                        .disabled(!has_mic || is_playing || is_stopping)
                         .label(if is_recording {
                             tr!("audio.mic_test_stop")
                         } else {
@@ -905,7 +1037,7 @@ fn mic_test_card(
                     Button::new("mic-test-play-btn")
                         .compact()
                         .outline()
-                        .disabled(!has_clip || is_recording)
+                        .disabled(!has_clip || is_recording || is_stopping)
                         .label(if is_playing {
                             tr!("audio.mic_test_stop")
                         } else {
@@ -1173,8 +1305,7 @@ impl EqualizerFacts {
 struct EqualizerEditor {
     key: DeviceKey,
     freq_hz: Vec<u16>,
-    db_min: i8,
-    db_max: i8,
+    range: SliderRange<i8>,
     sliders: Vec<Entity<SliderState>>,
     draft_gains: Vec<i8>,
     saved_gains: Vec<i8>,
@@ -1200,11 +1331,11 @@ impl EqualizerEditor {
             *current = None;
             return;
         }
+        let range = SliderRange::new(eq.db_min, eq.db_max).step(1.0);
         let needs_rebuild = current.as_ref().is_none_or(|ed| {
             ed.key != facts.key
                 || ed.freq_hz.len() != eq.bands.len()
-                || ed.db_min != eq.db_min
-                || ed.db_max != eq.db_max
+                || ed.range.bounds() != range.bounds()
         });
         if !needs_rebuild {
             if let Some(ed) = current.as_mut() {
@@ -1222,25 +1353,14 @@ impl EqualizerEditor {
         let mut sliders = Vec::with_capacity(eq.bands.len());
         let mut subs = Vec::with_capacity(eq.bands.len() + 1);
         for (idx, band) in eq.bands.iter().enumerate() {
-            let slider = cx.new(|_| {
-                SliderState::new()
-                    .min(f32::from(eq.db_min))
-                    .max(f32::from(eq.db_max))
-                    .step(1.0)
-                    .default_value(f32::from(band.gain_db))
-            });
-            let min = eq.db_min;
-            let max = eq.db_max;
+            let clamped = range.clamp(band.gain_db);
+            let slider = cx.new(|_| range.state(clamped));
             let sub = cx.subscribe(&slider, move |this, _, event: &SliderEvent, cx| {
                 if let SliderEvent::Change(val) = event
                     && let Some(editor) = this.equalizer.as_mut()
                     && let Some(slot) = editor.draft_gains.get_mut(idx)
                 {
-                    #[expect(
-                        clippy::cast_possible_truncation,
-                        reason = "clamped into device i8 dB range before casting"
-                    )]
-                    let rounded = val.start().round().clamp(f32::from(min), f32::from(max)) as i8;
+                    let rounded = range.value_at(val.start());
                     if *slot != rounded {
                         *slot = rounded;
                         cx.notify();
@@ -1267,8 +1387,7 @@ impl EqualizerEditor {
         *current = Some(Self {
             key: facts.key.clone(),
             freq_hz,
-            db_min: eq.db_min,
-            db_max: eq.db_max,
+            range,
             sliders,
             draft_gains,
             saved_gains,
@@ -1285,11 +1404,7 @@ impl EqualizerEditor {
         cx: &mut Context<AudioPanel>,
     ) {
         for (idx, slider) in self.sliders.iter().enumerate() {
-            let value = gains
-                .get(idx)
-                .copied()
-                .unwrap_or(0)
-                .clamp(self.db_min, self.db_max);
+            let value = self.range.clamp(gains.get(idx).copied().unwrap_or(0));
             if let Some(slot) = self.draft_gains.get_mut(idx) {
                 *slot = value;
             }
@@ -1306,11 +1421,7 @@ impl EqualizerEditor {
     fn matches_preset(&self, gains: [i8; 5]) -> bool {
         !self.draft_gains.is_empty()
             && self.draft_gains.iter().enumerate().all(|(idx, &g)| {
-                let target = gains
-                    .get(idx)
-                    .copied()
-                    .unwrap_or(0)
-                    .clamp(self.db_min, self.db_max);
+                let target = self.range.clamp(gains.get(idx).copied().unwrap_or(0));
                 g == target
             })
     }
@@ -1535,13 +1646,18 @@ fn equalizer_fader_stage(
                 .py_3()
                 .child(eq_scale_column(
                     if stacked { "Hz" } else { "" },
-                    ed.db_min,
-                    ed.db_max,
+                    ed.range.bounds().0,
+                    ed.range.bounds().1,
                     pal,
                 ))
                 .children(band_cols)
                 .when(!stacked, |row| {
-                    row.child(eq_scale_column("Hz", ed.db_min, ed.db_max, pal))
+                    row.child(eq_scale_column(
+                        "Hz",
+                        ed.range.bounds().0,
+                        ed.range.bounds().1,
+                        pal,
+                    ))
                 }),
         )
         .child(
@@ -1577,7 +1693,9 @@ fn equalizer_fader_stage(
                         .label(tr!("audio.eq_save"))
                         .on_click(move |_, _, cx| {
                             let gains = save_gains.clone();
-                            AppState::apply(cx, |state| state.commit_equalizer_gains(gains));
+                            AppState::apply_with_cx(cx, |state, cx| {
+                                state.commit_equalizer_gains(gains, cx)
+                            });
                         }),
                 ),
         )
@@ -1665,5 +1783,89 @@ mod tests {
             row.right() <= host.right() && value.right() <= host.right(),
             "volume row {row:?} / value {value:?} overflowed host {host:?}"
         );
+    }
+
+    #[test]
+    fn non_english_missing_endpoint_error_is_translated() {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("fr");
+        let label = mic_error_label(&MicTestError::EndpointMissing);
+        assert!(
+            !label.contains("No matching headset"),
+            "expected translated French error, got {label:?}"
+        );
+        assert!(label.contains("Aucun microphone"), "got {label:?}");
+    }
+
+    #[test]
+    fn equalizer_range_clamps_out_of_bounds_presets_to_reported_limits() {
+        let range = SliderRange::new(-6_i8, 6_i8).step(1.0);
+        assert_eq!(range.clamp(12), 6);
+        assert_eq!(range.clamp(-12), -6);
+        assert_eq!(range.value_at(9.4), 6);
+        assert_eq!(range.value_at(-9.4), -6);
+    }
+
+    #[gpui::test]
+    fn poller_exit_ignores_stale_run_and_clears_matching_run(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let task = cx.spawn(async move |_, _| {});
+            AudioPanel {
+                section: AudioSection::Headset,
+                sidetone: None,
+                equalizer: None,
+                next_poll_run: 2,
+                poller: HostAudioPollerState::Running(Box::new(RunningHostPoller {
+                    run_id: 2,
+                    key: DeviceKey::from("unit:pro-x"),
+                    name: "PRO X".to_string(),
+                    audio: None,
+                    output_vol: None,
+                    mic_vol: None,
+                    _task: task,
+                })),
+                mic_tester: MicTester::default(),
+                _state_obs: cx.observe_new::<AudioPanel>(|_, _, _| {}),
+            }
+        });
+        view.update(cx, |panel, cx| {
+            // `add_window_view` ran `render` once with no headset selected,
+            // stopping the initial poller; start a fresh synthetic run and
+            // verify stale run exits cannot clear it.
+            assert!(matches!(panel.poller, HostAudioPollerState::Stopped));
+            panel.poller = HostAudioPollerState::Running(Box::new(RunningHostPoller {
+                run_id: 2,
+                key: DeviceKey::from("unit:pro-x"),
+                name: "PRO X".to_string(),
+                audio: None,
+                output_vol: None,
+                mic_vol: None,
+                _task: cx.spawn(async move |_, _| {}),
+            }));
+            assert!(!panel.poller.clear_if_run_matches(1));
+            assert!(matches!(
+                panel.poller,
+                HostAudioPollerState::Running(ref r) if r.run_id == 2
+            ));
+            assert!(panel.poller.clear_if_run_matches(2));
+            assert!(matches!(panel.poller, HostAudioPollerState::Stopped));
+        });
+        cx.simulate_resize(size(px(1100.), px(700.)));
+        cx.update(|window, _| {
+            // At 100% scale (rem = 16px), available = 1100 - 168 - 40 = 892 >= 760 px -> two columns.
+            theme::apply_scale(window, openlogi_core::config::UiScale::Normal);
+            assert!(
+                !theme::detail_should_stack(window),
+                "expected side-by-side at 100% scale inside 1100 px window"
+            );
+            // At 125% UI scale (UiScale::ExtraLarge, rem = 20px), the 47.5 rem
+            // breakpoint is 950 px, so available = 882 < 950 px -> stacked.
+            theme::apply_scale(window, openlogi_core::config::UiScale::ExtraLarge);
+            assert!(
+                theme::detail_should_stack(window),
+                "expected stacking at 125% scale inside 1100 px window"
+            );
+        });
     }
 }

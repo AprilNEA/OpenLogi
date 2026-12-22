@@ -864,6 +864,7 @@ impl Request for ReadLightingInfo {
 pub struct SetStartupEffect {
     pub route: DeviceRoute,
     pub enabled: bool,
+    pub reply: oneshot::Sender<Result<(), WriteError>>,
 }
 
 impl Request for SetStartupEffect {
@@ -876,7 +877,11 @@ impl Request for SetStartupEffect {
     }
 
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
-        log_rejection("startup effect", outcome);
+        let res = or_unavailable(outcome);
+        if let Err(ref error) = res {
+            warn!(%error, "agent rejected startup effect");
+        }
+        let _ = self.reply.send(res);
     }
 }
 
@@ -884,6 +889,7 @@ impl Request for SetStartupEffect {
 pub struct SetLightingPowerConfig {
     pub route: DeviceRoute,
     pub config: LightingPowerConfig,
+    pub reply: oneshot::Sender<Result<(), WriteError>>,
 }
 
 impl Request for SetLightingPowerConfig {
@@ -896,7 +902,11 @@ impl Request for SetLightingPowerConfig {
     }
 
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
-        log_rejection("lighting power config", outcome);
+        let res = or_unavailable(outcome);
+        if let Err(ref error) = res {
+            warn!(%error, "agent rejected lighting power config");
+        }
+        let _ = self.reply.send(res);
     }
 }
 
@@ -964,6 +974,7 @@ impl Request for ReadEqualizer {
 pub struct SetEqualizerGains {
     pub route: DeviceRoute,
     pub gains: Vec<i8>,
+    pub reply: oneshot::Sender<Result<Vec<i8>, WriteError>>,
 }
 
 impl Request for SetEqualizerGains {
@@ -976,9 +987,11 @@ impl Request for SetEqualizerGains {
     }
 
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
-        if let Ok(Err(error)) = outcome {
+        let res = or_unavailable(outcome);
+        if let Err(ref error) = res {
             warn!(%error, "agent rejected equalizer gains");
         }
+        let _ = self.reply.send(res);
     }
 }
 
@@ -986,6 +999,7 @@ impl Request for SetEqualizerGains {
 pub struct SetMicNoiseReduction {
     pub route: DeviceRoute,
     pub enabled: bool,
+    pub reply: oneshot::Sender<Result<bool, WriteError>>,
 }
 
 impl Request for SetMicNoiseReduction {
@@ -998,9 +1012,11 @@ impl Request for SetMicNoiseReduction {
     }
 
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
-        if let Ok(Err(error)) = outcome {
+        let res = or_unavailable(outcome);
+        if let Err(ref error) = res {
             warn!(%error, "agent rejected mic noise reduction");
         }
+        let _ = self.reply.send(res);
     }
 }
 

@@ -40,9 +40,41 @@ const DEFAULT_PERIOD_MS: f32 = 3000.0;
 struct ZoneCacheKey {
     depot: String,
     image_path: PathBuf,
-    png_width: u32,
-    png_height: u32,
-    rect_count: usize,
+    preview_width: u32,
+    preview_height: u32,
+    origin: (u32, u32),
+    rects: Vec<(u8, [u32; 4])>,
+}
+
+impl ZoneCacheKey {
+    fn from_asset(asset: &ResolvedAsset, entry: &openlogi_assets::ImageEntry) -> Self {
+        let (preview_width, preview_height) = asset.preview_dimensions();
+        let rects = entry
+            .lighting_zone_rects()
+            .into_iter()
+            .map(|r| {
+                let role = match r.role {
+                    LightingZoneRole::Primary => 0_u8,
+                    LightingZoneRole::Branding => 1_u8,
+                };
+                (
+                    role,
+                    [r.x.to_bits(), r.y.to_bits(), r.w.to_bits(), r.h.to_bits()],
+                )
+            })
+            .collect();
+        Self {
+            depot: asset.depot.clone(),
+            image_path: asset
+                .hero_image_path
+                .clone()
+                .unwrap_or_else(|| asset.image_path.clone()),
+            preview_width,
+            preview_height,
+            origin: (entry.origin.width, entry.origin.height),
+            rects,
+        }
+    }
 }
 
 fn zone_cache() -> &'static Mutex<HashMap<ZoneCacheKey, Option<Arc<ZonePreview>>>> {
@@ -72,18 +104,7 @@ impl ZonePreview {
     #[must_use]
     pub(crate) fn for_asset(asset: &ResolvedAsset) -> Option<Arc<Self>> {
         let entry = asset.metadata.image("device_image")?;
-        let rect_count = entry
-            .zones
-            .iter()
-            .map(|z| z.components.len())
-            .sum::<usize>();
-        let key = ZoneCacheKey {
-            depot: asset.depot.clone(),
-            image_path: asset.image_path.clone(),
-            png_width: asset.png_width,
-            png_height: asset.png_height,
-            rect_count,
-        };
+        let key = ZoneCacheKey::from_asset(asset, entry);
         let mut cache = zone_cache().lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(hit) = cache.get(&key) {
             return hit.clone();
@@ -103,12 +124,13 @@ impl ZonePreview {
             reason = "depot image dimensions are a few thousand pixels at most"
         )]
         let meta_aspect = entry.origin.width as f32 / entry.origin.height as f32;
-        if asset.png_width > 0 && asset.png_height > 0 {
+        let (preview_w, preview_h) = asset.preview_dimensions();
+        if preview_w > 0 && preview_h > 0 {
             #[expect(
                 clippy::cast_precision_loss,
                 reason = "depot image dimensions are a few thousand pixels at most"
             )]
-            let png_aspect = asset.png_width as f32 / asset.png_height as f32;
+            let png_aspect = preview_w as f32 / preview_h as f32;
             if (meta_aspect - png_aspect).abs() > ORIGIN_ASPECT_TOLERANCE {
                 return None;
             }
@@ -348,4 +370,76 @@ fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
         a: a.a + (b.a - a.a) * t,
     }
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openlogi_assets::Metadata;
+    use openlogi_core::device::DeviceKind;
+
+    fn make_asset(
+        depot: &str,
+        x: f32,
+        png_w: u32,
+        png_h: u32,
+        hero_w: u32,
+        hero_h: u32,
+    ) -> ResolvedAsset {
+        let json = format!(
+            r#"{{
+                "images": [{{
+                    "key": "device_image",
+                    "origin": {{ "width": 1000, "height": 500 }},
+                    "zones": [{{
+                        "id": "ZONE_PRIMARY",
+                        "components": [{{
+                            "id": 1,
+                            "renderings": [{{
+                                "type": "rect",
+                                "rect": {{ "x": {x}, "y": 50, "width": 100, "height": 100 }}
+                            }}]
+                        }}]
+                    }}]
+                }}]
+            }}"#
+        );
+        let metadata: Metadata = serde_json::from_str(&json).expect("valid metadata json");
+        ResolvedAsset {
+            depot: depot.to_string(),
+            display_name: "Test".to_string(),
+            kind: Some(DeviceKind::Keyboard),
+            image_path: PathBuf::from("/tmp/buttons.png"),
+            hero_image_path: Some(PathBuf::from("/tmp/front.png")),
+            glow: None,
+            metadata,
+            png_width: png_w,
+            png_height: png_h,
+            hero_png_width: hero_w,
+            hero_png_height: hero_h,
+            side_view: None,
+        }
+    }
+
+    #[test]
+    fn same_count_changed_rect_invalidates_cache() {
+        let a = make_asset("test_rect_invalidation", 100.0, 1000, 500, 1000, 500);
+        let b = make_asset("test_rect_invalidation", 400.0, 1000, 500, 1000, 500);
+
+        let pa = ZonePreview::for_asset(&a).expect("first preview");
+        let pb = ZonePreview::for_asset(&b).expect("updated preview");
+        assert!((pa.rects[0].x - 0.1).abs() < 1e-4);
+        assert!((pb.rects[0].x - 0.4).abs() < 1e-4);
+    }
+
+    #[test]
+    fn preview_uses_hero_dimensions_not_buttons_dimensions() {
+        // Buttons render has wrong aspect (1:1), hero render matches origin (2:1).
+        let matching_hero = make_asset("test_hero_dims_ok", 100.0, 500, 500, 1000, 500);
+        assert!(ZonePreview::for_asset(&matching_hero).is_some());
+
+        // Buttons render matches origin (2:1), hero render does not (1:1).
+        let mismatched_hero = make_asset("test_hero_dims_bad", 100.0, 1000, 500, 500, 500);
+        assert!(ZonePreview::for_asset(&mismatched_hero).is_none());
+    }
 }
