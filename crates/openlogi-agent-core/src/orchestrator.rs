@@ -21,7 +21,7 @@ use openlogi_core::binding::{
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for, oshook_gestures_for};
 use openlogi_core::config::{
     AppSettings, Config, ConfigRevision, GKeyOwner, GamingKeyMode, LightSettings,
-    MouseProfileTarget, canonical_device_key,
+    MouseProfileTarget, RouteSharing, canonical_device_key,
 };
 use openlogi_core::device::{
     BatteryInfo, Capabilities, ChangedOnLight, DeviceInventory, DeviceKind, LightCapabilities,
@@ -115,6 +115,9 @@ struct AgentDevice {
     codename: Option<String>,
     /// The device's latest battery reading, `None` when it has none.
     battery: Option<BatteryInfo>,
+    /// Whether another online device shares this device's route, which decides
+    /// whether a lone settled leftover may be attributed to it.
+    sharing: RouteSharing,
 }
 
 impl AgentDevice {
@@ -123,7 +126,8 @@ impl AgentDevice {
     /// key cached when this inventory record was built.
     fn resolve_config_key(&self, config: &Config) -> Option<PhysicalDeviceKey> {
         let identity = DeviceIdentity::from_parts(self.serial.as_deref(), self.unit_id);
-        config.resolve_device_key(&stable_id(self), self.online.then_some(&identity))
+        self.sharing
+            .resolve_key(config, &stable_id(self), self.online.then_some(&identity))
     }
 }
 

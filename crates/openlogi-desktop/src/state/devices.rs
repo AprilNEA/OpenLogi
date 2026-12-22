@@ -4,7 +4,9 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashSet};
 
 use openlogi_camera::Camera;
-use openlogi_core::config::{Config, DeviceConfig, DeviceIdentity, canonical_device_key};
+use openlogi_core::config::{
+    Config, DeviceConfig, DeviceIdentity, RouteCensus, canonical_device_key,
+};
 use openlogi_core::device::{
     BatteryInfo, Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports,
     LightCapabilities, PairedDevice, StandaloneDevice, prettify_codename,
@@ -156,6 +158,16 @@ impl DeviceRecord {
         self.persistent
     }
 
+    /// Re-derive the cached `display_name` from the custom name `config` holds
+    /// for this record, or use `unnamed` when it holds none. The rename, the
+    /// merge and the inventory snapshot all apply this one rule.
+    pub(super) fn apply_custom_name(&mut self, config: &Config, unnamed: &str) {
+        config
+            .device_custom_name(&self.record_key())
+            .unwrap_or(unnamed)
+            .clone_into(&mut self.display_name);
+    }
+
     /// Key used to reconcile this live source across inventory snapshots.
     ///
     /// HID++ devices use [`Self::config_key`]. Cameras may share a model-scoped
@@ -190,6 +202,20 @@ impl DeviceRecord {
 }
 
 impl super::AppState {
+    /// Re-derive the cached `display_name` of every record whose
+    /// [`DeviceRecord::record_key`] `matches`, after the config changed.
+    pub(super) fn refresh_display_names(&mut self, matches: impl Fn(&str) -> bool) {
+        for record in self
+            .devices
+            .records
+            .iter_mut()
+            .filter(|record| matches(&record.record_key()))
+        {
+            let unnamed = record.model_name.clone();
+            record.apply_custom_name(&self.config, &unnamed);
+        }
+    }
+
     /// The known keypad the selected device is ([`DeviceRoute::keypad`]), or
     /// `None` for any other device — a number pad among them: the keypad's
     /// grid and paging keys are its identity fact, not every number pad's.
@@ -294,6 +320,7 @@ fn paired_record(
     paired: &PairedDevice,
     resolver: &AssetResolver,
     config: &Config,
+    census: &RouteCensus,
 ) -> DeviceRecord {
     let route = DeviceRoute::for_slot(inv, paired.slot);
     let receiver_brand =
@@ -327,8 +354,9 @@ fn paired_record(
         unit_id,
     );
     let identity = RouteIdentity::from_parts(serial_number.as_deref(), unit_id);
-    let (config_key, persistent) = config
-        .resolve_device_key(&stable_id, paired.online.then_some(&identity))
+    let (config_key, persistent) = census
+        .sharing(&stable_id)
+        .resolve_key(config, &stable_id, paired.online.then_some(&identity))
         .map_or_else(
             || (stable_id.runtime_key(), false),
             |key| (key.into_string(), true),
@@ -398,13 +426,14 @@ pub(super) fn build_device_list(
     cameras: &[Camera],
 ) -> Vec<DeviceRecord> {
     let mut list = Vec::new();
+    let census = RouteCensus::of_snapshot(inventories, standalone);
     for inv in inventories {
         for paired in &inv.paired {
-            list.push(paired_record(inv, paired, resolver, config));
+            list.push(paired_record(inv, paired, resolver, config, &census));
         }
     }
     let folded_keys = collapse_duplicate_pairings(&mut list, config);
-    append_standalone(&mut list, standalone, resolver, config);
+    append_standalone(&mut list, standalone, resolver, config, &census);
     #[cfg(debug_assertions)]
     if std::env::var_os("OPENLOGI_DEMO_KEYBOARD").is_some() {
         list.push(demo_keyboard());
@@ -511,12 +540,11 @@ fn collapse_duplicate_pairings(list: &mut Vec<DeviceRecord>, config: &Config) ->
 
 fn apply_custom_names(list: &mut [DeviceRecord], config: &Config) {
     for record in list {
-        if !record.is_persistent() {
-            continue;
-        }
-        let key = record.record_key();
-        if let Some(name) = config.device_custom_name(&key) {
-            record.display_name = name.to_string();
+        if record.is_persistent() {
+            // Snapshot records are freshly built, so the name they were built
+            // with is the one a record without a custom name keeps.
+            let built = record.display_name.clone();
+            record.apply_custom_name(config, &built);
         }
     }
 }
@@ -592,6 +620,7 @@ fn append_standalone(
     devices: &[StandaloneDevice],
     resolver: &AssetResolver,
     config: &Config,
+    census: &RouteCensus,
 ) {
     for device in devices {
         let route = Some(device.route());
@@ -602,8 +631,9 @@ fn append_standalone(
             device.unit_id,
         );
         let identity = RouteIdentity::from_parts(device.serial_number.as_deref(), device.unit_id);
-        let (config_key, persistent) = config
-            .resolve_device_key(&stable_id, device.online.then_some(&identity))
+        let (config_key, persistent) = census
+            .sharing(&stable_id)
+            .resolve_key(config, &stable_id, device.online.then_some(&identity))
             .map_or_else(
                 || (stable_id.runtime_key(), false),
                 |key| (key.into_string(), true),

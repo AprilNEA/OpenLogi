@@ -14,7 +14,7 @@ use crate::watchers::keyboard::KeyboardSpec;
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{Action, Binding, ButtonId, GridKey};
 use openlogi_core::config::{
-    Config, DeviceConfig, DisableKey, LightSettings, LinkConfig, ScrollResolution,
+    Config, DeviceConfig, DisableKey, LightSettings, LinkConfig, RouteSharing, ScrollResolution,
     VerticalScrollSensitivity,
 };
 use openlogi_core::device::{
@@ -71,6 +71,7 @@ fn dev(key: &str, slot: u8, online: bool) -> AgentDevice {
         settings_revision: 0,
         codename: None,
         battery: None,
+        sharing: RouteSharing::Shared,
     }
 }
 

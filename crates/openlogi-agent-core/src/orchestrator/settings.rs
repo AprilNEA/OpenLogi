@@ -243,7 +243,7 @@ impl<R: ConfigReload> DeviceSettings<R> {
         setting: DeviceSetting,
     ) -> Result<(DeviceEdit, bool), SettingError> {
         let route = &device.route;
-        let (stable, identity, online) = {
+        let (stable, identity, online, sharing) = {
             let orchestrator = self.orchestrator.lock().await;
             let unknown = || SettingError::UnknownDevice(route.clone());
             let known = orchestrator
@@ -261,6 +261,7 @@ impl<R: ConfigReload> DeviceSettings<R> {
                 stable_id(known),
                 DeviceIdentity::from_parts(known.serial.as_deref(), known.unit_id),
                 known.online,
+                known.sharing,
             )
         };
         let path = self.path.clone();
@@ -270,7 +271,7 @@ impl<R: ConfigReload> DeviceSettings<R> {
                 None => openlogi_core::paths::config_path().map_err(ConfigError::from)?,
             };
             // An offline probe reads no identity, as for the reapply.
-            let mut edit = DeviceEdit::load(&path, &stable, online.then_some(&identity))?;
+            let mut edit = DeviceEdit::load(&path, &stable, online.then_some(&identity), sharing)?;
             edit.set(setting)?;
             Ok::<_, DeviceEditError>(edit)
         })

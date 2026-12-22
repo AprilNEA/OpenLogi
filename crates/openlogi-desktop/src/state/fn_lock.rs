@@ -12,7 +12,7 @@
 //! at once, then the echo replaces it, or a refusal sends the query back to
 //! the keyboard for the truth.
 
-use openlogi_core::hid::{FnLockState, WriteError};
+use openlogi_core::hid::{DeviceRoute, FnLockState, WriteError};
 use tracing::warn;
 
 use super::device_key::DeviceKey;
@@ -87,15 +87,32 @@ impl AppState {
         let Some(route) = route else {
             return events;
         };
-        let default_fn_lock = match self.current_fn_lock_load() {
-            FnLockLoad::Ready(state) => state.default_fn_lock,
-            FnLockLoad::Unknown
-            | FnLockLoad::Loading
-            | FnLockLoad::Failed(_)
-            | FnLockLoad::Unsupported(_) => None,
+        self.show_and_write_fn_lock(&device_key, route, fn_lock);
+        events
+    }
+
+    /// Show `fn_lock` for the keyboard `key` at once, keeping the default its
+    /// reading last reported, and write it to the keyboard through `route`.
+    /// The keyboard's echo replaces the shown value (see
+    /// [`Self::apply_fn_lock_written`]).
+    pub(super) fn show_and_write_fn_lock(
+        &mut self,
+        key: &DeviceKey,
+        route: DeviceRoute,
+        fn_lock: bool,
+    ) {
+        let default_fn_lock = match self.pointer.reads.fn_lock_load(key) {
+            Some(FnLockLoad::Ready(state)) => state.default_fn_lock,
+            Some(
+                FnLockLoad::Unknown
+                | FnLockLoad::Loading
+                | FnLockLoad::Failed(_)
+                | FnLockLoad::Unsupported(_),
+            )
+            | None => None,
         };
         self.pointer.reads.set_fn_lock_ready(
-            &device_key,
+            key,
             FnLockState {
                 fn_lock,
                 default_fn_lock,
@@ -104,9 +121,8 @@ impl AppState {
         self.send_ipc(crate::services::ipc::SetFnLock {
             route,
             fn_lock,
-            key: device_key,
+            key: key.clone(),
         });
-        events
     }
 
     /// The keyboard's answer to a [`Self::commit_fn_lock`] write: show the

@@ -643,6 +643,25 @@ pub struct DeviceTransports {
     pub bluetooth: bool,
 }
 
+impl DeviceTransports {
+    /// Whether classic Bluetooth is the device's only transport.
+    #[must_use]
+    pub fn is_classic_bluetooth_only(self) -> bool {
+        self.bluetooth && !self.usb && !self.equad && !self.btle
+    }
+}
+
+/// Whether a HID++ `0x0003` unit id is ephemeral: it names no stable identity
+/// and changes on every reconnect, so it must not key configuration.
+///
+/// All-zero is always ephemeral. `XX 00 00 00` is also ephemeral on a
+/// classic-Bluetooth-only device, where the first byte is a per-connection
+/// counter rather than a physical identity.
+#[must_use]
+pub fn unit_id_is_ephemeral(unit_id: [u8; 4], transports: DeviceTransports) -> bool {
+    unit_id == [0; 4] || (unit_id[1..] == [0; 3] && transports.is_classic_bluetooth_only())
+}
+
 /// One device in the agent's inventory snapshot: a receiver pairing slot,
 /// or a direct (Bluetooth/wired) attachment under its synthetic
 /// [`ReceiverInfo`]. Embedded in [`DeviceInventory`], so its field order is
