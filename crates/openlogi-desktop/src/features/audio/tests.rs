@@ -13,7 +13,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use super::*;
 use crate::services::i18n::LOCALE_LOCK;
 use crate::services::ipc::{
-    Command, ReadHeadphoneVolume, ReadMicGain, ReadMicMute, ReadMicPattern,
+    Command, ReadHeadphoneVolume, ReadMicBlend, ReadMicGain, ReadMicMute, ReadMicPattern,
 };
 use crate::state::tests::{microphone::yeti_x_state, pointer_speed::install};
 use crate::ui::test_pointer::{click, draw, slide};
@@ -39,6 +39,7 @@ struct Knobs {
     gain: u8,
     muted: bool,
     volume: u8,
+    blend: u8,
     pattern: MicPattern,
 }
 
@@ -46,6 +47,7 @@ const KNOBS: Knobs = Knobs {
     gain: 62,
     muted: false,
     volume: 94,
+    blend: 51,
     pattern: MicPattern::Bidirectional,
 };
 
@@ -95,6 +97,9 @@ impl TestContext<'_> {
                 Command::ReadHeadphoneVolume(ReadHeadphoneVolume { reply, .. }) => {
                     let _ = reply.send(Ok(HeadphoneVolume::clamped(knobs.volume)));
                 }
+                Command::ReadMicBlend(ReadMicBlend { reply, .. }) => {
+                    let _ = reply.send(Ok(MicBlend::clamped(knobs.blend)));
+                }
                 Command::ReadMicPattern(ReadMicPattern { reply, .. }) => {
                     let _ = reply.send(Ok(knobs.pattern));
                 }
@@ -120,7 +125,7 @@ impl TestContext<'_> {
 }
 
 /// How many settings a Yeti X page reads.
-const SETTINGS: usize = 4;
+const SETTINGS: usize = 5;
 
 #[gpui::test]
 fn the_open_tab_follows_the_microphones_own_knobs(cx: &mut TestAppContext) {
@@ -184,6 +189,7 @@ impl TestContext<'_> {
                 Command::SetMicGain(_)
                     | Command::SetMicMute(_)
                     | Command::SetHeadphoneVolume(_)
+                    | Command::SetMicBlend(_)
                     | Command::SetMicPattern(_)
             )
         });
@@ -199,6 +205,7 @@ impl TestContext<'_> {
                 Command::ReadMicGain(read) => drop(read.reply.send(Err(REFUSAL))),
                 Command::ReadMicMute(read) => drop(read.reply.send(Err(REFUSAL))),
                 Command::ReadHeadphoneVolume(read) => drop(read.reply.send(Err(REFUSAL))),
+                Command::ReadMicBlend(read) => drop(read.reply.send(Err(REFUSAL))),
                 Command::ReadMicPattern(read) => drop(read.reply.send(Err(REFUSAL))),
                 _ => continue,
             }
@@ -242,6 +249,13 @@ fn each_slider_writes_its_own_level_when_released(cx: &mut TestAppContext) {
         "{:?}",
         write.volume
     );
+
+    slide(page.cx, "mic-blend-control", 0.75);
+    let writes = page.writes();
+    let [Command::SetMicBlend(write)] = writes.as_slice() else {
+        panic!("one release sends one blend write");
+    };
+    assert!(write.blend.percent().abs_diff(75) <= 1, "{:?}", write.blend);
 }
 
 #[gpui::test]

@@ -1692,8 +1692,8 @@ fn a_sidetone_headset_opens_on_the_audio_tab() {
     assert_eq!(DetailTab::default_for(&headset), DetailTab::Audio);
 }
 
-/// A Yeti X measures microphone gain, mute, headphone volume and polar
-/// pattern and no sidetone; any one of them alone also earns the Audio tab.
+/// A Yeti X measures microphone gain, mute, headphone volume, polar pattern
+/// and blend and no sidetone; any one of them alone also earns the Audio tab.
 #[test]
 fn a_microphone_opens_on_the_audio_tab() {
     let all = Capabilities {
@@ -1701,7 +1701,7 @@ fn a_microphone_opens_on_the_audio_tab() {
         mic_mute: true,
         headphone_volume: true,
         mic_pattern: true,
-        mic_blend: false,
+        mic_blend: true,
         ..Capabilities::default()
     };
     let one_each = [
@@ -1719,7 +1719,10 @@ fn a_microphone_opens_on_the_audio_tab() {
         },
         Capabilities {
             mic_pattern: true,
-            mic_blend: false,
+            ..Capabilities::default()
+        },
+        Capabilities {
+            mic_blend: true,
             ..Capabilities::default()
         },
     ];

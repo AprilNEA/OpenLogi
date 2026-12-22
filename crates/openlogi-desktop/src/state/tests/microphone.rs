@@ -1,4 +1,4 @@
-//! Microphone gain, mute, headphone volume and polar pattern: a slider
+//! Microphone gain, mute, headphone volume, blend and polar pattern: a slider
 //! release, a switch flip or a pattern pick writes the microphone through the
 //! agent, nothing is saved, and the controls show the microphone's own
 //! reading.
@@ -8,11 +8,11 @@ use super::pointer_speed::install;
 use super::*;
 use crate::services::ipc::{
     Command, ReadHeadphoneVolume, ReadMicGain, ReadMicMute, ReadMicPattern, SetHeadphoneVolume,
-    SetMicGain, SetMicMute, SetMicPattern,
+    SetMicBlend, SetMicGain, SetMicMute, SetMicPattern,
 };
 use crate::state::StateEvents;
-use crate::state::{HeadphoneVolumeLoad, MicGainLoad, MicMuteLoad, MicPatternLoad};
-use openlogi_core::hid::{DeviceRoute, HeadphoneVolume, MicGain, MicPattern};
+use crate::state::{HeadphoneVolumeLoad, MicBlendLoad, MicGainLoad, MicMuteLoad, MicPatternLoad};
+use openlogi_core::hid::{DeviceRoute, HeadphoneVolume, MicBlend, MicGain, MicPattern};
 
 fn gain(raw: u8) -> MicGain {
     MicGain::try_new(raw).expect("a gain in range")
@@ -46,6 +46,7 @@ pub(crate) fn yeti_x_state(
         mic_mute: true,
         headphone_volume: true,
         mic_pattern: true,
+        mic_blend: true,
         ..Capabilities::default()
     });
     state_over(inventory, config)
@@ -60,6 +61,7 @@ fn written_number(commands: &[Command]) -> u64 {
             Command::SetMicGain(SetMicGain { write, .. })
             | Command::SetMicMute(SetMicMute { write, .. })
             | Command::SetHeadphoneVolume(SetHeadphoneVolume { write, .. })
+            | Command::SetMicBlend(SetMicBlend { write, .. })
             | Command::SetMicPattern(SetMicPattern { write, .. }) => Some(*write),
             _ => None,
         })
@@ -807,4 +809,123 @@ fn refuse_gain_reads(
             .advance_clock(std::time::Duration::from_secs(30));
         cx.run_until_parked();
     }
+}
+
+fn blend(raw: u8) -> MicBlend {
+    MicBlend::try_new(raw).expect("a blend in range")
+}
+
+/// A direct device whose only microphone setting is the blend, or none.
+fn blend_inventory(mic_blend: bool) -> DeviceInventory {
+    let mut inventory = mic_inventory(false, false);
+    inventory.paired[0].capabilities = Some(Capabilities {
+        mic_blend,
+        ..Capabilities::default()
+    });
+    inventory
+}
+
+/// Answer the one blend read the state has queued with `reading`, and return
+/// the route it was asked on.
+fn answer_blend_read(
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+    reading: MicBlend,
+) -> Option<DeviceRoute> {
+    let mut route = None;
+    for command in drain(receiver) {
+        if let Command::ReadMicBlend(read) = command {
+            assert!(route.is_none(), "one blend read at a time");
+            let _ = read.reply.send(Ok(reading));
+            route = Some(read.route);
+        }
+    }
+    route
+}
+
+fn current_blend(cx: &gpui::TestAppContext) -> MicBlendLoad {
+    cx.read(|cx| {
+        AppState::try_read(cx)
+            .expect("state installed")
+            .current_mic_blend_load()
+    })
+}
+
+#[test]
+fn a_blend_release_writes_the_microphone_and_saves_nothing() {
+    let (mut state, mut receiver) = mic_state_from(blend_inventory(true));
+    drain(&mut receiver);
+    let record = state.current_record().expect("the microphone is selected");
+    let key = record.device_key();
+    let route = record.route.clone().expect("a direct route");
+
+    let events = state.commit_mic_blend(blend(80));
+
+    assert_eq!(events, [StateEvent::MicrophoneChanged(key.clone())]);
+    let commands = drain(&mut receiver);
+    let [Command::SetMicBlend(write)] = commands.as_slice() else {
+        panic!("expected one blend write and no config reload: the microphone keeps the blend");
+    };
+    assert_eq!(
+        (&write.route, write.blend, &write.key),
+        (&route, blend(80), &key)
+    );
+}
+
+#[test]
+fn a_microphone_without_a_blend_or_offline_gets_no_blend_write() {
+    let mut offline = blend_inventory(true);
+    offline.paired[0].online = false;
+    for (inventory, supported) in [(blend_inventory(false), false), (offline, true)] {
+        let (mut state, mut receiver) = mic_state_from(inventory);
+        drain(&mut receiver);
+        assert_eq!(state.current_mic_blend_supported(), supported);
+        assert_eq!(state.current_mic_blend_route(), None);
+
+        let _ = state.commit_mic_blend(blend(80));
+
+        assert!(drain(&mut receiver).is_empty());
+    }
+}
+
+/// The blend follows the same rules as the gain: the newest write's answer
+/// lands, an older one is ignored, a refusal and the open tab read it again.
+#[gpui::test]
+fn the_blend_shows_the_newest_choice_and_the_microphones_own_value(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = mic_state_from(blend_inventory(true));
+    let key = state.current_record().expect("microphone").device_key();
+    install(state, cx);
+    let route = answer_blend_read(&mut receiver, blend(51));
+    assert!(route.is_some(), "the state asked for the blend");
+    cx.run_until_parked();
+    assert_eq!(current_blend(cx), Load::Ready(Arc::new(blend(51))));
+
+    let older = commit_in(cx, &mut receiver, |state| state.commit_mic_blend(blend(10)));
+    let newest = commit_in(cx, &mut receiver, |state| state.commit_mic_blend(blend(90)));
+    let events = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.apply_mic_blend_written(&key, older, Ok(blend(10)))
+        })
+    });
+    assert!(events.is_empty(), "an older answer changes nothing");
+    assert_eq!(current_blend(cx), Load::Ready(Arc::new(blend(90))));
+
+    let _ = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            state.apply_mic_blend_written(&key, newest, Err(WriteError::AgentUnavailable))
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        answer_blend_read(&mut receiver, blend(51)),
+        route,
+        "the refusal sends the read back to the microphone"
+    );
+    cx.run_until_parked();
+    assert_eq!(current_blend(cx), Load::Ready(Arc::new(blend(51))));
+
+    let _ = cx.update(|cx| AppState::update(cx, |state, _| state.follow_current_microphone()));
+    cx.run_until_parked();
+    assert_eq!(answer_blend_read(&mut receiver, blend(20)), route);
+    cx.run_until_parked();
+    assert_eq!(current_blend(cx), Load::Ready(Arc::new(blend(20))));
 }
