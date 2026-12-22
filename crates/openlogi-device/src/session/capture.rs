@@ -403,8 +403,8 @@ async fn retarget<A: ArmedCapture>(context: &mut CaptureMonitor<'_, A>) -> Resul
 /// When a watched channel has been idle for a full interval. Never resolves
 /// on an unwatched one.
 async fn idle_deadline(watchdog: Option<&Watchdog<'_>>) {
-    match watchdog {
-        Some(watchdog) => tokio::time::sleep_until(watchdog.liveness.idle_deadline()).await,
+    match watchdog.and_then(|watchdog| watchdog.liveness.idle_deadline()) {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending().await,
     }
 }

@@ -20,9 +20,6 @@ pub(super) struct ActivitySeq {
     events: u64,
 }
 
-/// Consecutive all-silent probes after which capture replaces the channel.
-const SILENT_STRIKES_BEFORE_RESTART: u8 = 2;
-
 /// Coalescing signal that the HID++ read thread delivered at least one report.
 ///
 /// Recording activity is one atomic increment plus a notification: routine
@@ -90,28 +87,97 @@ pub(super) enum LivenessDecision {
     Restart,
 }
 
-/// Pure deadline and strike state for one capture channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Backoff {
+    Initial,
+    TwoMinutes,
+    FourMinutes,
+    Maximum,
+}
+
+impl Backoff {
+    fn next(self) -> Self {
+        match self {
+            Self::Initial => Self::TwoMinutes,
+            Self::TwoMinutes => Self::FourMinutes,
+            Self::FourMinutes | Self::Maximum => Self::Maximum,
+        }
+    }
+
+    fn delay(self) -> Duration {
+        match self {
+            Self::Initial => INITIAL_IDLE,
+            Self::TwoMinutes => Duration::from_secs(120),
+            Self::FourMinutes => Duration::from_secs(240),
+            Self::Maximum => MAX_IDLE,
+        }
+    }
+}
+
+/// Each timestamp is the start of the phase. Only saving idle can back off.
+/// A second silent probe retires the channel permanently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbeState {
+    Normal(Instant),
+    Saving(Instant, Backoff),
+    NormalRetry(Instant),
+    SavingRetry(Instant),
+    Restart,
+}
+
+#[derive(Clone, Copy)]
+enum Signal {
+    Input,
+    Reply,
+    Pong,
+    Silence,
+    Failure,
+}
+
+impl ProbeState {
+    fn deadline(self) -> Option<Instant> {
+        match self {
+            Self::Normal(start) | Self::NormalRetry(start) => Some(start + IDLE_INTERVAL),
+            Self::Saving(start, step) => Some(start + step.delay()),
+            Self::SavingRetry(start) => Some(start + RETRY),
+            Self::Restart => None,
+        }
+    }
+
+    fn transition(self, now: Instant, signal: Signal) -> Self {
+        use Signal::{Failure, Input, Pong, Reply, Silence};
+        match (self, signal) {
+            (Self::Restart, _)
+            | (_, Failure)
+            | (Self::NormalRetry(_) | Self::SavingRetry(_), Silence) => Self::Restart,
+            (Self::Normal(_), Silence) => Self::NormalRetry(now),
+            (Self::Saving(..), Silence) => Self::SavingRetry(now),
+            (Self::Normal(_) | Self::NormalRetry(_), Input | Reply | Pong) => Self::Normal(now),
+            (Self::SavingRetry(_), Input | Reply | Pong) | (Self::Saving(..), Input) => {
+                Self::Saving(now, Backoff::Initial)
+            }
+            (Self::Saving(_, step), Reply) => Self::Saving(now, step),
+            (Self::Saving(_, step), Pong) => Self::Saving(now, step.next()),
+        }
+    }
+}
+
+/// One activity cursor and one phase per capture channel.
 pub(super) struct CaptureLiveness {
     activity_seq: ActivitySeq,
-    power_saving: bool,
-    interval: Duration,
-    idle_deadline: Instant,
-    silent_strikes: u8,
+    state: ProbeState,
 }
 
 impl CaptureLiveness {
     pub(super) fn new(now: Instant, activity_seq: ActivitySeq, power_saving: bool) -> Self {
-        let interval = if power_saving {
-            INITIAL_IDLE
+        let state = if power_saving {
+            ProbeState::Saving(now, Backoff::Initial)
         } else {
-            IDLE_INTERVAL
+            ProbeState::Normal(now)
         };
         Self {
             activity_seq,
-            power_saving,
-            interval,
-            idle_deadline: now + interval,
-            silent_strikes: 0,
+            state,
         }
     }
 
@@ -119,73 +185,47 @@ impl CaptureLiveness {
         self.activity_seq
     }
 
-    pub(super) fn idle_deadline(&self) -> Instant {
-        self.idle_deadline
+    pub(super) fn idle_deadline(&self) -> Option<Instant> {
+        self.state.deadline()
     }
 
-    /// Account for delivered reports and defer probing until another complete
-    /// idle interval has elapsed. Any delivery also clears a silent strike.
     pub(super) fn record_activity(&mut self, now: Instant, seq: ActivitySeq) {
-        let _ = self.take_activity(now, seq);
+        if seq != self.activity_seq {
+            self.advance(now, seq, None);
+        }
     }
 
-    /// Re-check activity when the current timer expires. This closes the race
-    /// where a report lands as the deadline becomes ready.
     pub(super) fn ping_due(&mut self, now: Instant, seq: ActivitySeq) -> bool {
-        !self.take_activity(now, seq) && now >= self.idle_deadline
+        self.record_activity(now, seq);
+        self.idle_deadline().is_some_and(|deadline| now >= deadline)
     }
 
-    /// Account for a completed probe and schedule the next one after another
-    /// full interval. Activity racing an all-silent result proves delivery and
-    /// wins over the strike.
     pub(super) fn finish_ping(
         &mut self,
         now: Instant,
         seq: ActivitySeq,
         outcome: PingOutcome,
     ) -> LivenessDecision {
-        if outcome == PingOutcome::ChannelFailed {
-            return LivenessDecision::Restart;
-        }
-        let event = self.activity_seq.events != seq.events;
-        let activity = self.take_activity(now, seq);
-        if activity || outcome == PingOutcome::Delivered {
-            if self.power_saving && !event && outcome == PingOutcome::Delivered {
-                self.interval = (self.interval * 2).min(MAX_IDLE);
-            }
-            self.idle_deadline = now + self.interval;
-            self.silent_strikes = 0;
-            return LivenessDecision::Continue;
-        }
-
-        if self.power_saving {
-            self.interval = INITIAL_IDLE;
-        }
-        self.idle_deadline = now
-            + if self.power_saving {
-                RETRY
-            } else {
-                IDLE_INTERVAL
-            };
-        self.silent_strikes = self.silent_strikes.saturating_add(1);
-        if self.silent_strikes >= SILENT_STRIKES_BEFORE_RESTART {
+        self.advance(now, seq, Some(outcome));
+        if self.state == ProbeState::Restart {
             LivenessDecision::Restart
         } else {
             LivenessDecision::Continue
         }
     }
 
-    fn take_activity(&mut self, now: Instant, seq: ActivitySeq) -> bool {
-        if seq == self.activity_seq {
-            return false;
-        }
-        if self.power_saving && self.activity_seq.events != seq.events {
-            self.interval = INITIAL_IDLE;
-        }
+    /// A racing event wins over a pong. Matched replies alone prove delivery
+    /// without treating the watchdog's own request as fresh input.
+    fn advance(&mut self, now: Instant, seq: ActivitySeq, outcome: Option<PingOutcome>) {
+        let signal = match outcome {
+            Some(PingOutcome::ChannelFailed) => Signal::Failure,
+            _ if seq.events != self.activity_seq.events => Signal::Input,
+            Some(PingOutcome::Delivered) => Signal::Pong,
+            Some(PingOutcome::AllSilent) if seq == self.activity_seq => Signal::Silence,
+            Some(PingOutcome::AllSilent) | None => Signal::Reply,
+        };
         self.activity_seq = seq;
-        self.idle_deadline = now + self.interval;
-        self.silent_strikes = 0;
-        true
+        self.state = self.state.transition(now, signal);
     }
 }
 
@@ -193,13 +233,63 @@ impl CaptureLiveness {
 mod tests {
     use super::*;
 
+    #[test]
+    fn probe_failure_is_terminal_and_retry_never_inherits_backoff() {
+        let now = Instant::now();
+        for state in [
+            ProbeState::Normal(now),
+            ProbeState::NormalRetry(now),
+            ProbeState::Saving(now, Backoff::Maximum),
+            ProbeState::SavingRetry(now),
+        ] {
+            assert_eq!(state.transition(now, Signal::Failure), ProbeState::Restart);
+        }
+        for signal in [
+            Signal::Input,
+            Signal::Reply,
+            Signal::Pong,
+            Signal::Silence,
+            Signal::Failure,
+        ] {
+            assert_eq!(
+                ProbeState::Restart.transition(now, signal),
+                ProbeState::Restart
+            );
+        }
+        assert_eq!(ProbeState::Restart.deadline(), None);
+        let retry = ProbeState::Saving(now, Backoff::Maximum).transition(now, Signal::Silence);
+        assert_eq!(retry.deadline(), Some(now + RETRY));
+        for signal in [Signal::Input, Signal::Reply, Signal::Pong] {
+            assert_eq!(
+                retry.transition(now, signal).deadline(),
+                Some(now + INITIAL_IDLE)
+            );
+            assert_eq!(
+                ProbeState::NormalRetry(now).transition(now, signal),
+                ProbeState::Normal(now)
+            );
+        }
+    }
+
+    #[test]
+    fn input_during_probe_resets_backoff_even_with_a_pong() {
+        let now = Instant::now();
+        let activity = ChannelActivity::default();
+        let mut state = CaptureLiveness::new(now, activity.seq(), true);
+        state.finish_ping(now, activity.seq(), PingOutcome::Delivered);
+        activity.record(false);
+        activity.record(true);
+        state.finish_ping(now, activity.seq(), PingOutcome::Delivered);
+        assert_eq!(state.idle_deadline(), Some(now + INITIAL_IDLE));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn idle_backoff_survives_early_and_late_replies_but_resets_on_input() {
         let activity = ChannelActivity::default();
         let mut state = CaptureLiveness::new(Instant::now(), activity.seq(), true);
         for seconds in [60, 120, 240, 300, 300] {
             let delay = Duration::from_secs(seconds);
-            assert_eq!(state.idle_deadline(), Instant::now() + delay);
+            assert_eq!(state.idle_deadline(), Some(Instant::now() + delay));
             tokio::time::advance(delay).await;
             assert!(state.ping_due(Instant::now(), activity.seq()));
             if seconds == 120 {
@@ -213,7 +303,7 @@ mod tests {
         }
         activity.record(false);
         state.record_activity(Instant::now(), activity.seq());
-        assert_eq!(state.idle_deadline(), Instant::now() + INITIAL_IDLE);
+        assert_eq!(state.idle_deadline(), Some(Instant::now() + INITIAL_IDLE));
     }
 
     #[tokio::test(start_paused = true)]
@@ -229,7 +319,7 @@ mod tests {
             ));
             assert_eq!(
                 state.idle_deadline(),
-                Instant::now() + Duration::from_secs(5)
+                Some(Instant::now() + Duration::from_secs(5))
             );
             tokio::time::advance(RETRY).await;
             assert!(state.ping_due(Instant::now(), activity.seq()));
