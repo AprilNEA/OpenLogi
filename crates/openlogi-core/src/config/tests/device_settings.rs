@@ -743,14 +743,10 @@ fn gshift_is_held_only_by_a_plain_binding() {
 
 #[test]
 fn ghub_parity_fields_roundtrip_through_toml() {
-    use crate::hid::MKeyLayer;
-
     let mut cfg = Config::default();
     cfg.set_dpi_shift_preset("g502", Some(Dpi::new(800)));
     cfg.set_dpi_led_always_on("g502", Some(true));
     cfg.set_game_mode_disabled_usages("g915", vec![0xe3, 0xe7, 0x65]);
-    cfg.set_gkey_binding("g915", MKeyLayer::M1, 1, Some(Action::Copy));
-    cfg.set_gkey_binding("g915", MKeyLayer::M2, 5, Some(Action::Paste));
 
     let parsed = write_and_read(&cfg);
 
@@ -759,13 +755,5 @@ fn ghub_parity_fields_roundtrip_through_toml() {
     assert_eq!(
         parsed.game_mode_disabled_usages("g915"),
         vec![0x65, 0xe3, 0xe7]
-    );
-    assert_eq!(
-        parsed.gkey_binding("g915", MKeyLayer::M1, 1),
-        Some(&Action::Copy)
-    );
-    assert_eq!(
-        parsed.gkey_binding("g915", MKeyLayer::M2, 5),
-        Some(&Action::Paste)
     );
 }

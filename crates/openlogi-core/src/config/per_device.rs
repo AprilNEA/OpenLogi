@@ -17,7 +17,7 @@ use crate::binding::{
     Action, ActionRingConfig, ActionRingIcon, ActionRingSize, ActionRingSlot, Binding, ButtonId,
     GKeyProfile, GamingLayout, KeypadPage, RingAction, default_binding_on,
 };
-use crate::hid::{Dpi, MKeyLayer, PointerSpeed, ReportRate};
+use crate::hid::{Dpi, PointerSpeed, ReportRate};
 
 impl Config {
     /// The bindings stored for `device_key` as they were committed, or an
@@ -807,39 +807,6 @@ impl Config {
             .or_default()
             .game_mode_disabled_usages = usages;
     }
-
-    /// Bound action for a programmable G-key (`1`-based `index`) on `layer`.
-    #[must_use]
-    pub fn gkey_binding(&self, device_key: &str, layer: MKeyLayer, index: u8) -> Option<&Action> {
-        let key = gkey_map_key(layer, index);
-        self.devices
-            .get(device_key)
-            .and_then(|d| d.gkey_bindings.get(&key))
-    }
-
-    /// Set or clear a programmable G-key binding (`1`-based `index`) on `layer`.
-    pub fn set_gkey_binding(
-        &mut self,
-        device_key: &str,
-        layer: MKeyLayer,
-        index: u8,
-        action: Option<Action>,
-    ) {
-        let key = gkey_map_key(layer, index);
-        let device = self.devices.entry(device_key.to_string()).or_default();
-        match action {
-            Some(action) => {
-                device.gkey_bindings.insert(key, action);
-            }
-            None => {
-                device.gkey_bindings.remove(&key);
-            }
-        }
-    }
-}
-
-fn gkey_map_key(layer: MKeyLayer, index: u8) -> String {
-    format!("{}:g{index}", layer.as_str())
 }
 
 #[cfg(test)]

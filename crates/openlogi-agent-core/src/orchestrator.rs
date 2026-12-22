@@ -211,6 +211,16 @@ pub struct SharedHandles {
     follower_cookie_order: WriteOrder,
     /// Saved policy and manual writes share intent identity, not retry order.
     disabled_keys_order: WriteOrder<Option<DisableKeysMask>>,
+    /// Orders DPI LED always-on writes per device.
+    dpi_led_order: WriteOrder,
+    /// Orders Game Mode (`0x4522`) writes per keyboard.
+    game_mode_order: WriteOrder,
+    /// Orders RGB startup-effect and inactivity-timeout writes per device.
+    lighting_config_order: WriteOrder,
+    /// Orders `0x8020` M-key LED writes per keyboard.
+    mkey_state_order: WriteOrder,
+    /// Orders `0x8310` equalizer and mic noise-reduction writes per headset.
+    equalizer_order: WriteOrder,
     /// The running inventory watcher's refresh handle, published at arming;
     /// `None` while no watcher runs.
     inventory_refresh: Arc<RwLock<Option<InventoryRefresh>>>,
@@ -466,6 +476,97 @@ impl SharedHandles {
                 |c| async move { openlogi_hid::set_sidetone_on(&c, level).await },
                 |c| async move { openlogi_hid::get_sidetone_on(&c).await },
             )
+            .await
+    }
+
+    /// Set the `0x1300` DPI LED always-on state in strict admission order.
+    pub async fn set_dpi_led(&self, route: &DeviceRoute, on: bool) -> Result<bool, WriteError> {
+        let ticket = self.dpi_led_order.request(route);
+        self.device(route)
+            .run_in_order(HidppOperation::WriteLed, ticket, |c| async move {
+                let res = openlogi_hid::set_dpi_led_on(&c, on).await?;
+                Ok(matches!(res, openlogi_hid::DpiLed::Set))
+            })
+            .await
+    }
+
+    /// Enable or disable the `0x8070` boot-up / startup lighting effect in order.
+    pub async fn set_startup_effect(
+        &self,
+        route: &DeviceRoute,
+        enabled: bool,
+    ) -> Result<(), WriteError> {
+        let ticket = self.lighting_config_order.request(route);
+        self.device(route)
+            .run_in_order(HidppOperation::Lighting, ticket, |c| async move {
+                openlogi_hid::set_startup_effect_on(&c, enabled).await
+            })
+            .await
+    }
+
+    /// Set `0x8071` inactivity dimming and power-off timeouts in order.
+    pub async fn set_lighting_power_config(
+        &self,
+        route: &DeviceRoute,
+        config: openlogi_core::hid::LightingPowerConfig,
+    ) -> Result<(), WriteError> {
+        let ticket = self.lighting_config_order.request(route);
+        self.device(route)
+            .run_in_order(HidppOperation::Lighting, ticket, |c| async move {
+                openlogi_hid::set_lighting_power_config_on(&c, config).await
+            })
+            .await
+    }
+
+    /// Replace `0x4522` Game Mode disabled HID usages in strict admission order.
+    pub async fn set_disabled_usages(
+        &self,
+        route: &DeviceRoute,
+        usages: Vec<u8>,
+    ) -> Result<(), WriteError> {
+        let ticket = self.game_mode_order.request(route);
+        self.device(route)
+            .run_in_order(HidppOperation::WriteDisableKeys, ticket, |c| async move {
+                openlogi_hid::set_disabled_usages_on(&c, &usages).await
+            })
+            .await
+    }
+
+    /// Set the `0x8020` M-key LED bitmask in strict admission order.
+    pub async fn set_mkey_state(&self, route: &DeviceRoute, mask: u8) -> Result<(), WriteError> {
+        let ticket = self.mkey_state_order.request(route);
+        self.device(route)
+            .run_in_order(HidppOperation::WriteLed, ticket, |c| async move {
+                openlogi_hid::set_mkey_state_on(&c, mask).await
+            })
+            .await
+    }
+
+    /// Write `0x8310` equalizer band gains in strict admission order.
+    pub async fn set_equalizer_gains(
+        &self,
+        route: &DeviceRoute,
+        gains: Vec<i8>,
+    ) -> Result<Vec<i8>, WriteError> {
+        let ticket = self.equalizer_order.request(route);
+        self.device(route)
+            .run_in_order(HidppOperation::WriteEqualizer, ticket, |c| async move {
+                openlogi_hid::set_equalizer_gains_on(&c, &gains).await
+            })
+            .await
+    }
+
+    /// Toggle `0x8310` hardware mic noise reduction in strict admission order.
+    pub async fn set_mic_noise_reduction(
+        &self,
+        route: &DeviceRoute,
+        enabled: bool,
+    ) -> Result<bool, WriteError> {
+        let ticket = self.equalizer_order.request(route);
+        self.device(route)
+            .run_in_order(HidppOperation::WriteEqualizer, ticket, |c| async move {
+                openlogi_hid::set_mic_noise_reduction_on(&c, enabled).await
+            })
             .await
     }
 
@@ -929,6 +1030,11 @@ impl Orchestrator {
             host_switch_order: WriteOrder::default(),
             follower_cookie_order: WriteOrder::default(),
             disabled_keys_order: WriteOrder::default(),
+            dpi_led_order: WriteOrder::default(),
+            game_mode_order: WriteOrder::default(),
+            lighting_config_order: WriteOrder::default(),
+            mkey_state_order: WriteOrder::default(),
+            equalizer_order: WriteOrder::default(),
             inventory_refresh: Arc::new(RwLock::new(None)),
             reaching: None,
         };
@@ -2010,12 +2116,21 @@ impl Orchestrator {
             self.shared.write_force_sensing_in_background(&route, force);
         }
         if let Some(on) = self.config.dpi_led_always_on(key) {
-            crate::hardware::write_dpi_led_in_background(self.shared.device(&route), on);
+            let ticket = self.shared.dpi_led_order.request(&route);
+            crate::hardware::write_dpi_led_in_background(self.shared.device(&route), ticket, on);
         }
-        let disabled_usages = self.config.game_mode_disabled_usages(key);
-        if !disabled_usages.is_empty() {
+        // Apply even an empty saved list on reconnect when the keyboard exposes
+        // `0x4522`, so clearing the last disabled key offline takes effect once
+        // the keyboard wakes.
+        if dev
+            .capabilities
+            .is_some_and(|caps| caps.disable_keys_by_usage)
+        {
+            let disabled_usages = self.config.game_mode_disabled_usages(key);
+            let ticket = self.shared.game_mode_order.request(&route);
             crate::hardware::write_disabled_usages_in_background(
                 self.shared.device(&route),
+                ticket,
                 disabled_usages,
             );
         }

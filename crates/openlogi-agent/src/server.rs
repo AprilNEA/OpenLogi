@@ -620,13 +620,7 @@ impl Agent for AgentServer {
         route: DeviceRoute,
         on: bool,
     ) -> Result<bool, WriteError> {
-        self.shared
-            .device(&route)
-            .run(HidppOperation::WriteLed, |c| async move {
-                let res = openlogi_hid::set_dpi_led_on(&c, on).await?;
-                Ok(matches!(res, openlogi_hid::DpiLed::Set))
-            })
-            .await
+        self.shared.set_dpi_led(&route, on).await
     }
 
     async fn read_lighting_info(
@@ -648,12 +642,7 @@ impl Agent for AgentServer {
         route: DeviceRoute,
         enabled: bool,
     ) -> Result<(), WriteError> {
-        self.shared
-            .device(&route)
-            .run(HidppOperation::Lighting, |c| async move {
-                openlogi_hid::set_startup_effect_on(&c, enabled).await
-            })
-            .await
+        self.shared.set_startup_effect(&route, enabled).await
     }
 
     async fn set_lighting_power_config(
@@ -662,12 +651,7 @@ impl Agent for AgentServer {
         route: DeviceRoute,
         config: LightingPowerConfig,
     ) -> Result<(), WriteError> {
-        self.shared
-            .device(&route)
-            .run(HidppOperation::Lighting, |c| async move {
-                openlogi_hid::set_lighting_power_config_on(&c, config).await
-            })
-            .await
+        self.shared.set_lighting_power_config(&route, config).await
     }
 
     async fn set_disabled_usages(
@@ -676,12 +660,7 @@ impl Agent for AgentServer {
         route: DeviceRoute,
         usages: Vec<u8>,
     ) -> Result<(), WriteError> {
-        self.shared
-            .device(&route)
-            .run(HidppOperation::WriteDisableKeys, |c| async move {
-                openlogi_hid::set_disabled_usages_on(&c, &usages).await
-            })
-            .await
+        self.shared.set_disabled_usages(&route, usages).await
     }
 
     async fn set_mkey_state(
@@ -690,12 +669,7 @@ impl Agent for AgentServer {
         route: DeviceRoute,
         mask: u8,
     ) -> Result<(), WriteError> {
-        self.shared
-            .device(&route)
-            .run(HidppOperation::WriteLed, |c| async move {
-                openlogi_hid::set_mkey_state_on(&c, mask).await
-            })
-            .await
+        self.shared.set_mkey_state(&route, mask).await
     }
 
     async fn read_equalizer(
@@ -717,12 +691,7 @@ impl Agent for AgentServer {
         route: DeviceRoute,
         gains: Vec<i8>,
     ) -> Result<Vec<i8>, WriteError> {
-        self.shared
-            .device(&route)
-            .run(HidppOperation::WriteEqualizer, |c| async move {
-                openlogi_hid::set_equalizer_gains_on(&c, &gains).await
-            })
-            .await
+        self.shared.set_equalizer_gains(&route, gains).await
     }
 
     async fn set_mic_noise_reduction(
@@ -731,12 +700,7 @@ impl Agent for AgentServer {
         route: DeviceRoute,
         enabled: bool,
     ) -> Result<bool, WriteError> {
-        self.shared
-            .device(&route)
-            .run(HidppOperation::WriteEqualizer, |c| async move {
-                openlogi_hid::set_mic_noise_reduction_on(&c, enabled).await
-            })
-            .await
+        self.shared.set_mic_noise_reduction(&route, enabled).await
     }
 }
 

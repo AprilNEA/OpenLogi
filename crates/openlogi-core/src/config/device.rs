@@ -429,10 +429,6 @@ pub struct DeviceConfig {
     /// DisableKeysByUsage`). Empty means all keys enabled.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub game_mode_disabled_usages: Vec<u8>,
-    /// Per-layer G-key bindings (`0x8010` / `0x8020`, e.g. G915), keyed as
-    /// `"m1:g1"`..`"m3:g5"`.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub gkey_bindings: BTreeMap<String, Action>,
 }
 
 impl DeviceConfig {
@@ -550,7 +546,6 @@ impl Default for DeviceConfig {
             dpi_shift_preset: None,
             dpi_led_always_on: None,
             game_mode_disabled_usages: Vec::new(),
-            gkey_bindings: BTreeMap::new(),
         }
     }
 }
@@ -737,8 +732,6 @@ struct RawDeviceConfig {
     dpi_led_always_on: Option<bool>,
     #[serde(default)]
     game_mode_disabled_usages: Vec<u8>,
-    #[serde(default)]
-    gkey_bindings: BTreeMap<String, Action>,
 }
 
 impl From<RawDeviceConfig> for DeviceConfig {
@@ -812,7 +805,6 @@ impl From<RawDeviceConfig> for DeviceConfig {
             dpi_shift_preset: raw.dpi_shift_preset,
             dpi_led_always_on: raw.dpi_led_always_on,
             game_mode_disabled_usages: raw.game_mode_disabled_usages,
-            gkey_bindings: raw.gkey_bindings,
         }
     }
 }

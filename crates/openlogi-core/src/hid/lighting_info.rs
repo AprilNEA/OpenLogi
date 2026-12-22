@@ -104,7 +104,7 @@ impl MKeyLayer {
         }
     }
 
-    /// Key prefix used in `gkey_bindings` (`"m1"`, `"m2"`, `"m3"`).
+    /// Lowercase slot identifier (`"m1"`, `"m2"`, `"m3"`).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
