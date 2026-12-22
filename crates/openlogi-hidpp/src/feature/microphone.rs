@@ -44,6 +44,9 @@ const LEVEL_KIND: u8 = 0x02;
 /// The `kind` byte of an on/off field, read back and written with.
 const SWITCH_KIND: u8 = 0x00;
 
+/// The only `0x8360` field, which holds the volume.
+const VOLUME_FIELD: u8 = 0;
+
 /// The `0x8370` field that holds the mute switch.
 const MUTE_FIELD: u8 = 0;
 
@@ -107,7 +110,7 @@ impl HeadphoneVolumeFeature {
     ///
     /// A volume above 100 is an [`Hidpp20Error::UnsupportedResponse`].
     pub async fn get_volume(&self) -> Result<u8, Hidpp20Error> {
-        let raw = read_field(&self.endpoint, 0).await?;
+        let raw = read_field(&self.endpoint, VOLUME_FIELD, LEVEL_KIND).await?;
         level(raw, MAX_HEADPHONE_VOLUME)
     }
 
@@ -133,7 +136,7 @@ impl MicSettingsFeature {
     ///
     /// Any value other than 0 or 1 is an [`Hidpp20Error::UnsupportedResponse`].
     pub async fn get_mute(&self) -> Result<bool, Hidpp20Error> {
-        muted(read_field(&self.endpoint, MUTE_FIELD).await?)
+        muted(read_field(&self.endpoint, MUTE_FIELD, SWITCH_KIND).await?)
     }
 
     /// Mutes or unmutes the microphone and returns the state the device
@@ -146,7 +149,10 @@ impl MicSettingsFeature {
     ///
     /// A gain above 100 is an [`Hidpp20Error::UnsupportedResponse`].
     pub async fn get_gain(&self) -> Result<u8, Hidpp20Error> {
-        level(read_field(&self.endpoint, GAIN_FIELD).await?, MAX_MIC_GAIN)
+        level(
+            read_field(&self.endpoint, GAIN_FIELD, LEVEL_KIND).await?,
+            MAX_MIC_GAIN,
+        )
     }
 
     /// Sets the microphone gain and returns the gain the device echoes.
@@ -160,12 +166,14 @@ impl MicSettingsFeature {
 
 /// Function 2 with `[0, field]`; the value is the fourth reply byte.
 ///
-/// The reply must carry all four bytes and echo `field`: a short reply has
-/// no byte 3, and a reply about another field is not this field's value.
-async fn read_field(endpoint: &FeatureEndpoint, field: u8) -> Result<u8, Hidpp20Error> {
+/// The reply must carry all four bytes, echo the request, and call the field
+/// `kind`: a short reply has no byte 3, a reply about another field is not
+/// this field's value, and a value of another kind is not in this field's
+/// range.
+async fn read_field(endpoint: &FeatureEndpoint, field: u8, kind: u8) -> Result<u8, Hidpp20Error> {
     let reply = endpoint.call(2, [0, field, 0]).await?;
     let payload = reply.extend_payload();
-    if reply.payload_len() < 4 || payload[1] != field {
+    if reply.payload_len() < 4 || payload[..3] != [0, field, kind] {
         return Err(Hidpp20Error::UnsupportedResponse);
     }
     Ok(payload[3])
@@ -174,10 +182,11 @@ async fn read_field(endpoint: &FeatureEndpoint, field: u8) -> Result<u8, Hidpp20
 /// Function 3 with `[0, kind, value]`; the echoed value is the third reply
 /// byte.
 ///
-/// A reply that does not echo `kind` is not this write's answer.
+/// A reply that does not echo the request up to `value` is not this write's
+/// answer. The shortest report carries all three bytes.
 async fn write_field(endpoint: &FeatureEndpoint, kind: u8, value: u8) -> Result<u8, Hidpp20Error> {
     let payload = endpoint.call(3, [0, kind, value]).await?.extend_payload();
-    if payload[1] != kind {
+    if payload[..2] != [0, kind] {
         return Err(Hidpp20Error::UnsupportedResponse);
     }
     Ok(payload[2])
