@@ -14,4 +14,6 @@ pub mod section;
 pub(crate) mod slider_row;
 pub mod spacing;
 pub mod status;
+#[cfg(test)]
+pub(crate) mod test_pointer;
 pub mod theme;

@@ -3,8 +3,8 @@
 //! the microphone's own knobs.
 
 use gpui::{
-    AppContext as _, Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-    Pixels, TestAppContext, VisualTestContext, div, point, px, size,
+    AppContext as _, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext,
+    VisualTestContext, div, px, size,
 };
 use openlogi_core::config::Config;
 use openlogi_core::hid::WriteError;
@@ -16,6 +16,7 @@ use crate::services::ipc::{
     Command, ReadHeadphoneVolume, ReadMicGain, ReadMicMute, ReadMicPattern,
 };
 use crate::state::tests::{microphone::yeti_x_state, pointer_speed::install};
+use crate::ui::test_pointer::{click, draw, slide};
 
 /// The window's page, which shows the Audio tab or another one.
 struct Page {
@@ -73,11 +74,6 @@ fn create_test_context(cx: &mut TestAppContext) -> TestContext<'_> {
 }
 
 impl TestContext<'_> {
-    fn draw(&mut self) {
-        self.cx.run_until_parked();
-        self.cx.update(|window, cx| window.draw(cx).clear(cx));
-    }
-
     /// Everything the app sent the agent since the last call.
     fn sent(&mut self) -> Vec<Command> {
         self.cx.run_until_parked();
@@ -106,7 +102,7 @@ impl TestContext<'_> {
             }
             answered += 1;
         }
-        self.draw();
+        draw(self.cx);
         answered
     }
 
@@ -157,8 +153,8 @@ fn nothing_is_read_behind_another_tab_or_an_inactive_window(cx: &mut TestAppCont
             view.on_audio_tab = on_audio_tab;
             cx.notify();
         });
-        page.draw();
-        page.draw();
+        draw(page.cx);
+        draw(page.cx);
     };
     show(false, &mut page);
     page.wait_one_period();
@@ -179,12 +175,6 @@ fn nothing_is_read_behind_another_tab_or_an_inactive_window(cx: &mut TestAppCont
 }
 
 impl TestContext<'_> {
-    fn bounds(&mut self, selector: &'static str) -> Bounds<Pixels> {
-        self.cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} is not drawn"))
-    }
-
     /// The microphone writes the app sent since the last call.
     fn writes(&mut self) -> Vec<Command> {
         let mut writes = self.sent();
@@ -198,19 +188,6 @@ impl TestContext<'_> {
             )
         });
         writes
-    }
-
-    /// Press the slider in the row `control` a `share` of the way along its
-    /// track, and let go.
-    fn slide(&mut self, control: &'static str, share: f32) {
-        let track = self.bounds(control);
-        let at = point(track.left() + track.size.width * share, track.center().y);
-        self.cx
-            .simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
-        self.draw();
-        self.cx
-            .simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
-        self.draw();
     }
 
     /// Refuse the reads the app has queued, and return how many there were.
@@ -227,7 +204,7 @@ impl TestContext<'_> {
             }
             refused += 1;
         }
-        self.draw();
+        draw(self.cx);
         refused
     }
 
@@ -239,13 +216,7 @@ impl TestContext<'_> {
             prefer_character_input: false,
         });
         self.cx.simulate_event(KeyUpEvent { keystroke });
-        self.draw();
-    }
-
-    fn click(&mut self, control: &'static str) {
-        let at = self.bounds(control).center();
-        self.cx.simulate_click(at, Modifiers::default());
-        self.draw();
+        draw(self.cx);
     }
 }
 
@@ -254,14 +225,14 @@ fn each_slider_writes_its_own_level_when_released(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     let mut page = create_test_context(cx);
 
-    page.slide("mic-gain-control", 0.25);
+    slide(page.cx, "mic-gain-control", 0.25);
     let writes = page.writes();
     let [Command::SetMicGain(write)] = writes.as_slice() else {
         panic!("one release sends one gain write");
     };
     assert!(write.gain.percent().abs_diff(25) <= 1, "{:?}", write.gain);
 
-    page.slide("headphone-volume-control", 0.5);
+    slide(page.cx, "headphone-volume-control", 0.5);
     let writes = page.writes();
     let [Command::SetHeadphoneVolume(write)] = writes.as_slice() else {
         panic!("one release sends one volume write");
@@ -278,8 +249,8 @@ fn the_switch_mutes_and_unmutes(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     let mut page = create_test_context(cx);
 
-    page.click("mic-mute-control");
-    page.click("mic-mute-control");
+    click(page.cx, "mic-mute-control");
+    click(page.cx, "mic-mute-control");
 
     let mutes: Vec<bool> = page
         .writes()
@@ -329,7 +300,7 @@ fn a_failed_read_is_retried_with_a_click(cx: &mut TestAppContext) {
     while page.refuse_reads() > 0 {}
     assert_eq!(page.shown_gain(), None);
 
-    page.click("mic-gain-control");
+    click(page.cx, "mic-gain-control");
 
     assert_eq!(
         page.answer_reads(Knobs { gain: 40, ..KNOBS }),

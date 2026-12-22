@@ -339,7 +339,7 @@ impl LevelCopy {
         Self {
             selector: "mic-gain",
             retry_id: "mic-gain-retry",
-            title: tr!("audio.mic_gain"),
+            title: tr!("microphone.gain"),
             description: tr!("audio.mic_gain_description"),
             offline: tr!("audio.device_offline_mic_gain_is_unavailable"),
             reading: tr!("audio.reading_mic_gain"),
@@ -353,7 +353,7 @@ impl LevelCopy {
         Self {
             selector: "headphone-volume",
             retry_id: "headphone-volume-retry",
-            title: tr!("audio.headphone_volume"),
+            title: tr!("microphone.headphone_volume"),
             description: tr!("audio.headphone_volume_description"),
             offline: tr!("audio.device_offline_headphone_volume_is_unavailable"),
             reading: tr!("audio.reading_headphone_volume"),
@@ -410,8 +410,8 @@ fn mute_section(facts: ReadFacts<bool>, pal: Palette) -> AnyElement {
         return toggle_row(
             "mic-mute",
             pal,
-            tr!("audio.mic_mute"),
-            tr!("audio.mic_mute_description"),
+            tr!("microphone.mute"),
+            tr!("microphone.mute_description"),
             Toggle::new("mic-mute-toggle")
                 .selected(muted)
                 .on_change(|mute, _window, cx| {
@@ -445,8 +445,8 @@ fn mute_section(facts: ReadFacts<bool>, pal: Palette) -> AnyElement {
     stacked_row(
         "mic-mute",
         pal,
-        tr!("audio.mic_mute"),
-        tr!("audio.mic_mute_description"),
+        tr!("microphone.mute"),
+        tr!("microphone.mute_description"),
         body,
     )
     .into_any_element()

@@ -60,13 +60,40 @@ fn with_inventory(inventory: InventoryHealth, microphones: Vec<Microphone>) -> A
 }
 
 fn microphone_state() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
+    state_over(Config::ephemeral())
+}
+
+fn state_over(config: Config) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources::in_memory(
-        Config::ephemeral(),
-        &AssetResolver::new(),
-        tx,
-    ));
+    let state = AppState::new(Sources::in_memory(config, &AssetResolver::new(), tx));
     (state, rx)
+}
+
+/// The id of [`blue_yeti_state`]'s microphone.
+pub(crate) const BLUE_YETI_ID: &str = "yeti-1";
+
+/// A Blue Yeti with every control macOS publishes for it, selected in an app
+/// over `config`. Each level has a range of its own.
+pub(crate) fn blue_yeti_state(
+    config: Config,
+) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
+    let stage = |level, min, max| {
+        let [level, min, max] = [level, min, max].map(MilliDecibels::new);
+        Some(GainStage { level, min, max })
+    };
+    let mut microphone = yeti(false);
+    microphone.controls = MicrophoneControls {
+        gain: stage(12_000, -12_000, 21_000),
+        muted: Some(false),
+        headphone_volume: stage(-20_000, -63_000, 0),
+        headphones_muted: Some(false),
+        monitoring: Some(false),
+        monitoring_level: stage(-20_000, -80_000, 0),
+    };
+    let (mut state, commands) = state_over(config);
+    let _ = state.apply_agent_snapshot(&snapshot(vec![microphone]), &AssetResolver::new(), &[]);
+    let _ = state.select_device(0);
+    (state, commands)
 }
 
 fn microphone_record(state: &AppState) -> Option<&DeviceRecord> {
