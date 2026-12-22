@@ -32,7 +32,7 @@ pub enum InstallationSource {
     LinuxPackage(LinuxPackage),
     /// The resolved executable lives in the Nix store.
     Nix,
-    /// The per-user MSI registration points to this executable.
+    /// A Windows Installer registration points to this executable.
     WindowsMsi,
     /// This copy carries the portable ZIP's explicit distribution marker.
     WindowsPortable,

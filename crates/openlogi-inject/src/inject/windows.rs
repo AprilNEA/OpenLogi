@@ -5,10 +5,16 @@
 )]
 
 use std::mem::size_of;
+use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::sync::{LazyLock, Mutex};
 
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+};
+use windows_sys::Win32::System::Threading::{
+    CREATE_NO_WINDOW, GetCurrentProcess, OpenProcessToken,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
@@ -323,7 +329,41 @@ pub(super) fn run_apple_script(_src: &str) {
 }
 
 pub(super) fn run_shell_command(cmd: &str) {
-    super::run_to_end(shell_command(cmd), "shell command");
+    match process_is_elevated() {
+        Ok(false) => super::run_to_end(shell_command(cmd), "shell command"),
+        Ok(true) => tracing::warn!("shell shortcut skipped while OpenLogi is elevated"),
+        Err(error) => {
+            tracing::warn!(%error, "shell shortcut skipped because the process token could not be checked");
+        }
+    }
+}
+
+fn process_is_elevated() -> std::io::Result<bool> {
+    let mut token = std::ptr::null_mut();
+    // SAFETY: the current process pseudo-handle is valid, and token is writable.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: OpenProcessToken returned a new owned handle on success.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut written = 0;
+    // SAFETY: elevation and written are writable for the specified lengths;
+    // token stays open for the duration of the call.
+    let status = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenElevation,
+            (&raw mut elevation).cast(),
+            u32::try_from(size_of::<TOKEN_ELEVATION>()).map_err(std::io::Error::other)?,
+            &raw mut written,
+        )
+    };
+    if status == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(elevation.TokenIsElevated != 0)
 }
 
 fn shell_command(cmd: &str) -> std::process::Command {

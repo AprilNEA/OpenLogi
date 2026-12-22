@@ -17,6 +17,8 @@
 
 #[cfg(target_os = "macos")]
 mod activity_macos;
+#[cfg(target_os = "windows")]
+mod admin_startup;
 mod autostart;
 mod binary_watch;
 #[cfg(target_os = "macos")]
@@ -53,7 +55,16 @@ mod virtual_keyboard;
 use openlogi_core::config::Config;
 use tracing::{info, warn};
 
-fn main() {
+fn main() -> std::process::ExitCode {
+    #[cfg(target_os = "windows")]
+    if let Some(code) = admin_startup::dispatch() {
+        return code;
+    }
+    run_agent();
+    std::process::ExitCode::SUCCESS
+}
+
+fn run_agent() {
     // A probe instance answers and leaves before any agent machinery — log,
     // singleton lock, devices — starts.
     #[cfg(target_os = "macos")]

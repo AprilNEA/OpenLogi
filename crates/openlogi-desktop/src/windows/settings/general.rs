@@ -59,6 +59,8 @@ pub(super) fn general_page(
         group
     };
     let group = group.item(launch_at_login_item());
+    #[cfg(target_os = "windows")]
+    let group = group.item(elevated_agent_item());
 
     // Switched off under System Settings › Login Items: nothing can start
     // the service until the user flips it back on there — surface it instead
@@ -254,6 +256,83 @@ fn launch_at_login_item() -> SettingItem {
     } else {
         tr!("app.launch_at_login_description")
     })
+}
+
+#[cfg(target_os = "windows")]
+struct ElevatedStartupChange(Option<bool>);
+
+#[cfg(target_os = "windows")]
+impl gpui::Global for ElevatedStartupChange {}
+
+#[cfg(target_os = "windows")]
+fn elevated_agent_item() -> SettingItem {
+    use crate::platform::elevated_startup;
+
+    SettingItem::new(
+        tr!("app.elevated_agent_startup"),
+        SettingField::render(|_, _, cx| {
+            let state = cx.try_global::<ElevatedStartupChange>();
+            let available = elevated_startup::available();
+            let busy = state.is_some_and(|change| change.0.is_none());
+            let enabled = elevated_startup::enabled();
+            let label = if busy {
+                tr!("app.elevated_agent_pending")
+            } else if enabled {
+                tr!("app.elevated_agent_disable")
+            } else {
+                tr!("app.elevated_agent_enable")
+            };
+            let pal = theme::palette(cx);
+            let mut button = BaseButton::new("elevated-agent-startup")
+                .accessibility_label(label.clone())
+                .px_2()
+                .py_1()
+                .rounded(pal.control_radius)
+                .border_1()
+                .border_color(pal.border)
+                .text_caption()
+                .bg(pal.control)
+                .child(label);
+            if available && !busy {
+                button = button
+                    .cursor_pointer()
+                    .pressable_fill(false, pal)
+                    .focus_visible(move |s| s.focus_ring(pal))
+                    .on_click(move |_, _, cx| {
+                        cx.set_global(ElevatedStartupChange(None));
+                        cx.refresh_windows();
+                        cx.spawn(async move |cx| {
+                            let result = cx
+                                .background_executor()
+                                .spawn(async move { elevated_startup::configure(!enabled) })
+                                .await;
+                            let succeeded = result.inspect_err(|error| {
+                                tracing::warn!(%error, "could not change elevated agent startup");
+                            }).is_ok();
+                            cx.update(|cx| {
+                                cx.set_global(ElevatedStartupChange(Some(succeeded)));
+                                cx.refresh_windows();
+                            });
+                        })
+                        .detach();
+                    });
+            }
+            let status = if !available {
+                tr!("app.elevated_agent_install_required")
+            } else if state.is_some_and(|change| change.0 == Some(false)) {
+                tr!("app.elevated_agent_failed")
+            } else if state.is_some_and(|change| change.0 == Some(true)) {
+                tr!("app.elevated_agent_restart")
+            } else {
+                SharedString::default()
+            };
+            gpui_kit::component::v_flex()
+                .gap_1()
+                .child(button)
+                .when(!status.is_empty(), |field| field.child(status))
+        }),
+    )
+    .description(tr!("app.elevated_agent_description"))
 }
 
 /// The `RequiresApproval` notice: with the direct-launch fallback gone, the
