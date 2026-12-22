@@ -683,3 +683,105 @@ fn bringing_the_window_forward_reads_nothing_without_a_microphone() {
     assert!(state.refresh_current_microphone().is_empty());
     assert!(drain(&mut receiver).is_empty());
 }
+
+/// The mute button on the microphone turned while the Audio tab stays open:
+/// no reconnect and no window change announces it, so the tab's own re-read
+/// has to bring it in.
+#[gpui::test]
+fn a_change_on_the_microphone_itself_shows_without_a_reconnect(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = mic_state(true, true);
+    install(state, cx);
+    let routes = answer_reads(&mut receiver, (gain(50), false));
+    cx.run_until_parked();
+
+    let events = cx.update(|cx| AppState::update(cx, |state, _| state.follow_current_microphone()));
+    assert!(events.is_empty(), "asking again changes nothing on screen");
+    cx.run_until_parked();
+    assert_eq!(answer_reads(&mut receiver, (gain(20), true)), routes);
+    cx.run_until_parked();
+
+    assert_eq!(
+        current_loads(cx),
+        (Load::Ready(Arc::new(gain(20))), Load::Ready(Arc::new(true)))
+    );
+}
+
+/// A re-read that overtakes a write would show the value the user just
+/// replaced, so a setting with an unanswered write is left out. The others
+/// are still followed.
+#[gpui::test]
+fn following_leaves_out_a_setting_with_an_unanswered_write(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = mic_state(true, true);
+    let key = state.current_record().expect("microphone").device_key();
+    install(state, cx);
+    let (gain_route, mute_route) = answer_reads(&mut receiver, (gain(50), false));
+    cx.run_until_parked();
+    let write = commit_in(cx, &mut receiver, |state| state.commit_mic_gain(gain(70)));
+
+    let _ = cx.update(|cx| AppState::update(cx, |state, _| state.follow_current_microphone()));
+    cx.run_until_parked();
+    assert_eq!(
+        answer_reads(&mut receiver, (gain(50), true)),
+        (None, mute_route)
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        current_loads(cx),
+        (Load::Ready(Arc::new(gain(70))), Load::Ready(Arc::new(true)))
+    );
+
+    let _ = cx.update(|cx| {
+        AppState::update(cx, |state, _| {
+            let _ = state.apply_mic_gain_written(&key, write, Ok(gain(70)));
+            state.follow_current_microphone()
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(answer_reads(&mut receiver, (gain(70), true)).0, gain_route);
+}
+
+/// A read that gave up waits for the user's click. Following it as well
+/// would send a silent device request after request.
+#[gpui::test]
+fn following_leaves_an_exhausted_read_to_the_retry_line(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = mic_state(true, true);
+    install(state, cx);
+    refuse_gain_reads(cx, &mut receiver);
+    assert!(matches!(current_loads(cx).0, Load::Failed(_)));
+
+    let _ = cx.update(|cx| AppState::update(cx, |state, _| state.follow_current_microphone()));
+    cx.run_until_parked();
+
+    let (gain_route, mute_route) = answer_reads(&mut receiver, (gain(50), false));
+    assert_eq!(gain_route, None);
+    assert!(mute_route.is_some());
+}
+
+/// Answer every gain read with an error until its retries run out, and every
+/// mute read with "not muted".
+fn refuse_gain_reads(
+    cx: &mut gpui::TestAppContext,
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+) {
+    loop {
+        let commands = drain(receiver);
+        if commands.is_empty() {
+            return;
+        }
+        for command in commands {
+            match command {
+                Command::ReadMicGain(ReadMicGain { reply, .. }) => {
+                    let _ = reply.send(Err(WriteError::AgentUnavailable));
+                }
+                Command::ReadMicMute(ReadMicMute { reply, .. }) => {
+                    let _ = reply.send(Ok(false));
+                }
+                _ => {}
+            }
+        }
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(30));
+        cx.run_until_parked();
+    }
+}
