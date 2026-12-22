@@ -30,6 +30,9 @@
 //! - A standalone Litra light whose power / brightness / temperature writes
 //!   persist, and a `camera_active` flag that flips every 30s so the
 //!   camera-linked light rendering has something to follow.
+//! - A Blue Yeti, controlled as through the computer's audio stack, whose
+//!   writes persist. It is there in a `--fixture` run too, so
+//!   `openlogi-yeti-x-synthetic-001` shows a Yeti X and a Blue Yeti alone.
 //! - DPI / SmartShift writes persist in memory and read back, so sliders and
 //!   toggles behave like a live device.
 //! - `start_pairing` runs a scripted Bolt flow: discovery → passkey → paired,
@@ -40,9 +43,10 @@
 //!
 //! While it runs, the mock reads one console command per stdin line (`help`
 //! lists them) and changes what it reports: a device's battery, link, or
-//! failing reads and writes; a lock-key or backlight indicator; frozen test
-//! time; a Flow peer's link or the other side of Flow pairing; or every
-//! client connection, dropped as an agent restart drops them.
+//! failing reads and writes; a knob or button on a Yeti X; a lock-key or
+//! backlight indicator; frozen test time; a Flow peer's link or the other
+//! side of Flow pairing; or every client connection, dropped as an agent
+//! restart drops them.
 
 use std::ffi::OsString;
 use std::fs;
@@ -98,7 +102,7 @@ mod flow;
 #[path = "mock_agent/profile.rs"]
 mod profile;
 
-use control::Fault;
+use control::{Fault, MicControl};
 use profile::{built_in_profile, parse_profile, unsupported_settings, validate_light_command};
 
 /// Unique ID of the scripted Bolt receiver; Bolt routes are matched against it.
@@ -1343,10 +1347,10 @@ impl Agent for MockAgent {
         route: DeviceRoute,
         gain: MicGain,
     ) -> Result<MicGain, WriteError> {
-        let mut state = self.state.lock().await;
-        let settings = state.settings_for_mut(&route)?;
-        let stored = profile_value_mut(&mut settings.mic_gain, &route, 0x8370)?;
-        *stored = gain;
+        self.state
+            .lock()
+            .await
+            .set_microphone_control(&route, MicControl::Gain(gain))?;
         info!(%route, %gain, "set_mic_gain");
         Ok(gain)
     }
@@ -1360,10 +1364,10 @@ impl Agent for MockAgent {
         route: DeviceRoute,
         mute: bool,
     ) -> Result<bool, WriteError> {
-        let mut state = self.state.lock().await;
-        let settings = state.settings_for_mut(&route)?;
-        let stored = profile_value_mut(&mut settings.mic_mute, &route, 0x8370)?;
-        *stored = mute;
+        self.state
+            .lock()
+            .await
+            .set_microphone_control(&route, MicControl::Mute(mute))?;
         info!(%route, mute, "set_mic_mute");
         Ok(mute)
     }
@@ -1386,10 +1390,10 @@ impl Agent for MockAgent {
         route: DeviceRoute,
         volume: HeadphoneVolume,
     ) -> Result<HeadphoneVolume, WriteError> {
-        let mut state = self.state.lock().await;
-        let settings = state.settings_for_mut(&route)?;
-        let stored = profile_value_mut(&mut settings.headphone_volume, &route, 0x8360)?;
-        *stored = volume;
+        self.state
+            .lock()
+            .await
+            .set_microphone_control(&route, MicControl::HeadphoneVolume(volume))?;
         info!(%route, %volume, "set_headphone_volume");
         Ok(volume)
     }
@@ -1407,10 +1411,10 @@ impl Agent for MockAgent {
         route: DeviceRoute,
         pattern: MicPattern,
     ) -> Result<MicPattern, WriteError> {
-        let mut state = self.state.lock().await;
-        let settings = state.settings_for_mut(&route)?;
-        let stored = profile_value_mut(&mut settings.mic_pattern, &route, 0x8330)?;
-        *stored = pattern;
+        self.state
+            .lock()
+            .await
+            .set_microphone_control(&route, MicControl::Pattern(pattern))?;
         info!(%route, ?pattern, "set_mic_pattern");
         Ok(pattern)
     }
@@ -1424,10 +1428,10 @@ impl Agent for MockAgent {
         route: DeviceRoute,
         blend: MicBlend,
     ) -> Result<MicBlend, WriteError> {
-        let mut state = self.state.lock().await;
-        let settings = state.settings_for_mut(&route)?;
-        let stored = profile_value_mut(&mut settings.mic_blend, &route, 0x8350)?;
-        *stored = blend;
+        self.state
+            .lock()
+            .await
+            .set_microphone_control(&route, MicControl::Blend(blend))?;
         info!(%route, %blend, "set_mic_blend");
         Ok(blend)
     }

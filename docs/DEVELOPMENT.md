@@ -180,6 +180,7 @@ devices              # 1 is the online Bolt mouse in the built-in script
 battery 1 5          # it reads 5% and the overlay shows a low-battery notice
 offline 1            # it goes offline; reads and writes fail
 fail 3 error         # the keyboard stays online, but every request fails
+mic 1 gain 40        # a Yeti X knob turns; the open Audio tab follows it
 lock caps on         # the overlay shows the Caps Lock indicator
 backlight 2 4        # the overlay shows backlight level 2 of 4
 flow link Work PC unstable  # a saved Flow peer's link: connected, unstable, or lost
@@ -195,6 +196,26 @@ disconnect           # every client loses its connection and reconnects
 The low-battery notice and the lock-key indicator follow the notification
 switches in Settings, as they do with the real agent. `advance <seconds>` moves
 time only in a `--fixture` run.
+
+#### Show the Yeti X and the Blue Yeti
+
+One synthetic profile shows only these two microphones, with no mouse, keyboard, or real device identity. Start it from the repository root, then start the app in a second terminal:
+
+```sh
+OPENLOGI_PROFILE=dev cargo run -p openlogi-agent --bin openlogi-agent-mock -- \
+  --fixture crates/openlogi-fixture/fixtures/devices/openlogi-yeti-x-synthetic-001/profile.json
+OPENLOGI_PROFILE=dev OPENLOGI_DEV_AGENT=0 cargo run -p openlogi-desktop
+```
+
+Each microphone opens on its Audio tab. Changes stay until the mock stops. Type a command in the mock's terminal to change the Yeti X itself, as its knobs and buttons do. The open tab follows within two seconds:
+
+```text
+mic 1 gain 40        # also: volume, blend
+mic 1 mute on
+mic 1 pattern stereo
+offline 1            # the Audio tab says that each setting is unavailable
+fail 1 error         # writes are refused, and each control goes back
+```
 
 The proposed architecture for recorded device profiles, raw HID++ replay, and
 deterministic hardware scenarios is documented in
