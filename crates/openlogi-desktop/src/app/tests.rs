@@ -1834,6 +1834,23 @@ fn receiver_slot_is_named_only_for_receiver_routes() {
     assert_eq!(connection_summary(&direct), "Direct connection");
 }
 
+/// A webcam and a USB microphone have no HID++ route, yet both are connected
+/// by a cable. A mouse without a route is really out of reach.
+#[test]
+fn a_usb_device_without_a_hidpp_route_names_its_cable() {
+    use super::widgets::connection_summary;
+    use crate::services::i18n::LOCALE_LOCK;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+
+    let summary = |kind| connection_summary(&record(kind, None));
+
+    assert_eq!(summary(DeviceKind::Microphone), "USB");
+    assert_eq!(summary(DeviceKind::Camera), "USB");
+    assert_eq!(summary(DeviceKind::Mouse), "Unavailable");
+}
+
 /// A healthy status — hook live — with `secure_input` as given.
 fn status_with(secure_input: openlogi_ipc::SecureInput) -> openlogi_ipc::AgentStatus {
     openlogi_ipc::AgentStatus {
