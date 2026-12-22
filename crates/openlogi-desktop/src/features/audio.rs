@@ -12,10 +12,11 @@
 //! refuses the write, the control returns to the value the device reads back.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Context, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, Window, div,
+    Subscription, Task, Window, div,
 };
 use gpui_kit::component::{
     Selectable as _,
@@ -34,6 +35,9 @@ use crate::ui::theme::{self, Palette, SelectableStyle as _, Typography as _};
 
 /// The Audio tab's icon, from the shared action-icon set.
 pub const AUDIO_ICON: &str = "action-icons/volume-2.svg";
+
+/// How often the open tab re-reads a microphone.
+const FOLLOW_PERIOD: Duration = Duration::from_secs(2);
 
 /// The Audio tab's body, kept across frames for its sliders.
 pub struct AudioPanel {
@@ -62,6 +66,9 @@ impl AudioPanel {
 
 impl Render for AudioPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window.use_keyed_state("microphone-follower", cx, |window, cx| {
+            MicrophoneFollower::new(window, cx)
+        });
         let pal = theme::palette(cx);
         let sidetone = ReadFacts::sidetone(cx);
         let mic_gain = ReadFacts::mic_gain(cx);
@@ -130,6 +137,34 @@ impl Render for AudioPanel {
                     pal,
                 )
             }))
+    }
+}
+
+/// Re-reads the microphone while the tab that owns this is on screen.
+///
+/// The microphone's knobs and buttons change its settings without a report to
+/// the host, so there is no event to wait for. Element state lives exactly as
+/// long as its element is drawn, so the reads stop with the tab.
+struct MicrophoneFollower {
+    _task: Task<()>,
+}
+
+impl MicrophoneFollower {
+    fn new(window: &Window, cx: &mut Context<Self>) -> Self {
+        let task = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(FOLLOW_PERIOD).await;
+                let shown = this.update_in(cx, |_, window, cx| {
+                    if window.is_window_active() {
+                        AppState::apply(cx, AppState::follow_current_microphone);
+                    }
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
+        });
+        Self { _task: task }
     }
 }
 
@@ -515,3 +550,6 @@ fn pattern_segment(current: MicPattern, cx: &App) -> ButtonGroup {
                 })
         }))
 }
+
+#[cfg(test)]
+mod tests;
