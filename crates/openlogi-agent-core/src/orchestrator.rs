@@ -399,16 +399,9 @@ impl SharedHandles {
     ) -> Result<FnLockState, WriteError> {
         let ticket = self.fn_lock_order.request(route);
         self.keyboard_device(route)
-            .run_in_turn(
-                HidppOperation::WriteFnLock,
-                &ticket,
-                |c| async move { openlogi_hid::set_fn_lock_on(&c, fn_lock).await },
-                |_| async {
-                    Err(WriteError::WriteSuperseded {
-                        operation: HidppOperation::WriteFnLock,
-                    })
-                },
-            )
+            .run_unless_superseded(HidppOperation::WriteFnLock, &ticket, |c| async move {
+                openlogi_hid::set_fn_lock_on(&c, fn_lock).await
+            })
             .await
     }
 
@@ -518,8 +511,8 @@ impl SharedHandles {
 
     /// Write `gain` to the microphone at `route` and return the gain it
     /// confirms. When a newer gain write for the microphone is requested
-    /// before this one gets its turn, this one reads the microphone instead
-    /// of writing a gain that is about to be replaced.
+    /// before this one gets its turn, this one writes nothing and answers
+    /// [`WriteError::WriteSuperseded`]: the newer write decides the gain.
     pub async fn set_mic_gain(
         &self,
         route: &DeviceRoute,
@@ -527,35 +520,27 @@ impl SharedHandles {
     ) -> Result<MicGain, WriteError> {
         let ticket = self.mic_gain_order.request(route);
         self.device(route)
-            .run_in_turn(
-                HidppOperation::WriteMicGain,
-                &ticket,
-                |c| async move { openlogi_hid::set_mic_gain_on(&c, gain).await },
-                |c| async move { openlogi_hid::get_mic_gain_on(&c).await },
-            )
+            .run_unless_superseded(HidppOperation::WriteMicGain, &ticket, |c| async move {
+                openlogi_hid::set_mic_gain_on(&c, gain).await
+            })
             .await
     }
 
     /// Mute (`true`) or unmute the microphone at `route` and return the state
-    /// it confirms. When a newer mute write for the microphone is requested
-    /// before this one gets its turn, this one reads the microphone instead.
+    /// it confirms. A newer mute write supersedes it as in
+    /// [`Self::set_mic_gain`].
     pub async fn set_mic_mute(&self, route: &DeviceRoute, mute: bool) -> Result<bool, WriteError> {
         let ticket = self.mic_mute_order.request(route);
         self.device(route)
-            .run_in_turn(
-                HidppOperation::WriteMicMute,
-                &ticket,
-                |c| async move { openlogi_hid::set_mic_mute_on(&c, mute).await },
-                |c| async move { openlogi_hid::get_mic_mute_on(&c).await },
-            )
+            .run_unless_superseded(HidppOperation::WriteMicMute, &ticket, |c| async move {
+                openlogi_hid::set_mic_mute_on(&c, mute).await
+            })
             .await
     }
 
     /// Write `volume` to the headphone output of the microphone at `route`
-    /// and return the volume it confirms. When a newer volume write for the
-    /// microphone is requested before this one gets its turn, this one reads
-    /// the microphone instead of writing a volume that is about to be
-    /// replaced.
+    /// and return the volume it confirms. A newer volume write supersedes it
+    /// as in [`Self::set_mic_gain`].
     pub async fn set_headphone_volume(
         &self,
         route: &DeviceRoute,
@@ -563,19 +548,17 @@ impl SharedHandles {
     ) -> Result<HeadphoneVolume, WriteError> {
         let ticket = self.headphone_volume_order.request(route);
         self.device(route)
-            .run_in_turn(
+            .run_unless_superseded(
                 HidppOperation::WriteHeadphoneVolume,
                 &ticket,
                 |c| async move { openlogi_hid::set_headphone_volume_on(&c, volume).await },
-                |c| async move { openlogi_hid::get_headphone_volume_on(&c).await },
             )
             .await
     }
 
     /// Select `pattern` on the microphone at `route` and return the pattern
-    /// it confirms. When a newer pattern write for the microphone is
-    /// requested before this one gets its turn, this one reads the
-    /// microphone instead.
+    /// it confirms. A newer pattern write supersedes it as in
+    /// [`Self::set_mic_gain`].
     pub async fn set_mic_pattern(
         &self,
         route: &DeviceRoute,
@@ -583,12 +566,9 @@ impl SharedHandles {
     ) -> Result<MicPattern, WriteError> {
         let ticket = self.mic_pattern_order.request(route);
         self.device(route)
-            .run_in_turn(
-                HidppOperation::WriteMicPattern,
-                &ticket,
-                |c| async move { openlogi_hid::set_mic_pattern_on(&c, pattern).await },
-                |c| async move { openlogi_hid::get_mic_pattern_on(&c).await },
-            )
+            .run_unless_superseded(HidppOperation::WriteMicPattern, &ticket, |c| async move {
+                openlogi_hid::set_mic_pattern_on(&c, pattern).await
+            })
             .await
     }
 
@@ -612,24 +592,15 @@ impl SharedHandles {
         let speeds = Arc::clone(&self.pointer_speeds);
         let result = self
             .device(route)
-            .run_in_turn(
-                HidppOperation::WriteDpi,
-                &ticket,
-                |c| async move {
-                    let started = tokio::time::Instant::now();
-                    openlogi_hid::set_dpi_on(&c, dpi).await?;
-                    if let Some(restore) = restore {
-                        show_precision_led(&c, false, started).await;
-                        speeds.restored(&restore);
-                    }
-                    Ok(())
-                },
-                |_| async {
-                    Err(WriteError::WriteSuperseded {
-                        operation: HidppOperation::WriteDpi,
-                    })
-                },
-            )
+            .run_unless_superseded(HidppOperation::WriteDpi, &ticket, |c| async move {
+                let started = tokio::time::Instant::now();
+                openlogi_hid::set_dpi_on(&c, dpi).await?;
+                if let Some(restore) = restore {
+                    show_precision_led(&c, false, started).await;
+                    speeds.restored(&restore);
+                }
+                Ok(())
+            })
             .await;
         // A rejected write leaves the mouse where it was, and a superseded
         // one where the newer write puts it, which only a reading of it can
