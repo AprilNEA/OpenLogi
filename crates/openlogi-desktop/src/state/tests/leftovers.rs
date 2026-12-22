@@ -154,7 +154,7 @@ fn the_copy_that_holds_settings_is_offered_for_the_online_keyboard() {
     let copies = state.device_leftovers(&online_key(&state));
 
     assert_eq!(copy_keys(&copies), [COPY]);
-    assert_eq!(copies[0].bindings, 1);
+    assert_eq!(copies[0].settings.bindings.len(), 1);
 }
 
 #[test]
@@ -747,6 +747,18 @@ impl AppState {
     /// Drop `key`'s config entry as another window would, without a save.
     pub(crate) fn remove_config_entry_for_test(&mut self, key: &str) -> StateEvents {
         self.config.edit(|config| config.remove_device(key));
+        StateEvents::none()
+    }
+
+    /// Save `entry` under `key` as a refresh would, without a save to disk.
+    pub(crate) fn insert_config_entry_for_test(
+        &mut self,
+        key: &str,
+        entry: DeviceConfig,
+    ) -> StateEvents {
+        self.config.edit(|config| {
+            config.devices.insert(key.to_string(), entry);
+        });
         StateEvents::none()
     }
 }

@@ -59,6 +59,34 @@ fn leftover_with_binding(action: Action) -> DeviceConfig {
     entry
 }
 
+/// A leftover whose only setting is a DPI override on its direct route.
+fn leftover_with_route_dpi(dpi: u16) -> DeviceConfig {
+    let mut entry = linked(keyboard([K380, 0, 0], bluetooth_only()));
+    entry
+        .links
+        .get_mut(ROUTE)
+        .expect("route link")
+        .overrides
+        .dpi = Some(Dpi::new(dpi));
+    entry
+}
+
+fn kept(key: &str, settings: DeviceConfig) -> Leftover {
+    Leftover {
+        key: key.into(),
+        settings,
+    }
+}
+
+/// `bindings` on `app` of an otherwise bare leftover.
+fn leftover_with_app_bindings(app: &str, bindings: &[(ButtonId, Action)]) -> DeviceConfig {
+    let mut entry = linked(keyboard([K380, 0, 0], bluetooth_only()));
+    entry
+        .per_app_bindings
+        .insert(app.into(), bindings.iter().cloned().collect());
+    entry
+}
+
 fn stable() -> DeviceStableId {
     DeviceStableId::Direct {
         vendor_id: 0x046d,
@@ -182,14 +210,8 @@ fn leftovers_with_conflicting_bindings_are_kept_and_reported() {
         LeftoverFold::Ambiguous {
             absorbed: vec![],
             kept: vec![
-                Leftover {
-                    key: FIRST.into(),
-                    bindings: 1,
-                },
-                Leftover {
-                    key: SECOND.into(),
-                    bindings: 1,
-                },
+                kept(FIRST, leftover_with_binding(Action::BrowserBack)),
+                kept(SECOND, leftover_with_binding(Action::BrowserForward)),
             ],
         }
     );
@@ -204,7 +226,7 @@ fn leftover_conflicting_with_the_canonical_entry_is_kept_and_reported() {
         fn_lock: Some(true),
         ..DeviceConfig::default()
     };
-    let mut config = config_with(vec![(FIRST, first), (CANONICAL, canonical_entry)]);
+    let mut config = config_with(vec![(FIRST, first.clone()), (CANONICAL, canonical_entry)]);
 
     let outcome = config.fold_leftovers(&stable(), &canonical());
 
@@ -212,10 +234,7 @@ fn leftover_conflicting_with_the_canonical_entry_is_kept_and_reported() {
         outcome,
         LeftoverFold::Ambiguous {
             absorbed: vec![],
-            kept: vec![Leftover {
-                key: FIRST.into(),
-                bindings: 1,
-            }],
+            kept: vec![kept(FIRST, first)],
         }
     );
     assert_eq!(config.devices[CANONICAL].fn_lock, Some(true));
@@ -317,10 +336,7 @@ fn another_serial_entry_of_the_same_model_keeps_settled_leftovers_and_absorbs_ba
         outcome,
         LeftoverFold::Ambiguous {
             absorbed: vec![SECOND.into()],
-            kept: vec![Leftover {
-                key: FIRST.into(),
-                bindings: 1,
-            }],
+            kept: vec![kept(FIRST, leftover_with_binding(Action::Copy))],
         }
     );
     assert_eq!(keys(&config), vec![CANONICAL, OTHER, FIRST]);
@@ -702,7 +718,10 @@ fn differing_lists_and_rings_make_the_leftover_kept_not_lost() {
     leftover.dpi_presets = vec![Dpi::new(1600)];
     leftover.host_switch_targets = vec!["host-b".into()];
     leftover.action_ring.enabled = false;
-    let mut config = config_with(vec![(CANONICAL, canonical_entry), (FIRST, leftover)]);
+    let mut config = config_with(vec![
+        (CANONICAL, canonical_entry),
+        (FIRST, leftover.clone()),
+    ]);
 
     let outcome = config.fold_leftovers(&stable(), &canonical());
 
@@ -710,10 +729,7 @@ fn differing_lists_and_rings_make_the_leftover_kept_not_lost() {
         outcome,
         LeftoverFold::Ambiguous {
             absorbed: Vec::new(),
-            kept: vec![Leftover {
-                key: FIRST.into(),
-                bindings: 0,
-            }],
+            kept: vec![kept(FIRST, leftover)],
         }
     );
     let kept = &config.devices[FIRST];
@@ -747,6 +763,119 @@ fn two_disabled_leftovers_with_settings_stay_disabled_when_the_canonical_entry_i
 }
 
 #[test]
+fn adopting_the_route_keeps_a_leftovers_only_setting_when_it_is_an_override() {
+    let mut config = config_with(vec![(FIRST, leftover_with_route_dpi(800))]);
+
+    assert!(config.adopt_route(&canonical(), ROUTE, None));
+    let outcome = config.fold_leftovers(&stable(), &canonical());
+
+    assert_eq!(
+        outcome,
+        LeftoverFold::Absorbed {
+            keys: vec![FIRST.into()],
+        }
+    );
+    assert_eq!(
+        config.devices[CANONICAL].effective_dpi(ROUTE),
+        Some(Dpi::new(800))
+    );
+    assert!(!config.adopt_route(&canonical(), ROUTE, None));
+}
+
+#[test]
+fn adopting_the_route_keeps_overrides_that_disagree_apart() {
+    let mut config = config_with(vec![
+        (FIRST, leftover_with_route_dpi(800)),
+        (SECOND, leftover_with_route_dpi(1600)),
+    ]);
+
+    config.adopt_route(&canonical(), ROUTE, None);
+    let outcome = config.fold_leftovers(&stable(), &canonical());
+
+    let LeftoverFold::Ambiguous { absorbed, kept } = outcome else {
+        panic!("the overrides differ: {outcome:?}");
+    };
+    assert!(absorbed.is_empty());
+    let values: Vec<_> = kept
+        .iter()
+        .map(|copy| (copy.key.as_str(), copy.settings.effective_dpi(ROUTE)))
+        .collect();
+    assert_eq!(
+        values,
+        [(FIRST, Some(Dpi::new(800))), (SECOND, Some(Dpi::new(1600)))]
+    );
+}
+
+#[test]
+fn a_device_with_a_lasting_key_keeps_its_defaults_when_its_route_moves() {
+    let mut previous = leftover_with_route_dpi(800);
+    previous.dpi = Some(Dpi::new(1200));
+    let mut config = config_with(vec![(OTHER, previous)]);
+
+    config.adopt_route(&canonical(), ROUTE, None);
+
+    assert_eq!(config.devices[OTHER].dpi, Some(Dpi::new(1200)));
+    assert!(!config.devices[OTHER].links.contains_key(ROUTE));
+}
+
+#[test]
+fn different_buttons_for_one_app_are_all_kept_by_the_fold() {
+    let mut config = config_with(vec![
+        (
+            FIRST,
+            leftover_with_app_bindings("editor", &[(ButtonId::Back, Action::Copy)]),
+        ),
+        (
+            SECOND,
+            leftover_with_app_bindings("editor", &[(ButtonId::Forward, Action::Paste)]),
+        ),
+    ]);
+
+    config.fold_leftovers(&stable(), &canonical());
+
+    assert_eq!(keys(&config), vec![CANONICAL]);
+    let editor = &config.devices[CANONICAL].per_app_bindings["editor"];
+    assert_eq!(editor.get(&ButtonId::Back), Some(&Action::Copy));
+    assert_eq!(editor.get(&ButtonId::Forward), Some(&Action::Paste));
+}
+
+#[test]
+fn merging_keeps_the_winners_button_for_an_app_and_adds_the_losers_others() {
+    let mut config = config_with(vec![
+        (
+            FIRST,
+            leftover_with_app_bindings("editor", &[(ButtonId::Back, Action::Copy)]),
+        ),
+        (
+            SECOND,
+            leftover_with_app_bindings(
+                "editor",
+                &[
+                    (ButtonId::Back, Action::Paste),
+                    (ButtonId::Forward, Action::Paste),
+                ],
+            ),
+        ),
+    ]);
+    assert!(matches!(
+        config.fold_leftovers(&stable(), &canonical()),
+        LeftoverFold::Ambiguous { .. }
+    ));
+
+    config
+        .merge_leftovers(
+            &stable(),
+            &canonical(),
+            &LeftoverWinner::Leftover(FIRST.into()),
+        )
+        .expect("the winner is a leftover");
+
+    let editor = &config.devices[CANONICAL].per_app_bindings["editor"];
+    assert_eq!(editor.get(&ButtonId::Back), Some(&Action::Copy));
+    assert_eq!(editor.get(&ButtonId::Forward), Some(&Action::Paste));
+}
+
+#[test]
 fn settled_leftovers_lists_only_the_copies_that_hold_settings() {
     let config = config_with(vec![
         (CANONICAL, linked(keyboard([K380, 0, 0], bluetooth_only()))),
@@ -758,7 +887,7 @@ fn settled_leftovers_lists_only_the_copies_that_hold_settings() {
 
     assert_eq!(settled.len(), 1, "got {settled:?}");
     assert_eq!(settled[0].key, FIRST);
-    assert_eq!(settled[0].bindings, 1);
+    assert_eq!(settled[0].settings.bindings.len(), 1);
 }
 
 #[test]

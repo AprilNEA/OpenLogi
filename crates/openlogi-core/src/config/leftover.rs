@@ -13,17 +13,18 @@ use crate::binding::KeypadPage;
 use crate::device::unit_id_is_ephemeral;
 use crate::device_order::{DeviceStableId, PhysicalDeviceKey};
 
-/// A leftover the fold kept in place, with how much it holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A leftover the fold kept in place, with what it holds.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Leftover {
     /// The `unit:` key the entry is saved under.
     pub key: String,
-    /// How many button bindings the entry holds.
-    pub bindings: usize,
+    /// The entry as it is saved, so a caller can show what it holds and tell
+    /// whether it changed since it was listed.
+    pub settings: DeviceConfig,
 }
 
 /// What [`Config::fold_leftovers`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LeftoverFold {
     /// No leftover of this keyboard is saved, or the route is not a direct one.
     NoLeftovers,
@@ -303,12 +304,11 @@ impl Config {
 
     fn report(&self, keys: &[String]) -> Vec<Leftover> {
         keys.iter()
-            .map(|key| Leftover {
-                key: key.clone(),
-                bindings: self
-                    .devices
-                    .get(key)
-                    .map_or(0, |device| device.bindings.len()),
+            .filter_map(|key| {
+                Some(Leftover {
+                    key: key.clone(),
+                    settings: self.devices.get(key)?.clone(),
+                })
             })
             .collect()
     }
@@ -375,6 +375,31 @@ fn direct_route(stable: &DeviceStableId) -> Option<(String, u16)> {
 
 /// Whether the entry saved under `key` is a leftover of the keyboard at this route.
 fn is_leftover(key: &str, device: &DeviceConfig, route_key: &str, product_id: u16) -> bool {
+    has_ephemeral_bluetooth_key(key, device) && names_model(device, route_key, product_id)
+}
+
+/// Move what `device` sets on `route_key` to its device defaults, when it is a
+/// leftover about to lose that route to the keyboard's canonical entry.
+///
+/// The per-link overrides go away with the link, so without this an entry
+/// holding nothing else would look bare and be removed. A leftover is reached
+/// over classic Bluetooth only, so the defaults now say what the link said. An
+/// entry with a lasting key keeps its defaults: its link is stale because
+/// another device took the route.
+pub(super) fn settle_route_overrides(key: &str, device: &mut DeviceConfig, route_key: &str) {
+    if !has_ephemeral_bluetooth_key(key, device) {
+        return;
+    }
+    device.dpi = device.effective_dpi(route_key);
+    device.scroll_resolution = device.effective_scroll_resolution(route_key);
+    device.lighting = device.effective_lighting(route_key).cloned();
+    device.smartshift = device.effective_smartshift(route_key);
+    device.invert_scroll = device.effective_invert_scroll(route_key);
+}
+
+/// Whether `key` spells a unit id that a classic-Bluetooth-only device reported
+/// and that changes on every reconnect.
+fn has_ephemeral_bluetooth_key(key: &str, device: &DeviceConfig) -> bool {
     let Some(unit) = unit_of(key) else {
         return false;
     };
@@ -385,9 +410,7 @@ fn is_leftover(key: &str, device: &DeviceConfig, route_key: &str, product_id: u1
     else {
         return false;
     };
-    model.transports.is_classic_bluetooth_only()
-        && unit_id_is_ephemeral(unit, model.transports)
-        && names_model(device, route_key, product_id)
+    model.transports.is_classic_bluetooth_only() && unit_id_is_ephemeral(unit, model.transports)
 }
 
 /// Whether the entry names the model by its product id or by its direct route.
@@ -527,7 +550,9 @@ fn merge_settings(base: &mut DeviceConfig, other: DeviceConfig, route_key: &str)
 
     fill_map(&mut base.bindings, bindings);
     fill_map(&mut base.disabled_gestures, disabled_gestures);
-    fill_map(&mut base.per_app_bindings, per_app_bindings);
+    for (app, buttons) in per_app_bindings {
+        fill_map(base.per_app_bindings.entry(app).or_default(), buttons);
+    }
     fill_map(&mut base.camera_profiles, camera_profiles);
     fill_map(&mut base.gshift_bindings, gshift_bindings);
     fill_map(&mut base.g_key_profile_names, g_key_profile_names);
@@ -728,7 +753,11 @@ fn settings_conflict(a: &DeviceConfig, b: &DeviceConfig, route_key: &str) -> boo
         || both_non_default(a_keypad_pages, b_keypad_pages)
         || shared_key_differs(a_bindings, b_bindings)
         || shared_key_differs(a_disabled_gestures, b_disabled_gestures)
-        || shared_key_differs(a_per_app_bindings, b_per_app_bindings)
+        || a_per_app_bindings.iter().any(|(app, buttons)| {
+            b_per_app_bindings
+                .get(app)
+                .is_some_and(|other| shared_key_differs(buttons, other))
+        })
         || shared_key_differs(a_camera_profiles, b_camera_profiles)
         || shared_key_differs(a_gshift_bindings, b_gshift_bindings)
         || shared_key_differs(a_g_key_profile_names, b_g_key_profile_names)
