@@ -2,6 +2,15 @@
 
 use super::*;
 
+#[test]
+fn release_unowned_diversion_writes_no_remap() {
+    let change = release_unowned_diversion_change();
+
+    assert_eq!(change.diverted, Some(false));
+    assert_eq!(change.raw_xy, Some(false));
+    assert_eq!(change.remap, None);
+}
+
 /// A control that was *already* diverted when the session armed it — an agent
 /// killed mid-session, or another Logitech app — must not be handed that state
 /// back. Replaying it leaves the button diverted with no listener: no OS event

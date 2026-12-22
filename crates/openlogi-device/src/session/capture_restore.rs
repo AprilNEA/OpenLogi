@@ -208,7 +208,7 @@ impl ArmedReporting {
 /// Whether the host kernel diverts `cid` on `route` itself and turns its
 /// diverted reports into input events: the Bluetooth Signature M650's
 /// Back/Forward under `HIDPP_QUIRK_HIDPP_REPROG_CONTROLS_BTNS` (Linux 7.3+).
-fn kernel_diverts(route: &DeviceRoute, cid: u16) -> bool {
+pub(crate) fn kernel_diverts(route: &DeviceRoute, cid: u16) -> bool {
     cfg!(target_os = "linux")
         && *route
             == (DeviceRoute::Direct {
@@ -621,6 +621,17 @@ pub(crate) fn undivert_change(
         diverted: Some(false),
         raw_xy: Some(false),
         remap: reporting.remap,
+        ..Default::default()
+    }
+}
+
+/// Clear a stale diversion this session does not own. `remap: None` keeps
+/// whatever target another client may have set between the read and this write.
+pub(crate) fn release_unowned_diversion_change() -> reprog_controls::CidReportingChange {
+    reprog_controls::CidReportingChange {
+        diverted: Some(false),
+        raw_xy: Some(false),
+        remap: None,
         ..Default::default()
     }
 }

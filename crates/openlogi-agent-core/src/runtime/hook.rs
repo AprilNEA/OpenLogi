@@ -420,12 +420,13 @@ thread_local! {
 /// eligible. Windows never names one, so a press there reads the selected
 /// device's bindings whichever mouse sent it, unless
 /// [`DivertedPress::OtherDevice`] rules that device out.
-fn button_source_may_remap(device: Option<&EventDevice>) -> bool {
+fn button_source_may_remap(id: ButtonId, device: Option<&EventDevice>) -> bool {
     match device {
         Some(d) => source_is_remappable(Some(d)),
         // Linux/Windows restrict which devices the hook attaches to upstream.
-        // macOS uses one global tap, so an unattributed event must fail closed.
-        None => !cfg!(target_os = "macos"),
+        // macOS uses one global tap; auxiliary hook buttons stay remappable
+        // when attribution is missing because no trackpad emits them.
+        None => !cfg!(target_os = "macos") || id.is_os_hook_button(),
     }
 }
 
@@ -436,7 +437,11 @@ fn button_source_may_remap(device: Option<&EventDevice>) -> bool {
 /// selection before this callback and therefore admit their unattributed
 /// wheel events through the same policy as button remapping.
 fn scroll_source_may_intercept(from_trackpad: bool, device: Option<&EventDevice>) -> bool {
-    !from_trackpad && button_source_may_remap(device)
+    !from_trackpad
+        && match device {
+            Some(d) => source_is_remappable(Some(d)),
+            None => !cfg!(target_os = "macos"),
+        }
 }
 
 /// Off-thread worker for bound actions so the tap callback never injects input
@@ -502,7 +507,7 @@ fn handle_button(
             _ => {}
         }
     }
-    if !button_source_may_remap(device) {
+    if !button_source_may_remap(id, device) {
         return EventDisposition::PassThrough;
     }
     if !pressed {
