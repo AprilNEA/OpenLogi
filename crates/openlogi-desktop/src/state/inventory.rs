@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use openlogi_core::config::{Config, ConfigKey, DeviceIdentity};
-use openlogi_core::device::{DeviceInventory, StandaloneDevice};
+use openlogi_core::device::{DeviceInventory, DeviceKind, StandaloneDevice};
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_core::hid::{DeviceRoute, SmartShiftStatus};
 use tracing::debug;
@@ -10,8 +10,9 @@ use crate::services::assets::AssetResolver;
 use crate::services::assets::sync::{AssetTarget, model_key};
 use crate::services::ipc::{UnpairDevice, UnpairFailure, UnpairIntent};
 use crate::state::devices::{
-    DeviceRecord, adopt_transient_record, build_device_list, direct_key_prefix,
-    fold_by_inventory_key, persisted_display_name, record_wire_pid, sort_device_list,
+    DeviceRecord, adopt_transient_record, apply_custom_names, build_device_list, direct_key_prefix,
+    fold_by_inventory_key, microphone_records, persisted_display_name, record_wire_pid,
+    sort_device_list,
 };
 
 use super::events::{RemovalOrigin, StateEvents};
@@ -113,12 +114,38 @@ impl AppState {
         } else if identities_changed {
             self.persist_config("device identity");
         }
+        let receiver_events = self.replace_receivers(inventories, &merged_list);
+        self.show_records(merged_list).and(receiver_events)
+    }
+
+    /// Bring the microphone cards up to the microphones last reported, and
+    /// leave every other card as it is.
+    ///
+    /// The audio stack finds microphones without HID, so a HID enumeration
+    /// that has not finished, or cannot, says nothing about them.
+    pub(super) fn refresh_microphone_records(&mut self, resolver: &AssetResolver) -> StateEvents {
+        let mut records: Vec<DeviceRecord> =
+            microphone_records(self.microphones(), resolver).collect();
+        apply_custom_names(&mut records, &self.config);
+        let others = &self.devices.records;
+        records.extend(
+            others
+                .iter()
+                .filter(|record| record.kind != DeviceKind::Microphone)
+                .cloned(),
+        );
+        sort_device_list(&mut records);
+        self.show_records(records)
+    }
+
+    /// Replace the shown device list, keep the selection on its device, and
+    /// drop what was cached for a device that moved, changed or left.
+    fn show_records(&mut self, merged_list: Vec<DeviceRecord>) -> StateEvents {
         // Whole-record equality, not a field allowlist: an allowlist silently drops the
         // fields nobody thought to add — `battery` and the resolved `asset` were both
         // being swallowed here. The one exception is a grace-kept card's miss count:
         // nothing renders it, but the next merge counts on from it, so it is kept
         // without reporting a change.
-        let receiver_events = self.replace_receivers(inventories, &merged_list);
         if merged_list.len() == self.devices.records.len()
             && merged_list
                 .iter()
@@ -126,7 +153,7 @@ impl AppState {
                 .all(|(new, old)| new.shows_as(old))
         {
             self.devices.records = merged_list;
-            return receiver_events;
+            return StateEvents::none();
         }
 
         let previous_key = self.current_record().map(DeviceRecord::inventory_key);

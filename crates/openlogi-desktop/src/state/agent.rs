@@ -65,11 +65,12 @@ impl AppState {
         // Before the rebuild below, which files a record per microphone.
         let microphones = self.set_microphones(&snapshot.microphones);
         // A scanning agent serves an empty pre-enumeration list, which must not burn
-        // the GUI's miss grace or replace the last known device set.
+        // the GUI's miss grace or replace the last known device set. The microphones
+        // do not wait for HID: the audio stack finds them.
         let mut inventory = if inventory_ready {
             self.refresh_inventories(&snapshot.inventory, &snapshot.standalone, resolver, cameras)
         } else {
-            StateEvents::none()
+            self.refresh_microphone_records(resolver)
         };
         if inventory_ready {
             // Revisions belong to an agent lifetime. After reconnect, equal
