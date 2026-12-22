@@ -1269,7 +1269,10 @@ where
             // Handlers reserve setting tickets before their first wait. Admit
             // them in transport order before handing work to Tokio's scheduler.
             let mut response = Box::pin(response);
-            if futures::poll!(response.as_mut()).is_pending() {
+            // Unconstrained: once this task has spent its budget, Tokio would
+            // tell a handler to wait before it took its place in a queue.
+            let admitted = tokio::task::unconstrained(response.as_mut());
+            if futures::poll!(admitted).is_pending() {
                 tokio::spawn(response);
             }
         })
