@@ -9,6 +9,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use hidpp::{
@@ -21,7 +22,7 @@ use hidpp::{
 use openlogi_core::hid::{HeadphoneVolume, MicGain, MicPattern};
 use tracing::info;
 
-use super::{HidppOperation, WriteError, classify_hidpp_error, with_route};
+use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
 use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
@@ -36,15 +37,22 @@ const LOOKUP_BUDGET: Duration = Duration::from_secs(1);
 /// How long the read or write itself may take.
 const REQUEST_BUDGET: Duration = Duration::from_secs(2);
 
+/// The longest one microphone read or write takes once its channel is open.
+/// A caller's own deadline must be longer, or it would cut the operation
+/// short and hide which step went unanswered.
+pub const MICROPHONE_OPERATION_BUDGET: Duration = PING_BUDGET
+    .saturating_add(LOOKUP_BUDGET)
+    .saturating_add(REQUEST_BUDGET);
+
 /// Generates the four entry points of one microphone setting: read and
 /// write through a route, and read and write on an already-open
-/// [`SharedChannel`]. They differ only in the feature and the read/write
-/// helpers they call.
+/// [`SharedChannel`]. They differ only in the feature, the read/write
+/// helpers they call, and the operations a failure names.
 macro_rules! entry_points {
     (
         $feature:ty, $value:ty,
-        $(#[$get_doc:meta])* get: $get:ident, $get_on:ident => $read:ident;
-        $(#[$set_doc:meta])* set: $set:ident, $set_on:ident => $write:ident;
+        $(#[$get_doc:meta])* get: $get:ident, $get_on:ident => $read:ident as $read_op:ident;
+        $(#[$set_doc:meta])* set: $set:ident, $set_on:ident => $write:ident as $write_op:ident;
     ) => {
         $(#[$get_doc])*
         pub async fn $get(
@@ -69,17 +77,19 @@ macro_rules! entry_points {
         ///
         /// Runs on an already-open [`SharedChannel`].
         pub async fn $get_on(shared: &SharedChannel) -> Result<$value, WriteError> {
-            let feature = shared.open_feature::<$feature>().await?;
-            $read(&feature).await
+            const OP: HidppOperation = HidppOperation::$read_op;
+            let feature = open::<$feature>(shared, OP).await?;
+            within(REQUEST_BUDGET, OP, $read(&feature)).await
         }
 
         $(#[$set_doc])*
         ///
         /// Runs on an already-open [`SharedChannel`].
         pub async fn $set_on(shared: &SharedChannel, value: $value) -> Result<$value, WriteError> {
+            const OP: HidppOperation = HidppOperation::$write_op;
             let index = shared.device_index();
-            let feature = shared.open_feature::<$feature>().await?;
-            $write(&feature, index, value).await
+            let feature = open::<$feature>(shared, OP).await?;
+            within(REQUEST_BUDGET, OP, $write(&feature, index, value)).await
         }
     };
 }
@@ -87,35 +97,35 @@ macro_rules! entry_points {
 entry_points! {
     MicSettingsFeature, MicGain,
     /// Read the gain of the microphone `route` reaches.
-    get: get_mic_gain, get_mic_gain_on => read_gain;
+    get: get_mic_gain, get_mic_gain_on => read_gain as ReadMicGain;
     /// Write a gain to the microphone and return the gain it confirms.
-    set: set_mic_gain, set_mic_gain_on => write_gain;
+    set: set_mic_gain, set_mic_gain_on => write_gain as WriteMicGain;
 }
 
 entry_points! {
     MicSettingsFeature, bool,
     /// Read whether the microphone is muted.
-    get: get_mic_mute, get_mic_mute_on => read_mute;
+    get: get_mic_mute, get_mic_mute_on => read_mute as ReadMicMute;
     /// Mute or unmute the microphone and return the state it confirms.
-    set: set_mic_mute, set_mic_mute_on => write_mute;
+    set: set_mic_mute, set_mic_mute_on => write_mute as WriteMicMute;
 }
 
 entry_points! {
     HeadphoneVolumeFeature, HeadphoneVolume,
     /// Read the microphone's headphone volume.
-    get: get_headphone_volume, get_headphone_volume_on => read_volume;
+    get: get_headphone_volume, get_headphone_volume_on => read_volume as ReadHeadphoneVolume;
     /// Write the microphone's headphone volume and return the volume it
     /// confirms.
-    set: set_headphone_volume, set_headphone_volume_on => write_volume;
+    set: set_headphone_volume, set_headphone_volume_on => write_volume as WriteHeadphoneVolume;
 }
 
 entry_points! {
     PolarPatternFeature, MicPattern,
     /// Read the microphone's polar pattern.
-    get: get_mic_pattern, get_mic_pattern_on => read_pattern;
+    get: get_mic_pattern, get_mic_pattern_on => read_pattern as ReadMicPattern;
     /// Select a polar pattern and return the pattern the microphone
     /// confirms.
-    set: set_mic_pattern, set_mic_pattern_on => write_pattern;
+    set: set_mic_pattern, set_mic_pattern_on => write_pattern as WriteMicPattern;
 }
 
 async fn read_gain(feature: &MicSettingsFeature) -> Result<MicGain, WriteError> {
@@ -250,4 +260,25 @@ fn classify_volume(error: Hidpp20Error, operation: HidppOperation) -> WriteError
 
 fn classify_pattern(error: Hidpp20Error, operation: HidppOperation) -> WriteError {
     classify_hidpp_error(error, operation, PolarPatternFeature::ID)
+}
+
+/// Reach the microphone and look its feature up for `operation`, each step
+/// within its own budget.
+async fn open<F: CreatableFeature + 'static>(
+    shared: &SharedChannel,
+    operation: HidppOperation,
+) -> Result<Arc<F>, WriteError> {
+    let mut device = within(PING_BUDGET, operation, shared.open()).await?;
+    within(LOOKUP_BUDGET, operation, open_feature::<F>(&mut device)).await
+}
+
+/// Run one step of `operation`, giving up after `budget`.
+async fn within<T>(
+    budget: Duration,
+    operation: HidppOperation,
+    step: impl Future<Output = Result<T, WriteError>>,
+) -> Result<T, WriteError> {
+    tokio::time::timeout(budget, step)
+        .await
+        .map_err(|_| WriteError::RequestTimedOut { operation })?
 }
