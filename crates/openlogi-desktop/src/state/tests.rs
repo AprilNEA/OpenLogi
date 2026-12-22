@@ -59,7 +59,7 @@ mod host_microphone;
 pub(crate) mod keypad_pages;
 mod light_adoption;
 mod lighting;
-mod microphone;
+pub(crate) mod microphone;
 mod os_layout;
 mod pointer_speed;
 mod profile_scope;
