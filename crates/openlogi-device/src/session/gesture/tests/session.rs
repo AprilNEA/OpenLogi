@@ -6,6 +6,7 @@ use crate::channel::scripted::feature_error;
 use hidpp::channel::HidppChannel;
 use openlogi_core::hid::ProfileIndex;
 use std::sync::Mutex;
+use tokio::sync::watch;
 
 #[tokio::test]
 async fn alternate_gesture_control_arming_respects_mode_and_capabilities() {
@@ -1259,7 +1260,8 @@ async fn a_host_mode_session_reports_entering_host_mode() {
             registry: &registry,
             device_io,
         };
-        run_capture_session(route, spec, host).await
+        let (_spec_tx, spec_rx) = watch::channel(spec);
+        run_capture_session(route, spec_rx, host).await
     });
 
     let input = tokio::time::timeout(std::time::Duration::from_secs(2), inputs.recv())
@@ -1762,13 +1764,13 @@ async fn host_mode_without_a_layout_skips_the_spy() {
             channel,
         );
         let (_signal, device_io) = crate::device_io_channel();
-        let spec = CaptureSpec {
+        let (_spec_tx, spec_rx) = watch::channel(CaptureSpec {
             onboard: Some(OnboardTarget::Host(HostMode {
                 slots: Vec::new(),
                 report_rate: None,
             })),
             ..CaptureSpec::default()
-        };
+        });
         let host = CaptureHost {
             sink,
             shutdown: shutdown_rx,
@@ -1776,7 +1778,7 @@ async fn host_mode_without_a_layout_skips_the_spy() {
             registry: &registry,
             device_io,
         };
-        run_capture_session(route, spec, host).await
+        run_capture_session(route, spec_rx, host).await
     });
 
     let input = tokio::time::timeout(std::time::Duration::from_secs(2), inputs.recv())
@@ -1797,4 +1799,176 @@ async fn host_mode_without_a_layout_skips_the_spy() {
         .map(|report| report[4])
         .collect();
     assert_eq!(modes, [2, 1], "host mode on arming, onboard mode on stop");
+}
+
+/// A live reload re-applies host-mode slots but cannot read a new baseline
+/// while the mouse stays in host mode. Teardown must still restore what the
+/// session read on first arming.
+#[tokio::test]
+async fn host_mode_reload_keeps_the_spy_baseline_for_teardown() {
+    let (channel, _) = scripted_mouse(MODE_ONBOARD, &FOUND, Fault::None).await;
+    let mut armed = arm(&channel, &three_slot_host_spec()).await;
+    assert_eq!(
+        armed.onboard.as_ref().and_then(ArmedOnboard::spy_baseline),
+        Some(FOUND.to_vec())
+    );
+
+    let mut changed = three_slot_host_spec();
+    changed.onboard = Some(OnboardTarget::Host(HostMode {
+        slots: vec![
+            (ButtonId::LeftClick, SlotRoute::Native),
+            (ButtonId::Forward, SlotRoute::Captured),
+            (ButtonId::G9, SlotRoute::Captured),
+        ],
+        report_rate: None,
+    }));
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0xc08b,
+    };
+    let shared = SharedChannel::new(channel.clone(), route);
+    assert!(armed.reconfigure(&shared, &changed).await);
+
+    assert_eq!(
+        armed.onboard.as_ref().and_then(ArmedOnboard::spy_baseline),
+        Some(FOUND.to_vec()),
+        "reload must not discard the mapping read before host mode"
+    );
+    assert!(
+        armed
+            .onboard
+            .as_ref()
+            .unwrap()
+            .restore()
+            .unwrap()
+            .restore_on(&channel, 0xff)
+            .await
+    );
+}
+
+fn reload_route() -> DeviceRoute {
+    DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0xc547,
+    }
+}
+
+/// A reload that stays in host mode with other captured slots cannot read
+/// the mapping again, so the one read before host mode still comes back at
+/// teardown.
+#[tokio::test]
+async fn a_host_to_host_reload_keeps_the_original_mapping_for_teardown() {
+    let (channel, mouse) = scripted_mouse(MODE_ONBOARD, &SPARSE, Fault::None).await;
+    let mut armed = arm(&channel, &three_slot_host_spec()).await;
+    let shared = SharedChannel::new(channel.clone(), reload_route());
+    let mut reload = three_slot_host_spec();
+    if let Some(OnboardTarget::Host(host)) = reload.onboard.as_mut() {
+        host.slots[1].1 = SlotRoute::Native;
+    }
+    assert!(armed.reconfigure(&shared, &reload).await);
+    mouse.lock().unwrap().take_seen();
+
+    let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
+    assert!(restore.restore_on(&channel, 0xff).await);
+    assert_eq!(mouse.lock().unwrap().mapping, SPARSE);
+}
+
+/// A reload from host mode to an onboard profile writes the original
+/// mapping back and leaves host mode before selecting the profile.
+#[tokio::test]
+async fn a_host_to_profile_reload_writes_the_mapping_back_first() {
+    let (channel, mouse) = scripted_mouse(MODE_ONBOARD, &FOUND, Fault::None).await;
+    let mut armed = arm(&channel, &three_slot_host_spec()).await;
+    mouse.lock().unwrap().take_seen();
+    let shared = SharedChannel::new(channel.clone(), reload_route());
+    assert!(armed.reconfigure(&shared, &profile_spec()).await);
+
+    let mut mouse = mouse.lock().unwrap();
+    let seen = mouse.take_seen();
+    assert_eq!(
+        seen[..2],
+        [
+            (SET_MAPPING_SEEN, FOUND.to_vec()),
+            (SET_MODE_SEEN, vec![MODE_ONBOARD, 0, 0]),
+        ]
+    );
+    assert_eq!(mouse.mapping, FOUND);
+    assert!(armed.onboard.as_ref().unwrap().restore().is_none());
+}
+
+/// A reload that drops the onboard target hands host mode back too.
+#[tokio::test]
+async fn a_reload_without_an_onboard_target_leaves_host_mode() {
+    let (channel, mouse) = scripted_mouse(MODE_ONBOARD, &FOUND, Fault::None).await;
+    let mut armed = arm(&channel, &three_slot_host_spec()).await;
+    mouse.lock().unwrap().take_seen();
+    let shared = SharedChannel::new(channel.clone(), reload_route());
+    assert!(armed.reconfigure(&shared, &CaptureSpec::default()).await);
+
+    let mouse = mouse.lock().unwrap();
+    assert_eq!(mouse.mode, MODE_ONBOARD);
+    assert_eq!(mouse.mapping, FOUND);
+    assert!(armed.onboard.is_none());
+}
+
+fn spy_mask_report(spy_index: u8, mask: u16) -> v20::Message {
+    use hidpp::nibble::U4;
+    let mut payload = [0; 16];
+    payload[..2].copy_from_slice(&mask.to_be_bytes());
+    v20::Message::Long(
+        v20::MessageHeader {
+            device_index: 0xff,
+            feature_index: spy_index,
+            function_id: U4::from_lo(0),
+            software_id: U4::from_lo(0),
+        },
+        payload,
+    )
+}
+
+/// Host-mode slot changes must reach the listener's spy decoder on reload,
+/// not only firmware and `ArmedControls`.
+#[tokio::test]
+async fn a_host_reload_reroutes_spy_reports_on_the_live_handler() {
+    const G9_SLOT: u16 = 1 << 2;
+    let (channel, _) = scripted_mouse(MODE_ONBOARD, &FOUND, Fault::None).await;
+    let armed = arm(&channel, &three_slot_host_spec()).await;
+    let (spy_index, _) = armed.onboard.as_ref().unwrap().spy().unwrap();
+    let shared = SharedChannel::new(channel.clone(), reload_route());
+    let initial = three_slot_host_spec();
+    let (spec_tx, spec_rx) = watch::channel(initial.clone());
+    let mut capture =
+        GestureCapture::new(armed, initial, spec_rx, mpsc::unbounded_channel().0, shared);
+    let (sink, mut inputs) = mpsc::unbounded_channel();
+    let handler = capture.report_handler(0xff, sink);
+
+    handler(&spy_mask_report(spy_index, G9_SLOT));
+    assert_eq!(
+        inputs.try_recv().unwrap(),
+        CapturedInput::ButtonDown(ButtonId::G9)
+    );
+
+    let mut reload = three_slot_host_spec();
+    if let Some(OnboardTarget::Host(host)) = reload.onboard.as_mut() {
+        host.slots[2].1 = SlotRoute::Native;
+    }
+    spec_tx.send(reload).unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        capture.retarget_requested(),
+    )
+    .await
+    .expect("a changed host slot set must wake the live session");
+    capture.retarget().await.unwrap();
+
+    handler(&spy_mask_report(spy_index, G9_SLOT));
+    assert!(
+        inputs.try_recv().is_err(),
+        "a slot handed back to firmware must leave the spy decoder"
+    );
+    handler(&spy_mask_report(spy_index, 1 << 1));
+    assert_eq!(
+        inputs.try_recv().unwrap(),
+        CapturedInput::ButtonDown(ButtonId::Back)
+    );
 }

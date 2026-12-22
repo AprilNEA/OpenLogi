@@ -97,6 +97,28 @@ impl DivertedButtons {
         self.0.remove(&session.epoch());
     }
 
+    /// Drop one button a live session handed back to native reporting.
+    pub(crate) fn unrecord(
+        &mut self,
+        session: &HidppSessionId,
+        route: &DeviceRoute,
+        button: ButtonId,
+    ) {
+        if !button.is_os_hook_button() {
+            return;
+        }
+        let Some(diversion) = self.0.get_mut(&session.epoch()) else {
+            return;
+        };
+        if diversion.route != *route {
+            return;
+        }
+        diversion.buttons.remove(&button);
+        if diversion.buttons.is_empty() {
+            self.0.remove(&session.epoch());
+        }
+    }
+
     /// Whether a live capture session has diverted `button` on `source`, so
     /// that an OS edge for it is an echo of a press the session reports.
     pub(crate) fn owns(&self, source: &EventDevice, button: ButtonId) -> bool {

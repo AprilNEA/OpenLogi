@@ -140,6 +140,20 @@ impl ArmedReporting {
         }
     }
 
+    /// Compute the `setCidReporting` change that moves this control from the
+    /// way `previous` diverted it to the way it is armed now.
+    pub(crate) fn rediverted_from(self, previous: Self) -> reprog_controls::CidReportingChange {
+        let mut change = self.divert_change();
+        // The remap may have changed under capture; only diversion is ours.
+        change.remap = None;
+        if previous.policy == ReprogRestorePolicy::Pointer(PointerDivert::RawWheel)
+            && change.raw_wheel.is_none()
+        {
+            change.raw_wheel = Some(false);
+        }
+        change
+    }
+
     /// Keep a diversion found at arming when the restore writes through
     /// `route` and the host kernel owns the control there. Linux 7.3+
     /// `hid-logitech-hidpp` diverts the Bluetooth Signature M650's
@@ -479,6 +493,25 @@ impl PendingCaptureRestore {
             },
         ))
     }
+}
+
+/// Hand back, on a live session's own channel, the firmware state a
+/// reconfiguration no longer diverts. Returns whether every write succeeded.
+pub(crate) async fn restore_now(
+    current: &SharedChannel,
+    reprog: Option<ReprogRestore>,
+    thumb: Option<ThumbwheelRestore>,
+    main_wheel: Option<HiResWheelRestore>,
+) -> bool {
+    CaptureRestorePlan {
+        reprog,
+        thumb,
+        main_wheel,
+        host: None,
+        g_keys: None,
+    }
+    .restore_on(current)
+    .await
 }
 
 /// Release firmware ownership after an active session stops.

@@ -8,6 +8,7 @@ use std::time::Duration;
 use super::*;
 use crate::device_io_channel;
 use crate::replay::ReplayChannelHandle;
+use tokio::sync::watch;
 
 const REPROG_INDEX: u8 = 2;
 const GESTURE_CID: u16 = reprog_controls::GESTURE_BUTTON_CID;
@@ -178,7 +179,8 @@ impl Session {
                 registry: &registry,
                 device_io,
             };
-            run_capture_session(route, spec, host).await
+            let (_spec_tx, spec_rx) = watch::channel(spec);
+            run_capture_session(route, spec_rx, host).await
         });
         Self { shutdown, task }
     }

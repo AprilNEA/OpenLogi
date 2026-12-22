@@ -215,6 +215,7 @@ fn dispatch_input(
         CapturedInput::Gesture(..)
         | CapturedInput::Scroll { .. }
         | CapturedInput::ButtonDiverted(_)
+        | CapturedInput::ButtonUndiverted(_)
         | CapturedInput::HeldWheel { .. }
         | CapturedInput::MainWheel { .. }
         | CapturedInput::HostModeEntered => {}

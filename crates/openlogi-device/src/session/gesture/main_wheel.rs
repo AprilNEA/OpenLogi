@@ -48,19 +48,22 @@ pub(super) struct ArmedMainWheel {
     divert: MainWheelDivert,
     /// Units a high-resolution report carries per notch.
     pub(super) per_notch: NonZeroU8,
-    /// The resolution to restore when the wheel is handed back, when the
-    /// divert switches it to high for its own reports.
+    /// The resolution to restore when the wheel is handed back, when this
+    /// session's divert switched it to high for its own reports.
     pub(super) restore_resolution: Option<WheelResolution>,
 }
 
 impl ArmedMainWheel {
     /// Open the wheel at `feature_index` and read what arming needs, without
-    /// writing anything yet.
+    /// writing anything yet. `previous` is the wheel a live session already
+    /// diverted: its saved native resolution is kept, since the current mode
+    /// is that session's own.
     pub(super) async fn open(
         chan: &Arc<HidppChannel>,
         slot: u8,
         feature_index: u8,
         requested: MainWheelDivert,
+        previous: Option<&Self>,
     ) -> Result<Self, Hidpp20Error> {
         let feature = HiResWheelFeature::new(Arc::clone(chan), slot, feature_index);
         let capabilities = feature.get_wheel_capabilities().await?;
@@ -69,14 +72,15 @@ impl ArmedMainWheel {
             inverted: requested.inverted.filter(|_| capabilities.has_invert),
             high_resolution: requested.high_resolution && capabilities.multiplier > 1,
         };
-        let restore_resolution = if divert.high_resolution {
-            let native = match divert.resolution {
-                Some(resolution) => hidpp_resolution(resolution),
-                None => native_resolution(feature.get_wheel_mode().await?),
-            };
-            Some(native)
-        } else {
-            None
+        let restore_resolution = match (divert.high_resolution, divert.resolution, previous) {
+            (true, Some(resolution), _) => Some(hidpp_resolution(resolution)),
+            // A previous divert that left the resolution alone kept native's.
+            (true, None, Some(previous)) => Some(match previous.restore_resolution {
+                Some(saved) => saved,
+                None => feature.get_wheel_mode().await?.resolution,
+            }),
+            (true, None, None) => Some(native_resolution(feature.get_wheel_mode().await?)),
+            (false, _, previous) => previous.and_then(|previous| previous.restore_resolution),
         };
         Ok(Self {
             feature,

@@ -59,14 +59,11 @@ async fn gesture_capture_replay_restores_original_reporting_on_normal_shutdown()
     .await;
     let (sink, _captured) = mpsc::unbounded_channel();
     let (shutdown, host) = replay.host(sink);
-    let capture = run_capture_session(
-        replay.route.clone(),
-        CaptureSpec {
-            divert_gesture_sources: vec![GESTURE_CID],
-            ..CaptureSpec::default()
-        },
-        host,
-    );
+    let (_spec, spec_rx) = watch::channel(CaptureSpec {
+        divert_gesture_sources: vec![GESTURE_CID],
+        ..CaptureSpec::default()
+    });
+    let capture = run_capture_session(replay.route.clone(), spec_rx, host);
 
     let (outcome, ()) = tokio::join!(capture, replay.stop_after_arm(shutdown));
 
@@ -375,10 +372,11 @@ async fn capture_replay_failed_wake_discovery_restores_before_retry() {
                 } else {
                     run_capture_session(
                         replay.route.clone(),
-                        CaptureSpec {
+                        watch::channel(CaptureSpec {
                             divert_gesture_sources: vec![cid],
                             ..CaptureSpec::default()
-                        },
+                        })
+                        .1,
                         host,
                     )
                     .await
@@ -405,14 +403,11 @@ async fn capture_replay_without_wake_feature_stays_active_until_shutdown() {
     let (sink, _captured) = mpsc::unbounded_channel();
     let (shutdown, host) = replay.host(sink);
     replay.wireless_lookup.release();
-    let capture = run_capture_session(
-        replay.route.clone(),
-        CaptureSpec {
-            divert_gesture_sources: vec![GESTURE_CID],
-            ..CaptureSpec::default()
-        },
-        host,
-    );
+    let (_spec_tx, spec_rx) = watch::channel(CaptureSpec {
+        divert_gesture_sources: vec![GESTURE_CID],
+        ..CaptureSpec::default()
+    });
+    let capture = run_capture_session(replay.route.clone(), spec_rx, host);
     tokio::pin!(capture);
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(100), &mut capture)
