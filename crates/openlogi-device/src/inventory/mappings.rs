@@ -15,7 +15,9 @@ use hidpp::register::battery::{
     ChargeReading, ChargingState as HidppRegisterChargingState, StatusLevel as HidppStatusLevel,
     StatusReading,
 };
-use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind};
+use openlogi_core::device::{
+    BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind, DeviceModelInfo, unit_id_is_ephemeral,
+};
 use openlogi_device_registry::keypad::find_keypad;
 
 /// Trim NUL padding and whitespace from a `DeviceInformation` serial; an
@@ -25,14 +27,15 @@ pub(crate) fn normalize_serial_number(serial: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-/// Whether a HID++ `0x0003` unit id names a physical device identity.
+/// Whether a model's HID++ `0x0003` unit id names a physical device identity.
 ///
 /// When it does, the inventory keeps that unit as the config identity instead of
 /// backfilling a host transport serial. `DeviceIdentity::from_parts` prefers a
 /// serial, so inventing one would move settings off an existing `unit:` entry
-/// that `resolve_device_key` would not fold automatically.
-pub(crate) fn unit_id_is_physical(unit_id: [u8; 4]) -> bool {
-    unit_id != [0; 4]
+/// that `resolve_device_key` would not fold automatically. The ephemeral rule
+/// lives in `openlogi_core::device::unit_id_is_ephemeral`.
+pub(crate) fn unit_id_is_physical(model: &DeviceModelInfo) -> bool {
+    !unit_id_is_ephemeral(model.unit_id, model.transports)
 }
 
 /// Map a Bolt pairing-register device kind to our [`DeviceKind`].
@@ -754,8 +757,8 @@ mod tests {
             Some("ABC123".to_string())
         );
         assert_eq!(
-            normalize_serial_number("f4:73:35:43:c8:12"),
-            Some("f4:73:35:43:c8:12".to_string())
+            normalize_serial_number("00:00:5e:00:53:01"),
+            Some("00:00:5e:00:53:01".to_string())
         );
     }
 }

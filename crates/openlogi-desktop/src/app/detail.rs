@@ -3,7 +3,7 @@
 
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, Rems, Role, SharedString,
+    App, Context, InteractiveElement, IntoElement, ParentElement, Rems, Role, SharedString,
     StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::base::Button as BaseButton;
@@ -16,7 +16,7 @@ use gpui_kit::component::{
     tooltip::Tooltip,
     v_flex,
 };
-use openlogi_core::config::{OnboardMemory, ScrollResolution};
+use openlogi_core::config::{Leftover, OnboardMemory, ScrollResolution};
 use openlogi_core::device::DeviceKind;
 
 use super::widgets::{
@@ -41,9 +41,9 @@ use crate::features::pointer::smartshift::SmartShiftPanel;
 use crate::features::profiles::{
     AppCatalogPicker, ProfileIconCache, action_ring_profile_scope_bar, button_profile_scope_bar,
 };
-use crate::state::{AppState, BindingLayer, DeviceRecord, Load, StateEvents};
+use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord, Load, StateEvents};
 use crate::ui::battery::BatteryIndicator;
-use crate::ui::components::{PanelCard, Toggle, toggle_row};
+use crate::ui::components::{PanelCard, Toggle, control_button, toggle_row};
 use crate::ui::section::section_label;
 use crate::ui::theme::{
     self, ContentWidth, DETAIL_RAIL_W, Palette, PressableStyle as _, SCREEN_PAD,
@@ -52,6 +52,7 @@ use crate::ui::theme::{
 
 mod backlight;
 mod easy_switch;
+mod leftovers;
 
 /// The preview plus the card's padding and its 1 px border. The border stays
 /// one pixel at every interface scale, so keep a little slack for it below 100 %.
@@ -1142,6 +1143,9 @@ fn configuration_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoEleme
     let content = v_flex()
         .gap_3()
         .child(device_enabled_row(device_enabled, pal))
+        .when_some(leftovers_row_for_current(cx, pal), |content, row| {
+            content.child(row)
+        })
         .child(detail_list(
             [
                 (tr!("profiles.active_profile"), app_profile),
@@ -1173,6 +1177,44 @@ fn configuration_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoEleme
         tr!("device.configuration"),
         Icon::new(IconName::Folder),
         content,
+    )
+}
+
+/// The merge row for the current keyboard, when an earlier connection's copy of
+/// it still holds settings.
+fn leftovers_row_for_current(cx: &App, pal: Palette) -> Option<impl IntoElement> {
+    let state = AppState::try_read(cx)?;
+    let record = state.current_record()?;
+    let key = record.device_key();
+    let copies = state.device_leftovers(&key);
+    (!copies.is_empty()).then(|| {
+        leftovers_row(
+            key,
+            SharedString::from(record.display_name.clone()),
+            copies,
+            pal,
+        )
+    })
+}
+
+/// "Old copies of this keyboard": offered only while an earlier connection's
+/// copy still holds settings, and opens the dialog that merges them.
+fn leftovers_row(
+    key: DeviceKey,
+    name: SharedString,
+    copies: Vec<Leftover>,
+    pal: Palette,
+) -> impl IntoElement {
+    setting_row(
+        tr!("device.old_copies_title"),
+        tr!("device.old_copies_description", count => copies.len()),
+        control_button("device-merge-copies")
+            .label(tr!("device.merge_copies"))
+            .debug_selector(|| "device-merge-copies".into())
+            .on_click(move |_, window, cx| {
+                leftovers::open_merge_dialog(window, cx, key.clone(), name.clone(), copies.clone());
+            }),
+        pal,
     )
 }
 

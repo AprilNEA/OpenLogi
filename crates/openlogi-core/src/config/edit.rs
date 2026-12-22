@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-use super::{Config, ConfigError, ConfigFile, ConfigRevision, DisableKey, SmartShift};
+use super::{
+    Config, ConfigError, ConfigFile, ConfigRevision, DisableKey, RouteSharing, SmartShift,
+};
 use crate::device_order::{DeviceIdentity, DeviceStableId};
 use crate::hid::{DisableKeysMask, Dpi, LightCommand, ReportRate};
 
@@ -135,16 +137,17 @@ impl DeviceEdit {
     /// Read the config at `path` for a change to the device reached as
     /// `stable`, whose probe read `identity` — `None` while it is offline.
     /// The settings go where the agent reads them for that device
-    /// ([`Config::resolve_device_key`]).
+    /// ([`RouteSharing::resolve_key`]), so `sharing` must match what the
+    /// reader was given.
     pub fn load(
         path: &Path,
         stable: &DeviceStableId,
         identity: Option<&DeviceIdentity>,
+        sharing: RouteSharing,
     ) -> Result<Self, DeviceEditError> {
         let mut edit = ConfigEdit::load(path)?;
-        let key = edit
-            .config
-            .resolve_device_key(stable, identity)
+        let key = sharing
+            .resolve_key(&edit.config, stable, identity)
             .ok_or(DeviceEditError::NoConfigKey)?;
         let link = stable.route_key();
         // An online device's settings go under its own identity, which only

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use openlogi_core::config::{ConfigError, DeviceEdit, DeviceEditError, DeviceSetting};
+use openlogi_core::config::{ConfigError, DeviceEdit, DeviceEditError, DeviceSetting, RouteCensus};
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
 use openlogi_core::hid::{DeviceRoute, Dpi, ReportRate, SmartShiftStatus};
 use openlogi_ipc::{AgentClient, AgentSnapshot};
@@ -83,7 +83,10 @@ impl Save {
             model.serial_number.as_deref(),
             model.unit_id,
         );
-        let mut edit = DeviceEdit::load(path, &stable, Some(&identity)).map_err(refused)?;
+        let sharing =
+            RouteCensus::of_snapshot(&snapshot.inventory, &snapshot.standalone).sharing(&stable);
+        let mut edit =
+            DeviceEdit::load(path, &stable, Some(&identity), sharing).map_err(refused)?;
         // Stage the DPI the command names now, so a per-link override refuses
         // it before any hardware I/O.
         if let ApiCommand::Dpi {

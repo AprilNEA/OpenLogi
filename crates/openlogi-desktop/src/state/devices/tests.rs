@@ -1,3 +1,4 @@
+use openlogi_core::binding::{Action, Binding, ButtonId};
 use openlogi_core::config::{Config, DeviceConfig, LinkConfig};
 use openlogi_core::device::{
     DeviceInventory, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
@@ -6,7 +7,7 @@ use openlogi_core::device::{
 use crate::services::assets::AssetResolver;
 use crate::services::i18n::LOCALE_LOCK;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use super::{
     Camera, Capabilities, DeviceIdentity, DeviceKind, DeviceModelInfo, DeviceRecord,
@@ -14,7 +15,7 @@ use super::{
     build_device_list, direct_key_prefix, effective_kind, fold_by_inventory_key, offline_record,
     pick_initial_device,
 };
-use crate::state::inventory::adopt_routes;
+use crate::state::inventory::{adopt_and_fold, adopt_routes};
 use openlogi_core::hid::{DeviceRoute, Dpi, ReceiverBrand};
 
 fn paired_device_no_model_info(slot: u8, wpid: Option<u16>) -> PairedDevice {
@@ -892,4 +893,278 @@ fn two_serial_less_same_model_cameras_stay_distinct() {
     assert_ne!(list[0].inventory_key(), list[1].inventory_key());
     assert_ne!(list[0].record_key(), list[1].record_key());
     assert_ne!(list[0].capture_id, list[1].capture_id);
+}
+
+const K380_PID: u16 = 0xb342;
+const K380_ROUTE: &str = "direct:046d:b342";
+const LEFTOVER: &str = "unit:6b000000";
+const SERIAL: &str = "00:00:5e:00:53:01";
+const OTHER_SERIAL: &str = "00:00:5e:00:53:02";
+
+fn bluetooth_only() -> DeviceTransports {
+    DeviceTransports {
+        bluetooth: true,
+        ..DeviceTransports::default()
+    }
+}
+
+/// A keyboard attached directly, with the OS serial as its only stable
+/// identity. Its unit id is the fixed `6b` prefix this fixture uses for every
+/// connection, standing in for the ephemeral id a Bluetooth link reports.
+fn keyboard_inventory(
+    product_id: u16,
+    serial: Option<&str>,
+    transports: DeviceTransports,
+) -> DeviceInventory {
+    DeviceInventory {
+        receiver: ReceiverInfo {
+            name: "Keyboard K380".into(),
+            vendor_id: 0x046d,
+            product_id,
+            unique_id: None,
+        },
+        paired: vec![PairedDevice {
+            slot: openlogi_core::hid::DIRECT_DEVICE_INDEX,
+            codename: Some("K380".into()),
+            wpid: None,
+            kind: DeviceKind::Keyboard,
+            online: true,
+            battery: None,
+            model_info: Some(DeviceModelInfo {
+                entity_count: 2,
+                serial_number: serial.map(str::to_string),
+                unit_id: [0x6b, 0, 0, 0],
+                transports,
+                model_ids: [product_id, 0, 0],
+                extended_model_id: 0,
+            }),
+            capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Keyboard)),
+            settings_revision: 0,
+            hidpp10: false,
+        }],
+    }
+}
+
+/// A pre-serial entry for the K380, identified as a Bluetooth-only keyboard,
+/// linked to its route and holding one setting, as left behind by an earlier
+/// build that could not see the serial.
+fn config_with_k380_leftover() -> Config {
+    let mut entry = DeviceConfig::default();
+    entry.identity = Some(DeviceIdentity {
+        display_name: "K380".into(),
+        model_info: Some(DeviceModelInfo {
+            entity_count: 2,
+            serial_number: None,
+            unit_id: [0x6b, 0, 0, 0],
+            transports: bluetooth_only(),
+            model_ids: [K380_PID, 0, 0],
+            extended_model_id: 0,
+        }),
+        codename: None,
+        kind: DeviceKind::Keyboard,
+        capabilities: Capabilities::presumed_from_kind(DeviceKind::Keyboard),
+        light_capabilities: None,
+        driver_id: None,
+        registry_model_id: None,
+    });
+    entry.dpi = Some(Dpi::new(3200));
+    entry
+        .links
+        .insert(K380_ROUTE.to_string(), LinkConfig::default());
+    let mut config = Config::default();
+    config.devices.insert(LEFTOVER.to_string(), entry);
+    config
+}
+
+fn device_keys(config: &Config) -> Vec<&str> {
+    config.devices.keys().map(String::as_str).collect()
+}
+
+/// The fold must add nothing beyond what route adoption already does.
+fn assert_fold_adds_nothing_to_adoption(config: &Config, records: &[DeviceRecord]) {
+    let mut adopted_only = config.clone();
+    let adopted = adopt_routes(&mut adopted_only, records);
+    let mut folded = config.clone();
+    let changed = adopt_and_fold(&mut folded, records);
+    assert_eq!(
+        changed, adopted,
+        "the fold changed the config beyond adoption"
+    );
+    assert_eq!(folded.devices, adopted_only.devices);
+}
+
+#[test]
+fn classic_bluetooth_keyboard_folds_its_leftover_into_the_serial_entry() {
+    let mut config = config_with_k380_leftover();
+    let records = records_from(
+        &config,
+        &[keyboard_inventory(K380_PID, Some(SERIAL), bluetooth_only())],
+    );
+    let canonical = format!("serial:{SERIAL}");
+
+    assert!(
+        adopt_and_fold(&mut config, &records),
+        "the fold is a change"
+    );
+    assert_eq!(device_keys(&config), [canonical.as_str()]);
+    assert_eq!(
+        config.devices[&canonical].dpi,
+        Some(Dpi::new(3200)),
+        "the setting moved to the serial entry"
+    );
+}
+
+#[test]
+fn a_second_refresh_after_the_fold_is_a_no_op() {
+    let mut config = config_with_k380_leftover();
+    let inventories = [keyboard_inventory(K380_PID, Some(SERIAL), bluetooth_only())];
+    let records = records_from(&config, &inventories);
+    assert!(adopt_and_fold(&mut config, &records));
+
+    let records = records_from(&config, &inventories);
+    assert!(
+        !adopt_and_fold(&mut config, &records),
+        "nothing left to fold"
+    );
+}
+
+fn twin_of_the_k380(serial: &str) -> DeviceInventory {
+    let mut inventory = keyboard_inventory(K380_PID, Some(serial), bluetooth_only());
+    inventory.paired[0]
+        .model_info
+        .as_mut()
+        .expect("the keyboard carries model info")
+        .unit_id = [0x7b, 0, 0, 0];
+    inventory
+}
+
+#[test]
+fn two_online_twins_keep_distinct_keys_through_records_from() {
+    let config = config_with_k380_leftover();
+    let records = records_from(
+        &config,
+        &[
+            keyboard_inventory(K380_PID, Some(SERIAL), bluetooth_only()),
+            twin_of_the_k380(OTHER_SERIAL),
+        ],
+    );
+    // The leftover also comes back as an offline placeholder; the two online
+    // twins are the records under test.
+    let online: Vec<&str> = records
+        .iter()
+        .filter(|record| record.config_key.starts_with("serial:"))
+        .map(|record| record.config_key.as_str())
+        .collect();
+    assert_eq!(online.len(), 2, "got {records:#?}");
+    assert_ne!(online[0], online[1]);
+
+    let mut config = config;
+    adopt_and_fold(&mut config, &records);
+    assert!(
+        config.devices.contains_key(LEFTOVER),
+        "the leftover waits until one owner is online"
+    );
+}
+
+#[test]
+fn a_lone_keyboard_finds_the_leftover_until_the_fold_moves_it() {
+    let mut config = config_with_k380_leftover();
+    let inventories = [keyboard_inventory(K380_PID, Some(SERIAL), bluetooth_only())];
+
+    let records = records_from(&config, &inventories);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].config_key, LEFTOVER);
+
+    assert!(adopt_and_fold(&mut config, &records));
+    let records = records_from(&config, &inventories);
+    assert_eq!(records[0].config_key, format!("serial:{SERIAL}"));
+}
+
+/// The real scenario: the K380 was sighted under several unit ids before its
+/// serial was readable. Two bare copies sit beside one settled entry that holds
+/// five bindings, three settings, and the selection. The keyboard is now online
+/// under a fourth unit id.
+#[test]
+fn the_copies_of_a_keyboard_fold_into_one_entry_with_everything_kept() {
+    let mut config = Config::default();
+    for unit in ["unit:5b000000", "unit:6b000000", "unit:7b000000"] {
+        let mut entry = config_with_k380_leftover()
+            .devices
+            .remove(LEFTOVER)
+            .expect("the fixture entry");
+        entry.dpi = None;
+        entry.links.clear();
+        config.devices.insert(unit.to_string(), entry);
+    }
+    let settled = config
+        .devices
+        .get_mut("unit:5b000000")
+        .expect("the settled entry");
+    settled.fn_lock = Some(false);
+    settled.keep_os_layout = Some(true);
+    settled.disabled_keys = Some(BTreeSet::new());
+    for button in [
+        ButtonId::Back,
+        ButtonId::Forward,
+        ButtonId::MiddleClick,
+        ButtonId::LeftClick,
+        ButtonId::RightClick,
+    ] {
+        settled
+            .bindings
+            .insert(button, Binding::Single(Action::Copy));
+    }
+    config.selected_device = Some("unit:5b000000".to_string());
+
+    let mut unit = keyboard_inventory(K380_PID, Some(SERIAL), bluetooth_only());
+    unit.paired[0]
+        .model_info
+        .as_mut()
+        .expect("the keyboard carries model info")
+        .unit_id = [0x8b, 0, 0, 0];
+    let records = records_from(&config, &[unit]);
+    assert!(adopt_and_fold(&mut config, &records));
+
+    let canonical = format!("serial:{SERIAL}");
+    assert_eq!(device_keys(&config), [canonical.as_str()]);
+    let entry = &config.devices[&canonical];
+    assert_eq!(entry.bindings.len(), 5, "bindings lost");
+    assert_eq!(
+        [
+            entry.fn_lock.is_some(),
+            entry.keep_os_layout.is_some(),
+            entry.disabled_keys.is_some(),
+        ],
+        [true, true, true],
+        "settings lost"
+    );
+    assert_eq!(config.selected_device(), Some(canonical.as_str()));
+}
+
+#[test]
+fn a_usb_keyboard_with_a_serial_does_not_fold() {
+    let usb = DeviceTransports {
+        usb: true,
+        ..DeviceTransports::default()
+    };
+    let config = config_with_k380_leftover();
+    let records = records_from(&config, &[keyboard_inventory(K380_PID, Some(SERIAL), usb)]);
+    assert_fold_adds_nothing_to_adoption(&config, &records);
+}
+
+#[test]
+fn another_model_on_the_same_wire_leaves_the_k380_leftover_alone() {
+    let config = config_with_k380_leftover();
+    let records = records_from(
+        &config,
+        &[keyboard_inventory(
+            0xb023,
+            Some(OTHER_SERIAL),
+            bluetooth_only(),
+        )],
+    );
+    assert_fold_adds_nothing_to_adoption(&config, &records);
+    let mut config = config;
+    adopt_and_fold(&mut config, &records);
+    assert!(config.devices.contains_key(LEFTOVER));
 }

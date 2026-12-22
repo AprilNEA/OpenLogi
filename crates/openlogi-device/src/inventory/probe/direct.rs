@@ -46,7 +46,7 @@ pub(in crate::inventory) fn backfill_direct_serial(
     };
     if let Some(model) = model_info.as_mut()
         && model.serial_number.is_none()
-        && !unit_id_is_physical(model.unit_id)
+        && !unit_id_is_physical(model)
     {
         model.serial_number = Some(direct_serial.clone());
     }
@@ -54,7 +54,7 @@ pub(in crate::inventory) fn backfill_direct_serial(
         CacheOutcome::Fresh(_, cached) | CacheOutcome::Update(_, cached) => {
             if let Some(model) = &mut cached.probe.model_info
                 && model.serial_number.is_none()
-                && !unit_id_is_physical(model.unit_id)
+                && !unit_id_is_physical(model)
             {
                 model.serial_number = Some(direct_serial);
             }
@@ -285,11 +285,11 @@ mod tests {
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));
 
-        backfill_direct_serial(&mut model, &mut outcome, Some("f4:73:35:43:c8:12"));
+        backfill_direct_serial(&mut model, &mut outcome, Some("00:00:5e:00:53:01"));
 
         assert_eq!(
             model.as_ref().and_then(|m| m.serial_number.as_deref()),
-            Some("f4:73:35:43:c8:12")
+            Some("00:00:5e:00:53:01")
         );
         match outcome {
             CacheOutcome::Fresh(_, cached) => {
@@ -299,7 +299,7 @@ mod tests {
                         .model_info
                         .as_ref()
                         .and_then(|m| m.serial_number.as_deref()),
-                    Some("f4:73:35:43:c8:12")
+                    Some("00:00:5e:00:53:01")
                 );
             }
             _ => panic!("expected Fresh outcome"),
@@ -312,11 +312,11 @@ mod tests {
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Update(key, sample_cached(model.clone()));
 
-        backfill_direct_serial(&mut model, &mut outcome, Some("f4:73:35:43:c8:12"));
+        backfill_direct_serial(&mut model, &mut outcome, Some("00:00:5e:00:53:01"));
 
         assert_eq!(
             model.as_ref().and_then(|m| m.serial_number.as_deref()),
-            Some("f4:73:35:43:c8:12")
+            Some("00:00:5e:00:53:01")
         );
         match outcome {
             CacheOutcome::Update(_, cached) => {
@@ -326,7 +326,7 @@ mod tests {
                         .model_info
                         .as_ref()
                         .and_then(|m| m.serial_number.as_deref()),
-                    Some("f4:73:35:43:c8:12")
+                    Some("00:00:5e:00:53:01")
                 );
             }
             _ => panic!("expected Update outcome"),
@@ -339,7 +339,7 @@ mod tests {
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));
 
-        backfill_direct_serial(&mut model, &mut outcome, Some("f4:73:35:43:c8:12"));
+        backfill_direct_serial(&mut model, &mut outcome, Some("00:00:5e:00:53:01"));
 
         assert_eq!(
             model.as_ref().and_then(|m| m.serial_number.as_deref()),
@@ -377,7 +377,7 @@ mod tests {
     }
 
     // Regression: a stable non-zero unit id must not be displaced by host serial.
-    // Counter-proof: removing the `!unit_id_is_physical(model.unit_id)` gate in
+    // Counter-proof: removing the `!unit_id_is_physical(model)` gate in
     // `backfill_direct_serial` sets `serial_number` and breaks the assertion below.
     #[test]
     fn direct_device_with_physical_unit_id_does_not_inherit_os_serial() {
@@ -385,7 +385,7 @@ mod tests {
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));
 
-        backfill_direct_serial(&mut model, &mut outcome, Some("f4:73:35:43:c8:12"));
+        backfill_direct_serial(&mut model, &mut outcome, Some("00:00:5e:00:53:01"));
 
         assert!(
             model
@@ -398,7 +398,7 @@ mod tests {
 
     // Regression: settings under `unit:<hex>` must keep resolving after the PR's
     // transport-serial backfill runs on the same probe result.
-    // Counter-proof: the same `!unit_id_is_physical` gate — when removed,
+    // Counter-proof: the same `!unit_id_is_physical(model)` gate — when removed,
     // `resolve_device_key` answers `serial:…` with no saved entry and
     // `invert_scroll` is false even though `unit:fc000000` is set.
     #[test]
@@ -411,7 +411,7 @@ mod tests {
         let mut model = Some(sample_model(None, unit_id));
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));
-        backfill_direct_serial(&mut model, &mut outcome, Some("f4:73:35:43:c8:12"));
+        backfill_direct_serial(&mut model, &mut outcome, Some("00:00:5e:00:53:01"));
 
         let route = DeviceRoute::Direct {
             vendor_id: 0x046d,
@@ -431,6 +431,153 @@ mod tests {
         assert!(
             config.invert_scroll(resolved.as_str()),
             "unit-keyed settings must survive transport-serial backfill"
+        );
+    }
+
+    fn bluetooth_only() -> DeviceTransports {
+        DeviceTransports {
+            bluetooth: true,
+            ..DeviceTransports::default()
+        }
+    }
+
+    fn direct_model(unit_id: [u8; 4], transports: DeviceTransports) -> DeviceModelInfo {
+        DeviceModelInfo {
+            transports,
+            ..sample_model(None, unit_id)
+        }
+    }
+
+    /// Runs the backfill on a fresh probe and returns the model afterwards.
+    fn backfilled(model: DeviceModelInfo, os_serial: Option<&str>) -> Option<DeviceModelInfo> {
+        let mut model = Some(model);
+        let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
+        let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));
+        backfill_direct_serial(&mut model, &mut outcome, os_serial);
+        model
+    }
+
+    /// The config key a direct probe resolves to with no saved entries.
+    fn resolved_key(model: Option<&DeviceModelInfo>) -> String {
+        use openlogi_core::config::Config;
+        use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
+        use openlogi_core::hid::DeviceRoute;
+
+        let route = DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb342,
+        };
+        let unit_id = model.map_or([0; 4], |m| m.unit_id);
+        let serial = model.and_then(|m| m.serial_number.as_deref());
+        let stable = DeviceStableId::from_parts(Some(&route), 0xff, serial, unit_id);
+        let identity = DeviceIdentity::from_parts(serial, unit_id);
+        Config::default()
+            .resolve_device_key(&stable, Some(&identity))
+            .expect("direct device with an identity resolves")
+            .as_str()
+            .to_string()
+    }
+
+    // Regression: a classic-Bluetooth-only keyboard reports `XX 00 00 00` where XX
+    // changes per connection. The OS serial is its only stable identity.
+    // Counter-proof: removing the `transports` term from `unit_id_is_ephemeral`
+    // makes this gate treat the unit as physical and the serial stays `None`.
+    #[test]
+    fn bluetooth_only_ephemeral_unit_id_inherits_os_serial() {
+        let model = direct_model([0x7b, 0, 0, 0], bluetooth_only());
+
+        let backfilled = backfilled(model, Some("00:00:5e:00:53:01"));
+
+        assert_eq!(
+            backfilled.as_ref().and_then(|m| m.serial_number.as_deref()),
+            Some("00:00:5e:00:53:01")
+        );
+    }
+
+    // Regression: the same keyboard reconnecting with a new XX must resolve to the
+    // same serial-keyed identity, not a fresh `unit:` key per connection.
+    // Counter-proof: with the transport term removed, the two probes key as
+    // `unit:7b000000` and `unit:6b000000` and the assertion fails.
+    #[test]
+    fn bluetooth_only_reconnects_with_new_unit_prefix_resolve_same_key() {
+        let first = backfilled(
+            direct_model([0x7b, 0, 0, 0], bluetooth_only()),
+            Some("00:00:5e:00:53:01"),
+        );
+        let second = backfilled(
+            direct_model([0x6b, 0, 0, 0], bluetooth_only()),
+            Some("00:00:5e:00:53:01"),
+        );
+
+        let first_key = resolved_key(first.as_ref());
+        assert!(first_key.starts_with("serial:"), "got {first_key}");
+        assert_eq!(first_key, resolved_key(second.as_ref()));
+    }
+
+    // Counter-proof: treating every `XX 00 00 00` as ephemeral (ignoring the
+    // transport check) would overwrite this physical unit with the OS serial.
+    #[test]
+    fn bluetooth_only_full_unit_id_is_not_backfilled() {
+        let model = direct_model([0x12, 0x34, 0x56, 0x78], bluetooth_only());
+
+        let backfilled = backfilled(model, Some("00:00:5e:00:53:01"));
+
+        assert!(
+            backfilled
+                .as_ref()
+                .and_then(|m| m.serial_number.as_deref())
+                .is_none()
+        );
+    }
+
+    // Counter-proof: dropping the transport check from `unit_id_is_ephemeral`
+    // backfills each of these multi-transport devices, which the assertion rejects.
+    #[test]
+    fn multi_transport_prefix_unit_id_is_not_backfilled() {
+        let cases = [
+            DeviceTransports {
+                btle: true,
+                bluetooth: true,
+                ..DeviceTransports::default()
+            },
+            DeviceTransports {
+                usb: true,
+                bluetooth: true,
+                ..DeviceTransports::default()
+            },
+            DeviceTransports {
+                equad: true,
+                bluetooth: true,
+                ..DeviceTransports::default()
+            },
+        ];
+        for transports in cases {
+            let model = direct_model([0x7b, 0, 0, 0], transports);
+
+            let backfilled = backfilled(model, Some("00:00:5e:00:53:01"));
+
+            assert!(
+                backfilled
+                    .as_ref()
+                    .and_then(|m| m.serial_number.as_deref())
+                    .is_none(),
+                "transports {transports:?} must keep the unit-keyed identity"
+            );
+        }
+    }
+
+    // Counter-proof: a probe with no OS serial must never invent one from the unit.
+    #[test]
+    fn bluetooth_only_ephemeral_unit_without_os_serial_stays_none() {
+        let model = direct_model([0x7b, 0, 0, 0], bluetooth_only());
+
+        let backfilled = backfilled(model, None);
+
+        assert!(
+            backfilled
+                .as_ref()
+                .and_then(|m| m.serial_number.as_deref())
+                .is_none()
         );
     }
 }

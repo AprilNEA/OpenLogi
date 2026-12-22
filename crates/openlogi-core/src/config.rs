@@ -22,6 +22,7 @@ mod function_key;
 mod gestures;
 mod identity;
 mod key_trigger;
+mod leftover;
 mod migrate;
 mod per_app;
 mod per_device;
@@ -49,8 +50,9 @@ pub use flow::{
     FlowPeer, FlowPeerName, FlowPublicKey, SELF_CHANNEL,
 };
 pub use function_key::FunctionKey;
-pub use identity::canonical_device_key;
+pub use identity::{RouteCensus, RouteSharing, canonical_device_key};
 pub use key_trigger::{KeyModifiers, KeyTrigger, KeyboardConfig, ParseTriggerError};
+pub use leftover::{Leftover, LeftoverFold, LeftoverWinner, NotALeftover};
 pub use revision::ConfigRevision;
 pub use settings::LightSettings;
 pub use settings::{

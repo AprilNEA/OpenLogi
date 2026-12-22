@@ -5,15 +5,18 @@
 //! When the device is asleep its identity is unreadable and only the route is
 //! known, so the entry's `links` table doubles as a route index.
 
+use std::collections::BTreeMap;
+
 #[cfg(test)]
 use crate::binding::{Action, ButtonId};
 use crate::config::{Config, DeviceConfig, GKeyOwner, GamingKeyMode};
 #[cfg(test)]
 use crate::config::{LightSettings, Lighting, LinkConfig};
-use crate::device::Capabilities;
+use crate::device::{Capabilities, DeviceInventory, StandaloneDevice};
 use crate::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 #[cfg(test)]
 use crate::hid::Dpi;
+use crate::hid::{DIRECT_DEVICE_INDEX, DeviceRoute};
 
 impl DeviceIdentity {
     /// This identity as a transport-free configuration key, or `None` when the
@@ -67,7 +70,7 @@ impl Config {
     ///
     /// A hand-edited file can put one route in several entries, and a key
     /// migration can add a link that an existing entry already claims. Device
-    /// keys are stored in a [`BTreeMap`](std::collections::BTreeMap), so the
+    /// keys are stored in a [`BTreeMap`], so the
     /// lexicographically first key keeps its complete
     /// [`LinkConfig`](crate::config::LinkConfig) and later claims are removed.
     /// This matches the owner an ambiguous index resolved
@@ -161,6 +164,131 @@ impl Config {
         stable.physical_key()
     }
 
+    /// [`Self::resolve_device_key`], plus the one fallback that is only safe
+    /// when the caller knows the route holds a single device: a device whose
+    /// identity key is empty and whose route has exactly one settled
+    /// pre-fold leftover resolves to that leftover, so its shortcuts still
+    /// apply before the GUI has folded them.
+    fn resolve_sole(
+        &self,
+        stable: &DeviceStableId,
+        identity: Option<&DeviceIdentity>,
+    ) -> Option<PhysicalDeviceKey> {
+        let key = self.resolve_device_key(stable, identity)?;
+        let holds_settings = self
+            .devices
+            .get(key.as_str())
+            .is_some_and(DeviceConfig::holds_settings);
+        if identity.is_some_and(DeviceIdentity::is_physical)
+            && !holds_settings
+            && let Some(leftover) = self.lone_settled_leftover(stable, &key)
+        {
+            return Some(leftover);
+        }
+        Some(key)
+    }
+}
+
+/// Whether a device's direct route is shared with another online device.
+///
+/// The leftover fallback (`Config::resolve_sole`, selected by
+/// [`RouteSharing::Alone`]) assumes one device per route. Two identical
+/// keyboards on one route would otherwise both resolve to the same leftover
+/// and collapse into one entry. Obtain this from a
+/// [`RouteCensus`] over the whole snapshot, so every caller answers the same
+/// question from the same count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteSharing {
+    /// No other online device uses this route; a lone settled leftover is this
+    /// device's.
+    Alone,
+    /// Another online device uses this route; a leftover cannot be attributed,
+    /// so each device keeps its own identity key.
+    Shared,
+}
+
+impl RouteSharing {
+    /// The configuration key for a device of this sharing, reached by `stable`
+    /// and identified by `identity`.
+    #[must_use]
+    pub fn resolve_key(
+        self,
+        config: &Config,
+        stable: &DeviceStableId,
+        identity: Option<&DeviceIdentity>,
+    ) -> Option<PhysicalDeviceKey> {
+        match self {
+            Self::Alone => config.resolve_sole(stable, identity),
+            Self::Shared => config.resolve_device_key(stable, identity),
+        }
+    }
+}
+
+/// How many online devices of one snapshot use each route, paired and
+/// standalone alike.
+///
+/// A Bluetooth keyboard arrives as a paired entry on a direct route, not as a
+/// standalone one, so the census has to read both lists.
+#[derive(Debug, Default)]
+pub struct RouteCensus {
+    online_per_route: BTreeMap<String, usize>,
+}
+
+impl RouteCensus {
+    /// The census of the online devices in `inventories` and `standalone`.
+    #[must_use]
+    pub fn of_snapshot(inventories: &[DeviceInventory], standalone: &[StandaloneDevice]) -> Self {
+        let paired = inventories.iter().flat_map(|inventory| {
+            inventory
+                .paired
+                .iter()
+                .filter(|paired| paired.online)
+                .map(move |paired| {
+                    let route = DeviceRoute::for_slot(inventory, paired.slot);
+                    let model = paired.model_info.as_ref();
+                    DeviceStableId::from_parts(
+                        route.as_ref(),
+                        paired.slot,
+                        model.and_then(|model| model.serial_number.as_deref()),
+                        model.map_or([0; 4], |model| model.unit_id),
+                    )
+                })
+        });
+        let standalone = standalone
+            .iter()
+            .filter(|device| device.online)
+            .map(|device| {
+                DeviceStableId::from_parts(
+                    Some(&device.route()),
+                    DIRECT_DEVICE_INDEX,
+                    device.serial_number.as_deref(),
+                    device.unit_id,
+                )
+            });
+        let mut online_per_route = BTreeMap::new();
+        for stable in paired.chain(standalone) {
+            *online_per_route.entry(stable.route_key()).or_insert(0) += 1;
+        }
+        Self { online_per_route }
+    }
+
+    /// The sharing of the device reached by `stable`.
+    #[must_use]
+    pub fn sharing(&self, stable: &DeviceStableId) -> RouteSharing {
+        let count = self
+            .online_per_route
+            .get(&stable.route_key())
+            .copied()
+            .unwrap_or(0);
+        if count > 1 {
+            RouteSharing::Shared
+        } else {
+            RouteSharing::Alone
+        }
+    }
+}
+
+impl Config {
     /// Record that the device keyed `canonical` was reached by `route_key`,
     /// folding in any entry still keyed by that route.
     ///
@@ -232,7 +360,7 @@ impl Config {
 
     /// Rewrite every reference to `old` — the carousel selection and any
     /// host-switch target — to `new`, after `old`'s entry was consumed.
-    fn repoint_references(&mut self, old: &str, new: &str) {
+    pub(super) fn repoint_references(&mut self, old: &str, new: &str) {
         if self.selected_device.as_deref() == Some(old) {
             self.selected_device = Some(new.to_string());
         }
