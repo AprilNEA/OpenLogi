@@ -2,7 +2,7 @@
 //! and mute, `0x8360` headphone volume and `0x8330` polar pattern.
 
 use anyhow::{Context, Result, bail};
-use clap::{ArgGroup, Args, ValueEnum};
+use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Args, Command, FromArgMatches, Id, ValueEnum};
 use openlogi_core::hid::WriteError;
 use openlogi_core::single_instance::{self, Role};
 use openlogi_hid::{HeadphoneVolume, MicGain, MicPattern};
@@ -11,7 +11,6 @@ use openlogi_ipc::client::ConnectError;
 use crate::cmd::diag::select_device;
 
 #[derive(Debug, Args)]
-#[command(group(ArgGroup::new("mute_intent").args(["mute", "unmute"])))]
 pub struct MicArgs {
     /// Gain to write, in percent (0 to 100). The microphone stores it;
     /// nothing is written to config.toml.
@@ -26,13 +25,8 @@ pub struct MicArgs {
     #[arg(long, value_enum)]
     pub pattern: Option<PatternArg>,
 
-    /// Mute the microphone.
-    #[arg(long)]
-    mute: bool,
-
-    /// Unmute the microphone.
-    #[arg(long)]
-    unmute: bool,
+    #[command(flatten)]
+    pub mute: MuteIntent,
 
     /// Run against the device whose name contains this string
     /// (case-insensitive) instead of auto-selecting.
@@ -40,7 +34,8 @@ pub struct MicArgs {
     pub device: Option<String>,
 }
 
-/// What to do with the microphone's mute switch.
+/// What to do with the microphone's mute switch: the one meaning of
+/// `--mute` and `--unmute`, which clap rejects together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MuteIntent {
     /// Leave it as it is.
@@ -49,18 +44,56 @@ pub enum MuteIntent {
     Unmute,
 }
 
-impl MicArgs {
-    /// The one mute intent the flags name. Clap's `mute_intent` group makes
-    /// `--mute` and `--unmute` exclusive, and this is the only reader of
-    /// the two flags.
-    #[must_use]
-    pub fn mute_intent(&self) -> MuteIntent {
-        match (self.mute, self.unmute) {
-            (true, false) => MuteIntent::Mute,
-            (false, true) => MuteIntent::Unmute,
-            (false, false) => MuteIntent::Keep,
-            (true, true) => unreachable!("clap's mute_intent group rejects both flags"),
+impl MuteIntent {
+    const GROUP: &str = "mute_intent";
+    const MUTE: &str = "mute";
+    const UNMUTE: &str = "unmute";
+
+    /// The mute state to write, if any.
+    fn requested(self) -> Option<bool> {
+        match self {
+            Self::Keep => None,
+            Self::Mute => Some(true),
+            Self::Unmute => Some(false),
         }
+    }
+}
+
+impl Args for MuteIntent {
+    fn augment_args(command: Command) -> Command {
+        command
+            .arg(
+                Arg::new(Self::MUTE)
+                    .long(Self::MUTE)
+                    .help("Mute the microphone")
+                    .action(ArgAction::SetTrue),
+            )
+            .arg(
+                Arg::new(Self::UNMUTE)
+                    .long(Self::UNMUTE)
+                    .help("Unmute the microphone")
+                    .action(ArgAction::SetTrue),
+            )
+            .group(ArgGroup::new(Self::GROUP).args([Self::MUTE, Self::UNMUTE]))
+    }
+
+    fn augment_args_for_update(command: Command) -> Command {
+        Self::augment_args(command)
+    }
+}
+
+impl FromArgMatches for MuteIntent {
+    fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
+        Ok(match matches.get_one::<Id>(Self::GROUP).map(Id::as_str) {
+            Some(Self::MUTE) => Self::Mute,
+            Some(Self::UNMUTE) => Self::Unmute,
+            _ => Self::Keep,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
     }
 }
 
@@ -160,12 +193,7 @@ pub async fn run(args: MicArgs) -> Result<()> {
         println!("✓ pattern set to {applied:?}");
     }
 
-    let mute = match args.mute_intent() {
-        MuteIntent::Keep => None,
-        MuteIntent::Mute => Some(true),
-        MuteIntent::Unmute => Some(false),
-    };
-    if let Some(requested) = mute {
+    if let Some(requested) = args.mute.requested() {
         let applied = openlogi_hid::set_mic_mute(&route, requested)
             .await
             .context("set microphone mute")?;
@@ -213,17 +241,16 @@ mod tests {
 
     #[test]
     fn the_mute_flags_name_one_intent() {
-        assert_eq!(parse(&[]).unwrap().mute_intent(), MuteIntent::Keep);
-        assert_eq!(parse(&["--mute"]).unwrap().mute_intent(), MuteIntent::Mute);
-        assert_eq!(
-            parse(&["--unmute"]).unwrap().mute_intent(),
-            MuteIntent::Unmute
-        );
+        assert_eq!(parse(&[]).unwrap().mute, MuteIntent::Keep);
+        assert_eq!(parse(&["--mute"]).unwrap().mute, MuteIntent::Mute);
+        assert_eq!(parse(&["--unmute"]).unwrap().mute, MuteIntent::Unmute);
     }
 
     #[test]
     fn mute_and_unmute_together_are_rejected() {
-        parse(&["--mute", "--unmute"]).unwrap_err();
+        let error = parse(&["--mute", "--unmute"]).unwrap_err();
+
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
     }
 
     #[test]
